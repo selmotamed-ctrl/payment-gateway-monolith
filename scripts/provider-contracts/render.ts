@@ -108,6 +108,7 @@ function renderReadme(manifest: ProviderManifest): string {
         ["Changelog", "changelog.md"],
         ["OpenAPI 3.1", "openapi.json"],
         ["AsyncAPI 3.0", "asyncapi.json"],
+        ["العربية (Arabic)", "ar/README.md"],
     ];
     return `${GENERATED_NOTICE(manifest)}
 # ${provider.displayName.en} — Provider Contract (${provider.code} · ${manifest.contractVersion})
@@ -1437,6 +1438,301 @@ function renderAsyncApi(manifest: ProviderManifest): Json {
     };
 }
 
+/* ------------------------------------------------------------------------------------------
+ * Arabic manuals (OD-11)
+ * ---------------------------------------------------------------------------------------- */
+
+const ARABIC_ERROR_DESCRIPTIONS: Record<string, string> = {
+    ACCOUNT_BLOCKED: "حساب العميل التجريبي محظور.",
+    ACCOUNT_EXPIRED: "حساب أو وسيلة العميل التجريبي منتهية الصلاحية.",
+    ACCOUNT_FROZEN: "حساب العميل التجريبي مجمّد.",
+    AMOUNT_INVALID: "المبلغ غير صالح أو خارج النطاق أو لا يطابق ملف عملة المزوّد.",
+    CAPTURE_EXCEEDS_AVAILABLE: "مبلغ الحجز/التحصيل يتجاوز المبلغ المتبقي المحجوز أو المصرّح به.",
+    CAPTURE_HOLD_NOT_ACTIVE: "الحجز مُحرَّر أو منتهي أو غير مفتوح ولا يمكن تحصيله.",
+    FORBIDDEN_CREDENTIAL: "بيانات الاعتماد صالحة لكنها تفتقر إلى النطاق المطلوب أو مرتبطة بمستوى/تاجر آخر.",
+    GATEWAY_FAULT: "عطل أو انقطاع محاكى في بوابة المزوّد.",
+    IDEMPOTENCY_CONFLICT: "أُعيد استخدام مفتاح Idempotency مع جسم طلب مختلف.",
+    IDEMPOTENCY_IN_PROGRESS: "طلب بالمفتاح نفسه ما زال قيد التنفيذ؛ أعد المحاولة بعد اكتماله.",
+    INSUFFICIENT_FUNDS: "رصيد حساب العميل التجريبي غير كافٍ.",
+    INVALID_OTP: "رمز التحقق غير صحيح؛ تعود المحاولة إلى AWAITING_CUSTOMER ما دامت المحاولات متاحة.",
+    INVALID_REQUEST: "فشل التحقق من جسم الطلب أو الاستعلام أو المسار.",
+    INVALID_STATE: "العملية غير صالحة للحالة الحالية لدورة حياة الدفعة.",
+    INVALID_WINDOW: "نافذة كشف الحساب من/إلى غير صالحة أو تاريخ البداية بعد النهاية.",
+    LIMIT_EXCEEDED: "تم تجاوز الحد اليومي المحاكى للعميل.",
+    NOT_REFUNDABLE: "الدفعة غير محصّلة/مسوّاة ولا يمكن ردّها.",
+    OTP_ATTEMPTS_EXCEEDED: "تم بلوغ الحد الأقصى لمحاولات رمز التحقق؛ رُفضت الدفعة.",
+    OTP_REQUIRED: "رمز التحقق مطلوب لتأكيد هذه العملية (OTP_PULL أو HYBRID).",
+    RATE_LIMITED: "تم تجاوز حد المعدل للمزوّد أو المحاكي.",
+    REFUND_EXCEEDS_CAPTURED_AMOUNT: "مجموع المبالغ المستردّة سيتجاوز المبلغ المحصّل.",
+    TIMEOUT: "مهلة أو تعليق محاكى في المزوّد.",
+    UNAUTHENTICATED: "بيانات اعتماد المزوّد مفقودة أو غير صالحة.",
+    UNKNOWN_GATEWAY: "رمز المزوّد أو البوابة غير معروف.",
+    UNKNOWN_RAIL_ENDPOINT: "نقطة النهاية غير معروفة لهذا المزوّد.",
+    UNKNOWN_REFERENCE: "لا توجد دفعة بالمرجع المقدَّم.",
+    UNSUPPORTED_CURRENCY: "العملة غير مدعومة في عقد هذا المزوّد.",
+    WEBHOOK_URL_NOT_ALLOWED: "مضيف عنوان URL للويب هوك ليس ضمن قائمة العناوين المسموحة.",
+    WRONG_OTP: "اسم بديل لرمز التحقق غير الصحيح.",
+};
+
+const arabicErrorDescription = (codeName: string, fallback: string): string =>
+    ARABIC_ERROR_DESCRIPTIONS[codeName] ?? fallback;
+
+const arabicDocLinks = (manifest: ProviderManifest): string => {
+    const base = `${manifest.provider.code}/${manifest.contractVersion}`;
+    return [
+        ["نظرة عامة", `${base}/ar/README.md`],
+        ["البدء السريع", `${base}/ar/getting-started.md`],
+        ["المصادقة", `${base}/ar/authentication.md`],
+        ["الأخطاء", `${base}/ar/errors.md`],
+    ]
+        .map(([label, path]) => link(label, path))
+        .join(" · ");
+};
+
+function renderArabicReadme(manifest: ProviderManifest): string {
+    const { provider, capabilities } = manifest;
+    const modes = capabilities.collectionModes.map((mode) => {
+        const detail = capabilities.collectionModeDetails.find((entry) => entry.mode === mode);
+        return [
+            code(mode),
+            detail ? arabicModeDescription(mode) : "—",
+            detail ? detail.customerAction : "—",
+        ];
+    });
+    return `${GENERATED_NOTICE(manifest)}
+# ${provider.displayName.ar} — نظرة عامة على عقد المزوّد (${code(provider.code)} · ${manifest.contractVersion})
+
+هذه الوثيقة العربية هي المدخل المختصر لعقد المزوّد **${provider.displayName.ar}** (${provider.displayName.en}). المصدر الرسمي الكامل هو ملف البيان \`provider-contracts/${provider.code}/${manifest.contractVersion}/manifest.json\` والوثائق الإنجليزية المرافقة.
+
+## لمحة سريعة
+
+| الخاصية | القيمة |
+| :--- | :--- |
+| رمز المزوّد | ${code(provider.code)} |
+| العائلة | ${code(provider.family)} |
+| الإصدار | ${code(manifest.contractVersion)} (المخطط ${code(manifest.schemaVersion)}) |
+| المشغّل | ${provider.operator} |
+| النوع / البلد | ${provider.kind} / ${provider.country} |
+| الحالة | ${provider.status} |
+| رمز السكة / البوابة | ${code(provider.railCode)} / ${provider.gatewayCodes.map(code).join(", ")} |
+| الأسماء البديلة | ${provider.aliases.map(code).join(", ")} |
+| مسار المحاكي | ${code(provider.basePath)} |
+| مسار العقد المُصدَّر | ${code(provider.providerBasePath)} |
+
+## أنماط التحصيل
+
+${table(
+    ["النمط", "المعنى", "إجراء العميل"],
+    modes.map(([mode, meaning, action]) => [mode, meaning, action]),
+)}
+
+## إمكانات المزوّد
+
+${manifest.operations
+    .map((operation) => `- ${code(operation.id)} (${operation.phase}): ${operation.supported ? "مدعوم" : "غير مدعوم"}`)
+    .join("\n")}
+
+## الوثائق المرتبطة
+
+- الإنجليزية: ${link("نظرة عامة", "README.md")} · ${link("المصادقة", "authentication.md")} · ${link("نقاط النهاية", "endpoints.md")} · ${link("الأخطاء", "errors.md")} · ${link("دورة الحياة", "lifecycle.md")}
+- العربية: ${arabicDocLinks(manifest)}
+`;
+}
+
+const ARABIC_MODE_MEANINGS: Record<string, string> = {
+    OTP_PULL: "يرسل المزوّد رمز تحقق نصياً ويكتبه العميل في صفحة الدفع.",
+    PUSH_APPROVAL: "يرسل المزوّد طلب موافقة إلى تطبيق المحفظة.",
+    QR_DISPLAY: "تعرض صفحة الدفع رمز QR ليمسحه تطبيق المحفظة أو البنك.",
+    DEEP_LINK: "رابط عميق يفتح تطبيق المزوّد بالمبلغ جاهزاً.",
+    PAY_CODE: "رمز دفع قصير يُدخله العميل في تطبيق المزوّد.",
+    REDIRECT: "إعادة توجيه المتصفح إلى صفحة المزوّد.",
+    EMBEDDED: "إطار أو ودجت مضمّن داخل صفحة الدفع.",
+    HYBRID: "عدة طرق دفع فرعية يديرها المزوّد نفسه.",
+    MANUAL: "تأكيد يدوي/تشغيلي.",
+};
+const arabicModeDescription = (mode: string): string =>
+    ARABIC_MODE_MEANINGS[mode] ?? "نمط تحصيل يدعمه المزوّد.";
+
+function renderArabicGettingStarted(manifest: ProviderManifest): string {
+    const { provider } = manifest;
+    const initiate = manifest.endpoints.find((endpoint) => endpoint.operation === "initiate") ?? manifest.endpoints[0];
+    const firstProfile = manifest.auth.profiles[0];
+    const currencyProfile = manifest.amount.currencyProfile as Json;
+    const examplePath = initiate.path.replace(/\{[^}]+\}/g, "DEMO-001");
+    const exampleBody =
+        (initiate.request.example as Json).body !== undefined
+            ? (initiate.request.example as Json).body
+            : initiate.request.example;
+    return `${GENERATED_NOTICE(manifest)}
+# البدء السريع — ${provider.displayName.ar} (${code(provider.code)})
+
+يشرح هذا الدليل كيف تتصل بمحاكي **${provider.displayName.ar}** وتنفّذ أول عملية دفع تجريبية. يعمل المحاكي ضمن مسارين: مسار المحاكي التاريخي ${code(provider.basePath)} ومسار العقد المُصدَّر ${code(provider.providerBasePath)}.
+
+## 1. تجهيز بيانات الاعتماد
+
+أنشئ بيانات اعتماد للمزوّد في المستوى المطلوب (SANDBOX أو LIVE) عبر واجهة التحكم:
+
+- الإصدار: ${code("POST /control/credentials")}
+- التدوير: ${code("POST /control/credentials/{credentialId}/rotate")}
+- الإلغاء: ${code("POST /control/credentials/{credentialId}/revoke")}
+
+ملفات الاعتماد المطلوبة لهذا المزوّد: ${
+        firstProfile?.credentialFields.map((field) => code(field.name ?? "—")).join(", ") || "—"
+    }.
+نمط المصادقة الأساسي: ${code(firstProfile?.type ?? "NONE")} (${firstProfile?.description ?? "—"}).
+
+## 2. بدء الدفعة
+
+- المسار: ${code(`${initiate.method} ${provider.basePath}${examplePath}`)}
+- العملة الافتراضية: ${code(String(currencyProfile.defaultCurrency ?? "LYD"))}
+- نمط التحصيل الافتراضي: ${code(manifest.provider.descriptor.collectionModes[0] ?? "—")}
+
+مثال جسم طلب:
+
+${jsonBlock(exampleBody)}
+
+## 3. المتابعة والتأكيد
+
+- أنشئ/تحقق من الدفعة عبر نقطة النهاية المقابلة (انظر ${link("نقاط النهاية", "../endpoints.md")} و${link("دورة الحياة", "../lifecycle.md")}).
+- لا يُقبل تغيير المبلغ أو العملة بعد البدء؛ المبلغ يأتي من طلب البدء.
+- استخدم رمز التحقق أو الموافقة حسب نمط التحصيل: ${manifest.capabilities.collectionModes.map(code).join(", ")}.
+- تحقق من الحالة عبر نقطة ${code("GET /status/{reference}")} أو ما يعادلها لدى المزوّد.
+
+## 4. الاختبارات والبيانات التجريبية
+
+- الحسابات التجريبية وأنماط الفشل في ${link("الاختبار", "../testing.md")}.
+- قيم OTP السحرية: ${
+        manifest.testing.magicInputs
+            .slice(0, 4)
+            .map((entry) => code(entry.input))
+            .join(", ") || "—"
+    }.
+- الأخطاء الشائعة ومعانيها في ${link("الأخطاء", "errors.md")}.
+
+## روابط عربية وإنجليزية
+
+- العربية: ${arabicDocLinks(manifest)}
+- الإنجليزية: ${link("README", "../README.md")} · ${link("Endpoints", "../endpoints.md")} · ${link("Authentication", "authentication.md")}
+`;
+}
+
+function renderArabicAuthentication(manifest: ProviderManifest): string {
+    const profileSections = manifest.auth.profiles
+        .map((profile) => {
+            const headers = table(
+                ["الترويسة", "الصيغة", "الوصف"],
+                profile.headers.map((header) => [
+                    code(header.name),
+                    header.format ? code(header.format) : "—",
+                    header.description ?? "—",
+                ]),
+            );
+            const fields = table(
+                ["الحقل", "النوع", "حساس", "الوصف"],
+                profile.credentialFields.map((field) => [
+                    code(field.name ?? "—"),
+                    field.type ?? "string",
+                    field.sensitive ? "نعم" : "لا",
+                    field.description ?? "—",
+                ]),
+            );
+            const extra: string[] = [];
+            if (profile.tokenEndpoint) extra.push("### نقطة الحصول على الرمز", "", jsonBlock(profile.tokenEndpoint));
+            if (profile.signature) extra.push("### توقيع الطلب", "", jsonBlock(profile.signature));
+            if (profile.mtls) extra.push("### المصادقة المتبادلة mTLS", "", jsonBlock(profile.mtls));
+            extra.push("### سياسة التدوير", "", jsonBlock(profile.rotation));
+            return `## الملف ${code(profile.id)} — ${code(profile.type)}
+
+- مطلوب: ${profile.required ? "نعم" : "لا"}
+- مكان التطبيق: ${code(profile.apply)}
+- مرجع الاعتماد: ${code(profile.credentialRef)}
+- الوصف: ${profile.description}
+
+### الترويسات
+
+${headers}
+
+### حقول الاعتماد
+
+${fields}
+
+${extra.join("\n\n")}`;
+        })
+        .join("\n\n");
+
+    return `${GENERATED_NOTICE(manifest)}
+# المصادقة — ${manifest.provider.displayName.ar} (${code(manifest.provider.code)})
+
+تُصادق واجهة المزوّد على كل طلب **قبل** أي تعديل على الحالة. أي اعتماد مفقود أو منتهي أو ذو نطاق خاطئ يعيد خطأ ${code("401")} أو ${code("403")} دون أي أثر جانبي.
+
+## ملفات المصادقة
+
+${profileSections}
+
+## إصدار الاعتماد وتدويره وإلغاؤه
+
+- الإصدار: ${code("POST /control/credentials")}
+- التدوير: ${code("POST /control/credentials/{credentialId}/rotate")} — يُبطل الاعتماد القديم بعد فترة تداخل قصيرة.
+- الإلغاء: ${code("POST /control/credentials/{credentialId}/revoke")}
+
+تُخزَّن الأسرار مجزّأة/مُجزّأة تجزئة أحادية الاتجاه فقط، ولا تُسجَّل قيم الأسرار الخام في السجلات.
+
+## التحقق من الويب هوك الوارد
+
+${jsonBlock(manifest.auth.inboundVerification)}
+
+## الروابط
+
+- العربية: ${arabicDocLinks(manifest)}
+- الإنجليزية: ${link("Authentication", "../authentication.md")} · ${link("Endpoints", "../endpoints.md")}
+`;
+}
+
+function renderArabicErrors(manifest: ProviderManifest): string {
+    const envelope = manifest.errors.envelope as Json;
+    const catalog = manifest.errors.catalog;
+    return `${GENERATED_NOTICE(manifest)}
+# الأخطاء — ${manifest.provider.displayName.ar} (${code(manifest.provider.code)})
+
+تستخدم أخطاء المزوّد غلافاً ثابتاً يحمل رمزاً قابلاً للقراءة الآلية ورسالة بشرية، مع مرجع المزوّد عند توفره. لا تُسجَّل الأسرار أو بيانات العملاء الحساسة داخل الأخطاء.
+
+## غلاف الخطأ
+
+${jsonBlock(envelope)}
+
+## كتالوج الأخطاء
+
+${table(
+    ["الرمز", "حالة HTTP", "قابل لإعادة المحاولة", "الخطأ المعياري", "التصنيف", "الوصف"],
+    catalog.map((entry) => [
+        code(entry.code),
+        entry.httpStatus,
+        entry.retryable ? "نعم" : "لا",
+        entry.canonicalError ?? "—",
+        entry.classification ?? "—",
+        arabicErrorDescription(entry.code, entry.description),
+    ]),
+)}
+
+## خرائط أخطاء نقاط النهاية
+
+${table(
+    ["نقطة النهاية", "رموز الأخطاء"],
+    manifest.endpoints.map((endpoint) => [
+        code(endpoint.id),
+        endpoint.errorMap ? Object.keys(endpoint.errorMap).map(code).join(", ") : "—",
+    ]),
+)}
+
+تُربط أخطاء المزوّد بالأخطاء المعيارية وفق قواعد الحالة في ${link("دورة الحياة", "../lifecycle.md")}. أخطاء OTP القابلة لإعادة المحاولة لا تفتح قاطع الدائرة، بينما الرفض النهائي وأعطال البوابة تفتحه.
+
+## الروابط
+
+- العربية: ${arabicDocLinks(manifest)}
+- الإنجليزية: ${link("Errors", "../errors.md")} · ${link("Authentication", "authentication.md")}
+`;
+}
+
 /* ------------------------------------------------------------------------------------------ */
 
 export function renderProviderFiles(manifest: ProviderManifest): FileMap {
@@ -1460,6 +1756,11 @@ export function renderProviderFiles(manifest: ProviderManifest): FileMap {
         `${base}/asyncapi.json`,
         `${JSON.stringify(renderAsyncApi(manifest), null, 2)}\n`,
     );
+    // Arabic documentation set (OD-11): overview, quick start, authentication and errors.
+    files.set(`${base}/ar/README.md`, renderArabicReadme(manifest));
+    files.set(`${base}/ar/getting-started.md`, renderArabicGettingStarted(manifest));
+    files.set(`${base}/ar/authentication.md`, renderArabicAuthentication(manifest));
+    files.set(`${base}/ar/errors.md`, renderArabicErrors(manifest));
     return files;
 }
 
@@ -1530,6 +1831,7 @@ Each provider directory contains:
 - \`changelog.md\` — released contract version history
 - \`openapi.json\` — OpenAPI 3.1.0 specification
 - \`asyncapi.json\` — AsyncAPI 3.0.0 webhook specification
+- \`ar/README.md\`, \`ar/getting-started.md\`, \`ar/authentication.md\`, \`ar/errors.md\` — Arabic overview, quick start, authentication and errors (OD-11)
 `;
 }
 

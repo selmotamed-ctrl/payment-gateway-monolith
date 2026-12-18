@@ -16,6 +16,7 @@ chrono.workspace = true
 uuid.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+pg-config.workspace = true
 
 [dev-dependencies]
 sha2.workspace = true

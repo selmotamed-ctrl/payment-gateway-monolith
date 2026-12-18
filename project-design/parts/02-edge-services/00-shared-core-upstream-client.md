@@ -3,8 +3,8 @@ id: edge.shared
 title: Shared Core Upstream Client
 status: implemented
 confidence: high
-last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+last_verified: 2026-12-18
+verified_against: round3-remediation-2026-12-18
 code:
   - backend-rs/crates/pg-upstream/src/**
   - backend-rs/crates/pg-edge/src/**

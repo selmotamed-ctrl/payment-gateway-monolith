@@ -1229,15 +1229,9 @@ async fn create_gateway_inner(
                 "Invalid provider environment",
             )
         })?;
-    let context = pg_provider_policy::PolicyContext {
-        deployment_environment: state.config.deployment_environment,
-        testing_server_attested: state.config.testing_server_attested,
-        allow_official_sandbox_on_live: state.config.allow_official_sandbox_on_live,
-        execution_plane: match state.config.execution_plane {
-            pg_domain_auth::ExecutionPlane::Live => pg_provider_policy::ExecutionPlane::Live,
-            pg_domain_auth::ExecutionPlane::Sandbox => pg_provider_policy::ExecutionPlane::Sandbox,
-        },
-    };
+    let context = state
+        .config
+        .runtime_policy_context(chrono::Utc::now().timestamp());
     pg_provider_policy::validate_provider_classification(&context, source, environment)
         .map_err(|denial| {
             ApiError::new(400, denial.code, denial.message).with_details(json!([{
@@ -6908,15 +6902,9 @@ async fn create_route_inner(
     let Some((gateway_source, gateway_environment)) = gateway_class else {
         return Err(not_found("GATEWAY_NOT_FOUND", "The gateway does not exist"));
     };
-    let context = pg_provider_policy::PolicyContext {
-        deployment_environment: state.config.deployment_environment,
-        testing_server_attested: state.config.testing_server_attested,
-        allow_official_sandbox_on_live: state.config.allow_official_sandbox_on_live,
-        execution_plane: match state.config.execution_plane {
-            pg_domain_auth::ExecutionPlane::Live => pg_provider_policy::ExecutionPlane::Live,
-            pg_domain_auth::ExecutionPlane::Sandbox => pg_provider_policy::ExecutionPlane::Sandbox,
-        },
-    };
+    let context = state
+        .config
+        .runtime_policy_context(chrono::Utc::now().timestamp());
     if let (Some(source), Some(environment)) = (&requested_source, &requested_environment) {
         let parsed_source = pg_provider_policy::ProviderSource::parse(source).ok_or_else(|| {
             invalid(

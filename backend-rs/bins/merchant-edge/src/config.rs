@@ -106,6 +106,10 @@ pub struct EdgeConfig {
     pub session_cookie_secure: bool,
     pub max_streams_per_ip: usize,
     pub pos_stream_timeout_ms: u64,
+    /// Shared distributed rate-limit endpoint (`REDIS_URL` / `REDIS_NODES`); `None` uses the
+    /// bounded per-process limiters.
+    pub redis_url: Option<String>,
+    pub redis_tls: Option<pg_redis::RedisTlsConfig>,
 }
 
 /// A bounded integer read (zod `z.coerce.number().int().min(..).max(..)`).
@@ -384,6 +388,26 @@ impl EdgeConfig {
             &mut issues,
         );
 
+        let redis_url = env.get_non_empty("REDIS_URL").or_else(|| {
+            env.get_non_empty("REDIS_NODES").and_then(|nodes| {
+                let first = nodes
+                    .split(',')
+                    .map(str::trim)
+                    .find(|node| !node.is_empty())?
+                    .to_owned();
+                if first.contains("://") {
+                    Some(first)
+                } else {
+                    Some(format!("redis://{first}"))
+                }
+            })
+        });
+        let redis_tls = pg_redis::RedisTlsConfig::from_env_paths(
+            env.get_non_empty("REDIS_CA_CERT_PATH").as_deref(),
+            env.get_non_empty("REDIS_CLIENT_CERT_PATH").as_deref(),
+            env.get_non_empty("REDIS_CLIENT_KEY_PATH").as_deref(),
+        );
+
         if let Some(pools) = pools {
             // Validate that every configured URL parses as https (already checked) and that the
             // mTLS material exists: the client is built at boot, unlike the lazy TS agent.
@@ -430,6 +454,8 @@ impl EdgeConfig {
                     session_cookie_secure: cookie_secure == "true",
                     max_streams_per_ip,
                     pos_stream_timeout_ms,
+                    redis_url,
+                    redis_tls,
                 });
             }
         }
@@ -476,6 +502,8 @@ impl EdgeConfig {
             session_cookie_secure: true,
             max_streams_per_ip: 5,
             pos_stream_timeout_ms: 900_000,
+            redis_url: None,
+            redis_tls: None,
         }
     }
 }

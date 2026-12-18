@@ -59,11 +59,11 @@ The provider is deterministic and exposes test accounts, scenario presets, magic
 | `0000` | otp | WRONG_OTP_RETRYABLE | SUBMIT | Magic OTP 0000 -> retryable wrong OTP. |
 | `999999` | otp | TERMINAL_DECLINE_INSUFFICIENT_FUNDS | SUBMIT | Magic OTP 999999 -> terminal decline (insufficient funds). |
 | `500500` | otp | HTTP_500_GATEWAY_FAULT | SUBMIT | Magic OTP 500500 -> HTTP 500 gateway fault. |
-| `408408` | otp | TIMEOUT_HANG_ABOVE_STEP_TTL | SUBMIT | Magic OTP 408408 -> timeout hang above step TTL. |
+| `408408` | otp | TIMEOUT_HANG_ABOVE_STEP_TTL | SUBMIT | Magic input 408408 -> simulated timeout hang for the configured hang window (HTTP 504 on completion). |
 | `9901` | phone_suffix | TERMINAL_DECLINE_INSUFFICIENT_FUNDS | SUBMIT | Phone ending 9901 -> terminal decline (insufficient funds). |
 | `9902` | phone_suffix | LIMIT_EXCEEDED_CUSTOMER_CEILING | SUBMIT | Phone ending 9902 -> customer ceiling/limit exceeded. |
 | `9905` | phone_suffix | HTTP_500_GATEWAY_FAULT | SUBMIT | Phone ending 9905 -> HTTP 500 gateway fault. |
-| `9906` | phone_suffix | TIMEOUT_HANG_ABOVE_STEP_TTL | SUBMIT | Phone ending 9906 -> timeout hang above step TTL. |
+| `9906` | phone_suffix | TIMEOUT_HANG_ABOVE_STEP_TTL | SUBMIT | Magic input 9906 -> simulated timeout hang for the configured hang window (HTTP 504 on completion). |
 | `9907` | phone_suffix | MALFORMED_OR_UNMAPPED_200_BODY | SUBMIT | Phone ending 9907 -> malformed/unmapped 200 body. |
 
 ## Chaos fault modes
@@ -74,7 +74,7 @@ The provider is deterministic and exposes test accounts, scenario presets, magic
 | `LIMIT_EXCEEDED_CUSTOMER_CEILING` | INITIATE/SUBMIT | HTTP 200 status FAILED with LIMIT_EXCEEDED. |
 | `WRONG_OTP_RETRYABLE` | SUBMIT | HTTP 200 AWAITING_CUSTOMER with WRONG_OTP; retryable while attempts remain. |
 | `HTTP_500_GATEWAY_FAULT` | any | HTTP 500 (or 503 for outage source) gateway fault. |
-| `TIMEOUT_HANG_ABOVE_STEP_TTL` | any | Hangs 20 s then returns HTTP 504 gateway timeout. |
+| `TIMEOUT_HANG_ABOVE_STEP_TTL` | any | Hangs for the configured timeout_hang_ms window (default 20 s) then returns HTTP 504 gateway timeout; the injected outcome is UNKNOWN if the caller times out first. |
 | `SOCKET_RESET_MID_STREAM` | any | Aborts the TCP connection mid-stream (no HTTP response; 499 in-process marker). |
 | `MALFORMED_OR_UNMAPPED_200_BODY` | any | HTTP 200 malformed/unmapped body so the caller cannot trust the response. |
 | `RATE_LIMIT_HTTP_429` | any | HTTP 429 rate limited. |

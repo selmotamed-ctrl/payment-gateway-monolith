@@ -2808,7 +2808,20 @@ CREATE TABLE public.adjustments (
     external_dispute_ref text,
     provider_refund_ref text,
     state public."AdjustmentState" DEFAULT 'DRAFT'::public."AdjustmentState" NOT NULL,
-    journal_entry_id uuid
+    journal_entry_id uuid,
+    provider_operation_state text,
+    provider_idempotency_key text,
+    client_idempotency_key text,
+    client_request_hash text,
+    provider_attempted_at timestamp with time zone,
+    provider_confirmed_at timestamp with time zone,
+    provider_error text,
+    provider_response_json jsonb,
+    operation_attempts integer DEFAULT 0 NOT NULL,
+    next_reconcile_at timestamp with time zone,
+    operation_source text,
+    CONSTRAINT adjustments_operation_attempts_check CHECK ((operation_attempts >= 0)),
+    CONSTRAINT adjustments_provider_operation_state_check CHECK (((provider_operation_state IS NULL) OR (provider_operation_state = ANY (ARRAY['RESERVED'::text, 'DISPATCHING'::text, 'PROVIDER_CONFIRMED'::text, 'PROVIDER_REJECTED'::text, 'AMBIGUOUS'::text, 'RECONCILIATION_REQUIRED'::text, 'FINALIZED'::text, 'FAILED'::text]))))
 );
 
 --
@@ -8219,13 +8232,13 @@ ALTER TABLE ONLY public.journal_lines ATTACH PARTITION public.journal_lines_defa
 -- Name: journal_lines_v2_2026_12; Type: TABLE ATTACH; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.journal_lines_v2 ATTACH PARTITION public.journal_lines_v2_2026_12 FOR VALUES FROM ('2026-12-01 00:00:00+00') TO ('2027-01-01 00:00:00+00');
+ALTER TABLE ONLY public.journal_lines_v2 ATTACH PARTITION public.journal_lines_v2_2026_12 FOR VALUES FROM ('2026-12-01 02:00:00+02') TO ('2027-01-01 02:00:00+02');
 
 --
 -- Name: journal_lines_v2_2027_01; Type: TABLE ATTACH; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.journal_lines_v2 ATTACH PARTITION public.journal_lines_v2_2027_01 FOR VALUES FROM ('2027-01-01 00:00:00+00') TO ('2027-02-01 00:00:00+00');
+ALTER TABLE ONLY public.journal_lines_v2 ATTACH PARTITION public.journal_lines_v2_2027_01 FOR VALUES FROM ('2027-01-01 02:00:00+02') TO ('2027-02-01 02:00:00+02');
 
 --
 -- Name: journal_lines_v2_default; Type: TABLE ATTACH; Schema: public; Owner: -
@@ -10162,6 +10175,24 @@ CREATE UNIQUE INDEX adjustments_dispute_id_key ON public.adjustments USING btree
 --
 
 CREATE UNIQUE INDEX adjustments_journal_entry_id_key ON public.adjustments USING btree (journal_entry_id);
+
+--
+-- Name: adjustments_provider_idempotency_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX adjustments_provider_idempotency_key ON public.adjustments USING btree (provider_idempotency_key) WHERE (provider_idempotency_key IS NOT NULL);
+
+--
+-- Name: adjustments_sandbox_client_idempotency_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX adjustments_sandbox_client_idempotency_key ON public.adjustments USING btree (source_attempt_id, client_idempotency_key) WHERE ((client_idempotency_key IS NOT NULL) AND (type = 'REFUND'::public."AdjustmentType"));
+
+--
+-- Name: adjustments_sandbox_operation_recovery; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX adjustments_sandbox_operation_recovery ON public.adjustments USING btree (next_reconcile_at, updated_at) WHERE (provider_operation_state = ANY (ARRAY['RESERVED'::text, 'DISPATCHING'::text, 'PROVIDER_CONFIRMED'::text, 'AMBIGUOUS'::text, 'RECONCILIATION_REQUIRED'::text]));
 
 --
 -- Name: adjustments_source_attempt_id_idx; Type: INDEX; Schema: public; Owner: -

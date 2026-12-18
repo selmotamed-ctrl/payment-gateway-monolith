@@ -44,19 +44,19 @@
   },
   "capabilities": {
     "collectionModes": [
-      "REDIRECT",
-      "EMBEDDED"
+      "EMBEDDED",
+      "REDIRECT"
     ],
     "collectionModeDetails": [
-      {
-        "mode": "REDIRECT",
-        "description": "Payer is redirected to the provider hosted checkout page and returns to the merchant.",
-        "customerAction": "Complete payment on the provider's hosted page."
-      },
       {
         "mode": "EMBEDDED",
         "description": "Provider widget/lightbox/iframe opens over the checkout page; card data stays in the provider frame.",
         "customerAction": "Enter card details in the embedded provider frame."
+      },
+      {
+        "mode": "REDIRECT",
+        "description": "Payer is redirected to the provider hosted checkout page and returns to the merchant.",
+        "customerAction": "Complete payment on the provider's hosted page."
       }
     ],
     "operations": {
@@ -214,7 +214,7 @@
       "endpointIds": [
         "reversal"
       ],
-      "description": "Reverses or resolves a dispute/chargeback with chargeback-ledger semantics."
+      "description": "Records an emulated dispute/chargeback or its reversal outcome (RESERVED operations do not post a real ledger in the emulator)."
     },
     {
       "id": "settlement",
@@ -265,9 +265,9 @@
         "signature": null,
         "mtls": null,
         "rotation": {
-          "issue": "POST /control/v1/credentials/mpgs/issue",
-          "rotate": "POST /control/v1/credentials/mpgs/rotate",
-          "revoke": "POST /control/v1/credentials/mpgs/revoke",
+          "issue": "POST /control/credentials",
+          "rotate": "POST /control/credentials/{credentialId}/rotate",
+          "revoke": "POST /control/credentials/{credentialId}/revoke",
           "scopes": [
             "provider:pay",
             "provider:refund",
@@ -293,9 +293,9 @@
       ]
     },
     "rotation": {
-      "issue": "POST /control/v1/credentials/mpgs/issue",
-      "rotate": "POST /control/v1/credentials/mpgs/rotate",
-      "revoke": "POST /control/v1/credentials/mpgs/revoke",
+      "issue": "POST /control/credentials",
+      "rotate": "POST /control/credentials/{credentialId}/rotate",
+      "revoke": "POST /control/credentials/{credentialId}/revoke",
       "scopes": [
         "provider:pay",
         "provider:refund",
@@ -445,6 +445,12 @@
         "to": "REFUNDED",
         "trigger": "REFUND",
         "guard": "full refund of captured amount"
+      },
+      {
+        "from": "PARTIALLY_REFUNDED",
+        "to": "PARTIALLY_REFUNDED",
+        "trigger": "REFUND",
+        "guard": "additional partial refund while remaining captured amount stays positive"
       },
       {
         "from": "CAPTURED",
@@ -2052,7 +2058,7 @@
       "method": "POST",
       "path": "/reversal",
       "summary": "Reverse or answer a chargeback/dispute",
-      "description": "Reverse or answer a chargeback/dispute. Contract endpoint for MPGS (Visa/Mastercard).",
+      "description": "Open an emulated dispute (action DISPUTE) or record/answer a reversal; amount limits a partial reversal.",
       "contentTypes": [
         "application/json"
       ],
@@ -2849,7 +2855,7 @@
         "inputType": "otp",
         "effect": "TIMEOUT_HANG_ABOVE_STEP_TTL",
         "phase": "SUBMIT",
-        "description": "Magic OTP 408408 -> timeout hang above step TTL."
+        "description": "Magic input 408408 -> simulated timeout hang for the configured hang window (HTTP 504 on completion)."
       },
       {
         "input": "9901",
@@ -2877,7 +2883,7 @@
         "inputType": "phone_suffix",
         "effect": "TIMEOUT_HANG_ABOVE_STEP_TTL",
         "phase": "SUBMIT",
-        "description": "Phone ending 9906 -> timeout hang above step TTL."
+        "description": "Magic input 9906 -> simulated timeout hang for the configured hang window (HTTP 504 on completion)."
       },
       {
         "input": "9907",
@@ -2911,7 +2917,7 @@
       {
         "mode": "TIMEOUT_HANG_ABOVE_STEP_TTL",
         "phase": "any",
-        "description": "Hangs 20 s then returns HTTP 504 gateway timeout."
+        "description": "Hangs for the configured timeout_hang_ms window (default 20 s) then returns HTTP 504 gateway timeout; the injected outcome is UNKNOWN if the caller times out first."
       },
       {
         "mode": "SOCKET_RESET_MID_STREAM",
@@ -3213,7 +3219,7 @@
         "REFUNDED": "REFUNDED",
         "PARTIALLY_REFUNDED": "PARTIALLY_REFUNDED"
       },
-      "statementSchedule": "on-demand API and generated artifacts; scheduled fetch/poll metadata exposed to reconciliation workers"
+      "statementSchedule": "on-demand statement endpoint and generated artifacts only; no scheduled fetch/poll metadata or automatic provider polling is implemented by the emulator"
     }
   },
   "errors": {

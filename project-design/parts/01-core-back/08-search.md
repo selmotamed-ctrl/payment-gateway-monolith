@@ -3,7 +3,7 @@ id: core.search
 title: Global Search
 status: partial
 confidence: high
-last_verified: 2026-12-17
+last_verified: 2026-12-18
 verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/crates/pg-search/src/**
@@ -29,7 +29,7 @@ gaps:
   - The palette sends only query and limit; the All/Records/Pages/Guide tabs are client-side.
   - There is no deep-search concurrent-load benchmark; the 2026-12-12 V5 check measured single-client latency on a 520,000-attempt disposable database.
   - Search results now carry provider identity metadata (provider source/environment/family/provenance) on payment attempts, gateways, routes and credential sets, and `providerFamily` is searchable for gateways/attempts; provider source/environment are displayed as subtitle/meta rather than a dedicated provider filter.
-  - Schema 53 / 82 migrations adds object-storage plane isolation (migration 81) and crypto-profile tolerance (migration 82); search queries/route inventory remain at 672 routes and targeted provider tests pass on scratch PostgreSQL; the integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored).
+  - Schema 54 / 83 migrations adds object-storage plane isolation (migration 81), crypto-profile tolerance (migration 82) and durable Sandbox refund operations (migration 83); search queries/route inventory remain at 672 routes and targeted provider tests pass on scratch PostgreSQL; the integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored).
 ---
 
 # Global Search

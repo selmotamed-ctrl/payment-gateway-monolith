@@ -473,6 +473,19 @@ async fn serve() -> std::io::Result<()> {
     // own thread, and only started when `METRICS_BIND` is set.
     let metrics_registry = Arc::new(HttpMetricsRegistry::new("pg_core"));
     register_core_gauges(&metrics_registry, &state);
+    let foundation_gauges = Arc::new(core_rs::metrics_gauges::FoundationGauges::default());
+    let mut metrics_gauges_task: Option<tokio::task::JoinHandle<()>> = None;
+    if metrics_bind.is_some() {
+        // Populate the database-backed alert gauges before the listener can serve a scrape, then
+        // keep them fresh off the scrape path.
+        foundation_gauges.refresh(&state).await;
+        let collector = Arc::clone(&foundation_gauges);
+        metrics_registry.register_gauge_collector(move || collector.samples());
+        metrics_gauges_task = Some(core_rs::metrics_gauges::spawn_refresh_task(
+            Arc::clone(&state),
+            Arc::clone(&foundation_gauges),
+        ));
+    }
     let metrics_server = start_metrics_listener(metrics_bind.as_deref(), &metrics_registry)?;
     if metrics_server.is_some() {
         core_rs::http::install_http_metrics(Arc::clone(&metrics_registry));
@@ -581,6 +594,9 @@ async fn serve() -> std::io::Result<()> {
     };
     // Best-effort: stop the metrics listener thread and release its loopback port. A scrape in
     // flight is allowed to finish (the loop handles one connection at a time).
+    if let Some(task) = metrics_gauges_task {
+        task.abort();
+    }
     if let Some(metrics) = metrics_server {
         metrics.shutdown();
     }

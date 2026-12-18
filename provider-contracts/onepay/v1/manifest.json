@@ -34,7 +34,8 @@
       "collectionModes": [
         "QR_DISPLAY",
         "PAY_CODE",
-        "OTP_PULL"
+        "OTP_PULL",
+        "HYBRID"
       ],
       "aliases": [
         "onepay"
@@ -43,17 +44,12 @@
   },
   "capabilities": {
     "collectionModes": [
-      "OTP_PULL",
       "QR_DISPLAY",
       "PAY_CODE",
+      "OTP_PULL",
       "HYBRID"
     ],
     "collectionModeDetails": [
-      {
-        "mode": "OTP_PULL",
-        "description": "Provider sends an SMS OTP; the payer enters it on the checkout page.",
-        "customerAction": "Read the OTP on the registered phone and submit it."
-      },
       {
         "mode": "QR_DISPLAY",
         "description": "Checkout shows an EMVCo-style QR payload for the payer's bank/wallet app.",
@@ -63,6 +59,11 @@
         "mode": "PAY_CODE",
         "description": "Checkout shows a short numeric pay code for the payer's wallet app or SMS/USSD.",
         "customerAction": "Enter/send the pay code in the wallet app."
+      },
+      {
+        "mode": "OTP_PULL",
+        "description": "Provider sends an SMS OTP; the payer enters it on the checkout page.",
+        "customerAction": "Read the OTP on the registered phone and submit it."
       },
       {
         "mode": "HYBRID",
@@ -225,7 +226,7 @@
       "endpointIds": [
         "reversal"
       ],
-      "description": "Reverses or resolves a dispute/chargeback with chargeback-ledger semantics."
+      "description": "Records an emulated dispute/chargeback or its reversal outcome (RESERVED operations do not post a real ledger in the emulator)."
     },
     {
       "id": "settlement",
@@ -264,7 +265,7 @@
           }
         ],
         "headers": [],
-        "description": "Mutual TLS client-certificate authentication. The emulator validates the certificate chain and subject before any state mutation.",
+        "description": "Mutual TLS client-certificate authentication. The emulator pins the SHA-256 fingerprint of the presented client certificate to the issued credential (a per-issuance self-signed certificate); it does not validate an external CA chain. Authentication runs before any state mutation.",
         "tokenEndpoint": null,
         "signature": null,
         "mtls": {
@@ -272,19 +273,19 @@
           "tlsVersion": "TLS1.3",
           "clientCertificateField": "client_certificate",
           "privateKeyField": "private_key",
-          "trustedCa": "provider internal CA",
+          "trustedCa": "pinned per-credential SHA-256 certificate fingerprint (no external CA chain validation)",
           "rejectUnknownCa": true
         },
         "rotation": {
-          "issue": "POST /control/v1/credentials/onepay/issue",
-          "rotate": "POST /control/v1/credentials/onepay/rotate",
-          "revoke": "POST /control/v1/credentials/onepay/revoke",
+          "issue": "POST /control/credentials",
+          "rotate": "POST /control/credentials/{credentialId}/rotate",
+          "revoke": "POST /control/credentials/{credentialId}/revoke",
           "scopes": [
             "provider:pay",
             "provider:refund",
             "provider:status"
           ],
-          "notes": "Client certificates and private keys are sealed at rest, delivered only through credentials, and rotated with an overlap window."
+          "notes": "Each credential issuance generates a fresh self-signed client certificate and private key returned once; only the certificate SHA-256 fingerprint is stored and pinned. Rotating issues a new certificate pair and overlap metadata while the revoked credential's fingerprint is no longer accepted after rotation overlap."
         }
       }
     ],
@@ -304,9 +305,9 @@
       ]
     },
     "rotation": {
-      "issue": "POST /control/v1/credentials/onepay/issue",
-      "rotate": "POST /control/v1/credentials/onepay/rotate",
-      "revoke": "POST /control/v1/credentials/onepay/revoke",
+      "issue": "POST /control/credentials",
+      "rotate": "POST /control/credentials/{credentialId}/rotate",
+      "revoke": "POST /control/credentials/{credentialId}/revoke",
       "scopes": [
         "provider:pay",
         "provider:refund",
@@ -456,6 +457,12 @@
         "to": "REFUNDED",
         "trigger": "REFUND",
         "guard": "full refund of captured amount"
+      },
+      {
+        "from": "PARTIALLY_REFUNDED",
+        "to": "PARTIALLY_REFUNDED",
+        "trigger": "REFUND",
+        "guard": "additional partial refund while remaining captured amount stays positive"
       },
       {
         "from": "CAPTURED",
@@ -2294,7 +2301,7 @@
       "method": "POST",
       "path": "/reversal",
       "summary": "Reverse or answer a chargeback/dispute",
-      "description": "Reverse or answer a chargeback/dispute. Contract endpoint for OnePay.",
+      "description": "Open an emulated dispute (action DISPUTE) or record/answer a reversal; amount limits a partial reversal.",
       "contentTypes": [
         "application/json"
       ],
@@ -3070,7 +3077,7 @@
         "inputType": "otp",
         "effect": "TIMEOUT_HANG_ABOVE_STEP_TTL",
         "phase": "SUBMIT",
-        "description": "Magic OTP 408408 -> timeout hang above step TTL."
+        "description": "Magic input 408408 -> simulated timeout hang for the configured hang window (HTTP 504 on completion)."
       },
       {
         "input": "9901",
@@ -3098,7 +3105,7 @@
         "inputType": "phone_suffix",
         "effect": "TIMEOUT_HANG_ABOVE_STEP_TTL",
         "phase": "SUBMIT",
-        "description": "Phone ending 9906 -> timeout hang above step TTL."
+        "description": "Magic input 9906 -> simulated timeout hang for the configured hang window (HTTP 504 on completion)."
       },
       {
         "input": "9907",
@@ -3132,7 +3139,7 @@
       {
         "mode": "TIMEOUT_HANG_ABOVE_STEP_TTL",
         "phase": "any",
-        "description": "Hangs 20 s then returns HTTP 504 gateway timeout."
+        "description": "Hangs for the configured timeout_hang_ms window (default 20 s) then returns HTTP 504 gateway timeout; the injected outcome is UNKNOWN if the caller times out first."
       },
       {
         "mode": "SOCKET_RESET_MID_STREAM",
@@ -3441,7 +3448,7 @@
         "REFUNDED": "REFUNDED",
         "PARTIALLY_REFUNDED": "PARTIALLY_REFUNDED"
       },
-      "statementSchedule": "on-demand API and generated artifacts; scheduled fetch/poll metadata exposed to reconciliation workers"
+      "statementSchedule": "on-demand statement endpoint and generated artifacts only; no scheduled fetch/poll metadata or automatic provider polling is implemented by the emulator"
     }
   },
   "errors": {

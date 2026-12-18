@@ -694,9 +694,10 @@
       "defaultOtp": "123456",
       "otpLength": 6,
       "collectionModes": [
-        "REDIRECT",
         "OTP_PULL",
-        "EMBEDDED"
+        "REDIRECT",
+        "EMBEDDED",
+        "HYBRID"
       ],
       "aliases": [
         "dpay"

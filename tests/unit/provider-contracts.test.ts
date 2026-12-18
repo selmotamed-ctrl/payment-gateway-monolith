@@ -406,7 +406,7 @@ describe("provider contracts and generated documentation", () => {
 
     test("generated docs, OpenAPI 3.1, AsyncAPI 3.0 and the summary index are current and deterministic", () => {
         const expected = renderAll(manifests);
-        expect(expected.size).toBe(20 * 12 + 1);
+        expect(expected.size).toBe(20 * 16 + 1);
         const expectedAgain = renderAll(manifests);
         expect([...expected.keys()]).toEqual([...expectedAgain.keys()]);
         for (const [path, content] of expected) {

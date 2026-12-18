@@ -3,8 +3,8 @@ id: fake-rails.protocol
 title: Fake Rails Protocol Matrix
 status: partial
 confidence: high
-last_verified: 2026-12-17
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-18
+verified_against: round3-remediation-2026-12-18
 code:
   - backend-rs/bins/fake-rails-rs/src/rails.rs
   - backend-rs/bins/fake-rails-rs/src/chaos.rs
@@ -31,9 +31,9 @@ tests:
   - tests/unit/provider-contracts.test.ts
 gaps:
   - Manifests are compiled into embedded Rust runtime tables by `scripts/provider-contracts/runtime.ts` (`contracts.rs`/`contracts_data.rs`) rather than read from files at startup; a manifest edit requires regenerating the runtime tables and rerunning `scripts/provider-contracts/build.ts --check`. Tests cover routing, auth families, request validation/error catalogue, canonical responses, expected-status atomic transitions, OTP/hold/partial capture/clearing/reversal/dispute states, idempotency, statements (csv/json/xlsx) and webhook signing profiles (incl. RSA `evo_pay`).
-  - `tests/provider_conformance.rs` (11 pass) executes every endpoint of all 20 manifests through `/providers/{provider}/v1/*` plus gateway/alias health probes; runtime signing uses derived per-credential HMAC secrets and runtime RSA public/private keys (`webhookSecret`/`webhookPublicKey` in issue/rotate responses), null-field/UTF-16 canonicalization matches core, and the fixture revision is `2026-12-17.2`. It proves resolution/availability/handler mapping, while external official-provider certification is `BLOCKED_EXTERNAL` (no external credentials/hosts) and live-stack E2E/browser journeys are unrecorded.
+  - `tests/provider_conformance.rs` (12 pass) executes every endpoint of all 20 manifests through `/providers/{provider}/v1/*` plus gateway/alias health probes; runtime signing uses derived per-credential HMAC secrets and runtime RSA public/private keys (`webhookSecret`/`webhookPublicKey` in issue/rotate responses), null-field/UTF-16 canonicalization matches core, and the fixture revision is `2026-12-17.2`. It proves resolution/availability/handler mapping, while external official-provider certification is `BLOCKED_EXTERNAL` (no external credentials/hosts) and live-stack E2E/browser journeys are unrecorded.
   - The optional XLSX statement/format parser remains unavailable by documented decision; CSV/MT940/CAMT.053 parsing is strict and statement generation supports CSV/JSON/XLSX negotiation with cursor/totals/checksum headers.
-  - Provider contract docs remain English with Arabic portal chrome/glossary/learning content by decision (OD-11).
+  - Provider contract docs include generated Arabic overview, quick-start, authentication and errors for all 20 providers; endpoint/lifecycle/webhook/reconciliation/examples manuals remain English.
 ---
 
 # Fake Rails Protocol Matrix
@@ -101,7 +101,7 @@ build time and fail closed on unknown provider/endpoint/auth descriptors. `/prov
 is mounted as a provider-shaped alias of the rail handlers; `/control/providers` plus
 `/control/providers/:code[/openapi.json|asyncapi.json|docs]` expose descriptor-derived views (the
 generated AsyncAPI 3.0/OpenAPI 3.1 files under `docs/providers/` remain the canonical published
-specs). `tests/provider_conformance.rs` (11 pass) loads all 20 manifests, resolves every endpoint
+specs). `tests/provider_conformance.rs` (12 pass) loads all 20 manifests, resolves every endpoint
 to a mounted handler (including canonical endpoint aliases and generic `/credential/check`,
 `/pre-initiate`, `/reversal[/:ref]` operations) and calls every endpoint through
 `/providers/{provider}/v1/*` plus all runtime gateway/alias health probes, asserting no
@@ -175,17 +175,18 @@ MobiCash canonical `POST /payment` plus legacy `POST /open` / `POST /qr`).
 See the frontmatter gaps: runtime descriptors are generated into embedded Rust at build time
 (regenerating the tables is required for manifest changes); external official-provider
 certification is `BLOCKED_EXTERNAL`; live-stack E2E/browser journeys are unrecorded; optional
-XLSX statement parsing is unavailable by decision. The black-box conformance suite covers every
-manifest endpoint's routing/auth/availability and controlled tests cover lifecycle/accounting,
-while live official-provider endpoints cannot be exercised here.
+XLSX statement parsing is unavailable by decision (admin statement-source UI/API reject it). The
+black-box conformance suite covers every manifest endpoint's routing/auth/availability and
+controlled tests cover lifecycle/accounting/partial reversals/disputes, while live
+official-provider endpoints cannot be exercised here.
 
 ## 4. Verification and change history
 
-- `bun scripts/provider-contracts/build.ts --check` (20 manifests, 241 generated files);
+- `bun scripts/provider-contracts/build.ts --check` (20 manifests, 321 generated files including four Arabic manuals per provider);
   `tests/unit/provider-contracts.test.ts` (manifest schema, internal references, 20-descriptor
   coverage, blueprint coverage, generated docs/OpenAPI/AsyncAPI drift).
-- `backend-rs/bins/fake-rails-rs/tests/http.rs` (46), `tests/postgres.rs` (12 real-PG), `tests/portal_postgres.rs` (1),
-  `tests/provider_conformance.rs` (11), `tests/golden_prng.rs` and inline module tests cover rail
+- `backend-rs/bins/fake-rails-rs/tests/http.rs` (47), `tests/postgres.rs` (12 real-PG), `tests/portal_postgres.rs` (1),
+  `tests/provider_conformance.rs` (12), `tests/golden_prng.rs` and inline module tests cover rail
   routing, all-20-manifest endpoint resolution/HTTP availability, PostgreSQL persistence,
   accounts/holds/refunds/clearing/reversal/dispute, statements, provider auth/lifecycle,
   idempotency and redaction. Integrated audit-closure workspace verification (2026-12-17):

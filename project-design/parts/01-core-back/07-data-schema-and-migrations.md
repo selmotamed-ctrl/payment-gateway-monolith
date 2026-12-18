@@ -3,7 +3,7 @@ id: core.data
 title: Data Schema and Migrations
 status: implemented
 confidence: high
-last_verified: 2026-12-17
+last_verified: 2026-12-18
 verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/db/migrations/**
@@ -41,13 +41,13 @@ tests:
   - tests/unit/migrations-contracts.test.ts
 gaps:
   - The migration history is forward-only; there are no down migrations. Recovery is restore/PITR or a new forward migration.
-  - Schema 53 is the current version constant (window `[51,53]`), with 82 migrations, 158 models/tables, 133 enums and 544 fingerprinted SQL-only objects regenerated for the provider-identity/plane-policy, object-storage plane-isolation and crypto-profile tolerance migrations.
+  - Schema 54 is the current version constant (window `[51,54]`), with 83 migrations, 158 models/tables, 133 enums and 544 fingerprinted SQL-only objects regenerated for the provider-identity/plane-policy, object-storage plane-isolation, crypto-profile tolerance and Sandbox refund operation migrations.
   - Migration `20261217090000_provider_identity_and_plane_policy` performs a destructive cleanup/backfill for pre-existing development databases: it deletes non-plane `gateway_environments`/`gateway_auth`/`credential_sets` rows, backfills classification from URLs/plane heuristics, and fails with `PROVIDER_POLICY_VIOLATION` on a Live database containing legacy Fake Rails gateways without testing-server flags. Fresh provisioning/reseed is the supported upgrade path for legacy dev data; a reviewed production-shaped data migration is not implemented.
   - `20261217120000_object_storage_plane_isolation` adds execution-plane columns/defaults/fence triggers and GC claim recovery to `storage_objects`/`storage_object_locks`/`storage_object_access_logs` and safely backfills populated `storage_object_access_logs` with trigger disable/re-enable plus dynamic plane defaults before dropping defaults; pre-schema-52 blobs on disk need the documented vault rebuild/copy procedure because legacy rows lack plane namespaces.
   - `20261217130000_crypto_profile_tolerance_seconds` adds `crypto_profiles.tolerance_seconds INTEGER NOT NULL DEFAULT 300` with a 0–86400 check constraint.
   - Legacy tables use `timestamp(3)` without time zone; new/Evolution tables use `timestamptz(3)`. `core-rs schema list-naive-timestamps` reports the remaining naive columns by relation size.
   - The SQL-only allowlist fingerprints the reviewed objects (544; exact list in `db/sql-only-objects.allowlist.json`); a changed definition with the same name is detected only when the fingerprint changes, not by a semantic diff.
-  - The generated metadata/codegen is a parity bridge; there is no runtime Prisma client. Fake Rails has its own separate PostgreSQL schema (`fake-rails-rs/migrations/postgres/0001_init.sql` + `0002_portal_sessions.sql`, LATEST_POSTGRES_VERSION=2; SQLite dev schema version 7) outside the core migration history.
+  - The generated metadata/codegen is a parity bridge; there is no runtime Prisma client. Fake Rails has its own separate PostgreSQL schema (`fake-rails-rs/migrations/postgres/0001_init.sql` through `0004_portal_security_lifecycle.sql`, LATEST_POSTGRES_VERSION=4; SQLite dev schema version 9) outside the core migration history.
 ---
 
 # Data Schema and Migrations
@@ -58,8 +58,8 @@ This part owns the PostgreSQL 18 relational model, the committed migration histo
 
 As-built:
 
-- **schema version 53** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
-- **82 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
+- **schema version 54** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
+- **83 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
 - **158 tables/metadata entries** and **133 enums** (generated metadata and catalog agree);
 - **544 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express; current count is regenerated in `sql-only-objects.allowlist.json`).
 
@@ -104,7 +104,7 @@ There is no runtime Prisma schema/client. The source of truth is the SQL migrati
 - a missing table/row is refused, not treated as empty;
 - migrations run before a deploy starts the new binary; the seeders also call `ensure_schema_version`.
 
-Later migrations added objects inside the 48 window, then schema-49 access roles, schema-50 additions, schema 51 (`20261217090000_provider_identity_and_plane_policy` adds explicit provider classification/immutability/plane-policy triggers, owner-only `system_execution_plane`, unconditional fences, channel execution-plane binding and attempt/wire-log/route snapshots and sets `schema_versions.version = 51`; `20261217091000_provider_identity_indexes` adds the supporting indexes) schema 52 (`20261217120000_object_storage_plane_isolation` adds `execution_plane` columns/defaults/immutable fence triggers and GC claim recovery to the object-storage control-plane tables and sets `schema_versions.version = 52`) and schema 53 (`20261217130000_crypto_profile_tolerance_seconds` adds `crypto_profiles.tolerance_seconds` with default 300 and a 0–86400 check; see §3.3 phase table).
+Later migrations added objects inside the 48 window, then schema-49 access roles, schema-50 additions, schema 51 (`20261217090000_provider_identity_and_plane_policy` adds explicit provider classification/immutability/plane-policy triggers, owner-only `system_execution_plane`, unconditional fences, channel execution-plane binding and attempt/wire-log/route snapshots and sets `schema_versions.version = 51`; `20261217091000_provider_identity_indexes` adds the supporting indexes) schema 52 (`20261217120000_object_storage_plane_isolation` adds `execution_plane` columns/defaults/immutable fence triggers and GC claim recovery to the object-storage control-plane tables and sets `schema_versions.version = 52`) schema 53 (`20261217130000_crypto_profile_tolerance_seconds` adds `crypto_profiles.tolerance_seconds` with default 300 and a 0–86400 check) and schema 54 (`20261218100000_sandbox_refund_operations` adds durable Sandbox refund operation columns/checks and concurrent indexes on `adjustments`; see §3.3 phase table).
 
 ### 3.3 Migration history in phases
 
@@ -126,6 +126,7 @@ The history is generated in the migration catalog; the phases are:
 | System finalization | `20261202090000_system_finalization_checkout_and_logs`, `20261202100000_gateway_wire_logs`, `20261203090000_system_finalization_runtime`, `20261203100000_finalization_followups` | client action/OTP resend, `gateway_wire_logs` + corrected report lineage, inbound dedupe/webhook attempts/refresh MFA/wire-log index |
 | Campaign v2 hot paths (schema 48) | `20261207010000_r1_ledger_shards_trigger_hot_indexes` … `20261207080000_r9_outbox_autovacuum_and_index`, `20261207120000_v2_r1_created_keyset_index`, `20261207121000_v2_r1_merchant_read_indexes`, `20261207122000_v2_r1_search_recency_indexes` | ledger/shard trigger + route/AML/reporting-rules indexes, outbox autovacuum; `payment_attempts (created_at DESC, id DESC)` for the admin list/search recency window, `payment_attempts (merchant_id, rail_id)` and `adjustments (source_attempt_id)`, ordered-scan indexes for the secondary search providers; index-only 20k search window (covering index, replaces the plain created/id index); grace-expiry partial index; unused `created_at_tz` index dropped |
 | Access roles & schema 49 | `20261209120000_approval_single_open_subject`, `20261210000000_access_roles_and_direct_authorities`, `20261210010000_schema_version_49` | single-open-approval integrity index (schema 48); `access_roles`, `access_role_authorities`, `user_access_roles`, `users.{direct,denied}_authorities` + lossless backfill; forward `schema_versions.version = 49` bump |
+| Sandbox refund operations (schema 54) | `20261218100000_sandbox_refund_operations` | durable provider intent/evidence/reconciliation columns and concurrent unique/recovery indexes on `adjustments` |
 | Provider identity & plane policy (schema 51) | `20261217090000_provider_identity_and_plane_policy`, `20261217091000_provider_identity_indexes` | `ProviderSource`/`ProviderEnvironment` enums, gateway classification columns/check/immutability, `confirmation_channels.execution_plane`, attempt/wire-log/route snapshots, unconditional plane fences, owner-maintained `system_execution_plane`, backfill/cleanup and provider indexes |
 | Object storage plane isolation (schema 52) | `20261217120000_object_storage_plane_isolation` | `execution_plane` columns/defaults/immutable triggers on `storage_objects`, `storage_object_locks` and `storage_object_access_logs`; plane-aware indexes; GC claim-recovery lease; populated access-log backfill with trigger scoping; `schema_versions.version = 52` |
 | Crypto profile tolerance (schema 53) | `20261217130000_crypto_profile_tolerance_seconds` | `crypto_profiles.tolerance_seconds INTEGER NOT NULL DEFAULT 300` + 0–86400 check; `schema_versions.version = 53` |
@@ -240,7 +241,7 @@ To add a migration:
 
 ### Deployment
 
-Fresh install: `migrate deploy` runs the 82 migrations in order, then `seed base`; the Sandbox plane additionally runs `seed sandbox-providers` (wired in `pgctl up` and both local launchers; see `05-sandbox-execution-plane.md`). Fake Rails maintains its own PostgreSQL schema (`fake-rails-rs db migrate`, schema version 1) in a dedicated database/role. Update: `migrate status --check` → pre-migration dump (deploy) → `migrate deploy` → new binary passes the boot gate. A managed database must provision the runtime/append-only roles and RLS policies itself; the migration reports a notice when `CREATE ROLE` is forbidden.
+Fresh install: `migrate deploy` runs the 83 migrations in order, then `seed base`; the Sandbox plane additionally runs `seed sandbox-providers` (wired in `pgctl up` and both local launchers; see `05-sandbox-execution-plane.md`). Fake Rails maintains its own PostgreSQL schema (`fake-rails-rs db migrate`, schema version 1) in a dedicated database/role. Update: `migrate status --check` → pre-migration dump (deploy) → `migrate deploy` → new binary passes the boot gate. A managed database must provision the runtime/append-only roles and RLS policies itself; the migration reports a notice when `CREATE ROLE` is forbidden.
 
 ## 6. Operational usage
 
@@ -270,7 +271,7 @@ Fresh install: `migrate deploy` runs the 82 migrations in order, then `seed base
 
 ### Implemented
 
-- Schema 53 with 82 migrations and the schema boot gate.
+- Schema 54 with 83 migrations and the schema boot gate.
 - 158 tables/metadata entries and 133 enums.
 - Prisma-compatible migrator, checksums, lock, rehearse, lint, resolve, reset.
 - SQL-only object fingerprints (544) and DDL snapshot/codegen gates.

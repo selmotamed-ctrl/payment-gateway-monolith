@@ -25,15 +25,15 @@ This package is the versioned provider contract for **Evo Pay** (إيفو باي
 | Versioned provider base path | `/providers/evo_pay/v1` |
 | Blueprint keys | `mpgs-evo-pay` |
 | Blueprint rail code | `evo_pay` |
-| Collection modes | `REDIRECT`, `PUSH_APPROVAL`, `QR_DISPLAY` |
+| Collection modes | `QR_DISPLAY`, `PUSH_APPROVAL`, `REDIRECT` |
 
 ### Collection modes
 
 | Mode | Meaning | Customer action |
 | :--- | :--- | :--- |
-| `REDIRECT` | Payer is redirected to the provider hosted checkout page and returns to the merchant. | Complete payment on the provider's hosted page. |
-| `PUSH_APPROVAL` | Provider sends a push notification/wallet approval request to the payer's device. | Tap approve/decline in the wallet app (simulated in the tester portal). |
 | `QR_DISPLAY` | Checkout shows an EMVCo-style QR payload for the payer's bank/wallet app. | Scan the QR code with a wallet/bank app. |
+| `PUSH_APPROVAL` | Provider sends a push notification/wallet approval request to the payer's device. | Tap approve/decline in the wallet app (simulated in the tester portal). |
+| `REDIRECT` | Payer is redirected to the provider hosted checkout page and returns to the merchant. | Complete payment on the provider's hosted page. |
 
 ### Capability flags
 
@@ -116,12 +116,13 @@ This package is the versioned provider contract for **Evo Pay** (إيفو باي
 - [Changelog](changelog.md)
 - [OpenAPI 3.1](openapi.json)
 - [AsyncAPI 3.0](asyncapi.json)
+- [العربية (Arabic)](ar/README.md)
 
 ## Generated outputs
 
 All files in this directory are generated from the manifest. Do not edit them by hand.
 
-- Human manual: [Authentication](authentication.md), [Endpoints](endpoints.md), [Lifecycle & FSM](lifecycle.md), [Webhooks](webhooks.md), [Errors](errors.md), [Testing & chaos](testing.md), [Reconciliation](reconciliation.md), [Examples](examples.md), [Changelog](changelog.md)
+- Human manual: [Authentication](authentication.md), [Endpoints](endpoints.md), [Lifecycle & FSM](lifecycle.md), [Webhooks](webhooks.md), [Errors](errors.md), [Testing & chaos](testing.md), [Reconciliation](reconciliation.md), [Examples](examples.md), [Changelog](changelog.md), [العربية (Arabic)](ar/README.md)
 - Machine-readable: [OpenAPI 3.1](openapi.json), [AsyncAPI 3.0](asyncapi.json)
 - Manifest: [manifest.json](../../../../provider-contracts/evo_pay/v1/manifest.json)
 

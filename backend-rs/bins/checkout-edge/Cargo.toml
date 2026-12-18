@@ -31,6 +31,7 @@ serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 pg-config.workspace = true
+pg-redis.workspace = true
 pg-http.workspace = true
 pg-mtls.workspace = true
 pg-edge.workspace = true

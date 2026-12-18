@@ -55,10 +55,6 @@ const PROVENANCE: &str = "EMULATOR_FIXTURE";
 const FIXTURE_REVISION_FALLBACK: &str = "2026-12-17.2";
 
 const EMULATOR_PROVIDERS: &str = include_str!("data/emulator/providers.json");
-const ONEPAY_CLIENT_CERT: &str = include_str!("data/emulator/onepay_client.crt");
-const ONEPAY_CLIENT_KEY: &str = include_str!("data/emulator/onepay_client.key");
-const NEOMPAY_CLIENT_CERT: &str = include_str!("data/emulator/neompay_client.crt");
-const NEOMPAY_CLIENT_KEY: &str = include_str!("data/emulator/neompay_client.key");
 
 /// The twenty provider manifests compiled into the seeder so contract metadata and webhook/auth
 /// profiles come from the canonical manifest rather than hand-copied constants.
@@ -237,6 +233,10 @@ pub struct IssuedEmulatorCredential {
     pub webhook_secret: String,
     /// Active RSA webhook signing public key PEM (RSA providers only).
     pub webhook_public_key: Option<String>,
+    /// Per-credential client certificate PEM issued by the emulator for `MUTUAL_TLS` providers.
+    pub client_certificate: Option<String>,
+    /// Matching private key PEM returned once at issue/rotate time and sealed in the core Vault.
+    pub private_key: Option<String>,
 }
 
 /// Injectable provider credential issuance + verification contract.
@@ -303,10 +303,37 @@ fn extra_provider_headers(
 impl EmulatorCredentialProvisioner for FakeRailsControlProvisioner {
     async fn issue(&self, provider: &str, label: &str) -> Result<IssuedEmulatorCredential, String> {
         let path = format!("/v1/providers/{provider}/credentials");
+        // Request the manifest's declared authentication scheme so MUTUAL_TLS providers receive a
+        // freshly generated per-deployment client certificate/private key instead of a generic
+        // API key credential.
+        let scheme = manifest_map()
+            .ok()
+            .and_then(|manifests| {
+                manifests
+                    .get(provider)
+                    .map(|(_, manifest)| manifest.clone())
+            })
+            .and_then(|manifest| {
+                manifest["auth"]["profiles"][0]["type"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .filter(|value| {
+                matches!(
+                    value.as_str(),
+                    "API_KEY"
+                        | "PERMANENT_TOKEN"
+                        | "BASIC"
+                        | "TOKEN_ENDPOINT"
+                        | "REQUEST_SIGNATURE"
+                        | "MUTUAL_TLS"
+                )
+            })
+            .unwrap_or_else(|| "API_KEY".to_owned());
         let body = json!({
             "provider": provider,
             "label": label,
-            "scheme": "API_KEY",
+            "scheme": scheme,
             "executionPlane": "SANDBOX",
             "plane": "SANDBOX"
         });
@@ -315,7 +342,15 @@ impl EmulatorCredentialProvisioner for FakeRailsControlProvisioner {
             .request_json("POST", &path, Some(&body))
             .await
             .map_err(|error| format!("{}: {}", error.code, error.message))?;
-        parse_issue_response(&response)
+        let issued = parse_issue_response(&response)?;
+        if scheme == "MUTUAL_TLS"
+            && (issued.client_certificate.is_none() || issued.private_key.is_none())
+        {
+            return Err(format!(
+                "Fake Rails credential response for {provider} is missing the generated clientCertificate/privateKey"
+            ));
+        }
+        Ok(issued)
     }
 
     async fn verify(
@@ -454,6 +489,21 @@ fn parse_issue_response(response: &Value) -> Result<IssuedEmulatorCredential, St
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
+    let client_certificate = response
+        .get("clientCertificate")
+        .or_else(|| response.get("certificate"))
+        .or_else(|| credential.get("clientCertificate"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let private_key = response
+        .get("privateKey")
+        .or_else(|| credential.get("privateKey"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
     Ok(IssuedEmulatorCredential {
         credential_id,
         key_id,
@@ -461,6 +511,8 @@ fn parse_issue_response(response: &Value) -> Result<IssuedEmulatorCredential, St
         token,
         webhook_secret,
         webhook_public_key,
+        client_certificate,
+        private_key,
     })
 }
 
@@ -673,10 +725,14 @@ fn push_entry(
     }
 }
 
-fn provider_cert_material(provider: &str) -> Option<(&'static str, &'static str)> {
-    match provider {
-        "onepay" => Some((ONEPAY_CLIENT_CERT, ONEPAY_CLIENT_KEY)),
-        "neompay" => Some((NEOMPAY_CLIENT_CERT, NEOMPAY_CLIENT_KEY)),
+fn provider_cert_material(issued: &IssuedEmulatorCredential) -> Option<(&str, &str)> {
+    match (
+        issued.client_certificate.as_deref(),
+        issued.private_key.as_deref(),
+    ) {
+        (Some(certificate), Some(key)) if !certificate.is_empty() && !key.is_empty() => {
+            Some((certificate, key))
+        }
         _ => None,
     }
 }
@@ -803,7 +859,7 @@ fn build_credential_entries(
         }
         "MUTUAL_TLS" => {
             add_common_secret(&mut entries);
-            if let Some((cert, key)) = provider_cert_material(provider) {
+            if let Some((cert, key)) = provider_cert_material(issued) {
                 push_entry(&mut entries, "certificate", cert, true);
                 push_entry(&mut entries, "cert", cert, true);
                 push_entry(&mut entries, "mtlsCert", cert, true);
@@ -976,6 +1032,98 @@ async fn rail_row_id(conn: &mut PgConnection, code: &str) -> Result<Option<Uuid>
         .await?)
 }
 
+/// Builds a bilingual checkout help-guide document for rails inserted by the Sandbox provider
+/// seed (OD/help coverage). Existing guides are preserved by `COALESCE`, so operators keep their
+/// edited copy.
+fn rail_help_guide(rail: &BlueprintRail) -> Value {
+    let required_ar: Vec<String> = rail
+        .fields
+        .iter()
+        .filter(|field| field.required && !field.label_ar.trim().is_empty())
+        .map(|field| field.label_ar.trim().to_owned())
+        .collect();
+    let required_en: Vec<String> = rail
+        .fields
+        .iter()
+        .filter(|field| field.required && !field.label_en.trim().is_empty())
+        .map(|field| field.label_en.trim().to_owned())
+        .collect();
+    let mut steps_ar = Vec::new();
+    if !rail.instructions_ar.trim().is_empty() {
+        steps_ar.push(rail.instructions_ar.trim().to_owned());
+    } else {
+        steps_ar.push(format!(
+            "املأ بيانات الدفع المطلوبة لاستخدام {}.",
+            rail.name_ar
+        ));
+    }
+    if !required_ar.is_empty() {
+        steps_ar.push(format!("أدخل الحقول المطلوبة: {}.", required_ar.join("، ")));
+    }
+    steps_ar.push("اضغط زر المتابعة وأكمل التأكيد كما يظهر على صفحة الدفع.".to_owned());
+    steps_ar.push("إذا طُلب رمز تحقق أو موافقة من التطبيق فأكملها خلال المهلة المعروضة.".to_owned());
+
+    let mut steps_en = Vec::new();
+    if !rail.instructions_en.trim().is_empty() {
+        steps_en.push(rail.instructions_en.trim().to_owned());
+    } else {
+        steps_en.push(format!(
+            "Enter the payment details required for {}.",
+            rail.name_en
+        ));
+    }
+    if !required_en.is_empty() {
+        steps_en.push(format!(
+            "Complete the required fields: {}.",
+            required_en.join(", ")
+        ));
+    }
+    steps_en
+        .push("Press continue and complete confirmation as shown on the checkout page.".to_owned());
+    steps_en.push(
+        "If an OTP or app approval is requested, finish it within the displayed timeout."
+            .to_owned(),
+    );
+
+    let prerequisites_ar = if required_ar.is_empty() {
+        vec!["رقم الهاتف أو حساب المزوّد النشط".to_owned()]
+    } else {
+        required_ar
+    };
+    let prerequisites_en = if required_en.is_empty() {
+        vec!["An active mobile number or provider account".to_owned()]
+    } else {
+        required_en
+    };
+
+    serde_json::json!({
+        "steps_ar": steps_ar,
+        "steps_en": steps_en,
+        "prerequisites_ar": prerequisites_ar,
+        "prerequisites_en": prerequisites_en,
+        "troubleshooting_ar": [
+            {
+                "q_ar": "فشلت عملية الدفع أو انتهت مهلتها",
+                "a_ar": "لا تعد الدفع قبل التحقق من حالة العملية؛ فإن ظهر خصم فتواصل مع الدعم مع رقم المرجع."
+            },
+            {
+                "q_ar": "رفض رمز التحقق",
+                "a_ar": "تحقق من الرمز المرسل إلى هاتفك وأعد إدخاله ضمن عدد المحاولات المسموح بها."
+            }
+        ],
+        "troubleshooting_en": [
+            {
+                "q_en": "The payment failed or timed out",
+                "a_en": "Do not pay again before checking the payment status; if you were charged, contact support with the payment reference."
+            },
+            {
+                "q_en": "The verification code was rejected",
+                "a_en": "Check the code sent to your phone and re-enter it within the allowed number of attempts."
+            }
+        ]
+    })
+}
+
 async fn seed_rail(
     conn: &mut PgConnection,
     blueprint: &BlueprintCatalogEntry,
@@ -994,6 +1142,7 @@ async fn seed_rail(
         &serde_json::to_value(&rail.sub_modes)
             .map_err(|error| SeedError::Data(format!("rail subModes: {error}")))?,
     )?;
+    let help_guide = json_text(&rail_help_guide(rail))?;
     let existing: Option<(Uuid, Option<String>)> =
         sqlx::query_as("SELECT id, metadata ->> 'fixtureRevision' FROM rails WHERE code = $1")
             .bind(&rail.code)
@@ -1016,6 +1165,7 @@ async fn seed_rail(
                      capabilities = $8::jsonb,
                      instructions_ar = $9,
                      instructions_en = $10,
+                     help_guide_json = COALESCE(help_guide_json, $12::jsonb),
                      metadata = $11::jsonb,
                      updated_at = now()
                    WHERE id = $1"#,
@@ -1031,6 +1181,7 @@ async fn seed_rail(
             .bind(&rail.instructions_ar)
             .bind(&rail.instructions_en)
             .bind(&metadata)
+            .bind(&help_guide)
             .execute(&mut *conn)
             .await?;
         }
@@ -1041,9 +1192,9 @@ async fn seed_rail(
             r#"INSERT INTO rails
                  (id, updated_at, code, name_ar, name_en, collection_mode, sub_modes, currency,
                   min_amount, max_amount, blocked, capabilities, instructions_ar, instructions_en,
-                  metadata)
+                  help_guide_json, metadata)
                VALUES ($1, now(), $2, $3, $4, $5::"CollectionMode", $6::jsonb, 'LYD',
-                       $7, $8, false, $9::jsonb, $10, $11, $12::jsonb)"#,
+                       $7, $8, false, $9::jsonb, $10, $11, $12::jsonb, $13::jsonb)"#,
         )
         .bind(id)
         .bind(&rail.code)
@@ -1056,6 +1207,7 @@ async fn seed_rail(
         .bind(capabilities)
         .bind(&rail.instructions_ar)
         .bind(&rail.instructions_en)
+        .bind(&help_guide)
         .bind(&metadata)
         .execute(&mut *conn)
         .await?;
@@ -2456,6 +2608,8 @@ mod tests {
             webhook_public_key: Some(
                 "-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----\n".to_owned(),
             ),
+            client_certificate: None,
+            private_key: None,
         };
         let entries = build_credential_entries("evo_pay", manifest, &issued, "rev");
         let keys: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
@@ -2470,8 +2624,51 @@ mod tests {
             .expect("publicKey entry");
         assert!(!public.is_secret);
         assert!(public.value.starts_with("-----BEGIN PUBLIC KEY-----"));
-        assert!(ONEPAY_CLIENT_CERT.contains("BEGIN CERTIFICATE"));
-        assert!(NEOMPAY_CLIENT_KEY.contains("BEGIN PRIVATE KEY"));
+    }
+
+    #[test]
+    fn mutual_tls_credentials_use_per_issuance_certificate_material() {
+        let manifests = manifest_map().expect("manifests");
+        let (_raw, manifest) = manifests.get("onepay").expect("onepay manifest");
+        let issued = IssuedEmulatorCredential {
+            credential_id: "cred-mtls".to_owned(),
+            key_id: "frk_mtls".to_owned(),
+            secret: "frs_secret".to_owned(),
+            token: "frk_mtls.frs_secret".to_owned(),
+            webhook_secret: "wh_secret".to_owned(),
+            webhook_public_key: None,
+            client_certificate: Some(
+                "-----BEGIN CERTIFICATE-----\nISSUED-ONCE\n-----END CERTIFICATE-----".to_owned(),
+            ),
+            private_key: Some(
+                "-----BEGIN PRIVATE KEY-----\nISSUED-ONCE\n-----END PRIVATE KEY-----".to_owned(),
+            ),
+        };
+        let entries = build_credential_entries("onepay", manifest, &issued, "rev");
+        for key in [
+            "certificate",
+            "client_certificate",
+            "privateKey",
+            "private_key",
+        ] {
+            let entry = entries
+                .iter()
+                .find(|entry| entry.key == key)
+                .unwrap_or_else(|| panic!("missing {key}"));
+            assert!(entry.is_secret, "{key} must be sealed");
+            assert!(
+                entry.value.contains("ISSUED-ONCE"),
+                "{key} uses issued material"
+            );
+        }
+        let absent = IssuedEmulatorCredential {
+            client_certificate: None,
+            private_key: None,
+            ..issued
+        };
+        let empty_entries = build_credential_entries("onepay", manifest, &absent, "rev");
+        assert!(empty_entries.iter().all(|entry| entry.key != "certificate"));
+        assert!(empty_entries.iter().all(|entry| entry.key != "privateKey"));
     }
 
     #[test]
@@ -2534,6 +2731,8 @@ mod tests {
             token: "frk_1.frs_secret".to_owned(),
             webhook_secret: "wh_derived".to_owned(),
             webhook_public_key: None,
+            client_certificate: None,
+            private_key: None,
         };
         let entries = build_credential_entries("edfali", manifest, &issued, "rev");
         let keys: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();

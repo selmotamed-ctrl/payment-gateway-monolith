@@ -6,7 +6,7 @@ Generated from: `edge.shared`, `edge.checkout`.
 
 ## Shared Core Upstream Client
 
-> Status: `implemented` · Last verified: 2026-12-17
+> Status: `implemented` · Last verified: 2026-12-18
 
 ## 1. Purpose and scope
 
@@ -326,7 +326,7 @@ Coverage:
 
 ## Checkout Edge BFF
 
-> Status: `partial` · Last verified: 2026-12-17
+> Status: `partial` · Last verified: 2026-12-18
 
 ## 1. Purpose and scope
 
@@ -566,4 +566,4 @@ The suites use a deterministic fake core and need no PostgreSQL/Redis; `scripts/
 - A retryable 502-504 `Live` body is capped at `max_response_bytes`; a core node or upstream
   returning an endless chunked body can no longer grow the edge without bound before failover.
 
-- 2026-12-17: Pay-summary provider/plane/test-mode/sandboxInspector capability fields (per-rail provider identity), server-gated inspector, and channel execution-plane enforcement relayed from core (edge route table unchanged in count); return handler falls back from Live to Sandbox only on `404 PAYMENT_ATTEMPT_NOT_FOUND` when a Sandbox pool exists; HS256/EdDSA session shape via shared `pg-edge`; per-process edge limiter remains (the inbound `x-pg-ack-mode` header no longer bypasses the flag).
+- 2026-12-17: Pay-summary provider/plane/test-mode/sandboxInspector capability fields (per-rail provider identity), server-gated inspector, and channel execution-plane enforcement relayed from core (edge route table unchanged in count); return handler falls back from Live to Sandbox only on `404 PAYMENT_ATTEMPT_NOT_FOUND` when a Sandbox pool exists; HS256/EdDSA session shape via shared `pg-edge`; shared Redis-backed edge limiter with bounded local fallback (the inbound `x-pg-ack-mode` header no longer bypasses the flag).

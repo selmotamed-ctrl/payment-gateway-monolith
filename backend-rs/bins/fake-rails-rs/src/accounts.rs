@@ -1241,6 +1241,8 @@ pub fn capture_hold_conn(
          JOIN fake_accounts a ON a.id = h.account_id
          LEFT JOIN fake_transactions t ON t.id = h.transaction_id
          WHERE h.transaction_id = ?
+           AND h.execution_plane = a.execution_plane
+           AND (t.id IS NULL OR t.execution_plane = h.execution_plane)
          FOR UPDATE OF h, a"
     } else {
         "SELECT a.*,
@@ -1253,7 +1255,9 @@ pub fn capture_hold_conn(
          FROM fake_account_holds h
          JOIN fake_accounts a ON a.id = h.account_id
          LEFT JOIN fake_transactions t ON t.id = h.transaction_id
-         WHERE h.transaction_id = ?"
+         WHERE h.transaction_id = ?
+           AND h.execution_plane = a.execution_plane
+           AND (t.id IS NULL OR t.execution_plane = h.execution_plane)"
     };
     let hold_row = connection
         .prepare_cached(hold_sql)?
@@ -1444,22 +1448,35 @@ pub fn release_hold_conn(
     reason: &str,
 ) -> ApiResult<Option<Account>> {
     let hold_sql = if connection.is_postgres() {
-        "SELECT id, account_id, state, amount_lyd FROM fake_account_holds WHERE transaction_id = ? FOR UPDATE"
+        "SELECT id, account_id, state, amount_lyd, execution_plane FROM fake_account_holds WHERE transaction_id = ? FOR UPDATE"
     } else {
-        "SELECT id, account_id, state, amount_lyd FROM fake_account_holds WHERE transaction_id = ?"
+        "SELECT id, account_id, state, amount_lyd, execution_plane FROM fake_account_holds WHERE transaction_id = ?"
     };
-    let hold: Option<(String, String, String, String)> = connection
+    let hold: Option<(String, String, String, String, String)> = connection
         .prepare_cached(hold_sql)?
         .query_row(params![transaction_id], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
         })
         .optional()?;
-    let Some((hold_id, account_id, hold_state, amount)) = hold else {
+    let Some((hold_id, account_id, hold_state, amount, hold_plane)) = hold else {
         return Ok(None);
     };
     let Some(account) = get_account_in_locked(connection, &account_id)? else {
         return Ok(None);
     };
+    if account.execution_plane != hold_plane {
+        return Err(ApiError::new(
+            409,
+            "PLANE_FENCE_VIOLATION",
+            "The account hold and account belong to different execution planes",
+        ));
+    }
     if hold_state != "HELD" {
         return Ok(Some(account));
     }
@@ -1512,10 +1529,12 @@ pub fn refund_transaction_conn(
     reason: &str,
 ) -> ApiResult<Option<Account>> {
     let transaction_sql = if connection.is_postgres() {
-        "SELECT account_id, gateway_code, rail_code, our_reference, provider_reference, currency
+        "SELECT account_id, gateway_code, rail_code, our_reference, provider_reference, currency,
+                execution_plane
          FROM fake_transactions WHERE id = ? FOR UPDATE"
     } else {
-        "SELECT account_id, gateway_code, rail_code, our_reference, provider_reference, currency
+        "SELECT account_id, gateway_code, rail_code, our_reference, provider_reference, currency,
+                execution_plane
          FROM fake_transactions WHERE id = ?"
     };
     let transaction = connection
@@ -1527,20 +1546,43 @@ pub fn refund_transaction_conn(
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
                 row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
             ))
         })
         .optional()?;
-    let Some((account_id, gateway_code, rail_code, our_reference, provider_reference, currency)) =
-        transaction
+    let Some((
+        account_id,
+        gateway_code,
+        rail_code,
+        our_reference,
+        provider_reference,
+        currency,
+        transaction_plane,
+    )) = transaction
     else {
         return Ok(None);
     };
     let Some(account_id) = account_id else {
-        return Ok(None);
+        return Err(ApiError::new(
+            409,
+            "REFUND_ACCOUNT_REQUIRED",
+            "A refundable transaction must be bound to a test-customer account",
+        ));
     };
     let Some(account) = get_account_in_locked(connection, &account_id)? else {
-        return Ok(None);
+        return Err(ApiError::new(
+            409,
+            "REFUND_ACCOUNT_REQUIRED",
+            "The test-customer account for this transaction no longer exists",
+        ));
     };
+    if account.execution_plane != transaction_plane {
+        return Err(ApiError::new(
+            409,
+            "PLANE_FENCE_VIOLATION",
+            "The refund transaction and account belong to different execution planes",
+        ));
+    }
     let mut captured = 0i64;
     let mut refunded = 0i64;
     {
@@ -2072,7 +2114,7 @@ pub fn mark_statement_included(db: &Db, entry_ids: &[String], run_id: &str) -> A
 
 pub fn release_expired_holds(db: &Db, now: &str) -> ApiResult<i64> {
     let rows = db.query_json(
-        "SELECT transaction_id FROM fake_account_holds
+        "SELECT transaction_id, execution_plane FROM fake_account_holds
          WHERE state = 'HELD' AND expires_at IS NOT NULL AND expires_at <= ?",
         vec![text(now)],
     )?;
@@ -2080,6 +2122,13 @@ pub fn release_expired_holds(db: &Db, now: &str) -> ApiResult<i64> {
     for row in rows {
         let Some(transaction_id) = row
             .get("transaction_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let Some(plane) = row
+            .get("execution_plane")
             .and_then(Value::as_str)
             .map(str::to_owned)
         else {
@@ -2093,14 +2142,16 @@ pub fn release_expired_holds(db: &Db, now: &str) -> ApiResult<i64> {
             }
             connection.execute(
                 "UPDATE fake_account_holds SET state = 'EXPIRED', updated_at = ?
-                 WHERE transaction_id = ? AND state = 'RELEASED'",
-                params![now_iso(), transaction_id],
+                 WHERE transaction_id = ? AND execution_plane = ? AND state = 'RELEASED'",
+                params![now_iso(), transaction_id, plane],
             )?;
+            // Update only the transaction in the hold's own execution plane; a cross-plane
+            // expired hold can never mutate the other plane's transaction state.
             let changed = connection.execute(
                 "UPDATE fake_transactions
                     SET status = 'EXPIRED', settled_amount_lyd = NULL, updated_at = ?
                   WHERE id = ? AND execution_plane = ? AND status IN ('INITIATED','AUTHORIZED','AWAITING_ACTION')",
-                params![now_iso(), transaction_id, db.plane()],
+                params![now_iso(), transaction_id, plane],
             )?;
             Ok(changed > 0)
         })?;

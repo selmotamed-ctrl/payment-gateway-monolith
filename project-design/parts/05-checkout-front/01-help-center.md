@@ -3,8 +3,8 @@ id: checkout-ui.help
 title: Checkout Help Center
 status: partial
 confidence: high
-last_verified: 2026-12-17
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-18
+verified_against: round3-remediation-2026-12-18
 code:
   - checkout-front/src/components/help/CheckoutHelpDrawer.tsx
   - checkout-front/src/components/help/PerRailInstructionsBanner.tsx
@@ -69,7 +69,7 @@ It does not own the admin support settings page, merchant guide, admin guide or 
 | Data | Source | Projection |
 | :--- | :--- | :--- |
 | Platform support config | `platform_settings` key `checkout.support_config` | `build_checkout_support_config` in `backend-rs/bins/core-rs/src/routes/checkout/pay.rs` |
-| Per-rail guide | `rails.help_guide_json` (seeded from `backend-rs/bins/core-rs/src/seed/data/guides.json`) | `visibleRails[].helpGuide` in `GET v1/pay/:linkKey` |
+| Per-rail guide | `rails.help_guide_json` (seeded from `backend-rs/bins/core-rs/src/seed/data/guides.json`; rails inserted by `seed sandbox-providers` receive a generated bilingual guide from their manifest rail instructions/required fields unless one exists) | `visibleRails[].helpGuide` in `GET v1/pay/:linkKey` |
 
 The checkout page receives both in `PayLinkSummary.supportConfig` and `RailDescriptor.helpGuide`.
 

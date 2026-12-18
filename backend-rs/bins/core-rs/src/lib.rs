@@ -34,6 +34,7 @@ pub mod config;
 pub mod health;
 pub mod http;
 pub mod logging;
+pub mod metrics_gauges;
 pub mod migrate;
 pub mod mock_gateway;
 pub mod routes;

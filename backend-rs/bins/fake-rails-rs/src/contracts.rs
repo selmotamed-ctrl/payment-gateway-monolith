@@ -154,6 +154,60 @@ pub struct OperationSpec {
     pub endpoint_ids: &'static [&'static str],
 }
 
+pub struct FeatureSpec {
+    pub name: &'static str,
+    pub enabled: bool,
+}
+
+pub struct CapabilitiesContract {
+    pub collection_modes: &'static [&'static str],
+    pub operation_flags: &'static [(&'static str, bool)],
+    pub features: &'static [FeatureSpec],
+}
+
+pub struct TransitionSpec {
+    pub from: &'static str,
+    pub to: &'static str,
+    pub trigger: &'static str,
+    pub guard: &'static str,
+}
+
+pub struct LifecycleContract {
+    pub states: &'static [&'static str],
+    pub initial_state: &'static str,
+    pub terminal_states: &'static [&'static str],
+    pub transitions: &'static [TransitionSpec],
+    pub wire_statuses: &'static [(&'static str, &'static str)],
+    pub allow_partial_refund: bool,
+    pub allow_full_refund: bool,
+}
+
+pub struct HostedContract {
+    pub hosted_checkout: bool,
+    pub redirect: bool,
+    pub embedded: bool,
+    pub qr: bool,
+    pub deep_link: bool,
+    pub push_approval: bool,
+    pub pay_code: bool,
+    pub sdk: bool,
+    pub sdk_scripts: &'static [&'static str],
+}
+
+pub struct TestingContract {
+    pub personas: &'static [(&'static str, &'static str)],
+    pub magic_inputs: &'static [(&'static str, &'static str, &'static str)],
+    pub chaos_modes: &'static [&'static str],
+}
+
+pub struct ExampleSpec {
+    pub name: &'static str,
+    pub kind: &'static str,
+    pub endpoint_id: &'static str,
+    pub request_json: &'static str,
+    pub response_json: &'static str,
+}
+
 pub struct ProviderContract {
     pub code: &'static str,
     pub rail_code: &'static str,
@@ -172,6 +226,11 @@ pub struct ProviderContract {
     pub statement: StatementContract,
     pub errors: &'static [ErrorSpec],
     pub operations: &'static [OperationSpec],
+    pub capabilities: CapabilitiesContract,
+    pub lifecycle: LifecycleContract,
+    pub hosted: HostedContract,
+    pub testing: TestingContract,
+    pub examples: &'static [ExampleSpec],
 }
 
 /// All embedded provider contracts.

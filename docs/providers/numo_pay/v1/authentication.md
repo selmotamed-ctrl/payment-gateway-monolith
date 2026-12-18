@@ -30,9 +30,9 @@ The provider API authenticates every request before any state mutation. Missing,
 
 ```json
 {
-  "issue": "POST /control/v1/credentials/numo_pay/issue",
-  "rotate": "POST /control/v1/credentials/numo_pay/rotate",
-  "revoke": "POST /control/v1/credentials/numo_pay/revoke",
+  "issue": "POST /control/credentials",
+  "rotate": "POST /control/credentials/{credentialId}/rotate",
+  "revoke": "POST /control/credentials/{credentialId}/revoke",
   "scopes": [
     "provider:pay",
     "provider:refund",
@@ -77,9 +77,9 @@ Webhook signing details are documented in [Webhooks](webhooks.md).
 
 ```json
 {
-  "issue": "POST /control/v1/credentials/numo_pay/issue",
-  "rotate": "POST /control/v1/credentials/numo_pay/rotate",
-  "revoke": "POST /control/v1/credentials/numo_pay/revoke",
+  "issue": "POST /control/credentials",
+  "rotate": "POST /control/credentials/{credentialId}/rotate",
+  "revoke": "POST /control/credentials/{credentialId}/revoke",
   "scopes": [
     "provider:pay",
     "provider:refund",

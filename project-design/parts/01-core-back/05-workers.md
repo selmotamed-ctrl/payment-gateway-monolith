@@ -3,8 +3,8 @@ id: core.workers
 title: Background Workers and Outboxes
 status: implemented
 confidence: high
-last_verified: 2026-12-17
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-18
+verified_against: round3-remediation-2026-12-18
 code:
   - backend-rs/crates/pg-workers/src/**
   - backend-rs/bins/core-rs/src/worker_runtime.rs
@@ -39,7 +39,7 @@ gaps:
   - Regulatory report generation, audit-chain anchoring and audit shipping require their optional adapters (report cipher/generator, dedicated audit database, signer); a missing port skips the worker with one warning.
   - `RetentionWorker` is opt-in because it removes evidence; the ledger and audit chain are never purged by it.
   - The daily-balance projection is inline in the posting transaction, not an outbox consumer; adding a consumer would double-count.
-  - Inbound async v2 requires the evaluated `async_inbound_v2` feature flag (the ingress `x-pg-ack-mode: async` header cannot bypass it). Sandbox clearing imports now call the shared reconciliation worker follow-up/settlement path; direct `payment.authorized`/`payment.captured` outbox producers remain deferred (merchant webhooks rely on `attempt.transitioned`/dispute/cash-out events).
+  - Inbound async v2 requires the evaluated `async_inbound_v2` feature flag (the ingress `x-pg-ack-mode: async` header cannot bypass it). Sandbox clearing imports now call the shared reconciliation worker follow-up/settlement path; `payment.authorized`/`payment.captured` outbox rows are emitted in the same transaction as terminal SUCCEEDED transitions (merchant webhooks also derive terminal attempt events).
   - The optional XLSX statement parser remains unavailable by documented decision; strict CSV/MT940/CAMT.053 parsing is implemented.
   - A live 30-60 minute distributed soak and cross-host worker failover lab are not recorded; single-host benchmarks and fresh-PG worker remediation tests exist.
 ---
@@ -198,7 +198,7 @@ The job payload never carries an independent checker. `WorkerRuntime` boot refus
 `OutboxRelayWorker` claims unprocessed `outbox_events` with `FOR UPDATE SKIP LOCKED`, runs consumers inside the transaction (batch savepoint first, then one-by-one so a poison event cannot block the batch), acknowledges with one `UPDATE … WHERE id = ANY(...)`, and:
 
 - `attempt.transitioned` → `rm_merchant_daily_stats`/`rm_route_daily_volumes`;
-- merchant-facing topics → `merchant_webhook_deliveries` via `MerchantWebhookFanout`; `PARTIALLY_REFUNDED` maps to `payment.refunded`, `REFUNDED` to `payment.refunded`, `DISPUTED` emits only the dispute events (not a fake payment failure); `payment.authorized`/`payment.captured` direct producers remain absent and `payment.succeeded`/`failed`/`expired` derive from terminal attempt transitions;
+- merchant-facing topics → `merchant_webhook_deliveries` via `MerchantWebhookFanout`; `PARTIALLY_REFUNDED` maps to `payment.refunded`, `REFUNDED` to `payment.refunded`, `DISPUTED` emits only the dispute events (not a fake payment failure); `payment.authorized`/`payment.captured` are emitted directly on terminal SUCCEEDED transitions, `payment.cancelled`/`payment.voided`/`payment.reversed` on their terminal flows, and webhook event IDs prefer durable payload `dedupeKey`;
 - unknown topic → acknowledged with `UNKNOWN_TOPIC` in `last_error` and counted;
 - failure → attempts++, `last_error`, park at `OUTBOX_MAX_ATTEMPTS` (10) with one `outbox.parked:<topic>` case and an `OUTBOX_EVENT_PARKED` audit per event;
 - processed rows pruned after `STORAGE_OUTBOX_RETENTION_MS` (default 1 h) strictly below the oldest unprocessed id.
@@ -222,7 +222,7 @@ Attempt transitions are published to `PgTransitionSink` and bridged to the Redis
 - Inbound v2 uses durable dedupe leases, dynamic feature-flag drain evaluation, evidence updates on the correct row and failure release; background-job leases carry owner fencing and increment attempts on retry; expiry/poll terminal transitions are atomic with terminal/outbox writes; worker settings/policies honour `effective_from`/`effective_to`.
 - Lifecycle/compliance worker family env flags are typed (no direct `std::env`), the lifecycle queue-drain guard is enforced in `main` and the worker runtime, and `AuditShipperWorker`/audit-outbox mirror registration requires the lifecycle family + dedicated audit pool.
 - `pg-workers/src/webhook_fanout.rs` maps `PARTIALLY_REFUNDED` to `payment.refunded` and keeps `DISPUTED` out of payment webhook events; tests pin the mapping.
-- Residuals: direct `payment.authorized`/`payment.captured` outbox producers remain deferred; optional XLSX parsing remains unavailable; live 30–60 minute distributed soak/cross-host worker failover lab is unrecorded.
+- Residuals: optional XLSX parsing remains unavailable (UI/API reject it); live 30–60 minute distributed soak/cross-host worker failover lab is unrecorded.
 
 ## 4. Contracts and invariants
 
@@ -345,4 +345,5 @@ Use `worker_controls` for a temporary cadence/batch/pause; use env for the durab
 - 2026-12-14 — v3opt 16: `ensure_notice_templates` inserts every template of every supplied definition with one `jsonb_to_recordset` statement on the caller's connection (audience class per row) instead of an insert per row. An empty definition list is a no-op, a duplicate row is absorbed by the unchanged conflict clause, and there is no process-global memo, so a rollback is retried on the next call.
 - 2026-11-03: Initial canonical worker part written against the TypeScript runtime.
 - 2026-12-02: Rewritten for the Rust runtime: 29 workers, `worker_controls` hot reload, policy registry, v2 inbox, outbox park/fan-out/attempts, daily AML monitoring, inline daily balances, platform monitor and the Evolution ops summary. Retired PM2/TS worker paths and stale "idle inbox/outbox" claims.
+- 2026-12-18 (round-3 remediation): terminal lifecycle outbox events (`payment.authorized`/`captured`/`cancelled`/`voided`/`reversed` and per-adjustment refund dedupe keys), webhook fan-out dedupeKey event IDs, fail-closed shared login/MFA throttles, monitor adapter startup failure instead of silent skip, durable Sandbox refund operations (migration 83 / schema 54); XLSX statement parsing remains unavailable and UI/API now reject it.
 - 2026-12-17 (audit remediation): real transactional settlement/fee-variance `LedgerScenarioPoster`; inbound v2 durable dedupe leases/dynamic flag drain/evidence updates; background-job lease fencing/attempt increment; lifecycle/compliance family env gates + drain guard + audit-shipper registration; `PARTIALLY_REFUNDED` webhook mapping; scoped statement matching/ambiguous cases/chargeback lock; atomic expiry/poll terminal transitions; effective-dated settings reads; strict statement/MT940/CAMT.053 parsing. Residuals: sandbox clearing import follow-up, authorized/captured producers, XLSX parsing unavailable.

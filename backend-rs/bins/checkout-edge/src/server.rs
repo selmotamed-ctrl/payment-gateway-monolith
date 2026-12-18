@@ -299,7 +299,7 @@ async fn dispatch(req: HttpRequest, payload: web::types::Payload) -> HttpRespons
     if method == Method::OPTIONS {
         let allowed = crate::routes::allowed_methods(&meta.path);
         if !allowed.is_empty() {
-            if let Some(response) = service.check_pay_limiter(&meta) {
+            if let Some(response) = service.check_pay_limiter(&meta).await {
                 return suppress_head(&method, response);
             }
             return suppress_head(&method, options_response(&allowed));
@@ -309,7 +309,7 @@ async fn dispatch(req: HttpRequest, payload: web::types::Payload) -> HttpRespons
         Classification::Health => service.health(),
         Classification::Inbound => service.handle_inbound(meta, payload).await,
         Classification::Api => {
-            if let Some(response) = service.check_pay_limiter(&meta) {
+            if let Some(response) = service.check_pay_limiter(&meta).await {
                 return suppress_head(&method, response);
             }
             let body = match service.read_body(&meta, payload).await {

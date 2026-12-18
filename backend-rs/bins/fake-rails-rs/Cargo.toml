@@ -33,7 +33,9 @@ chrono.workspace = true
 chrono-tz.workspace = true
 rustls.workspace = true
 rustls-pemfile.workspace = true
+ntex-tls.workspace = true
 pg-config.workspace = true
+rcgen.workspace = true
 mimalloc = { workspace = true, optional = true }
 
 [dev-dependencies]

@@ -675,7 +675,8 @@
       "otpLength": 6,
       "collectionModes": [
         "QR_DISPLAY",
-        "PUSH_APPROVAL"
+        "PUSH_APPROVAL",
+        "REDIRECT"
       ],
       "aliases": [
         "evopay",

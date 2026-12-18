@@ -40,29 +40,61 @@ pub fn uuid_v7() -> String {
 const READ_POOL_SIZE: usize = 4;
 const MAX_READ_POOL_SIZE: usize = 32;
 
+/// Deployed connection budget (`FAKE_RAILS_DB_POOL_SIZE`, 1..=256) provisioned by pgctl.
+#[must_use]
+fn database_pool_size() -> Option<usize> {
+    std::env::var("FAKE_RAILS_DB_POOL_SIZE")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .map(|value| value.clamp(1, 256))
+}
+
 /// Bounded PostgreSQL read-connection pool size (`FAKE_RAILS_PG_READ_POOL_SIZE`, 1..=32).
+/// When only the deployed `FAKE_RAILS_DB_POOL_SIZE` budget is provided, a third of it is used
+/// for read-only connections (at least one); the rest goes to the writer pool.
 #[must_use]
 pub fn pg_read_pool_size() -> usize {
     std::env::var("FAKE_RAILS_PG_READ_POOL_SIZE")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .map(|value| value.clamp(1, MAX_READ_POOL_SIZE))
+        .or_else(|| database_pool_size().map(|total| (total / 3).clamp(1, MAX_READ_POOL_SIZE)))
         .unwrap_or(READ_POOL_SIZE)
 }
 
 const DEFAULT_PG_WRITERS: usize = 8;
 const MAX_PG_WRITERS: usize = 16;
 
-/// Bounded PostgreSQL writer pool size (`FAKE_RAILS_PG_WRITER_CONNECTIONS`, 1..=16). Defaults
-/// to 8 concurrent writer connections plus the synchronous control-plane connection and the
-/// read pool.
+/// Bounded PostgreSQL writer pool size (`FAKE_RAILS_PG_WRITER_CONNECTIONS`, 1..=16). Falls
+/// back to the remainder of the deployed `FAKE_RAILS_DB_POOL_SIZE` budget (default 8 writers
+/// plus the read pool; the synchronous control-plane connection is separate).
 #[must_use]
 pub fn pg_writer_pool_size() -> usize {
     std::env::var("FAKE_RAILS_PG_WRITER_CONNECTIONS")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .map(|value| value.clamp(1, MAX_PG_WRITERS))
+        .or_else(|| {
+            database_pool_size().map(|total| {
+                let reads = pg_read_pool_size();
+                total.saturating_sub(reads).clamp(1, MAX_PG_WRITERS)
+            })
+        })
         .unwrap_or(DEFAULT_PG_WRITERS)
+}
+
+const DEFAULT_PG_WRITER_QUEUE_MAX: usize = 4_096;
+const MAX_PG_WRITER_QUEUE_MAX: usize = 65_536;
+
+/// Bound on pending PostgreSQL writer jobs (`FAKE_RAILS_PG_WRITER_QUEUE_MAX`). A full queue
+/// answers `503 DB_WRITER_BUSY` instead of growing memory without limit under a request flood.
+#[must_use]
+pub fn pg_writer_queue_max() -> usize {
+    std::env::var("FAKE_RAILS_PG_WRITER_QUEUE_MAX")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .map(|value| value.clamp(16, MAX_PG_WRITER_QUEUE_MAX))
+        .unwrap_or(DEFAULT_PG_WRITER_QUEUE_MAX)
 }
 
 fn env_is_truthy(key: &str) -> bool {
@@ -97,6 +129,7 @@ struct PgWriterQueue {
     state: Mutex<PgWriterQueueState>,
     available: Condvar,
     max_batch: usize,
+    max_queue: usize,
 }
 
 struct PgWriterQueueState {
@@ -117,6 +150,7 @@ impl PgWriterPool {
             }),
             available: Condvar::new(),
             max_batch: pg_writer_batch_max(),
+            max_queue: pg_writer_queue_max(),
         });
         let mut opened = Vec::with_capacity(connections);
         for _ in 0..connections {
@@ -163,6 +197,16 @@ impl PgWriterPool {
                 "DB_WRITER_STOPPED",
                 "The database writer pool has stopped",
             ));
+        }
+        if state.jobs.len() >= self.queue.max_queue {
+            return Err(ApiError::new(
+                503,
+                "DB_WRITER_BUSY",
+                "The database writer queue is full; retry shortly",
+            )
+            .with_details(serde_json::json!({
+                "capacity": self.queue.max_queue,
+            })));
         }
         state.jobs.push_back(job);
         self.queue.available.notify_one();
@@ -1037,7 +1081,7 @@ impl Db {
     }
 }
 
-fn row_to_json(row: &crate::sql_compat::Row<'_>) -> ApiResult<Value> {
+pub(crate) fn row_to_json(row: &crate::sql_compat::Row<'_>) -> ApiResult<Value> {
     let names = row.column_names();
     let mut object = Map::new();
     for (index, name) in names.enumerate() {
@@ -1635,6 +1679,7 @@ pub fn list_step_events(db: &Db, transaction_id: &str) -> ApiResult<Vec<Value>> 
 #[derive(Debug, Default, Clone)]
 pub struct TransactionFilters {
     pub execution_plane: Option<String>,
+    pub merchant_id: Option<String>,
     pub rail_code: Option<String>,
     pub gateway_code: Option<String>,
     pub status: Option<String>,
@@ -1650,6 +1695,10 @@ pub fn list_transactions(db: &Db, filters: &TransactionFilters) -> ApiResult<(Ve
     let mut params: Vec<SqlValue> = Vec::new();
     if let Some(value) = &filters.execution_plane {
         clauses.push("execution_plane = ?");
+        params.push(text(value));
+    }
+    if let Some(value) = &filters.merchant_id {
+        clauses.push("merchant_id = ?");
         params.push(text(value));
     }
     if let Some(value) = &filters.rail_code {

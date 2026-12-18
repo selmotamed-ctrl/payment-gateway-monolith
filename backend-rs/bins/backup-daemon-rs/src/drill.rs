@@ -1360,6 +1360,26 @@ impl RestoreDrillRunner {
             }
         };
         let database = plane_config.pg_db_name.clone();
+        let plane_row = self
+            .psql(
+                "SELECT plane FROM system_execution_plane WHERE id = 1",
+                &database,
+                "postgres_core",
+                dedicated_audit,
+                core_port,
+                audit_port,
+            )
+            .await;
+        if plane_row.code != 0 || !plane_row.stdout.trim().eq_ignore_ascii_case(plane) {
+            return DrillCheckResult {
+                ok: false,
+                detail: format!(
+                    "OBJECT_STORAGE_PLANE_DB_MISMATCH: restored database {database} reports plane '{}' while drilling {plane}: {}",
+                    plane_row.stdout.trim(),
+                    plane_row.stderr.trim().chars().take(200).collect::<String>()
+                ),
+            };
+        }
         let presence = self
             .psql(
                 OBJECT_STORAGE_EXISTS_QUERY,
@@ -1381,8 +1401,9 @@ impl RestoreDrillRunner {
         }
         if presence.stdout.trim() != "t" {
             return DrillCheckResult {
-                ok: true,
-                detail: "the restored schema has no storage_objects table".to_owned(),
+                ok: false,
+                detail: "the restored schema has no storage_objects table while object storage backup is configured"
+                    .to_owned(),
             };
         }
         let refs_query = match restored_active_refs_query(plane) {
@@ -1422,11 +1443,22 @@ impl RestoreDrillRunner {
                 }
             }
         };
-        let manifest_detail = match verify_manifest_parity(repository, plane, &restored).await {
+        let manifest_detail = match verify_manifest_parity(
+            repository,
+            plane,
+            &restored,
+            &config.encryption_key_hex,
+        )
+        .await
+        {
             Ok(Some((true, detail))) => format!("; {detail}"),
             Ok(Some((false, detail))) => return DrillCheckResult { ok: false, detail },
             Ok(None) => {
-                "; no object-storage backup manifest was recorded at backup time".to_owned()
+                return DrillCheckResult {
+                    ok: false,
+                    detail: "OBJECT_STORAGE_MANIFEST_MISSING: no object-storage backup manifest was recorded for this plane at backup time"
+                        .to_owned(),
+                }
             }
             Err(error) => {
                 return DrillCheckResult {

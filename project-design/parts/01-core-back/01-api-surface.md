@@ -3,7 +3,7 @@ id: core.api
 title: Core API Surface
 status: implemented
 confidence: high
-last_verified: 2026-12-17
+last_verified: 2026-12-18
 verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/bins/core-rs/src/routes/**
@@ -47,7 +47,7 @@ tests:
 gaps:
   - Keyset pagination is implemented in `pg-db::list_query` and adopted by merchant payments/links, the AML lists, admin disputes, incidents, object-storage objects/access-logs and report-engine merchant specs; other admin lists/exports remain offset-paged.
   - There is no `/api/public` namespace; the public surface is the three edge services.
-  - The route policy records `rateClass`, but the limiters are enforced by the edges, not by core (and edge limiters are per-process).
+  - The route policy records `rateClass`; limiters are enforced by the edges (shared Redis windows when configured, bounded local fallback) and not by core.
   - A few report paths still answer `501 SERVER_PDF_NOT_CONFIGURED` when a server-rendered PDF is requested; the supported print path is client-side Paged.js.
   - Commission and velocity creation propose an approval only when the caller sets `proposeApproval: true`; the direct create path is still available to an authorised maker.
   - Provider classification is returned on gateway/credential/route/attempt/provider-policy APIs and accepted as create/filter fields; portal badges are assembled from flat provider fields. Official-provider sandbox/emulated Live external E2E remains BLOCKED_EXTERNAL.
@@ -61,7 +61,7 @@ gaps:
 
 This part maps the Rust core's internal HTTP surface: the channel namespaces, the route families, authentication and authority behaviour, the shared list/export/summary contract, the maker-checker subjects and execution, and the checkout/inbound paths. The generated `appendices/api-route-matrix.md` is the authoritative one-row-per-route inventory.
 
-At verification time `core-rs routes check` reports **672 mounted routes** (schema 53). The registry is declared once in `routes::mounted_routes()` (modules under `bins/core-rs/src/routes/**`) and exported to `bins/core-rs/routes-policy.json`; a route cannot exist without a policy, and a policy cannot name a route the binary does not mount. The 2026-12-17 audit campaign added `GET /internal/admin/provider-policy` and `POST /internal/auth/introspect` (plus per-plane/object-storage route scoping and route-policy entries for the new provider-identity enumeration), taking the inventory from 653 to 672.
+At verification time `core-rs routes check` reports **672 mounted routes** (schema 54). The registry is declared once in `routes::mounted_routes()` (modules under `bins/core-rs/src/routes/**`) and exported to `bins/core-rs/routes-policy.json`; a route cannot exist without a policy, and a policy cannot name a route the binary does not mount. The 2026-12-17 audit campaign added `GET /internal/admin/provider-policy` and `POST /internal/auth/introspect` (plus per-plane/object-storage route scoping and route-policy entries for the new provider-identity enumeration), taking the inventory from 653 to 672.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
@@ -317,7 +317,7 @@ A wrong channel certificate fails at the CN guard (`403 FORBIDDEN_SERVICE_IDENTI
 
 ### Implemented
 
-- 672 mounted routes with policy export/check and inventory parity (schema 53, 82 migrations).
+- 672 mounted routes with policy export/check and inventory parity (schema 54, 83 migrations).
 - Admin, merchant, sandbox and checkout namespaces with the documented auth model; provider-policy and introspection endpoints; plane-neutral fail-closed session revocation, refresh-family/idle timeout and API-token rejection on session routes.
 - Session + API token v1/v2, merchant/application scoping, MFA re-check, channel-pinned audiences.
 - Keyset-capable list contract with adoption on the F3 route set.
@@ -330,7 +330,7 @@ A wrong channel certificate fails at the CN guard (`403 FORBIDDEN_SERVICE_IDENTI
 ### Partial
 
 - **Pagination adoption.** Keyset exists but the long tail of admin lists still uses offset + COUNT.
-- **Rate limiting.** `rateClass` is declared; enforcement lives in the edges and is per-process.
+- **Rate limiting.** `rateClass` is declared; enforcement lives in the edges using shared Redis windows when configured with bounded local fallback.
 - **Report PDF.** Only the client Paged.js print path is supported; server PDF is a `501`.
 - **Direct-vs-approval creation.** Commission/velocity create supports both paths; only the approval path is four-eyes.
 - **Provider/edge residuals.** Official-provider sandbox/emulated Live external certification is `BLOCKED_EXTERNAL`; no live multi-host deploy or automated live-stack browser journey is recorded. Inbound async v2 is gated by the evaluated `async_inbound_v2` feature flag (the header cannot override it); Fake Rails `CREDENTIAL.*` profile refs and timestamp-selector headers are normalized during inbound verification; `crypto_profiles.tolerance_seconds` is persisted in schema 53; Sandbox clearing imports share the reconciliation worker path and Sandbox refunds use the provider flow transactionally.

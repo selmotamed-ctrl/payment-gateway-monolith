@@ -156,7 +156,7 @@ The staff catalog is the generated snapshot `routes/admin_report_engine/admin_re
 
 ## 6. Schema (current version 53)
 
-The report engine tables were introduced by migrations 26, 27, 33, 34 and 35 and remain inside the current schema 53 (82 migrations). They are:
+The report engine tables were introduced by migrations 26, 27, 33, 34 and 35 and remain inside the current schema 54 (83 migrations). They are:
 
 - enums `ReportSpecStatus`, `ReportChromeType`, `ReportAudienceScope`, `ReportAuthorityMode`;
 - `report_asset_bundles` (bundle SHA-256, storage object, total bytes, file count, manifest, uploader);
@@ -165,7 +165,7 @@ The report engine tables were introduced by migrations 26, 27, 33, 34 and 35 and
 - `report_execution_audit` (spec, code/version, actor, locale, scoped merchant, redacted inputs, row count, duration, node, verification hash, render target, checklist JSON);
 - `merchant_report_specs`, `merchant_report_asset_bundles`, `merchant_report_execution_audit` (append-only), `merchant_report_rate_events`, `merchant_report_studio_status`, `merchant_report_chrome_specs`, with unique `(merchant_id, code, version)`, one latest-published row per merchant/code and the tenant-safe composite FK on `(asset_bundle_id, merchant_id)`.
 
-`REQUIRED_SCHEMA_VERSION` is **53** (`schema 53`, 82 migrations). Version 27 added the AML bypass flag, latest-published uniqueness and the append-only execution audit. Version 33 added the merchant authoring line. Versions 34/35 added compatibility provenance and merchant chrome. The seed calls `seedDefaultChromeSpecs` after the admin users exist, so a fresh database has one published bilingual header and footer marked as global defaults.
+`REQUIRED_SCHEMA_VERSION` is **54** (`schema 54`, 83 migrations). Version 27 added the AML bypass flag, latest-published uniqueness and the append-only execution audit. Version 33 added the merchant authoring line. Versions 34/35 added compatibility provenance and merchant chrome. The seed calls `seedDefaultChromeSpecs` after the admin users exist, so a fresh database has one published bilingual header and footer marked as global defaults.
 
 ## 7. Security invariants
 

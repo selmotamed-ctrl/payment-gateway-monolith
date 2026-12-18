@@ -3,8 +3,8 @@ id: admin-ui.operations
 title: Backups Settings and Operations
 status: partial
 confidence: high
-last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+last_verified: 2026-12-18
+verified_against: round3-remediation-2026-12-18
 code:
   - admin-front/src/pages/system/backups/**
   - admin-front/src/pages/settings/platform/**
@@ -187,7 +187,7 @@ The page has tabs for **Transactional outbox**, **Audit outbox**, **Background j
 
 ### 3.5 Reconciliation (`/reconciliation`)
 
-In addition to run monitoring and variance resolution, the page creates and edits **statement sources** with format (`CSV`, `MT940`, `camt.053`), parser metadata and the source checklist (`PARSER_CONFIG_REVIEWED`, `SCHEDULE_LAG_VERIFIED`, `DEDUPE_TEMPLATE_REVIEWED`, `SOURCE_IMPACT_REVIEWED`; the source `type` is required by the strict edge schema). For MT940 and camt.053 it renders a client-side parser preview of `:61:` lines and ISO 20022 `<Ntry>` records before upload. Uploads use the upload checklist (`SOURCE_VERIFIED`, `FILE_REVIEWED`, `PERIOD_VERIFIED`, `DUPLICATE_CHECK_ACKNOWLEDGED`), send the statement currency and `autoPost`, and show the detected statement currency. See `01-route-and-page-catalog.md` and the core storage/reconciliation parts for the server pipeline.
+In addition to run monitoring and variance resolution, the page creates and edits **statement sources** with format (`CSV`, `JSON`, `MT940`, `camt.053`; XLSX is rejected with `XLSX_PARSER_UNAVAILABLE` and is not offered in the parser builder/wizard), parser metadata and the source checklist (`PARSER_CONFIG_REVIEWED`, `SCHEDULE_LAG_VERIFIED`, `DEDUPE_TEMPLATE_REVIEWED`, `SOURCE_IMPACT_REVIEWED`; the source `type` is required by the strict edge schema). For MT940 and camt.053 it renders a client-side parser preview of `:61:` lines and ISO 20022 `<Ntry>` records before upload. Uploads use the upload checklist (`SOURCE_VERIFIED`, `FILE_REVIEWED`, `PERIOD_VERIFIED`, `DUPLICATE_CHECK_ACKNOWLEDGED`), send the statement currency and `autoPost`, and show the detected statement currency. See `01-route-and-page-catalog.md` and the core storage/reconciliation parts for the server pipeline.
 
 ### 3.6 Object & Asset Storage (`/system/object-storage`)
 

@@ -49,7 +49,7 @@ fn database_url_for(plane: ExecutionPlane) -> String {
     database_url()
 }
 
-async fn state_or_skip(plane: ExecutionPlane) -> Option<Arc<AppState>> {
+pub(super) async fn state_or_skip(plane: ExecutionPlane) -> Option<Arc<AppState>> {
     static TRACING: std::sync::Once = std::sync::Once::new();
     TRACING.call_once(|| {
         let _ = tracing_subscriber::fmt()

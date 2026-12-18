@@ -671,10 +671,10 @@
       "defaultOtp": "123456",
       "otpLength": 6,
       "collectionModes": [
-        "HYBRID",
         "OTP_PULL",
         "QR_DISPLAY",
-        "PAY_CODE"
+        "PAY_CODE",
+        "HYBRID"
       ],
       "aliases": [
         "masrefy_pay",

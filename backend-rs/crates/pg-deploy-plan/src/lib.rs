@@ -128,6 +128,27 @@ pub fn credentials_for_config(
         return backup_daemon::credentials(config, service_name);
     }
     let mut credentials = systemd::credentials_for(service_name);
+    let is_edge = service_name.starts_with("pg-admin-back")
+        || service_name.starts_with("pg-merchant-back")
+        || service_name.starts_with("pg-checkout-back");
+    if is_edge && config.redis.enabled {
+        // Shared distributed rate limiting for the public/auth edges (same Redis authority as
+        // core login/MFA throttles). The URL arrives as a `LoadCredential` file, never in
+        // `config.env`; TLS client material is delivered when the managed Redis requires mTLS.
+        credentials.push(Credential::new("REDIS_URL", service_name, "redis_url"));
+        if config.redis.tls {
+            credentials.push(Credential::new(
+                "redis-client-cert",
+                service_name,
+                "redis-client.crt",
+            ));
+            credentials.push(Credential::new(
+                "redis-client-key",
+                service_name,
+                "redis-client.key",
+            ));
+        }
+    }
     if service_name.starts_with("pg-core") {
         // Connection strings (composed by pgctl from the secret store) and the database client
         // TLS material: CA chain plus the application role's leaf (CN = role).

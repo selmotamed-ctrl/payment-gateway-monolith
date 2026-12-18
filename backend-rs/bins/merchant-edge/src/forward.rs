@@ -551,7 +551,7 @@ async fn send_to_core(
     } else {
         spec.status
     };
-    let mut set_cookie = None;
+    let mut set_cookies: Vec<String> = Vec::new();
     let mut edge = if preserve_response_headers {
         let raw = std::mem::take(&mut response.body);
         let content_type = response
@@ -571,7 +571,8 @@ async fn send_to_core(
                 pg_edge::SessionChannel::Merchant,
                 app.config.session_cookie_secure,
             );
-            set_cookie = pg_edge::capture_session_token(&config, response.status, &mut body_value);
+            set_cookies =
+                pg_edge::capture_session_tokens(&config, response.status, &mut body_value);
         }
         EdgeResponse::json(status, &body_value)
     } else {
@@ -587,7 +588,7 @@ async fn send_to_core(
     for (name, value) in crate::access_log::rate_limit_headers(&response) {
         edge.set_header(&name, &value);
     }
-    if let Some(cookie) = set_cookie {
+    for cookie in set_cookies {
         edge.headers.push(("set-cookie".to_owned(), cookie));
     }
     Ok(edge)

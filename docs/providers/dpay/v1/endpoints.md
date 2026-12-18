@@ -900,7 +900,7 @@ Refund a captured payment in full or partially. Contract endpoint for DPay.
 
 ### reversal — `POST /reversal`
 
-Reverse or answer a chargeback/dispute. Contract endpoint for DPay.
+Open an emulated dispute (action DISPUTE) or record/answer a reversal; amount limits a partial reversal.
 
 | Property | Value |
 | :--- | :--- |
@@ -1137,8 +1137,8 @@ Returns settled statement lines for DPay as CSV (default), JSON or XLSX.
   "initiateEndpointId": "initiate",
   "sessionIdField": "session_id",
   "widgetUrlField": "widget_url",
-  "sdkScriptUrl": "/sdk/hosted-session.js",
-  "description": "Provider renderer opens the embedded widget/lightbox/iframe; card data stays inside the provider frame (PCI SAQ-A)."
+  "sdkScriptUrl": null,
+  "description": "Provider renderer opens the embedded iframe/lightbox; card data stays inside the provider frame (PCI SAQ-A). No browser SDK script is required or served."
 }
 ```
 
@@ -1195,18 +1195,12 @@ Returns settled statement lines for DPay as CSV (default), JSON or XLSX.
 
 ```json
 {
-  "supported": true,
+  "supported": false,
   "version": "v1",
   "discoveryPath": "/sdk",
-  "scriptUrl": "/sdk/hosted-session.js",
+  "scriptUrl": null,
   "sri": "sha384-<base64 digest of the generated script>",
-  "scripts": [
-    {
-      "name": "hosted-session.js",
-      "contentType": "application/javascript",
-      "sri": "sha384-<base64>"
-    }
-  ],
-  "description": "Browser SDK/script discovery exposed by the emulator; the loader verifies SRI and injects the provider widget into a sandboxed iframe/lightbox."
+  "scripts": [],
+  "description": "No browser SDK script is served for this provider; the emulator exposes only the hosted redirect/embedded frame flow."
 }
 ```

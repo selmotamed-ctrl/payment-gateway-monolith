@@ -1243,7 +1243,7 @@
       "post": {
         "operationId": "reversal",
         "summary": "Reverse or answer a chargeback/dispute",
-        "description": "Reverse or answer a chargeback/dispute. Contract endpoint for Sadad.",
+        "description": "Open an emulated dispute (action DISPUTE) or record/answer a reversal; amount limits a partial reversal.",
         "tags": [
           "REFUND"
         ],
@@ -3888,7 +3888,7 @@
         "REFUNDED": "REFUNDED",
         "PARTIALLY_REFUNDED": "PARTIALLY_REFUNDED"
       },
-      "statementSchedule": "on-demand API and generated artifacts; scheduled fetch/poll metadata exposed to reconciliation workers"
+      "statementSchedule": "on-demand statement endpoint and generated artifacts only; no scheduled fetch/poll metadata or automatic provider polling is implemented by the emulator"
     }
   }
 }

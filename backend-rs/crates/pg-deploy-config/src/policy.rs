@@ -188,7 +188,10 @@ pub fn core_provider_policy(config: &PgctlConfig, sandbox: bool) -> CoreProvider
         fake_rails_env_enabled: sandbox,
         fake_rails_credentials_enabled: sandbox,
         attestation_enabled: testing_server,
-        fake_rails_insecure_http_allowed: sandbox
+        // Plain-HTTP Fake Rails egress is limited to non-production Sandbox cores and an
+        // attested non-production testing-server Live core (which executes emulated providers on
+        // the Live plane through normal integration paths, finding POL-04).
+        fake_rails_insecure_http_allowed: (sandbox || testing_server)
             && !config.is_production()
             && config
                 .services
@@ -346,6 +349,9 @@ mod tests {
         assert!(live.attestation_enabled);
         assert!(!live.fake_rails_env_enabled);
         assert!(!live.fake_rails_credentials_enabled);
+        assert!(live.fake_rails_insecure_http_allowed);
+        let plain_test = PgctlConfig::new(Environment::Test);
+        assert!(!core_provider_policy(&plain_test, false).fake_rails_insecure_http_allowed);
         let sandbox = core_provider_policy(&testing, true);
         assert!(sandbox.fake_rails_insecure_http_allowed);
     }

@@ -942,7 +942,7 @@
       "post": {
         "operationId": "reversal",
         "summary": "Reverse or answer a chargeback/dispute",
-        "description": "Reverse or answer a chargeback/dispute. Contract endpoint for DPay.",
+        "description": "Open an emulated dispute (action DISPUTE) or record/answer a reversal; amount limits a partial reversal.",
         "tags": [
           "REFUND"
         ],
@@ -3326,9 +3326,10 @@
       "defaultOtp": "123456",
       "otpLength": 6,
       "collectionModes": [
-        "REDIRECT",
         "OTP_PULL",
-        "EMBEDDED"
+        "REDIRECT",
+        "EMBEDDED",
+        "HYBRID"
       ],
       "aliases": [
         "dpay"
@@ -3692,8 +3693,8 @@
       "initiateEndpointId": "initiate",
       "sessionIdField": "session_id",
       "widgetUrlField": "widget_url",
-      "sdkScriptUrl": "/sdk/hosted-session.js",
-      "description": "Provider renderer opens the embedded widget/lightbox/iframe; card data stays inside the provider frame (PCI SAQ-A)."
+      "sdkScriptUrl": null,
+      "description": "Provider renderer opens the embedded iframe/lightbox; card data stays inside the provider frame (PCI SAQ-A). No browser SDK script is required or served."
     },
     "qr": {
       "supported": false,
@@ -3725,19 +3726,13 @@
       "description": "Short numeric code displayed to the payer and entered in the wallet app/USSD."
     },
     "sdk": {
-      "supported": true,
+      "supported": false,
       "version": "v1",
       "discoveryPath": "/sdk",
-      "scriptUrl": "/sdk/hosted-session.js",
+      "scriptUrl": null,
       "sri": "sha384-<base64 digest of the generated script>",
-      "scripts": [
-        {
-          "name": "hosted-session.js",
-          "contentType": "application/javascript",
-          "sri": "sha384-<base64>"
-        }
-      ],
-      "description": "Browser SDK/script discovery exposed by the emulator; the loader verifies SRI and injects the provider widget into a sandboxed iframe/lightbox."
+      "scripts": [],
+      "description": "No browser SDK script is served for this provider; the emulator exposes only the hosted redirect/embedded frame flow."
     }
   },
   "x-reconciliation": {
@@ -3835,7 +3830,7 @@
         "REFUNDED": "REFUNDED",
         "PARTIALLY_REFUNDED": "PARTIALLY_REFUNDED"
       },
-      "statementSchedule": "on-demand API and generated artifacts; scheduled fetch/poll metadata exposed to reconciliation workers"
+      "statementSchedule": "on-demand statement endpoint and generated artifacts only; no scheduled fetch/poll metadata or automatic provider polling is implemented by the emulator"
     }
   }
 }

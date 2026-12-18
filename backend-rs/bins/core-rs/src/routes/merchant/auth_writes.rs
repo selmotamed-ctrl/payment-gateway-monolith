@@ -1547,30 +1547,39 @@ pub(crate) fn resolve_otp_delivery(
 
 /* ---------------------------------------------------------------- throttle */
 
-/// `recordFailure(scope, value, policy)`.
-///
-/// The store already applies the TS fallback policy; a store that still fails is fail-open (the
-/// TS `FallbackAuthStateStore` never surfaces an error and `recordFailure` ignores one), so the
-/// login path keeps working when the shared state is unavailable.
+/// `recordFailure(scope, value, policy)` with fail-closed shared state.
 async fn record_failure(
     store: &dyn AuthStateStore,
     scope: &str,
     value: &str,
     policy: pg_redis::ThrottlePolicy,
-) {
+) -> Result<(), ApiError> {
     let count_key = auth_count_key(scope, value);
-    let Ok(failures) = store.incr_window(&count_key, policy.window_ms).await else {
-        return;
-    };
+    let failures = store
+        .incr_window(&count_key, policy.window_ms)
+        .await
+        .map_err(|_| throttle_unavailable())?;
     if policy.should_lock(failures) {
         let lock_key = auth_lock_key(scope, value);
-        let _ = store.set_flag(&lock_key, policy.lock_ms).await;
+        store
+            .set_flag(&lock_key, policy.lock_ms)
+            .await
+            .map_err(|_| throttle_unavailable())?;
     }
+    Ok(())
 }
 
-async fn clear_failures(store: &dyn AuthStateStore, scope: &str, value: &str) {
+async fn clear_failures(
+    store: &dyn AuthStateStore,
+    scope: &str,
+    value: &str,
+) -> Result<(), ApiError> {
     let keys = [auth_count_key(scope, value), auth_lock_key(scope, value)];
-    let _ = store.del(&keys).await;
+    store.del(&keys).await.map_err(|_| throttle_unavailable())
+}
+
+fn throttle_unavailable() -> ApiError {
+    crate::auth::api_error(pg_domain_auth::AuthError::auth_state_unavailable())
 }
 
 /// `assertNotThrottled(scope, value)` for a custom scope (`staff-invite-ip`).
@@ -1580,9 +1589,10 @@ pub(crate) async fn assert_scope_not_throttled(
     value: &str,
 ) -> Result<(), ApiError> {
     let key = auth_lock_key(scope, value);
-    // `flagRemainingMs` is 0 on a store error: the TS fallback absorbs the error and the request
-    // proceeds (`assertNotThrottled` only refuses on a positive remaining lifetime).
-    let remaining = store.flag_remaining_ms(&key).await.unwrap_or_default();
+    let remaining = store
+        .flag_remaining_ms(&key)
+        .await
+        .map_err(|_| throttle_unavailable())?;
     assert_not_throttled(i64::try_from(remaining).unwrap_or(i64::MAX))
         .map_err(crate::auth::api_error)
 }
@@ -1593,8 +1603,8 @@ pub(crate) async fn record_scope_failure(
     scope: &str,
     value: &str,
     policy: pg_redis::ThrottlePolicy,
-) {
-    record_failure(store, scope, value, policy).await;
+) -> Result<(), ApiError> {
+    record_failure(store, scope, value, policy).await
 }
 
 /// `assertLoginAllowed`: identifier ceiling, identifier + address lock, address throttle.
@@ -1617,13 +1627,14 @@ pub(crate) async fn record_login_failure(
     store: &dyn AuthStateStore,
     identifier: &str,
     ip: Option<&str>,
-) {
+) -> Result<(), ApiError> {
     let pair = pair_value(identifier, ip);
-    record_failure(store, "login-id", identifier, LOGIN_IDENTIFIER_POLICY).await;
-    record_failure(store, "login-pair", &pair, LOGIN_PAIR_POLICY).await;
+    record_failure(store, "login-id", identifier, LOGIN_IDENTIFIER_POLICY).await?;
+    record_failure(store, "login-pair", &pair, LOGIN_PAIR_POLICY).await?;
     if let Some(ip) = ip {
-        record_failure(store, "login-ip", ip, LOGIN_IP_POLICY).await;
+        record_failure(store, "login-ip", ip, LOGIN_IP_POLICY).await?;
     }
+    Ok(())
 }
 
 /// `recordLoginSuccess`: clears the identifier ceiling and the identifier + address pair only.
@@ -1631,10 +1642,11 @@ pub(crate) async fn record_login_success(
     store: &dyn AuthStateStore,
     identifier: &str,
     ip: Option<&str>,
-) {
+) -> Result<(), ApiError> {
     let pair = pair_value(identifier, ip);
-    clear_failures(store, "login-id", identifier).await;
-    clear_failures(store, "login-pair", &pair).await;
+    clear_failures(store, "login-id", identifier).await?;
+    clear_failures(store, "login-pair", &pair).await?;
+    Ok(())
 }
 
 /// `assertMfaAllowed`.
@@ -1649,10 +1661,14 @@ pub(crate) async fn assert_mfa_allowed(
 }
 
 /// `recordMfaFailure`.
-pub(crate) async fn record_mfa_failure(store: &dyn AuthStateStore, ip: Option<&str>) {
+pub(crate) async fn record_mfa_failure(
+    store: &dyn AuthStateStore,
+    ip: Option<&str>,
+) -> Result<(), ApiError> {
     if let Some(ip) = ip {
-        record_failure(store, "mfa-ip", ip, MFA_IP_POLICY).await;
+        record_failure(store, "mfa-ip", ip, MFA_IP_POLICY).await?;
     }
+    Ok(())
 }
 
 /* ---------------------------------------------------------------- password */
@@ -3707,7 +3723,7 @@ async fn login(
         user.as_ref().and_then(|user| user.password_hash.as_deref()),
     );
     let Some(user) = user.filter(|_| valid) else {
-        record_login_failure(state.auth.auth_state(), &identifier, ip.as_deref()).await;
+        record_login_failure(state.auth.auth_state(), &identifier, ip.as_deref()).await?;
         return Err(ApiError::new(
             401,
             "INVALID_CREDENTIALS",
@@ -3728,7 +3744,7 @@ async fn login(
             "Verify your email address before signing in",
         ));
     }
-    record_login_success(state.auth.auth_state(), &identifier, ip.as_deref()).await;
+    record_login_success(state.auth.auth_state(), &identifier, ip.as_deref()).await?;
     if user.mfa_required {
         let now = Utc::now();
         let mut connection = state
@@ -4565,7 +4581,7 @@ async fn mfa_verify(
     let user_id = match verified {
         Ok(user_id) => user_id,
         Err(error) => {
-            record_mfa_failure(state.auth.auth_state(), ip.as_deref()).await;
+            record_mfa_failure(state.auth.auth_state(), ip.as_deref()).await?;
             return Err(error);
         }
     };
@@ -5495,12 +5511,16 @@ mod tests {
         let scope = "test-login-pair";
         let value = "user@example.com|203.0.113.9";
         for _ in 0..4 {
-            record_failure(&store, scope, value, LOGIN_PAIR_POLICY).await;
+            record_failure(&store, scope, value, LOGIN_PAIR_POLICY)
+                .await
+                .expect("record");
         }
         assert!(assert_scope_not_throttled(&store, scope, value)
             .await
             .is_ok());
-        record_failure(&store, scope, value, LOGIN_PAIR_POLICY).await;
+        record_failure(&store, scope, value, LOGIN_PAIR_POLICY)
+            .await
+            .expect("record");
         let error = assert_scope_not_throttled(&store, scope, value)
             .await
             .expect_err("locked");
@@ -5513,7 +5533,7 @@ mod tests {
             .and_then(Value::as_i64)
             .unwrap_or_default();
         assert!(retry > 0 && retry <= 900, "retryAfterSeconds={retry}");
-        clear_failures(&store, scope, value).await;
+        clear_failures(&store, scope, value).await.expect("clear");
         assert!(assert_scope_not_throttled(&store, scope, value)
             .await
             .is_ok());
@@ -5526,13 +5546,17 @@ mod tests {
         let store = MemoryAuthStateStore::new(100);
         let identifier = "ceiling@example.com";
         for _ in 0..50 {
-            record_failure(&store, "login-id", identifier, LOGIN_IDENTIFIER_POLICY).await;
+            record_failure(&store, "login-id", identifier, LOGIN_IDENTIFIER_POLICY)
+                .await
+                .expect("record");
         }
         let error = assert_login_allowed(&store, identifier, Some("198.51.100.7"))
             .await
             .expect_err("ceiling");
         assert_eq!(error.code, "AUTH_THROTTLED");
-        clear_failures(&store, "login-id", identifier).await;
+        clear_failures(&store, "login-id", identifier)
+            .await
+            .expect("clear");
         assert!(
             assert_login_allowed(&store, identifier, Some("198.51.100.7"))
                 .await
@@ -5551,7 +5575,8 @@ mod tests {
                 &pair_value(identifier, Some("203.0.113.9")),
                 LOGIN_PAIR_POLICY,
             )
-            .await;
+            .await
+            .expect("record");
         }
         // Another address is a different bucket, so the account is not locked for everyone.
         assert!(
@@ -5565,7 +5590,9 @@ mod tests {
                 .is_err()
         );
         // A successful login clears only the identifier and the pair, not the per-address counter.
-        record_login_success(&store, identifier, Some("203.0.113.9")).await;
+        record_login_success(&store, identifier, Some("203.0.113.9"))
+            .await
+            .expect("clear");
         assert!(
             assert_login_allowed(&store, identifier, Some("203.0.113.9"))
                 .await
@@ -6446,5 +6473,76 @@ mod tests {
             google_identity_error(&personal, "example.com"),
             Some("GOOGLE_DOMAIN_NOT_ALLOWED")
         );
+    }
+
+    struct FailingAuthState;
+
+    #[async_trait::async_trait]
+    impl AuthStateStore for FailingAuthState {
+        async fn incr_window(
+            &self,
+            _key: &str,
+            _window_ms: u64,
+        ) -> Result<u64, pg_redis::auth_state::AuthStateError> {
+            Err(pg_redis::auth_state::AuthStateError::new("redis down"))
+        }
+        async fn set_flag(
+            &self,
+            _key: &str,
+            _ttl_ms: u64,
+        ) -> Result<(), pg_redis::auth_state::AuthStateError> {
+            Err(pg_redis::auth_state::AuthStateError::new("redis down"))
+        }
+        async fn flag_remaining_ms(
+            &self,
+            _key: &str,
+        ) -> Result<u64, pg_redis::auth_state::AuthStateError> {
+            Err(pg_redis::auth_state::AuthStateError::new("redis down"))
+        }
+        async fn del(&self, _keys: &[String]) -> Result<(), pg_redis::auth_state::AuthStateError> {
+            Err(pg_redis::auth_state::AuthStateError::new("redis down"))
+        }
+        async fn clear(&self) -> Result<(), pg_redis::auth_state::AuthStateError> {
+            Err(pg_redis::auth_state::AuthStateError::new("redis down"))
+        }
+        async fn set_value(
+            &self,
+            _key: &str,
+            _value: &str,
+            _ttl_ms: u64,
+        ) -> Result<(), pg_redis::auth_state::AuthStateError> {
+            Err(pg_redis::auth_state::AuthStateError::new("redis down"))
+        }
+        async fn get_value(
+            &self,
+            _key: &str,
+        ) -> Result<Option<String>, pg_redis::auth_state::AuthStateError> {
+            Err(pg_redis::auth_state::AuthStateError::new("redis down"))
+        }
+    }
+
+    #[tokio::test]
+    async fn login_and_mfa_throttles_fail_closed_when_shared_state_is_unavailable() {
+        let store = FailingAuthState;
+        for error in [
+            assert_login_allowed(&store, "user@example.com", Some("198.51.100.7"))
+                .await
+                .expect_err("login must fail closed"),
+            assert_mfa_allowed(&store, Some("198.51.100.7"))
+                .await
+                .expect_err("mfa must fail closed"),
+            record_login_failure(&store, "user@example.com", Some("198.51.100.7"))
+                .await
+                .expect_err("login failure record must fail closed"),
+            record_mfa_failure(&store, Some("198.51.100.7"))
+                .await
+                .expect_err("mfa failure record must fail closed"),
+            record_login_success(&store, "user@example.com", Some("198.51.100.7"))
+                .await
+                .expect_err("login success clear must fail closed"),
+        ] {
+            assert_eq!(error.status, 503);
+            assert_eq!(error.code, "AUTH_STATE_UNAVAILABLE");
+        }
     }
 }

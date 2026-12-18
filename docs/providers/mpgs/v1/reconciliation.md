@@ -62,7 +62,7 @@ FK-DEMO-0001,REF-DEMO-001,10.5000,0.1000,LYD,PAID,2026-12-17T00:00:00.000Z
     "REFUNDED": "REFUNDED",
     "PARTIALLY_REFUNDED": "PARTIALLY_REFUNDED"
   },
-  "statementSchedule": "on-demand API and generated artifacts; scheduled fetch/poll metadata exposed to reconciliation workers"
+  "statementSchedule": "on-demand statement endpoint and generated artifacts only; no scheduled fetch/poll metadata or automatic provider polling is implemented by the emulator"
 }
 ```
 

@@ -3,7 +3,7 @@ id: platform.runtime
 title: Runtime and Configuration
 status: implemented
 confidence: high
-last_verified: 2026-12-17
+last_verified: 2026-12-18
 verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/bins/core-rs/src/main.rs
@@ -61,9 +61,9 @@ gaps:
   - The runtime does not reload process env; every non-dynamic setting needs a restart (the Evolution registry, flags, policies and worker controls are the dynamic surface).
   - Step-log persistence runs in the flow-engine error path: an insert failure can fail the step, unlike the best-effort access/wire sinks.
   - `runtime-config.js` is rendered by `pg-deploy-plan::portal` for the portals (including checkout), but `pgctl` still does not inject `VITE_*` build constants; portals use runtime-config plus committed build defaults.
-  - Fake Rails opens its dedicated PostgreSQL 18 store when `FAKE_RAILS_STORE=postgres` (bounded writer/read pools, row locks, readiness/schema reporting, PostgreSQL migration v2 including portal sessions, 12 real-PG store tests plus portal PG test); production refuses SQLite at the service boundary and embedded SQLite is unit/dev only. Runtime auth/route/validation tables are generated from the 20 provider manifests into embedded Rust tables by `scripts/provider-contracts/runtime.ts`; no filesystem manifest load is required at runtime. Deploy delivers distinct per-plane Live/Sandbox vault client certificates and fail-closed per-plane KEK keyrings, and `crypto_profiles.tolerance_seconds` is persisted in schema 53.
+  - Fake Rails opens its dedicated PostgreSQL 18 store when `FAKE_RAILS_STORE=postgres` (bounded writer/read pools with `FAKE_RAILS_DB_POOL_SIZE`/`FAKE_RAILS_PG_WRITER_QUEUE_MAX`, row locks, readiness/schema reporting, PostgreSQL migrations 0001–0004 to schema v4 including portal sessions/refunds/lifecycle, 12 real-PG store tests plus portal PG test); production refuses SQLite at the service boundary and embedded SQLite is unit/dev only. Runtime auth/route/validation tables are generated from the 20 provider manifests into embedded Rust tables by `scripts/provider-contracts/runtime.ts`; no filesystem manifest load is required at runtime. Deploy delivers distinct per-plane Live/Sandbox vault client certificates, fail-closed per-plane KEK keyrings, and Redis URL/client material to edges for shared rate limiting, and `crypto_profiles.tolerance_seconds` is persisted in schema 53.
   - `DEPLOYMENT_ENV`/`DEPLOYMENT_NAME` and testing-server variables are rendered by the deploy engine and read by core; the legacy `IS_TEST_SERVER` remains parseable as a non-production deprecated alias (synthetic-seeder safety uses canonical `TESTING_SERVER` and ignores `FAKE_RAILS_ALLOW_IN_PRODUCTION`), and the `services.core.is_test_server` model field still exists. Attestation checks the deployment config fingerprint, allowed key ids and rotation-overlap public keys; deploy renders Sandbox Live auth introspection, converges `system_execution_plane` flags for managed databases only and refuses external policy convergence.
-  - Edge rate limiters remain per-process (no shared limiter bucket); admin/merchant per-session CSRF cookie binding helpers exist but cookie mode still checks the static `x-pg-csrf: 1` marker, and admin/merchant portal session storage remains browser JWT (the Fake Rails tester portal uses revocable cookie/CSRF sessions and multi-user roles).
+  - Edge limiters use shared Redis fixed/sliding windows when `REDIS_URL`/`REDIS_NODES` is configured with bounded local fallback; admin/merchant cookie mode validates the session-bound `x-pg-csrf` token delivered in `pg_csrf`; admin/merchant portal session storage remains browser JWT (the Fake Rails tester portal uses revocable cookie/CSRF sessions and multi-user roles).
   - Inbound async v2 is gated by the evaluated `async_inbound_v2` feature flag; the `x-pg-ack-mode: async` header cannot override a disabled flag.
 ---
 
@@ -287,7 +287,7 @@ The deploy document models the historical admin UI flags (`show_checklists`, `sh
 6. **The raw body is preserved before JSON parsing.** Webhook signatures and uploaded bytes must be exact.
 7. **A request id is always returned.** Invalid or missing client values are replaced.
 8. **Redis is never authoritative for money.** Cache/velocity/throttle/revocation fall back to memory or the database.
-9. **Schema version 53 is the contract.** Migrations run separately (82 migrations; schema 52 adds object-storage plane isolation, schema 53 adds `crypto_profiles.tolerance_seconds`).
+9. **Schema version 54 is the contract.** Migrations run separately (83 migrations; schema 52 adds object-storage plane isolation, schema 53 adds `crypto_profiles.tolerance_seconds`, schema 54 adds durable Sandbox refund operations).
 10. **Workers are stateless across nodes.** Coordination is by database claims and session advisory locks, not an in-memory scheduler.
 11. **Dynamic configuration is versioned.** Every config/flag/worker-control change records a version and an audit actor; money-critical worker changes go through maker-checker.
 12. **Release identity is deployment-owned and verified.** A deployed service reports the release/commit the deploy wrote; a stale listener fails verification. Admin UI visibility flags are parsed by the deploy document but not applied by the current Rust deploy.
@@ -355,7 +355,7 @@ The production worker runtime reads these in addition to the `core/config.rs` ke
 | `WORKER_OUTBOX_NOTIFICATION_INTERVAL_MS` / `_BATCH_SIZE` | `5000` / `50` | Outbox notification worker cadence/batch (Campaign v2 R2). |
 | `AUTH_MFA_CACHE_TTL_MS` | `5000` | Bounded (16k, ≤30 s) cache of `users.mfa_required` used by the staff/merchant MFA guard; `0` disables. |
 
-`migrate deploy` applies the 82 migrations (schema 53); `seed base` loads the reference catalog; the Sandbox database additionally runs `seed sandbox-providers` (20 emulator families). A fresh database that has not been migrated fails the schema gate before serving.
+`migrate deploy` applies the 83 migrations (schema 54); `seed base` loads the reference catalog; the Sandbox database additionally runs `seed sandbox-providers` (20 emulator families). A fresh database that has not been migrated fails the schema gate before serving.
 
 ### 6.2 Configure storage
 
@@ -467,6 +467,7 @@ The finalization run executed `cargo nextest run --workspace` against PostgreSQL
 - 2026-11-08: Pool wait budgets, raw SQL ledger switch, admin upload limits.
 - 2026-11-13/26: Sandbox keys and the communication-channel bootstrap.
 - 2026-12-17: Deployment identity/testing-server attestation env, mandatory Fake Rails/Sandbox limits, provider-policy boot fence, schema 51 contract and the `sandbox-providers` seed command.
+- 2026-12-18 (round-3 remediation): schema 54 / 83 migrations; `FAKE_RAILS_DB_POOL_SIZE`/`FAKE_RAILS_PG_WRITER_QUEUE_MAX` bound Fake Rails PG resources; edges receive shared Redis URL/client credential paths and implement distributed fixed/sliding windows; cookie sessions use session-bound CSRF tokens; login/MFA throttles fail closed on shared-store failure; sandbox refunds/dedup queues; backup manifests signed; external PG policy convergence runs `core-rs migrate plane-policy`; provider docs Arabic coverage added.
 - 2026-12-17 (audit remediation): schema 53 / 82 migrations; testing-server attestation key-id/fingerprint/rotation-overlap delivery and runtime recheck; lifecycle/compliance worker family gates + drain guard; `AUTH_REVOCATION_REDIS_URL` plane-neutral fail-closed revocation; Fake Rails PostgreSQL store opens (dedicated DB/role config, `FAKE_RAILS_DB_POOL_SIZE`) with manifest-derived embedded runtime contract tables; per-plane object-storage roots/KEK env and per-plane backup config. Residuals: per-process edge limiters, unwired per-session CSRF binding, Fake Rails portal session pruning/row-level merchant filtering, external live certification BLOCKED_EXTERNAL, pre-schema-52 manual vault upgrade and live two-host vault drill unrecorded.
 - 2026-12-01/02: Rewritten for the Rust runtime: typed env loader, schema gate, plane fence, rustls reload, loopback metrics, readiness handoff, 28-worker runtime, worker health/leader health, Evolution config/flags/policies/worker controls, and the 48/59 migration contract.
 - 2026-12-06: **remote Fake Rails control plane (DC-07, deploy side).** A Fake Rails host that does not also run a core is now accepted by validation (a remote host with no core at all still fails `FAKE_RAILS_CONTROL_REQUIRES_CORE`, and `seed.run_synthetic` is refused with `FAKE_RAILS_REMOTE_SEED_UNSUPPORTED` because the seeder speaks plain HTTP). `pg-deploy-plan::fake_rails` owns the control port (`nginx_port + 1`), the remote-topology test and the per-core decision. A remote core receives `FAKE_RAILS_CONTROL_URL=https://<rails-peer>:<nginx_port+1>` in `config.env`; systemd exports `FAKE_RAILS_CONTROL_CA_PATH=%d/tls-ca`, `FAKE_RAILS_CONTROL_CLIENT_CERT_PATH=%d/fake-rails-client-cert` and `FAKE_RAILS_CONTROL_CLIENT_KEY_PATH=%d/fake-rails-client-key` from `LoadCredential`. The co-located path stays `http://127.0.0.1:<port>` with no client leaf. The synthetic seeder remains co-located-only.

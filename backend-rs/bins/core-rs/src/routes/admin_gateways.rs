@@ -262,12 +262,9 @@ async fn provider_policy_inner(
         pg_domain_auth::ExecutionPlane::Live => pg_provider_policy::ExecutionPlane::Live,
         pg_domain_auth::ExecutionPlane::Sandbox => pg_provider_policy::ExecutionPlane::Sandbox,
     };
-    let context = pg_provider_policy::PolicyContext {
-        deployment_environment: state.config.deployment_environment,
-        testing_server_attested: state.config.testing_server_attested,
-        allow_official_sandbox_on_live: state.config.allow_official_sandbox_on_live,
-        execution_plane: plane,
-    };
+    let context = state
+        .config
+        .runtime_policy_context(chrono::Utc::now().timestamp());
     let classes: Vec<Value> = pg_provider_policy::allowed_provider_classes(&context)
         .into_iter()
         .map(|class| {
@@ -297,7 +294,7 @@ async fn provider_policy_inner(
         ),
         (
             "testingServerAttested",
-            Value::Bool(state.config.testing_server_attested),
+            Value::Bool(context.testing_server_attested),
         ),
         (
             "allowOfficialSandboxOnLive",

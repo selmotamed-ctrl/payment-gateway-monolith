@@ -3129,68 +3129,9 @@ async fn merchant_wallet_balance(
     Ok(total)
 }
 
-/// One executed refund response or an idempotent replay response.
-#[derive(Debug)]
-enum RefundExecution {
-    Executed(Value),
-    Replay(Value),
-}
-
 /// A refund request's idempotency scope (one attempt per merchant).
 fn refund_scope_key(merchant_id: Uuid, attempt_id: Uuid) -> String {
     format!("sandbox-refund:{merchant_id}:{attempt_id}")
-}
-
-/// Deterministic request hash for idempotency conflict detection: `amount` omitted means
-/// "remaining refundable amount", so the default request is its own canonical payload.
-fn refund_request_hash(amount: Option<Decimal>, reason: &str) -> String {
-    let amount_key = amount
-        .map(|value| format!("{value:.4}"))
-        .unwrap_or_else(|| "REMAINING".to_owned());
-    pg_crypto::sha256_hex(format!("amount={amount_key}\nreason={reason}").as_bytes())
-}
-
-/// Deterministic adjustment id for one refund *slot* of an attempt.
-///
-/// The provider `REFUND`/`VOID` flows use `{adjustmentId}` as their idempotency key. A database
-/// rollback after a successful provider call (ledger/account failure, crash) must not turn a retry
-/// into a second provider refund with a freshly generated UUID. Deriving the id from the locked
-/// attempt, refundable base and the remaining balance before this refund means:
-/// - the same retry (same slot/balance) reuses the same provider key, so the provider replays the
-///   stored 2xx response or rejects a changed body as an idempotency conflict instead of moving
-///   money twice;
-/// - sequential partial refunds always see a smaller remaining balance after the previous commit,
-///   so their adjustment ids are distinct;
-/// - concurrent refunds serialize on the attempt `FOR UPDATE` lock before this id is computed.
-fn refund_adjustment_id(
-    merchant_id: Uuid,
-    attempt_id: Uuid,
-    currency: &str,
-    refundable_base: Decimal,
-    remaining_before: Decimal,
-) -> Uuid {
-    let name = format!(
-        "pgw:sandbox-refund-slot:{merchant_id}:{attempt_id}:{currency}:{refundable_base:.4}:{remaining_before:.4}"
-    );
-    let digest = pg_crypto::sha256_hex(name.as_bytes());
-    let bytes_hex = digest.as_bytes();
-    let nibble = |byte: u8| -> u8 {
-        match byte {
-            b'0'..=b'9' => byte - b'0',
-            b'a'..=b'f' => byte - b'a' + 10,
-            b'A'..=b'F' => byte - b'A' + 10,
-            _ => 0,
-        }
-    };
-    let mut bytes = [0_u8; 16];
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        let high = bytes_hex.get(index * 2).copied().unwrap_or(b'0');
-        let low = bytes_hex.get(index * 2 + 1).copied().unwrap_or(b'0');
-        *byte = (nibble(high) << 4) | nibble(low);
-    }
-    bytes[6] = (bytes[6] & 0x0f) | 0x50;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    Uuid::from_bytes(bytes)
 }
 
 /// Load the decrypted attempt flow context for a refund phase.
@@ -3222,154 +3163,322 @@ fn attempt_flow_state(
     Ok(attempt.context.clone())
 }
 
-/// Execute the pinned gateway version's `REFUND` provider flow through the same bound egress
-/// (`PgEgressAdapter` + provider policy + credential Vault) as a real payment, without letting the
-/// rail engine open its own transactions/status writes. The caller owns the single surrounding
-/// database transaction, so the provider call, ledger journal, adjustment state, attempt state,
-/// outbox and audit all commit or roll back together.
-///
-/// Returns the provider's `provider_refund_ref` when the flow exposes one. An absent flow behaves
-/// like the engine's `run_phase` (no provider steps, successful no-op).
-async fn invoke_provider_refund_flow(
-    state: &AppState,
-    attempt: &FlowAttempt,
-    amount: Decimal,
-    adjustment_id: Uuid,
-) -> Result<Option<String>, ApiError> {
-    let phase = if attempt.settled_amount.is_none() {
-        FlowPhase::Void
-    } else {
-        FlowPhase::Refund
-    };
-    let steps = state
-        .checkout
-        .flow
-        .load_steps(phase, attempt)
-        .await
-        .map_err(|error| {
-            ApiError::new(
-                502,
-                "REFUND_PROVIDER_FAILED",
-                format!(
-                    "The provider refund flow could not be loaded: {}",
-                    error.message
-                ),
-            )
-        })?;
-    if steps.is_empty() {
-        return Ok(None);
-    }
-    let bound = state.checkout.egress.bind(attempt).await.map_err(|error| {
-        ApiError::new(
-            502,
-            "REFUND_PROVIDER_FAILED",
-            format!(
-                "The provider refund configuration could not be bound: {}",
-                error.message
-            ),
-        )
-    })?;
-    let identity =
-        crate::routes::checkout::service::attempt_provider_identity(&state.pools.main, &attempt.id)
-            .await?;
-    let outbound_policy = state.checkout.outbound_policy(&identity);
-    let credentials = CredentialResolver::credentials(&bound, attempt);
-    let amount_text = format!("{amount:.4}");
-    let adjustment_text = adjustment_id.to_string();
-    let mut state_map = attempt_flow_state(state, attempt)?;
-    state_map.insert("amount".to_owned(), Value::String(amount_text.clone()));
-    state_map.insert(
-        "adjustmentId".to_owned(),
-        Value::String(adjustment_text.clone()),
-    );
-    let mut customer_fields = pg_flow_engine::context_fields(&state_map);
-    customer_fields.insert("amount".to_owned(), Value::String(amount_text));
-    customer_fields.insert("adjustmentId".to_owned(), Value::String(adjustment_text));
-    let urls = state_map
-        .get("urls")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let executor = StepExecutor::new(
-        Arc::new(bound),
-        state.checkout.clock.clone(),
-        state.checkout.rng.clone(),
-    )
-    .with_options(state.checkout.step_executor_options())
-    .with_outbound_policy(outbound_policy);
-    let mut attempt_map = attempt.context_map();
-    attempt_map.insert("context".to_owned(), Value::Object(state_map.clone()));
-    let mut context = StepContext {
-        phase: Some(phase),
-        credentials,
-        attempt: attempt_map,
-        customer_fields: customer_fields.clone(),
-        state: state_map,
-        previous_response: None,
-        urls,
-        template_values: customer_fields,
-        ..StepContext::default()
-    };
-    let mut provider_reference = None;
-    for step in &steps {
-        let result = executor
-            .execute(step, &mut context)
-            .await
-            .map_err(|error| {
-                ApiError::new(
-                    502,
-                    "REFUND_PROVIDER_FAILED",
-                    format!("The provider refund step failed: {}", error.message),
-                )
-            })?;
-        for (key, value) in &result.output.state {
-            context.state.insert(key.clone(), value.clone());
-        }
-        for (key, value) in &result.output.public {
-            context.template_values.insert(key.clone(), value.clone());
-        }
-        if result.output.provider_reference.is_some() {
-            provider_reference = result.output.provider_reference.clone();
-        }
-        if result.status != CanonicalStepStatus::Succeeded {
-            let code = if result.status == CanonicalStepStatus::Unknown {
-                "REFUND_PROVIDER_UNKNOWN"
-            } else {
-                "REFUND_PROVIDER_FAILED"
-            };
-            let message = result.canonical_error.clone().unwrap_or_else(|| {
-                format!("The provider refund step '{}' did not succeed", step.id)
-            });
-            return Err(ApiError::new(502, code, message));
-        }
-        context.previous_response = result.response;
-    }
-    Ok(provider_reference)
+/// Outcome of one outbound provider refund dispatch (outside every database transaction).
+#[derive(Debug, Clone)]
+enum ProviderRefundOutcome {
+    /// The provider confirmed the refund (or no provider flow exists). `provider_refund_ref` is
+    /// the provider's stable refund reference when the flow exposes one.
+    Confirmed {
+        provider_refund_ref: Option<String>,
+        response_json: Option<Value>,
+    },
+    /// The provider definitively rejected the refund (no money moved).
+    Rejected { error_code: String, message: String },
+    /// The provider call timed out, failed ambiguously, or returned an unknown state. The caller
+    /// must not book a refund or treat it as failed; the operation stays durable for recovery.
+    Ambiguous { error_code: String, message: String },
 }
 
-/// `finalizeRefundAdjustment`: validate and execute one sandbox refund in the caller's single
-/// transaction.
-///
-/// The attempt row is locked `FOR UPDATE` before the remaining refundable cap is computed from
-/// `PENDING_REVIEW`, `APPROVED`, `EXECUTING` and `EXECUTED` refund adjustments, so concurrent
-/// sandbox refunds serialize and can never over-refund. The adjustment is inserted only inside
-/// this transaction; the pinned provider `REFUND` flow is invoked before the proportional
-/// commission reversal, ledger journal, adjustment/attempt state, outbox and audit are written, so
-/// a full rollback leaves no orphan adjustment and a committed refund updates both Fake Rails and
-/// the core ledger/attempt consistently.
+/// Durable refund-operation row (one Sandbox refund intent/adjustment).
+#[derive(Debug, Clone)]
+struct RefundOperation {
+    id: Uuid,
+    state: String,
+    provider_operation_state: Option<String>,
+    client_idempotency_key: Option<String>,
+    client_request_hash: Option<String>,
+    provider_refund_ref: Option<String>,
+    amount: Decimal,
+    source_attempt_id: Option<Uuid>,
+    target_gl_account_id: Uuid,
+    journal_entry_id: Option<Uuid>,
+    operation_attempts: i32,
+    next_reconcile_at: Option<DateTime<Utc>>,
+}
+
+fn refund_operation_from_row(row: &sqlx::postgres::PgRow) -> Result<RefundOperation, ApiError> {
+    Ok(RefundOperation {
+        id: row.try_get("id").map_err(database)?,
+        state: row.try_get("state").map_err(database)?,
+        provider_operation_state: row.try_get("provider_operation_state").map_err(database)?,
+        client_idempotency_key: row.try_get("client_idempotency_key").map_err(database)?,
+        client_request_hash: row.try_get("client_request_hash").map_err(database)?,
+        provider_refund_ref: row.try_get("provider_refund_ref").map_err(database)?,
+        amount: row.try_get("amount").map_err(database)?,
+        source_attempt_id: row.try_get("source_attempt_id").map_err(database)?,
+        target_gl_account_id: row.try_get("target_gl_account_id").map_err(database)?,
+        journal_entry_id: row.try_get("journal_entry_id").map_err(database)?,
+        operation_attempts: row.try_get("operation_attempts").map_err(database)?,
+        next_reconcile_at: row.try_get("next_reconcile_at").map_err(database)?,
+    })
+}
+
+async fn load_refund_operation(
+    connection: &mut PgConnection,
+    id: Uuid,
+    for_update: bool,
+) -> Result<Option<RefundOperation>, ApiError> {
+    let row = if for_update {
+        sqlx::query(
+            "SELECT id, state::text AS state, provider_operation_state,
+                    client_idempotency_key, client_request_hash,
+                    provider_refund_ref, amount, source_attempt_id, target_gl_account_id,
+                    journal_entry_id,
+                    operation_attempts, next_reconcile_at
+               FROM adjustments WHERE id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(database)?
+    } else {
+        sqlx::query(
+            "SELECT id, state::text AS state, provider_operation_state,
+                    client_idempotency_key, client_request_hash,
+                    provider_refund_ref, amount, source_attempt_id, target_gl_account_id,
+                    journal_entry_id,
+                    operation_attempts, next_reconcile_at
+               FROM adjustments WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(database)?
+    };
+    row.as_ref().map(refund_operation_from_row).transpose()
+}
+
+async fn find_refund_operation_by_client_key(
+    connection: &mut PgConnection,
+    attempt_id: Uuid,
+    key: &str,
+) -> Result<Option<RefundOperation>, ApiError> {
+    let row = sqlx::query(
+        "SELECT id, state::text AS state, provider_operation_state,
+                client_idempotency_key, client_request_hash,
+                provider_refund_ref, amount, source_attempt_id, target_gl_account_id,
+                journal_entry_id,
+                operation_attempts, next_reconcile_at
+           FROM adjustments
+          WHERE source_attempt_id = $1 AND client_idempotency_key = $2
+            AND type = 'REFUND'::\"AdjustmentType\"
+          FOR UPDATE",
+    )
+    .bind(attempt_id)
+    .bind(key)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(database)?;
+    row.as_ref().map(refund_operation_from_row).transpose()
+}
+
+/// Deterministic UUIDv5-style identity derived from a logical client idempotency key; a retry of
+/// the same key addresses the same durable reservation row.
+fn deterministic_refund_uuid(name: &str) -> Uuid {
+    let digest = pg_crypto::sha256_hex(name.as_bytes());
+    let bytes_hex = digest.as_bytes();
+    let nibble = |byte: u8| -> u8 {
+        match byte {
+            b'0'..=b'9' => byte - b'0',
+            b'a'..=b'f' => byte - b'a' + 10,
+            b'A'..=b'F' => byte - b'A' + 10,
+            _ => 0,
+        }
+    };
+    let mut bytes = [0_u8; 16];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        let high = bytes_hex.get(index * 2).copied().unwrap_or(b'0');
+        let low = bytes_hex.get(index * 2 + 1).copied().unwrap_or(b'0');
+        *byte = (nibble(high) << 4) | nibble(low);
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
+fn refund_adjustment_id(
+    merchant_id: Uuid,
+    attempt_id: Uuid,
+    idempotency_key: Option<&str>,
+) -> Uuid {
+    match idempotency_key {
+        Some(key) => deterministic_refund_uuid(&format!(
+            "pgw:sandbox-refund-intent:{merchant_id}:{attempt_id}:{key}"
+        )),
+        None => Uuid::now_v7(),
+    }
+}
+
+fn refund_request_hash(amount: Option<Decimal>, reason: &str) -> String {
+    let amount_key = amount
+        .map(|value| format!("{value:.4}"))
+        .unwrap_or_else(|| "REMAINING".to_owned());
+    pg_crypto::sha256_hex(format!("amount={amount_key}\nreason={reason}").as_bytes())
+}
+
+/// Decision returned by the short reservation transaction.
+#[derive(Debug)]
+enum RefundDecision {
+    /// New (or safely resumable) intent: dispatch the provider call outside any transaction.
+    Dispatch {
+        adjustment_id: Uuid,
+        client_idempotency_key: Option<String>,
+        request_hash: String,
+        amount: Decimal,
+    },
+    /// A stale/ambiguous existing intent may be re-dispatched only after claiming its lease and
+    /// verifying provider idempotency support.
+    Resume {
+        adjustment_id: Uuid,
+        client_idempotency_key: Option<String>,
+        request_hash: String,
+        previous_state: String,
+    },
+    /// The provider already confirmed; only the local accounting finalization remains.
+    Finalize {
+        adjustment_id: Uuid,
+        client_idempotency_key: Option<String>,
+        request_hash: String,
+    },
+    /// A previously completed/rejected operation: return the stored response (idempotent replay).
+    Replay { status: u16, body: Value },
+    /// A concurrent dispatch is in progress or an ambiguous operation cannot be replayed safely.
+    InFlight { adjustment_id: Uuid, state: String },
+    /// Provider outcome unknown; durable operation persisted for recovery/reconciliation.
+    Ambiguous {
+        adjustment_id: Uuid,
+        attempt_id: Uuid,
+        error_code: String,
+        message: String,
+    },
+}
+
+async fn stored_refund_response(
+    connection: &mut PgConnection,
+    merchant_id: Uuid,
+    attempt_id: Uuid,
+    idempotency_key: Option<&str>,
+) -> Result<Option<(u16, Value)>, ApiError> {
+    let Some(key) = idempotency_key else {
+        return Ok(None);
+    };
+    let scope_key = refund_scope_key(merchant_id, attempt_id);
+    let row = sqlx::query(
+        "SELECT response_status, response_body_json
+           FROM idempotency_records
+          WHERE scope_key = $1 AND idempotency_key = $2",
+    )
+    .bind(&scope_key)
+    .bind(key)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(database)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let status: i32 = row.try_get("response_status").map_err(database)?;
+    let mut body: Value = row.try_get("response_body_json").map_err(database)?;
+    if let Some(object) = body.as_object_mut() {
+        object.insert("idempotentReplay".to_owned(), Value::Bool(true));
+    }
+    Ok(Some((u16::try_from(status).unwrap_or(200), body)))
+}
+
 #[allow(clippy::too_many_arguments)]
-async fn execute_refund_on(
-    state: &AppState,
-    request: &HttpRequest,
-    principal: &Principal,
+async fn store_refund_idempotency_response(
+    connection: &mut PgConnection,
+    merchant_id: Uuid,
+    attempt_id: Uuid,
+    idempotency_key: Option<&str>,
+    request_hash: &str,
+    response_status: u16,
+    response_body: &Value,
+    expires_at: DateTime<Utc>,
+) -> Result<(), ApiError> {
+    let Some(key) = idempotency_key else {
+        return Ok(());
+    };
+    let scope_key = refund_scope_key(merchant_id, attempt_id);
+    sqlx::query(
+        "INSERT INTO idempotency_records
+            (scope_key, idempotency_key, request_hash, response_status, response_body_json,
+             expires_at)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+         ON CONFLICT (scope_key, idempotency_key) DO UPDATE
+            SET request_hash = EXCLUDED.request_hash,
+                response_status = EXCLUDED.response_status,
+                response_body_json = EXCLUDED.response_body_json,
+                expires_at = EXCLUDED.expires_at",
+    )
+    .bind(&scope_key)
+    .bind(key)
+    .bind(request_hash)
+    .bind(i32::from(response_status))
+    .bind(response_body)
+    .bind(expires_at)
+    .execute(&mut *connection)
+    .await
+    .map_err(database)?;
+    Ok(())
+}
+
+async fn synthesize_refund_response(
+    connection: &mut PgConnection,
+    operation: &RefundOperation,
+) -> Result<(u16, Value), ApiError> {
+    if operation.state == "EXECUTED" {
+        let body = json!({
+            "ok": true,
+            "adjustmentId": operation.id,
+            "state": "EXECUTED",
+            "status": "EXECUTED",
+            "journalEntryId": operation.journal_entry_id,
+            "amount": money_text(operation.amount),
+            "providerRefundRef": operation.provider_refund_ref,
+            "idempotentReplay": true,
+        });
+        return Ok((201, body));
+    }
+    if operation.state == "REJECTED" {
+        return Ok((
+            409,
+            json!({
+                "ok": false,
+                "code": "REFUND_REJECTED_BY_PROVIDER",
+                "message": operation.provider_operation_state.as_deref().unwrap_or("Provider rejected the refund"),
+                "adjustmentId": operation.id,
+                "state": "REJECTED",
+                "idempotentReplay": true,
+            }),
+        ));
+    }
+    let _ = connection;
+    Ok((
+        409,
+        json!({
+            "ok": false,
+            "code": "REFUND_IN_PROGRESS",
+            "message": "The refund operation is still pending",
+            "adjustmentId": operation.id,
+            "state": operation.state,
+        }),
+    ))
+}
+
+/// Phase 1 (short transaction): lock the payment attempt, validate the request and atomically
+/// reserve refundable capacity by inserting an `EXECUTING`/`DISPATCHING` adjustment intent. The
+/// provider call never runs inside this transaction.
+#[allow(clippy::too_many_arguments)]
+async fn reserve_sandbox_refund_in_conn(
     connection: &mut PgConnection,
     merchant_id: Uuid,
     attempt_id: Uuid,
     amount_lyd: Option<Decimal>,
     reason: &str,
     idempotency_key: Option<&str>,
-) -> Result<RefundExecution, ApiError> {
+) -> Result<RefundDecision, ApiError> {
     let now = Utc::now();
+    let request_hash = refund_request_hash(amount_lyd, reason);
     let attempt = sqlx::query(
         "SELECT pa.id, pa.status::text AS status, pa.substatus,
                 pa.settled_amount, pa.total_charged_amount,
@@ -3395,49 +3504,92 @@ async fn execute_refund_on(
         )
     })?;
 
-    // Idempotent replay keyed per (merchant, attempt). The locked attempt serializes retries, so
-    // the record is written in the same final transaction as the ledger/attempt updates.
-    let scope_key = refund_scope_key(merchant_id, attempt_id);
-    let request_hash = refund_request_hash(amount_lyd, reason);
+    // Idempotency is resolved under the attempt row lock: a concurrent retry waits for the first
+    // reservation to commit and then observes the durable adjustment row.
     if let Some(key) = idempotency_key {
-        let existing = sqlx::query(
-            "SELECT request_hash, response_body_json, expires_at
-               FROM idempotency_records
-              WHERE scope_key = $1 AND idempotency_key = $2",
-        )
-        .bind(&scope_key)
-        .bind(key)
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(database)?;
-        if let Some(existing) = existing {
-            let expires_at: DateTime<Utc> = existing.try_get("expires_at").map_err(database)?;
-            if expires_at > now {
-                let stored_hash: String = existing.try_get("request_hash").map_err(database)?;
-                if stored_hash != request_hash {
-                    return Err(ApiError::new(
-                        409,
-                        "IDEMPOTENCY_KEY_REUSED",
-                        "The Idempotency-Key was already used with a different refund request",
-                    ));
-                }
-                let body: Value = existing.try_get("response_body_json").map_err(database)?;
-                let mut replay = body;
-                if let Some(object) = replay.as_object_mut() {
-                    object.insert("idempotentReplay".to_owned(), Value::Bool(true));
-                }
-                return Ok(RefundExecution::Replay(replay));
+        if let Some(existing) =
+            find_refund_operation_by_client_key(&mut *connection, attempt_id, key).await?
+        {
+            if existing.client_request_hash.as_deref() != Some(request_hash.as_str()) {
+                return Err(ApiError::new(
+                    409,
+                    "IDEMPOTENCY_KEY_REUSED",
+                    "The Idempotency-Key was already used with a different refund request",
+                ));
             }
-            sqlx::query(
-                "DELETE FROM idempotency_records
-                  WHERE scope_key = $1 AND idempotency_key = $2 AND expires_at <= $3",
-            )
-            .bind(&scope_key)
-            .bind(key)
-            .bind(now)
-            .execute(&mut *connection)
-            .await
-            .map_err(database)?;
+            let operation_state = existing
+                .provider_operation_state
+                .as_deref()
+                .unwrap_or_default()
+                .to_owned();
+            let decision = match (existing.state.as_str(), operation_state.as_str()) {
+                ("EXECUTED", _) | (_, "FINALIZED") => {
+                    let response = match stored_refund_response(
+                        &mut *connection,
+                        merchant_id,
+                        attempt_id,
+                        Some(key),
+                    )
+                    .await?
+                    {
+                        Some(response) => response,
+                        None => synthesize_refund_response(&mut *connection, &existing).await?,
+                    };
+                    RefundDecision::Replay {
+                        status: response.0,
+                        body: response.1,
+                    }
+                }
+                ("REJECTED", _) | (_, "PROVIDER_REJECTED") => {
+                    let response = match stored_refund_response(
+                        &mut *connection,
+                        merchant_id,
+                        attempt_id,
+                        Some(key),
+                    )
+                    .await?
+                    {
+                        Some(response) => response,
+                        None => synthesize_refund_response(&mut *connection, &existing).await?,
+                    };
+                    RefundDecision::Replay {
+                        status: response.0,
+                        body: response.1,
+                    }
+                }
+                (_, "PROVIDER_CONFIRMED") => RefundDecision::Finalize {
+                    adjustment_id: existing.id,
+                    client_idempotency_key: Some(key.to_owned()),
+                    request_hash,
+                },
+                (_, "RECONCILIATION_REQUIRED" | "FAILED") => RefundDecision::InFlight {
+                    adjustment_id: existing.id,
+                    state: operation_state,
+                },
+                (_, "RESERVED" | "DISPATCHING" | "AMBIGUOUS") => {
+                    let lease_active = existing
+                        .next_reconcile_at
+                        .is_some_and(|deadline| deadline > now);
+                    if lease_active && operation_state == "DISPATCHING" {
+                        RefundDecision::InFlight {
+                            adjustment_id: existing.id,
+                            state: operation_state,
+                        }
+                    } else {
+                        RefundDecision::Resume {
+                            adjustment_id: existing.id,
+                            client_idempotency_key: Some(key.to_owned()),
+                            request_hash,
+                            previous_state: operation_state,
+                        }
+                    }
+                }
+                _ => RefundDecision::InFlight {
+                    adjustment_id: existing.id,
+                    state: existing.state.clone(),
+                },
+            };
+            return Ok(decision);
         }
     }
 
@@ -3464,18 +3616,13 @@ async fn execute_refund_on(
     let currency: String = attempt.try_get("currency").map_err(database)?;
     let settled_amount: Option<Decimal> = attempt.try_get("settled_amount").map_err(database)?;
     let total_charged: Decimal = attempt.try_get("total_charged_amount").map_err(database)?;
-    let platform_commission: Decimal = attempt
-        .try_get("platform_commission_amount")
-        .map_err(database)?;
-    let settlement_target: String = attempt.try_get("settlement_target").map_err(database)?;
     let wallet_gl_account_id: Uuid = attempt.try_get("wallet_gl_account_id").map_err(database)?;
     let refundable_base = settled_amount.unwrap_or(total_charged);
 
-    // Count every reserved/committed refund under the attempt lock. PENDING_REVIEW and APPROVED
-    // are counted so an external maker-checker refund and a Sandbox Studio refund cannot both pass
-    // the cap; EXECUTING covers an in-flight worker refund.
-    let prior_refunds: Vec<Decimal> = sqlx::query_scalar(
-        "SELECT amount FROM adjustments
+    // Reservations (`EXECUTING`) and committed adjustments count against the cap, so concurrent
+    // requests serialize on the attempt lock and cannot over-reserve.
+    let prior_rows: Vec<(Decimal, bool, String)> = sqlx::query_as(
+        "SELECT amount, reverse_commission, state::text FROM adjustments
           WHERE source_attempt_id = $1 AND type = 'REFUND'::\"AdjustmentType\"
             AND state IN ('PENDING_REVIEW', 'APPROVED', 'EXECUTING', 'EXECUTED')
           ORDER BY created_at ASC, id ASC",
@@ -3484,13 +3631,9 @@ async fn execute_refund_on(
     .fetch_all(&mut *connection)
     .await
     .map_err(database)?;
-    let already_refunded: Decimal = prior_refunds.iter().copied().sum();
-    let prior_commission: Decimal = prior_refunds
-        .iter()
-        .map(|prior| proportional_refund_commission(platform_commission, *prior, refundable_base))
-        .sum();
-    let remaining_commission = (platform_commission - prior_commission).max(Decimal::ZERO);
-    let remaining = (refundable_base - already_refunded).max(Decimal::ZERO);
+    let prior_refunds: Vec<Decimal> = prior_rows.iter().map(|(amount, _, _)| *amount).collect();
+    let already_reserved: Decimal = prior_refunds.iter().copied().sum();
+    let remaining = (refundable_base - already_reserved).max(Decimal::ZERO);
     if remaining <= Decimal::ZERO {
         return Err(ApiError::new(
             409,
@@ -3509,10 +3652,61 @@ async fn execute_refund_on(
             ),
         ));
     }
-    let amount_response = amount_lyd
-        .map(|_| money_text(amount))
-        .unwrap_or_else(|| money_text(remaining));
-
+    // Preflight the merchant negative-balance ceiling *including* other reserved refund
+    // operations, so the provider call is not made for a refund the local ledger cannot book.
+    let platform_commission: Decimal = attempt
+        .try_get("platform_commission_amount")
+        .map_err(database)?;
+    let settlement_target: String = attempt.try_get("settlement_target").map_err(database)?;
+    let target_type: Option<String> =
+        sqlx::query_scalar("SELECT account_type::text FROM gl_accounts WHERE id = $1")
+            .bind(wallet_gl_account_id)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(database)?;
+    let merchant_direct =
+        target_type.as_deref() != Some("SUSPENSE") && settlement_target == "MERCHANT_DIRECT";
+    let commission = if merchant_direct || settlement_target == "INTERNAL" {
+        proportional_refund_commission(platform_commission, amount, refundable_base)
+    } else {
+        Decimal::ZERO
+    };
+    let merchant_amount = amount - commission;
+    if merchant_direct && target_type.as_deref() == Some("MERCHANT_WALLET") {
+        let ceiling: Decimal =
+            sqlx::query_scalar("SELECT negative_balance_ceiling FROM merchants WHERE id = $1")
+                .bind(merchant_id)
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(database)?
+                .unwrap_or_default();
+        let balance = merchant_wallet_balance(&mut *connection, merchant_id, &currency).await?;
+        let mut pending_merchant = Decimal::ZERO;
+        for (prior_amount, reverses, state) in &prior_rows {
+            if state != "EXECUTED" && *reverses {
+                let prior_commission = proportional_refund_commission(
+                    platform_commission,
+                    *prior_amount,
+                    refundable_base,
+                );
+                pending_merchant += prior_amount - prior_commission;
+            }
+        }
+        let projected = balance - pending_merchant - merchant_amount;
+        if projected < -ceiling {
+            return Err(ApiError::new(
+                409,
+                "REFUND_NEGATIVE_BALANCE_CEILING_EXCEEDED",
+                "The refund would take the merchant wallet below its negative-balance ceiling",
+            )
+            .with_details(json!({
+                "adjustmentId": Value::Null,
+                "balance": money_text(balance),
+                "ceiling": money_text(ceiling),
+                "projected": money_text(projected),
+            })));
+        }
+    }
     refund_rail_guard(
         &mut *connection,
         rail_id,
@@ -3524,14 +3718,637 @@ async fn execute_refund_on(
     )
     .await?;
 
-    let target_type: Option<String> =
-        sqlx::query_scalar("SELECT account_type::text FROM gl_accounts WHERE id = $1")
-            .bind(wallet_gl_account_id)
-            .fetch_optional(&mut *connection)
+    let adjustment_id = refund_adjustment_id(merchant_id, attempt_id, idempotency_key);
+    let idempotency_text = adjustment_id.to_string();
+    let expires_at = now + Duration::hours(24);
+    sqlx::query(
+        "INSERT INTO adjustments
+           (id, created_at, updated_at, type, target_gl_account_id, source_attempt_id, amount,
+            reverse_commission, reason, state, provider_operation_state,
+            provider_idempotency_key, client_idempotency_key, client_request_hash,
+            provider_attempted_at, operation_attempts, next_reconcile_at, operation_source)
+         VALUES ($1, now(), now(), 'REFUND'::\"AdjustmentType\", $2, $3, $4, true, $5,
+                 'EXECUTING'::\"AdjustmentState\", 'DISPATCHING', $6, $7, $8, now(), 1, $9,
+                 'SANDBOX')",
+    )
+    .bind(adjustment_id)
+    .bind(wallet_gl_account_id)
+    .bind(attempt_id)
+    .bind(amount)
+    .bind(reason)
+    .bind(&idempotency_text)
+    .bind(idempotency_key)
+    .bind(&request_hash)
+    .bind(now + Duration::seconds(60))
+    .execute(&mut *connection)
+    .await
+    .map_err(database)?;
+    let _ = (currency, expires_at);
+    Ok(RefundDecision::Dispatch {
+        adjustment_id,
+        client_idempotency_key: idempotency_key.map(str::to_owned),
+        request_hash,
+        amount,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn reserve_sandbox_refund(
+    state: &AppState,
+    merchant_id: Uuid,
+    attempt_id: Uuid,
+    amount_lyd: Option<Decimal>,
+    reason: &str,
+    idempotency_key: Option<&str>,
+) -> Result<RefundDecision, ApiError> {
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    let decision = reserve_sandbox_refund_in_conn(
+        &mut tx,
+        merchant_id,
+        attempt_id,
+        amount_lyd,
+        reason,
+        idempotency_key,
+    )
+    .await?;
+    tx.commit().await.map_err(database)?;
+    Ok(decision)
+}
+
+/// Dispatches the pinned gateway version's REFUND/VOID flow through the shared egress adapter.
+/// Runs outside every database transaction. Pre-dispatch failures return `Err`; once the executor
+/// has been invoked every failure is classified as `Confirmed`, `Rejected` or `Ambiguous`.
+async fn dispatch_provider_refund_flow(
+    state: &AppState,
+    attempt_id: Uuid,
+    amount: Decimal,
+    adjustment_id: Uuid,
+) -> Result<ProviderRefundOutcome, ApiError> {
+    let attempt_string = attempt_id.to_string();
+    let flow_attempt = state
+        .checkout
+        .load_attempt(&attempt_string)
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
+                404,
+                "PAYMENT_ATTEMPT_NOT_FOUND",
+                "The sandbox payment does not exist",
+            )
+        })?;
+    let phase = if flow_attempt.settled_amount.is_none() {
+        FlowPhase::Void
+    } else {
+        FlowPhase::Refund
+    };
+    let steps = state
+        .checkout
+        .flow
+        .load_steps(phase, &flow_attempt)
+        .await
+        .map_err(|error| {
+            ApiError::new(
+                502,
+                "REFUND_PROVIDER_FAILED",
+                format!(
+                    "The provider refund flow could not be loaded: {}",
+                    error.message
+                ),
+            )
+        })?;
+    if steps.is_empty() {
+        return Err(ApiError::new(
+            409,
+            "REFUND_FLOW_MISSING",
+            "The pinned gateway version has no REFUND/VOID flow; a provider refund cannot be executed",
+        ));
+    }
+    let bound = state
+        .checkout
+        .egress
+        .bind(&flow_attempt)
+        .await
+        .map_err(|error| {
+            ApiError::new(
+                502,
+                "REFUND_PROVIDER_FAILED",
+                format!(
+                    "The provider refund configuration could not be bound: {}",
+                    error.message
+                ),
+            )
+        })?;
+    let identity = crate::routes::checkout::service::attempt_provider_identity(
+        &state.pools.main,
+        &flow_attempt.id,
+    )
+    .await?;
+    let outbound_policy = state.checkout.outbound_policy(&identity);
+    let credentials = CredentialResolver::credentials(&bound, &flow_attempt);
+    let amount_text = format!("{amount:.4}");
+    let adjustment_text = adjustment_id.to_string();
+    let mut state_map = attempt_flow_state(state, &flow_attempt)?;
+    state_map.insert("amount".to_owned(), Value::String(amount_text.clone()));
+    state_map.insert(
+        "adjustmentId".to_owned(),
+        Value::String(adjustment_text.clone()),
+    );
+    let mut customer_fields = pg_flow_engine::context_fields(&state_map);
+    customer_fields.insert("amount".to_owned(), Value::String(amount_text));
+    customer_fields.insert("adjustmentId".to_owned(), Value::String(adjustment_text));
+    let urls = state_map
+        .get("urls")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let executor = StepExecutor::new(
+        Arc::new(bound),
+        state.checkout.clock.clone(),
+        state.checkout.rng.clone(),
+    )
+    .with_options(state.checkout.step_executor_options())
+    .with_outbound_policy(outbound_policy);
+    let mut attempt_map = flow_attempt.context_map();
+    attempt_map.insert("context".to_owned(), Value::Object(state_map.clone()));
+    let mut context = StepContext {
+        phase: Some(phase),
+        credentials,
+        attempt: attempt_map,
+        customer_fields: customer_fields.clone(),
+        state: state_map,
+        previous_response: None,
+        urls,
+        template_values: customer_fields,
+        ..StepContext::default()
+    };
+    let mut provider_reference = None;
+    let mut last_response = None;
+    for step in &steps {
+        let result = match executor.execute(step, &mut context).await {
+            Ok(result) => result,
+            Err(error) => {
+                return Ok(ProviderRefundOutcome::Ambiguous {
+                    error_code: "REFUND_PROVIDER_UNKNOWN".to_owned(),
+                    message: format!(
+                        "The provider refund step failed ambiguously: {}",
+                        error.message
+                    ),
+                });
+            }
+        };
+        for (key, value) in &result.output.state {
+            context.state.insert(key.clone(), value.clone());
+        }
+        for (key, value) in &result.output.public {
+            context.template_values.insert(key.clone(), value.clone());
+        }
+        if result.output.provider_reference.is_some() {
+            provider_reference = result.output.provider_reference.clone();
+        }
+        if result.response.is_some() {
+            last_response = result.response.clone();
+        }
+        if result.status == CanonicalStepStatus::Succeeded {
+            context.previous_response = result.response;
+            continue;
+        }
+        let message = result
+            .canonical_error
+            .clone()
+            .unwrap_or_else(|| format!("The provider refund step '{}' did not succeed", step.id));
+        let http_status = result.logs.iter().rev().find_map(|log| log.http_status);
+        let definitive_client_rejection = http_status
+            .is_some_and(|status| (400..500).contains(&status) && status != 408 && status != 429);
+        if result.status == CanonicalStepStatus::Failed || definitive_client_rejection {
+            return Ok(ProviderRefundOutcome::Rejected {
+                error_code: "REFUND_PROVIDER_REJECTED".to_owned(),
+                message,
+            });
+        }
+        return Ok(ProviderRefundOutcome::Ambiguous {
+            error_code: "REFUND_PROVIDER_UNKNOWN".to_owned(),
+            message,
+        });
+    }
+    Ok(ProviderRefundOutcome::Confirmed {
+        provider_refund_ref: provider_reference,
+        response_json: last_response,
+    })
+}
+
+/// Resolves a fenced/duplicated dispatch outcome: returns the terminal stored outcome if another
+/// attempt already won the claim, otherwise refuses the stale write.
+async fn fenced_outcome_decision(
+    connection: &mut PgConnection,
+    adjustment_id: Uuid,
+) -> Result<RefundDecision, ApiError> {
+    let Some(current) = load_refund_operation(&mut *connection, adjustment_id, false).await? else {
+        return Err(ApiError::new(
+            404,
+            "ADJUSTMENT_NOT_FOUND",
+            "The sandbox refund operation does not exist",
+        ));
+    };
+    let provider_state = current.provider_operation_state.clone().unwrap_or_default();
+    match (current.state.as_str(), provider_state.as_str()) {
+        ("EXECUTED", _) | (_, "FINALIZED") => {
+            let response = synthesize_refund_response(&mut *connection, &current).await?;
+            Ok(RefundDecision::Replay {
+                status: response.0,
+                body: response.1,
+            })
+        }
+        ("REJECTED", _) | (_, "PROVIDER_REJECTED") => {
+            let response = synthesize_refund_response(&mut *connection, &current).await?;
+            Ok(RefundDecision::Replay {
+                status: response.0,
+                body: response.1,
+            })
+        }
+        (_, "PROVIDER_CONFIRMED") => Ok(RefundDecision::Finalize {
+            adjustment_id: current.id,
+            client_idempotency_key: current.client_idempotency_key.clone(),
+            request_hash: current.client_request_hash.clone().unwrap_or_default(),
+        }),
+        _ => Err(ApiError::new(
+            409,
+            "REFUND_DISPATCH_FENCED",
+            "A newer dispatch attempt owns this refund operation",
+        )
+        .with_details(json!({
+            "adjustmentId": current.id,
+            "state": provider_state,
+            "attempts": current.operation_attempts,
+        }))),
+    }
+}
+
+/// Phase 2b (short transaction): persist the provider evidence before any local accounting
+/// finalization. A crash after the provider confirms leaves a durable `PROVIDER_CONFIRMED` row.
+#[allow(clippy::too_many_arguments)]
+async fn record_provider_refund_outcome_in_conn(
+    connection: &mut PgConnection,
+    merchant_id: Uuid,
+    attempt_id: Uuid,
+    adjustment_id: Uuid,
+    idempotency_key: Option<&str>,
+    request_hash: &str,
+    expected_attempt: i32,
+    outcome: &ProviderRefundOutcome,
+) -> Result<RefundDecision, ApiError> {
+    let now = Utc::now();
+    let Some(operation) = load_refund_operation(&mut *connection, adjustment_id, true).await?
+    else {
+        return Err(ApiError::new(
+            404,
+            "ADJUSTMENT_NOT_FOUND",
+            "The sandbox refund operation does not exist",
+        ));
+    };
+    if operation.source_attempt_id != Some(attempt_id) {
+        return Err(ApiError::new(
+            409,
+            "ADJUSTMENT_ATTEMPT_MISMATCH",
+            "The refund operation belongs to another payment attempt",
+        ));
+    }
+    if operation.state == "EXECUTED"
+        || operation.provider_operation_state.as_deref() == Some("FINALIZED")
+    {
+        let response = match stored_refund_response(
+            &mut *connection,
+            merchant_id,
+            attempt_id,
+            idempotency_key,
+        )
+        .await?
+        {
+            Some(response) => response,
+            None => synthesize_refund_response(&mut *connection, &operation).await?,
+        };
+        return Ok(RefundDecision::Replay {
+            status: response.0,
+            body: response.1,
+        });
+    }
+    if operation.state == "REJECTED" {
+        let response = match stored_refund_response(
+            &mut *connection,
+            merchant_id,
+            attempt_id,
+            idempotency_key,
+        )
+        .await?
+        {
+            Some(response) => response,
+            None => synthesize_refund_response(&mut *connection, &operation).await?,
+        };
+        return Ok(RefundDecision::Replay {
+            status: response.0,
+            body: response.1,
+        });
+    }
+    let decision = match outcome {
+        ProviderRefundOutcome::Confirmed {
+            provider_refund_ref,
+            response_json,
+        } => {
+            let updated = sqlx::query(
+                "UPDATE adjustments
+                    SET provider_operation_state = 'PROVIDER_CONFIRMED',
+                        provider_confirmed_at = now(),
+                        provider_refund_ref = COALESCE($2, provider_refund_ref),
+                        provider_response_json = $3,
+                        provider_error = NULL,
+                        next_reconcile_at = NULL,
+                        updated_at = now()
+                  WHERE id = $1 AND provider_operation_state = 'DISPATCHING'
+                    AND operation_attempts = $4",
+            )
+            .bind(adjustment_id)
+            .bind(provider_refund_ref.as_deref())
+            .bind(response_json)
+            .bind(expected_attempt)
+            .execute(&mut *connection)
             .await
             .map_err(database)?;
-    let from_suspense = target_type.as_deref() == Some("SUSPENSE");
-    let merchant_direct = !from_suspense && settlement_target == "MERCHANT_DIRECT";
+            if updated.rows_affected() != 1 {
+                return fenced_outcome_decision(connection, adjustment_id).await;
+            }
+            RefundDecision::Finalize {
+                adjustment_id,
+                client_idempotency_key: idempotency_key.map(str::to_owned),
+                request_hash: request_hash.to_owned(),
+            }
+        }
+        ProviderRefundOutcome::Rejected {
+            error_code,
+            message,
+        } => {
+            let rejected = sqlx::query(
+                "UPDATE adjustments
+                    SET state = 'REJECTED'::\"AdjustmentState\",
+                        provider_operation_state = 'PROVIDER_REJECTED',
+                        provider_error = $2,
+                        next_reconcile_at = NULL,
+                        updated_at = now()
+                  WHERE id = $1 AND provider_operation_state = 'DISPATCHING'
+                    AND operation_attempts = $3",
+            )
+            .bind(adjustment_id)
+            .bind(message)
+            .bind(expected_attempt)
+            .execute(&mut *connection)
+            .await
+            .map_err(database)?;
+            if rejected.rows_affected() != 1 {
+                return fenced_outcome_decision(connection, adjustment_id).await;
+            }
+            let body = json!({
+                "ok": false,
+                "code": error_code,
+                "message": message,
+                "adjustmentId": adjustment_id,
+                "state": "REJECTED",
+            });
+            store_refund_idempotency_response(
+                &mut *connection,
+                merchant_id,
+                attempt_id,
+                idempotency_key,
+                request_hash,
+                409,
+                &body,
+                now + Duration::hours(24),
+            )
+            .await?;
+            RefundDecision::Replay { status: 409, body }
+        }
+        ProviderRefundOutcome::Ambiguous {
+            error_code,
+            message,
+        } => {
+            let next_attempt = now + Duration::seconds(60);
+            let ambiguous = sqlx::query(
+                "UPDATE adjustments
+                    SET provider_operation_state = 'AMBIGUOUS',
+                        provider_error = $2,
+                        next_reconcile_at = $3,
+                        updated_at = now()
+                  WHERE id = $1 AND provider_operation_state = 'DISPATCHING'
+                    AND operation_attempts = $4",
+            )
+            .bind(adjustment_id)
+            .bind(message)
+            .bind(next_attempt)
+            .bind(expected_attempt)
+            .execute(&mut *connection)
+            .await
+            .map_err(database)?;
+            if ambiguous.rows_affected() != 1 {
+                return fenced_outcome_decision(connection, adjustment_id).await;
+            }
+            return Ok(RefundDecision::Ambiguous {
+                adjustment_id,
+                attempt_id,
+                error_code: error_code.clone(),
+                message: message.clone(),
+            });
+        }
+    };
+    Ok(decision)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_provider_refund_outcome(
+    state: &AppState,
+    merchant_id: Uuid,
+    attempt_id: Uuid,
+    adjustment_id: Uuid,
+    idempotency_key: Option<&str>,
+    request_hash: &str,
+    expected_attempt: i32,
+    outcome: &ProviderRefundOutcome,
+) -> Result<RefundDecision, ApiError> {
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    let decision = record_provider_refund_outcome_in_conn(
+        &mut tx,
+        merchant_id,
+        attempt_id,
+        adjustment_id,
+        idempotency_key,
+        request_hash,
+        expected_attempt,
+        outcome,
+    )
+    .await?;
+    tx.commit().await.map_err(database)?;
+    Ok(decision)
+}
+
+/// Phase 3 (short transaction): lock the attempt and adjustment, post the proportional-commission
+/// ledger journal, mark the adjustment EXECUTED/FINALIZED, update the attempt status, emit the
+/// outbox/audit rows and store the idempotent response in one atomic commit. No provider network
+/// call happens here; a local failure leaves `PROVIDER_CONFIRMED` durable for the recovery worker.
+#[allow(clippy::too_many_arguments)]
+async fn finalize_sandbox_refund_in_conn(
+    connection: &mut PgConnection,
+    merchant_id: Uuid,
+    attempt_id: Uuid,
+    adjustment_id: Uuid,
+    idempotency_key: Option<&str>,
+    request_hash: &str,
+    actor: Option<&AuditActor>,
+    audit_enabled: bool,
+) -> Result<(u16, Value), ApiError> {
+    let now = Utc::now();
+    let attempt = sqlx::query(
+        "SELECT pa.id, pa.status::text AS status, pa.substatus,
+                pa.settled_amount, pa.total_charged_amount,
+                pa.platform_commission_amount, pa.currency, pa.merchant_id, pa.route_id,
+                pa.rail_id, pa.terminal_at, pa.settlement_target::text AS settlement_target,
+                COALESCE(pa.wallet_gl_account_id, w.gl_account_id) AS wallet_gl_account_id
+           FROM payment_attempts pa
+           JOIN payment_links l ON l.id = pa.link_id
+           JOIN wallets w ON w.id = l.wallet_id
+          WHERE pa.id = $1 AND pa.merchant_id = $2
+          FOR UPDATE OF pa",
+    )
+    .bind(attempt_id)
+    .bind(merchant_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(database)?
+    .ok_or_else(|| {
+        ApiError::new(
+            404,
+            "PAYMENT_ATTEMPT_NOT_FOUND",
+            "The sandbox payment does not exist",
+        )
+    })?;
+    let Some(operation) = load_refund_operation(&mut *connection, adjustment_id, true).await?
+    else {
+        return Err(ApiError::new(
+            404,
+            "ADJUSTMENT_NOT_FOUND",
+            "The sandbox refund operation does not exist",
+        ));
+    };
+    if operation.source_attempt_id != Some(attempt_id) {
+        return Err(ApiError::new(
+            409,
+            "ADJUSTMENT_ATTEMPT_MISMATCH",
+            "The refund operation belongs to another payment attempt",
+        ));
+    }
+    if operation.state == "EXECUTED"
+        || operation.provider_operation_state.as_deref() == Some("FINALIZED")
+    {
+        let response = match stored_refund_response(
+            &mut *connection,
+            merchant_id,
+            attempt_id,
+            idempotency_key,
+        )
+        .await?
+        {
+            Some(response) => response,
+            None => synthesize_refund_response(&mut *connection, &operation).await?,
+        };
+        return Ok(response);
+    }
+    if operation.state == "REJECTED" {
+        let response = match stored_refund_response(
+            &mut *connection,
+            merchant_id,
+            attempt_id,
+            idempotency_key,
+        )
+        .await?
+        {
+            Some(response) => response,
+            None => synthesize_refund_response(&mut *connection, &operation).await?,
+        };
+        return Ok(response);
+    }
+    if operation.provider_operation_state.as_deref() != Some("PROVIDER_CONFIRMED") {
+        let state_label = operation
+            .provider_operation_state
+            .clone()
+            .unwrap_or_else(|| operation.state.clone());
+        return Err(ApiError::new(
+            409,
+            "REFUND_NOT_CONFIRMED",
+            "The refund provider outcome is not confirmed",
+        )
+        .with_details(json!({
+            "adjustmentId": adjustment_id,
+            "state": state_label,
+        })));
+    }
+    let amount = operation.amount;
+    let target_gl_account_id = operation.target_gl_account_id;
+    let attempt_status: String = attempt.try_get("status").map_err(database)?;
+    if attempt_status != "SUCCEEDED" && attempt_status != "PARTIALLY_REFUNDED" {
+        return Err(ApiError::new(
+            409,
+            "REFUND_NOT_ALLOWED",
+            "Only a successful sandbox payment can be refunded",
+        ));
+    }
+    let substatus: Option<String> = attempt.try_get("substatus").map_err(database)?;
+    if substatus.as_deref() == Some("AML_HOLD") {
+        return Err(ApiError::new(
+            409,
+            "REFUND_ATTEMPT_NOT_SETTLED",
+            "A refund cannot book on an AML-held payment",
+        ));
+    }
+    let rail_id: Uuid = attempt.try_get("rail_id").map_err(database)?;
+    let route_id: Uuid = attempt.try_get("route_id").map_err(database)?;
+    let terminal_at: Option<NaiveDateTime> = attempt.try_get("terminal_at").map_err(database)?;
+    let currency: String = attempt.try_get("currency").map_err(database)?;
+    let settled_amount: Option<Decimal> = attempt.try_get("settled_amount").map_err(database)?;
+    let total_charged: Decimal = attempt.try_get("total_charged_amount").map_err(database)?;
+    let platform_commission: Decimal = attempt
+        .try_get("platform_commission_amount")
+        .map_err(database)?;
+    let settlement_target: String = attempt.try_get("settlement_target").map_err(database)?;
+    let wallet_gl_account_id: Uuid = attempt.try_get("wallet_gl_account_id").map_err(database)?;
+    let refundable_base = settled_amount.unwrap_or(total_charged);
+
+    let prior_rows: Vec<(Decimal, bool)> = sqlx::query_as(
+        "SELECT amount, reverse_commission FROM adjustments
+          WHERE source_attempt_id = $1 AND id <> $2 AND type = 'REFUND'::\"AdjustmentType\"
+            AND state IN ('PENDING_REVIEW', 'APPROVED', 'EXECUTING', 'EXECUTED')
+          ORDER BY created_at ASC, id ASC",
+    )
+    .bind(attempt_id)
+    .bind(adjustment_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(database)?;
+    let prior_refunds: Vec<Decimal> = prior_rows.iter().map(|(amount, _)| *amount).collect();
+    let already_refunded: Decimal = prior_refunds.iter().copied().sum();
+    if already_refunded + amount > refundable_base {
+        return Err(ApiError::new(
+            409,
+            "REFUND_EXCEEDS_SETTLED_AMOUNT",
+            format!(
+                "The refund of {} exceeds the remaining settled amount of {}",
+                money_text(amount),
+                money_text((refundable_base - already_refunded).max(Decimal::ZERO))
+            ),
+        ));
+    }
+    let prior_commission: Decimal = prior_rows
+        .iter()
+        .filter(|(_, reverses)| *reverses)
+        .map(|(prior, _)| {
+            proportional_refund_commission(platform_commission, *prior, refundable_base)
+        })
+        .sum();
+    let remaining_commission = (platform_commission - prior_commission).max(Decimal::ZERO);
     let commission = proportional_refund_commission(platform_commission, amount, refundable_base)
         .min(remaining_commission);
     let merchant_amount = amount - commission;
@@ -3542,6 +4359,14 @@ async fn execute_refund_on(
             "The platform commission exceeds the adjustment amount",
         ));
     }
+    let target_type: Option<String> =
+        sqlx::query_scalar("SELECT account_type::text FROM gl_accounts WHERE id = $1")
+            .bind(target_gl_account_id)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(database)?;
+    let from_suspense = target_type.as_deref() == Some("SUSPENSE");
+    let merchant_direct = !from_suspense && settlement_target == "MERCHANT_DIRECT";
     if target_type.as_deref() == Some("MERCHANT_WALLET") {
         let ceiling: Decimal =
             sqlx::query_scalar("SELECT negative_balance_ceiling FROM merchants WHERE id = $1")
@@ -3559,69 +4384,23 @@ async fn execute_refund_on(
                 "The refund would take the merchant wallet below its negative-balance ceiling",
             )
             .with_details(json!({
-                "adjustmentId": Value::Null,
+                "adjustmentId": adjustment_id,
                 "balance": money_text(balance),
                 "ceiling": money_text(ceiling),
                 "projected": money_text(projected),
             })));
         }
     }
-
-    // The adjustment row is created inside this transaction only after all cap/rail/wallet guards
-    // pass. A provider or ledger error rolls it back completely (no orphan APPROVED/EXECUTING row).
-    // The id is deterministic for this refund slot (attempt + remaining balance) so the provider's
-    // `{adjustmentId}` idempotency key is stable if a rollback follows a successful provider call:
-    // a retry replays the provider result instead of refunding the provider twice.
-    let adjustment_id = refund_adjustment_id(
-        merchant_id,
-        attempt_id,
-        &currency,
+    refund_rail_guard(
+        &mut *connection,
+        rail_id,
+        route_id,
+        amount,
         refundable_base,
-        remaining,
-    );
-    sqlx::query(
-        "INSERT INTO adjustments
-           (id, created_at, updated_at, type, target_gl_account_id, source_attempt_id, amount,
-            reverse_commission, reason, state)
-         VALUES ($1, now(), now(), 'REFUND'::\"AdjustmentType\", $2, $3, $4, true, $5,
-                 'APPROVED'::\"AdjustmentState\")",
+        terminal_at,
+        now,
     )
-    .bind(adjustment_id)
-    .bind(wallet_gl_account_id)
-    .bind(attempt_id)
-    .bind(amount)
-    .bind(reason)
-    .execute(&mut *connection)
-    .await
-    .map_err(database)?;
-
-    // Invoke the pinned provider REFUND flow (Fake Rails) inside this transaction before any core
-    // ledger/status change. An absent flow keeps the legacy ledger-only behaviour.
-    let flow_attempt = state
-        .checkout
-        .store
-        .load_attempt_on(&mut *connection, &attempt_id.to_string())
-        .await
-        .map_err(|error| {
-            ApiError::new(
-                500,
-                "PAYMENT_ATTEMPT_NOT_FOUND",
-                format!("The sandbox payment could not be loaded for refund: {error}"),
-            )
-        })?
-        .ok_or_else(|| {
-            ApiError::new(
-                404,
-                "PAYMENT_ATTEMPT_NOT_FOUND",
-                "The sandbox payment does not exist",
-            )
-        })?;
-    let provider_refund_ref =
-        invoke_provider_refund_flow(state, &flow_attempt, amount, adjustment_id).await?;
-
-    // The ledger scenario is the shared `refundScenarioFor` one: SUSPENSE, MERCHANT_DIRECT
-    // commission reversal, INTERNAL or FULL/PARTIAL platform refund. Commission uses the shared
-    // proportional 4-dp helper (`proportional_refund_commission`).
+    .await?;
     let ownership_mode = if merchant_direct {
         Some("MERCHANT_DIRECT")
     } else if settlement_target == "INTERNAL" {
@@ -3656,8 +4435,6 @@ async fn execute_refund_on(
             template.ref_id = adjustment_id.to_string();
             Some(template)
         }
-        // The one documented empty template: a merchant-direct refund with no commission to
-        // reverse moves nothing on the ledger.
         Err(error)
             if error.code == "INVALID_JOURNAL_TEMPLATE"
                 && !from_suspense
@@ -3682,19 +4459,27 @@ async fn execute_refund_on(
         Some(template) => post_journal(&mut *connection, template, context).await?,
         None => None,
     };
-    sqlx::query(
+    let changed = sqlx::query(
         "UPDATE adjustments
             SET state = 'EXECUTED'::\"AdjustmentState\", journal_entry_id = $2,
-                provider_refund_ref = COALESCE($3, provider_refund_ref), updated_at = now()
-          WHERE id = $1",
+                provider_operation_state = 'FINALIZED',
+                provider_refund_ref = COALESCE(provider_refund_ref, $3),
+                next_reconcile_at = NULL, provider_error = NULL, updated_at = now()
+          WHERE id = $1 AND state = 'EXECUTING'::\"AdjustmentState\"",
     )
     .bind(adjustment_id)
     .bind(journal_entry_id)
-    .bind(provider_refund_ref.as_deref())
+    .bind(operation.provider_refund_ref.as_deref())
     .execute(&mut *connection)
     .await
     .map_err(database)?;
-
+    if changed.rows_affected() != 1 {
+        return Err(ApiError::new(
+            409,
+            "ADJUSTMENT_FINALIZE_CONFLICT",
+            "The refund operation was finalized concurrently",
+        ));
+    }
     let executed_refunds_text: String = sqlx::query_scalar(
         "SELECT COALESCE(SUM(amount), 0)::text FROM adjustments
           WHERE source_attempt_id = $1 AND type = 'REFUND'::\"AdjustmentType\"
@@ -3724,30 +4509,35 @@ async fn execute_refund_on(
         .execute(&mut *connection)
         .await
         .map_err(database)?;
-        if next_status != attempt_status {
-            write_support::enqueue_outbox_on(
-                connection,
-                "attempt.transitioned",
-                "PAYMENT_ATTEMPT",
-                &attempt_id.to_string(),
-                Some(merchant_id),
-                json!({
-                    "event": "terminal",
-                    "attemptId": attempt_id,
-                    "merchantId": merchant_id,
-                    "routeId": route_id,
-                    "currency": currency,
-                    "status": next_status,
-                }),
-            )
-            .await?;
-        }
+        // Every executed refund emits the lifecycle event, including repeated partial refunds
+        // where the attempt status is already PARTIALLY_REFUNDED; the dedupe key includes the
+        // adjustment so distinct refunds stay distinct while retries collapse.
+        write_support::enqueue_outbox_on(
+            &mut *connection,
+            "attempt.transitioned",
+            "PAYMENT_ATTEMPT",
+            &attempt_id.to_string(),
+            Some(merchant_id),
+            json!({
+                "event": "terminal",
+                "attemptId": attempt_id,
+                "merchantId": merchant_id,
+                "routeId": route_id,
+                "currency": currency,
+                "status": next_status,
+                "refundAmount": money_text(amount),
+                "adjustmentId": adjustment_id,
+                "occurredAt": iso_now(),
+                "dedupeKey": format!("attempt:{attempt_id}:refund:{adjustment_id}:{next_status}"),
+            }),
+        )
+        .await?;
     }
-    if let Some(actor) = audit_actor(principal, merchant_id, request) {
+    if let Some(actor) = actor {
         write_support::write_audit_on(
-            connection,
-            &actor,
-            state.pools.audit.is_some(),
+            &mut *connection,
+            actor,
+            audit_enabled,
             "ADJUSTMENT_EXECUTED",
             "ADJUSTMENT",
             &adjustment_id.to_string(),
@@ -3759,43 +4549,564 @@ async fn execute_refund_on(
                 "journalEntryId": journal_entry_id,
                 "amount": money_text(amount),
                 "outcome": Value::Null,
-                "providerRefundRef": provider_refund_ref,
+                "providerRefundRef": operation.provider_refund_ref,
             }),
         )
         .await?;
     }
-
     let response_body = json!({
         "ok": true,
         "adjustmentId": adjustment_id,
         "state": "EXECUTED",
         "status": "EXECUTED",
         "journalEntryId": journal_entry_id,
-        "amount": amount_response,
-        "providerRefundRef": provider_refund_ref,
+        "amount": money_text(amount),
+        "providerRefundRef": operation.provider_refund_ref,
     });
-    if let Some(key) = idempotency_key {
-        sqlx::query(
-            "INSERT INTO idempotency_records
-                (scope_key, idempotency_key, request_hash, response_status, response_body_json,
-                 expires_at)
-             VALUES ($1, $2, $3, 201, $4::jsonb, $5)
-             ON CONFLICT (scope_key, idempotency_key) DO UPDATE
-                SET request_hash = EXCLUDED.request_hash,
-                    response_status = EXCLUDED.response_status,
-                    response_body_json = EXCLUDED.response_body_json,
-                    expires_at = EXCLUDED.expires_at",
-        )
-        .bind(&scope_key)
-        .bind(key)
-        .bind(&request_hash)
-        .bind(response_body.clone())
-        .bind(now + Duration::hours(24))
-        .execute(&mut *connection)
-        .await
-        .map_err(database)?;
+    store_refund_idempotency_response(
+        &mut *connection,
+        merchant_id,
+        attempt_id,
+        idempotency_key,
+        request_hash,
+        201,
+        &response_body,
+        now + Duration::hours(24),
+    )
+    .await?;
+    Ok((201, response_body))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finalize_sandbox_refund(
+    state: &AppState,
+    merchant_id: Uuid,
+    attempt_id: Uuid,
+    adjustment_id: Uuid,
+    idempotency_key: Option<&str>,
+    request_hash: &str,
+    actor: Option<&AuditActor>,
+) -> Result<(u16, Value), ApiError> {
+    let audit_enabled = state.pools.audit.is_some();
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    let response = finalize_sandbox_refund_in_conn(
+        &mut tx,
+        merchant_id,
+        attempt_id,
+        adjustment_id,
+        idempotency_key,
+        request_hash,
+        actor,
+        audit_enabled,
+    )
+    .await?;
+    tx.commit().await.map_err(database)?;
+    Ok(response)
+}
+
+/// Whether the pinned provider REFUND flow declares an idempotency key (or has no provider steps).
+/// Only such providers may be safely re-dispatched after an ambiguous outcome; others require
+/// provider inquiry/operator reconciliation and are never blindly retried.
+async fn flow_supports_refund_idempotency(state: &AppState, attempt_id: Uuid) -> bool {
+    let attempt_string = attempt_id.to_string();
+    let Ok(Some(attempt)) = state.checkout.load_attempt(&attempt_string).await else {
+        return false;
+    };
+    let phase = if attempt.settled_amount.is_none() {
+        FlowPhase::Void
+    } else {
+        FlowPhase::Refund
+    };
+    match state.checkout.flow.load_steps(phase, &attempt).await {
+        Ok(steps) if steps.is_empty() => false,
+        Ok(steps) => steps.iter().any(|step| {
+            step.idempotency_config.mode != pg_flow_engine::schema::IdempotencyMode::None
+                || step
+                    .idempotency_config
+                    .source_template
+                    .as_deref()
+                    .is_some_and(|template| template.contains("adjustmentId"))
+        }),
+        Err(_) => false,
     }
-    Ok(RefundExecution::Executed(response_body))
+}
+
+/// Attempts to claim a stale/ambiguous operation for a safe idempotent re-dispatch.
+async fn claim_ambiguous_refund(
+    state: &AppState,
+    adjustment_id: Uuid,
+    expected_state: &str,
+) -> Result<Option<(Uuid, Decimal, Option<String>, String, i32)>, ApiError> {
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    let row = sqlx::query(
+        "UPDATE adjustments
+            SET provider_operation_state = 'DISPATCHING',
+                operation_attempts = operation_attempts + 1,
+                provider_attempted_at = now(),
+                next_reconcile_at = now() + interval '60 seconds',
+                updated_at = now()
+          WHERE id = $1 AND provider_operation_state = $2
+            AND (next_reconcile_at IS NULL OR next_reconcile_at <= now())
+          RETURNING amount, source_attempt_id, client_idempotency_key, client_request_hash,
+                      operation_attempts",
+    )
+    .bind(adjustment_id)
+    .bind(expected_state)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(database)?;
+    tx.commit().await.map_err(database)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let amount: Decimal = row.try_get("amount").map_err(database)?;
+    let source_attempt_id: Option<Uuid> = row.try_get("source_attempt_id").map_err(database)?;
+    let client_idempotency_key: Option<String> =
+        row.try_get("client_idempotency_key").map_err(database)?;
+    let request_hash: Option<String> = row.try_get("client_request_hash").map_err(database)?;
+    let attempts: i32 = row.try_get("operation_attempts").map_err(database)?;
+    let Some(attempt_id) = source_attempt_id else {
+        return Ok(None);
+    };
+    Ok(Some((
+        attempt_id,
+        amount,
+        client_idempotency_key,
+        request_hash.unwrap_or_default(),
+        attempts,
+    )))
+}
+
+/// Runs the full three-phase Sandbox refund with a dispatch callback (production uses
+/// [`dispatch_provider_refund_flow`]; tests inject slow/failing providers to prove locks are not
+/// held across network I/O).
+#[allow(clippy::too_many_arguments)]
+async fn process_sandbox_refund<F, Fut>(
+    state: &AppState,
+    actor: Option<&AuditActor>,
+    merchant_id: Uuid,
+    attempt_id: Uuid,
+    amount_lyd: Option<Decimal>,
+    reason: &str,
+    idempotency_key: Option<&str>,
+    dispatch: F,
+) -> Result<HttpResponse, ApiError>
+where
+    F: FnOnce(Uuid, Decimal, Uuid) -> Fut,
+    Fut: std::future::Future<Output = Result<ProviderRefundOutcome, ApiError>>,
+{
+    let decision = reserve_sandbox_refund(
+        state,
+        merchant_id,
+        attempt_id,
+        amount_lyd,
+        reason,
+        idempotency_key,
+    )
+    .await?;
+    let (dispatch_attempt_id, adjustment_id, client_key, request_hash, amount, expected_attempt) =
+        match decision {
+            RefundDecision::Replay { status, body } => {
+                let code = StatusCode::from_u16(status).unwrap_or(StatusCode::CREATED);
+                return Ok(json_response(code, &body));
+            }
+            RefundDecision::Finalize {
+                adjustment_id,
+                client_idempotency_key,
+                request_hash,
+            } => {
+                let (status, body) = finalize_sandbox_refund(
+                    state,
+                    merchant_id,
+                    attempt_id,
+                    adjustment_id,
+                    client_idempotency_key.as_deref(),
+                    &request_hash,
+                    actor,
+                )
+                .await?;
+                let code = StatusCode::from_u16(status).unwrap_or(StatusCode::CREATED);
+                return Ok(json_response(code, &body));
+            }
+            RefundDecision::Ambiguous {
+                adjustment_id,
+                attempt_id,
+                error_code,
+                message,
+            } => {
+                return Err(ApiError::new(
+                    504,
+                    error_code,
+                    format!(
+                        "The provider refund outcome is unknown; reconciliation is required: {message}"
+                    ),
+                )
+                .with_details(json!({
+                    "adjustmentId": adjustment_id,
+                    "attemptId": attempt_id,
+                    "state": "AMBIGUOUS",
+                    "reconciliationRequired": true,
+                    "retryable": true,
+                })));
+            }
+            RefundDecision::InFlight {
+                adjustment_id,
+                state: op_state,
+            } => {
+                return Err(ApiError::new(
+                    409,
+                    "REFUND_IN_PROGRESS",
+                    "A refund operation for this request is already in progress",
+                )
+                .with_details(json!({
+                    "adjustmentId": adjustment_id,
+                    "state": op_state,
+                    "retryable": true,
+                })));
+            }
+            RefundDecision::Dispatch {
+                adjustment_id,
+                client_idempotency_key,
+                request_hash,
+                amount,
+            } => (
+                attempt_id,
+                adjustment_id,
+                client_idempotency_key,
+                request_hash,
+                amount,
+                1_i32,
+            ),
+            RefundDecision::Resume {
+                adjustment_id,
+                client_idempotency_key,
+                request_hash,
+                previous_state,
+            } => {
+                if previous_state == "RECONCILIATION_REQUIRED" || previous_state == "FAILED" {
+                    return Err(ApiError::new(
+                        409,
+                        "REFUND_RECONCILIATION_REQUIRED",
+                        "The refund outcome requires operator or provider reconciliation",
+                    )
+                    .with_details(json!({
+                        "adjustmentId": adjustment_id,
+                        "state": previous_state,
+                    })));
+                }
+                if !flow_supports_refund_idempotency(state, attempt_id).await {
+                    return Err(ApiError::new(
+                        409,
+                        "REFUND_RECONCILIATION_REQUIRED",
+                        "The provider contract has no refund idempotency support; the ambiguous refund cannot be retried automatically",
+                    )
+                    .with_details(json!({
+                        "adjustmentId": adjustment_id,
+                        "state": previous_state,
+                    })));
+                }
+                let Some((claimed_attempt, claimed_amount, claimed_key, claimed_hash, attempts)) =
+                    claim_ambiguous_refund(state, adjustment_id, &previous_state).await?
+                else {
+                    return Err(ApiError::new(
+                        409,
+                        "REFUND_IN_PROGRESS",
+                        "A refund operation for this request is already claimed",
+                    )
+                    .with_details(json!({
+                        "adjustmentId": adjustment_id,
+                        "state": previous_state,
+                        "retryable": true,
+                    })));
+                };
+                (
+                    claimed_attempt,
+                    adjustment_id,
+                    claimed_key.or(client_idempotency_key),
+                    if claimed_hash.is_empty() {
+                        request_hash
+                    } else {
+                        claimed_hash
+                    },
+                    claimed_amount,
+                    attempts,
+                )
+            }
+        };
+    let outcome = match dispatch(dispatch_attempt_id, amount, adjustment_id).await {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            // Pre-dispatch failure (configuration/attempt load): no provider call was made, so
+            // release the reservation rather than leaving capacity stuck.
+            if let Ok(mut tx) = state.pools.main.begin().await {
+                let _ = sqlx::query(
+                    "UPDATE adjustments
+                        SET state = 'REJECTED'::\"AdjustmentState\",
+                            provider_operation_state = 'PROVIDER_REJECTED',
+                            provider_error = $2,
+                            next_reconcile_at = NULL,
+                            updated_at = now()
+                      WHERE id = $1 AND state = 'EXECUTING'::\"AdjustmentState\"
+                        AND provider_operation_state = 'DISPATCHING'
+                        AND operation_attempts = $3",
+                )
+                .bind(adjustment_id)
+                .bind(format!("{}: {}", error.code, error.message))
+                .bind(expected_attempt)
+                .execute(&mut *tx)
+                .await;
+                let _ = tx.commit().await;
+            }
+            return Err(error);
+        }
+    };
+    let decision = record_provider_refund_outcome(
+        state,
+        merchant_id,
+        dispatch_attempt_id,
+        adjustment_id,
+        client_key.as_deref(),
+        &request_hash,
+        expected_attempt,
+        &outcome,
+    )
+    .await?;
+    match decision {
+        RefundDecision::Replay { status, body } => {
+            let code = StatusCode::from_u16(status).unwrap_or(StatusCode::CREATED);
+            Ok(json_response(code, &body))
+        }
+        RefundDecision::Finalize {
+            adjustment_id,
+            client_idempotency_key,
+            request_hash,
+        } => {
+            let (status, body) = finalize_sandbox_refund(
+                state,
+                merchant_id,
+                dispatch_attempt_id,
+                adjustment_id,
+                client_idempotency_key.as_deref(),
+                &request_hash,
+                actor,
+            )
+            .await?;
+            let code = StatusCode::from_u16(status).unwrap_or(StatusCode::CREATED);
+            Ok(json_response(code, &body))
+        }
+        RefundDecision::Ambiguous {
+            adjustment_id,
+            attempt_id,
+            error_code,
+            message,
+        } => Err(ApiError::new(
+            504,
+            error_code,
+            format!(
+                "The provider refund outcome is unknown; reconciliation is required: {message}"
+            ),
+        )
+        .with_details(json!({
+            "adjustmentId": adjustment_id,
+            "attemptId": attempt_id,
+            "state": "AMBIGUOUS",
+            "reconciliationRequired": true,
+            "retryable": true,
+        }))),
+        RefundDecision::InFlight {
+            adjustment_id,
+            state,
+        }
+        | RefundDecision::Resume {
+            adjustment_id,
+            previous_state: state,
+            ..
+        } => Err(ApiError::new(
+            409,
+            "REFUND_IN_PROGRESS",
+            "The refund operation is already in progress",
+        )
+        .with_details(json!({"adjustmentId": adjustment_id, "state": state}))),
+        RefundDecision::Dispatch { .. } => Err(ApiError::new(
+            409,
+            "REFUND_IN_PROGRESS",
+            "The refund operation could not be completed",
+        )),
+    }
+}
+
+/// Background recovery sweep for durable Sandbox refund operations. It finalizes confirmed local
+/// failures, safely replays stale/ambiguous operations only when the provider contract declares an
+/// idempotency key, and parks non-idempotent unknown outcomes for operator reconciliation.
+pub async fn recover_sandbox_refunds(state: &AppState) -> Result<u64, ApiError> {
+    let candidates: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM adjustments
+          WHERE operation_source = 'SANDBOX'
+            AND type = 'REFUND'::\"AdjustmentType\"
+            AND provider_operation_state IN
+                ('DISPATCHING', 'AMBIGUOUS', 'RECONCILIATION_REQUIRED', 'PROVIDER_CONFIRMED')
+            AND (next_reconcile_at IS NULL OR next_reconcile_at <= now())
+          ORDER BY updated_at ASC
+          LIMIT 25",
+    )
+    .fetch_all(&state.pools.main)
+    .await
+    .map_err(database)?;
+    let mut processed = 0_u64;
+    for adjustment_id in candidates {
+        let operation = {
+            let mut tx = state.pools.main.begin().await.map_err(database)?;
+            let operation = load_refund_operation(&mut tx, adjustment_id, false).await?;
+            tx.commit().await.map_err(database)?;
+            operation
+        };
+        let Some(operation) = operation else {
+            continue;
+        };
+        let provider_state = operation
+            .provider_operation_state
+            .clone()
+            .unwrap_or_default();
+        let Some(attempt_id) = operation.source_attempt_id else {
+            continue;
+        };
+        let Some(merchant_id) =
+            sqlx::query_scalar::<_, Uuid>("SELECT merchant_id FROM payment_attempts WHERE id = $1")
+                .bind(attempt_id)
+                .fetch_optional(&state.pools.main)
+                .await
+                .map_err(database)?
+        else {
+            continue;
+        };
+        if provider_state == "PROVIDER_CONFIRMED" {
+            let request_hash = operation.client_request_hash.clone().unwrap_or_default();
+            match finalize_sandbox_refund(
+                state,
+                merchant_id,
+                attempt_id,
+                adjustment_id,
+                operation.client_idempotency_key.as_deref(),
+                &request_hash,
+                None,
+            )
+            .await
+            {
+                Ok(_) => processed += 1,
+                Err(error) => {
+                    let attempts = operation.operation_attempts.saturating_add(1);
+                    let backoff = i64::from(attempts.clamp(1, 15)) * 60;
+                    let mut tx = state.pools.main.begin().await.map_err(database)?;
+                    let next_state = if attempts >= 5 {
+                        "RECONCILIATION_REQUIRED"
+                    } else {
+                        "PROVIDER_CONFIRMED"
+                    };
+                    sqlx::query(
+                        "UPDATE adjustments
+                            SET provider_operation_state = $2,
+                                provider_error = $3,
+                                operation_attempts = $4,
+                                next_reconcile_at = now() + ($5::bigint * interval '1 second'),
+                                updated_at = now()
+                          WHERE id = $1",
+                    )
+                    .bind(adjustment_id)
+                    .bind(next_state)
+                    .bind(format!("{}: {}", error.code, error.message))
+                    .bind(attempts)
+                    .bind(backoff)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(database)?;
+                    tx.commit().await.map_err(database)?;
+                }
+            }
+            continue;
+        }
+        let idempotent = flow_supports_refund_idempotency(state, attempt_id).await;
+        if !idempotent {
+            let mut tx = state.pools.main.begin().await.map_err(database)?;
+            sqlx::query(
+                "UPDATE adjustments
+                    SET provider_operation_state = 'RECONCILIATION_REQUIRED',
+                        provider_error = COALESCE(provider_error, '') ||
+                            ' | Provider lacks refund idempotency support; manual inquiry required',
+                        next_reconcile_at = now() + interval '15 minutes',
+                        updated_at = now()
+                  WHERE id = $1 AND provider_operation_state = $2",
+            )
+            .bind(adjustment_id)
+            .bind(&provider_state)
+            .execute(&mut *tx)
+            .await
+            .map_err(database)?;
+            tx.commit().await.map_err(database)?;
+            continue;
+        }
+        let claimed = claim_ambiguous_refund(state, adjustment_id, &provider_state).await?;
+        let Some((claimed_attempt_id, amount, client_key, request_hash, attempts)) = claimed else {
+            continue;
+        };
+        match dispatch_provider_refund_flow(state, claimed_attempt_id, amount, adjustment_id).await
+        {
+            Ok(outcome) => {
+                match record_provider_refund_outcome(
+                    state,
+                    merchant_id,
+                    claimed_attempt_id,
+                    adjustment_id,
+                    client_key.as_deref(),
+                    &request_hash,
+                    attempts,
+                    &outcome,
+                )
+                .await
+                {
+                    Ok(RefundDecision::Finalize {
+                        adjustment_id,
+                        client_idempotency_key,
+                        request_hash,
+                    }) => {
+                        if finalize_sandbox_refund(
+                            state,
+                            merchant_id,
+                            claimed_attempt_id,
+                            adjustment_id,
+                            client_idempotency_key.as_deref(),
+                            &request_hash,
+                            None,
+                        )
+                        .await
+                        .is_ok()
+                        {
+                            processed += 1;
+                        }
+                    }
+                    Ok(_) => processed += 1,
+                    Err(_) => {}
+                }
+            }
+            Err(error) => {
+                let mut tx = state.pools.main.begin().await.map_err(database)?;
+                sqlx::query(
+                    "UPDATE adjustments
+                        SET provider_operation_state = 'RECONCILIATION_REQUIRED',
+                            provider_error = $2,
+                            next_reconcile_at = now() + interval '5 minutes',
+                            updated_at = now()
+                      WHERE id = $1",
+                )
+                .bind(adjustment_id)
+                .bind(format!("{}: {}", error.code, error.message))
+                .execute(&mut *tx)
+                .await
+                .map_err(database)?;
+                tx.commit().await.map_err(database)?;
+            }
+        }
+    }
+    Ok(processed)
 }
 
 /// `POST /internal/sandbox/merchant/payments/:attemptId/refund`.
@@ -3852,33 +5163,20 @@ async fn refund_payment_inner(
         )
     })?;
     let reason = reason.unwrap_or_else(|| "Sandbox refund".to_owned());
-
-    let mut tx = state.pools.main.begin().await.map_err(database)?;
-    let execution = match execute_refund_on(
+    let actor = audit_actor(&principal, merchant_id, request);
+    process_sandbox_refund(
         state,
-        request,
-        &principal,
-        &mut tx,
+        actor.as_ref(),
         merchant_id,
         attempt_id,
         amount_lyd,
         &reason,
         idempotency_key.as_deref(),
+        |attempt_id, amount, adjustment_id| async move {
+            dispatch_provider_refund_flow(state, attempt_id, amount, adjustment_id).await
+        },
     )
     .await
-    {
-        Ok(execution) => execution,
-        Err(error) => {
-            let _ = tx.rollback().await;
-            return Err(error);
-        }
-    };
-    tx.commit().await.map_err(database)?;
-    match execution {
-        RefundExecution::Executed(response) | RefundExecution::Replay(response) => {
-            Ok(json_response(StatusCode::CREATED, &response))
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3918,16 +5216,20 @@ async fn simulate_dispute_inner(
             "The sandbox payment does not exist",
         )
     })?;
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    // Lock the attempt row so two concurrent simulate-dispute requests (or a resolve/refund)
+    // serialize and cannot both create an open dispute or race the refundable cap.
     let attempt = sqlx::query(
         "SELECT pa.id, pa.status::text AS status, pa.total_charged_amount, pa.currency,
                 pa.rail_id, pa.merchant_id, pa.reference, rr.gateway_id
            FROM payment_attempts pa
            JOIN rail_routes rr ON rr.id = pa.route_id
-          WHERE pa.id = $1 AND pa.merchant_id = $2",
+          WHERE pa.id = $1 AND pa.merchant_id = $2
+          FOR UPDATE OF pa",
     )
     .bind(attempt_id)
     .bind(merchant_id)
-    .fetch_optional(&state.pools.main)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(database)?
     .ok_or_else(|| {
@@ -3950,7 +5252,7 @@ async fn simulate_dispute_inner(
           AND status IN ('OPENED','EVIDENCE_REQUESTED','EVIDENCE_SUBMITTED') LIMIT 1",
     )
     .bind(attempt_id)
-    .fetch_optional(&state.pools.main)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(database)?;
     if existing.is_some() {
@@ -3967,7 +5269,6 @@ async fn simulate_dispute_inner(
     let reference: String = attempt.try_get("reference").map_err(database)?;
     let now = now_naive();
     let dispute_id = pg_types::new_v7();
-    let mut tx = state.pools.main.begin().await.map_err(database)?;
     sqlx::query(
         "INSERT INTO disputes
            (id, created_at, updated_at, attempt_id, gateway_id, rail_id, external_dispute_ref,
@@ -4031,7 +5332,14 @@ struct ChargebackExecution {
     journal_entry_id: Option<Uuid>,
 }
 
-/// A lost chargeback on the caller's transaction (no intake reserve in the Sandbox flow).
+/// Execute a lost chargeback adjustment inside the caller's transaction.
+///
+/// The adjustment row was inserted by [`resolve_dispute_inner`] in the same transaction (state
+/// `APPROVED`). The chargeback amount is capped by the caller against prior refunds/chargebacks,
+/// and this function re-checks the cumulative cap and nets commission against every prior
+/// commission reversal so a partially-refunded payment neither refunds twice nor reverses more
+/// commission than was originally charged.
+#[allow(clippy::too_many_arguments)]
 async fn execute_chargeback_on(
     state: &AppState,
     request: &HttpRequest,
@@ -4042,7 +5350,7 @@ async fn execute_chargeback_on(
 ) -> Result<ChargebackExecution, ApiError> {
     let adjustment = sqlx::query(
         "SELECT id, state::text AS state, amount, target_gl_account_id, source_attempt_id,
-                dispute_id FROM adjustments WHERE id = $1",
+                dispute_id FROM adjustments WHERE id = $1 FOR UPDATE",
     )
     .bind(adjustment_id)
     .fetch_optional(&mut *connection)
@@ -4072,8 +5380,9 @@ async fn execute_chargeback_on(
         adjustment.try_get("source_attempt_id").map_err(database)?;
     let attempt = sqlx::query(
         "SELECT id, merchant_id, route_id, currency, platform_commission_amount,
+                settled_amount, total_charged_amount,
                 settlement_target::text AS settlement_target
-           FROM payment_attempts WHERE id = $1",
+           FROM payment_attempts WHERE id = $1 FOR UPDATE",
     )
     .bind(source_attempt_id)
     .fetch_optional(&mut *connection)
@@ -4091,8 +5400,49 @@ async fn execute_chargeback_on(
     let platform_commission: Decimal = attempt
         .try_get("platform_commission_amount")
         .map_err(database)?;
+    let settled_amount: Option<Decimal> = attempt.try_get("settled_amount").map_err(database)?;
+    let total_charged: Decimal = attempt.try_get("total_charged_amount").map_err(database)?;
     let settlement_target: String = attempt.try_get("settlement_target").map_err(database)?;
-    let commission = platform_commission.min(amount);
+    let refundable_base = settled_amount.unwrap_or(total_charged).max(Decimal::ZERO);
+
+    // Cumulative cap and commission netting share one definition with the refund state machine:
+    // only non-rejected refunds/chargebacks consume the refundable base, and only rows marked
+    // `reverse_commission` consume the remaining platform commission.
+    let prior_rows: Vec<(Decimal, bool, String)> = sqlx::query_as(
+        "SELECT amount, reverse_commission, type::text AS type
+           FROM adjustments
+          WHERE source_attempt_id = $1 AND id <> $2
+            AND type IN ('REFUND'::\"AdjustmentType\", 'CHARGEBACK'::\"AdjustmentType\")
+            AND state IN ('PENDING_REVIEW', 'APPROVED', 'EXECUTING', 'EXECUTED')
+          ORDER BY created_at ASC, id ASC",
+    )
+    .bind(attempt_id)
+    .bind(adjustment_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(database)?;
+    let prior_recovered: Decimal = prior_rows.iter().map(|(prior, _, _)| *prior).sum();
+    if refundable_base > Decimal::ZERO && prior_recovered + amount > refundable_base {
+        return Err(ApiError::new(
+            409,
+            "ADJUSTMENT_EXCEEDS_REFUNDABLE_AMOUNT",
+            format!(
+                "The chargeback of {} exceeds the remaining unrefunded amount of {}",
+                money_text(amount),
+                money_text((refundable_base - prior_recovered).max(Decimal::ZERO))
+            ),
+        ));
+    }
+    let prior_commission: Decimal = prior_rows
+        .iter()
+        .filter(|(_, reverses, _)| *reverses)
+        .map(|(prior, _, _)| {
+            proportional_refund_commission(platform_commission, *prior, refundable_base)
+        })
+        .sum();
+    let remaining_commission = (platform_commission - prior_commission).max(Decimal::ZERO);
+    let commission = proportional_refund_commission(platform_commission, amount, refundable_base)
+        .min(remaining_commission);
     let merchant_amount = amount - commission;
     if merchant_amount < Decimal::ZERO {
         return Err(ApiError::new(
@@ -4157,8 +5507,6 @@ async fn execute_chargeback_on(
             .await
             .map_err(gov_error)?;
             if let Some(case_id) = operator_case_id {
-                // A case opened by the compatibility helper carries no taxonomy; the case catalog
-                // maps kind HELD + attempt to ATTEMPT_HELD (ENGINE / COMPLIANCE / AML).
                 sqlx::query(
                     "UPDATE operator_cases
                         SET case_type = 'ATTEMPT_HELD', source = 'ENGINE', domain = 'COMPLIANCE',
@@ -4173,8 +5521,6 @@ async fn execute_chargeback_on(
                 .execute(&mut *connection)
                 .await
                 .map_err(database)?;
-                // Link the adjustment to the case (`(case_id, link_type, target_id)` is unique,
-                // so a retry never duplicates the link).
                 sqlx::query(
                     "INSERT INTO operator_case_links (id, case_id, created_at, link_type, target_id)
                      VALUES ($1, $2, $3, 'ADJUSTMENT', $4)
@@ -4258,41 +5604,22 @@ async fn execute_chargeback_on(
         wallet_context(merchant_id, target_gl_account_id, &currency)
     };
     let journal_entry_id = post_journal(&mut *connection, &template, context).await?;
-    sqlx::query(
-        "UPDATE adjustments SET state = 'EXECUTED', journal_entry_id = $2, updated_at = now()
-          WHERE id = $1",
+    let changed = sqlx::query(
+        "UPDATE adjustments
+            SET state = 'EXECUTED'::\"AdjustmentState\", journal_entry_id = $2, updated_at = now()
+          WHERE id = $1 AND state IN ('PENDING_REVIEW', 'APPROVED')",
     )
     .bind(adjustment_id)
     .bind(journal_entry_id)
     .execute(&mut *connection)
     .await
     .map_err(database)?;
-    if let Some(dispute_id) = dispute_id {
-        sqlx::query(
-            "UPDATE disputes
-                SET status = 'LOST'::\"DisputeStatus\", outcome_at = now(),
-                    adjustment_id = $2, updated_at = now()
-              WHERE id = $1",
-        )
-        .bind(dispute_id)
-        .bind(adjustment_id.to_string())
-        .execute(&mut *connection)
-        .await
-        .map_err(database)?;
-        write_support::enqueue_outbox_on(
-            connection,
-            "dispute.closed",
-            "DISPUTE",
-            &dispute_id.to_string(),
-            Some(merchant_id),
-            json!({
-                "disputeId": dispute_id,
-                "outcome": "LOST",
-                "amount": money_text(amount),
-                "occurredAt": iso_now(),
-            }),
-        )
-        .await?;
+    if changed.rows_affected() != 1 {
+        return Err(ApiError::new(
+            409,
+            "ADJUSTMENT_EXECUTE_CONFLICT",
+            "The adjustment was changed concurrently",
+        ));
     }
     let actor = audit_actor_id(checker_id, "FINANCE", merchant_id, request);
     write_support::write_audit_on(
@@ -4309,6 +5636,7 @@ async fn execute_chargeback_on(
             "template": template_name,
             "journalEntryId": journal_entry_id,
             "amount": money_text(amount),
+            "commission": money_text(commission),
             "outcome": "LOST",
         }),
     )
@@ -4334,6 +5662,12 @@ pub fn resolve_dispute<'a>(
     })
 }
 
+/// Resolve one Sandbox dispute atomically.
+///
+/// Every side effect (dispute outcome, optional adjustment row, chargeback journal, attempt
+/// status, outbox and audit) commits or rolls back together; a retry after any failure can
+/// therefore never observe a LOST dispute with no ledger posting. A LOST chargeback is capped at
+/// the remaining unrefunded principal and nets prior commission reversals.
 async fn resolve_dispute_inner(
     state: &AppState,
     request: &HttpRequest,
@@ -4354,6 +5688,9 @@ async fn resolve_dispute_inner(
             "The sandbox dispute does not exist",
         )
     })?;
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    // Lock the dispute and attempt rows up front so concurrent resolves, refunds and simulated
+    // disputes serialize; the status/content checks below all run inside the same transaction.
     let dispute = sqlx::query(
         "SELECT d.id, d.status::text AS status, d.amount, d.currency, d.attempt_id,
                 d.evidence_json, pa.merchant_id,
@@ -4362,11 +5699,12 @@ async fn resolve_dispute_inner(
            JOIN payment_attempts pa ON pa.id = d.attempt_id
            JOIN payment_links l ON l.id = pa.link_id
            JOIN wallets w ON w.id = l.wallet_id
-          WHERE d.id = $1 AND pa.merchant_id = $2",
+          WHERE d.id = $1 AND pa.merchant_id = $2
+          FOR UPDATE OF d, pa",
     )
     .bind(dispute_id)
     .bind(merchant_id)
-    .fetch_optional(&state.pools.main)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(database)?
     .ok_or_else(|| {
@@ -4385,8 +5723,20 @@ async fn resolve_dispute_inner(
         ));
     }
     let attempt_id: Uuid = dispute.try_get("attempt_id").map_err(database)?;
-    let amount: Decimal = dispute.try_get("amount").map_err(database)?;
+    let dispute_amount: Decimal = dispute.try_get("amount").map_err(database)?;
     let wallet_gl_account_id: Uuid = dispute.try_get("wallet_gl_account_id").map_err(database)?;
+    let attempt = sqlx::query(
+        "SELECT status::text AS status, settled_amount, total_charged_amount
+           FROM payment_attempts WHERE id = $1",
+    )
+    .bind(attempt_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(database)?;
+    let attempt_status: String = attempt.try_get("status").map_err(database)?;
+    let settled_amount: Option<Decimal> = attempt.try_get("settled_amount").map_err(database)?;
+    let total_charged: Decimal = attempt.try_get("total_charged_amount").map_err(database)?;
+    let refundable_base = settled_amount.unwrap_or(total_charged).max(Decimal::ZERO);
     let mut evidence = dispute
         .try_get::<Option<Value>, _>("evidence_json")
         .map_err(database)?
@@ -4398,9 +5748,6 @@ async fn resolve_dispute_inner(
             notes.clone().map(Value::String).unwrap_or(Value::Null),
         );
     }
-    let mut tx = state.pools.main.begin().await.map_err(database)?;
-    // The status guard is part of the UPDATE: two concurrent decisions (or a decision racing the
-    // dispute-expiry worker) cannot both continue into the chargeback booking.
     let updated = sqlx::query(
         "UPDATE disputes SET status = $2::\"DisputeStatus\", outcome_at = now(),
                 evidence_json = $3::jsonb, updated_at = now()
@@ -4413,31 +5760,109 @@ async fn resolve_dispute_inner(
     .await
     .map_err(database)?;
     if updated.rows_affected() != 1 {
-        let _ = tx.rollback().await;
         return Err(ApiError::new(
             409,
             "DISPUTE_ALREADY_RESOLVED",
             "The sandbox dispute is already resolved",
         ));
     }
+    let actor_uuid = actor_uuid(&principal, merchant_id);
     if outcome == "WON" {
-        sqlx::query(
-            "UPDATE payment_attempts SET status = 'SUCCEEDED'::\"AttemptStatus\", updated_at = now()
-              WHERE id = $1",
+        let refunds_text: String = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(amount), 0)::text FROM adjustments
+              WHERE source_attempt_id = $1 AND type = 'REFUND'::\"AdjustmentType\"
+                AND state = 'EXECUTED'::\"AdjustmentState\"",
         )
         .bind(attempt_id)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await
         .map_err(database)?;
+        let refunded = parse_decimal(&refunds_text);
+        let restored_status = if refunded >= refundable_base && refundable_base > Decimal::ZERO {
+            "REFUNDED"
+        } else if refunded > Decimal::ZERO {
+            "PARTIALLY_REFUNDED"
+        } else {
+            "SUCCEEDED"
+        };
+        if attempt_status == "DISPUTED" {
+            sqlx::query(
+                "UPDATE payment_attempts SET status = $2::\"AttemptStatus\",
+                        terminal_at = CASE WHEN $2 = 'REFUNDED' THEN COALESCE(terminal_at, now())
+                                           ELSE terminal_at END,
+                        updated_at = now()
+                  WHERE id = $1",
+            )
+            .bind(attempt_id)
+            .bind(restored_status)
+            .execute(&mut *tx)
+            .await
+            .map_err(database)?;
+        }
+        write_support::enqueue_outbox_on(
+            &mut tx,
+            "dispute.closed",
+            "DISPUTE",
+            &dispute_id.to_string(),
+            Some(merchant_id),
+            json!({
+                "disputeId": dispute_id,
+                "outcome": "WON",
+                "occurredAt": iso_now(),
+            }),
+        )
+        .await?;
+        write_support::write_audit_on(
+            &mut tx,
+            &audit_actor_id(
+                actor_uuid,
+                &principal.role.clone().unwrap_or_default(),
+                merchant_id,
+                request,
+            ),
+            state.pools.audit.is_some(),
+            "DISPUTE_RESOLVED",
+            "DISPUTE",
+            &dispute_id.to_string(),
+            json!({ "status": status }),
+            json!({
+                "outcome": "WON",
+                "attemptStatus": restored_status,
+                "notes": notes,
+            }),
+        )
+        .await?;
         tx.commit().await.map_err(database)?;
         return Ok(json_ok(&json!({
             "ok": true,
             "disputeId": dispute_id,
             "outcome": "WON",
             "ledgerPosted": false,
+            "requestedBy": actor_uuid,
         })));
     }
 
+    // LOST: cap the chargeback at the unrefunded principal (prior refunds and chargebacks).
+    let prior_rows: Vec<(Decimal, String)> = sqlx::query_as(
+        "SELECT amount, type::text AS type FROM adjustments
+          WHERE source_attempt_id = $1
+            AND type IN ('REFUND'::\"AdjustmentType\", 'CHARGEBACK'::\"AdjustmentType\")
+            AND state IN ('PENDING_REVIEW', 'APPROVED', 'EXECUTING', 'EXECUTED')",
+    )
+    .bind(attempt_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(database)?;
+    let prior_recovered: Decimal = prior_rows.iter().map(|(amount, _)| *amount).sum();
+    let remaining = (refundable_base - prior_recovered).max(Decimal::ZERO);
+    let chargeback_amount = dispute_amount.min(remaining);
+    if chargeback_amount <= Decimal::ZERO {
+        return Err(ApiError::new(
+            409,
+            "DISPUTE_ALREADY_REFUNDED",
+            "The payment has no remaining unrefunded amount to charge back",
+        ));
+    }
     let checker: Option<(Uuid, String)> = sqlx::query_as(
         "SELECT id, role::text AS role FROM users
           WHERE role = 'FINANCE' AND status = 'ACTIVE' AND merchant_id IS NULL
@@ -4453,30 +5878,27 @@ async fn resolve_dispute_inner(
             "The sandbox finance checker user is missing",
         ));
     };
-    tx.commit().await.map_err(database)?;
-
     let adjustment_id = pg_types::new_v7();
     sqlx::query(
         "INSERT INTO adjustments
            (id, created_at, updated_at, type, target_gl_account_id, source_attempt_id, dispute_id,
-            amount, reason, state)
-         VALUES ($1, now(), now(), 'CHARGEBACK'::\"AdjustmentType\", $2, $3, $4, $5, $6,
+            amount, reverse_commission, reason, state)
+         VALUES ($1, now(), now(), 'CHARGEBACK'::\"AdjustmentType\", $2, $3, $4, $5, TRUE, $6,
                  'APPROVED'::\"AdjustmentState\")",
     )
     .bind(adjustment_id)
     .bind(wallet_gl_account_id)
     .bind(attempt_id)
     .bind(dispute_id)
-    .bind(amount)
+    .bind(chargeback_amount)
     .bind(
         notes
             .clone()
             .unwrap_or_else(|| "Sandbox chargeback (lost dispute)".to_owned()),
     )
-    .execute(&state.pools.main)
+    .execute(&mut *tx)
     .await
     .map_err(database)?;
-    let mut tx = state.pools.main.begin().await.map_err(database)?;
     let execution = execute_chargeback_on(
         state,
         request,
@@ -4486,15 +5908,122 @@ async fn resolve_dispute_inner(
         merchant_id,
     )
     .await?;
-    tx.commit().await.map_err(database)?;
-    sqlx::query(
-        "UPDATE payment_attempts SET status = 'SUCCEEDED'::\"AttemptStatus\", updated_at = now()
-          WHERE id = $1",
+    let mut attempt_final = attempt_status.clone();
+    if execution.status == "EXECUTED" {
+        let recovered_text: String = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(amount), 0)::text FROM adjustments
+              WHERE source_attempt_id = $1
+                AND type IN ('REFUND'::\"AdjustmentType\", 'CHARGEBACK'::\"AdjustmentType\")
+                AND state = 'EXECUTED'::\"AdjustmentState\"",
+        )
+        .bind(attempt_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(database)?;
+        let recovered = parse_decimal(&recovered_text);
+        attempt_final = if refundable_base > Decimal::ZERO && recovered >= refundable_base {
+            "REFUNDED".to_owned()
+        } else {
+            "PARTIALLY_REFUNDED".to_owned()
+        };
+        sqlx::query(
+            "UPDATE payment_attempts
+                SET status = $2::\"AttemptStatus\",
+                    terminal_at = CASE WHEN $2 = 'REFUNDED' THEN COALESCE(terminal_at, now())
+                                       ELSE terminal_at END,
+                    next_check_at = CASE WHEN $2 = 'REFUNDED' THEN NULL ELSE next_check_at END,
+                    updated_at = now()
+              WHERE id = $1",
+        )
+        .bind(attempt_id)
+        .bind(&attempt_final)
+        .execute(&mut *tx)
+        .await
+        .map_err(database)?;
+        write_support::enqueue_outbox_on(
+            &mut tx,
+            "attempt.transitioned",
+            "PAYMENT_ATTEMPT",
+            &attempt_id.to_string(),
+            Some(merchant_id),
+            json!({
+                "event": "terminal",
+                "attemptId": attempt_id,
+                "merchantId": merchant_id,
+                "currency": dispute.try_get::<String, _>("currency").unwrap_or_default(),
+                "status": &attempt_final,
+                "reason": "CHARGEBACK",
+                "disputeId": dispute_id,
+                "occurredAt": iso_now(),
+                "dedupeKey": format!("attempt:{attempt_id}:chargeback:{dispute_id}:{attempt_final}"),
+            }),
+        )
+        .await?;
+        write_support::enqueue_outbox_on(
+            &mut tx,
+            "payment.reversed",
+            "DISPUTE",
+            &dispute_id.to_string(),
+            Some(merchant_id),
+            json!({
+                "attemptId": attempt_id,
+                "disputeId": dispute_id,
+                "merchantId": merchant_id,
+                "amount": money_text(chargeback_amount),
+                "currency": dispute.try_get::<String, _>("currency").unwrap_or_default(),
+                "occurredAt": iso_now(),
+                "dedupeKey": format!("payment.reversed:{dispute_id}"),
+            }),
+        )
+        .await?;
+    }
+    sqlx::query("UPDATE disputes SET adjustment_id = $2, updated_at = now() WHERE id = $1")
+        .bind(dispute_id)
+        .bind(adjustment_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(database)?;
+    write_support::enqueue_outbox_on(
+        &mut tx,
+        "dispute.closed",
+        "DISPUTE",
+        &dispute_id.to_string(),
+        Some(merchant_id),
+        json!({
+            "disputeId": dispute_id,
+            "outcome": "LOST",
+            "status": execution.status,
+            "adjustmentId": adjustment_id,
+            "amount": money_text(chargeback_amount),
+            "occurredAt": iso_now(),
+        }),
     )
-    .bind(attempt_id)
-    .execute(&state.pools.main)
-    .await
-    .map_err(database)?;
+    .await?;
+    write_support::write_audit_on(
+        &mut tx,
+        &audit_actor_id(
+            actor_uuid,
+            &principal.role.clone().unwrap_or_default(),
+            merchant_id,
+            request,
+        ),
+        state.pools.audit.is_some(),
+        "DISPUTE_RESOLVED",
+        "DISPUTE",
+        &dispute_id.to_string(),
+        json!({ "status": status }),
+        json!({
+            "outcome": "LOST",
+            "adjustmentId": adjustment_id,
+            "chargebackAmount": money_text(chargeback_amount),
+            "adjustmentStatus": execution.status,
+            "journalEntryId": execution.journal_entry_id,
+            "attemptStatus": &attempt_final,
+            "notes": notes,
+        }),
+    )
+    .await?;
+    tx.commit().await.map_err(database)?;
     Ok(json_ok(&json!({
         "ok": true,
         "disputeId": dispute_id,
@@ -4502,7 +6031,8 @@ async fn resolve_dispute_inner(
         "adjustmentId": adjustment_id,
         "journalEntryId": execution.journal_entry_id,
         "status": execution.status,
-        "requestedBy": actor_uuid(&principal, merchant_id),
+        "chargebackAmount": money_text(chargeback_amount),
+        "requestedBy": actor_uuid,
     })))
 }
 
@@ -6804,35 +8334,27 @@ mod tests {
     }
 
     #[test]
-    fn refund_adjustment_id_is_stable_per_refund_slot() {
+    fn refund_adjustment_id_is_stable_per_client_key_and_unique_without_one() {
         let merchant = Uuid::new_v4();
         let attempt = Uuid::new_v4();
-        let first =
-            refund_adjustment_id(merchant, attempt, "LYD", dec("100.0000"), dec("100.0000"));
+        let first = refund_adjustment_id(merchant, attempt, Some("refund-key-0001"));
         assert_eq!(
             first,
-            refund_adjustment_id(merchant, attempt, "LYD", dec("100.0000"), dec("100.0000")),
-            "a retry of the same slot must reuse the provider idempotency key"
+            refund_adjustment_id(merchant, attempt, Some("refund-key-0001")),
+            "a retry of the same client idempotency key must address the same durable intent"
         );
         assert_ne!(
             first,
-            refund_adjustment_id(merchant, attempt, "LYD", dec("100.0000"), dec("60.0000")),
-            "a subsequent refund slot at a lower remaining balance must be distinct"
+            refund_adjustment_id(merchant, attempt, Some("refund-key-0002")),
+            "distinct logical refund keys must have distinct identities"
         );
         assert_ne!(
             first,
-            refund_adjustment_id(merchant, attempt, "USD", dec("100.0000"), dec("100.0000"))
+            refund_adjustment_id(merchant, Uuid::new_v4(), Some("refund-key-0001"))
         );
-        assert_ne!(
-            first,
-            refund_adjustment_id(
-                merchant,
-                Uuid::new_v4(),
-                "LYD",
-                dec("100.0000"),
-                dec("100.0000")
-            )
-        );
+        let random_one = refund_adjustment_id(merchant, attempt, None);
+        let random_two = refund_adjustment_id(merchant, attempt, None);
+        assert_ne!(random_one, random_two);
         let id = first.to_string();
         assert_eq!(id.len(), 36);
         assert_eq!(id.as_bytes()[14], b'5');
@@ -7049,11 +8571,15 @@ mod tests {
     #[test]
     fn sandbox_refund_and_clearing_use_the_shared_engine_and_worker_paths() {
         let source = include_str!("writes.rs");
-        assert!(source.contains(concat!("invoke_provider_refund_", "flow(")));
-        assert!(source.contains(concat!("state.checkout.egress.", "bind(attempt)")));
-        assert!(source.contains(concat!("load_steps(", "phase, attempt)")));
+        assert!(source.contains(concat!("dispatch_provider_refund_", "flow(")));
+        assert!(source.contains("bind(&flow_attempt)"));
+        assert!(source.contains("load_steps(phase, &flow_attempt)"));
         assert!(source.contains(concat!("proportional_refund_", "commission(")));
-        assert!(source.contains(concat!("RefundExecution", "::Replay")));
+        assert!(source.contains(concat!("RefundDecision", "::Replay")));
+        assert!(source.contains(concat!(
+            "provider_operation_state = 'PROVIDER_",
+            "CONFIRMED'"
+        )));
         assert!(source.contains("FOR UPDATE OF pa"));
         assert!(source.contains(concat!("ReconciliationJob", "Handler::new(config)")));
         assert!(source.contains(concat!("run_reconciliation_", "job_now(")));
@@ -7481,35 +9007,6 @@ mod tests {
         let Some(pool) = test_pool_required().await else {
             return;
         };
-        let url = std::env::var("PG_TEST_DATABASE_URL")
-            .or_else(|_| std::env::var("DATABASE_URL"))
-            .unwrap_or_default();
-        let master = "refund-test-master-key-0123456789";
-        let state = AppState {
-            config: Arc::new(crate::config::CoreConfig::for_tests(&url, master)),
-            pools: crate::state::Pools {
-                main: pool.clone(),
-                worker: None,
-                audit: None,
-                log: None,
-                leader: None,
-            },
-            auth: crate::auth::AuthService::with_auth_state(
-                pool.clone(),
-                master.to_owned(),
-                ExecutionPlane::Live,
-                Arc::new(pg_redis::auth_state::MemoryAuthStateStore::default()),
-            ),
-            leader: None,
-            leader_probe: parking_lot::RwLock::new(crate::state::LeaderProbe::default()),
-            workers: crate::workers::WorkerRegistry::new(),
-            log_sink: None,
-            checkout: crate::routes::checkout::service::CheckoutPorts::new(pool.clone()),
-            started_at: std::time::Instant::now(),
-        };
-        let request = ntex::web::test::TestRequest::default()
-            .uri("/internal/sandbox/merchant/payments/refund")
-            .to_http_request();
         let mut tx = pool.begin().await.expect("tx");
         set_test_plane_sandbox(&mut tx).await;
         let fixture = insert_refund_fixture(
@@ -7521,19 +9018,13 @@ mod tests {
             true,
         )
         .await;
-        let mut principal = crate::routes::sandbox::support::session_principal(
-            Some(&fixture.merchant_id.to_string()),
-            "MERCHANT_ADMIN",
-            &["merchant:write"],
-            pg_domain_auth::PrincipalKind::Session,
-        );
-        principal.user_id = Some(fixture.actor_id.to_string());
+        let request_hash = refund_request_hash(Some(dec("40.0000")), "Sandbox refund");
 
-        // First partial refund 40 of 100; proportional commission 5 * 40 / 100 = 2.
-        let first = execute_refund_on(
-            &state,
-            &request,
-            &principal,
+        // Phase 1: reserve the first partial refund (40 of 100) in the attempt-locked tx.
+        let RefundDecision::Dispatch {
+            adjustment_id: first_adjustment,
+            ..
+        } = reserve_sandbox_refund_in_conn(
             &mut tx,
             fixture.merchant_id,
             fixture.attempt_id,
@@ -7542,20 +9033,94 @@ mod tests {
             Some("refund-key-0001"),
         )
         .await
-        .expect("first partial refund");
-        let RefundExecution::Executed(first_body) = first else {
-            panic!("first refund must execute");
+        .expect("first reservation")
+        else {
+            panic!("first reservation must create a dispatch intent");
         };
+        let reserved: (String, Option<String>, i32) = sqlx::query_as(
+            "SELECT state::text, provider_operation_state, operation_attempts
+               FROM adjustments WHERE id = $1",
+        )
+        .bind(first_adjustment)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("reservation row");
+        assert_eq!(reserved.0, "EXECUTING");
+        assert_eq!(reserved.1.as_deref(), Some("DISPATCHING"));
+        assert_eq!(reserved.2, 1);
+
+        // Phase 2: record a confirmed provider outcome fenced to attempt 1.
+        let confirmed = ProviderRefundOutcome::Confirmed {
+            provider_refund_ref: Some("RF-PROV-1".to_owned()),
+            response_json: Some(json!({"status": "REFUNDED"})),
+        };
+        let RefundDecision::Finalize { adjustment_id, .. } =
+            record_provider_refund_outcome_in_conn(
+                &mut tx,
+                fixture.merchant_id,
+                fixture.attempt_id,
+                first_adjustment,
+                Some("refund-key-0001"),
+                &request_hash,
+                1,
+                &confirmed,
+            )
+            .await
+            .expect("record provider outcome")
+        else {
+            panic!("confirmed outcome must require finalize");
+        };
+        assert_eq!(adjustment_id, first_adjustment);
+        // A stale duplicate attempt cannot downgrade PROVIDER_CONFIRMED.
+        let stale = ProviderRefundOutcome::Rejected {
+            error_code: "REFUND_PROVIDER_REJECTED".to_owned(),
+            message: "stale".to_owned(),
+        };
+        let fenced = record_provider_refund_outcome_in_conn(
+            &mut tx,
+            fixture.merchant_id,
+            fixture.attempt_id,
+            first_adjustment,
+            Some("refund-key-0001"),
+            &request_hash,
+            1,
+            &stale,
+        )
+        .await
+        .expect("fenced duplicate resolves stored confirmed state");
+        assert!(matches!(fenced, RefundDecision::Finalize { .. }));
+        let provider_state: String =
+            sqlx::query_scalar("SELECT provider_operation_state FROM adjustments WHERE id = $1")
+                .bind(first_adjustment)
+                .fetch_one(&mut *tx)
+                .await
+                .expect("provider state");
+        assert_eq!(provider_state, "PROVIDER_CONFIRMED");
+
+        // Phase 3: finalize ledger/status/outbox/audit/idempotency atomically.
+        let (status, first_body) = finalize_sandbox_refund_in_conn(
+            &mut tx,
+            fixture.merchant_id,
+            fixture.attempt_id,
+            first_adjustment,
+            Some("refund-key-0001"),
+            &request_hash,
+            None,
+            false,
+        )
+        .await
+        .expect("first finalize");
+        assert_eq!(status, 201);
         assert_eq!(first_body["state"], "EXECUTED");
         assert_eq!(first_body["amount"], "40.0000");
-        let first_adjustment = first_body["adjustmentId"].clone();
-        let status: String =
+        assert_eq!(first_body["providerRefundRef"], "RF-PROV-1");
+        let attempt_status: String =
             sqlx::query_scalar("SELECT status::text FROM payment_attempts WHERE id = $1")
                 .bind(fixture.attempt_id)
                 .fetch_one(&mut *tx)
                 .await
                 .expect("attempt status");
-        assert_eq!(status, "PARTIALLY_REFUNDED");
+        assert_eq!(attempt_status, "PARTIALLY_REFUNDED");
         let (adjustments, executed_amount): (i64, Decimal) = sqlx::query_as(
             "SELECT count(*), COALESCE(SUM(amount), 0) FROM adjustments
               WHERE source_attempt_id = $1 AND type = 'REFUND' AND state = 'EXECUTED'",
@@ -7570,20 +9135,16 @@ mod tests {
             "SELECT COALESCE(SUM(amount) FILTER (WHERE direction = 'DEBIT'), 0),
                     COALESCE(SUM(amount) FILTER (WHERE direction = 'CREDIT'), 0)
                FROM journal_lines WHERE entry_id = (SELECT journal_entry_id FROM adjustments
-                                                      WHERE source_attempt_id = $1 LIMIT 1)",
+                                                      WHERE id = $1)",
         )
-        .bind(fixture.attempt_id)
+        .bind(first_adjustment)
         .fetch_one(&mut *tx)
         .await
         .expect("journal totals");
         assert_eq!(debits, dec("40.0000"));
         assert_eq!(credits, dec("40.0000"));
-
         // Same idempotency key + same request replays without a second posting.
-        let replay = execute_refund_on(
-            &state,
-            &request,
-            &principal,
+        let replay = reserve_sandbox_refund_in_conn(
             &mut tx,
             fixture.merchant_id,
             fixture.attempt_id,
@@ -7593,11 +9154,12 @@ mod tests {
         )
         .await
         .expect("idempotent replay");
-        let RefundExecution::Replay(body) = replay else {
+        let RefundDecision::Replay { status, body } = replay else {
             panic!("second call must replay");
         };
+        assert_eq!(status, 201);
         assert_eq!(body["idempotentReplay"], true);
-        assert_eq!(body["adjustmentId"], first_adjustment);
+        assert_eq!(body["adjustmentId"], json!(first_adjustment));
         let entries: i64 = sqlx::query_scalar(
             "SELECT count(DISTINCT journal_entry_id) FROM adjustments WHERE source_attempt_id = $1",
         )
@@ -7606,10 +9168,7 @@ mod tests {
         .await
         .expect("journal entry count");
         assert_eq!(entries, 1);
-        let error = execute_refund_on(
-            &state,
-            &request,
-            &principal,
+        let error = reserve_sandbox_refund_in_conn(
             &mut tx,
             fixture.merchant_id,
             fixture.attempt_id,
@@ -7622,10 +9181,10 @@ mod tests {
         assert_eq!(error.code, "IDEMPOTENCY_KEY_REUSED");
 
         // Second refund 60 completes the 100 cap; accumulated commission 2 + 3 = 5.
-        let second = execute_refund_on(
-            &state,
-            &request,
-            &principal,
+        let RefundDecision::Dispatch {
+            adjustment_id: second_adjustment,
+            ..
+        } = reserve_sandbox_refund_in_conn(
             &mut tx,
             fixture.merchant_id,
             fixture.attempt_id,
@@ -7634,15 +9193,47 @@ mod tests {
             Some("refund-key-0002"),
         )
         .await
-        .expect("second partial refund");
-        assert!(matches!(second, RefundExecution::Executed(_)));
-        let status: String =
+        .expect("second reservation")
+        else {
+            panic!("second reservation must dispatch");
+        };
+        let second_hash = refund_request_hash(Some(dec("60.0000")), "Second partial");
+        let confirmed_two = ProviderRefundOutcome::Confirmed {
+            provider_refund_ref: Some("RF-PROV-2".to_owned()),
+            response_json: None,
+        };
+        record_provider_refund_outcome_in_conn(
+            &mut tx,
+            fixture.merchant_id,
+            fixture.attempt_id,
+            second_adjustment,
+            Some("refund-key-0002"),
+            &second_hash,
+            1,
+            &confirmed_two,
+        )
+        .await
+        .expect("record second outcome");
+        let (status, _) = finalize_sandbox_refund_in_conn(
+            &mut tx,
+            fixture.merchant_id,
+            fixture.attempt_id,
+            second_adjustment,
+            Some("refund-key-0002"),
+            &second_hash,
+            None,
+            false,
+        )
+        .await
+        .expect("second finalize");
+        assert_eq!(status, 201);
+        let attempt_status: String =
             sqlx::query_scalar("SELECT status::text FROM payment_attempts WHERE id = $1")
                 .bind(fixture.attempt_id)
                 .fetch_one(&mut *tx)
                 .await
                 .expect("final attempt status");
-        assert_eq!(status, "REFUNDED");
+        assert_eq!(attempt_status, "REFUNDED");
         let (count, total): (i64, Decimal) = sqlx::query_as(
             "SELECT count(*), COALESCE(SUM(amount), 0) FROM adjustments
               WHERE source_attempt_id = $1 AND type = 'REFUND' AND state = 'EXECUTED'",
@@ -7654,10 +9245,7 @@ mod tests {
         assert_eq!(count, 2);
         assert_eq!(total, dec("100.0000"));
         // A retry of the full-refund request still replays even though the attempt is REFUNDED.
-        let replay_full = execute_refund_on(
-            &state,
-            &request,
-            &principal,
+        let replay_full = reserve_sandbox_refund_in_conn(
             &mut tx,
             fixture.merchant_id,
             fixture.attempt_id,
@@ -7667,15 +9255,13 @@ mod tests {
         )
         .await
         .expect("full refund replay");
-        let RefundExecution::Replay(replay_body) = replay_full else {
+        let RefundDecision::Replay { status, body } = replay_full else {
             panic!("full refund retry must replay");
         };
-        assert_eq!(replay_body["idempotentReplay"], true);
-        assert_eq!(replay_body["state"], "EXECUTED");
-        let error = execute_refund_on(
-            &state,
-            &request,
-            &principal,
+        assert_eq!(status, 201);
+        assert_eq!(body["idempotentReplay"], true);
+        assert_eq!(body["state"], "EXECUTED");
+        let error = reserve_sandbox_refund_in_conn(
             &mut tx,
             fixture.merchant_id,
             fixture.attempt_id,
@@ -7693,8 +9279,9 @@ mod tests {
             fixture.route_id,
         );
 
-        // A provider/ledger failure after the adjustment insert rolls back the whole attempt refund:
-        // use USD with no system accounts so the FullRefund template fails account resolution.
+        // A provider-confirmed refund whose local ledger finalize fails leaves the durable
+        // PROVIDER_CONFIRMED operation (no partial accounting); a savepoint rollback clears the
+        // local reservation when the caller retries. Use USD with no system accounts.
         let failing = insert_refund_fixture(
             &mut tx,
             "rollback",
@@ -7704,16 +9291,15 @@ mod tests {
             false,
         )
         .await;
-        principal.merchant_id = Some(failing.merchant_id.to_string());
-        principal.user_id = Some(failing.actor_id.to_string());
         sqlx::query("SAVEPOINT refund_failure")
             .execute(&mut *tx)
             .await
             .expect("savepoint");
-        let error = execute_refund_on(
-            &state,
-            &request,
-            &principal,
+        let fail_hash = refund_request_hash(Some(dec("40.0000")), "Failing refund");
+        let RefundDecision::Dispatch {
+            adjustment_id: failing_adjustment,
+            ..
+        } = reserve_sandbox_refund_in_conn(
             &mut tx,
             failing.merchant_id,
             failing.attempt_id,
@@ -7722,12 +9308,73 @@ mod tests {
             Some("refund-key-fail"),
         )
         .await
-        .expect_err("missing ledger accounts must roll back");
+        .expect("failing reservation")
+        else {
+            panic!("failing reservation must dispatch");
+        };
+        let fail_outcome = ProviderRefundOutcome::Confirmed {
+            provider_refund_ref: Some("RF-FAIL".to_owned()),
+            response_json: None,
+        };
+        record_provider_refund_outcome_in_conn(
+            &mut tx,
+            failing.merchant_id,
+            failing.attempt_id,
+            failing_adjustment,
+            Some("refund-key-fail"),
+            &fail_hash,
+            1,
+            &fail_outcome,
+        )
+        .await
+        .expect("record failing outcome");
+        sqlx::query("SAVEPOINT refund_finalize")
+            .execute(&mut *tx)
+            .await
+            .expect("finalize savepoint");
+        let error = finalize_sandbox_refund_in_conn(
+            &mut tx,
+            failing.merchant_id,
+            failing.attempt_id,
+            failing_adjustment,
+            Some("refund-key-fail"),
+            &fail_hash,
+            None,
+            false,
+        )
+        .await
+        .expect_err("missing ledger accounts must fail finalize");
         assert!(
             (400..600).contains(&error.status),
             "unexpected error: {}",
             error.code
         );
+        sqlx::query("ROLLBACK TO SAVEPOINT refund_finalize")
+            .execute(&mut *tx)
+            .await
+            .expect("rollback finalize");
+        let (op_state, provider_state): (String, Option<String>) = sqlx::query_as(
+            "SELECT state::text, provider_operation_state FROM adjustments WHERE id = $1",
+        )
+        .bind(failing_adjustment)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("durable provider-confirmed state");
+        assert_eq!(op_state, "EXECUTING");
+        assert_eq!(provider_state.as_deref(), Some("PROVIDER_CONFIRMED"));
+        let (attempt_status, journal_exists): (String, bool) = sqlx::query_as(
+            "SELECT pa.status::text, EXISTS (
+                SELECT 1 FROM journal_entries je JOIN adjustments a ON a.journal_entry_id = je.id
+                 WHERE a.id = $2)
+             FROM payment_attempts pa WHERE pa.id = $1",
+        )
+        .bind(failing.attempt_id)
+        .bind(failing_adjustment)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("attempt unchanged");
+        assert_eq!(attempt_status, "SUCCEEDED");
+        assert!(!journal_exists);
         sqlx::query("ROLLBACK TO SAVEPOINT refund_failure")
             .execute(&mut *tx)
             .await
@@ -7739,14 +9386,88 @@ mod tests {
                 .await
                 .expect("no orphan adjustments");
         assert_eq!(orphan_adjustments, 0);
-        let status: String =
+        tx.rollback().await.expect("rollback fixture");
+    }
+
+    #[tokio::test]
+    async fn sandbox_refund_records_ambiguous_outcome_without_finalizing_or_releasing_capacity() {
+        let Some(pool) = test_pool_required().await else {
+            return;
+        };
+        let mut tx = pool.begin().await.expect("tx");
+        set_test_plane_sandbox(&mut tx).await;
+        let fixture = insert_refund_fixture(
+            &mut tx,
+            "ambiguous",
+            "LYD",
+            dec("100.0000"),
+            dec("5.0000"),
+            true,
+        )
+        .await;
+        let hash = refund_request_hash(Some(dec("40.0000")), "Ambiguous refund");
+        let RefundDecision::Dispatch { adjustment_id, .. } = reserve_sandbox_refund_in_conn(
+            &mut tx,
+            fixture.merchant_id,
+            fixture.attempt_id,
+            Some(dec("40.0000")),
+            "Ambiguous refund",
+            Some("refund-key-amb"),
+        )
+        .await
+        .expect("reservation") else {
+            panic!("reservation must dispatch");
+        };
+        let ambiguous = ProviderRefundOutcome::Ambiguous {
+            error_code: "REFUND_PROVIDER_UNKNOWN".to_owned(),
+            message: "provider timeout after request".to_owned(),
+        };
+        let decision = record_provider_refund_outcome_in_conn(
+            &mut tx,
+            fixture.merchant_id,
+            fixture.attempt_id,
+            adjustment_id,
+            Some("refund-key-amb"),
+            &hash,
+            1,
+            &ambiguous,
+        )
+        .await
+        .expect("ambiguous recorded");
+        assert!(matches!(decision, RefundDecision::Ambiguous { .. }));
+        let (state, provider_state, next_reconcile): (
+            String,
+            Option<String>,
+            Option<DateTime<Utc>>,
+        ) = sqlx::query_as(
+            "SELECT state::text, provider_operation_state, next_reconcile_at
+                   FROM adjustments WHERE id = $1",
+        )
+        .bind(adjustment_id)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("ambiguous row");
+        assert_eq!(
+            state, "EXECUTING",
+            "capacity remains reserved while ambiguous"
+        );
+        assert_eq!(provider_state.as_deref(), Some("AMBIGUOUS"));
+        assert!(next_reconcile.is_some());
+        let attempt_status: String =
             sqlx::query_scalar("SELECT status::text FROM payment_attempts WHERE id = $1")
-                .bind(failing.attempt_id)
+                .bind(fixture.attempt_id)
                 .fetch_one(&mut *tx)
                 .await
-                .expect("attempt unchanged");
-        assert_eq!(status, "SUCCEEDED");
-        tx.rollback().await.expect("rollback fixture");
+                .expect("attempt status");
+        assert_eq!(attempt_status, "SUCCEEDED");
+        let refund_status: Option<String> =
+            sqlx::query_scalar("SELECT provider_refund_ref FROM adjustments WHERE id = $1")
+                .bind(adjustment_id)
+                .fetch_one(&mut *tx)
+                .await
+                .expect("refund ref");
+        assert!(refund_status.is_none());
+        tx.rollback().await.expect("rollback");
     }
 
     /// Database-backed regression for the Sandbox reset storage cleanup. Uses an isolated
@@ -7938,5 +9659,120 @@ mod tests {
             .expect("blob remains readable after rollback");
         assert_eq!(bytes, ciphertext);
         tx.rollback().await.expect("rollback");
+    }
+
+    #[tokio::test]
+    async fn chargeback_caps_at_unrefunded_amount_and_nets_prior_commission() {
+        let Some(pool) = test_pool_required().await else {
+            return;
+        };
+        let mut tx = pool.begin().await.expect("tx");
+        set_test_plane_sandbox(&mut tx).await;
+        let fixture = insert_refund_fixture(
+            &mut tx,
+            "chargeback",
+            "LYD",
+            dec("100.0000"),
+            dec("5.0000"),
+            true,
+        )
+        .await;
+        ensure_system_account(&mut tx, "CHARGEBACK_RESERVE", "LYD").await;
+        // An earlier partial refund of 60 already reversed 3.00 of the 5.00 commission.
+        let prior_refund = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO adjustments
+               (id, created_at, updated_at, type, target_gl_account_id, source_attempt_id,
+                amount, reverse_commission, reason, state)
+             VALUES ($1, now(), now(), 'REFUND'::\"AdjustmentType\", $2, $3, $4, TRUE,
+                     'Prior partial refund', 'EXECUTED'::\"AdjustmentState\")",
+        )
+        .bind(prior_refund)
+        .bind(fixture.wallet_gl)
+        .bind(fixture.attempt_id)
+        .bind(dec("60.0000"))
+        .execute(&mut *tx)
+        .await
+        .expect("prior refund adjustment");
+        let chargeback = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO adjustments
+               (id, created_at, updated_at, type, target_gl_account_id, source_attempt_id,
+                amount, reverse_commission, reason, state)
+             VALUES ($1, now(), now(), 'CHARGEBACK'::\"AdjustmentType\", $2, $3, $4, TRUE,
+                     'Lost dispute', 'APPROVED'::\"AdjustmentState\")",
+        )
+        .bind(chargeback)
+        .bind(fixture.wallet_gl)
+        .bind(fixture.attempt_id)
+        .bind(dec("40.0000"))
+        .execute(&mut *tx)
+        .await
+        .expect("chargeback adjustment");
+        let request = ntex::web::test::TestRequest::default().to_http_request();
+        let Some(state) =
+            crate::routes::sandbox::tests::state_or_skip(ExecutionPlane::Sandbox).await
+        else {
+            return;
+        };
+        let execution = execute_chargeback_on(
+            &state,
+            &request,
+            &mut tx,
+            chargeback,
+            fixture.actor_id,
+            fixture.merchant_id,
+        )
+        .await
+        .expect("chargeback executes");
+        assert_eq!(execution.status, "EXECUTED");
+        let entry_id = execution.journal_entry_id.expect("journal entry");
+        let (state_text, journal_entry): (String, Option<Uuid>) =
+            sqlx::query_as("SELECT state::text, journal_entry_id FROM adjustments WHERE id = $1")
+                .bind(chargeback)
+                .fetch_one(&mut *tx)
+                .await
+                .expect("chargeback row");
+        assert_eq!(state_text, "EXECUTED");
+        assert_eq!(journal_entry, Some(entry_id));
+        // Only the remaining 2.00 of commission is reversed on this 40.00 chargeback, not 5.00.
+        let commission_reversed: Decimal = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(jl.amount), 0)
+               FROM journal_lines jl
+               JOIN gl_accounts ga ON ga.id = jl.gl_account_id
+              WHERE jl.entry_id = $1 AND ga.account_type = 'PLATFORM_INCOME'::\"GlAccountType\"",
+        )
+        .bind(entry_id)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("commission line");
+        assert_eq!(commission_reversed, dec("2.0000"));
+        // A chargeback larger than the remaining 40.00 is refused before any posting.
+        let over = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO adjustments
+               (id, created_at, updated_at, type, target_gl_account_id, source_attempt_id,
+                amount, reverse_commission, reason, state)
+             VALUES ($1, now(), now(), 'CHARGEBACK'::\"AdjustmentType\", $2, $3, $4, TRUE,
+                     'Over-cap chargeback', 'APPROVED'::\"AdjustmentState\")",
+        )
+        .bind(over)
+        .bind(fixture.wallet_gl)
+        .bind(fixture.attempt_id)
+        .bind(dec("50.0000"))
+        .execute(&mut *tx)
+        .await
+        .expect("over chargeback row");
+        let error = execute_chargeback_on(
+            &state,
+            &request,
+            &mut tx,
+            over,
+            fixture.actor_id,
+            fixture.merchant_id,
+        )
+        .await
+        .expect_err("over-cap chargeback must be refused");
+        assert_eq!(error.code, "ADJUSTMENT_EXCEEDS_REFUNDABLE_AMOUNT");
     }
 }

@@ -1466,7 +1466,7 @@
       "post": {
         "operationId": "reversal",
         "summary": "Reverse or answer a chargeback/dispute",
-        "description": "Reverse or answer a chargeback/dispute. Contract endpoint for MobiCash.",
+        "description": "Open an emulated dispute (action DISPUTE) or record/answer a reversal; amount limits a partial reversal.",
         "tags": [
           "REFUND"
         ],
@@ -3335,7 +3335,9 @@
       "otpLength": 6,
       "collectionModes": [
         "OTP_PULL",
-        "QR_DISPLAY"
+        "QR_DISPLAY",
+        "PAY_CODE",
+        "HYBRID"
       ],
       "aliases": [
         "mobicash"
@@ -3836,7 +3838,7 @@
         "REFUNDED": "REFUNDED",
         "PARTIALLY_REFUNDED": "PARTIALLY_REFUNDED"
       },
-      "statementSchedule": "on-demand API and generated artifacts; scheduled fetch/poll metadata exposed to reconciliation workers"
+      "statementSchedule": "on-demand statement endpoint and generated artifacts only; no scheduled fetch/poll metadata or automatic provider polling is implemented by the emulator"
     }
   }
 }

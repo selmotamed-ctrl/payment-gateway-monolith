@@ -34,6 +34,103 @@ use uuid::Uuid;
 use crate::worker_ports::refund_scheduler::PgRefundInquiryScheduler;
 use crate::worker_ports::reporting_evaluator::PgReportingEvaluator;
 
+/// Captured testing-server attestation material re-verified at runtime so an expired
+/// attestation immediately deactivates emulated Live providers (POL-02).
+#[derive(Clone)]
+struct AttestationWatch {
+    raw: String,
+    pubkey: Option<String>,
+    keyring_raw: Option<String>,
+    fingerprint: String,
+    allowed_key_ids: Vec<String>,
+    deployment_name: String,
+    deployment_environment: DeploymentEnvironment,
+}
+
+impl AttestationWatch {
+    fn capture(env: &pg_config::Env) -> Option<Self> {
+        if !env_truthy_env(env, "TESTING_SERVER") {
+            return None;
+        }
+        let deployment_environment_name = env
+            .get_non_empty("DEPLOYMENT_ENV")
+            .or_else(|| env.get_non_empty("DEPLOYMENT_ENVIRONMENT"))
+            .or_else(|| env.get_non_empty("ENVIRONMENT"))
+            .unwrap_or_else(|| {
+                if env.get_non_empty("NODE_ENV").as_deref() == Some("production") {
+                    "production".to_owned()
+                } else {
+                    "development".to_owned()
+                }
+            });
+        let deployment_environment = DeploymentEnvironment::parse(&deployment_environment_name)
+            .unwrap_or(DeploymentEnvironment::Development);
+        if deployment_environment.is_production() {
+            return None;
+        }
+        let allowed_key_ids: Vec<String> = env
+            .get_non_empty("TESTING_SERVER_ATTESTATION_KEY_IDS")
+            .map(|raw| {
+                raw.split(',')
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self {
+            raw: env.get_non_empty("TESTING_SERVER_ATTESTATION")?,
+            pubkey: env.get_non_empty("TESTING_SERVER_ATTESTATION_PUBKEY"),
+            keyring_raw: env.get_non_empty("TESTING_SERVER_ATTESTATION_PUBKEYS"),
+            fingerprint: env.get_non_empty("TESTING_SERVER_CONFIG_FINGERPRINT")?,
+            allowed_key_ids,
+            deployment_name: env
+                .get_non_empty("DEPLOYMENT_NAME")
+                .unwrap_or_else(|| "payment-gateway".to_owned()),
+            deployment_environment,
+        })
+    }
+
+    fn verify_now(&self) -> bool {
+        let now = chrono::Utc::now().timestamp();
+        let keyring = self
+            .keyring_raw
+            .as_deref()
+            .map(pg_provider_policy::parse_attestation_keyring);
+        match (keyring, self.pubkey.as_deref()) {
+            (Some(Ok(keys)), _) if !keys.is_empty() => {
+                pg_provider_policy::verify_testing_server_attestation_keyring(
+                    &self.raw,
+                    &keys,
+                    &self.deployment_name,
+                    self.deployment_environment,
+                    Some(&self.fingerprint),
+                    &self.allowed_key_ids,
+                    now,
+                )
+                .is_ok()
+            }
+            (Some(Err(_)), _) => false,
+            (_, Some(public_key)) => pg_provider_policy::decode_verifying_key(public_key)
+                .ok()
+                .and_then(|verifying_key| {
+                    pg_provider_policy::verify_testing_server_attestation_bound(
+                        &self.raw,
+                        &verifying_key,
+                        &self.deployment_name,
+                        self.deployment_environment,
+                        Some(&self.fingerprint),
+                        &self.allowed_key_ids,
+                        now,
+                    )
+                    .ok()
+                })
+                .is_some(),
+            _ => false,
+        }
+    }
+}
+
 /// Long-lived checkout ports.
 pub struct CheckoutPorts {
     pub pool: PgPool,
@@ -59,6 +156,7 @@ pub struct CheckoutPorts {
     allow_insecure_http: bool,
     /// Runtime provider-policy context (deployment × plane × attestation × opt-in).
     policy_context: PolicyContext,
+    attestation_watch: Option<AttestationWatch>,
     /// Scoped emulator (Fake Rails) host allowlist. Used only for EMULATED_FAKE_RAILS attempts.
     emulator_hosts: Vec<String>,
     /// Extra ports permitted only for emulated endpoints.
@@ -87,6 +185,7 @@ impl CheckoutPorts {
     }
 
     fn build(pool: PgPool, policy_context: PolicyContext, env: &pg_config::Env) -> Arc<Self> {
+        let attestation_watch = AttestationWatch::capture(env);
         let allow_insecure_http = env_truthy_env(env, "FAKE_RAILS_ALLOW_INSECURE_HTTP")
             || env_truthy_env(env, "PROVIDER_EMULATOR_ALLOW_INSECURE_HTTP");
         let allow_private_hosts = env_truthy_env(env, "ALLOW_PRIVATE_OUTBOUND_HOSTS");
@@ -175,6 +274,7 @@ impl CheckoutPorts {
             pool,
             allow_insecure_http,
             policy_context,
+            attestation_watch,
             emulator_hosts,
             emulator_extra_ports,
         })
@@ -281,7 +381,7 @@ impl CheckoutPorts {
         identity: &AttemptProviderIdentity,
     ) -> OutboundPolicyOptions {
         OutboundPolicyOptions {
-            policy_context: self.policy_context,
+            policy_context: self.current_policy_context(),
             provider_source: Some(identity.provider_source.clone()),
             provider_environment: Some(identity.provider_environment.clone()),
             endpoint_class: None,
@@ -293,10 +393,27 @@ impl CheckoutPorts {
         }
     }
 
+    /// The current runtime provider-policy context, re-validating the attestation expiry so an
+    /// expired testing-server attestation stops permitting emulated providers immediately.
+    #[must_use]
+    fn current_policy_context(&self) -> PolicyContext {
+        let mut context = self.policy_context;
+        if context.testing_server_attested
+            && !self
+                .attestation_watch
+                .as_ref()
+                .is_some_and(AttestationWatch::verify_now)
+        {
+            context.testing_server_attested = false;
+            context.allow_official_sandbox_on_live = false;
+        }
+        context
+    }
+
     /// The runtime provider-policy context of this process.
     #[must_use]
     pub(crate) fn policy_context(&self) -> PolicyContext {
-        self.policy_context
+        self.current_policy_context()
     }
 
     /// Builds `StepExecutorOptions` for a request whose attempt identity is already resolved.

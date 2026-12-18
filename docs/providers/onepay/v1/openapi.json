@@ -1644,7 +1644,7 @@
       "post": {
         "operationId": "reversal",
         "summary": "Reverse or answer a chargeback/dispute",
-        "description": "Reverse or answer a chargeback/dispute. Contract endpoint for OnePay.",
+        "description": "Open an emulated dispute (action DISPUTE) or record/answer a reversal; amount limits a partial reversal.",
         "tags": [
           "REFUND"
         ],
@@ -3276,7 +3276,7 @@
     "securitySchemes": {
       "mutual_tls": {
         "type": "mutualTLS",
-        "description": "Mutual TLS client-certificate authentication. The emulator validates the certificate chain and subject before any state mutation."
+        "description": "Mutual TLS client-certificate authentication. The emulator pins the SHA-256 fingerprint of the presented client certificate to the issued credential (a per-issuance self-signed certificate); it does not validate an external CA chain. Authentication runs before any state mutation."
       }
     },
     "responses": {
@@ -3325,7 +3325,8 @@
       "collectionModes": [
         "QR_DISPLAY",
         "PAY_CODE",
-        "OTP_PULL"
+        "OTP_PULL",
+        "HYBRID"
       ],
       "aliases": [
         "onepay"
@@ -3335,17 +3336,12 @@
   "x-contract-version": "v1",
   "x-capabilities": {
     "collectionModes": [
-      "OTP_PULL",
       "QR_DISPLAY",
       "PAY_CODE",
+      "OTP_PULL",
       "HYBRID"
     ],
     "collectionModeDetails": [
-      {
-        "mode": "OTP_PULL",
-        "description": "Provider sends an SMS OTP; the payer enters it on the checkout page.",
-        "customerAction": "Read the OTP on the registered phone and submit it."
-      },
       {
         "mode": "QR_DISPLAY",
         "description": "Checkout shows an EMVCo-style QR payload for the payer's bank/wallet app.",
@@ -3355,6 +3351,11 @@
         "mode": "PAY_CODE",
         "description": "Checkout shows a short numeric pay code for the payer's wallet app or SMS/USSD.",
         "customerAction": "Enter/send the pay code in the wallet app."
+      },
+      {
+        "mode": "OTP_PULL",
+        "description": "Provider sends an SMS OTP; the payer enters it on the checkout page.",
+        "customerAction": "Read the OTP on the registered phone and submit it."
       },
       {
         "mode": "HYBRID",
@@ -3826,7 +3827,7 @@
         "REFUNDED": "REFUNDED",
         "PARTIALLY_REFUNDED": "PARTIALLY_REFUNDED"
       },
-      "statementSchedule": "on-demand API and generated artifacts; scheduled fetch/poll metadata exposed to reconciliation workers"
+      "statementSchedule": "on-demand statement endpoint and generated artifacts only; no scheduled fetch/poll metadata or automatic provider polling is implemented by the emulator"
     }
   }
 }

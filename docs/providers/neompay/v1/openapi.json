@@ -2041,7 +2041,7 @@
       "post": {
         "operationId": "reversal",
         "summary": "Reverse or answer a chargeback/dispute",
-        "description": "Reverse or answer a chargeback/dispute. Contract endpoint for NeomPay.",
+        "description": "Open an emulated dispute (action DISPUTE) or record/answer a reversal; amount limits a partial reversal.",
         "tags": [
           "REFUND"
         ],
@@ -3767,7 +3767,7 @@
     "securitySchemes": {
       "mutual_tls": {
         "type": "mutualTLS",
-        "description": "Mutual TLS client-certificate authentication. The emulator validates the certificate chain and subject before any state mutation."
+        "description": "Mutual TLS client-certificate authentication. The emulator pins the SHA-256 fingerprint of the presented client certificate to the issued credential (a per-issuance self-signed certificate); it does not validate an external CA chain. Authentication runs before any state mutation."
       }
     },
     "responses": {
@@ -3815,6 +3815,9 @@
       "defaultOtp": "123456",
       "otpLength": 6,
       "collectionModes": [
+        "OTP_PULL",
+        "PUSH_APPROVAL",
+        "QR_DISPLAY",
         "HYBRID"
       ],
       "aliases": [
@@ -4320,7 +4323,7 @@
         "REFUNDED": "REFUNDED",
         "PARTIALLY_REFUNDED": "PARTIALLY_REFUNDED"
       },
-      "statementSchedule": "on-demand API and generated artifacts; scheduled fetch/poll metadata exposed to reconciliation workers"
+      "statementSchedule": "on-demand statement endpoint and generated artifacts only; no scheduled fetch/poll metadata or automatic provider polling is implemented by the emulator"
     }
   }
 }

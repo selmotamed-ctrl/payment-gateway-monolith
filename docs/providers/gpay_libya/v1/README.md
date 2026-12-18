@@ -25,15 +25,15 @@ This package is the versioned provider contract for **GPay Libya** (جي باي 
 | Versioned provider base path | `/providers/gpay_libya/v1` |
 | Blueprint keys | — (descriptor-only family) |
 | Blueprint rail code | — |
-| Collection modes | `OTP_PULL`, `PUSH_APPROVAL`, `QR_DISPLAY`, `DEEP_LINK`, `HYBRID` |
+| Collection modes | `PUSH_APPROVAL`, `QR_DISPLAY`, `OTP_PULL`, `DEEP_LINK`, `HYBRID` |
 
 ### Collection modes
 
 | Mode | Meaning | Customer action |
 | :--- | :--- | :--- |
-| `OTP_PULL` | Provider sends an SMS OTP; the payer enters it on the checkout page. | Read the OTP on the registered phone and submit it. |
 | `PUSH_APPROVAL` | Provider sends a push notification/wallet approval request to the payer's device. | Tap approve/decline in the wallet app (simulated in the tester portal). |
 | `QR_DISPLAY` | Checkout shows an EMVCo-style QR payload for the payer's bank/wallet app. | Scan the QR code with a wallet/bank app. |
+| `OTP_PULL` | Provider sends an SMS OTP; the payer enters it on the checkout page. | Read the OTP on the registered phone and submit it. |
 | `DEEP_LINK` | Checkout exposes a wallet deep link that opens the provider app with the payment prefilled. | Tap the deep link to open the wallet app. |
 | `HYBRID` | One provider supports several concrete methods; the payer picks the sub-mode. | Choose OTP, QR, pay-code, push or deep-link method and complete it. |
 
@@ -119,12 +119,13 @@ This package is the versioned provider contract for **GPay Libya** (جي باي 
 - [Changelog](changelog.md)
 - [OpenAPI 3.1](openapi.json)
 - [AsyncAPI 3.0](asyncapi.json)
+- [العربية (Arabic)](ar/README.md)
 
 ## Generated outputs
 
 All files in this directory are generated from the manifest. Do not edit them by hand.
 
-- Human manual: [Authentication](authentication.md), [Endpoints](endpoints.md), [Lifecycle & FSM](lifecycle.md), [Webhooks](webhooks.md), [Errors](errors.md), [Testing & chaos](testing.md), [Reconciliation](reconciliation.md), [Examples](examples.md), [Changelog](changelog.md)
+- Human manual: [Authentication](authentication.md), [Endpoints](endpoints.md), [Lifecycle & FSM](lifecycle.md), [Webhooks](webhooks.md), [Errors](errors.md), [Testing & chaos](testing.md), [Reconciliation](reconciliation.md), [Examples](examples.md), [Changelog](changelog.md), [العربية (Arabic)](ar/README.md)
 - Machine-readable: [OpenAPI 3.1](openapi.json), [AsyncAPI 3.0](asyncapi.json)
 - Manifest: [manifest.json](../../../../provider-contracts/gpay_libya/v1/manifest.json)
 

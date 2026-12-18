@@ -50,6 +50,10 @@ pub struct Config {
     pub reconciliation_timeout_ms: u64,
     pub release: String,
     pub commit: String,
+    /// Shared distributed rate-limit endpoint (`REDIS_URL` / `REDIS_NODES`); `None` keeps the
+    /// bounded per-process limiters.
+    pub redis_url: Option<String>,
+    pub redis_tls: Option<pg_redis::RedisTlsConfig>,
 }
 
 fn invalid(env: &Env, key: &str, reason: &str) -> anyhow::Error {
@@ -280,6 +284,25 @@ impl Config {
                 }
                 value
             },
+            redis_url: env.get_non_empty("REDIS_URL").or_else(|| {
+                env.get_non_empty("REDIS_NODES").and_then(|nodes| {
+                    let first = nodes
+                        .split(',')
+                        .map(str::trim)
+                        .find(|node| !node.is_empty())?
+                        .to_owned();
+                    if first.contains("://") {
+                        Some(first)
+                    } else {
+                        Some(format!("redis://{first}"))
+                    }
+                })
+            }),
+            redis_tls: pg_redis::RedisTlsConfig::from_env_paths(
+                env.get_non_empty("REDIS_CA_CERT_PATH").as_deref(),
+                env.get_non_empty("REDIS_CLIENT_CERT_PATH").as_deref(),
+                env.get_non_empty("REDIS_CLIENT_KEY_PATH").as_deref(),
+            ),
             release: env
                 .get_non_empty("APP_RELEASE")
                 .unwrap_or_else(|| "dev".to_owned()),

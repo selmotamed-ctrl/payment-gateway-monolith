@@ -21,6 +21,7 @@ tracing-subscriber.workspace = true
 pg-config.workspace = true
 pg-deploy-config.workspace = true
 pg-deploy-plan.workspace = true
+fake-rails-rs.workspace = true
 pg-provider-policy.workspace = true
 ed25519-dalek.workspace = true
 sha2.workspace = true

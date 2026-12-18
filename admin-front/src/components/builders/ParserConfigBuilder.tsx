@@ -39,7 +39,7 @@ const COLUMN_HINTS: Partial<Record<ColumnLogicalKey, string>> = {
 const GRID = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px 12px" } as const;
 
 /**
- * Structured form of a statement-source parser configuration (CSV / XLSX / JSON statements).
+ * Structured form of a statement-source parser configuration (CSV / JSON / MT940 / camt.053 statements; XLSX is rejected until a parser adapter is registered).
  * Edits a `ParserConfigState` (see `model/parserConfig.ts`); unknown keys and stored spellings survive.
  */
 export const ParserConfigBuilder = defineComponent({

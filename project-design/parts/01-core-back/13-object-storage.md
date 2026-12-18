@@ -3,7 +3,7 @@ id: core.object-storage
 title: Shared Object & Asset Storage Engine
 status: implemented
 confidence: high
-last_verified: 2026-12-17
+last_verified: 2026-12-18
 verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/crates/pg-objstore/src/**
@@ -58,9 +58,9 @@ The engine is the single encrypted storage plane for every uploaded or generated
 
 The engine does not own PostgreSQL backups (see `core.backup`) or the API authority model (`core.api`); it enforces the authority recorded on each object as defence in depth.
 
-## 2. Database control plane (inside schema 53)
+## 2. Database control plane (inside schema 54)
 
-Migration `20261112000000_v36_enterprise_object_storage_engine` adds the v36 control plane; `20261113090000_storage_engine_hardening` adds GC claims, access-log append-only, authorization immutability and indexes; `20261217120000_object_storage_plane_isolation` (schema 53) adds `execution_plane` (`LIVE`/`SANDBOX`) with defaults, immutable/plane fence triggers, plane-aware indexes and GC claim recovery so every object, lock and access-log row belongs to one execution plane. These are inside the current schema 53 (82 migrations). They provide:
+Migration `20261112000000_v36_enterprise_object_storage_engine` adds the v36 control plane; `20261113090000_storage_engine_hardening` adds GC claims, access-log append-only, authorization immutability and indexes; `20261217120000_object_storage_plane_isolation` (schema 53) adds `execution_plane` (`LIVE`/`SANDBOX`) with defaults, immutable/plane fence triggers, plane-aware indexes and GC claim recovery so every object, lock and access-log row belongs to one execution plane. These are inside the current schema 54 (83 migrations). They provide:
 
 | Table | Notes |
 | :--- | :--- |

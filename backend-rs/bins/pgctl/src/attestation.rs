@@ -48,6 +48,10 @@ pub const PUBKEYS_SECRET: &str = "TESTING_SERVER_ATTESTATION_PUBKEYS";
 pub const KEY_IDS_SECRET: &str = "TESTING_SERVER_ATTESTATION_KEY_IDS";
 /// Previous public keys retained while a rotated token overlap window is active.
 pub const PREVIOUS_PUBKEYS_SECRET: &str = "TESTING_SERVER_ATTESTATION_PREVIOUS_PUBKEYS";
+/// Rotation timestamps (`{key_id: unix_seconds}`) used to retire overlap keys after the window.
+pub const ROTATED_AT_SECRET: &str = "TESTING_SERVER_ATTESTATION_PREVIOUS_PUBKEYS_ROTATED_AT";
+/// Rotation-overlap lifetime for retired public keys (7 days).
+pub const ROTATION_OVERLAP_SECONDS: i64 = 7 * 24 * 60 * 60;
 /// Persistent control-host signing key file under the deployment state root.
 pub const SIGNING_KEY_FILE: &str = "testing-server-attestation.key";
 /// Default attestation lifetime (90 days); every deploy issues a fresh token.
@@ -243,6 +247,7 @@ pub fn prepare(
         remove_secret(secrets, KEY_ID_SECRET);
         remove_secret(secrets, PUBKEYS_SECRET);
         remove_secret(secrets, KEY_IDS_SECRET);
+        remove_secret(secrets, ROTATED_AT_SECRET);
         return Ok(None);
     }
     let environment = pg_deploy_config::provider_environment(config.deployment.environment);
@@ -278,10 +283,34 @@ pub fn prepare(
         secret_value(secrets, PREVIOUS_PUBKEYS_SECRET)
             .and_then(|raw| serde_json::from_str(raw).ok())
             .unwrap_or_default();
+    let mut rotated_at: std::collections::BTreeMap<String, i64> =
+        secret_value(secrets, ROTATED_AT_SECRET)
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_default();
+    // Retire overlap keys older than the bounded rotation window (POL-03): a rotated key
+    // remains accepted only while rolling replicas may still hold a token signed by it.
+    let expired_ids: Vec<String> = keyring
+        .keys()
+        .filter(|id| {
+            rotated_at
+                .get(*id)
+                .is_none_or(|rotated| now.saturating_sub(*rotated) > ROTATION_OVERLAP_SECONDS)
+        })
+        .cloned()
+        .collect();
+    for id in expired_ids {
+        keyring.remove(&id);
+        rotated_at.remove(&id);
+    }
+    rotated_at.retain(|id, _| keyring.contains_key(id));
     keyring.insert(key_id.clone(), public_key_hex.clone());
     let allowed: Vec<String> = keyring.keys().cloned().collect();
     if let Ok(json) = serde_json::to_string(&keyring) {
+        insert_secret(secrets, PREVIOUS_PUBKEYS_SECRET, json.clone());
         insert_secret(secrets, PUBKEYS_SECRET, json);
+    }
+    if let Ok(json) = serde_json::to_string(&rotated_at) {
+        insert_secret(secrets, ROTATED_AT_SECRET, json);
     }
     insert_secret(secrets, KEY_IDS_SECRET, allowed.join(","));
     Ok(Some(PreparedAttestation {
@@ -307,6 +336,7 @@ pub fn rotate(
         remove_secret(secrets, KEY_ID_SECRET);
         remove_secret(secrets, PUBKEYS_SECRET);
         remove_secret(secrets, KEY_IDS_SECRET);
+        remove_secret(secrets, ROTATED_AT_SECRET);
         return Ok(None);
     }
     let environment = pg_deploy_config::provider_environment(config.deployment.environment);
@@ -327,17 +357,41 @@ pub fn rotate(
             secret_value(secrets, PREVIOUS_PUBKEYS_SECRET)
                 .and_then(|raw| serde_json::from_str(raw).ok())
                 .unwrap_or_default();
-        previous.insert(old_key_id, old_pubkey);
+        let mut rotated_at: std::collections::BTreeMap<String, i64> =
+            secret_value(secrets, ROTATED_AT_SECRET)
+                .and_then(|raw| serde_json::from_str(raw).ok())
+                .unwrap_or_default();
+        // Prune already-expired overlap keys before recording the newly rotated key.
+        let expired_ids: Vec<String> = previous
+            .keys()
+            .filter(|id| {
+                rotated_at
+                    .get(*id)
+                    .is_none_or(|rotated| now.saturating_sub(*rotated) > ROTATION_OVERLAP_SECONDS)
+            })
+            .cloned()
+            .collect();
+        for id in expired_ids {
+            previous.remove(&id);
+            rotated_at.remove(&id);
+        }
+        previous.insert(old_key_id.clone(), old_pubkey);
+        rotated_at.insert(old_key_id, now);
         // Bound the overlap set to the current key + the three most recent rotated keys.
         while previous.len() > 3 {
             if let Some(first) = previous.keys().next().cloned() {
                 previous.remove(&first);
+                rotated_at.remove(&first);
             } else {
                 break;
             }
         }
+        rotated_at.retain(|id, _| previous.contains_key(id));
         if let Ok(json) = serde_json::to_string(&previous) {
             insert_secret(secrets, PREVIOUS_PUBKEYS_SECRET, json);
+        }
+        if let Ok(json) = serde_json::to_string(&rotated_at) {
+            insert_secret(secrets, ROTATED_AT_SECRET, json);
         }
     }
     remove_secret(secrets, SIGNING_KEY_SECRET);
@@ -594,6 +648,53 @@ mod tests {
             secret_value(&secrets, ATTESTATION_SECRET),
             Some(rotated.token_json.as_str())
         );
+    }
+
+    #[test]
+    fn rotation_overlap_keys_retire_after_the_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = testing_config(Environment::Test);
+        let mut secrets = SecretMap::new();
+        let first = prepare(&config, dir.path(), &mut secrets, 1_000)
+            .expect("prepare")
+            .expect("testing server");
+        let rotated = rotate(&config, dir.path(), &mut secrets, 2_000)
+            .expect("rotate")
+            .expect("testing server");
+        // Within the window the previous key remains in the keyring and allowlist.
+        let prepare_within = prepare(
+            &config,
+            dir.path(),
+            &mut secrets,
+            2_000 + ROTATION_OVERLAP_SECONDS,
+        )
+        .expect("prepare within window")
+        .expect("testing server");
+        let keyring: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(secret_value(&secrets, PUBKEYS_SECRET).expect("keyring"))
+                .expect("keyring json");
+        assert!(keyring.contains_key(&first.key_id));
+        assert!(keyring.contains_key(&rotated.key_id));
+        let allowed = secret_value(&secrets, KEY_IDS_SECRET).expect("allowed");
+        assert!(allowed.split(',').any(|id| id == first.key_id));
+        assert_eq!(prepare_within.key_id, rotated.key_id);
+        // Past the overlap window the retired key is pruned from the keyring and allowlist.
+        prepare(
+            &config,
+            dir.path(),
+            &mut secrets,
+            2_001 + ROTATION_OVERLAP_SECONDS,
+        )
+        .expect("prepare after window")
+        .expect("testing server");
+        let keyring: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(secret_value(&secrets, PUBKEYS_SECRET).expect("keyring"))
+                .expect("keyring json");
+        assert!(!keyring.contains_key(&first.key_id));
+        assert!(keyring.contains_key(&rotated.key_id));
+        let allowed = secret_value(&secrets, KEY_IDS_SECRET).expect("allowed");
+        assert!(!allowed.split(',').any(|id| id == first.key_id));
+        assert!(allowed.split(',').any(|id| id == rotated.key_id));
     }
 
     #[test]

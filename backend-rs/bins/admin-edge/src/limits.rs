@@ -56,6 +56,8 @@ pub struct Fixed {
     limit: u64,
     /// `ceil(windowMs / 1000)`, the `w=` of `RateLimit-Policy`.
     window_seconds: u64,
+    window_ms: u64,
+    shared: Option<(String, pg_redis::DistributedFixedWindow)>,
 }
 
 impl Fixed {
@@ -65,7 +67,36 @@ impl Fixed {
             inner: FixedWindowLimiter::new(window, 20_000),
             limit,
             window_seconds: window.as_secs().max(1),
+            window_ms: u64::try_from(window.as_millis()).unwrap_or(u64::MAX).max(1),
+            shared: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_distributed(
+        mut self,
+        distributed: pg_redis::DistributedFixedWindow,
+        namespace: &str,
+    ) -> Self {
+        self.shared = Some((namespace.to_owned(), distributed));
+        self
+    }
+
+    pub async fn check_async(&self, key: &str) -> Decision {
+        if let Some((namespace, distributed)) = &self.shared {
+            if let Some(decision) = distributed
+                .hit(&format!("{namespace}:{key}"), self.window_ms, self.limit)
+                .await
+            {
+                return Decision {
+                    allowed: decision.allowed,
+                    limit: decision.limit,
+                    remaining: decision.remaining,
+                    retry_after_seconds: decision.retry_after_seconds.max(1),
+                };
+            }
+        }
+        self.check(key)
     }
 
     /// The window in whole seconds (`express-rate-limit` `ceil(windowMs / 1000)`).
@@ -93,6 +124,7 @@ pub struct DynamicFixed {
     policy: Mutex<DynamicPolicy>,
     entries: DashMap<String, Mutex<FailureWindow>>,
     max_keys: usize,
+    shared: Option<(String, pg_redis::DistributedFixedWindow)>,
 }
 
 struct DynamicPolicy {
@@ -115,7 +147,48 @@ impl DynamicFixed {
             }),
             entries: DashMap::new(),
             max_keys: 20_000,
+            shared: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_distributed(
+        mut self,
+        distributed: pg_redis::DistributedFixedWindow,
+        namespace: &str,
+    ) -> Self {
+        self.shared = Some((namespace.to_owned(), distributed));
+        self
+    }
+
+    pub async fn check_async(&self, key: &str) -> Decision {
+        let (enabled, limit, window_ms) = {
+            let policy = self.policy.lock();
+            (
+                policy.enabled,
+                policy.limit,
+                u64::try_from(policy.window.as_millis())
+                    .unwrap_or(u64::MAX)
+                    .max(1),
+            )
+        };
+        if !enabled {
+            return Decision::allowed(limit, limit);
+        }
+        if let Some((namespace, distributed)) = &self.shared {
+            // Including the active limit/window in the Redis key makes a Platform Setting change
+            // take effect immediately instead of inheriting the old quota's counter.
+            let shared_key = format!("{namespace}:{limit}:{window_ms}:{key}");
+            if let Some(decision) = distributed.hit(&shared_key, window_ms, limit).await {
+                return Decision {
+                    allowed: decision.allowed,
+                    limit: decision.limit,
+                    remaining: decision.remaining,
+                    retry_after_seconds: decision.retry_after_seconds.max(1),
+                };
+            }
+        }
+        self.check(key)
     }
 
     #[must_use]
@@ -197,6 +270,7 @@ pub struct Sliding {
     limit: u64,
     max_keys: usize,
     entries: DashMap<String, Mutex<VecDeque<Instant>>>,
+    shared: Option<(String, pg_redis::DistributedFixedWindow)>,
 }
 
 impl Sliding {
@@ -207,7 +281,42 @@ impl Sliding {
             limit,
             max_keys: 2_000,
             entries: DashMap::new(),
+            shared: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_distributed(
+        mut self,
+        distributed: pg_redis::DistributedFixedWindow,
+        namespace: &str,
+    ) -> Self {
+        self.shared = Some((namespace.to_owned(), distributed));
+        self
+    }
+
+    pub async fn check_async(&self, key: &str) -> Decision {
+        if let Some((namespace, distributed)) = &self.shared {
+            let window_ms = u64::try_from(self.window.as_millis())
+                .unwrap_or(u64::MAX)
+                .max(1);
+            if let Some(decision) = distributed
+                .sliding(&format!("{namespace}:{key}"), window_ms, self.limit)
+                .await
+            {
+                return Decision {
+                    allowed: decision.allowed,
+                    limit: self.limit,
+                    remaining: decision.remaining,
+                    retry_after_seconds: if decision.allowed {
+                        0
+                    } else {
+                        decision.retry_after_ms.div_ceil(1_000).max(1)
+                    },
+                };
+            }
+        }
+        self.check(key)
     }
 
     pub fn check(&self, key: &str) -> Decision {
@@ -261,6 +370,7 @@ pub struct Failures {
     window: Duration,
     max_keys: usize,
     entries: DashMap<String, Mutex<FailureWindow>>,
+    shared: Option<(String, pg_redis::DistributedFixedWindow)>,
 }
 
 struct FailureWindow {
@@ -275,7 +385,48 @@ impl Failures {
             window,
             max_keys: 20_000,
             entries: DashMap::new(),
+            shared: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_distributed(
+        mut self,
+        distributed: pg_redis::DistributedFixedWindow,
+        namespace: &str,
+    ) -> Self {
+        self.shared = Some((namespace.to_owned(), distributed));
+        self
+    }
+
+    pub async fn peek_shared(&self, key: &str, limit: u64) -> Decision {
+        if let Some((namespace, distributed)) = &self.shared {
+            if let Some(decision) = distributed.peek(&format!("{namespace}:{key}"), limit).await {
+                return Decision {
+                    allowed: decision.allowed,
+                    limit,
+                    remaining: decision.remaining,
+                    retry_after_seconds: decision.retry_after_seconds.max(1),
+                };
+            }
+        }
+        self.peek(key, limit)
+    }
+
+    pub async fn record_failure_shared(&self, key: &str) {
+        if let Some((namespace, distributed)) = &self.shared {
+            let window_ms = u64::try_from(self.window.as_millis())
+                .unwrap_or(u64::MAX)
+                .max(1);
+            if distributed
+                .hit(&format!("{namespace}:{key}"), window_ms, u64::MAX)
+                .await
+                .is_some()
+            {
+                return;
+            }
+        }
+        self.record_failure(key);
     }
 
     /// The window in whole seconds (only used to describe the limiter; the TS account limiters
@@ -349,6 +500,7 @@ pub struct Limiters {
 
 impl Limiters {
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         admin_limit: u64,
         admin_window_ms: u64,
@@ -357,17 +509,28 @@ impl Limiters {
         upload_limit: u64,
         upload_window_ms: u64,
         backup_limit: u64,
+        redis_url: Option<String>,
+        redis_tls: Option<pg_redis::RedisTlsConfig>,
     ) -> Self {
         let auth_window = Duration::from_millis(auth_window_ms);
+        let distributed = pg_redis::DistributedFixedWindow::new(redis_url, redis_tls);
         Self {
-            admin: Fixed::new(admin_limit, Duration::from_millis(admin_window_ms)),
-            auth: DynamicFixed::new(auth_limit, auth_window),
-            upload: Fixed::new(upload_limit, Duration::from_millis(upload_window_ms)),
-            backup: Fixed::new(backup_limit, Duration::from_secs(600)),
-            search: Sliding::new(120, Duration::from_secs(60)),
-            academy: Sliding::new(60, Duration::from_secs(60)),
-            account_per_address: Failures::new(auth_window),
-            account_ceiling: Failures::new(auth_window),
+            admin: Fixed::new(admin_limit, Duration::from_millis(admin_window_ms))
+                .with_distributed(distributed.clone(), "admin:admin"),
+            auth: DynamicFixed::new(auth_limit, auth_window)
+                .with_distributed(distributed.clone(), "admin:auth"),
+            upload: Fixed::new(upload_limit, Duration::from_millis(upload_window_ms))
+                .with_distributed(distributed.clone(), "admin:upload"),
+            backup: Fixed::new(backup_limit, Duration::from_secs(600))
+                .with_distributed(distributed.clone(), "admin:backup"),
+            search: Sliding::new(120, Duration::from_secs(60))
+                .with_distributed(distributed.clone(), "admin:search"),
+            academy: Sliding::new(60, Duration::from_secs(60))
+                .with_distributed(distributed.clone(), "admin:academy"),
+            account_per_address: Failures::new(auth_window)
+                .with_distributed(distributed.clone(), "admin:account-per-address"),
+            account_ceiling: Failures::new(auth_window)
+                .with_distributed(distributed, "admin:account-ceiling"),
         }
     }
 }

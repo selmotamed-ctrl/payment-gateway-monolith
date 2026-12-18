@@ -514,7 +514,7 @@ async fn a_cookie_session_is_forwarded_as_the_bearer_and_needs_csrf_on_writes() 
         .send(
             IncomingRequest::synthetic("POST", "/api/v1/merchant/auth/logout")
                 .with_header("cookie", &cookie)
-                .with_header("x-pg-csrf", "1"),
+                .with_header("x-pg-csrf", &pg_edge::session_csrf_token(token)),
         )
         .await;
     assert_eq!(accepted.status, 200);

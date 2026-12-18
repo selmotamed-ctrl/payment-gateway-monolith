@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 53,
+  "schemaVersion": 54,
   "models": [
     {
       "name": "Merchant",
@@ -1905,6 +1905,72 @@
           "name": "journalEntryId",
           "column": "journal_entry_id",
           "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "providerOperationState",
+          "column": "provider_operation_state",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "providerIdempotencyKey",
+          "column": "provider_idempotency_key",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "clientIdempotencyKey",
+          "column": "client_idempotency_key",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "clientRequestHash",
+          "column": "client_request_hash",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "providerAttemptedAt",
+          "column": "provider_attempted_at",
+          "type": "datetime",
+          "nullable": true
+        },
+        {
+          "name": "providerConfirmedAt",
+          "column": "provider_confirmed_at",
+          "type": "datetime",
+          "nullable": true
+        },
+        {
+          "name": "providerError",
+          "column": "provider_error",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "providerResponseJson",
+          "column": "provider_response_json",
+          "type": "json",
+          "nullable": true
+        },
+        {
+          "name": "operationAttempts",
+          "column": "operation_attempts",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "nextReconcileAt",
+          "column": "next_reconcile_at",
+          "type": "datetime",
+          "nullable": true
+        },
+        {
+          "name": "operationSource",
+          "column": "operation_source",
+          "type": "string",
           "nullable": true
         }
       ]

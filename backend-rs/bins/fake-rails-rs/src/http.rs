@@ -10,6 +10,8 @@ use ntex::http::{HeaderMap, StatusCode};
 use ntex::web::{self, HttpRequest, HttpResponse};
 use serde_json::{json, Map, Value};
 
+use base64::Engine as _;
+
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -391,18 +393,9 @@ pub async fn route(state: &AppState, request: &IncomingRequest) -> Result<AppRes
             path: relative.to_owned(),
             ..request.clone()
         };
-        let plane = crate::plane::resolve_http_plane(state, request)?;
-        let endpoint = format!("{} {}", request.method, request.path);
-        return with_idempotency(
-            state,
-            request,
-            "portal",
-            &endpoint,
-            request.path.as_str(),
-            &plane,
-            crate::portal::handle_portal(state, &scoped),
-        )
-        .await;
+        // Idempotency is enforced inside the authenticated portal/control entry points, after
+        // the caller has been authenticated and authorized (finding FR-05).
+        return crate::portal::handle_portal(state, &scoped).await;
     }
     let control_path = request
         .path
@@ -415,18 +408,7 @@ pub async fn route(state: &AppState, request: &IncomingRequest) -> Result<AppRes
             path: relative.to_owned(),
             ..request.clone()
         };
-        let plane = crate::plane::resolve_http_plane(state, request)?;
-        let endpoint = format!("{} {}", request.method, request.path);
-        return with_idempotency(
-            state,
-            request,
-            "control",
-            &endpoint,
-            request.path.as_str(),
-            &plane,
-            crate::portal::handle_control(state, &scoped),
-        )
-        .await;
+        return crate::portal::handle_control(state, &scoped).await;
     }
     Err(ApiError::new(404, "NOT_FOUND", "Route not found"))
 }
@@ -618,7 +600,7 @@ fn response_from_snapshot(snapshot: crate::idempotency::Snapshot) -> AppResponse
     }
 }
 
-async fn with_idempotency<F>(
+pub(crate) async fn with_idempotency<F>(
     state: &AppState,
     request: &IncomingRequest,
     scope: &str,
@@ -751,6 +733,34 @@ async fn dispatch_request(
             headers.insert(name.as_str().to_ascii_lowercase(), value.to_owned());
         }
     }
+    // Never trust a caller-supplied client-certificate header. Fetch the peer certificate from
+    // the TLS transport, or (behind a trusted reverse proxy) accept the proxy-supplied
+    // `$ssl_client_escaped_cert` header only when the TCP peer is a trusted proxy/loopback.
+    headers.remove("x-fake-rails-client-cert");
+    headers.remove("x-fake-rails-client-cert-der");
+    let peer_trusted = match peer {
+        Some(address) => address.is_loopback() || state.trust_proxy.is_trusted(address, 0),
+        None => state.config.node_env != "production",
+    };
+    let peer_der = req
+        .io()
+        .and_then(|io| io.query::<ntex_tls::PeerCertDer>().into_inner())
+        .map(|certificate| certificate.0.to_vec());
+    let proxy_der = if peer_trusted {
+        req.headers()
+            .get("x-fake-rails-client-cert")
+            .or_else(|| req.headers().get("x-ssl-client-cert"))
+            .and_then(|value| value.to_str().ok())
+            .and_then(decode_client_certificate_header)
+    } else {
+        None
+    };
+    if let Some(der) = peer_der.or(proxy_der) {
+        headers.insert(
+            "x-fake-rails-client-cert-der".to_owned(),
+            base64::engine::general_purpose::STANDARD.encode(der),
+        );
+    }
     let forwarded = forwarded_for(req.headers());
     let client_ip = peer.map(|address| state.trust_proxy.client_ip(address, forwarded.as_deref()));
     let request = IncomingRequest {
@@ -785,6 +795,42 @@ async fn dispatch_request(
 
 /// Joins every `X-Forwarded-For` value the way Node does for Express (`", "`), so a duplicate
 /// header cannot hide a hop from the left-most-untrusted scan.
+/// Decodes a client-certificate header into raw DER. Accepts base64 DER, raw PEM, or a
+/// URL-encoded PEM (what Nginx `$ssl_client_escaped_cert` produces).
+fn decode_client_certificate_header(value: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    let percent_decoded = crate::rails::percent_decode(trimmed);
+    if let Some(pem) = [trimmed, percent_decoded.as_str()]
+        .into_iter()
+        .find(|candidate| candidate.contains("BEGIN CERTIFICATE"))
+    {
+        return decode_pem_certificate(pem);
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(trimmed.as_bytes())
+        .ok()?;
+    if decoded.starts_with(b"-----BEGIN CERTIFICATE") {
+        return decode_pem_certificate(&String::from_utf8_lossy(&decoded));
+    }
+    Some(decoded)
+}
+
+fn decode_pem_certificate(pem: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    let body: String = pem
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("-----"))
+        .map(str::trim)
+        .collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(body.as_bytes())
+        .ok()
+}
+
 fn forwarded_for(headers: &HeaderMap) -> Option<String> {
     let values: Vec<&str> = headers
         .get_all(X_FORWARDED_FOR)

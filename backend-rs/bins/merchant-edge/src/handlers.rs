@@ -120,10 +120,14 @@ pub async fn logout(
     prepared: &Prepared,
     _req: &crate::app::IncomingRequest,
 ) -> Result<EdgeResponse, EdgeApiError> {
-    let clear = app.cookie_config().clear_header();
+    let clear_headers = pg_edge::clear_session_cookie_headers(&app.cookie_config());
     if prepared.authorization.is_none() {
         let mut response = EdgeResponse::json(200, &json!({ "revoked": false }));
-        response.headers.push(("set-cookie".to_owned(), clear));
+        for clear in &clear_headers {
+            response
+                .headers
+                .push(("set-cookie".to_owned(), clear.clone()));
+        }
         return Ok(response);
     }
     let outcome = call_core(
@@ -142,23 +146,31 @@ pub async fn logout(
     match outcome {
         Ok(response) if response.status < 400 => {
             let mut edge = EdgeResponse::json(200, &json!({ "revoked": true }));
-            edge.headers.push(("set-cookie".to_owned(), clear));
+            for clear in &clear_headers {
+                edge.headers.push(("set-cookie".to_owned(), clear.clone()));
+            }
             Ok(edge)
         }
         Ok(response) => {
             let error = EdgeApiError::from_core(response.status, &response.json_body());
             if error.status == 401 {
                 let mut edge = EdgeResponse::json(200, &json!({ "revoked": false }));
-                edge.headers.push(("set-cookie".to_owned(), clear));
+                for clear in &clear_headers {
+                    edge.headers.push(("set-cookie".to_owned(), clear.clone()));
+                }
                 return Ok(edge);
             }
             let mut edge = EdgeResponse::from_error(&error);
-            edge.headers.push(("set-cookie".to_owned(), clear));
+            for clear in &clear_headers {
+                edge.headers.push(("set-cookie".to_owned(), clear.clone()));
+            }
             Ok(edge)
         }
         Err(error) => {
             let mut edge = EdgeResponse::from_error(&error);
-            edge.headers.push(("set-cookie".to_owned(), clear));
+            for clear in &clear_headers {
+                edge.headers.push(("set-cookie".to_owned(), clear.clone()));
+            }
             Ok(edge)
         }
     }
@@ -271,14 +283,15 @@ pub async fn bulk_users_with_plane(
 }
 
 /// The pre-multipart gate (`uploadGuards`): budget, session shape and declared length.
-fn upload_guard(app: &AppState, prepared: &Prepared) -> Result<(), EdgeResponse> {
+async fn upload_guard(app: &AppState, prepared: &Prepared) -> Result<(), EdgeResponse> {
     if prepared.upload_admitted {
         return Ok(());
     }
     let hit = app
         .limiters
         .upload
-        .hit(&rate_limit_key(&prepared.client_ip, &["upload"]));
+        .hit_async(&rate_limit_key(&prepared.client_ip, &["upload"]))
+        .await;
     if !hit.allowed {
         return Err(rate_limited(
             hit,
@@ -422,7 +435,7 @@ pub async fn kyb_document(
     prepared: &Prepared,
     req: &crate::app::IncomingRequest,
 ) -> Result<EdgeResponse, EdgeApiError> {
-    if let Err(response) = upload_guard(app, prepared) {
+    if let Err(response) = upload_guard(app, prepared).await {
         return Ok(response);
     }
     let parsed = match parse_multipart_body(app, prepared, req, &["document"]) {
@@ -460,7 +473,7 @@ pub async fn dispute_evidence(
     if prepared.authorization.is_none() {
         return Err(EdgeApiError::auth_required());
     }
-    if let Err(response) = upload_guard(app, prepared) {
+    if let Err(response) = upload_guard(app, prepared).await {
         return Ok(response);
     }
     let parsed = match parse_multipart_body(app, prepared, req, &["evidence", "file"]) {
@@ -554,7 +567,7 @@ pub async fn dispute_attachment(
     if prepared.authorization.is_none() {
         return Err(EdgeApiError::auth_required());
     }
-    if let Err(response) = upload_guard(app, prepared) {
+    if let Err(response) = upload_guard(app, prepared).await {
         return Ok(response);
     }
     let parsed = match parse_multipart_body(app, prepared, req, &["file", "evidence"]) {
@@ -608,7 +621,7 @@ pub async fn sandbox_upload(
     if prepared.authorization.is_none() {
         return Err(EdgeApiError::auth_required());
     }
-    if let Err(response) = upload_guard(app, prepared) {
+    if let Err(response) = upload_guard(app, prepared).await {
         return Ok(response);
     }
     let parsed = match parse_multipart_body(app, prepared, req, &["file", "evidence"]) {
@@ -1188,7 +1201,8 @@ pub async fn signed_download(
     let hit = app
         .limiters
         .signed_download
-        .hit(&crate::limits::rate_limit_key(&prepared.client_ip, &[]));
+        .hit_async(&crate::limits::rate_limit_key(&prepared.client_ip, &[]))
+        .await;
     if !hit.allowed {
         return Ok(crate::app::rate_limited(
             hit,

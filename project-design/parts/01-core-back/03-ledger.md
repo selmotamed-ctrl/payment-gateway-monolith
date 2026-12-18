@@ -3,8 +3,8 @@ id: core.ledger
 title: Double-Entry Ledger
 status: implemented
 confidence: high
-last_verified: 2026-12-17
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-18
+verified_against: round3-remediation-2026-12-18
 code:
   - backend-rs/crates/pg-domain-ledger/src/**
   - backend-rs/crates/pg-ledger/src/**
@@ -125,7 +125,7 @@ There are **11 `AccountType` values**:
 
 The seed creates all 11 system account types per supported currency (`LYD`, `USD`, `EUR`) with a stable `seed_key`. A new currency needs seeded system accounts or an explicit mapping; production confirmation is strict and never falls back to a convenience default.
 
-The resolved-account cache is bounded (`ACCOUNT_CACHE_MAX_ENTRIES`) and TTL'd; a cache miss is one batched query.
+The resolved-account cache is bounded (`ACCOUNT_CACHE_MAX_ENTRIES`) and TTL'd; a cache miss is one batched query. Explicit/context/cache-resolved accounts are still checked against the journal template currency (`LEDGER_CURRENCY_MISMATCH`), so currency isolation cannot be bypassed by an override.
 
 ### 3.2 Posting pipeline
 
@@ -134,7 +134,7 @@ The resolved-account cache is bounded (`ACCOUNT_CACHE_MAX_ENTRIES`) and TTL'd; a
 1. `validate_template`: non-empty reference, at least two lines, every amount > 0, debit total == credit total; `require_currency` refuses an empty currency.
 2. Compute `payload_hash = canonical_template_hash(template)` and insert the entry with `INSERT … ON CONFLICT (ref_type, ref_id) DO NOTHING RETURNING`.
 3. On conflict, read the existing entry. If it has a `payload_hash` and it differs, return `LEDGER_IDEMPOTENCY_PAYLOAD_MISMATCH`; otherwise return the existing entry with `created: false`, `idempotent: true` and empty lines.
-4. Resolve accounts (account cache + one scoped query).
+4. Resolve accounts (account cache + one scoped query) and validate that every resolved account currency matches the template currency (including explicit `selector.account_id`/context/cache overrides); a mismatch returns `LEDGER_CURRENCY_MISMATCH` before any shard mutation.
 5. Route every line to a shard (`fnv1a(refId) % width`; balance-reducing `MERCHANT_WALLET` debits always to shard 0).
 6. Fold per `(account, shard)`, sort, and run one `INSERT … SELECT FROM unnest(...) ON CONFLICT DO UPDATE` that adds the signed delta and line count to `current_balance`/`line_seq`, returning the new high-water marks.
 7. Insert the lines in one `unnest` statement with `shard_seq = high_water − n + j` and UUIDv7 ids.

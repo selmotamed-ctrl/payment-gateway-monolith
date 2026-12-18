@@ -498,6 +498,34 @@ impl CoreConfig {
         Ok(Some(verified.claims))
     }
 
+    /// Runtime provider-policy context for authorization decisions.
+    ///
+    /// The testing-server attestation is re-verified (signature, binding, keyring and expiry) on
+    /// every call; an expired or no-longer-verifiable attestation degrades to an unattested
+    /// policy immediately instead of waiting for the next `/health` scrape (finding POL-02).
+    #[must_use]
+    pub fn runtime_policy_context(&self, now: i64) -> pg_provider_policy::PolicyContext {
+        let attested =
+            self.testing_server_attested && self.recheck_testing_server_attestation(now).is_ok();
+        pg_provider_policy::PolicyContext {
+            deployment_environment: self.deployment_environment,
+            testing_server_attested: attested,
+            allow_official_sandbox_on_live: self.allow_official_sandbox_on_live && attested,
+            execution_plane: match self.execution_plane {
+                pg_domain_auth::ExecutionPlane::Live => pg_provider_policy::ExecutionPlane::Live,
+                pg_domain_auth::ExecutionPlane::Sandbox => {
+                    pg_provider_policy::ExecutionPlane::Sandbox
+                }
+            },
+        }
+    }
+
+    /// Whether the testing-server attestation is currently active (not expired).
+    #[must_use]
+    pub fn runtime_testing_server_attested(&self, now: i64) -> bool {
+        self.runtime_policy_context(now).testing_server_attested
+    }
+
     /// The release label the TS health payload reports (`process.env.APP_RELEASE ?? null`).
     #[must_use]
     pub fn release_or_null(&self) -> serde_json::Value {

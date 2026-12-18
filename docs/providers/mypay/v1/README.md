@@ -116,12 +116,13 @@ This package is the versioned provider contract for **MyPay** (ماي باي). I
 - [Changelog](changelog.md)
 - [OpenAPI 3.1](openapi.json)
 - [AsyncAPI 3.0](asyncapi.json)
+- [العربية (Arabic)](ar/README.md)
 
 ## Generated outputs
 
 All files in this directory are generated from the manifest. Do not edit them by hand.
 
-- Human manual: [Authentication](authentication.md), [Endpoints](endpoints.md), [Lifecycle & FSM](lifecycle.md), [Webhooks](webhooks.md), [Errors](errors.md), [Testing & chaos](testing.md), [Reconciliation](reconciliation.md), [Examples](examples.md), [Changelog](changelog.md)
+- Human manual: [Authentication](authentication.md), [Endpoints](endpoints.md), [Lifecycle & FSM](lifecycle.md), [Webhooks](webhooks.md), [Errors](errors.md), [Testing & chaos](testing.md), [Reconciliation](reconciliation.md), [Examples](examples.md), [Changelog](changelog.md), [العربية (Arabic)](ar/README.md)
 - Machine-readable: [OpenAPI 3.1](openapi.json), [AsyncAPI 3.0](asyncapi.json)
 - Manifest: [manifest.json](../../../../provider-contracts/mypay/v1/manifest.json)
 

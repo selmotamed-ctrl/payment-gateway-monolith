@@ -350,6 +350,33 @@ async fn routed_lines(
         return Err(LedgerError::MissingCurrency);
     }
     let resolved = resolve_account_ids(conn, template, options).await?;
+    // Currency isolation: every resolved line account (including explicit `account_id` and
+    // `context.accounts` overrides, and cached lookups) must carry the journal currency. This
+    // makes the debit/credit equation partitioned per currency by construction (finding T-01).
+    if !template.currency.trim().is_empty() {
+        let expected_currency = template.currency.trim().to_ascii_uppercase();
+        let ids: Vec<Uuid> = resolved.iter().map(|account| account.id).collect();
+        let rows: Vec<(Uuid, String)> =
+            sqlx::query_as("SELECT id, currency FROM gl_accounts WHERE id = ANY($1::uuid[])")
+                .bind(&ids)
+                .fetch_all(&mut *conn)
+                .await?;
+        let currencies: HashMap<Uuid, String> = rows.into_iter().collect();
+        for account in &resolved {
+            let actual = currencies
+                .get(&account.id)
+                .ok_or(LedgerError::AccountNotFound {
+                    account_type: pg_domain_ledger::AccountType::Treasury,
+                })?;
+            if !actual.trim().eq_ignore_ascii_case(&expected_currency) {
+                return Err(LedgerError::CurrencyMismatch {
+                    gl_account_id: account.id,
+                    expected: expected_currency.clone(),
+                    actual: actual.clone(),
+                });
+            }
+        }
+    }
     let mut missing_width_ids: Vec<Uuid> = Vec::new();
     for account in &resolved {
         if account.shard_count.is_none() && !missing_width_ids.contains(&account.id) {

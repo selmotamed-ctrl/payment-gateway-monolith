@@ -6,7 +6,7 @@ Generated from: `edge.shared`, `edge.merchant`.
 
 ## Shared Core Upstream Client
 
-> Status: `implemented` · Last verified: 2026-12-17
+> Status: `implemented` · Last verified: 2026-12-18
 
 ## 1. Purpose and scope
 
@@ -326,7 +326,7 @@ Coverage:
 
 ## Merchant Edge BFF
 
-> Status: `partial` · Last verified: 2026-12-17
+> Status: `partial` · Last verified: 2026-12-18
 
 ## 1. Purpose and scope
 
@@ -372,7 +372,7 @@ Middleware layers:
 
 | Layer | Behaviour |
 | :--- | :--- |
-| Cookie session | `pg_edge::cookie_session_decision` converts `pg_merchant_session` to a bearer when cookie mode is on (unsafe methods need `x-pg-csrf: 1`); login/MFA are exempt. |
+| Cookie session | `pg_edge::cookie_session_decision` converts `pg_merchant_session` to a bearer when cookie mode is on (unsafe methods need the session-bound `x-pg-csrf` token; refreshToken is omitted in cookie mode); login/MFA are exempt. |
 | Audience | `pg_edge::require_audience` checks the token's `aud` is `payment-gateway-merchant` on protected routes; a missing/foreign audience fails closed. |
 | Auth limiters | 20/15 min per address, plus per-account failure buckets with a 5× account-wide ceiling; successful logins release the failure count. |
 | Portal API limiter | 300/60 s on `/api/v1/merchant/*` and onboarding. |
@@ -604,4 +604,4 @@ Key suites:
 
 - 2026-11-03: initial canonical part (TypeScript `merchant-back`).
 - 2026-12-02: rewritten for `merchant-edge` (Rust/ntex): 125-route table, strict Rust schemas/contract, shared `pg-upstream` client, external v2 tokens, POS cancel/stream, webhook/report/Evolution/sandbox routes, real Rust tests and current gaps.
-- 2026-12-17 (audit remediation): plane-aware mirror handlers (Forward/TokenCreate/BulkUsers/AttachmentContent/PosStream/SignedDownload) routed through normal validation/limits to the Sandbox pool; native Sandbox Studio token/user writes reuse edge policy instead of raw proxying; HS256/EdDSA token-shape check via shared `pg-edge`; cookie/CSRF exact exemptions; per-process edge limiter residual.
+- 2026-12-17 (audit remediation): plane-aware mirror handlers (Forward/TokenCreate/BulkUsers/AttachmentContent/PosStream/SignedDownload) routed through normal validation/limits to the Sandbox pool; native Sandbox Studio token/user writes reuse edge policy instead of raw proxying; HS256/EdDSA token-shape check via shared `pg-edge`; cookie/CSRF exact exemptions; session-bound CSRF tokens; shared Redis limiters with bounded local fallback.

@@ -25,6 +25,7 @@ stateDiagram-v2
     CAPTURED --> PARTIALLY_REFUNDED: REFUND (partial amount less than remaining captured amount)
     PARTIALLY_REFUNDED --> REFUNDED: REFUND (remaining captured amount refunded)
     CAPTURED --> REFUNDED: REFUND (full refund of captured amount)
+    PARTIALLY_REFUNDED --> PARTIALLY_REFUNDED: REFUND (additional partial refund while remaining captured amount stays positive)
     CAPTURED --> DISPUTED: DISPUTE (chargeback/dispute opened by provider or operator)
     DISPUTED --> CHARGEBACK_REVERSED: DISPUTE_WON_OR_REVERSED (dispute won/reversed; reserve released)
     DECLINED --> [*]
@@ -52,6 +53,7 @@ stateDiagram-v2
 | `CAPTURED` | `PARTIALLY_REFUNDED` | REFUND | partial amount less than remaining captured amount |
 | `PARTIALLY_REFUNDED` | `REFUNDED` | REFUND | remaining captured amount refunded |
 | `CAPTURED` | `REFUNDED` | REFUND | full refund of captured amount |
+| `PARTIALLY_REFUNDED` | `PARTIALLY_REFUNDED` | REFUND | additional partial refund while remaining captured amount stays positive |
 | `CAPTURED` | `DISPUTED` | DISPUTE | chargeback/dispute opened by provider or operator |
 | `DISPUTED` | `CHARGEBACK_REVERSED` | DISPUTE_WON_OR_REVERSED | dispute won/reversed; reserve released |
 

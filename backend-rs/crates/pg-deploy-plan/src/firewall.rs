@@ -237,7 +237,10 @@ pub fn plan_firewall(config: &PgctlConfig) -> Vec<FirewallPlan> {
                         planned_port(&desired, &host.name, "pg-redis").unwrap_or(config.redis.port);
                     let mut sources = core_sources.clone();
                     sources.extend(backup_sources.clone());
-                    push(port, sources, "Redis from core and backup hosts");
+                    // Public/admin/merchant/checkout edges share Redis rate-limit counters and
+                    // auth-revocation reads with core.
+                    sources.extend(edge_sources.clone());
+                    push(port, sources, "Redis from core, edge and backup hosts");
                 }
                 Role::AuditDb | Role::LogDb => {
                     let service = if *role == Role::AuditDb {

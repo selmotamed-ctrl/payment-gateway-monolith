@@ -3,7 +3,7 @@ id: platform.observability
 title: Observability
 status: implemented
 confidence: high
-last_verified: 2026-12-17
+last_verified: 2026-12-18
 verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/bins/core-rs/src/health.rs
@@ -43,7 +43,7 @@ tests:
   - backend-rs/bins/backup-daemon-rs/tests/**
   - backend-rs/bins/object-storage-daemon-rs/src/**
 gaps:
-  - Prometheus is a loopback scrape endpoint only; there is no alert router, long-term metrics store or mandatory OTLP backend.
+  - Prometheus is a loopback scrape endpoint only; there is no alert router, long-term metrics store or mandatory OTLP backend. The provisioned observability plan ships Prometheus/Alertmanager/Grafana units, baseline alert rules and dashboard panels, but no live monitoring stack was deployed in this environment.
   - Access-log `actor_id`, `db_queries` and `db_duration_ms` are plumbed but not populated, so they read null/0.
   - Step logs are written to the core database; the partitioned `attempt_step_logs` table in the dedicated log database is not populated by the current flow store.
   - A step-log insert failure propagates through the flow engine and can fail the step; the access and wire sinks remain best-effort.
@@ -163,6 +163,7 @@ Families:
 | `pg_core_workers_registered`, `pg_core_workers_unhealthy` | gauge | core |
 | `pg_core_db_pool_connections`, `pg_core_db_pool_idle` | gauge | core |
 | `pg_core_leader`, `pg_core_leader_keys_held`, `pg_core_leader_held{key="…"}` | gauge | core |
+| `pg_ledger_checkpoint_age_seconds`, `pg_outbox_pending_total`, `pg_routes_open_breaker`, `pg_ledger_shard_parity_mismatch` | gauge | core (refreshed every 15 s off the scrape path from PostgreSQL) |
 
 Per-route labels are deliberately omitted to avoid unbounded cardinality. The listener is loopback-only and refuses `0.0.0.0`/hostnames with `METRICS_BIND_NOT_LOOPBACK`.
 
@@ -177,7 +178,7 @@ Each worker registers a state in `pg_workers::WorkerSnapshot`. The runtime recor
 - `expiringCerts` (TLS/PKI expiry with critical flags).
 - `degraded` (any failing worker, lagging replica or critical certificate).
 
-The platform monitor (`PlatformMonitorWorker`) runs the standard checks: worker staleness, checkpoint staleness, background-job/outbox/audit-outbox lag, journal default partition, stale `UNKNOWN` attempts, unscheduled refunds, KYB scan backlog, certificate expiry, Redis reachability, backup freshness (including WAL lag and drill freshness), communication readiness and object-storage health. Findings open keyed operator cases; a recovered condition resolves its case.
+The platform monitor (`PlatformMonitorWorker`) runs the standard checks: worker staleness, checkpoint staleness, background-job/outbox/audit-outbox lag, journal default partition, stale `UNKNOWN` attempts, unscheduled refunds, KYB scan backlog, certificate expiry, Redis reachability, backup freshness (including WAL lag and drill freshness), communication readiness and object-storage health. Findings open keyed operator cases; a recovered condition resolves its case. Invalid monitoring-adapter configuration now fails worker-runtime startup instead of silently skipping checks. The four database-backed baseline alert gauges are registered on `pg_core` and refreshed by a bounded background task so scrapes never query PostgreSQL.
 
 ### 3.5 Request logger and access log
 

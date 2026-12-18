@@ -567,6 +567,11 @@
 | `backend-rs/bins/admin-edge/src/config.rs` | `MTLS_CLIENT_KEY_PATH` |
 | `backend-rs/bins/admin-edge/src/config.rs` | `PORT` |
 | `backend-rs/bins/admin-edge/src/config.rs` | `RECONCILIATION_TIMEOUT_MS` |
+| `backend-rs/bins/admin-edge/src/config.rs` | `REDIS_CA_CERT_PATH` |
+| `backend-rs/bins/admin-edge/src/config.rs` | `REDIS_CLIENT_CERT_PATH` |
+| `backend-rs/bins/admin-edge/src/config.rs` | `REDIS_CLIENT_KEY_PATH` |
+| `backend-rs/bins/admin-edge/src/config.rs` | `REDIS_NODES` |
+| `backend-rs/bins/admin-edge/src/config.rs` | `REDIS_URL` |
 | `backend-rs/bins/admin-edge/src/config.rs` | `SANDBOX_CORE_BACK_URL` |
 | `backend-rs/bins/admin-edge/src/config.rs` | `SANDBOX_CORE_BACK_URLS` |
 | `backend-rs/bins/admin-edge/src/config.rs` | `SESSION_COOKIE_MODE` |
@@ -597,6 +602,11 @@
 | `backend-rs/bins/merchant-edge/src/config.rs` | `PG_LIVE_TOKEN_PREFIX` |
 | `backend-rs/bins/merchant-edge/src/config.rs` | `PORT` |
 | `backend-rs/bins/merchant-edge/src/config.rs` | `POS_STREAM_TIMEOUT_MS` |
+| `backend-rs/bins/merchant-edge/src/config.rs` | `REDIS_CA_CERT_PATH` |
+| `backend-rs/bins/merchant-edge/src/config.rs` | `REDIS_CLIENT_CERT_PATH` |
+| `backend-rs/bins/merchant-edge/src/config.rs` | `REDIS_CLIENT_KEY_PATH` |
+| `backend-rs/bins/merchant-edge/src/config.rs` | `REDIS_NODES` |
+| `backend-rs/bins/merchant-edge/src/config.rs` | `REDIS_URL` |
 | `backend-rs/bins/merchant-edge/src/config.rs` | `SANDBOX_CORE_BACK_URL` |
 | `backend-rs/bins/merchant-edge/src/config.rs` | `SANDBOX_CORE_BACK_URLS` |
 | `backend-rs/bins/merchant-edge/src/config.rs` | `SESSION_COOKIE_MODE` |
@@ -631,6 +641,11 @@
 | `backend-rs/bins/checkout-edge/src/config.rs` | `PAY_RATE_LIMIT_MAX` |
 | `backend-rs/bins/checkout-edge/src/config.rs` | `PAY_RATE_LIMIT_WINDOW_MS` |
 | `backend-rs/bins/checkout-edge/src/config.rs` | `PORT` |
+| `backend-rs/bins/checkout-edge/src/config.rs` | `REDIS_CA_CERT_PATH` |
+| `backend-rs/bins/checkout-edge/src/config.rs` | `REDIS_CLIENT_CERT_PATH` |
+| `backend-rs/bins/checkout-edge/src/config.rs` | `REDIS_CLIENT_KEY_PATH` |
+| `backend-rs/bins/checkout-edge/src/config.rs` | `REDIS_NODES` |
+| `backend-rs/bins/checkout-edge/src/config.rs` | `REDIS_URL` |
 | `backend-rs/bins/checkout-edge/src/config.rs` | `SANDBOX_CORE_BACK_URL` |
 | `backend-rs/bins/checkout-edge/src/config.rs` | `SANDBOX_CORE_BACK_URLS` |
 | `backend-rs/bins/checkout-edge/src/config.rs` | `TRUSTED_PROXY_CIDRS` |

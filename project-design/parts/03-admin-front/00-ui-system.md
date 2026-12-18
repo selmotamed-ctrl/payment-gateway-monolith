@@ -3,7 +3,7 @@ id: admin-ui.system
 title: Admin UI System
 status: implemented
 confidence: high
-last_verified: 2026-12-17
+last_verified: 2026-12-18
 verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - packages/ui/src/**
@@ -83,7 +83,7 @@ gaps:
   - GAP-085: DataTable/DataPage/InputFields/FiltersContainer/AuthoritiesPicker/ApiImage/CordsInputMap/Printables remain per-portal feature composites under src/{tables,forms,features,printables}; they are data-connected feature code, not UI primitives, but some logic is still copied.
   - "GAP-086: @pg/ui is consumed through the Vite/TS alias and each portal keeps its own Bun lockfile, not a hoisted root workspace."
   - Admin provider policy state (`state/providerPolicy`) is read-only reflection of `/internal/admin/provider-policy`; per-rail/test-mode UI is server-driven and no live browser journey against a real official-provider sandbox is recorded (BLOCKED_EXTERNAL).
-  - Shared TableFilters translates option titles via the portal i18n catalogue (fixes Arabic option labels); admin/merchant portal sessions remain browser-storage JWTs with opt-in cookie mode checking the static `x-pg-csrf: 1` marker; edge limiters are per-process.
+  - Shared TableFilters translates option titles via the portal i18n catalogue (fixes Arabic option labels); admin/merchant portal sessions remain browser-storage JWTs with opt-in cookie mode checking the session-bound `x-pg-csrf` token delivered in `pg_csrf`; edge limiters use shared Redis windows when configured with bounded local fallback.
   - Fake Rails tester portal uses revocable persisted cookie/CSRF sessions, multi-user admin/tester roles with plane/merchant-scope checks, logout and durable lockout (26 unit tests, 28 mocked Playwright pass, local live-backend smoke); automated live-stack browser journeys, session pruning and full row-level merchant filtering remain open.
 ---
 
@@ -190,7 +190,7 @@ Current result (2026-12-17 verification): **0 violations across 4 frontends + `@
 - AI importer: requires/derives explicit classification, filters incompatible plane rows, maps policy/plane rejections to stable 400 messages, and surfaces validation/transcript traces.
 - Credentials/attempts/routes: provider badges and source/environment filters, credential verify/rotate flows using the real provider verification path, route provider fields and classifications; Sandbox pages and mirror aliases gated by `sandbox.read`/`sandbox.write`/`sandbox.secrets` and `sandbox.globalReset` projections.
 - Sandbox Studio links/copy fixed to `/portal/sandbox`/`/sandbox` path handling; the shell's mirror section hides entries the user cannot open (`canOpenRoute` with all/any authority checks); provider-identity tests and updated i18n catalogues pass (`admin-front` 71 Vitest + 3 content + build; root tests 678-680 including `sandbox-provider-ui`).
-- Residuals: header/network live provider certification is BLOCKED_EXTERNAL; table filters client-side; browser-storage session; per-process edge limiters; no automated live-stack Fake Rails portal journey.
+- Residuals: header/network live provider certification is BLOCKED_EXTERNAL; table filters client-side; browser-storage session default; no automated live-stack Fake Rails portal journey; edge limiters fall back locally when Redis is unavailable.
 
 ## 4. Contracts and invariants
 

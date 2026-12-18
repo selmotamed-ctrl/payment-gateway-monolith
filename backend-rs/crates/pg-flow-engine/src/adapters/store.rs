@@ -786,8 +786,11 @@ UPDATE payment_attempts
             ))
         })?;
         if changed > 0 {
-            // `cancelAttemptAtomically` decrements the link counter in the same transaction and
-            // does not change the substatus or emit a transition event.
+            // `cancelAttemptAtomically` decrements the link counter in the same transaction; the
+            // terminal transition outbox event makes cancellation observable as payment.cancelled.
+            if let Some(attempt) = self.load_attempt_on(&mut *conn, attempt_id).await? {
+                insert_transition_outbox(&mut *conn, &attempt).await?;
+            }
             let link_id: Option<Uuid> =
                 sqlx::query_scalar("SELECT link_id FROM payment_attempts WHERE id = $1")
                     .bind(id)
@@ -1245,6 +1248,19 @@ async fn insert_transition_outbox(
     conn: &mut PgConnection,
     attempt: &Attempt,
 ) -> Result<(), StoreError> {
+    let occurred_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let total = attempt.total_charged_amount.to_string();
+    let net = attempt
+        .net_merchant_amount
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "null".to_owned());
+    let dedupe_key = format!(
+        "attempt:{}:terminal:{}:{}:{}",
+        attempt.id,
+        attempt.status.as_str(),
+        total,
+        net
+    );
     let payload = serde_json::json!({
         "event": "terminal",
         "attemptId": attempt.id,
@@ -1253,9 +1269,10 @@ async fn insert_transition_outbox(
         "currency": attempt.currency,
         "status": attempt.status.as_str(),
         "substatus": attempt.substatus,
-        "totalChargedAmount": attempt.total_charged_amount.to_string(),
+        "totalChargedAmount": total,
         "netMerchantAmount": attempt.net_merchant_amount.map(|value| value.to_string()),
-        "occurredAt": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "occurredAt": occurred_at,
+        "dedupeKey": dedupe_key,
     });
     let merchant_id = attempt
         .merchant_id
@@ -1265,15 +1282,63 @@ async fn insert_transition_outbox(
     sqlx::query(
         r#"
 INSERT INTO outbox_events (topic, aggregate_type, aggregate_id, merchant_id, payload_json)
-VALUES ('attempt.transitioned', 'PAYMENT_ATTEMPT', $1, $2, $3)
+SELECT 'attempt.transitioned', 'PAYMENT_ATTEMPT', $1::text, $2, $3::jsonb
+ WHERE NOT EXISTS (
+       SELECT 1 FROM outbox_events
+        WHERE topic = 'attempt.transitioned'
+          AND aggregate_id = $1::text
+          AND payload_json->>'dedupeKey' = $4
+ )
 "#,
     )
     .bind(&attempt.id)
     .bind(merchant_id)
-    .bind(payload)
+    .bind(&payload)
+    .bind(&dedupe_key)
     .execute(&mut *conn)
     .await
     .map_err(backend)?;
+    if attempt.status.as_str() == "SUCCEEDED" {
+        // Direct lifecycle producers: authorization and capture complete together for the
+        // synchronous rail flow, so both domain events are durable in the same transaction as
+        // the attempt transition (idempotent on the attempt id).
+        for topic in ["payment.authorized", "payment.captured"] {
+            let key = format!("{topic}:{}", attempt.id);
+            let topic_payload = serde_json::json!({
+                "event": topic,
+                "attemptId": attempt.id,
+                "merchantId": attempt.merchant_id,
+                "routeId": attempt.route_id,
+                "currency": attempt.currency,
+                "status": attempt.status.as_str(),
+                "substatus": attempt.substatus,
+                "totalChargedAmount": total,
+                "netMerchantAmount": attempt.net_merchant_amount.map(|value| value.to_string()),
+                "occurredAt": occurred_at,
+                "dedupeKey": key,
+            });
+            sqlx::query(
+                r#"
+INSERT INTO outbox_events (topic, aggregate_type, aggregate_id, merchant_id, payload_json)
+SELECT $1, 'PAYMENT_ATTEMPT', $2::text, $3, $4::jsonb
+ WHERE NOT EXISTS (
+       SELECT 1 FROM outbox_events
+        WHERE topic = $1
+          AND aggregate_id = $2::text
+          AND payload_json->>'dedupeKey' = $5
+ )
+"#,
+            )
+            .bind(topic)
+            .bind(&attempt.id)
+            .bind(merchant_id)
+            .bind(&topic_payload)
+            .bind(&key)
+            .execute(&mut *conn)
+            .await
+            .map_err(backend)?;
+        }
+    }
     Ok(())
 }
 

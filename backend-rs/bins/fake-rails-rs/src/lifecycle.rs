@@ -15,6 +15,7 @@ pub enum Operation {
     Void,
     Capture,
     Refund,
+    Reversal,
     Inquiry,
 }
 
@@ -28,6 +29,7 @@ impl Operation {
             Self::Void => "void",
             Self::Capture => "capture",
             Self::Refund => "refund",
+            Self::Reversal => "reversal",
             Self::Inquiry => "inquiry",
         }
     }
@@ -45,6 +47,8 @@ pub const FAILED: &str = "FAILED";
 pub const CANCELLED: &str = "CANCELLED";
 pub const VOIDED: &str = "VOIDED";
 pub const EXPIRED: &str = "EXPIRED";
+pub const DISPUTED: &str = "DISPUTED";
+pub const CHARGEBACK_REVERSED: &str = "CHARGEBACK_REVERSED";
 
 #[must_use]
 pub fn is_open_status(status: &str) -> bool {
@@ -60,6 +64,18 @@ pub fn is_refundable_status(status: &str) -> bool {
         status.trim().to_ascii_uppercase().as_str(),
         PAID | SUCCEEDED | CAPTURED | PARTIALLY_REFUNDED
     )
+}
+
+/// A captured payment may be reversed, and an open dispute may be resolved by a reversal.
+#[must_use]
+pub fn is_reversible_status(status: &str) -> bool {
+    let normalized = status.trim().to_ascii_uppercase();
+    is_refundable_status(&normalized) || normalized == DISPUTED
+}
+
+#[must_use]
+pub fn is_disputed_status(status: &str) -> bool {
+    status.trim().eq_ignore_ascii_case(DISPUTED)
 }
 
 #[must_use]
@@ -79,6 +95,7 @@ pub fn validate_operation(current: &str, operation: Operation) -> ApiResult<()> 
         Operation::Confirm | Operation::Capture => is_open_status(&normalized),
         Operation::Cancel | Operation::Void => is_open_status(&normalized),
         Operation::Refund => is_refundable_status(&normalized),
+        Operation::Reversal => is_reversible_status(&normalized),
     };
     if allowed {
         Ok(())
@@ -160,6 +177,11 @@ mod tests {
         }
         // Inquiry remains readable in every state.
         assert!(validate_operation("CANCELLED", Operation::Inquiry).is_ok());
+        assert!(validate_operation("PAID", Operation::Reversal).is_ok());
+        assert!(validate_operation("DISPUTED", Operation::Reversal).is_ok());
+        assert!(validate_operation("PARTIALLY_REFUNDED", Operation::Reversal).is_ok());
+        assert!(validate_operation("CHARGEBACK_REVERSED", Operation::Reversal).is_err());
+        assert!(validate_operation("DISPUTED", Operation::Refund).is_err());
     }
 
     #[test]

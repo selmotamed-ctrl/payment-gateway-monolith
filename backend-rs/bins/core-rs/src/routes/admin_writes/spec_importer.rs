@@ -1123,15 +1123,9 @@ fn spec_gateway_code(spec: &Value) -> Option<String> {
 }
 
 fn policy_context(state: &AppState) -> pg_provider_policy::PolicyContext {
-    pg_provider_policy::PolicyContext {
-        deployment_environment: state.config.deployment_environment,
-        testing_server_attested: state.config.testing_server_attested,
-        allow_official_sandbox_on_live: state.config.allow_official_sandbox_on_live,
-        execution_plane: match state.config.execution_plane {
-            pg_domain_auth::ExecutionPlane::Live => pg_provider_policy::ExecutionPlane::Live,
-            pg_domain_auth::ExecutionPlane::Sandbox => pg_provider_policy::ExecutionPlane::Sandbox,
-        },
-    }
+    state
+        .config
+        .runtime_policy_context(chrono::Utc::now().timestamp())
 }
 
 fn classification_from_map(

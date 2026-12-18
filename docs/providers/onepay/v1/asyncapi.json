@@ -699,7 +699,8 @@
       "collectionModes": [
         "QR_DISPLAY",
         "PAY_CODE",
-        "OTP_PULL"
+        "OTP_PULL",
+        "HYBRID"
       ],
       "aliases": [
         "onepay"

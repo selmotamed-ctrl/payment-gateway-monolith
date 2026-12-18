@@ -52,7 +52,7 @@ const LoginPage = dc(() => {
     const applySession = async (payload: any) => {
         const session: UserState = {
             token: tokenFromLoginPayload(payload) as string,
-            refreshToken: payload?.refreshToken ?? null,
+            refreshToken: payload?.sessionCookie === true ? null : payload?.refreshToken ?? null,
             userInfo: {
                 id: String(payload?.userInfo?.id ?? payload?.user?.id ?? ""),
                 name: payload?.userInfo?.name ?? payload?.user?.name ?? "",

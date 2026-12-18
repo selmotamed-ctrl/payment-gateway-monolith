@@ -177,6 +177,7 @@ pg-office = { path = "crates/pg-office" }
 pg-search = { path = "crates/pg-search" }
 pg-deploy-config = { path = "crates/pg-deploy-config" }
 pg-deploy-plan = { path = "crates/pg-deploy-plan" }
+fake-rails-rs = { path = "bins/fake-rails-rs" }
 
 [profile.release]
 opt-level = 3

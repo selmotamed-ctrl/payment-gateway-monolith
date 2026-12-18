@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::sync::Mutex as StdMutex;
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
@@ -26,6 +27,9 @@ pub struct LimitHit {
     pub remaining: u64,
     /// Seconds until the window resets (at least 1 when refused).
     pub retry_after_seconds: u64,
+    /// `true` when the decision came from the shared Redis counter (so `undo_async` releases it
+    /// there instead of in the process-local map).
+    pub shared: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -41,6 +45,8 @@ pub struct WindowLimiter {
     limit: u64,
     max_keys: usize,
     entries: DashMap<String, Bucket>,
+    last_sweep: StdMutex<Instant>,
+    shared: Option<(String, pg_redis::DistributedFixedWindow)>,
 }
 
 impl WindowLimiter {
@@ -51,7 +57,50 @@ impl WindowLimiter {
             limit: u64::from(limit.max(1)),
             max_keys,
             entries: DashMap::new(),
+            last_sweep: StdMutex::new(Instant::now()),
+            shared: None,
         }
+    }
+
+    /// Attach the shared Redis fixed-window counter with a unique bucket namespace.
+    #[must_use]
+    pub fn with_distributed(
+        mut self,
+        distributed: pg_redis::DistributedFixedWindow,
+        namespace: &str,
+    ) -> Self {
+        self.shared = Some((namespace.to_owned(), distributed));
+        self
+    }
+
+    /// Count one request against the shared Redis window when available, otherwise the bounded
+    /// process-local window.
+    pub async fn hit_async(&self, key: &str) -> LimitHit {
+        if let Some((namespace, distributed)) = &self.shared {
+            let shared_key = format!("{namespace}:{key}");
+            let window_ms = u64::try_from(self.window.as_millis()).unwrap_or(u64::MAX);
+            if let Some(decision) = distributed.hit(&shared_key, window_ms, self.limit).await {
+                return LimitHit {
+                    allowed: decision.allowed,
+                    limit: decision.limit,
+                    remaining: decision.remaining,
+                    retry_after_seconds: decision.retry_after_seconds,
+                    shared: true,
+                };
+            }
+        }
+        self.hit(key)
+    }
+
+    /// Release one successful request's hit (`skipSuccessfulRequests`).
+    pub async fn undo_async(&self, key: &str, shared_used: bool) {
+        if shared_used {
+            if let Some((namespace, distributed)) = &self.shared {
+                distributed.undo(&format!("{namespace}:{key}")).await;
+            }
+            return;
+        }
+        self.undo(key);
     }
 
     /// Count one request.
@@ -60,13 +109,20 @@ impl WindowLimiter {
     }
 
     fn hit_at(&self, key: &str, now: Instant) -> LimitHit {
+        self.sweep(now);
         if self.entries.len() >= self.max_keys && !self.entries.contains_key(key) {
-            return LimitHit {
-                allowed: false,
-                limit: self.limit,
-                remaining: 0,
-                retry_after_seconds: self.window.as_secs().max(1),
-            };
+            // Bounded memory: expire finished windows first; while the map is still full, refuse
+            // new keys rather than evicting active client budgets.
+            self.entries.retain(|_, bucket| bucket.reset_at > now);
+            if self.entries.len() >= self.max_keys {
+                return LimitHit {
+                    allowed: false,
+                    limit: self.limit,
+                    remaining: 0,
+                    retry_after_seconds: self.window.as_secs().max(1),
+                    shared: false,
+                };
+            }
         }
         let mut bucket = self.entries.entry(key.to_owned()).or_insert(Bucket {
             count: 0,
@@ -93,7 +149,20 @@ impl WindowLimiter {
             limit: self.limit,
             remaining,
             retry_after_seconds,
+            shared: false,
         }
+    }
+
+    fn sweep(&self, now: Instant) {
+        let mut last = self
+            .last_sweep
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if now.duration_since(*last) < self.window.min(Duration::from_secs(30)) {
+            return;
+        }
+        *last = now;
+        self.entries.retain(|_, bucket| bucket.reset_at > now);
     }
 
     /// `skipSuccessfulRequests`: remove the hit of a request that turned out successful.
@@ -235,6 +304,7 @@ mod tests {
                 limit: 20,
                 remaining: 0,
                 retry_after_seconds: 42,
+                shared: false,
             },
             900,
             true,
@@ -256,6 +326,7 @@ mod tests {
                 limit: 20,
                 remaining: 19,
                 retry_after_seconds: 0,
+                shared: false,
             },
             900,
             true,
@@ -269,6 +340,7 @@ mod tests {
                 limit: 10,
                 remaining: 0,
                 retry_after_seconds: 5,
+                shared: false,
             },
             900,
             false,

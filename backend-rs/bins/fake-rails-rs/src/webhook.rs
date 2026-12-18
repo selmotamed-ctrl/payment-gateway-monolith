@@ -106,26 +106,28 @@ fn legacy_webhook_secret(config: &Config, gateway_code: &str) -> String {
     derive_secret(&config.seeder_token, &canonical, "webhook")
 }
 
-fn webhook_secret(config: &Config, transaction: &crate::db::Transaction) -> String {
-    let credential = crate::provider_auth::active_credential_for_provider(
-        &transaction.gateway_code,
-        &transaction.execution_plane,
-        transaction.merchant_id.as_deref(),
-    )
-    .or_else(|| {
-        crate::provider_auth::active_credential_for_provider(
-            &transaction.rail_code,
-            &transaction.execution_plane,
-            transaction.merchant_id.as_deref(),
-        )
-    });
-    if let Some(credential) = credential {
-        return crate::provider_auth::derived_webhook_secret(
-            &config.seeder_token,
-            &credential.key_id,
-        );
+fn webhook_secret(
+    config: &Config,
+    transaction: &crate::db::Transaction,
+    signing_key_id: Option<&str>,
+) -> String {
+    if let Some(key_id) = signing_key_id {
+        return crate::provider_auth::derived_webhook_secret(&config.seeder_token, key_id);
     }
     legacy_webhook_secret(config, &transaction.gateway_code)
+}
+
+/// How a prepared webhook resolves its signing credential.
+///
+/// `Resolve` performs an authoritative DB lookup (never a cross-replica stale cache). Callers
+/// that already run inside a write transaction must preload the key id (with the transaction's
+/// own connection) and pass `KeyId` or `Legacy` so webhook preparation never waits on the writer.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum WebhookSigner<'a> {
+    #[default]
+    Resolve,
+    Legacy,
+    KeyId(&'a str),
 }
 
 #[derive(Clone)]
@@ -248,11 +250,12 @@ fn recipe_for(
     config: &Config,
     transaction: &crate::db::Transaction,
     profile: &SignatureProfile,
+    signing_key_id: Option<&str>,
 ) -> ApiResult<SigningRecipe> {
     let secret = if profile.algorithm == CryptoAlgorithm::RsaSha256 {
         rsa_private_key(config)?
     } else {
-        webhook_secret(config, transaction)
+        webhook_secret(config, transaction, signing_key_id)
     };
     Ok(SigningRecipe {
         algorithm: profile.algorithm,
@@ -358,6 +361,7 @@ pub struct DispatchInput<'a> {
     pub url: Option<&'a str>,
     pub behavior: WebhookBehavior,
     pub headers: BTreeMap<String, String>,
+    pub signer: WebhookSigner<'a>,
 }
 
 #[derive(Clone)]
@@ -425,7 +429,6 @@ impl WebhookService {
         if config.webhook_rsa_private_key_path.is_some() {
             initialize_rsa_key(config.webhook_rsa_private_key_path.as_deref());
         }
-        let _ = crate::provider_auth::refresh_credential_cache(&db);
         Self {
             db,
             config,
@@ -474,6 +477,17 @@ impl WebhookService {
 
     /// Builds and signs all deliveries for a dispatch without touching the database.
     pub fn prepare_dispatch(&self, input: &DispatchInput<'_>) -> ApiResult<Vec<PreparedDelivery>> {
+        let resolved_key_id: Option<String> = match input.signer {
+            WebhookSigner::Resolve => crate::provider_auth::resolve_signing_key_id_db(
+                &self.db,
+                &input.transaction.gateway_code,
+                &input.transaction.rail_code,
+                &input.transaction.execution_plane,
+                input.transaction.merchant_id.as_deref(),
+            )?,
+            WebhookSigner::Legacy => None,
+            WebhookSigner::KeyId(key_id) => Some(key_id.to_owned()),
+        };
         let behavior = input.behavior.normalized();
         let url = input.url.map_or_else(
             || default_url(&self.config, input.transaction),
@@ -489,6 +503,7 @@ impl WebhookService {
                 &url,
                 &behavior,
                 &input.headers,
+                resolved_key_id.as_deref(),
             )?);
         }
         if behavior.out_of_order_pending_after_paid {
@@ -512,6 +527,7 @@ impl WebhookService {
                     &url,
                     &pending_behavior,
                     &input.headers,
+                    resolved_key_id.as_deref(),
                 )?);
             }
         }
@@ -700,6 +716,7 @@ impl WebhookService {
         Ok(self.finalize_dispatch(&deliveries))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn prepare_one(
         &self,
         transaction: &crate::db::Transaction,
@@ -708,6 +725,7 @@ impl WebhookService {
         url: &str,
         behavior: &WebhookBehavior,
         extra_headers: &BTreeMap<String, String>,
+        signing_key_id: Option<&str>,
     ) -> ApiResult<PreparedDelivery> {
         let profile = profile_for(&transaction.gateway_code);
         let mut prng =
@@ -719,7 +737,7 @@ impl WebhookService {
             object.insert("event".to_owned(), json!(event));
         }
         let raw_body = raw_object.to_string();
-        let recipe = recipe_for(&self.config, transaction, &profile)?;
+        let recipe = recipe_for(&self.config, transaction, &profile, signing_key_id)?;
         let mut signature = sign(&recipe, &raw_object, Some(&raw_body), Some(&timestamp))?;
         let mut headers = BTreeMap::new();
         headers.insert("content-type".to_owned(), "application/json".to_owned());
@@ -1408,6 +1426,7 @@ mod tests {
                     ..WebhookBehavior::default()
                 },
                 headers: BTreeMap::new(),
+                signer: WebhookSigner::Resolve,
             })
             .expect("dispatch");
         assert_eq!(deliveries.len(), 4);
@@ -1512,6 +1531,7 @@ mod tests {
                 url: Some("http://core.lab.internal:4103/api/v1/inbound/yussor_pay/sandbox/x"),
                 behavior: WebhookBehavior::default(),
                 headers: BTreeMap::new(),
+                signer: WebhookSigner::Resolve,
             })
             .expect("prepare");
         let delivery = &deliveries[0];
@@ -1547,6 +1567,7 @@ mod tests {
                 url: Some("http://core.lab.internal:4103/api/v1/inbound/dpay/sandbox/dpay-webhook"),
                 behavior: WebhookBehavior::default(),
                 headers: BTreeMap::new(),
+                signer: WebhookSigner::Resolve,
             })
             .expect("prepare");
         let delivery = &deliveries[0];
@@ -1595,6 +1616,7 @@ mod tests {
                 ),
                 behavior: WebhookBehavior::default(),
                 headers: BTreeMap::new(),
+                signer: WebhookSigner::Resolve,
             })
             .expect("prepare");
         let delivery = &deliveries[0];
@@ -1651,6 +1673,7 @@ mod tests {
                 ),
                 behavior: WebhookBehavior::default(),
                 headers: BTreeMap::new(),
+                signer: WebhookSigner::Resolve,
             })
             .expect("prepare");
         let public_key = service.rsa_public_key_pem().expect("public key");

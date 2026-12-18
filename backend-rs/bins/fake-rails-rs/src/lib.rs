@@ -31,6 +31,7 @@ pub mod portal;
 pub mod provider_auth;
 pub mod rails;
 pub mod redact;
+pub mod refunds;
 pub mod sdk;
 pub mod sql_compat;
 pub mod state;

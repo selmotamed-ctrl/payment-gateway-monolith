@@ -3,7 +3,7 @@ id: core.governance
 title: Governance and Compliance
 status: implemented
 confidence: high
-last_verified: 2026-12-17
+last_verified: 2026-12-18
 verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/crates/pg-domain-gov/src/**
@@ -56,8 +56,8 @@ gaps:
   - A merchant-direct AML-held attempt has no platform-held escrow; the AML case is case-only and cannot post a release.
   - The no-tipping-off guard covers templates and notifications; free-text operator notes are not machine-scanned.
   - Some reporting outputs (DOCX narrative, incidents) are generated, but filing adapters remain environment-specific configuration; authorized external filing certification is BLOCKED_EXTERNAL.
-  - The reference XLSX statement parser is unavailable by documented decision; strict CSV/MT940/CAMT.053 parsing is implemented.
-  - Dispute loss default under D7 remains handed to the finance chargeback approval rather than auto-posted; edge rate limiters remain per-process. `crypto_profiles.tolerance_seconds` is persisted (schema 53); Sandbox refunds now reverse commission proportionally and execute the provider refund flow transactionally with cumulative caps/idempotency.
+  - The reference XLSX statement parser is unavailable by documented decision; strict CSV/MT940/CAMT.053 parsing is implemented and the admin-front parser builder/API now reject XLSX rather than claiming support.
+  - Dispute loss default under D7 remains handed to the finance chargeback approval rather than auto-posted; edge limiters use shared Redis windows when configured (bounded local fallback). `crypto_profiles.tolerance_seconds` is persisted (schema 53); Sandbox refunds now reverse commission proportionally and execute the provider refund flow transactionally with cumulative caps/idempotency.
 ---
 
 # Governance and Compliance
@@ -376,6 +376,7 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 ## 10. Change history
 
 - 2026-12-17: provider classification immutability/policy enforcement in schema 51 and shared `pg-provider-policy`; testing-server designation is deployment attestation (production forbidden), not an approval subject.
+- 2026-12-18 (round-3 remediation): login/MFA/scope throttles fail closed when the configured shared auth-state store is unavailable; session idle and 90-day absolute lifetimes and MFA-required state without a process cache are enforced; Fake Rails lifecycle events/currency isolation/observability gauges and signed backup manifests are covered in their owning parts.
 - 2026-12-17 (audit remediation): canonical UUID checker comparison, wildcard staff authority, explicit approval withdraw authority, session/refresh-family cut-off on user/merchant/role changes and approval execution, refresh-family device binding/reuse revocation, shared route-resolver parity in `pg-guard`/`pg-gov-exec`, effective-dated settings readers and strict statement parsing; `DISPUTED` transitions no longer emit payment events and `PARTIALLY_REFUNDED` maps to `payment.refunded`.
 
 - 2026-12-14 — v3opt 15: `pg-gov-exec` governance lifecycle notifications ensure the six rows (3 codes × IN_APP/EMAIL, EN) with one `jsonb_to_recordset` insert on the caller's connection before queueing, instead of one insert per row. The conflict clause is unchanged, and a failure still rolls back or retries with the caller's transaction.

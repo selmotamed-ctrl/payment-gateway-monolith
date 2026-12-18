@@ -252,7 +252,7 @@ export type WizardCostModel = {
 
 export type WizardStatementMapping = {
     sourceId: string;
-    format: "CSV" | "XLSX" | "JSON";
+    format: "CSV" | "JSON";
     delimiter: string;
     columnMapping: { source: string; target: string }[];
 };

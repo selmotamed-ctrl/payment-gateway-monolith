@@ -173,6 +173,17 @@ fn approve_pending_transaction(
             updated_at,
             ..transaction.clone()
         };
+        let signing_key_id = crate::provider_auth::resolve_signing_key_id_conn(
+            connection,
+            &updated.gateway_code,
+            &updated.rail_code,
+            &updated.execution_plane,
+            updated.merchant_id.as_deref(),
+        )?;
+        let signer = match signing_key_id.as_deref() {
+            Some(key_id) => crate::webhook::WebhookSigner::KeyId(key_id),
+            None => crate::webhook::WebhookSigner::Legacy,
+        };
         let deliveries = state.webhooks.prepare_dispatch(&DispatchInput {
             transaction: &updated,
             event: "payment.paid",
@@ -192,6 +203,7 @@ fn approve_pending_transaction(
                 ..WebhookBehavior::default()
             },
             headers: std::collections::BTreeMap::new(),
+            signer,
         })?;
         if !deliveries.is_empty() {
             WebhookService::insert_deliveries_conn(connection, &deliveries)?;
@@ -265,6 +277,10 @@ pub fn spawn_background(state: Arc<AppState>) {
             let now = now_iso();
             let _ = release_expired_holds(&hold_state.db, &now);
             let _ = crate::idempotency::purge_expired(&hold_state.db);
+            let _ = crate::portal::prune_portal_state(
+                &hold_state,
+                chrono::Utc::now().timestamp_millis(),
+            );
             purge_retention(&hold_state);
             hold_state
                 .hold_sweep_ticks

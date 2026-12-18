@@ -102,7 +102,7 @@ The Admin Routes page opens a health drawer from the row action. It shows the ef
 
 ## 8. Data model
 
-Schema version 40 (inside the current schema 53; migration `20261116120000_route_health_automation`) adds:
+Schema version 40 (inside the current schema 54; migration `20261116120000_route_health_automation`) adds:
 
 - `rail_routes.health_computed_state/reason/at`, `health_override_state/reason/set_at/set_by/expires_at/approval_id`, `health_reason/changed_at`, consecutive/probe counters, last/next probe;
 - `payment_attempts.first_terminal_at`, `first_unknown_at`, `canonical_error` and supporting indexes;

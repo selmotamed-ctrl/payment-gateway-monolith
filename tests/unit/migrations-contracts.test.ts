@@ -14,14 +14,14 @@ const MIGRATION_NAMES = readdirSync(MIGRATIONS_DIR, { withFileTypes: true })
     .sort();
 const LAST_MIGRATION = MIGRATION_NAMES.at(-1) as string;
 
-describe("Schema v53 migration contracts", () => {
+describe("Schema v54 migration contracts", () => {
     test("ordered migrations exist and the SHA-256 manifest covers every file", () => {
         // Derive the expected count from the directory so adding a migration only requires
         // updating the manifest and the Rust history; a hard-coded count made the 60th
         // migration fail CI even though every manifest entry was correct.
         expect(MIGRATION_NAMES.length).toBeGreaterThan(0);
         expect(MIGRATION_NAMES[0]).toBe("20261103000000_postgres18_init");
-        expect(LAST_MIGRATION).toBe("20261217130000_crypto_profile_tolerance_seconds");
+        expect(LAST_MIGRATION).toBe("20261218100000_sandbox_refund_operations");
         expect(MIGRATION_NAMES).toContain("20261203090000_system_finalization_runtime");
 
         const manifest = read("backend-rs/db/migrations.sha256").trim().split("\n");
@@ -84,13 +84,13 @@ describe("Schema v53 migration contracts", () => {
         expect(sql).toContain('WHERE "revoked" = false');
     });
 
-    test("the generated schema catalog and snapshot agree on version 53 and 158 models", () => {
+    test("the generated schema catalog and snapshot agree on version 54 and 158 models", () => {
         const catalog = readJson<{
             schemaVersion: number;
             models: Array<{ name: string; table: string }>;
             enums: Array<{ name: string }>;
         }>("backend-rs/db/report-schema-catalog.json");
-        expect(catalog.schemaVersion).toBe(53);
+        expect(catalog.schemaVersion).toBe(54);
         expect(catalog.models).toHaveLength(158);
         expect(catalog.enums.length).toBe(133);
 
@@ -111,10 +111,10 @@ describe("Schema v53 migration contracts", () => {
         }
     });
 
-    test("the boot schema gate, migration history test and generated metadata all pin schema 53", () => {
+    test("the boot schema gate, migration history test and generated metadata all pin schema 54", () => {
         const meta = read("backend-rs/crates/pg-types/src/generated/meta.rs");
-        expect(meta).toContain("pub const REQUIRED_SCHEMA_VERSION: u32 = 53;");
-        expect(meta).toContain("pub const GENERATED_SCHEMA_VERSION: u32 = 53;");
+        expect(meta).toContain("pub const REQUIRED_SCHEMA_VERSION: u32 = 54;");
+        expect(meta).toContain("pub const GENERATED_SCHEMA_VERSION: u32 = 54;");
         expect(meta).toContain("assert_eq!(TABLES.len(), 158);");
 
         const history = read("backend-rs/bins/core-rs/src/migrate/history.rs");
@@ -123,6 +123,19 @@ describe("Schema v53 migration contracts", () => {
 
         const schemaCheck = read("backend-rs/bins/core-rs/src/migrate/schema_check.rs");
         expect(schemaCheck).toContain("assert_eq!(expected.tables.len(), 158);");
+    });
+
+    test("sandbox refund operations migration is concurrent-safe and adds durable intent columns", () => {
+        const sql = read(
+            "backend-rs/db/migrations/20261218100000_sandbox_refund_operations/migration.sql",
+        );
+        expect(sql.trimStart().startsWith("-- pgw:no-transaction")).toBe(true);
+        expect(sql).toContain('ADD COLUMN IF NOT EXISTS "provider_operation_state" TEXT');
+        expect(sql).toContain('ADD COLUMN IF NOT EXISTS "client_idempotency_key" TEXT');
+        expect(sql).toContain('ADD COLUMN IF NOT EXISTS "provider_idempotency_key" TEXT');
+        expect(sql).toContain("CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS");
+        expect(sql).toContain("CREATE INDEX CONCURRENTLY IF NOT EXISTS");
+        expect(sql).toContain('UPDATE "schema_versions" SET "version" = 54 WHERE "id" = 1;');
     });
 
     test("crypto profile tolerance migration persists the bounded column with a 300 default", () => {

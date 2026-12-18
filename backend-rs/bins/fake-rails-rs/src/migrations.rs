@@ -14,9 +14,9 @@ use crate::db::{now_iso, text};
 use crate::error::{ApiError, ApiResult};
 
 /// Latest SQLite schema version known to this binary.
-pub const LATEST_SQLITE_VERSION: i64 = 7;
+pub const LATEST_SQLITE_VERSION: i64 = 9;
 /// Latest PostgreSQL schema version known to this binary.
-pub const LATEST_POSTGRES_VERSION: i64 = 2;
+pub const LATEST_POSTGRES_VERSION: i64 = 4;
 /// Backward-compatible alias used by readiness/health reporting.
 pub const SCHEMA_VERSION: i64 = LATEST_SQLITE_VERSION;
 
@@ -35,6 +35,12 @@ pub const POSTGRES_INIT_SQL: &str = include_str!("../migrations/postgres/0001_in
 /// Forward PostgreSQL migration v2: revocable portal sessions and durable login lockout.
 pub const POSTGRES_PORTAL_SESSIONS_SQL: &str =
     include_str!("../migrations/postgres/0002_portal_sessions.sql");
+/// Forward PostgreSQL migration v3: durable provider refunds and mTLS certificate binding.
+pub const POSTGRES_REFUNDS_AND_MTLS_SQL: &str =
+    include_str!("../migrations/postgres/0003_refunds_and_mtls.sql");
+/// Forward PostgreSQL migration v4: portal session idle/expiry/fingerprint and shared replay tables.
+pub const POSTGRES_PORTAL_SECURITY_SQL: &str =
+    include_str!("../migrations/postgres/0004_portal_security_lifecycle.sql");
 
 const MIGRATION_0001_TABLES: &str = include_str!("../migrations/sqlite/0001_core_tables.sql");
 const MIGRATION_0002_INDEXES: &str = include_str!("../migrations/sqlite/0002_indexes.sql");
@@ -94,6 +100,78 @@ const MIGRATION_0005_PLANE_CURRENCY: &str =
     include_str!("../migrations/sqlite/0005_plane_namespace_and_currency.sql");
 const MIGRATION_0006_IDEMPOTENCY: &str =
     include_str!("../migrations/sqlite/0006_idempotency_keys.sql");
+
+/// SQLite v8: durable provider refunds and mTLS certificate fingerprint column.
+const MIGRATION_0008_REFUNDS_AND_MTLS: &str = "\
+CREATE TABLE IF NOT EXISTS fake_refunds (
+  id TEXT PRIMARY KEY,
+  transaction_id TEXT NOT NULL REFERENCES fake_transactions(id) ON DELETE CASCADE,
+  execution_plane TEXT NOT NULL DEFAULT 'SANDBOX' CHECK (execution_plane IN ('SANDBOX','LIVE')),
+  gateway_code TEXT NOT NULL,
+  rail_code TEXT NOT NULL,
+  our_reference TEXT NOT NULL,
+  provider_reference TEXT NOT NULL,
+  provider_refund_ref TEXT NOT NULL UNIQUE,
+  request_identity TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  amount_lyd TEXT NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'LYD',
+  status TEXT NOT NULL,
+  response_status INTEGER NOT NULL,
+  response_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (execution_plane, gateway_code, transaction_id, request_identity)
+);
+CREATE INDEX IF NOT EXISTS idx_fake_refunds_tx
+  ON fake_refunds(transaction_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_fake_refunds_provider_reference
+  ON fake_refunds(execution_plane, gateway_code, provider_reference);
+CREATE INDEX IF NOT EXISTS idx_fake_refunds_ref
+  ON fake_refunds(provider_refund_ref);
+";
+
+const MIGRATION_0008_COLUMNS: &[(&str, &str, &str)] = &[(
+    "fake_provider_credentials",
+    "client_certificate_sha256",
+    "TEXT",
+)];
+
+/// SQLite v9: portal session lifecycle columns and shared single-use token tables.
+const MIGRATION_0009_COLUMNS: &[(&str, &str, &str)] = &[
+    (
+        "fake_portal_sessions",
+        "last_seen_at",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
+    ("fake_portal_sessions", "user_fingerprint", "TEXT"),
+];
+
+const MIGRATION_0009_PORTAL_SECURITY: &str = "\
+CREATE INDEX IF NOT EXISTS idx_fake_portal_sessions_expires_jti
+  ON fake_portal_sessions(expires_at, jti);
+CREATE INDEX IF NOT EXISTS idx_fake_portal_sessions_username_live
+  ON fake_portal_sessions(username, revoked_at, expires_at);
+UPDATE fake_portal_sessions SET last_seen_at = created_at WHERE last_seen_at = 0;
+CREATE TABLE IF NOT EXISTS fake_hosted_action_uses (
+  jti TEXT PRIMARY KEY,
+  execution_plane TEXT NOT NULL DEFAULT 'SANDBOX' CHECK (execution_plane IN ('SANDBOX','LIVE')),
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_fake_hosted_action_uses_expires
+  ON fake_hosted_action_uses(expires_at);
+CREATE TABLE IF NOT EXISTS fake_sse_ticket_uses (
+  jti TEXT PRIMARY KEY,
+  execution_plane TEXT NOT NULL DEFAULT 'SANDBOX' CHECK (execution_plane IN ('SANDBOX','LIVE')),
+  username TEXT NOT NULL,
+  merchant_scope TEXT,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_fake_sse_ticket_uses_expires
+  ON fake_sse_ticket_uses(expires_at);
+";
 
 /// SQLite v7: revocable tester portal sessions (JWT jti -> session row, CSRF token, optional
 /// plane/merchant scope) and durable login attempt buckets used for account/IP lockout.
@@ -299,6 +377,28 @@ pub fn apply_postgres_migrations(connection: &Connection) -> ApiResult<()> {
                 )
                 .map_err(|error| migration_error(2, error))?;
         }
+        if current < 3 {
+            connection
+                .execute_batch(POSTGRES_REFUNDS_AND_MTLS_SQL)
+                .map_err(|error| migration_error(3, error))?;
+            connection
+                .execute(
+                    "INSERT INTO fake_schema_version (version, applied_at) VALUES (?, ?) ON CONFLICT (version) DO NOTHING",
+                    params![3_i64, now_iso()],
+                )
+                .map_err(|error| migration_error(3, error))?;
+        }
+        if current < 4 {
+            connection
+                .execute_batch(POSTGRES_PORTAL_SECURITY_SQL)
+                .map_err(|error| migration_error(4, error))?;
+            connection
+                .execute(
+                    "INSERT INTO fake_schema_version (version, applied_at) VALUES (?, ?) ON CONFLICT (version) DO NOTHING",
+                    params![4_i64, now_iso()],
+                )
+                .map_err(|error| migration_error(4, error))?;
+        }
         Ok(())
     })();
     match result {
@@ -391,6 +491,25 @@ fn apply_one(connection: &Connection, version: i64) -> ApiResult<()> {
         7 => connection
             .execute_batch(MIGRATION_0007_PORTAL_SESSIONS)
             .map_err(|error| migration_error(version, error))?,
+        8 => {
+            ensure_columns(connection, version, MIGRATION_0008_COLUMNS)?;
+            connection
+                .execute_batch(MIGRATION_0008_REFUNDS_AND_MTLS)
+                .map_err(|error| migration_error(version, error))?;
+            connection
+                .execute_batch(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_fake_provider_credentials_cert_fingerprint \
+                       ON fake_provider_credentials(client_certificate_sha256) \
+                       WHERE client_certificate_sha256 IS NOT NULL AND status <> 'REVOKED';",
+                )
+                .map_err(|error| migration_error(version, error))?
+        }
+        9 => {
+            ensure_columns(connection, version, MIGRATION_0009_COLUMNS)?;
+            connection
+                .execute_batch(MIGRATION_0009_PORTAL_SECURITY)
+                .map_err(|error| migration_error(version, error))?
+        }
         other => {
             return Err(ApiError::new(
                 500,
@@ -726,6 +845,10 @@ mod tests {
         }
         assert!(POSTGRES_INIT_SQL.contains("execution_plane"));
         assert!(POSTGRES_INIT_SQL.contains("NUMERIC(18,4)"));
+        assert!(POSTGRES_REFUNDS_AND_MTLS_SQL.contains("CREATE TABLE IF NOT EXISTS fake_refunds"));
+        assert!(POSTGRES_REFUNDS_AND_MTLS_SQL
+            .contains("UNIQUE (execution_plane, gateway_code, transaction_id, request_identity)"));
+        assert!(POSTGRES_REFUNDS_AND_MTLS_SQL.contains("client_certificate_sha256 TEXT"));
         assert!(POSTGRES_INIT_SQL
             .contains("UNIQUE (scope, endpoint, idempotency_key, execution_plane)"));
         let _ = temp_path("unused");
@@ -733,7 +856,7 @@ mod tests {
 
     #[test]
     fn postgres_portal_session_migration_is_committed_and_versioned() {
-        assert_eq!(LATEST_POSTGRES_VERSION, 2);
+        assert_eq!(LATEST_POSTGRES_VERSION, 4);
         assert!(POSTGRES_PORTAL_SESSIONS_SQL
             .contains("CREATE TABLE IF NOT EXISTS fake_portal_sessions"));
         assert!(POSTGRES_PORTAL_SESSIONS_SQL
@@ -741,9 +864,12 @@ mod tests {
         assert!(POSTGRES_PORTAL_SESSIONS_SQL.contains("csrf_token"));
         assert!(POSTGRES_PORTAL_SESSIONS_SQL.contains("revoked_at"));
         assert!(POSTGRES_PORTAL_SESSIONS_SQL.contains("expires_at"));
+        assert!(POSTGRES_REFUNDS_AND_MTLS_SQL.contains("CREATE TABLE IF NOT EXISTS fake_refunds"));
+        assert!(POSTGRES_REFUNDS_AND_MTLS_SQL.contains("provider_refund_ref TEXT NOT NULL UNIQUE"));
+        assert!(POSTGRES_REFUNDS_AND_MTLS_SQL.contains("client_certificate_sha256"));
         let report = support_report("postgres");
-        assert_eq!(report["latestSchemaVersion"], 2);
-        assert_eq!(latest_schema_version("postgres"), 2);
+        assert_eq!(report["latestSchemaVersion"], 4);
+        assert_eq!(latest_schema_version("postgres"), 4);
         assert_eq!(latest_schema_version("sqlite"), LATEST_SQLITE_VERSION);
     }
 }

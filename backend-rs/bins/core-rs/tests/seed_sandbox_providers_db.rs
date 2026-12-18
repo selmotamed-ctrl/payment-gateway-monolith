@@ -170,6 +170,19 @@ fn test_rsa_public_key_pem() -> String {
     String::from_utf8(output.stdout).expect("public pem utf8")
 }
 
+/// Generates a valid one-off client certificate and private key for the stub mTLS issuer.
+fn test_client_identity() -> (String, String) {
+    let key = rcgen::KeyPair::generate().expect("generate stub client key");
+    let mut params = rcgen::CertificateParams::new(vec!["stub-fake-rails-client".to_owned()])
+        .expect("stub client cert params");
+    params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
+    let certificate = params
+        .self_signed(&key)
+        .expect("self-sign stub client certificate");
+    (certificate.pem(), key.serialize_pem())
+}
+
 impl StubFakeRails {
     async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -181,6 +194,7 @@ impl StubFakeRails {
         let issued_task = issued.clone();
         let checked_task = checked.clone();
         let public_key = test_rsa_public_key_pem();
+        let (client_certificate, client_private_key) = test_client_identity();
         let task = tokio::spawn(async move {
             loop {
                 let Ok((mut stream, _)) = listener.accept().await else {
@@ -189,6 +203,8 @@ impl StubFakeRails {
                 let issued = issued_task.clone();
                 let checked = checked_task.clone();
                 let public_key = public_key.clone();
+                let client_certificate = client_certificate.clone();
+                let client_private_key = client_private_key.clone();
                 tokio::spawn(async move {
                     let mut buffer = Vec::new();
                     let mut chunk = [0_u8; 4096];
@@ -261,6 +277,10 @@ impl StubFakeRails {
                             "webhookSecret": webhook_secret,
                             "token": format!("{key_id}.{secret}")
                         });
+                        if matches!(provider.as_str(), "onepay" | "neompay") {
+                            body["clientCertificate"] = json!(client_certificate);
+                            body["privateKey"] = json!(client_private_key);
+                        }
                         if provider == "evo_pay" {
                             body["webhookPublicKey"] = json!(public_key);
                         }

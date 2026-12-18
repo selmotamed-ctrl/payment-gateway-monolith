@@ -55,10 +55,13 @@ pub const WEBHOOK_EVENT_TYPES: [&str; 9] = [
 /// They are delivered to an endpoint with an EMPTY subscription list (subscribe-all). An endpoint
 /// with an explicit list receives one of them only once `pg_egress::WebhookEventType` grows the
 /// variant, which is also what publishes it in the OpenAPI/webhook catalogue.
-pub const MERCHANT_DOMAIN_EVENT_TYPES: [&str; 6] = [
+pub const MERCHANT_DOMAIN_EVENT_TYPES: [&str; 9] = [
     "payment.initiated",
     "payment.authorized",
     "payment.captured",
+    "payment.cancelled",
+    "payment.voided",
+    "payment.reversed",
     "cashout.requested",
     "link.created",
     "link.cancelled",
@@ -88,8 +91,9 @@ pub fn attempt_status_event(status: &str) -> Option<&'static str> {
             Some("payment.initiated")
         }
         "SUCCEEDED" => Some("payment.succeeded"),
-        "FAILED" => Some("payment.failed"),
+        "FAILED" | "BLOCKED" => Some("payment.failed"),
         "EXPIRED" => Some("payment.expired"),
+        "CANCELLED" => Some("payment.cancelled"),
         // A partial refund moves captured money back to the payer and is a refunded payment event;
         // a later full refund emits a second `payment.refunded` with the REFUNDED status.
         "REFUNDED" | "PARTIALLY_REFUNDED" => Some("payment.refunded"),
@@ -106,15 +110,29 @@ pub fn webhook_event_type_of(topic: &str, payload: &Value) -> Option<&'static st
     match topic {
         "attempt.transitioned" => {
             let status = payload.get("status").and_then(Value::as_str);
+            let substatus = payload.get("substatus").and_then(Value::as_str);
+            // An AML void remains a terminal `payment.failed` per the immutable outbox golden
+            // vector; only an explicit VOIDED substatus maps to the domain `payment.voided` event.
+            let voided = substatus.is_some_and(|value| value.eq_ignore_ascii_case("VOIDED"));
+            let reversed =
+                substatus.is_some_and(|value| value.to_ascii_uppercase().contains("REVERS"));
             match payload.get("event").and_then(Value::as_str) {
                 // The creation transition always means "the payer has a payment to complete",
                 // even when the row no longer carries a status.
                 Some("created") => status
                     .and_then(attempt_status_event)
                     .or(Some("payment.initiated")),
-                Some("terminal") => status
-                    .and_then(attempt_status_event)
-                    .filter(|event| *event != "payment.initiated"),
+                Some("terminal") => {
+                    if voided {
+                        Some("payment.voided")
+                    } else if reversed {
+                        Some("payment.reversed")
+                    } else {
+                        status
+                            .and_then(attempt_status_event)
+                            .filter(|event| *event != "payment.initiated")
+                    }
+                }
                 _ => None,
             }
         }
@@ -128,6 +146,9 @@ pub fn webhook_event_type_of(topic: &str, payload: &Value) -> Option<&'static st
         "cashout.failed" => Some("cashout.failed"),
         "payment.authorized" => Some("payment.authorized"),
         "payment.captured" => Some("payment.captured"),
+        "payment.cancelled" => Some("payment.cancelled"),
+        "payment.voided" => Some("payment.voided"),
+        "payment.reversed" => Some("payment.reversed"),
         "payment.refunded" => Some("payment.refunded"),
         _ => None,
     }
@@ -227,6 +248,15 @@ impl MerchantWebhookFanout {
     }
 
     fn outbox_event_id(event: &OutboxEnvelope) -> String {
+        if let Some(dedupe_key) = event
+            .payload
+            .get("dedupeKey")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            return dedupe_key.to_owned();
+        }
         if event.id.is_empty() {
             format!("{}:{}", event.topic, event.aggregate_id)
         } else {
@@ -686,7 +716,7 @@ mod tests {
         }
         assert_eq!(attempt_status_event("CREATED"), Some("payment.initiated"));
         assert_eq!(attempt_status_event("VERIFYING"), Some("payment.initiated"));
-        assert_eq!(attempt_status_event("CANCELLED"), None);
+        assert_eq!(attempt_status_event("CANCELLED"), Some("payment.cancelled"));
         assert!(MERCHANT_DOMAIN_EVENT_TYPES.contains(&"payment.initiated"));
     }
 
@@ -703,6 +733,9 @@ mod tests {
             "cashout.failed",
             "payment.authorized",
             "payment.captured",
+            "payment.cancelled",
+            "payment.voided",
+            "payment.reversed",
             "payment.refunded",
         ] {
             assert_eq!(webhook_event_type_of(topic, &json!({})), Some(topic));
@@ -719,7 +752,7 @@ mod tests {
         assert!(!WEBHOOK_EVENT_TYPES.contains(&"payment.initiated"));
         assert!(!WEBHOOK_EVENT_TYPES.contains(&"payment.progress"));
         // The domain-only events (merchant_events) are a separate, documented set.
-        assert_eq!(MERCHANT_DOMAIN_EVENT_TYPES.len(), 6);
+        assert_eq!(MERCHANT_DOMAIN_EVENT_TYPES.len(), 9);
         assert!(MERCHANT_DOMAIN_EVENT_TYPES.contains(&"payment.initiated"));
         for event_type in MERCHANT_DOMAIN_EVENT_TYPES {
             assert!(

@@ -24,29 +24,14 @@ The provider API authenticates every request before any state mutation. Missing,
 | Field | Type | Sensitive | Description |
 | :--- | :--- | :--- | :--- |
 | `api_key` | string | Yes | Provider API key. |
-| `signing_private_key` | string | Yes | RSA private key used for request signing. |
-
-**Request signature**
-
-```json
-{
-  "algorithm": "RSA_SHA256",
-  "canonicalizationMode": "JSON_CANONICAL",
-  "outputEncoding": "BASE64",
-  "signatureHeader": "X-Signature",
-  "secretEncoding": "PEM",
-  "canonicalTemplate": "JSON_CANONICAL of request body",
-  "timestampToleranceSeconds": 300
-}
-```
 
 **Rotation policy**
 
 ```json
 {
-  "issue": "POST /control/v1/credentials/evo_pay/issue",
-  "rotate": "POST /control/v1/credentials/evo_pay/rotate",
-  "revoke": "POST /control/v1/credentials/evo_pay/revoke",
+  "issue": "POST /control/credentials",
+  "rotate": "POST /control/credentials/{credentialId}/rotate",
+  "revoke": "POST /control/credentials/{credentialId}/revoke",
   "scopes": [
     "provider:pay",
     "provider:refund",
@@ -91,9 +76,9 @@ Webhook signing details are documented in [Webhooks](webhooks.md).
 
 ```json
 {
-  "issue": "POST /control/v1/credentials/evo_pay/issue",
-  "rotate": "POST /control/v1/credentials/evo_pay/rotate",
-  "revoke": "POST /control/v1/credentials/evo_pay/revoke",
+  "issue": "POST /control/credentials",
+  "rotate": "POST /control/credentials/{credentialId}/rotate",
+  "revoke": "POST /control/credentials/{credentialId}/revoke",
   "scopes": [
     "provider:pay",
     "provider:refund",

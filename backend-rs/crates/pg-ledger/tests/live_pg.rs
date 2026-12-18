@@ -667,6 +667,65 @@ async fn explicit_and_context_accounts_win_over_the_lookup() {
 }
 
 #[tokio::test]
+async fn explicit_account_of_another_currency_is_rejected_before_posting() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let mut tx = pool.begin().await.expect("transaction");
+
+    let lyd_treasury = insert_account(&mut tx, AccountType::Treasury, None, 4).await;
+    let usd_treasury = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO gl_accounts (id, updated_at, account_type, currency, shard_count) \
+         VALUES ($1, now(), 'TREASURY'::\"GlAccountType\", 'USD', 4)",
+    )
+    .bind(usd_treasury)
+    .execute(&mut *tx)
+    .await
+    .expect("insert USD account");
+
+    let reference = ref_id("currency-mismatch");
+    let template = JournalTemplate::new("ADJUSTMENT", &reference, "currency isolation", CURRENCY)
+        .with_line(LedgerLineTemplate::debit(
+            dec("2.0000"),
+            selector(AccountType::Treasury).with_account_id(usd_treasury),
+        ))
+        .with_line(LedgerLineTemplate::credit(
+            dec("2.0000"),
+            selector(AccountType::Treasury).with_account_id(lyd_treasury),
+        ));
+    let error = post(&mut tx, &template, &PostContext::new())
+        .await
+        .expect_err("mismatched currency must be rejected");
+    assert_eq!(error.code(), "LEDGER_CURRENCY_MISMATCH");
+    assert!(matches!(
+        error,
+        LedgerError::CurrencyMismatch { actual, .. } if actual == "USD"
+    ));
+    let lines: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM journal_lines WHERE gl_account_id = ANY($1::uuid[])",
+    )
+    .bind(vec![lyd_treasury, usd_treasury])
+    .fetch_one(&mut *tx)
+    .await
+    .expect("count lines");
+    assert_eq!(
+        lines, 0,
+        "the currency rejection must not post journal lines"
+    );
+    tx.rollback().await.expect("rollback");
+    // The caller owns the transaction and rolls back on Err; the entry header disappears.
+    let posted: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM journal_entries WHERE ref_type = 'ADJUSTMENT' AND ref_id = $1",
+    )
+    .bind(&reference)
+    .fetch_one(&pool)
+    .await
+    .expect("count entries");
+    assert_eq!(posted, 0, "rolled-back entry header must not persist");
+}
+
+#[tokio::test]
 async fn a_cached_scoped_hit_cannot_hide_a_later_wallet_but_a_fallback_is_never_cached() {
     let Some(pool) = test_pool().await else {
         return;

@@ -104,6 +104,8 @@ impl AppState {
             config.upload_rate_limit_max,
             config.admin_rate_limit_window_ms,
             config.backup_job_rate_limit_max,
+            config.redis_url.clone(),
+            config.redis_tls.clone(),
         );
         Self {
             config,
@@ -562,7 +564,7 @@ async fn route_request(
     if !is_sandbox_sync
         && (relative == crate::routes::SANDBOX_PREFIX || relative.starts_with("/sandbox/"))
     {
-        if let Some(response) = admin_limiter(&state, &limiter_ip) {
+        if let Some(response) = admin_limiter(&state, &limiter_ip).await {
             return response;
         }
         if let Err(error) = require_session(authorization.as_deref()) {
@@ -625,7 +627,7 @@ async fn route_request(
         // `next()`, so the protected router still runs for an unknown `/auth/*` path.
         if is_auth {
             if let Some(response) = limited(
-                state.limiters.auth.check(&limiter_ip),
+                state.limiters.auth.check_async(&limiter_ip).await,
                 state.limiters.auth.window_seconds(),
                 true,
                 "RATE_LIMITED",
@@ -640,13 +642,13 @@ async fn route_request(
                 }
             }
         }
-        if let Some(response) = admin_limiter(&state, &limiter_ip) {
+        if let Some(response) = admin_limiter(&state, &limiter_ip).await {
             return response;
         }
         if let Err(error) = require_session(authorization.as_deref()) {
             return error_response(&error);
         }
-        if let Some(response) = academy_limiter(&state, &relative, authorization.as_deref()) {
+        if let Some(response) = academy_limiter(&state, &relative, authorization.as_deref()).await {
             return response;
         }
         if method == "OPTIONS" {
@@ -674,7 +676,7 @@ async fn route_request(
 
     if is_auth && !is_logout && !is_session_read {
         if let Some(response) = limited(
-            state.limiters.auth.check(&limiter_ip),
+            state.limiters.auth.check_async(&limiter_ip).await,
             state.limiters.auth.window_seconds(),
             true,
             "RATE_LIMITED",
@@ -684,7 +686,7 @@ async fn route_request(
         }
     }
     if !is_auth || is_session_read {
-        if let Some(response) = admin_limiter(&state, &limiter_ip) {
+        if let Some(response) = admin_limiter(&state, &limiter_ip).await {
             return response;
         }
     }
@@ -713,7 +715,7 @@ async fn route_request(
     let account = account_key(&relative, &body);
     if is_auth && !is_logout {
         if let Some(account) = &account {
-            if let Some(response) = check_account_limits(&state, account, &limiter_ip) {
+            if let Some(response) = check_account_limits(&state, account, &limiter_ip).await {
                 return response;
             }
         }
@@ -757,12 +759,12 @@ async fn route_request(
         if relative == "/search" {
             let subject = subject_of(authorization.as_deref()).unwrap_or_default();
             let key = digest_key_part(&format!("{client_ip}|{subject}"));
-            let decision = state.limiters.search.check(&key);
+            let decision = state.limiters.search.check_async(&key).await;
             if !decision.allowed {
                 return search_limited(decision);
             }
         }
-        if let Some(response) = academy_limiter(&state, &relative, authorization.as_deref()) {
+        if let Some(response) = academy_limiter(&state, &relative, authorization.as_deref()).await {
             return response;
         }
         if relative.starts_with("/system/backups/")
@@ -770,7 +772,7 @@ async fn route_request(
         {
             let key = format!("{limiter_ip}|backup-jobs");
             if let Some(response) = limited(
-                state.limiters.backup.check(&key),
+                state.limiters.backup.check_async(&key).await,
                 state.limiters.backup.window_seconds(),
                 true,
                 "RATE_LIMITED",
@@ -790,7 +792,9 @@ async fn route_request(
     {
         Ok(Some(params)) => params.as_object().cloned().unwrap_or_default(),
         Ok(None) => params,
-        Err(error) => return auth_failure(&state, &account, &limiter_ip, error_response(&error)),
+        Err(error) => {
+            return auth_failure(&state, &account, &limiter_ip, error_response(&error)).await
+        }
     };
     let query = match parse_query(req.query_string()) {
         Ok(query) => query,
@@ -804,7 +808,9 @@ async fn route_request(
     {
         Ok(Some(query)) => query,
         Ok(None) => Value::Object(Map::new()),
-        Err(error) => return auth_failure(&state, &account, &limiter_ip, error_response(&error)),
+        Err(error) => {
+            return auth_failure(&state, &account, &limiter_ip, error_response(&error)).await
+        }
     };
     let mut message = if matches!(method.as_str(), "GET" | "HEAD") {
         Value::Object(Map::new())
@@ -815,7 +821,7 @@ async fn route_request(
         match parse_or_throw(schema, &message) {
             Ok(parsed) => message = parsed,
             Err(error) => {
-                return auth_failure(&state, &account, &limiter_ip, error_response(&error));
+                return auth_failure(&state, &account, &limiter_ip, error_response(&error)).await;
             }
         }
     }
@@ -823,7 +829,7 @@ async fn route_request(
         match map(&message) {
             Ok(mapped) => message = mapped,
             Err(error) => {
-                return auth_failure(&state, &account, &limiter_ip, error_response(&error));
+                return auth_failure(&state, &account, &limiter_ip, error_response(&error)).await;
             }
         }
     }
@@ -842,6 +848,19 @@ async fn route_request(
             if let Ok(value) =
                 ntex::http::header::HeaderValue::from_str(&clear_cookie_header(&state.config))
             {
+                response.headers_mut().append(
+                    ntex::http::header::HeaderName::from_static("set-cookie"),
+                    value,
+                );
+            }
+            let secure = if state.config.session_cookie_secure {
+                "; Secure"
+            } else {
+                ""
+            };
+            if let Ok(value) = ntex::http::header::HeaderValue::from_str(&format!(
+                "pg_csrf=; Path=/; SameSite=Strict{secure}; Max-Age=0"
+            )) {
                 response.headers_mut().append(
                     ntex::http::header::HeaderName::from_static("set-cookie"),
                     value,
@@ -904,10 +923,10 @@ async fn route_request(
             .await
         }
     };
-    auth_failure(&state, &account, &limiter_ip, response)
+    auth_failure(&state, &account, &limiter_ip, response).await
 }
 
-fn auth_failure(
+async fn auth_failure(
     state: &AppState,
     account: &Option<AccountKey>,
     limiter_ip: &str,
@@ -919,20 +938,31 @@ fn auth_failure(
             let limit = state.config.auth_rate_limit_max;
             match account {
                 AccountKey::Account(value) => {
-                    state.limiters.account_per_address.record_failure(&format!(
-                        "account:{}|{}",
-                        digest_key_part(value),
-                        limiter_ip
-                    ));
+                    state
+                        .limiters
+                        .account_per_address
+                        .record_failure_shared(&format!(
+                            "account:{}|{}",
+                            digest_key_part(value),
+                            limiter_ip
+                        ))
+                        .await;
                     state
                         .limiters
                         .account_ceiling
-                        .record_failure(&format!("account-ceiling:{}", digest_key_part(value)));
+                        .record_failure_shared(&format!(
+                            "account-ceiling:{}",
+                            digest_key_part(value)
+                        ))
+                        .await;
                 }
-                AccountKey::Challenge(value) => state
-                    .limiters
-                    .account_per_address
-                    .record_failure(&format!("challenge:{}", digest_key_part(value))),
+                AccountKey::Challenge(value) => {
+                    state
+                        .limiters
+                        .account_per_address
+                        .record_failure_shared(&format!("challenge:{}", digest_key_part(value)))
+                        .await;
+                }
             }
             let _ = limit;
         }
@@ -940,7 +970,7 @@ fn auth_failure(
     response
 }
 
-fn check_account_limits(
+async fn check_account_limits(
     state: &AppState,
     account: &AccountKey,
     limiter_ip: &str,
@@ -955,7 +985,11 @@ fn check_account_limits(
     // `lib/authLimiters.ts` sets `standardHeaders: false`: these refusals carry no
     // `RateLimit-*` and no `Retry-After`, unlike every other admin limiter.
     if let Some(response) = limited(
-        state.limiters.account_per_address.peek(&key, limit),
+        state
+            .limiters
+            .account_per_address
+            .peek_shared(&key, limit)
+            .await,
         state.limiters.account_per_address.window_seconds(),
         false,
         "RATE_LIMITED",
@@ -969,7 +1003,8 @@ fn check_account_limits(
             state
                 .limiters
                 .account_ceiling
-                .peek(&ceiling, limit.saturating_mul(5)),
+                .peek_shared(&ceiling, limit.saturating_mul(5))
+                .await,
             state.limiters.account_ceiling.window_seconds(),
             false,
             "RATE_LIMITED",
@@ -1005,9 +1040,9 @@ enum AccountKey {
     Challenge(String),
 }
 
-fn admin_limiter(state: &AppState, limiter_ip: &str) -> Option<HttpResponse> {
+async fn admin_limiter(state: &AppState, limiter_ip: &str) -> Option<HttpResponse> {
     limited(
-        state.limiters.admin.check(limiter_ip),
+        state.limiters.admin.check_async(limiter_ip).await,
         state.limiters.admin.window_seconds(),
         true,
         "RATE_LIMITED",
@@ -1074,7 +1109,7 @@ fn search_limited(decision: Decision) -> HttpResponse {
 
 /// The academy limiter (`api/protected/academy.ts`: 60/min per signed-in user), applied to every
 /// academy path including an unmatched one, after the session check.
-fn academy_limiter(
+async fn academy_limiter(
     state: &AppState,
     relative: &str,
     authorization: Option<&str>,
@@ -1088,7 +1123,11 @@ fn academy_limiter(
             digest_key_part(authorization.unwrap_or("anonymous"))
         )
     });
-    let decision = state.limiters.academy.check(&format!("u:{subject}"));
+    let decision = state
+        .limiters
+        .academy
+        .check_async(&format!("u:{subject}"))
+        .await;
     (!decision.allowed).then(|| academy_limited(decision))
 }
 
@@ -1182,11 +1221,12 @@ fn cookie_decision(
             .get("x-pg-csrf")
             .and_then(|value| value.to_str().ok())
             .unwrap_or("");
-        if csrf != "1" {
+        let expected = pg_edge::session_csrf_token(&token);
+        if !pg_edge::csrf_token_matches(&expected, csrf) {
             return Err(ApiError::new(
                 403,
                 "CSRF_HEADER_REQUIRED",
-                "Cookie-authenticated writes must send the x-pg-csrf header",
+                "Cookie-authenticated writes must send the session-bound x-pg-csrf token",
             ));
         }
     }
@@ -1572,30 +1612,38 @@ async fn forward_on_plane(
         .header("content-type")
         .unwrap_or("application/json; charset=utf-8")
         .to_owned();
-    let mut cookie: Option<String> = None;
+    let mut cookies: Vec<String> = Vec::new();
     if capture && state.config.session_cookie_mode {
         if let Ok(mut parsed) = serde_json::from_slice::<Value>(&body) {
-            if let Some(token) = parsed.get("token").and_then(Value::as_str) {
-                let token = token.to_owned();
+            if let Some(token) = parsed
+                .get("token")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+            {
                 if let Some(object) = parsed.as_object_mut() {
                     object.remove("token");
                     object.insert("sessionCookie".to_owned(), Value::Bool(true));
                 }
                 body = Bytes::from(serde_json::to_vec(&parsed).unwrap_or_default());
                 content_type = "application/json; charset=utf-8".to_owned();
-                cookie = Some(token);
+                let csrf = pg_edge::session_csrf_token(&token);
+                cookies.push(set_cookie_header(&state.config, &token, 43_200));
+                let secure = if state.config.session_cookie_secure {
+                    "; Secure"
+                } else {
+                    ""
+                };
+                cookies.push(format!(
+                    "pg_csrf={csrf}; Path=/; SameSite=Strict{secure}; Max-Age=43200"
+                ));
             }
         }
     }
     let mut out = body_response(status, &content_type, body);
     relay_response_headers(&response, &mut out, &["x-pg-served-by", "x-pg-min-lsn"]);
     crate::access_log::relay_rate_limit_headers(&response, &mut out);
-    if let Some(token) = cookie {
-        if let Ok(value) = ntex::http::header::HeaderValue::from_str(&set_cookie_header(
-            &state.config,
-            &token,
-            43_200,
-        )) {
+    for cookie in cookies {
+        if let Ok(value) = ntex::http::header::HeaderValue::from_str(&cookie) {
             out.headers_mut().append(
                 ntex::http::header::HeaderName::from_static("set-cookie"),
                 value,
@@ -1996,7 +2044,7 @@ async fn upload_request(
     payload: Payload,
     plane: Plane,
 ) -> HttpResponse {
-    if let Some(response) = admin_limiter(state, limiter_ip) {
+    if let Some(response) = admin_limiter(state, limiter_ip).await {
         return response;
     }
     if let Err(error) = require_session(authorization) {
@@ -2010,7 +2058,7 @@ async fn upload_request(
     }
     let upload_key = format!("{limiter_ip}|upload");
     if let Some(response) = limited(
-        state.limiters.upload.check(&upload_key),
+        state.limiters.upload.check_async(&upload_key).await,
         state.limiters.upload.window_seconds(),
         true,
         "RATE_LIMITED",

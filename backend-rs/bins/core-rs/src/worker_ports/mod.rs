@@ -27,4 +27,5 @@ pub mod refund_scheduler;
 pub mod refunds;
 pub mod reporting;
 pub mod reporting_evaluator;
+pub mod sandbox_refund_recovery;
 pub mod scenario_poster;

@@ -698,7 +698,9 @@
       "otpLength": 6,
       "collectionModes": [
         "OTP_PULL",
-        "QR_DISPLAY"
+        "QR_DISPLAY",
+        "PAY_CODE",
+        "HYBRID"
       ],
       "aliases": [
         "mobicash"

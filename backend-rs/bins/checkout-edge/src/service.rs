@@ -163,16 +163,71 @@ impl Stream for GuardedStream {
     }
 }
 
+/// Edge fixed-window limiter: shared Redis counter when available, bounded process-local
+/// fallback otherwise.
+struct EdgeLimiter {
+    local: FixedWindowLimiter,
+    shared: Option<(String, pg_redis::DistributedFixedWindow)>,
+    window: std::time::Duration,
+}
+
+impl EdgeLimiter {
+    fn new(
+        shared: &pg_redis::DistributedFixedWindow,
+        namespace: &str,
+        window: std::time::Duration,
+        max_keys: usize,
+    ) -> Self {
+        Self {
+            local: FixedWindowLimiter::new(window, max_keys),
+            shared: Some((namespace.to_owned(), shared.clone())),
+            window,
+        }
+    }
+
+    async fn check(&self, key: &str, limit: u64) -> RateDecision {
+        if let Some((namespace, distributed)) = &self.shared {
+            let window_ms = u64::try_from(self.window.as_millis())
+                .unwrap_or(u64::MAX)
+                .max(1);
+            if let Some(decision) = distributed
+                .hit(&format!("{namespace}:{key}"), window_ms, limit)
+                .await
+            {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|duration| duration.as_secs())
+                    .unwrap_or(0);
+                return RateDecision {
+                    allowed: decision.allowed,
+                    limit: decision.limit,
+                    remaining: decision.remaining,
+                    retry_after_seconds: decision.retry_after_seconds,
+                    reset_epoch_seconds: now
+                        + if decision.allowed {
+                            decision
+                                .retry_after_seconds
+                                .max(self.window.as_secs().max(1))
+                        } else {
+                            decision.retry_after_seconds.max(1)
+                        },
+                };
+            }
+        }
+        self.local.check(key, limit)
+    }
+}
+
 /// The checkout edge.
 pub struct EdgeService {
     config: Arc<CheckoutConfig>,
     core: Arc<CoreClient>,
     metrics: Arc<pg_http::metrics::HttpMetricsRegistry>,
-    pay_limiter: FixedWindowLimiter,
-    return_limiter: FixedWindowLimiter,
-    certificate_limiter: FixedWindowLimiter,
-    inbound_client_limiter: FixedWindowLimiter,
-    inbound_channel_limiter: FixedWindowLimiter,
+    pay_limiter: EdgeLimiter,
+    return_limiter: EdgeLimiter,
+    certificate_limiter: EdgeLimiter,
+    inbound_client_limiter: EdgeLimiter,
+    inbound_channel_limiter: EdgeLimiter,
     streams: Mutex<HashMap<String, usize>>,
     body_reads: BodyReadCounter,
     started: Instant,
@@ -192,15 +247,38 @@ impl std::fmt::Debug for EdgeService {
 impl EdgeService {
     #[must_use]
     pub fn new(config: Arc<CheckoutConfig>, core: Arc<CoreClient>) -> Self {
+        let distributed = pg_redis::DistributedFixedWindow::new(
+            config.redis_url.clone(),
+            config.redis_tls.clone(),
+        );
         Self {
-            pay_limiter: FixedWindowLimiter::new(config.pay_rate_limit_window, 50_000),
-            return_limiter: FixedWindowLimiter::new(config.pay_rate_limit_window, 50_000),
-            certificate_limiter: FixedWindowLimiter::new(config.pay_rate_limit_window, 50_000),
-            inbound_client_limiter: FixedWindowLimiter::new(
+            pay_limiter: EdgeLimiter::new(
+                &distributed,
+                "checkout:pay",
+                config.pay_rate_limit_window,
+                50_000,
+            ),
+            return_limiter: EdgeLimiter::new(
+                &distributed,
+                "checkout:return",
+                config.pay_rate_limit_window,
+                50_000,
+            ),
+            certificate_limiter: EdgeLimiter::new(
+                &distributed,
+                "checkout:certificate",
+                config.pay_rate_limit_window,
+                50_000,
+            ),
+            inbound_client_limiter: EdgeLimiter::new(
+                &distributed,
+                "checkout:inbound-client",
                 config.inbound_rate_limit_window,
                 50_000,
             ),
-            inbound_channel_limiter: FixedWindowLimiter::new(
+            inbound_channel_limiter: EdgeLimiter::new(
+                &distributed,
+                "checkout:inbound-channel",
                 config.inbound_rate_limit_window,
                 50_000,
             ),
@@ -268,12 +346,15 @@ impl EdgeService {
 
     /// `app.use("/api/v1/pay", payLimiter)`: runs before the JSON parser for any path under the
     /// mount, including an unknown sub-path.
-    pub fn check_pay_limiter(&self, meta: &RequestMeta) -> Option<HttpResponse> {
+    pub async fn check_pay_limiter(&self, meta: &RequestMeta) -> Option<HttpResponse> {
         if !has_prefix_segments(&meta.path, PAY_PREFIX) {
             return None;
         }
         let key = self.config.limiter_key(meta.client_ip(&self.config));
-        let decision = self.pay_limiter.check(&key, self.config.pay_rate_limit_max);
+        let decision = self
+            .pay_limiter
+            .check(&key, self.config.pay_rate_limit_max)
+            .await;
         (!decision.allowed).then(|| {
             rate_limited_response(
                 EdgeFailure::rate_limited("Too many checkout requests, please retry later"),
@@ -346,7 +427,8 @@ impl EdgeService {
         let client_limit = self.config.inbound_rate_limit_max.saturating_mul(5);
         let client_decision = self
             .inbound_client_limiter
-            .check(&keys.client, client_limit);
+            .check(&keys.client, client_limit)
+            .await;
         if !client_decision.allowed {
             // `checkout-back/api/public/inbound.ts` sets `standardHeaders: false` on the coarse
             // per-address ceiling, so it emits no `RateLimit-*` and no `Retry-After`.
@@ -359,7 +441,8 @@ impl EdgeService {
         }
         let channel_decision = self
             .inbound_channel_limiter
-            .check(&keys.channel, self.config.inbound_rate_limit_max);
+            .check(&keys.channel, self.config.inbound_rate_limit_max)
+            .await;
         if !channel_decision.allowed {
             return rate_limited_response(
                 EdgeFailure::rate_limited("Inbound webhook rate limit exceeded"),
@@ -700,10 +783,13 @@ impl EdgeService {
         meta: &RequestMeta,
         attempt_token: String,
     ) -> Result<HttpResponse, EdgeFailure> {
-        let decision = self.return_limiter.check(
-            &return_limiter_key(&self.config, meta),
-            self.config.pay_rate_limit_max,
-        );
+        let decision = self
+            .return_limiter
+            .check(
+                &return_limiter_key(&self.config, meta),
+                self.config.pay_rate_limit_max,
+            )
+            .await;
         if !decision.allowed {
             return Ok(rate_limited_response(
                 EdgeFailure::rate_limited("Too many return callbacks, please retry later"),
@@ -776,13 +862,16 @@ impl EdgeService {
         meta: &RequestMeta,
         public_id: String,
     ) -> Result<HttpResponse, EdgeFailure> {
-        let decision = self.certificate_limiter.check(
-            &format!(
-                "{}|certificate",
-                self.config.limiter_key(meta.client_ip(&self.config))
-            ),
-            self.config.pay_rate_limit_max,
-        );
+        let decision = self
+            .certificate_limiter
+            .check(
+                &format!(
+                    "{}|certificate",
+                    self.config.limiter_key(meta.client_ip(&self.config))
+                ),
+                self.config.pay_rate_limit_max,
+            )
+            .await;
         if !decision.allowed {
             return Ok(rate_limited_response(
                 EdgeFailure::rate_limited(

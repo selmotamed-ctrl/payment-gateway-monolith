@@ -1123,7 +1123,7 @@ async fn cookie_mode_moves_the_token_and_requires_csrf() {
             "/api/v1/admin/wallets/0192f6a0-1111-7111-8111-111111111111/status",
             &[
                 ("cookie", cookie.as_str()),
-                ("x-pg-csrf", "1"),
+                ("x-pg-csrf", &pg_edge::session_csrf_token(&session)),
                 ("content-type", "application/json"),
             ],
             Some(body),

@@ -1505,7 +1505,7 @@
       "post": {
         "operationId": "reversal",
         "summary": "Reverse or answer a chargeback/dispute",
-        "description": "Reverse or answer a chargeback/dispute. Contract endpoint for Moamalat NPG.",
+        "description": "Open an emulated dispute (action DISPUTE) or record/answer a reversal; amount limits a partial reversal.",
         "tags": [
           "REFUND"
         ],
@@ -3531,19 +3531,19 @@
   "x-contract-version": "v1",
   "x-capabilities": {
     "collectionModes": [
-      "REDIRECT",
-      "EMBEDDED"
+      "EMBEDDED",
+      "REDIRECT"
     ],
     "collectionModeDetails": [
-      {
-        "mode": "REDIRECT",
-        "description": "Payer is redirected to the provider hosted checkout page and returns to the merchant.",
-        "customerAction": "Complete payment on the provider's hosted page."
-      },
       {
         "mode": "EMBEDDED",
         "description": "Provider widget/lightbox/iframe opens over the checkout page; card data stays in the provider frame.",
         "customerAction": "Enter card details in the embedded provider frame."
+      },
+      {
+        "mode": "REDIRECT",
+        "description": "Payer is redirected to the provider hosted checkout page and returns to the merchant.",
+        "customerAction": "Complete payment on the provider's hosted page."
       }
     ],
     "operations": {
@@ -4018,7 +4018,7 @@
         "REFUNDED": "REFUNDED",
         "PARTIALLY_REFUNDED": "PARTIALLY_REFUNDED"
       },
-      "statementSchedule": "on-demand API and generated artifacts; scheduled fetch/poll metadata exposed to reconciliation workers"
+      "statementSchedule": "on-demand statement endpoint and generated artifacts only; no scheduled fetch/poll metadata or automatic provider polling is implemented by the emulator"
     }
   }
 }

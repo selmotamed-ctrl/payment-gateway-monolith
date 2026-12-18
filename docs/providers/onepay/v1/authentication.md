@@ -11,7 +11,7 @@ The provider API authenticates every request before any state mutation. Missing,
 - **Type:** `MUTUAL_TLS` (HEADER)
 - **Required:** Yes
 - **Credential reference:** `CREDENTIAL.client_certificate`
-- **Description:** Mutual TLS client-certificate authentication. The emulator validates the certificate chain and subject before any state mutation.
+- **Description:** Mutual TLS client-certificate authentication. The emulator pins the SHA-256 fingerprint of the presented client certificate to the issued credential (a per-issuance self-signed certificate); it does not validate an external CA chain. Authentication runs before any state mutation.
 
 **Headers**
 
@@ -34,7 +34,7 @@ The provider API authenticates every request before any state mutation. Missing,
   "tlsVersion": "TLS1.3",
   "clientCertificateField": "client_certificate",
   "privateKeyField": "private_key",
-  "trustedCa": "provider internal CA",
+  "trustedCa": "pinned per-credential SHA-256 certificate fingerprint (no external CA chain validation)",
   "rejectUnknownCa": true
 }
 ```
@@ -43,15 +43,15 @@ The provider API authenticates every request before any state mutation. Missing,
 
 ```json
 {
-  "issue": "POST /control/v1/credentials/onepay/issue",
-  "rotate": "POST /control/v1/credentials/onepay/rotate",
-  "revoke": "POST /control/v1/credentials/onepay/revoke",
+  "issue": "POST /control/credentials",
+  "rotate": "POST /control/credentials/{credentialId}/rotate",
+  "revoke": "POST /control/credentials/{credentialId}/revoke",
   "scopes": [
     "provider:pay",
     "provider:refund",
     "provider:status"
   ],
-  "notes": "Client certificates and private keys are sealed at rest, delivered only through credentials, and rotated with an overlap window."
+  "notes": "Each credential issuance generates a fresh self-signed client certificate and private key returned once; only the certificate SHA-256 fingerprint is stored and pinned. Rotating issues a new certificate pair and overlap metadata while the revoked credential's fingerprint is no longer accepted after rotation overlap."
 }
 ```
 
@@ -89,9 +89,9 @@ Webhook signing details are documented in [Webhooks](webhooks.md).
 
 ```json
 {
-  "issue": "POST /control/v1/credentials/onepay/issue",
-  "rotate": "POST /control/v1/credentials/onepay/rotate",
-  "revoke": "POST /control/v1/credentials/onepay/revoke",
+  "issue": "POST /control/credentials",
+  "rotate": "POST /control/credentials/{credentialId}/rotate",
+  "revoke": "POST /control/credentials/{credentialId}/revoke",
   "scopes": [
     "provider:pay",
     "provider:refund",

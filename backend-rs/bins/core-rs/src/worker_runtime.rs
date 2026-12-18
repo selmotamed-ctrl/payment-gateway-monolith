@@ -1602,6 +1602,14 @@ async fn start_inner(
             settings.ledger_invariant.clone(),
         )));
     }
+    // Durable Sandbox refund recovery: finalizes provider-confirmed local failures, safely
+    // replays ambiguous operations only when the provider contract declares idempotency support,
+    // and parks non-idempotent unknowns for operator reconciliation.
+    workers.push(Arc::new(
+        crate::worker_ports::sandbox_refund_recovery::SandboxRefundRecoveryWorker::new(
+            state.clone(),
+        ),
+    ));
     if plan.is_enabled("LedgerCheckpoint") {
         workers.push(Arc::new(LedgerCheckpointWorker::new(
             pool.clone(),
@@ -1739,12 +1747,15 @@ async fn start_inner(
         });
         // AUTO-03/AUTO-06/AUTO-27 adapters the worker crate cannot own: certificate PEM validity,
         // communication readiness, object-storage health, backup-daemon overview and KYB backlog.
-        match crate::worker_ports::monitoring::additional_platform_checks(env, pool.clone()) {
-            Ok(extra) => checks.extend(extra),
-            Err(error) => {
-                warn!(%error, "platform monitor: additional checks not registered");
-            }
-        }
+        // Configuration errors in the monitoring adapters must fail startup instead of silently
+        // running without certificate, backup, communication or object-storage checks.
+        let extra = crate::worker_ports::monitoring::additional_platform_checks(env, pool.clone())
+            .map_err(|error| {
+                WorkerRuntimeError::Config(format!(
+                    "platform monitor: additional checks could not be registered: {error}"
+                ))
+            })?;
+        checks.extend(extra);
         workers.push(Arc::new(DeferredMonitorWorker {
             pool: pool.clone(),
             checks,

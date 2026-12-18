@@ -8,7 +8,7 @@
 //! `sessionCookie: true` instead of `token`. The edge turns the cookie back into the
 //! `Authorization: Bearer` header it forwards to core, so core still verifies the same JWT.
 //!
-//! Unsafe methods authenticated by the cookie must also send `x-pg-csrf: 1` — a header a cross-site
+//! Unsafe methods authenticated by the cookie must also send the session-bound `x-pg-csrf` token — a header a cross-site
 //! HTML form cannot set.
 
 #![forbid(unsafe_code)]
@@ -139,7 +139,7 @@ pub fn is_safe_method(method: &str) -> bool {
 }
 
 /// The CSRF rule of `cookieSession`: an unsafe method authenticated by the cookie must send
-/// `x-pg-csrf: 1`, else `403 CSRF_HEADER_REQUIRED`.
+/// the session-bound `x-pg-csrf` token, else `403 CSRF_HEADER_REQUIRED`.
 pub fn require_csrf(
     method: &str,
     cookie_authenticated: bool,

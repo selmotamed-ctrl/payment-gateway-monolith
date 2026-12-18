@@ -6,7 +6,7 @@ Generated from: `fake-rails.chaos`, `fake-rails.integration`.
 
 ## Fake Rails Chaos Engine and Tester Portal
 
-> Status: `partial` · Last verified: 2026-12-17
+> Status: `partial` · Last verified: 2026-12-18
 
 ## 1. Purpose and scope
 
@@ -109,7 +109,7 @@ tester session uses revocable cookie/CSRF persistence with legacy bearer compati
 ## 4. Verification
 
 Unit tests in `chaos.rs`, `portal.rs`, `provider_auth.rs`, `plane.rs`, `redact.rs`, `statements.rs`
-and `webhook.rs`; HTTP tests in `tests/http.rs` (46 pass); `tests/provider_conformance.rs` (11
+and `webhook.rs`; HTTP tests in `tests/http.rs` (47 pass); `tests/provider_conformance.rs` (12
 pass), `tests/postgres.rs` (12 real-PG pass) and `tests/portal_postgres.rs` (1 pass) in `fake-rails-rs`; `fake-rails-front` unit tests
 in `fake-rails-front/tests` (26 pass across 3 files including `session-auth.test.ts`); mocked-API Playwright specs
 in `tests/e2e/exhaustive/exhaustive-fake-rails-surface.spec.ts` (login geometry) and
@@ -140,7 +140,7 @@ passed / 11 live skips.
 
 ## Core Integration and Deployment
 
-> Status: `partial` · Last verified: 2026-12-17
+> Status: `partial` · Last verified: 2026-12-18
 
 ## 1. Purpose and scope
 
@@ -263,14 +263,13 @@ The deploy config and planner now treat Fake Rails and Sandbox as mandatory infr
 `provider-contracts/<provider>/v1/manifest.json` documents 20 families; generated provider
 manuals, OpenAPI 3.1 and AsyncAPI 3.0 live under `docs/providers/**` (see
 `06-fake-rails/01-protocol-matrix.md`). `bun scripts/provider-contracts/build.ts --check` is the
-drift gate (20 manifests, 241 generated files). `scripts/provider-contracts/runtime.ts` emits the
+drift gate (20 manifests, 321 generated files, including Arabic overview/getting-started/authentication/errors for every provider). `scripts/provider-contracts/runtime.ts` emits the
 embedded Rust runtime contract tables (`contracts.rs`/`contracts_data.rs`) used by Fake Rails for
 endpoint/alias resolution, auth profiles, validation/errors, canonical responses, transitions,
 statements and webhook signing; `fake-rails-front` bundles the docs for the tester console.
-`fake-rails-rs/tests/provider_conformance.rs` (11 pass) loads all 20 manifests and exercises every
+`fake-rails-rs/tests/provider_conformance.rs` (12 pass) loads all 20 manifests and exercises every
 endpoint over HTTP through `/providers/{provider}/v1/*`; `tests/postgres.rs` (12 pass) and
-`tests/portal_postgres.rs` (1 pass) prove the dedicated PostgreSQL store and revocable portal sessions. Residual: provider docs are English (OD-11), optional XLSX statement
-parsing is unavailable, and external official-provider certification is `BLOCKED_EXTERNAL`.
+`tests/portal_postgres.rs` (1 pass) prove the dedicated PostgreSQL store and revocable portal sessions. Provider docs include Arabic overview/getting-started/authentication/errors for all 20 providers; endpoint/lifecycle/reconciliation manuals remain English. Optional XLSX statement parsing is unavailable (UI/API reject it), and external official-provider certification is `BLOCKED_EXTERNAL`.
 
 ## 6. Edge and portal integration
 
@@ -298,8 +297,8 @@ attestation tests (14) and HTTP gateway-policy test (`shell.rs`), checkout/servi
 correlation and credential/IP-binding tests, `pg-flow-engine` `egress_policy` (11),
 `gateway_contract` (12) and step tests, `pg-guard::resolver_parity`, `core-rs`/`pg-workers`
 `worker_remediation`, `pg-deploy-config` 121, `pg-deploy-plan` 289 + 3, `pg-provider-policy` 7,
-`pgctl` 546 + 4, `fake-rails-rs` lib 167 / `tests/postgres.rs` 12 real-PG / `tests/portal_postgres.rs` 1 / `provider_conformance` 11 /
-`http` 46, `tests/unit/provider-contracts.test.ts`, `tests/unit/sandbox-provider-ui.test.ts`,
+`pgctl` 546 + 4, `fake-rails-rs` lib 168 / `tests/postgres.rs` 12 real-PG / `tests/portal_postgres.rs` 1 / `provider_conformance` 12 /
+`http` 47, `tests/unit/provider-contracts.test.ts`, `tests/unit/sandbox-provider-ui.test.ts`,
 `tests/unit/sandbox-provider-seed-wiring.test.ts`, `tests/unit/ci-content-playwright-gates.test.ts`,
 `tests/e2e/checkout/pay.spec.ts`, `admin-front` provider identity tests and
 `packages/ui/test/provider-identity.test.tsx`. Integrated audit-closure verification (2026-12-17):
@@ -315,6 +314,7 @@ official-provider sandbox journey is recorded (`BLOCKED_EXTERNAL`).
 - 2026-12-17 (follow-up): provider-contract HTTP conformance, config attestation and HTTP gateway
   policy negative tests, Sandbox seed wiring tests, checkout help drawer provider/test-mode copy,
   and Fake Rails portal live-backend smoke with shared `@pg/ui` `dc` fix.
+- 2026-12-18 (round-3 remediation): provider contracts/docs/runtime alignment (capabilities/lifecycle/hosted/testing/examples tables, partial reversal/dispute behavior, partial capture amount/OTP semantics, rotation `/control/credentials*`, mTLS pinned self-signed cert truth, dpay no-SDK truth, Arabic provider manuals); external PostgreSQL policy convergence via `core-rs migrate plane-policy`; runtime attestation recheck; schema 54 durable Sandbox refund operations; shared edge Redis limiters/cookie CSRF.
 - 2026-12-17 (audit closure): 20-family Sandbox provider seed with independent control-API-issued
   Vault-sealed credentials and emulator fixture catalogue; Fake Rails PG store/verify/credential
   deploy wiring and launchers; `evaluate_outbound_target` flow policy (heuristics/header injection

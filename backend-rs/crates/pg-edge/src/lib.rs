@@ -57,8 +57,10 @@ pub use rate_limit::{
 };
 pub use relay::{relay_status, CorsAllowList, CORS_ALLOW_METHODS, RELAY_RESPONSE_HEADERS};
 pub use session_cookie::{
-    assert_session_shape, capture_session_token, cookie_session_decision, is_auth_exempt_path,
-    read_session_cookie, require_audience, session_cookie_value_valid, CookieDecision,
+    assert_session_shape, capture_session_token, capture_session_tokens,
+    clear_session_cookie_headers, cookie_session_decision, cookie_session_decision_bound,
+    csrf_cookie_header, csrf_token_matches, is_auth_exempt_path, read_session_cookie,
+    require_audience, session_cookie_value_valid, session_csrf_token, CookieDecision,
     SessionChannel, SessionCookieConfig, ADMIN_SESSION_AUDIENCE, ADMIN_SESSION_COOKIE_NAME,
     ADMIN_SESSION_COOKIE_PATH, CSRF_HEADER, CSRF_REQUIRED_VALUE, MERCHANT_SESSION_AUDIENCE,
     MERCHANT_SESSION_COOKIE_NAME, MERCHANT_SESSION_COOKIE_PATH, SESSION_COOKIE_MAX_AGE_SECONDS,

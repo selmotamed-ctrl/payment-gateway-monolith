@@ -4,8 +4,8 @@
 
 - Models: **158**
 - Enums: **133**
-- Schema version: **53**
-- Migrations: **82**
+- Schema version: **54**
+- Migrations: **83**
 
 ## Models
 
@@ -388,3 +388,4 @@
 - `20261217091000_provider_identity_indexes`
 - `20261217120000_object_storage_plane_isolation`
 - `20261217130000_crypto_profile_tolerance_seconds`
+- `20261218100000_sandbox_refund_operations`

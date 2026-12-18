@@ -41,6 +41,7 @@ const fieldSpec = (name: string, spec: FieldSpec): string => {
 const fieldsSlice = (fields: Record<string, FieldSpec> | undefined): string => {
     if (!fields) return "&[]";
     const entries = Object.entries(fields).map(([name, spec]) => fieldSpec(name, spec));
+    if (entries.length === 0) return "&[]";
     return `&[\n        ${entries.join(",\n        ")}\n    ]`;
 };
 
@@ -140,6 +141,86 @@ const defaultWebhookPathToken = (manifest: ProviderManifest): string | null => {
     return primary ? primary.pathToken : null;
 };
 
+const features = (manifest: ProviderManifest): string => {
+    const entries = Object.entries(manifest.capabilities.features ?? {}).map(
+        ([name, enabled]) => `FeatureSpec { name: ${q(name)}, enabled: ${bool(enabled)} }`,
+    );
+    return entries.length > 0 ? `&[\n            ${entries.join(",\n            ")}\n        ]` : "&[]";
+};
+
+const operationFlags = (manifest: ProviderManifest): string => {
+    const entries = Object.entries(manifest.capabilities.operations ?? {}).map(
+        ([id, supported]) => `(${q(id)}, ${bool(supported)})`,
+    );
+    return entries.length > 0 ? `&[${entries.join(", ")}]` : "&[]";
+};
+
+const lifecycleContract = (manifest: ProviderManifest): string => {
+    const lc: any = manifest.lifecycle;
+    const transitions = (lc.transitions ?? []).map(
+        (entry: any) =>
+            `TransitionSpec { from: ${q(entry.from)}, to: ${q(entry.to)}, trigger: ${q(entry.trigger)}, guard: ${q(entry.guard ?? "")} }`,
+    );
+    const wire = Object.entries(lc.wireStatuses ?? {}).map(
+        ([wire, canonical]) => `(${q(wire)}, ${q(canonical)})`,
+    );
+    return `LifecycleContract {
+        states: ${strSlice(lc.states)},
+        initial_state: ${q(lc.initialState)},
+        terminal_states: ${strSlice(lc.terminalStates)},
+        transitions: ${
+            transitions.length > 0
+                ? `&[\n            ${transitions.join(",\n            ")}\n        ]`
+                : "&[]"
+        },
+        wire_statuses: &[${wire.join(", ")}],
+        allow_partial_refund: ${bool(lc.refunds?.partialRefund)},
+        allow_full_refund: ${bool(lc.refunds?.fullRefund)},
+    }`;
+};
+
+const hostedContract = (manifest: ProviderManifest): string => {
+    const h: any = manifest.hosted;
+    const scripts = (h.sdk?.scripts ?? []).map((entry: any) => entry.name);
+    return `HostedContract {
+        hosted_checkout: ${bool(h.hostedCheckout?.supported)},
+        redirect: ${bool(h.redirect?.supported)},
+        embedded: ${bool(h.embedded?.supported)},
+        qr: ${bool(h.qr?.supported)},
+        deep_link: ${bool(h.deepLink?.supported)},
+        push_approval: ${bool(h.pushApproval?.supported)},
+        pay_code: ${bool(h.payCode?.supported)},
+        sdk: ${bool(h.sdk?.supported)},
+        sdk_scripts: ${strSlice(scripts)},
+    }`;
+};
+
+const testingContract = (manifest: ProviderManifest): string => {
+    const testing: any = manifest.testing;
+    const personas = (testing.accounts ?? []).map(
+        (account: any) => `(${q(account.kind ?? "")}, ${q(account.identifier ?? "")})`,
+    );
+    const magic = (testing.magicInputs ?? []).map(
+        (entry: any) => `(${q(entry.input ?? "")}, ${q(entry.inputType ?? "")}, ${q(entry.effect ?? "")})`,
+    );
+    const chaos = (testing.chaosModes ?? []).map((entry: any) => entry.mode);
+    return `TestingContract {
+        personas: &[${personas.join(", ")}],
+        magic_inputs: &[${magic.join(", ")}],
+        chaos_modes: ${strSlice(chaos)},
+    }`;
+};
+
+const examplesContract = (manifest: ProviderManifest): string => {
+    const examples = ((manifest.examples as any) ?? []).map(
+        (entry: any) =>
+            `ExampleSpec { name: ${q(entry.name ?? "")}, kind: ${q(entry.kind ?? "")}, endpoint_id: ${q(entry.endpointId ?? "")}, request_json: ${q(JSON.stringify(entry.request ?? {}))}, response_json: ${q(JSON.stringify(entry.response ?? {}))} }`,
+    );
+    return examples.length > 0
+        ? `&[\n        ${examples.join(",\n        ")}\n    ]`
+        : "&[]";
+};
+
 const provider = (manifest: ProviderManifest): string => {
     const p = manifest.provider as any;
     const amount = manifest.amount.currencyProfile;
@@ -221,6 +302,15 @@ const provider = (manifest: ProviderManifest): string => {
             )
             .join(",\n        ")}
     ],
+    capabilities: CapabilitiesContract {
+        collection_modes: ${strSlice(manifest.capabilities.collectionModes)},
+        operation_flags: ${operationFlags(manifest)},
+        features: ${features(manifest)},
+    },
+    lifecycle: ${lifecycleContract(manifest)},
+    hosted: ${hostedContract(manifest)},
+    testing: ${testingContract(manifest)},
+    examples: ${examplesContract(manifest)},
 }`;
 };
 

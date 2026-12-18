@@ -433,7 +433,7 @@ export const StepStatusRules = dc(
                             </FormField>
                             <FormField label={t("Type")}>
                                 <PgAutocomplete
-                                    items={["CSV", "XLSX", "JSON"]}
+                                    items={["CSV", "JSON"]}
                                     modelValue={props.model.statementMapping.format}
                                     onUpdate:modelValue={(v: any) =>
                                         props.onChange({

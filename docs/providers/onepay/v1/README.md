@@ -25,15 +25,15 @@ This package is the versioned provider contract for **OnePay** (ون باي). It
 | Versioned provider base path | `/providers/onepay/v1` |
 | Blueprint keys | `hybrid-wallet-rails` |
 | Blueprint rail code | `onepay` |
-| Collection modes | `OTP_PULL`, `QR_DISPLAY`, `PAY_CODE`, `HYBRID` |
+| Collection modes | `QR_DISPLAY`, `PAY_CODE`, `OTP_PULL`, `HYBRID` |
 
 ### Collection modes
 
 | Mode | Meaning | Customer action |
 | :--- | :--- | :--- |
-| `OTP_PULL` | Provider sends an SMS OTP; the payer enters it on the checkout page. | Read the OTP on the registered phone and submit it. |
 | `QR_DISPLAY` | Checkout shows an EMVCo-style QR payload for the payer's bank/wallet app. | Scan the QR code with a wallet/bank app. |
 | `PAY_CODE` | Checkout shows a short numeric pay code for the payer's wallet app or SMS/USSD. | Enter/send the pay code in the wallet app. |
+| `OTP_PULL` | Provider sends an SMS OTP; the payer enters it on the checkout page. | Read the OTP on the registered phone and submit it. |
 | `HYBRID` | One provider supports several concrete methods; the payer picks the sub-mode. | Choose OTP, QR, pay-code, push or deep-link method and complete it. |
 
 ### Capability flags
@@ -118,12 +118,13 @@ This package is the versioned provider contract for **OnePay** (ون باي). It
 - [Changelog](changelog.md)
 - [OpenAPI 3.1](openapi.json)
 - [AsyncAPI 3.0](asyncapi.json)
+- [العربية (Arabic)](ar/README.md)
 
 ## Generated outputs
 
 All files in this directory are generated from the manifest. Do not edit them by hand.
 
-- Human manual: [Authentication](authentication.md), [Endpoints](endpoints.md), [Lifecycle & FSM](lifecycle.md), [Webhooks](webhooks.md), [Errors](errors.md), [Testing & chaos](testing.md), [Reconciliation](reconciliation.md), [Examples](examples.md), [Changelog](changelog.md)
+- Human manual: [Authentication](authentication.md), [Endpoints](endpoints.md), [Lifecycle & FSM](lifecycle.md), [Webhooks](webhooks.md), [Errors](errors.md), [Testing & chaos](testing.md), [Reconciliation](reconciliation.md), [Examples](examples.md), [Changelog](changelog.md), [العربية (Arabic)](ar/README.md)
 - Machine-readable: [OpenAPI 3.1](openapi.json), [AsyncAPI 3.0](asyncapi.json)
 - Manifest: [manifest.json](../../../../provider-contracts/onepay/v1/manifest.json)
 

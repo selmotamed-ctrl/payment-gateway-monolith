@@ -14,8 +14,7 @@ use std::time::Instant;
 
 use http::HeaderMap;
 use pg_edge::{
-    cookie_session_decision, require_audience, CookieDecision, EdgeError, SessionChannel,
-    SessionCookieConfig, UploadKind,
+    require_audience, CookieDecision, EdgeError, SessionChannel, SessionCookieConfig, UploadKind,
 };
 use serde_json::{Map, Value};
 
@@ -47,53 +46,87 @@ impl Limiters {
     #[must_use]
     pub fn new(config: &EdgeConfig) -> Self {
         const MAX_KEYS: usize = 20_000;
+        let distributed = pg_redis::DistributedFixedWindow::new(
+            config.redis_url.clone(),
+            config.redis_tls.clone(),
+        );
+        let attach = |limiter: WindowLimiter, namespace: &str| {
+            limiter.with_distributed(distributed.clone(), namespace)
+        };
         Self {
-            auth_ip: WindowLimiter::new(
-                config.auth_rate_limit_window_ms,
-                config.auth_rate_limit_max,
-                MAX_KEYS,
+            auth_ip: attach(
+                WindowLimiter::new(
+                    config.auth_rate_limit_window_ms,
+                    config.auth_rate_limit_max,
+                    MAX_KEYS,
+                ),
+                "merchant:auth-ip",
             ),
-            auth_account: WindowLimiter::new(
-                config.auth_rate_limit_window_ms,
-                config.auth_rate_limit_max,
-                MAX_KEYS,
+            auth_account: attach(
+                WindowLimiter::new(
+                    config.auth_rate_limit_window_ms,
+                    config.auth_rate_limit_max,
+                    MAX_KEYS,
+                ),
+                "merchant:auth-account",
             ),
-            auth_ceiling: WindowLimiter::new(
-                config.auth_rate_limit_window_ms,
-                config.auth_rate_limit_max.saturating_mul(5),
-                MAX_KEYS,
+            auth_ceiling: attach(
+                WindowLimiter::new(
+                    config.auth_rate_limit_window_ms,
+                    config.auth_rate_limit_max.saturating_mul(5),
+                    MAX_KEYS,
+                ),
+                "merchant:auth-ceiling",
             ),
-            api: WindowLimiter::new(
-                config.api_rate_limit_window_ms,
-                config.api_rate_limit_max,
-                MAX_KEYS,
+            api: attach(
+                WindowLimiter::new(
+                    config.api_rate_limit_window_ms,
+                    config.api_rate_limit_max,
+                    MAX_KEYS,
+                ),
+                "merchant:api",
             ),
-            onboarding: WindowLimiter::new(
-                config.api_rate_limit_window_ms,
-                config.api_rate_limit_max,
-                MAX_KEYS,
+            onboarding: attach(
+                WindowLimiter::new(
+                    config.api_rate_limit_window_ms,
+                    config.api_rate_limit_max,
+                    MAX_KEYS,
+                ),
+                "merchant:onboarding",
             ),
-            external_client: WindowLimiter::new(
-                config.external_rate_limit_window_ms,
-                config.external_rate_limit_max.saturating_mul(5),
-                MAX_KEYS,
+            external_client: attach(
+                WindowLimiter::new(
+                    config.external_rate_limit_window_ms,
+                    config.external_rate_limit_max.saturating_mul(5),
+                    MAX_KEYS,
+                ),
+                "merchant:external-client",
             ),
-            external_token: WindowLimiter::new(
-                config.external_rate_limit_window_ms,
-                config.external_rate_limit_max,
-                MAX_KEYS,
+            external_token: attach(
+                WindowLimiter::new(
+                    config.external_rate_limit_window_ms,
+                    config.external_rate_limit_max,
+                    MAX_KEYS,
+                ),
+                "merchant:external-token",
             ),
-            upload: WindowLimiter::new(
-                config.api_rate_limit_window_ms,
-                config.upload_rate_limit_max,
-                MAX_KEYS,
+            upload: attach(
+                WindowLimiter::new(
+                    config.api_rate_limit_window_ms,
+                    config.upload_rate_limit_max,
+                    MAX_KEYS,
+                ),
+                "merchant:upload",
             ),
             // Signed asset downloads are unauthenticated: one address may fetch at the ordinary
             // portal request budget.
-            signed_download: WindowLimiter::new(
-                config.api_rate_limit_window_ms,
-                config.api_rate_limit_max,
-                MAX_KEYS,
+            signed_download: attach(
+                WindowLimiter::new(
+                    config.api_rate_limit_window_ms,
+                    config.api_rate_limit_max,
+                    MAX_KEYS,
+                ),
+                "merchant:signed-download",
             ),
         }
     }
@@ -249,7 +282,7 @@ impl AppState {
             .filter(|value| !value.is_empty());
         let cookie = header_value(headers, "cookie");
         let csrf = header_value(headers, "x-pg-csrf");
-        let decision = cookie_session_decision(
+        let decision = pg_edge::cookie_session_decision_bound(
             self.config.session_cookie_mode,
             raw.as_deref(),
             method,
@@ -272,7 +305,7 @@ impl AppState {
 
     /// The pre-multipart upload gate of the HTTP layer: the per-address budget, a plausible live
     /// merchant session and the declared length are checked before a single byte is buffered.
-    pub fn preflight_upload(
+    pub async fn preflight_upload(
         &self,
         headers: &HeaderMap,
         client_ip: &str,
@@ -283,7 +316,8 @@ impl AppState {
         let hit = self
             .limiters
             .upload
-            .hit(&rate_limit_key(client_ip, &["upload"]));
+            .hit_async(&rate_limit_key(client_ip, &["upload"]))
+            .await;
         if !hit.allowed {
             return Err(rate_limited(
                 hit,
@@ -435,7 +469,7 @@ pub struct Prepared {
     pub content_type: Option<String>,
     pub content_length: Option<u64>,
     pub upload_admitted: bool,
-    pub undo: Vec<(UndoBucket, String)>,
+    pub undo: Vec<(UndoBucket, String, bool)>,
 }
 
 impl Prepared {
@@ -523,13 +557,13 @@ fn account_key(body: &Value) -> Option<(bool, String)> {
 
 /// Match the route, read/validate the body policy, run cookie/CSRF/audience and the group
 /// limiters. A refusal is a complete response (no body side effects).
-pub fn prepare(app: &AppState, req: &IncomingRequest) -> Result<Prepared, EdgeResponse> {
-    prepare_with_request_id(app, req, None)
+pub async fn prepare(app: &AppState, req: &IncomingRequest) -> Result<Prepared, EdgeResponse> {
+    prepare_with_request_id(app, req, None).await
 }
 
 /// [`prepare`] with an already resolved request id (the HTTP shell echoes the same id it
 /// forwards, so an absent caller header must not produce two different UUIDs).
-fn prepare_with_request_id(
+async fn prepare_with_request_id(
     app: &AppState,
     req: &IncomingRequest,
     request_id: Option<String>,
@@ -570,7 +604,7 @@ fn prepare_with_request_id(
         .effective_authorization(&req.method, &req.path, &req.headers)
         .map_err(|error| EdgeResponse::from_error(&error))?;
 
-    let mut undo: Vec<(UndoBucket, String)> = Vec::new();
+    let mut undo: Vec<(UndoBucket, String, bool)> = Vec::new();
     // `cookieSession` / `requireMerchantAudience` run for the whole `/api/v1` router.
     if req.path.starts_with("/api/v1") {
         match route.group {
@@ -579,7 +613,11 @@ fn prepare_with_request_id(
                 // `GET /auth/me` is an authenticated session read made on every page load, not a
                 // credential attempt: it shares the portal limiter instead of the login limiter
                 // (10 per 15 minutes per address would sign out every user behind one address).
-                let hit = app.limiters.api.hit(&rate_limit_key(&client_ip, &[]));
+                let hit = app
+                    .limiters
+                    .api
+                    .hit_async(&rate_limit_key(&client_ip, &[]))
+                    .await;
                 if !hit.allowed {
                     return Err(rate_limited(
                         hit,
@@ -592,7 +630,11 @@ fn prepare_with_request_id(
             RouteGroup::Auth => {
                 // Logout is deliberately outside the login limiter.
                 if !matches!(route.action, Action::Logout) {
-                    let ip_hit = app.limiters.auth_ip.hit(&rate_limit_key(&client_ip, &[]));
+                    let ip_hit = app
+                        .limiters
+                        .auth_ip
+                        .hit_async(&rate_limit_key(&client_ip, &[]))
+                        .await;
                     if !ip_hit.allowed {
                         return Err(rate_limited(
                             ip_hit,
@@ -612,7 +654,8 @@ fn prepare_with_request_id(
                                     Some(format!("account-ceiling:{digest}")),
                                 )
                             };
-                            let account_hit = app.limiters.auth_account.hit(&address_key);
+                            let account_hit =
+                                app.limiters.auth_account.hit_async(&address_key).await;
                             if !account_hit.allowed {
                                 return Err(rate_limited(
                                     account_hit,
@@ -621,9 +664,10 @@ fn prepare_with_request_id(
                                     "Too many authentication attempts, please retry later",
                                 ));
                             }
-                            undo.push((UndoBucket::Account, address_key));
+                            undo.push((UndoBucket::Account, address_key, account_hit.shared));
                             if let Some(ceiling_key) = ceiling_key {
-                                let ceiling_hit = app.limiters.auth_ceiling.hit(&ceiling_key);
+                                let ceiling_hit =
+                                    app.limiters.auth_ceiling.hit_async(&ceiling_key).await;
                                 if !ceiling_hit.allowed {
                                     return Err(rate_limited(
                                         ceiling_hit,
@@ -632,7 +676,7 @@ fn prepare_with_request_id(
                                         "Too many authentication attempts, please retry later",
                                     ));
                                 }
-                                undo.push((UndoBucket::Ceiling, ceiling_key));
+                                undo.push((UndoBucket::Ceiling, ceiling_key, ceiling_hit.shared));
                             }
                         }
                     }
@@ -642,7 +686,8 @@ fn prepare_with_request_id(
                 let hit = app
                     .limiters
                     .onboarding
-                    .hit(&rate_limit_key(&client_ip, &[]));
+                    .hit_async(&rate_limit_key(&client_ip, &[]))
+                    .await;
                 if !hit.allowed {
                     return Err(rate_limited(
                         hit,
@@ -656,7 +701,11 @@ fn prepare_with_request_id(
                 }
             }
             RouteGroup::Protected => {
-                let hit = app.limiters.api.hit(&rate_limit_key(&client_ip, &[]));
+                let hit = app
+                    .limiters
+                    .api
+                    .hit_async(&rate_limit_key(&client_ip, &[]))
+                    .await;
                 if !hit.allowed {
                     return Err(rate_limited(
                         hit,
@@ -670,7 +719,8 @@ fn prepare_with_request_id(
                 let client_hit = app
                     .limiters
                     .external_client
-                    .hit(&rate_limit_key(&client_ip, &[]));
+                    .hit_async(&rate_limit_key(&client_ip, &[]))
+                    .await;
                 if !client_hit.allowed {
                     return Err(rate_limited(
                         client_hit,
@@ -689,7 +739,8 @@ fn prepare_with_request_id(
                 let token_hit = app
                     .limiters
                     .external_token
-                    .hit(&rate_limit_key(&client_ip, &[&digest_key_part(token)]));
+                    .hit_async(&rate_limit_key(&client_ip, &[&digest_key_part(token)]))
+                    .await;
                 if !token_hit.allowed {
                     return Err(rate_limited(
                         token_hit,
@@ -732,7 +783,7 @@ pub async fn serve_with_request_id(
     req: IncomingRequest,
     request_id: Option<String>,
 ) -> EdgeResponse {
-    let prepared = match prepare_with_request_id(app, &req, request_id) {
+    let prepared = match prepare_with_request_id(app, &req, request_id).await {
         Ok(prepared) => prepared,
         Err(mut response) => {
             response.finalize(&app.config.cors, req.origin().as_deref());
@@ -741,10 +792,10 @@ pub async fn serve_with_request_id(
     };
     let mut response = execute(app, &prepared, &req).await;
     if response.status < 400 {
-        for (bucket, key) in &prepared.undo {
+        for (bucket, key, shared) in &prepared.undo {
             match bucket {
-                UndoBucket::Account => app.limiters.auth_account.undo(key),
-                UndoBucket::Ceiling => app.limiters.auth_ceiling.undo(key),
+                UndoBucket::Account => app.limiters.auth_account.undo_async(key, *shared).await,
+                UndoBucket::Ceiling => app.limiters.auth_ceiling.undo_async(key, *shared).await,
             }
         }
     }
@@ -869,11 +920,12 @@ mod tests {
             .encode(serde_json::to_vec(&value).expect("json"))
     }
 
-    #[test]
-    fn a_pre_resolved_request_id_is_used_for_the_forwarded_call() {
+    #[tokio::test]
+    async fn a_pre_resolved_request_id_is_used_for_the_forwarded_call() {
         let (app, _core) = state();
         let request = IncomingRequest::synthetic("GET", "/health");
         let prepared = prepare_with_request_id(&app, &request, Some("req-fixed".to_owned()))
+            .await
             .expect("prepared");
         assert_eq!(prepared.request_id, "req-fixed");
     }

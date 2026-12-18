@@ -3,8 +3,8 @@ id: deploy.engine-audit
 title: Deployment Engine Audit and Optimization
 status: partial
 confidence: medium
-last_verified: 2026-12-17
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-18
+verified_against: round3-remediation-2026-12-18
 code:
   - backend-rs/bins/pgctl/src/**
   - backend-rs/bins/pgctl/src/attestation.rs
@@ -50,7 +50,7 @@ tests:
   - tests/unit/ci-content-playwright-gates.test.ts
 gaps:
   - **Provider redesign + audit closure (2026-12-17) implemented in the engine:** `testing_server`/`allow_official_sandbox_on_live` config + validation + Ed25519 attestation lifecycle with config fingerprint, key ids and rotation-overlap public keys + runtime expiry recheck; shared `pg-provider-policy`/`core_provider_policy` env rendering (Live core receives no Fake Rails credentials; Sandbox core receives scoped env); mandatory Fake Rails/Sandbox validation+planning (dedicated Sandbox host without role), production Fake Rails hardening/secrets/allowlist/SQLite refusal, dedicated Fake Rails PostgreSQL store/provisioning; strict verify (Live/Sandbox/Fake Rails `/ready`, control auth, DB plane flags, seed presence); Nginx/firewall/PKI/storage/verification updates; semantic `pgctl sandbox sync` excluding immutable `gateways`; D-27 per-plane vault/KEK/backup env wiring; provider-aware 20-family Sandbox seed in `pgctl up` and launchers.
-  - **Residuals:** no live multi-host fresh/update deploy of the full stage (including the Fake Rails PG store and 20-family Sandbox seed); no live attested testing-server/forged-attestation external run (`BLOCKED_EXTERNAL`); pre-schema-52 vault on-disk layout requires documented rebuild/copy and a live two-host vault drill is unrecorded; external database policy convergence is refused (managed databases only). Per-plane client certs/KEK keyrings, introspection rendering, persistent RSA webhook key and Fake Rails DB pre-wipe coverage are implemented and unit/integration tested.
+  - **Residuals:** no live multi-host fresh/update deploy of the full stage (including the Fake Rails PG store and 20-family Sandbox seed); no live attested testing-server/forged-attestation external run (`BLOCKED_EXTERNAL`); pre-schema-52 vault on-disk layout requires documented rebuild/copy and a live two-host vault drill is unrecorded. External PostgreSQL policy convergence now runs `core-rs migrate plane-policy` through the owner connection and fails closed when the owner DSN is absent. Per-plane client certs/KEK keyrings, introspection rendering, persistent RSA webhook key and Fake Rails DB pre-wipe coverage are implemented and unit/integration tested.
   - The cross-module TLS path contract is not yet enforced by a preflight lint; Redis was fixed, other materials may still drift.
   - Multi-host audit/log authentication now admits the shared-primary owner/writer roles; dedicated writer leaves and per-connection `verify-full` are not wired.
   - Remote Fake Rails is served through an internal-TLS Nginx `/control` vhost with a required client certificate; the synthetic seeder remains co-located-only.

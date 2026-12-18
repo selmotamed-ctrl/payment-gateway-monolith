@@ -25,14 +25,14 @@ This package is the versioned provider contract for **Moamalat NPG** (معامل
 | Versioned provider base path | `/providers/moamalat/v1` |
 | Blueprint keys | `moamalat-lightbox` |
 | Blueprint rail code | `moamalat_card` |
-| Collection modes | `REDIRECT`, `EMBEDDED` |
+| Collection modes | `EMBEDDED`, `REDIRECT` |
 
 ### Collection modes
 
 | Mode | Meaning | Customer action |
 | :--- | :--- | :--- |
-| `REDIRECT` | Payer is redirected to the provider hosted checkout page and returns to the merchant. | Complete payment on the provider's hosted page. |
 | `EMBEDDED` | Provider widget/lightbox/iframe opens over the checkout page; card data stays in the provider frame. | Enter card details in the embedded provider frame. |
+| `REDIRECT` | Payer is redirected to the provider hosted checkout page and returns to the merchant. | Complete payment on the provider's hosted page. |
 
 ### Capability flags
 
@@ -116,12 +116,13 @@ This package is the versioned provider contract for **Moamalat NPG** (معامل
 - [Changelog](changelog.md)
 - [OpenAPI 3.1](openapi.json)
 - [AsyncAPI 3.0](asyncapi.json)
+- [العربية (Arabic)](ar/README.md)
 
 ## Generated outputs
 
 All files in this directory are generated from the manifest. Do not edit them by hand.
 
-- Human manual: [Authentication](authentication.md), [Endpoints](endpoints.md), [Lifecycle & FSM](lifecycle.md), [Webhooks](webhooks.md), [Errors](errors.md), [Testing & chaos](testing.md), [Reconciliation](reconciliation.md), [Examples](examples.md), [Changelog](changelog.md)
+- Human manual: [Authentication](authentication.md), [Endpoints](endpoints.md), [Lifecycle & FSM](lifecycle.md), [Webhooks](webhooks.md), [Errors](errors.md), [Testing & chaos](testing.md), [Reconciliation](reconciliation.md), [Examples](examples.md), [Changelog](changelog.md), [العربية (Arabic)](ar/README.md)
 - Machine-readable: [OpenAPI 3.1](openapi.json), [AsyncAPI 3.0](asyncapi.json)
 - Manifest: [manifest.json](../../../../provider-contracts/moamalat/v1/manifest.json)
 

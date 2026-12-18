@@ -26,6 +26,7 @@ use crate::db::{
 };
 use crate::error::{ApiError, ApiResult};
 use crate::money::{lyd, mask_customer, micros};
+use crate::refunds::{RefundRequestIdentity, RefundScope, StoredRefund};
 use crate::state::AppState;
 use crate::webhook::DispatchInput;
 use crate::webhook::WebhookBehavior;
@@ -356,7 +357,8 @@ fn handler_operation(handler: Handler) -> Option<crate::lifecycle::Operation> {
         Handler::Cancel => Some(Operation::Cancel),
         Handler::Void => Some(Operation::Void),
         Handler::Capture => Some(Operation::Capture),
-        Handler::Refund | Handler::Reversal => Some(Operation::Refund),
+        Handler::Refund => Some(Operation::Refund),
+        Handler::Reversal => Some(Operation::Reversal),
         Handler::Inquiry => Some(Operation::Inquiry),
         Handler::Token
         | Handler::LedgerExport
@@ -1565,10 +1567,15 @@ struct RailContext<'a> {
     reference: String,
     mode: String,
     webhook_extra: Map<String, Value>,
+    /// Authoritative signing credential key id resolved before any write transaction.
+    webhook_signing_key_id: Option<String>,
     pre_settled_amount_lyd: Option<String>,
     otp_failures: u32,
     fault: Option<crate::chaos::ChaosDecision>,
     started_at: Instant,
+    /// Durable refund identity computed by the refund handler and committed atomically with the
+    /// transaction update/account effect/webhooks.
+    refund_scope: Option<RefundScope>,
 }
 
 impl RailContext<'_> {
@@ -1642,6 +1649,10 @@ impl RailContext<'_> {
                 .unwrap_or_else(|| self.transaction.normalized_amount_lyd.clone())),
         );
         let transaction = self.transaction.clone();
+        let signer = match self.webhook_signing_key_id.as_deref() {
+            Some(key_id) => crate::webhook::WebhookSigner::KeyId(key_id),
+            None => crate::webhook::WebhookSigner::Legacy,
+        };
         self.state.webhooks.prepare_dispatch(&DispatchInput {
             transaction: &transaction,
             event,
@@ -1660,6 +1671,7 @@ impl RailContext<'_> {
                     .corrupt_signature_chance_percent,
             },
             headers: BTreeMap::new(),
+            signer,
         })
     }
 }
@@ -1940,7 +1952,6 @@ fn broadcast_rail_event(
             "ourReference": context.transaction.our_reference,
             "providerReference": context.transaction.provider_reference,
             "amount": context.transaction.normalized_amount_lyd,
-            "expectedOtp": context.transaction.expected_otp,
             "fault": context.fault.as_ref().map(|fault| fault.failure_mode.as_str()),
             "durationMs": duration_ms,
         }),
@@ -1951,6 +1962,7 @@ fn apply_patch_conn(
     connection: &crate::sql_compat::Connection,
     transaction_id: &str,
     expected_status: Option<&str>,
+    expected_settled: Option<&str>,
     patch: &[(&str, Value)],
 ) -> ApiResult<()> {
     if patch.is_empty() {
@@ -1960,15 +1972,46 @@ fn apply_patch_conn(
         if let Some((_, Value::String(new_status))) =
             patch.iter().rev().find(|(name, _)| *name == "status")
         {
-            let changed = connection.execute(
-                "UPDATE fake_transactions SET status = ?, updated_at = ? WHERE id = ? AND status = ?",
-                crate::params![
-                    new_status.clone(),
-                    now_iso(),
-                    transaction_id.to_owned(),
-                    expected.to_owned()
-                ],
-            )?;
+            let includes_settled = patch.iter().any(|(name, _)| *name == "settled_amount_lyd");
+            let changed = if includes_settled {
+                if let Some(expected_settled) = expected_settled {
+                    connection.execute(
+                        "UPDATE fake_transactions
+                            SET status = ?, updated_at = ?
+                          WHERE id = ? AND status = ?
+                            AND settled_amount_lyd IS NOT DISTINCT FROM CAST(? AS NUMERIC)",
+                        crate::params![
+                            new_status.clone(),
+                            now_iso(),
+                            transaction_id.to_owned(),
+                            expected.to_owned(),
+                            expected_settled.to_owned()
+                        ],
+                    )?
+                } else {
+                    connection.execute(
+                        "UPDATE fake_transactions
+                            SET status = ?, updated_at = ?
+                          WHERE id = ? AND status = ? AND settled_amount_lyd IS NULL",
+                        crate::params![
+                            new_status.clone(),
+                            now_iso(),
+                            transaction_id.to_owned(),
+                            expected.to_owned()
+                        ],
+                    )?
+                }
+            } else {
+                connection.execute(
+                    "UPDATE fake_transactions SET status = ?, updated_at = ? WHERE id = ? AND status = ?",
+                    crate::params![
+                        new_status.clone(),
+                        now_iso(),
+                        transaction_id.to_owned(),
+                        expected.to_owned()
+                    ],
+                )?
+            };
             if changed != 1 {
                 return Err(ApiError::new(
                     409,
@@ -2016,7 +2059,8 @@ fn fault_state_allowed(handler: Handler, status: &str) -> bool {
         | Handler::LedgerExport
         | Handler::CredentialCheck
         | Handler::PreInitiate => false,
-        Handler::Refund | Handler::Reversal => crate::lifecycle::is_refundable_status(status),
+        Handler::Refund => crate::lifecycle::is_refundable_status(status),
+        Handler::Reversal => crate::lifecycle::is_reversible_status(status),
         Handler::Cancel
         | Handler::Void
         | Handler::OtpConfirm
@@ -2047,6 +2091,11 @@ fn commit_action_conn(
         patch,
         webhook_event,
     } = action;
+    if let Some(scope) = &context.refund_scope {
+        if let Some(stored) = scope.replay(connection)? {
+            return Ok((stored_refund_response(stored)?, None, Vec::new()));
+        }
+    }
     let prepared_deliveries = match webhook_event {
         Some(event) => context.prepare_success_webhook(event)?,
         None => Vec::new(),
@@ -2067,15 +2116,78 @@ fn commit_action_conn(
         connection,
         &context.transaction.id,
         Some(expected_status),
+        context.pre_settled_amount_lyd.as_deref(),
         &patch,
     )?;
     apply_account_effect_conn(connection, today, &context.transaction.id, &effect)?;
+    persist_completed_refund(
+        connection,
+        context.refund_scope.as_ref(),
+        &response,
+        &context.transaction.status,
+    )?;
     if !prepared_deliveries.is_empty() {
         crate::webhook::WebhookService::insert_deliveries_conn(connection, &prepared_deliveries)?;
     }
     let event_id =
         insert_step_event_for_context(connection, context, audit, &response, duration_ms);
     Ok((response, event_id, prepared_deliveries))
+}
+
+/// Rebuilds the stored provider response for a durable refund replay.
+fn stored_refund_response(stored: StoredRefund) -> ApiResult<RailResponse> {
+    let body: Value = serde_json::from_str(&stored.response_json).map_err(|error| {
+        ApiError::new(
+            500,
+            "REFUND_RECORD_CORRUPT",
+            format!("The persisted refund response is corrupt: {error}"),
+        )
+    })?;
+    let status = u16::try_from(stored.response_status).unwrap_or(200);
+    Ok(RailResponse::json(status, body))
+}
+
+/// Persists a completed refund (and only a successful refund action carrying a provider
+/// reference) inside the caller's transaction.
+fn persist_completed_refund(
+    connection: &crate::sql_compat::Connection,
+    scope: Option<&RefundScope>,
+    response: &RailResponse,
+    fallback_status: &str,
+) -> ApiResult<()> {
+    let Some(scope) = scope else {
+        return Ok(());
+    };
+    if response.status != 200 {
+        return Ok(());
+    }
+    let Some(provider_ref) = response
+        .body
+        .get("provider_refund_ref")
+        .and_then(Value::as_str)
+    else {
+        return Ok(());
+    };
+    let amount = response
+        .body
+        .get("refunded_amount")
+        .or_else(|| response.body.get("amount"))
+        .and_then(Value::as_str)
+        .unwrap_or("0.0000");
+    let status = response
+        .body
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or(fallback_status);
+    let response_json = response.body_text();
+    scope.persist(
+        connection,
+        provider_ref,
+        amount,
+        status,
+        i64::from(response.status),
+        &response_json,
+    )
 }
 
 async fn commit_rail_outcome(
@@ -2149,18 +2261,34 @@ async fn commit_rail_outcome(
         .map(|fault| fault.failure_mode.as_str());
     let patch_owned: Vec<(&'static str, Value)> = patch;
     let expected_status = expected_status.to_owned();
+    let refund_scope = context.refund_scope.clone();
+    let response_for_refund = response.clone();
+    let transaction_status = context.transaction.status.clone();
+    let expected_settled = context.pre_settled_amount_lyd.clone();
 
-    let (event_id, deliveries) = context
+    let (replayed, event_id, deliveries) = context
         .state
         .db
         .transaction_async(move |connection| {
+            if let Some(scope) = &refund_scope {
+                if let Some(stored) = scope.replay(connection)? {
+                    return Ok((Some(stored), None, Vec::new()));
+                }
+            }
             apply_patch_conn(
                 connection,
                 &tx_id,
                 Some(expected_status.as_str()),
+                expected_settled.as_deref(),
                 &patch_owned,
             )?;
             apply_account_effect_conn(connection, &today, &tx_id, &effect)?;
+            persist_completed_refund(
+                connection,
+                refund_scope.as_ref(),
+                &response_for_refund,
+                &transaction_status,
+            )?;
             if !prepared_deliveries.is_empty() {
                 crate::webhook::WebhookService::insert_deliveries_conn(
                     connection,
@@ -2188,10 +2316,13 @@ async fn commit_rail_outcome(
                 )
                 .ok()
             };
-            Ok((event_id, prepared_deliveries))
+            Ok((None, event_id, prepared_deliveries))
         })
         .await?;
 
+    if let Some(stored) = replayed {
+        return stored_refund_response(stored);
+    }
     if !deliveries.is_empty() {
         context.state.webhooks.finalize_dispatch(&deliveries);
     }
@@ -2289,17 +2420,13 @@ fn build_new_transaction(
             .filter(char::is_ascii_alphanumeric)
             .collect::<String>(),
     );
+    // Use the random UUIDv7 tail, never the timestamp-prefixed leading characters: several
+    // payments in the same millisecond would otherwise receive identical network references.
+    let compact_suffix: String = suffix.chars().filter(|ch| *ch != '-').collect();
+    let random_tail = &compact_suffix[compact_suffix.len().saturating_sub(12)..];
     let network_reference =
         if ["moamalat", "ly_pay", "onepay", "mpgs"].contains(&descriptor.rail_code) {
-            Some(format!(
-                "NET-{}",
-                suffix
-                    .replace('-', "")
-                    .chars()
-                    .take(10)
-                    .collect::<String>()
-                    .to_ascii_uppercase()
-            ))
+            Some(format!("NET-{}", random_tail.to_ascii_uppercase()))
         } else {
             None
         };
@@ -2497,6 +2624,7 @@ fn build_rail_context<'a>(
     phase: FailPhase,
     fault: Option<crate::chaos::ChaosDecision>,
     started_at: Instant,
+    webhook_signing_key_id: Option<String>,
 ) -> RailContext<'a> {
     let pre_settled_amount_lyd = transaction.settled_amount_lyd.clone();
     let mut context = RailContext {
@@ -2510,10 +2638,12 @@ fn build_rail_context<'a>(
         reference: String::new(),
         mode: String::new(),
         webhook_extra: Map::new(),
+        webhook_signing_key_id,
         pre_settled_amount_lyd,
         otp_failures: 0,
         fault,
         started_at,
+        refund_scope: None,
     };
     context
         .reference
@@ -2814,6 +2944,23 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                 ),
             )
         })?;
+        // Durable refund replay is checked before lifecycle validation so a retry after a full
+        // refund reaches the stored success response even though the transaction is terminal.
+        if matches!(route_handler, Handler::Refund) && state.tx_store.is_none() {
+            let identity = refund_request_identity(request)?;
+            let stored = state.db.with(|connection| {
+                crate::refunds::replay_or_conflict_conn(
+                    connection,
+                    &tx.execution_plane,
+                    descriptor.gateway_code,
+                    &tx.id,
+                    &identity,
+                )
+            })?;
+            if let Some(stored) = stored {
+                return stored_refund_response(stored);
+            }
+        }
         if let Some(operation) = handler_operation(route_handler) {
             let allow_inquiry_fallback = matches!(
                 route_handler,
@@ -2853,6 +3000,15 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
         } else {
             None
         };
+        let webhook_signing_key_id = crate::provider_auth::resolve_signing_key_id_db(
+            &state.db,
+            &tx.gateway_code,
+            &tx.rail_code,
+            &tx.execution_plane,
+            tx.merchant_id.as_deref(),
+        )
+        .ok()
+        .flatten();
         let mut context = build_rail_context(
             state,
             request,
@@ -2862,6 +3018,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
             route_phase,
             fault,
             started_at,
+            webhook_signing_key_id,
         );
         context.otp_failures = prior_otp_failures;
         let delay = latency_for(
@@ -2999,16 +3156,32 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                             &outcome_status,
                             &patch,
                         );
-                        let (event_id, deliveries) = state
+                        let refund_scope = context.refund_scope.clone();
+                        let response_for_refund = response.clone();
+                        let transaction_status = context.transaction.status.clone();
+                        let expected_settled = context.pre_settled_amount_lyd.clone();
+                        let (replayed, event_id, deliveries) = state
                             .db
                             .transaction_async(move |connection| {
+                                if let Some(scope) = &refund_scope {
+                                    if let Some(stored) = scope.replay(connection)? {
+                                        return Ok((Some(stored), None, Vec::new()));
+                                    }
+                                }
                                 apply_patch_conn(
                                     connection,
                                     &tx_id,
                                     Some(expected_status.as_str()),
+                                    expected_settled.as_deref(),
                                     &patch,
                                 )?;
                                 apply_account_effect_conn(connection, &today, &tx_id, &effect)?;
+                                persist_completed_refund(
+                                    connection,
+                                    refund_scope.as_ref(),
+                                    &response_for_refund,
+                                    &transaction_status,
+                                )?;
                                 if !prepared_deliveries.is_empty() {
                                     crate::webhook::WebhookService::insert_deliveries_conn(
                                         connection,
@@ -3036,9 +3209,13 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                                     )
                                     .ok()
                                 };
-                                Ok((event_id, prepared_deliveries))
+                                Ok((None, event_id, prepared_deliveries))
                             })
                             .await?;
+                        let response = match replayed {
+                            Some(stored) => stored_refund_response(stored)?,
+                            None => response,
+                        };
                         CoalescedStep::Done {
                             transaction: context.transaction,
                             fault: context.fault,
@@ -3135,6 +3312,15 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
         } else {
             None
         };
+        let webhook_signing_key_id = crate::provider_auth::resolve_signing_key_id_db(
+            &state.db,
+            &tx.gateway_code,
+            &tx.rail_code,
+            &tx.execution_plane,
+            tx.merchant_id.as_deref(),
+        )
+        .ok()
+        .flatten();
         let mut context = build_rail_context(
             state,
             request,
@@ -3144,6 +3330,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
             route_phase,
             fault,
             started_at,
+            webhook_signing_key_id,
         );
         context.otp_failures = prior_otp_failures;
 
@@ -3348,6 +3535,15 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                 } else {
                     None
                 };
+                let webhook_signing_key_id = crate::provider_auth::resolve_signing_key_id_conn(
+                    connection,
+                    &tx.gateway_code,
+                    &tx.rail_code,
+                    &tx.execution_plane,
+                    tx.merchant_id.as_deref(),
+                )
+                .ok()
+                .flatten();
                 let mut context = build_rail_context(
                     &state_owned,
                     &request_owned,
@@ -3357,6 +3553,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                     route_phase,
                     fault,
                     started_at,
+                    webhook_signing_key_id,
                 );
                 context.otp_failures = prior_otp_failures;
 
@@ -3489,6 +3686,15 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                 }
             }
             if !response.abort {
+                let webhook_signing_key_id = crate::provider_auth::resolve_signing_key_id_db(
+                    &state.db,
+                    &transaction.gateway_code,
+                    &transaction.rail_code,
+                    &transaction.execution_plane,
+                    transaction.merchant_id.as_deref(),
+                )
+                .ok()
+                .flatten();
                 let context = build_rail_context(
                     state,
                     request,
@@ -3498,6 +3704,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                     route.phase,
                     fault,
                     started_at,
+                    webhook_signing_key_id,
                 );
                 broadcast_rail_event(&context, &response, event_id, duration_ms);
             }
@@ -3509,6 +3716,15 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
             delay,
             otp_failures,
         } => {
+            let webhook_signing_key_id = crate::provider_auth::resolve_signing_key_id_db(
+                &state.db,
+                &transaction.gateway_code,
+                &transaction.rail_code,
+                &transaction.execution_plane,
+                transaction.merchant_id.as_deref(),
+            )
+            .ok()
+            .flatten();
             let mut context = build_rail_context(
                 state,
                 request,
@@ -3518,6 +3734,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                 route.phase,
                 fault,
                 started_at,
+                webhook_signing_key_id,
             );
             context.otp_failures = otp_failures;
             if delay > 0 {
@@ -4010,6 +4227,42 @@ fn parse_ledger_amount(contract: &'static ProviderContract, raw: &str) -> Option
     strict_positive_micros(raw)
 }
 
+/// Computes the canonical durable refund identity. The core sends `adjustment_id` and the same
+/// value in `Idempotency-Key`; either one (when equal) identifies the same logical refund, so a
+/// retry that drops one of them still replays the stored response. Conflicting values are
+/// rejected rather than silently choosing one.
+fn refund_request_identity(request: &RailRequest) -> ApiResult<RefundRequestIdentity> {
+    let adjustment = deep_find(&request.body, &["adjustment_id", "adjustmentId"], 0)
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let header = request
+        .header(crate::idempotency::HEADER)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let value = match (&adjustment, &header) {
+        (Some(left), Some(right)) if left != right => {
+            return Err(ApiError::new(
+                409,
+                "IDEMPOTENCY_CONFLICT",
+                "adjustment_id and Idempotency-Key disagree for the same refund request",
+            ));
+        }
+        (Some(value), _) | (_, Some(value)) => value.clone(),
+        (None, None) => format!("auto-{}", uuid::Uuid::new_v4().simple()),
+    };
+    let query_material = serde_json::to_string(&request.query).unwrap_or_default();
+    let fingerprint_material = format!(
+        "{} {} {} {}",
+        request.method, request.path, query_material, request.raw_body
+    );
+    Ok(RefundRequestIdentity::new(
+        "refund",
+        &value,
+        &fingerprint_material,
+    ))
+}
+
 fn refund(context: &mut RailContext<'_>) -> RailAction {
     let remaining_str = context
         .pre_settled_amount_lyd
@@ -4089,10 +4342,37 @@ fn refund(context: &mut RailContext<'_>) -> RailAction {
     let status = crate::lifecycle::refund_result_status(next_remaining).to_owned();
     let next_remaining_lyd = lyd(next_remaining);
     let refunded_lyd = lyd(requested);
+    // Durable idempotency identity (canonical adjustment_id / Idempotency-Key value).
+    let request_identity = match refund_request_identity(context.request) {
+        Ok(identity) => identity,
+        Err(error) => {
+            return RailAction {
+                response: RailResponse::json(
+                    error.status,
+                    json!({"code": error.code, "message": error.message}),
+                ),
+                patch: Vec::new(),
+                webhook_event: None,
+            };
+        }
+    };
+    context.refund_scope = Some(RefundScope {
+        transaction_id: context.transaction.id.clone(),
+        execution_plane: context.transaction.execution_plane.clone(),
+        gateway_code: context.descriptor.gateway_code.to_owned(),
+        rail_code: context.descriptor.rail_code.to_owned(),
+        our_reference: context.transaction.our_reference.clone(),
+        provider_reference: context.transaction.provider_reference.clone(),
+        currency: context.transaction.currency.clone(),
+        request: request_identity,
+    });
+    // Provider references use the random v4 tail; the durable row + unique constraint guarantee
+    // uniqueness across retries, restarts and partial-refund slots.
+    let random_suffix = uuid::Uuid::new_v4().simple().to_string();
     let provider_refund_ref = format!(
         "RF-{}-{}",
         context.transaction.provider_reference,
-        uuid_v7().chars().take(8).collect::<String>()
+        &random_suffix[..12]
     );
     context.transaction.status = status.clone();
     context.transaction.settled_amount_lyd = Some(next_remaining_lyd.clone());
@@ -4133,6 +4413,21 @@ fn refund(context: &mut RailContext<'_>) -> RailAction {
 
 fn reversal(context: &mut RailContext<'_>) -> RailAction {
     if explicit_action(context).as_deref() == Some("DISPUTE") {
+        if crate::lifecycle::is_disputed_status(&context.transaction.status) {
+            return RailAction {
+                response: RailResponse::json(
+                    409,
+                    json!({
+                        "code": "DISPUTE_ALREADY_OPEN",
+                        "message": "A dispute is already open for this payment",
+                        "status": "DISPUTED",
+                        "success": false,
+                    }),
+                ),
+                patch: Vec::new(),
+                webhook_event: None,
+            };
+        }
         context.transaction.status = "DISPUTED".to_owned();
         return RailAction {
             response: RailResponse::json(
@@ -4156,16 +4451,86 @@ fn reversal(context: &mut RailContext<'_>) -> RailAction {
         .clone()
         .or_else(|| context.transaction.settled_amount_lyd.clone())
         .unwrap_or_else(|| context.transaction.normalized_amount_lyd.clone());
-    let reversed_micros = micros(&previous);
-    let reversed_lyd = lyd(reversed_micros);
-    context.transaction.status = "CHARGEBACK_REVERSED".to_owned();
-    context.transaction.settled_amount_lyd = Some("0.0000".to_owned());
+    let previous_micros = micros(&previous);
+    if previous_micros <= 0 {
+        return RailAction {
+            response: RailResponse::json(
+                409,
+                json!({
+                    "code": "NOT_REVERSIBLE",
+                    "reference": context.reference,
+                    "status": context.transaction.status,
+                    "success": false,
+                    "message": "The transaction has nothing left to reverse",
+                }),
+            ),
+            patch: Vec::new(),
+            webhook_event: None,
+        };
+    }
+    let contract = provider_contract(context.descriptor);
+    let requested_raw = deep_find(
+        &context.body,
+        &["amount", "Amount", "reversal_amount", "reversalAmount"],
+        0,
+    );
+    let requested = match requested_raw {
+        Some(raw) => match parse_ledger_amount(contract, &raw) {
+            Some(value) if value > 0 => value,
+            _ => {
+                return RailAction {
+                    response: RailResponse::json(
+                        400,
+                        json!({
+                            "code": "AMOUNT_INVALID",
+                            "message": "Reversal amount must be a positive decimal with at most 4 decimals",
+                        }),
+                    ),
+                    patch: Vec::new(),
+                    webhook_event: None,
+                }
+            }
+        },
+        None => previous_micros,
+    };
+    if requested > previous_micros {
+        return RailAction {
+            response: RailResponse::json(
+                409,
+                json!({
+                    "code": "REVERSAL_EXCEEDS_CAPTURED_AMOUNT",
+                    "reference": context.reference,
+                    "status": context.transaction.status,
+                    "success": false,
+                    "message": format!(
+                        "Reversal {} LYD would exceed the remaining captured amount {} LYD",
+                        lyd(requested),
+                        lyd(previous_micros)
+                    ),
+                    "remaining_amount": lyd(previous_micros),
+                }),
+            ),
+            patch: Vec::new(),
+            webhook_event: None,
+        };
+    }
+    let next_remaining = previous_micros - requested;
+    let requested_lyd = lyd(requested);
+    let next_remaining_lyd = lyd(next_remaining);
+    let partial = next_remaining > 0;
+    let status = if partial {
+        "PARTIALLY_REFUNDED"
+    } else {
+        "CHARGEBACK_REVERSED"
+    };
+    context.transaction.status = status.to_owned();
+    context.transaction.settled_amount_lyd = Some(next_remaining_lyd.clone());
     context
         .webhook_extra
-        .insert("refunded_amount".to_owned(), json!(reversed_lyd));
+        .insert("refunded_amount".to_owned(), json!(requested_lyd));
     context
         .webhook_extra
-        .insert("remaining_amount".to_owned(), json!("0.0000"));
+        .insert("remaining_amount".to_owned(), json!(next_remaining_lyd));
     RailAction {
         response: RailResponse::json(
             200,
@@ -4173,19 +4538,26 @@ fn reversal(context: &mut RailContext<'_>) -> RailAction {
                 "reference": context.reference,
                 "provider_reference": context.transaction.provider_reference,
                 "transaction_id": context.transaction.provider_reference,
-                "status": "REVERSED",
-                "canonical_status": "CHARGEBACK_REVERSED",
+                "status": if partial { "PARTIALLY_REFUNDED" } else { "REVERSED" },
+                "canonical_status": status,
                 "success": true,
-                "amount": reversed_lyd,
-                "reversed_amount": reversed_lyd,
+                "amount": requested_lyd,
+                "reversed_amount": requested_lyd,
+                "remaining_amount": next_remaining_lyd,
+                "settled_amount": next_remaining_lyd,
+                "partial": partial,
                 "currency": context.transaction.currency,
             }),
         ),
         patch: vec![
-            ("status", json!("CHARGEBACK_REVERSED")),
-            ("settled_amount_lyd", json!("0.0000")),
+            ("status", json!(status)),
+            ("settled_amount_lyd", json!(next_remaining_lyd)),
         ],
-        webhook_event: Some("payment.reversed"),
+        webhook_event: Some(if partial {
+            "payment.refunded"
+        } else {
+            "payment.reversed"
+        }),
     }
 }
 
@@ -4251,7 +4623,11 @@ fn capture_operation(context: &mut RailContext<'_>) -> RailAction {
     }
     let mode = context.transaction.collection_mode.to_ascii_uppercase();
     let requires_otp = matches!(mode.as_str(), "OTP_PULL" | "HYBRID")
-        && context.transaction.expected_otp.is_some();
+        && context.transaction.expected_otp.is_some()
+        && !context
+            .transaction
+            .status
+            .eq_ignore_ascii_case("AUTHORIZED");
     if requires_otp {
         let Some(provided) = extract_otp(&context.body) else {
             return otp_required_response(context);
@@ -4311,6 +4687,7 @@ fn capture_operation(context: &mut RailContext<'_>) -> RailAction {
         json!(context.transaction.provider_reference),
     );
     extra.insert("settled_amount".to_owned(), json!(settled));
+    extra.insert("amount".to_owned(), json!(settled));
     context.transaction.status = "PAID".to_owned();
     context.transaction.settled_amount_lyd = Some(settled.clone());
     let mut body = context.success_base();

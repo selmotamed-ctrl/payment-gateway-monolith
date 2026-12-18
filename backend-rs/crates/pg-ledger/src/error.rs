@@ -63,6 +63,17 @@ pub enum LedgerError {
     #[error("journal template lines do not align with the validated lines")]
     TemplateLineMismatch,
 
+    /// An explicitly selected/context-resolved account belongs to another currency than the
+    /// journal template (T-01: explicit overrides must not bypass currency isolation).
+    #[error(
+        "account {gl_account_id} is in currency {actual} but the journal template is {expected}"
+    )]
+    CurrencyMismatch {
+        gl_account_id: Uuid,
+        expected: String,
+        actual: String,
+    },
+
     /// The pure router refused the line/route alignment.
     #[error("journal template routing failed: {0}")]
     ShardRouting(#[from] pg_domain_ledger::ShardRouteError),
@@ -112,6 +123,7 @@ impl LedgerError {
             Self::AccountNotFound { .. } => "GL_ACCOUNT_NOT_FOUND",
             Self::EntryConflict => "JOURNAL_ENTRY_CONFLICT",
             Self::MissingCurrency => "MISSING_LEDGER_CURRENCY",
+            Self::CurrencyMismatch { .. } => "LEDGER_CURRENCY_MISMATCH",
             Self::ShardNotFound { .. } => "GL_SHARD_NOT_FOUND",
             Self::RepairPlanChanged => "SHARD_REPAIR_PLAN_CHANGED",
             Self::RepairNeedsApproval => "SHARD_REPAIR_NEEDS_APPROVAL",
@@ -157,6 +169,11 @@ mod tests {
             },
             LedgerError::EntryConflict,
             LedgerError::MissingCurrency,
+            LedgerError::CurrencyMismatch {
+                gl_account_id: Uuid::nil(),
+                expected: "LYD".to_owned(),
+                actual: "USD".to_owned(),
+            },
             LedgerError::ShardNotFound {
                 gl_account_id: Uuid::nil(),
                 shard_id: 0,

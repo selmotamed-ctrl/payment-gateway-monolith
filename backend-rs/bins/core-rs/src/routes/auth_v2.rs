@@ -213,7 +213,7 @@ async fn rotate_family(
         .map_err(crate::routes::common::database_error)?;
     let row = sqlx::query(
         "SELECT id, user_id, active_token_id, retired_token_ids, device_hash, revoked,
-                expires_at, updated_at, mfa_completed
+                expires_at, updated_at, mfa_completed, created_at
            FROM refresh_token_families
           WHERE id = $1
           FOR UPDATE",
@@ -250,6 +250,9 @@ async fn rotate_family(
         .map_err(crate::routes::common::database_error)?;
     let updated_at: DateTime<Utc> = row
         .try_get("updated_at")
+        .map_err(crate::routes::common::database_error)?;
+    let family_created_at: DateTime<Utc> = row
+        .try_get("created_at")
         .map_err(crate::routes::common::database_error)?;
     if revoked {
         return Err(crate::auth::api_error(
@@ -465,6 +468,36 @@ async fn rotate_family(
                 ),
             ));
         }
+    }
+    // Idle timeout applies to refresh rotation as well: an attacker holding a stolen refresh
+    // token cannot revive a session that has been idle beyond the channel policy. A family also
+    // has a hard absolute lifetime so sliding rotation can never extend a session forever.
+    let refresh_policy = pg_domain_auth::SessionLifecyclePolicy::for_channel(channel);
+    let last_activity_at: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT last_activity_at FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_one(&state.pools.main)
+            .await
+            .map_err(crate::routes::common::database_error)?;
+    let last_activity = last_activity_at.unwrap_or(updated_at);
+    if (now - last_activity).num_seconds() > refresh_policy.idle_timeout_seconds {
+        revoke_family(state, family_id, now).await?;
+        state.auth.publish_user_context(user.id, now).await;
+        return Err(crate::auth::api_error(
+            pg_domain_auth::AuthError::session_revoked(
+                "The session expired after inactivity; sign in again",
+            ),
+        ));
+    }
+    const REFRESH_ABSOLUTE_LIFETIME_SECONDS: i64 = 90 * 24 * 60 * 60;
+    if (now - family_created_at).num_seconds() > REFRESH_ABSOLUTE_LIFETIME_SECONDS {
+        revoke_family(state, family_id, now).await?;
+        state.auth.publish_user_context(user.id, now).await;
+        return Err(crate::auth::api_error(
+            pg_domain_auth::AuthError::session_revoked(
+                "The refresh session reached its absolute lifetime; sign in again",
+            ),
+        ));
     }
     if let Some(invalid_before) = user.sessions_invalid_before {
         // `updated_at` advances on every rotation: a family rotated at/after a logout-everywhere
@@ -1322,6 +1355,88 @@ mod tests {
                 .await
                 .expect("family row");
         assert!(revoked, "device mismatch must persist the revoked family");
+        cleanup(&pool, user).await;
+    }
+
+    #[tokio::test]
+    async fn refresh_rotation_enforces_the_idle_timeout() {
+        let Some((state, pool)) = test_state().await else {
+            return;
+        };
+        let now = Utc::now();
+        let user = insert_user(&pool).await;
+        let (family, refresh) = insert_family(&pool, user, now).await;
+        let idle = pg_domain_auth::SessionLifecyclePolicy::for_channel(Channel::Admin)
+            .idle_timeout_seconds;
+        sqlx::query("UPDATE users SET last_activity_at = $2 WHERE id = $1")
+            .bind(user)
+            .bind(now - chrono::Duration::seconds(idle + 60))
+            .execute(&pool)
+            .await
+            .expect("set stale activity");
+        let error = rotate_family(
+            &state,
+            &test_request(),
+            &refresh,
+            Channel::Admin,
+            false,
+            None,
+            now,
+        )
+        .await
+        .expect_err("idle refresh refused");
+        assert_eq!(error.status, 401);
+        assert_eq!(error.code, "SESSION_REVOKED");
+        let revoked: bool =
+            sqlx::query_scalar("SELECT revoked FROM refresh_token_families WHERE id = $1")
+                .bind(family)
+                .fetch_one(&pool)
+                .await
+                .expect("family row");
+        assert!(revoked, "idle timeout revokes the refresh family");
+        cleanup(&pool, user).await;
+    }
+
+    #[tokio::test]
+    async fn refresh_rotation_enforces_the_absolute_lifetime() {
+        let Some((state, pool)) = test_state().await else {
+            return;
+        };
+        let now = Utc::now();
+        let user = insert_user(&pool).await;
+        let (family, refresh) = insert_family(&pool, user, now).await;
+        sqlx::query("UPDATE refresh_token_families SET created_at = $2 WHERE id = $1")
+            .bind(family)
+            .bind(now - chrono::Duration::days(91))
+            .execute(&pool)
+            .await
+            .expect("age the family");
+        sqlx::query("UPDATE users SET last_activity_at = $2 WHERE id = $1")
+            .bind(user)
+            .bind(now)
+            .execute(&pool)
+            .await
+            .expect("recent activity");
+        let error = rotate_family(
+            &state,
+            &test_request(),
+            &refresh,
+            Channel::Admin,
+            false,
+            None,
+            now,
+        )
+        .await
+        .expect_err("absolute lifetime refresh refused");
+        assert_eq!(error.status, 401);
+        assert_eq!(error.code, "SESSION_REVOKED");
+        let revoked: bool =
+            sqlx::query_scalar("SELECT revoked FROM refresh_token_families WHERE id = $1")
+                .bind(family)
+                .fetch_one(&pool)
+                .await
+                .expect("family row");
+        assert!(revoked, "absolute lifetime cap revokes the refresh family");
         cleanup(&pool, user).await;
     }
 

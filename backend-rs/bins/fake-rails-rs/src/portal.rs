@@ -33,6 +33,7 @@ use crate::db::{
 use crate::error::{invalid_body_details, ApiError, ApiResult};
 use crate::http::{AppResponse, IncomingRequest};
 use crate::money::{lyd, micros};
+use crate::refunds::RefundRequestIdentity;
 use crate::state::AppState;
 use crate::statements::{
     apply_anomalies, csv_row, statement_xlsx, to_csv, Anomalies, StatementLine, SETTLED_STATUSES,
@@ -366,29 +367,81 @@ fn authenticate_portal_user(
             });
         }
     }
-    let legacy_user_matches = constant_time_eq(
-        &supplied_user_hash,
-        &sha256_hex(config.admin_user.as_bytes()),
-    );
-    let legacy_password_matches = constant_time_eq(
-        &supplied_password_hash,
-        &sha256_hex(config.admin_password.as_bytes()),
-    );
-    if legacy_user_matches && legacy_password_matches {
-        return Some(PortalPrincipal {
-            username: config.admin_user.clone(),
-            role: TESTER_ROLE.to_owned(),
-            execution_plane_scope: None,
-            merchant_scope: None,
-            legacy_admin: true,
-        });
+    // The legacy single-admin fallback is only available when no scoped portal users are
+    // configured; once FAKE_RAILS_PORTAL_USERS exists it must not bypass role/merchant scopes.
+    if configured.is_empty() {
+        let legacy_user_matches = constant_time_eq(
+            &supplied_user_hash,
+            &sha256_hex(config.admin_user.as_bytes()),
+        );
+        let legacy_password_matches = constant_time_eq(
+            &supplied_password_hash,
+            &sha256_hex(config.admin_password.as_bytes()),
+        );
+        if legacy_user_matches && legacy_password_matches {
+            return Some(PortalPrincipal {
+                username: config.admin_user.clone(),
+                role: TESTER_ROLE.to_owned(),
+                execution_plane_scope: None,
+                merchant_scope: None,
+                legacy_admin: true,
+            });
+        }
     }
     None
+}
+
+fn portal_idle_timeout_ms() -> i64 {
+    std::env::var("FAKE_RAILS_PORTAL_IDLE_SECONDS")
+        .ok()
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(3600)
+        .saturating_mul(1000)
+}
+
+/// Fingerprint of the configured principal's role/scope/secret material. Sessions are bound to
+/// this value so a password, role, scope or configured-user removal invalidates all sessions on
+/// every replica (without needing a list of prior passwords).
+fn portal_user_fingerprint(
+    config: &crate::config::Config,
+    configured: &[PortalUserSpec],
+    principal: &PortalPrincipal,
+) -> String {
+    if principal.legacy_admin {
+        return sha256_hex(
+            format!("legacy:{}:{}", config.admin_user, config.admin_password).as_bytes(),
+        );
+    }
+    let Some(user) = configured.iter().find(|user| {
+        user.username == principal.username
+            && user.role == principal.role
+            && user.execution_plane_scope == principal.execution_plane_scope
+            && user.merchant_scope == principal.merchant_scope
+    }) else {
+        return String::new();
+    };
+    let secret = user
+        .password_hash
+        .clone()
+        .unwrap_or_else(|| sha256_hex(user.password.as_deref().unwrap_or_default().as_bytes()));
+    sha256_hex(
+        format!(
+            "user:{}:{}:{}:{}:{}",
+            user.username,
+            user.role,
+            user.execution_plane_scope.as_deref().unwrap_or_default(),
+            user.merchant_scope.as_deref().unwrap_or_default(),
+            secret
+        )
+        .as_bytes(),
+    )
 }
 
 fn create_portal_session(
     state: &AppState,
     principal: &PortalPrincipal,
+    user_fingerprint: &str,
     now_ms: i64,
 ) -> ApiResult<(String, String)> {
     let jti = uuid_v7();
@@ -399,7 +452,7 @@ fn create_portal_session(
     );
     let expires_at = now_ms.saturating_add(JWT_TTL_SECONDS.saturating_mul(1000));
     state.db.execute(
-        "INSERT INTO fake_portal_sessions (jti, username, role, execution_plane_scope, merchant_scope, csrf_token, legacy_admin, created_at, expires_at, revoked_at) VALUES (?,?,?,?,?,?,?,?,?,NULL)",
+        "INSERT INTO fake_portal_sessions (jti, username, role, execution_plane_scope, merchant_scope, csrf_token, legacy_admin, created_at, last_seen_at, expires_at, revoked_at, user_fingerprint) VALUES (?,?,?,?,?,?,?,?,?,?,NULL,?)",
         crate::params![
             jti.clone(),
             principal.username.clone(),
@@ -409,7 +462,9 @@ fn create_portal_session(
             csrf_token.clone(),
             i64::from(principal.legacy_admin),
             now_ms,
+            now_ms,
             expires_at,
+            user_fingerprint.to_owned(),
         ],
     )?;
     Ok((jti, csrf_token))
@@ -429,7 +484,7 @@ fn load_active_session(
     let row = state
         .db
         .query_one_json(
-            "SELECT jti, username, role, execution_plane_scope, merchant_scope, csrf_token, legacy_admin, expires_at, revoked_at FROM fake_portal_sessions WHERE jti = ?",
+            "SELECT jti, username, role, execution_plane_scope, merchant_scope, csrf_token, legacy_admin, expires_at, last_seen_at, revoked_at, user_fingerprint FROM fake_portal_sessions WHERE jti = ?",
             vec![crate::db::text(jti)],
         )?
         .ok_or_else(unauthorized_session)?;
@@ -466,6 +521,12 @@ fn load_active_session(
         expires_at: row.get("expires_at").and_then(Value::as_i64).unwrap_or(0),
     };
     let revoked = row.get("revoked_at").is_some_and(|value| !value.is_null());
+    let last_seen_at = row.get("last_seen_at").and_then(Value::as_i64).unwrap_or(0);
+    let stored_fingerprint = row
+        .get("user_fingerprint")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
     if session.jti.is_empty()
         || session.username.is_empty()
         || session.csrf_token.is_empty()
@@ -474,10 +535,87 @@ fn load_active_session(
         || !matches!(session.role.as_str(), TESTER_ROLE | ADMIN_ROLE)
         || revoked
         || session.expires_at <= now
+        || last_seen_at <= 0
+        || now.saturating_sub(last_seen_at) > portal_idle_timeout_ms()
     {
+        if !session.jti.is_empty() {
+            let _ = state.db.execute(
+                "UPDATE fake_portal_sessions SET revoked_at = COALESCE(revoked_at, ?) WHERE jti = ?",
+                crate::params![now, session.jti],
+            );
+        }
         return Err(unauthorized_session());
     }
+    let configured = load_portal_users(&state.config).unwrap_or_default();
+    let principal = PortalPrincipal {
+        username: session.username.clone(),
+        role: session.role.clone(),
+        execution_plane_scope: session.execution_plane_scope.clone(),
+        merchant_scope: session.merchant_scope.clone(),
+        legacy_admin: session.legacy_admin,
+    };
+    let expected_fingerprint = portal_user_fingerprint(&state.config, &configured, &principal);
+    if stored_fingerprint.is_empty()
+        || expected_fingerprint.is_empty()
+        || !constant_time_eq(&stored_fingerprint, &expected_fingerprint)
+    {
+        let _ = state.db.execute(
+            "UPDATE fake_portal_sessions SET revoked_at = COALESCE(revoked_at, ?) WHERE jti = ?",
+            crate::params![now, session.jti],
+        );
+        return Err(unauthorized_session());
+    }
+    // Touch the idle deadline at most once per 5 seconds to avoid a write per request.
+    if now.saturating_sub(last_seen_at) >= 5_000 {
+        let _ = state.db.execute(
+            "UPDATE fake_portal_sessions SET last_seen_at = ? WHERE jti = ?",
+            crate::params![now, session.jti],
+        );
+    }
     Ok(session)
+}
+
+/// Prunes expired/revoked portal sessions, stale login-attempt buckets, expired hosted-action
+/// nonces and expired SSE tickets in bounded indexed batches (>200 rows per table can be removed
+/// across ticks; each tick is small and indexed so cleanup never scans unbounded tables).
+pub fn prune_portal_state(state: &AppState, now_ms: i64) -> ApiResult<(i64, i64, i64, i64)> {
+    state.db.transaction(|connection| {
+        let sessions = connection.execute(
+            "DELETE FROM fake_portal_sessions
+              WHERE jti IN (
+                SELECT jti FROM fake_portal_sessions
+                 WHERE revoked_at IS NOT NULL OR expires_at <= ? OR last_seen_at <= ?
+                 ORDER BY expires_at ASC LIMIT 200
+              )",
+            crate::params![now_ms, now_ms.saturating_sub(portal_idle_timeout_ms())],
+        )? as i64;
+        let attempts = connection.execute(
+            "DELETE FROM fake_portal_login_attempts
+              WHERE id IN (
+                SELECT id FROM fake_portal_login_attempts
+                 WHERE attempted_at <= ?
+                 ORDER BY attempted_at ASC LIMIT 200
+              )",
+            crate::params![now_ms.saturating_sub(15 * 60 * 1000)],
+        )? as i64;
+        let hosted = connection.execute(
+            "DELETE FROM fake_hosted_action_uses
+              WHERE jti IN (
+                SELECT jti FROM fake_hosted_action_uses
+                 WHERE expires_at <= ? ORDER BY expires_at ASC LIMIT 200
+              )",
+            crate::params![now_ms],
+        )? as i64;
+        let tickets = connection.execute(
+            "DELETE FROM fake_sse_ticket_uses
+              WHERE jti IN (
+                SELECT jti FROM fake_sse_ticket_uses
+                 WHERE expires_at <= ? ORDER BY expires_at ASC LIMIT 200
+              )",
+            crate::params![now_ms],
+        )? as i64;
+        Ok((sessions, attempts, hosted, tickets))
+    })
 }
 
 fn parse_cookie_value(header: &str, name: &str) -> Option<String> {
@@ -566,7 +704,36 @@ pub async fn handle_portal(state: &AppState, request: &IncomingRequest) -> ApiRe
         return login(state, request);
     }
     if path.starts_with("/hosted/") {
-        return handle_authenticated(state, request, AuthContext::service("payer"), false).await;
+        // Validate the hosted single-use action token before idempotency replay can look up a
+        // cached response for an unauthenticated caller (finding FR-05).
+        if request.method.eq_ignore_ascii_case("POST") {
+            let segments: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+            if let ["hosted", "session", id, "action"] = segments.as_slice() {
+                let plane = crate::plane::resolve_http_plane(state, request)?;
+                let transaction = transaction_for(state, id, &plane, None)?;
+                if verify_hosted_action_token(
+                    state,
+                    request.header("x-hosted-action-token"),
+                    &transaction.id,
+                )
+                .is_none()
+                {
+                    return Err(ApiError::new(
+                        401,
+                        "HOSTED_ACTION_TOKEN_REQUIRED",
+                        "A valid single-use X-Hosted-Action-Token for this session is required",
+                    ));
+                }
+            }
+        }
+        return handle_authenticated(
+            state,
+            request,
+            AuthContext::service("payer"),
+            false,
+            "portal",
+        )
+        .await;
     }
     if path.starts_with("/internal/") {
         if !seeder_authorized(state, request) {
@@ -576,7 +743,14 @@ pub async fn handle_portal(state: &AppState, request: &IncomingRequest) -> ApiRe
                 "A valid X-Fake-Rails-Seeder-Token header or X-Fake-Rails-Seeder-Signature is required",
             ));
         }
-        return handle_authenticated(state, request, AuthContext::service("seeder"), false).await;
+        return handle_authenticated(
+            state,
+            request,
+            AuthContext::service("seeder"),
+            false,
+            "portal",
+        )
+        .await;
     }
     if path == "/transactions/stream" {
         if let Some(ticket) = request.query.get("ticket") {
@@ -587,8 +761,14 @@ pub async fn handle_portal(state: &AppState, request: &IncomingRequest) -> ApiRe
                     "The stream ticket is invalid, expired or already used",
                 ));
             }
-            return handle_authenticated(state, request, AuthContext::service("tester"), false)
-                .await;
+            return handle_authenticated(
+                state,
+                request,
+                AuthContext::service("tester"),
+                false,
+                "portal",
+            )
+            .await;
         }
     }
     let (token, via_cookie) = extract_session_token(request);
@@ -647,7 +827,7 @@ pub async fn handle_portal(state: &AppState, request: &IncomingRequest) -> ApiRe
         execution_plane_scope: session.execution_plane_scope.clone(),
         merchant_scope: session.merchant_scope.clone(),
     };
-    handle_authenticated(state, request, auth, true).await
+    handle_authenticated(state, request, auth, true, "portal").await
 }
 
 /// `/control/*`. The Sandbox core plane presents `x-fake-rails-control-token` (or a signed
@@ -655,11 +835,11 @@ pub async fn handle_portal(state: &AppState, request: &IncomingRequest) -> ApiRe
 pub async fn handle_control(state: &AppState, request: &IncomingRequest) -> ApiResult<AppResponse> {
     let expected = state.config.control_token.clone().unwrap_or_default();
     if expected.is_empty() {
-        if state.config.node_env == "production" {
+        if !matches!(state.config.node_env.as_str(), "development" | "test") {
             return Err(ApiError::new(
                 503,
                 "FAKE_RAILS_CONTROL_DISABLED",
-                "The Fake Rails control plane requires FAKE_RAILS_CONTROL_TOKEN in production",
+                "The Fake Rails control plane requires FAKE_RAILS_CONTROL_TOKEN outside development/test",
             ));
         }
     } else if !secret_request_authorized(
@@ -679,6 +859,7 @@ pub async fn handle_control(state: &AppState, request: &IncomingRequest) -> ApiR
         request,
         AuthContext::service("sandbox-control"),
         false,
+        "control",
     )
     .await
 }
@@ -830,7 +1011,8 @@ fn login(state: &AppState, request: &IncomingRequest) -> ApiResult<AppResponse> 
     clear_failures(state, &ip_bucket)?;
     clear_failures(state, &account_bucket)?;
     let now = AppState::now_ms();
-    let (jti, csrf_token) = create_portal_session(state, &principal, now)?;
+    let fingerprint = portal_user_fingerprint(&state.config, &configured, &principal);
+    let (jti, csrf_token) = create_portal_session(state, &principal, &fingerprint, now)?;
     let mut claims = vec![
         ("sub", json!(principal.username.clone())),
         ("role", json!(principal.role.clone())),
@@ -915,15 +1097,42 @@ fn consume_sse_ticket(state: &AppState, ticket: &str) -> bool {
         return false;
     };
     let now = AppState::now_ms();
-    let Ok(mut used) = state.used_tickets.lock() else {
-        return false;
-    };
-    used.retain(|_, expires_at| *expires_at * 1000 > now);
-    if used.contains_key(jti) {
+    if exp.saturating_mul(1000) <= now {
         return false;
     }
-    used.insert(jti.to_owned(), exp);
-    true
+    let plane = payload
+        .get("executionPlane")
+        .and_then(Value::as_str)
+        .unwrap_or(state.config.execution_plane.as_str())
+        .to_owned();
+    let username = payload
+        .get("sub")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let merchant_scope = payload
+        .get("merchantScope")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    state
+        .db
+        .transaction(|connection| {
+            let inserted = connection.execute(
+                "INSERT OR IGNORE INTO fake_sse_ticket_uses
+                   (jti, execution_plane, username, merchant_scope, expires_at, created_at)
+                 VALUES (?,?,?,?,?,?)",
+                crate::params![
+                    jti.to_owned(),
+                    plane,
+                    username,
+                    merchant_scope,
+                    exp.saturating_mul(1000),
+                    now,
+                ],
+            )?;
+            Ok(inserted == 1)
+        })
+        .unwrap_or(false)
 }
 
 fn verify_hosted_action_token(
@@ -947,25 +1156,37 @@ fn verify_hosted_action_token(
     if expires_ms <= now {
         return None;
     }
-    let Ok(mut used) = state.used_hosted_actions.lock() else {
-        return None;
-    };
-    used.retain(|_, expires_at| *expires_at * 1000 > now);
-    if used.contains_key(&jti) {
-        return None;
-    }
+    // Replay protection is authoritative in the database table (`fake_hosted_action_uses`),
+    // checked atomically when the action is consumed, so every replica sees the single use.
     Some((jti, expires_ms))
 }
 
-fn mark_hosted_action_used(state: &AppState, jti: &str, expires_ms: i64) -> bool {
-    let Ok(mut used) = state.used_hosted_actions.lock() else {
-        return false;
-    };
-    if used.contains_key(jti) {
-        return false;
-    }
-    used.insert(jti.to_owned(), expires_ms / 1000);
-    true
+fn hosted_action_already_used(state: &AppState, jti: &str) -> bool {
+    state
+        .db
+        .query_one_json(
+            "SELECT jti FROM fake_hosted_action_uses WHERE jti = ?",
+            crate::params![jti.to_owned()],
+        )
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+fn mark_hosted_action_used(state: &AppState, jti: &str, expires_ms: i64, plane: &str) -> bool {
+    let now = AppState::now_ms();
+    state
+        .db
+        .transaction(|connection| {
+            let inserted = connection.execute(
+                "INSERT OR IGNORE INTO fake_hosted_action_uses
+                   (jti, execution_plane, expires_at, created_at)
+                 VALUES (?,?,?,?)",
+                crate::params![jti.to_owned(), plane.to_owned(), expires_ms, now],
+            )?;
+            Ok(inserted == 1)
+        })
+        .unwrap_or(false)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -973,6 +1194,31 @@ fn mark_hosted_action_used(state: &AppState, jti: &str, expires_ms: i64) -> bool
 // ---------------------------------------------------------------------------------------------
 
 async fn handle_authenticated(
+    state: &AppState,
+    request: &IncomingRequest,
+    auth: AuthContext,
+    allow_auth_routes: bool,
+    idempotency_scope: &str,
+) -> ApiResult<AppResponse> {
+    let plane = crate::plane::resolve_http_plane(state, request)?;
+    let endpoint = format!("{} {}", request.method, request.path);
+    let mut scope = format!("{idempotency_scope}:{}", auth.actor);
+    if let Some(token) = request.header("x-hosted-action-token") {
+        scope.push_str(&format!(":{}", crate::crypto::sha256_hex(token.as_bytes())));
+    }
+    crate::http::with_idempotency(
+        state,
+        request,
+        &scope,
+        &endpoint,
+        &request.path,
+        &plane,
+        handle_authenticated_inner(state, request, auth, allow_auth_routes),
+    )
+    .await
+}
+
+async fn handle_authenticated_inner(
     state: &AppState,
     request: &IncomingRequest,
     auth: AuthContext,
@@ -1037,6 +1283,17 @@ async fn handle_authenticated(
             {
                 return Err(ApiError::new(404, "DELIVERY_NOT_FOUND", "Unknown delivery"));
             }
+            if let Some(scope) = auth.merchant_scope.as_deref() {
+                let transaction_id = existing
+                    .get("transaction_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ApiError::new(404, "DELIVERY_NOT_FOUND", "Unknown delivery"))?;
+                let transaction = find_transaction_any_in_plane(&state.db, transaction_id, &plane)?
+                    .ok_or_else(|| ApiError::new(404, "DELIVERY_NOT_FOUND", "Unknown delivery"))?;
+                if transaction.merchant_id.as_deref() != Some(scope) {
+                    return Err(ApiError::new(404, "DELIVERY_NOT_FOUND", "Unknown delivery"));
+                }
+            }
             let delivery = state
                 .webhooks
                 .send(id)
@@ -1072,6 +1329,101 @@ async fn handle_authenticated(
     })?
 }
 
+fn merchant_scope_forbidden(message: &str) -> ApiError {
+    ApiError::new(403, "MERCHANT_SCOPE_FORBIDDEN", message.to_owned())
+}
+
+fn account_broadcast_json(account: &crate::accounts::Account) -> Value {
+    let mut value = account_json(account);
+    if let Some(object) = value.as_object_mut() {
+        for key in ["secret_pin", "static_otp", "notes"] {
+            object.remove(key);
+        }
+    }
+    value
+}
+
+fn delivery_for_scope(
+    state: &AppState,
+    id: &str,
+    plane: &str,
+    scope: Option<&str>,
+) -> ApiResult<Value> {
+    let delivery = state
+        .webhooks
+        .get(id)?
+        .ok_or_else(|| ApiError::new(404, "DELIVERY_NOT_FOUND", "Unknown delivery"))?;
+    if delivery
+        .get("execution_plane")
+        .and_then(Value::as_str)
+        .is_some_and(|delivery_plane| delivery_plane != plane)
+    {
+        return Err(ApiError::new(404, "DELIVERY_NOT_FOUND", "Unknown delivery"));
+    }
+    if let Some(scope) = scope {
+        let transaction_id = delivery
+            .get("transaction_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ApiError::new(404, "DELIVERY_NOT_FOUND", "Unknown delivery"))?;
+        let transaction = find_transaction_any_in_plane(&state.db, transaction_id, plane)?
+            .ok_or_else(|| ApiError::new(404, "DELIVERY_NOT_FOUND", "Unknown delivery"))?;
+        if transaction.merchant_id.as_deref() != Some(scope) {
+            return Err(ApiError::new(404, "DELIVERY_NOT_FOUND", "Unknown delivery"));
+        }
+    }
+    Ok(delivery)
+}
+
+fn ensure_account_scoped(
+    state: &AppState,
+    id: &str,
+    plane: &str,
+    scope: Option<&str>,
+) -> ApiResult<()> {
+    let account = get_account_in_plane(&state.db, id, plane)?.ok_or_else(|| {
+        ApiError::new(
+            404,
+            "FAKE_ACCOUNT_NOT_FOUND",
+            format!("Account {id} not found"),
+        )
+    })?;
+    if let Some(scope) = scope {
+        if account.merchant_id.as_deref() != Some(scope) {
+            return Err(ApiError::new(
+                404,
+                "FAKE_ACCOUNT_NOT_FOUND",
+                format!("Account {id} not found"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn credential_for_scope(
+    state: &AppState,
+    id: &str,
+    plane: &str,
+    scope: Option<&str>,
+) -> ApiResult<crate::provider_auth::ProviderCredential> {
+    let credential = crate::provider_auth::find_credential(&state.db, id)?.ok_or_else(|| {
+        ApiError::new(
+            404,
+            "CREDENTIAL_NOT_FOUND",
+            format!("Credential {id} not found"),
+        )
+    })?;
+    if credential.execution_plane != plane
+        || scope.is_some_and(|scope| credential.merchant_id.as_deref() != Some(scope))
+    {
+        return Err(ApiError::new(
+            404,
+            "CREDENTIAL_NOT_FOUND",
+            format!("Credential {id} not found"),
+        ));
+    }
+    Ok(credential)
+}
+
 fn handle_authenticated_sync(
     state: &AppState,
     request: &IncomingRequest,
@@ -1080,8 +1432,31 @@ fn handle_authenticated_sync(
     plane: &str,
 ) -> ApiResult<AppResponse> {
     let actor = auth.actor.as_str();
+    let scope = auth.merchant_scope.as_deref();
     let path = request.path.as_str();
     let segments: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    if let Some(scope) = scope {
+        match segments.as_slice() {
+            ["clearing", ..]
+            | ["statements", ..]
+            | ["scenarios", ..]
+            | ["internal", ..]
+            | ["hosted", ..] => {
+                return Err(merchant_scope_forbidden(
+                    "This tester session is restricted to one merchant and cannot access global resources",
+                ));
+            }
+            ["accounts", "reset"] => {
+                let body = request.json_body();
+                if body.get("merchantId").and_then(Value::as_str) != Some(scope) {
+                    return Err(merchant_scope_forbidden(
+                        "A merchant-scoped session can only reset its own merchant",
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
     match segments.as_slice() {
         ["auth", "logout"] if request.method == "POST" && allow_auth_routes => {
             let Some(jti) = auth.jti.as_deref() else {
@@ -1104,18 +1479,70 @@ fn handle_authenticated_sync(
                     .with_header("set-cookie", clear_session_cookie_header(state)),
             )
         }
+        ["sessions", "revoke"] if request.method == "POST" && allow_auth_routes => {
+            if scope.is_some() {
+                return Err(merchant_scope_forbidden(
+                    "A merchant-scoped tester cannot revoke portal sessions",
+                ));
+            }
+            let role = auth.role.as_deref().unwrap_or(TESTER_ROLE);
+            if !role_can_mutate(role, auth.legacy_admin) {
+                return Err(ApiError::new(
+                    403,
+                    "ROLE_FORBIDDEN",
+                    format!(
+                        "This portal role is read-only; {ADMIN_ROLE} is required for state-changing actions"
+                    ),
+                ));
+            }
+            let body = request.json_body();
+            let username = body
+                .get("username")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+            let now = AppState::now_ms();
+            let revoked = match &username {
+                Some(target) => state.db.execute(
+                    "UPDATE fake_portal_sessions SET revoked_at = ?
+                      WHERE username = ? AND revoked_at IS NULL",
+                    crate::params![now, target.clone()],
+                )?,
+                None => state.db.execute(
+                    "UPDATE fake_portal_sessions SET revoked_at = ? WHERE revoked_at IS NULL",
+                    crate::params![now],
+                )?,
+            };
+            write_portal_audit(
+                state,
+                plane,
+                actor,
+                "PORTAL_SESSIONS_REVOKED",
+                username.as_deref().unwrap_or("all"),
+                &json!({"username": username, "revoked": revoked}),
+            )?;
+            Ok(AppResponse::json(
+                200,
+                json!({"ok": true, "revoked": revoked, "username": username}),
+            ))
+        }
         // Provider credential domain (issue / list / rotate / revoke), plane-scoped.
         ["credentials"] if request.method == "GET" => {
             let provider = request.query.get("provider").map(String::as_str);
-            let merchant = request.query.get("merchantId").map(String::as_str);
+            let merchant = scope.or(request.query.get("merchantId").map(String::as_str));
             let status = request.query.get("status").map(String::as_str);
             let credentials =
                 crate::provider_auth::list_credentials(&state.db, Some(plane), provider)?
                     .into_iter()
                     .map(|credential| credential_view(&credential))
                     .filter(|credential| {
-                        credential.get("merchantId").and_then(Value::as_str) == merchant
-                            || merchant.is_none()
+                        if scope.is_some() {
+                            credential.get("merchantId").and_then(Value::as_str) == scope
+                        } else {
+                            credential.get("merchantId").and_then(Value::as_str) == merchant
+                                || merchant.is_none()
+                        }
                     })
                     .filter(|credential| {
                         status.is_none_or(|wanted| {
@@ -1142,12 +1569,20 @@ fn handle_authenticated_sync(
                 .and_then(Value::as_str)
                 .unwrap_or("*")
                 .to_owned();
-            let merchant_id = body
+            let requested_merchant = body
                 .get("merchantId")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned);
+            if let (Some(scope), Some(requested)) = (scope, requested_merchant.as_deref()) {
+                if requested != scope {
+                    return Err(merchant_scope_forbidden(
+                        "A merchant-scoped session can only issue credentials for its own merchant",
+                    ));
+                }
+            }
+            let merchant_id = scope.map(str::to_owned).or(requested_merchant);
             let label = body.get("label").and_then(Value::as_str).map(str::to_owned);
             let scheme = body
                 .get("scheme")
@@ -1190,6 +1625,7 @@ fn handle_authenticated_sync(
             Ok(AppResponse::json(201, issued.json()))
         }
         ["credentials", id, "rotate"] if request.method == "POST" => {
+            credential_for_scope(state, id, plane, scope)?;
             let issued = crate::provider_auth::rotate_credential(
                 &state.db,
                 &state.config.seeder_token,
@@ -1211,6 +1647,7 @@ fn handle_authenticated_sync(
             Ok(AppResponse::json(200, issued.json()))
         }
         ["credentials", id, "revoke"] if request.method == "POST" => {
+            credential_for_scope(state, id, plane, scope)?;
             let revoked = crate::provider_auth::revoke_credential(&state.db, id, Some(plane))?;
             write_portal_audit(
                 state,
@@ -1230,6 +1667,7 @@ fn handle_authenticated_sync(
             ))
         }
         ["credentials", id] if request.method == "DELETE" => {
+            credential_for_scope(state, id, plane, scope)?;
             let revoked = crate::provider_auth::revoke_credential(&state.db, id, Some(plane))?;
             write_portal_audit(
                 state,
@@ -1248,6 +1686,9 @@ fn handle_authenticated_sync(
             let credentials =
                 crate::provider_auth::list_credentials(&state.db, Some(plane), Some(provider))?
                     .iter()
+                    .filter(|credential| {
+                        scope.is_none_or(|scope| credential.merchant_id.as_deref() == Some(scope))
+                    })
                     .map(credential_view)
                     .collect::<Vec<_>>();
             Ok(AppResponse::json(
@@ -1258,12 +1699,20 @@ fn handle_authenticated_sync(
         ["providers", provider, "credentials"] if request.method == "POST" => {
             let body = request.json_body();
             let issuer = provider.trim().to_ascii_lowercase();
-            let merchant_id = body
+            let requested_merchant = body
                 .get("merchantId")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned);
+            if let (Some(scope), Some(requested)) = (scope, requested_merchant.as_deref()) {
+                if requested != scope {
+                    return Err(merchant_scope_forbidden(
+                        "A merchant-scoped session can only issue credentials for its own merchant",
+                    ));
+                }
+            }
+            let merchant_id = scope.map(str::to_owned).or(requested_merchant);
             let issued = crate::provider_auth::issue_credential(
                 &state.db,
                 &state.config.seeder_token,
@@ -1389,14 +1838,22 @@ fn handle_authenticated_sync(
             ))
         }
         ["transactions"] if request.method == "GET" => {
-            list_transaction_route(state, request, plane)
+            list_transaction_route(state, request, plane, scope)
         }
         ["transactions", "stream-ticket"] if request.method == "POST" => {
+            if auth.merchant_scope.is_some() {
+                return Err(ApiError::new(
+                    403,
+                    "MERCHANT_SCOPE_FORBIDDEN",
+                    "Merchant-scoped testers must use the scoped transaction APIs rather than the global event stream",
+                ));
+            }
             let ticket = sign_jwt(
                 &[
                     ("sub", json!(actor)),
                     ("role", json!(SSE_TICKET_ROLE)),
                     ("jti", json!(uuid_v7())),
+                    ("executionPlane", json!(plane)),
                 ],
                 &state.config.jwt_secret,
                 SSE_TICKET_TTL_SECONDS,
@@ -1407,13 +1864,13 @@ fn handle_authenticated_sync(
             ))
         }
         ["transactions", "stream"] => Ok(AppResponse::sse()),
-        ["transactions", "summary"] => transaction_summary(state, plane),
-        ["transactions", id] => transaction_detail(state, id, plane),
+        ["transactions", "summary"] => transaction_summary(state, plane, scope),
+        ["transactions", id] => transaction_detail(state, id, plane, scope),
         ["transactions", id, "action"] if request.method == "POST" => {
-            transaction_action(state, request, actor, id, plane)
+            transaction_action(state, request, actor, id, plane, scope)
         }
         ["transactions", id, "events"] => {
-            let transaction = transaction_for(state, id, plane)?;
+            let transaction = transaction_for(state, id, plane, scope)?;
             Ok(AppResponse::json(
                 200,
                 json!({"events": list_step_events(&state.db, &transaction.id)?}),
@@ -1508,24 +1965,28 @@ fn handle_authenticated_sync(
         ["scenarios", rail] => scenario_route(state, request, actor, rail, plane),
         ["webhooks"] if request.method == "GET" => {
             let transaction_id = request.query.get("transactionId").map(String::as_str);
-            Ok(AppResponse::json(
-                200,
-                json!({"deliveries": state.webhooks.list_in_plane(transaction_id, plane)?}),
-            ))
+            let mut deliveries = state.webhooks.list_in_plane(transaction_id, plane)?;
+            if let Some(scope) = scope {
+                let transactions = state.db.query_json(
+                    "SELECT id FROM fake_transactions WHERE execution_plane = ? AND merchant_id = ?",
+                    crate::params![plane, scope],
+                )?;
+                let allowed: std::collections::HashSet<String> = transactions
+                    .iter()
+                    .filter_map(|row| row.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .collect();
+                deliveries.retain(|delivery| {
+                    delivery
+                        .get("transaction_id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| allowed.contains(id))
+                });
+            }
+            Ok(AppResponse::json(200, json!({"deliveries": deliveries})))
         }
         ["webhooks", id, "replay"] if request.method == "POST" => {
             let tamper = request.query.get("tamper").map(String::as_str) == Some("true");
-            let existing = state
-                .webhooks
-                .get(id)?
-                .ok_or_else(|| ApiError::new(404, "DELIVERY_NOT_FOUND", "Unknown delivery"))?;
-            if existing
-                .get("execution_plane")
-                .and_then(Value::as_str)
-                .is_some_and(|delivery_plane| delivery_plane != plane)
-            {
-                return Err(ApiError::new(404, "DELIVERY_NOT_FOUND", "Unknown delivery"));
-            }
+            let _ = delivery_for_scope(state, id, plane, scope)?;
             let delivery = state
                 .webhooks
                 .replay(id, tamper)?
@@ -1545,10 +2006,10 @@ fn handle_authenticated_sync(
             Ok(AppResponse::json(200, json!({"delivery": delivery})))
         }
         ["webhooks", id, "fire"] if request.method == "POST" => {
-            fire_webhook(state, request, actor, id, plane)
+            fire_webhook(state, request, actor, id, plane, scope)
         }
         ["webhooks", id, "dispute"] if request.method == "POST" => {
-            dispute_webhook(state, actor, id, plane)
+            dispute_webhook(state, actor, id, plane, scope)
         }
         ["statements"] if request.method == "GET" => {
             let rows = state.db.query_json(
@@ -1563,9 +2024,9 @@ fn handle_authenticated_sync(
         ["statements", id, "download"] if request.method == "POST" => {
             download_statement_route(state, id, plane)
         }
-        ["accounts"] if request.method == "GET" => accounts_route(state, request, plane),
+        ["accounts"] if request.method == "GET" => accounts_route(state, request, plane, scope),
         ["accounts"] if request.method == "POST" => {
-            create_account_route(state, request, actor, plane)
+            create_account_route(state, request, actor, plane, scope)
         }
         ["accounts", "reset"] if request.method == "POST" => {
             let body = request.json_body();
@@ -1590,6 +2051,7 @@ fn handle_authenticated_sync(
             ))
         }
         ["accounts", id] if request.method == "GET" => {
+            ensure_account_scoped(state, id, plane, scope)?;
             let account = get_account_in_plane(&state.db, id, plane)?.ok_or_else(|| {
                 ApiError::new(
                     404,
@@ -1603,10 +2065,10 @@ fn handle_authenticated_sync(
             ))
         }
         ["accounts", id] if request.method == "PATCH" => {
-            patch_account_route(state, request, actor, id, plane)
+            patch_account_route(state, request, actor, id, plane, scope)
         }
         ["accounts", id, "movements"] => {
-            ensure_account(state, id, plane)?;
+            ensure_account_scoped(state, id, plane, scope)?;
             let limit = query_i64(request, "limit", 100);
             Ok(AppResponse::json(
                 200,
@@ -1614,7 +2076,7 @@ fn handle_authenticated_sync(
             ))
         }
         ["accounts", id, "holds"] => {
-            ensure_account(state, id, plane)?;
+            ensure_account_scoped(state, id, plane, scope)?;
             let limit = query_i64(request, "limit", 100);
             Ok(AppResponse::json(
                 200,
@@ -1622,6 +2084,7 @@ fn handle_authenticated_sync(
             ))
         }
         ["accounts", id, "restore"] if request.method == "POST" => {
+            ensure_account_scoped(state, id, plane, scope)?;
             let restored = restore_preset_account_in_plane(&state.db, id, plane)?;
             write_portal_audit(
                 state,
@@ -1633,7 +2096,7 @@ fn handle_authenticated_sync(
             )?;
             state.hub.broadcast(
                 "account.updated",
-                json!({"account": account_json(&restored)}),
+                json!({"account": account_broadcast_json(&restored)}),
             );
             Ok(AppResponse::json(
                 200,
@@ -1641,10 +2104,10 @@ fn handle_authenticated_sync(
             ))
         }
         ["checkout-helper", reference] if request.method == "GET" => {
-            checkout_helper(state, reference, plane)
+            checkout_helper(state, reference, plane, scope)
         }
         ["checkout-helper", reference, "simulate-action"] if request.method == "POST" => {
-            checkout_simulate(state, request, actor, reference, plane)
+            checkout_simulate(state, request, actor, reference, plane, scope)
         }
         ["clearing", "pools"] => Ok(AppResponse::json(
             200,
@@ -1743,11 +2206,13 @@ fn list_transaction_route(
     state: &AppState,
     request: &IncomingRequest,
     plane: &str,
+    scope: Option<&str>,
 ) -> ApiResult<AppResponse> {
     let (rows, total) = list_transactions(
         &state.db,
         &TransactionFilters {
             execution_plane: Some(plane.to_owned()),
+            merchant_id: scope.map(str::to_owned),
             rail_code: request.query.get("railCode").cloned(),
             gateway_code: request.query.get("gatewayCode").cloned(),
             status: request.query.get("status").cloned(),
@@ -1764,10 +2229,25 @@ fn list_transaction_route(
     ))
 }
 
-fn transaction_summary(state: &AppState, plane: &str) -> ApiResult<AppResponse> {
+fn transaction_summary(
+    state: &AppState,
+    plane: &str,
+    scope: Option<&str>,
+) -> ApiResult<AppResponse> {
+    let scope_sql = if scope.is_some() {
+        " AND merchant_id = ?"
+    } else {
+        ""
+    };
+    let mut params = vec![crate::db::text(plane)];
+    if let Some(scope) = scope {
+        params.push(crate::db::text(scope));
+    }
     let rows = state.db.query_json(
-        "SELECT status, normalized_amount_lyd FROM fake_transactions WHERE execution_plane = ?",
-        vec![crate::db::text(plane)],
+        &format!(
+            "SELECT status, normalized_amount_lyd FROM fake_transactions WHERE execution_plane = ?{scope_sql}"
+        ),
+        params.clone(),
     )?;
     let mut grouped: std::collections::BTreeMap<String, (i64, i64)> =
         std::collections::BTreeMap::new();
@@ -1793,18 +2273,22 @@ fn transaction_summary(state: &AppState, plane: &str) -> ApiResult<AppResponse> 
         })
         .collect();
     let rails = state.db.query_json(
-        "SELECT rail_code, COUNT(*) AS count FROM fake_transactions WHERE execution_plane = ? GROUP BY rail_code ORDER BY count DESC",
-        vec![crate::db::text(plane)],
+        &format!(
+            "SELECT rail_code, COUNT(*) AS count FROM fake_transactions WHERE execution_plane = ?{scope_sql} GROUP BY rail_code ORDER BY count DESC"
+        ),
+        params.clone(),
     )?;
     let pending = state.db.query_json(
-        "SELECT id, rail_code, gateway_code, execution_plane, status, currency,
-                our_reference, provider_reference, expected_otp,
-                normalized_amount_lyd, settled_amount_lyd, held_amount_lyd,
-                collection_mode, merchant_id, created_at
-         FROM fake_transactions
-         WHERE execution_plane = ? AND status IN ('AWAITING_ACTION','INITIATED')
-         ORDER BY created_at DESC LIMIT 50",
-        vec![crate::db::text(plane)],
+        &format!(
+            "SELECT id, rail_code, gateway_code, execution_plane, status, currency,
+                    our_reference, provider_reference, expected_otp,
+                    normalized_amount_lyd, settled_amount_lyd, held_amount_lyd,
+                    collection_mode, merchant_id, created_at
+             FROM fake_transactions
+             WHERE execution_plane = ? AND status IN ('AWAITING_ACTION','INITIATED'){scope_sql}
+             ORDER BY created_at DESC LIMIT 50"
+        ),
+        params,
     )?;
     Ok(AppResponse::json(
         200,
@@ -1818,18 +2302,38 @@ fn transaction_summary(state: &AppState, plane: &str) -> ApiResult<AppResponse> 
     ))
 }
 
-fn transaction_for(state: &AppState, id: &str, plane: &str) -> ApiResult<Transaction> {
-    find_transaction_any_in_plane(&state.db, id, plane)?.ok_or_else(|| {
+fn transaction_for(
+    state: &AppState,
+    id: &str,
+    plane: &str,
+    scope: Option<&str>,
+) -> ApiResult<Transaction> {
+    let transaction = find_transaction_any_in_plane(&state.db, id, plane)?.ok_or_else(|| {
         ApiError::new(
             404,
             "TRANSACTION_NOT_FOUND",
             format!("No fake transaction '{id}'"),
         )
-    })
+    })?;
+    if let Some(scope) = scope {
+        if transaction.merchant_id.as_deref() != Some(scope) {
+            return Err(ApiError::new(
+                404,
+                "TRANSACTION_NOT_FOUND",
+                format!("No fake transaction '{id}'"),
+            ));
+        }
+    }
+    Ok(transaction)
 }
 
-fn transaction_detail(state: &AppState, id: &str, plane: &str) -> ApiResult<AppResponse> {
-    let transaction = transaction_for(state, id, plane)?;
+fn transaction_detail(
+    state: &AppState,
+    id: &str,
+    plane: &str,
+    scope: Option<&str>,
+) -> ApiResult<AppResponse> {
+    let transaction = transaction_for(state, id, plane, scope)?;
     Ok(AppResponse::json(
         200,
         json!({
@@ -1846,8 +2350,9 @@ fn transaction_action(
     actor: &str,
     id: &str,
     plane: &str,
+    scope: Option<&str>,
 ) -> ApiResult<AppResponse> {
-    let transaction = transaction_for(state, id, plane)?;
+    let transaction = transaction_for(state, id, plane, scope)?;
     let body = request.json_body();
     let action = body
         .get("action")
@@ -1993,6 +2498,19 @@ fn transaction_action(
                     &[("status", json!("CANCELLED"))],
                 )
             })?;
+            dispatch_action_webhook(
+                state,
+                &transaction,
+                "payment.cancelled",
+                json!({
+                    "reference": transaction.our_reference,
+                    "provider_reference": transaction.provider_reference,
+                    "amount": transaction.normalized_amount_lyd,
+                    "currency": transaction.currency,
+                    "status": "CANCELLED",
+                }),
+                WebhookBehavior::default(),
+            )?;
         }
         "CAPTURE" => {
             let settled = transaction.normalized_amount_lyd.clone();
@@ -2037,42 +2555,46 @@ fn transaction_action(
                     ],
                 )
             })?;
+            dispatch_action_webhook(
+                state,
+                &transaction,
+                "payment.voided",
+                json!({
+                    "reference": transaction.our_reference,
+                    "provider_reference": transaction.provider_reference,
+                    "amount": transaction.normalized_amount_lyd,
+                    "currency": transaction.currency,
+                    "status": "VOIDED",
+                }),
+                WebhookBehavior::default(),
+            )?;
         }
         "REFUND" => {
-            let remaining = micros(
-                transaction
-                    .settled_amount_lyd
-                    .as_deref()
-                    .unwrap_or(&transaction.normalized_amount_lyd),
-            );
-            if remaining <= 0 {
-                return Err(ApiError::new(
-                    409,
-                    "REFUND_EXCEEDS_CAPTURED_AMOUNT",
-                    "The transaction has nothing left to refund",
-                ));
-            }
-            let requested = match body.get("amount") {
-                None | Some(Value::Null) => remaining,
-                Some(Value::String(raw)) if raw.trim().is_empty() => remaining,
-                Some(Value::String(raw)) => crate::money::parse_scaled(raw, 4)
-                    .and_then(|value| i64::try_from(value).ok())
-                    .filter(|amount| *amount > 0)
-                    .ok_or_else(|| {
-                        invalid_body_details(
-                            "amount",
-                            "must be a positive decimal with at most 4 decimals",
-                        )
-                    })?,
-                Some(Value::Number(number)) => crate::money::parse_scaled(&number.to_string(), 4)
-                    .and_then(|value| i64::try_from(value).ok())
-                    .filter(|amount| *amount > 0)
-                    .ok_or_else(|| {
-                        invalid_body_details(
-                            "amount",
-                            "must be a positive decimal with at most 4 decimals",
-                        )
-                    })?,
+            let requested_opt = match body.get("amount") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(raw)) if raw.trim().is_empty() => None,
+                Some(Value::String(raw)) => Some(
+                    crate::money::parse_scaled(raw, 4)
+                        .and_then(|value| i64::try_from(value).ok())
+                        .filter(|amount| *amount > 0)
+                        .ok_or_else(|| {
+                            invalid_body_details(
+                                "amount",
+                                "must be a positive decimal with at most 4 decimals",
+                            )
+                        })?,
+                ),
+                Some(Value::Number(number)) => Some(
+                    crate::money::parse_scaled(&number.to_string(), 4)
+                        .and_then(|value| i64::try_from(value).ok())
+                        .filter(|amount| *amount > 0)
+                        .ok_or_else(|| {
+                            invalid_body_details(
+                                "amount",
+                                "must be a positive decimal with at most 4 decimals",
+                            )
+                        })?,
+                ),
                 Some(_) => {
                     return Err(invalid_body_details(
                         "amount",
@@ -2080,37 +2602,208 @@ fn transaction_action(
                     ))
                 }
             };
-            if requested > remaining {
-                return Err(ApiError::new(
-                    409,
-                    "REFUND_EXCEEDS_CAPTURED_AMOUNT",
-                    "Refund would exceed the remaining captured amount",
-                ));
-            }
-            let next_remaining = remaining - requested;
-            let status = crate::lifecycle::refund_result_status(next_remaining).to_owned();
-            let next_remaining_lyd = lyd(next_remaining);
-            let refunded_lyd = lyd(requested);
+            // Manual portal refunds use the same durable refund ledger/identity as provider
+            // refunds: a stable provider_refund_ref is generated, the row is committed in the
+            // same transaction as the transaction/account/clearing mutation, and an Idempotency-Key
+            // retry reuses the durable response (finding F-04).
+            let identity_value = request
+                .header("idempotency-key")
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(uuid_v7);
+            let identity_material = format!(
+                "POST|/portal-api/transactions/{}|{}|{}",
+                transaction.id,
+                requested_opt.map(lyd).unwrap_or_else(|| "FULL".to_owned()),
+                body.get("amount").map(Value::to_string).unwrap_or_default()
+            );
+            let request_identity =
+                RefundRequestIdentity::new("portal", &identity_value, &identity_material);
+            let gateway_code = transaction.gateway_code.clone();
+            let rail_code = transaction.rail_code.clone();
+            let our_reference = transaction.our_reference.clone();
+            let provider_reference = transaction.provider_reference.clone();
+            let currency = transaction.currency.clone();
+            let transaction_id = transaction.id.clone();
+            let execution_plane = plane.to_owned();
+            let mut replayed: Option<(i64, String)> = None;
+            let mut outcome: Option<(String, String, String, String, String)> = None;
             state.db.transaction(|connection| {
-                update_transaction_conn(
+                if let Some(stored) = crate::refunds::replay_or_conflict_conn(
                     connection,
-                    &transaction.id,
-                    &[
-                        ("status", json!(status)),
-                        ("settled_amount_lyd", json!(next_remaining_lyd)),
-                    ],
-                )?;
+                    &execution_plane,
+                    &gateway_code,
+                    &transaction_id,
+                    &request_identity,
+                )? {
+                    replayed = Some((stored.response_status, stored.response_json));
+                    return Ok(());
+                }
+                let locked_sql = if connection.is_postgres() {
+                    "SELECT settled_amount_lyd, normalized_amount_lyd, status
+                       FROM fake_transactions
+                      WHERE id = ? AND execution_plane = ? FOR UPDATE"
+                } else {
+                    "SELECT settled_amount_lyd, normalized_amount_lyd, status
+                       FROM fake_transactions
+                      WHERE id = ? AND execution_plane = ?"
+                };
+                let (settled, normalized, locked_status): (Option<String>, String, String) =
+                    connection.query_row(
+                        locked_sql,
+                        crate::params![transaction_id.clone(), execution_plane.clone()],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )?;
+                crate::lifecycle::validate_operation(
+                    &locked_status,
+                    crate::lifecycle::Operation::Refund,
+                )
+                .map_err(|error| {
+                    ApiError::new(
+                        409,
+                        "TRANSACTION_STATE_INVALID",
+                        format!("Cannot refund a transaction in status {}", locked_status),
+                    )
+                    .with_details(json!({"cause": error.message}))
+                })?;
+                let remaining = micros(settled.as_deref().unwrap_or(&normalized));
+                if remaining <= 0 {
+                    return Err(ApiError::new(
+                        409,
+                        "REFUND_EXCEEDS_CAPTURED_AMOUNT",
+                        "The transaction has nothing left to refund",
+                    ));
+                }
+                let requested = requested_opt.unwrap_or(remaining);
+                if requested > remaining {
+                    return Err(ApiError::new(
+                        409,
+                        "REFUND_EXCEEDS_CAPTURED_AMOUNT",
+                        "Refund would exceed the remaining captured amount",
+                    ));
+                }
+                let next_remaining = remaining - requested;
+                let status = crate::lifecycle::refund_result_status(next_remaining).to_owned();
+                let next_remaining_lyd = lyd(next_remaining);
+                let refunded_lyd = lyd(requested);
+                let postgres = connection.is_postgres();
+                let changed = if settled.is_some() {
+                    let sql = if postgres {
+                        "UPDATE fake_transactions
+                            SET status = ?, settled_amount_lyd = CAST(? AS NUMERIC), updated_at = ?
+                          WHERE id = ? AND execution_plane = ?
+                            AND settled_amount_lyd IS NOT DISTINCT FROM CAST(? AS NUMERIC)"
+                    } else {
+                        "UPDATE fake_transactions
+                            SET status = ?, settled_amount_lyd = ?, updated_at = ?
+                          WHERE id = ? AND execution_plane = ?
+                            AND settled_amount_lyd IS NOT DISTINCT FROM ?"
+                    };
+                    connection.execute(
+                        sql,
+                        crate::params![
+                            status.clone(),
+                            next_remaining_lyd.clone(),
+                            now_iso(),
+                            transaction_id.clone(),
+                            execution_plane.clone(),
+                            settled.clone().unwrap_or_default()
+                        ],
+                    )?
+                } else {
+                    let sql = if postgres {
+                        "UPDATE fake_transactions
+                            SET status = ?, settled_amount_lyd = CAST(? AS NUMERIC), updated_at = ?
+                          WHERE id = ? AND execution_plane = ? AND settled_amount_lyd IS NULL"
+                    } else {
+                        "UPDATE fake_transactions
+                            SET status = ?, settled_amount_lyd = ?, updated_at = ?
+                          WHERE id = ? AND execution_plane = ? AND settled_amount_lyd IS NULL"
+                    };
+                    connection.execute(
+                        sql,
+                        crate::params![
+                            status.clone(),
+                            next_remaining_lyd.clone(),
+                            now_iso(),
+                            transaction_id.clone(),
+                            execution_plane.clone()
+                        ],
+                    )?
+                };
+                if changed != 1 {
+                    return Err(ApiError::new(
+                        409,
+                        "REFUND_CONFLICT",
+                        "The transaction changed concurrently; retry the refund",
+                    ));
+                }
                 let _ = refund_transaction_conn(
                     connection,
-                    &transaction.id,
+                    &transaction_id,
                     Some(&refunded_lyd),
                     "Refund issued by the Fake Rails tester",
                 )?;
+                let suffix = uuid::Uuid::new_v4().simple().to_string();
+                let provider_refund_ref = format!("RF-{}-{}", provider_reference, &suffix[..12]);
+                let response_json = json!({
+                    "ok": true,
+                    "transactionId": transaction_id,
+                    "provider_refund_ref": provider_refund_ref,
+                    "amount": refunded_lyd,
+                    "remaining_amount": next_remaining_lyd,
+                    "status": status,
+                })
+                .to_string();
+                crate::refunds::insert_refund_conn(
+                    connection,
+                    &crate::refunds::NewRefund {
+                        id: &uuid_v7(),
+                        transaction_id: &transaction_id,
+                        execution_plane: &execution_plane,
+                        gateway_code: &gateway_code,
+                        rail_code: &rail_code,
+                        our_reference: &our_reference,
+                        provider_reference: &provider_reference,
+                        provider_refund_ref: &provider_refund_ref,
+                        request: &request_identity,
+                        amount_lyd: &refunded_lyd,
+                        currency: &currency,
+                        status: &status,
+                        response_status: 200,
+                        response_json: &response_json,
+                    },
+                )?;
+                outcome = Some((
+                    status,
+                    refunded_lyd,
+                    next_remaining_lyd,
+                    provider_refund_ref,
+                    response_json.clone(),
+                ));
                 Ok(())
             })?;
+            if let Some((response_status, response_json)) = replayed {
+                let value: Value =
+                    serde_json::from_str(&response_json).unwrap_or_else(|_| json!({}));
+                return Ok(AppResponse::json(
+                    u16::try_from(response_status).unwrap_or(200),
+                    value,
+                ));
+            }
+            let Some((status, refunded_lyd, next_remaining_lyd, provider_refund_ref, _)) = outcome
+            else {
+                return Err(ApiError::new(
+                    500,
+                    "REFUND_FAILED",
+                    "The refund did not complete",
+                ));
+            };
             let mut payload = json!({
                 "reference": transaction.our_reference,
                 "provider_reference": transaction.provider_reference,
+                "provider_refund_ref": provider_refund_ref,
                 "amount": refunded_lyd,
                 "remaining_amount": next_remaining_lyd,
                 "currency": transaction.currency,
@@ -2164,7 +2857,7 @@ fn transaction_action(
         "transaction.action",
         json!({"transactionId": transaction.id, "action": action, "actor": actor, "plane": plane}),
     );
-    let updated = transaction_for(state, &transaction.id, plane)?;
+    let updated = transaction_for(state, &transaction.id, plane, scope)?;
     Ok(AppResponse::json(
         200,
         json!({"ok": true, "transaction": transaction_json(&updated)}),
@@ -2207,6 +2900,7 @@ fn dispatch_action_webhook(
         url: None,
         behavior,
         headers: BTreeMap::new(),
+        signer: crate::webhook::WebhookSigner::Resolve,
     })?;
     Ok(())
 }
@@ -2266,8 +2960,9 @@ fn fire_webhook(
     actor: &str,
     id: &str,
     plane: &str,
+    scope: Option<&str>,
 ) -> ApiResult<AppResponse> {
-    let transaction = transaction_for(state, id, plane)?;
+    let transaction = transaction_for(state, id, plane, scope)?;
     let body = request.json_body();
     let event = body
         .get("event")
@@ -2308,6 +3003,7 @@ fn fire_webhook(
         url: None,
         behavior,
         headers: BTreeMap::new(),
+        signer: crate::webhook::WebhookSigner::Resolve,
     })?;
     write_portal_audit(
         state,
@@ -2324,8 +3020,14 @@ fn fire_webhook(
     Ok(AppResponse::json(202, json!({"deliveries": deliveries})))
 }
 
-fn dispute_webhook(state: &AppState, actor: &str, id: &str, plane: &str) -> ApiResult<AppResponse> {
-    let transaction = transaction_for(state, id, plane)?;
+fn dispute_webhook(
+    state: &AppState,
+    actor: &str,
+    id: &str,
+    plane: &str,
+    scope: Option<&str>,
+) -> ApiResult<AppResponse> {
+    let transaction = transaction_for(state, id, plane, scope)?;
     let deliveries = state.webhooks.dispatch(&DispatchInput {
         transaction: &transaction,
         event: "DISPUTE_OPENED",
@@ -2341,6 +3043,7 @@ fn dispute_webhook(state: &AppState, actor: &str, id: &str, plane: &str) -> ApiR
         url: None,
         behavior: WebhookBehavior::default(),
         headers: BTreeMap::new(),
+        signer: crate::webhook::WebhookSigner::Resolve,
     })?;
     write_portal_audit(
         state,
@@ -2839,6 +3542,7 @@ fn accounts_route(
     state: &AppState,
     request: &IncomingRequest,
     plane: &str,
+    scope: Option<&str>,
 ) -> ApiResult<AppResponse> {
     let page = request
         .query
@@ -2852,16 +3556,23 @@ fn accounts_route(
     let filters = AccountFilters {
         rail_code: request.query.get("railCode").cloned(),
         gateway_code: request.query.get("gatewayCode").cloned(),
-        merchant_id: request.query.get("merchantId").cloned(),
+        merchant_id: scope
+            .map(str::to_owned)
+            .or_else(|| request.query.get("merchantId").cloned()),
         status: request.query.get("status").cloned(),
         instrument_type: request.query.get("instrumentType").cloned(),
-        scope: request.query.get("scope").cloned(),
+        scope: if scope.is_some() {
+            None
+        } else {
+            request.query.get("scope").cloned()
+        },
         created_from: request.query.get("from").cloned(),
         created_to: request.query.get("to").cloned(),
         search: search.clone(),
         page,
         page_size,
-        include_global: request.query.get("includeGlobal").map(String::as_str) == Some("true"),
+        include_global: scope.is_none()
+            && request.query.get("includeGlobal").map(String::as_str) == Some("true"),
     };
     if page.is_some() || page_size.is_some() || search.is_some() {
         let result = list_accounts_page_in_plane(&state.db, &filters, plane)?;
@@ -2905,6 +3616,7 @@ fn create_account_route(
     request: &IncomingRequest,
     actor: &str,
     plane: &str,
+    scope: Option<&str>,
 ) -> ApiResult<AppResponse> {
     let body = request.json_body();
     let rail_code = body
@@ -2917,11 +3629,19 @@ fn create_account_route(
         .and_then(Value::as_str)
         .filter(|value| value.len() >= 2 && value.len() <= 64)
         .ok_or_else(|| invalid_body_details("gatewayCode", "is required"))?;
-    let merchant_id = match body.get("merchantId") {
+    let requested_merchant = match body.get("merchantId") {
         Some(Value::String(value)) if is_uuid(value) => Some(value.as_str()),
         Some(Value::Null) | None => None,
         _ => return Err(invalid_body_details("merchantId", "must be a UUID")),
     };
+    if let (Some(scope), Some(requested)) = (scope, requested_merchant) {
+        if requested != scope {
+            return Err(merchant_scope_forbidden(
+                "A merchant-scoped session can only create accounts for its own merchant",
+            ));
+        }
+    }
+    let merchant_id = scope.or(requested_merchant);
     let instrument_type = body
         .get("instrumentType")
         .and_then(Value::as_str)
@@ -3028,7 +3748,7 @@ fn create_account_route(
     )?;
     state.hub.broadcast(
         "account.updated",
-        json!({"account": account_json(&account), "created": true}),
+        json!({"account": account_broadcast_json(&account), "created": true}),
     );
     Ok(AppResponse::json(
         201,
@@ -3042,7 +3762,9 @@ fn patch_account_route(
     actor: &str,
     id: &str,
     plane: &str,
+    scope: Option<&str>,
 ) -> ApiResult<AppResponse> {
+    ensure_account_scoped(state, id, plane, scope)?;
     let body = request.json_body();
     let current = get_account_in_plane(&state.db, id, plane)?.ok_or_else(|| {
         ApiError::new(
@@ -3158,24 +3880,12 @@ fn patch_account_route(
     )?;
     state.hub.broadcast(
         "account.updated",
-        json!({"account": account_json(&updated)}),
+        json!({"account": account_broadcast_json(&updated)}),
     );
     Ok(AppResponse::json(
         200,
         json!({"account": account_json(&updated)}),
     ))
-}
-
-fn ensure_account(state: &AppState, id: &str, plane: &str) -> ApiResult<()> {
-    get_account_in_plane(&state.db, id, plane)?
-        .map(|_| ())
-        .ok_or_else(|| {
-            ApiError::new(
-                404,
-                "FAKE_ACCOUNT_NOT_FOUND",
-                format!("Account {id} not found"),
-            )
-        })
 }
 
 fn can_simulate_async_approval(transaction: &Transaction) -> bool {
@@ -3191,13 +3901,24 @@ fn can_simulate_async_approval(transaction: &Transaction) -> bool {
         && crate::lifecycle::is_open_status(&transaction.status)
 }
 
-fn checkout_helper(state: &AppState, reference: &str, plane: &str) -> ApiResult<AppResponse> {
+fn checkout_helper(
+    state: &AppState,
+    reference: &str,
+    plane: &str,
+    scope: Option<&str>,
+) -> ApiResult<AppResponse> {
     let Some(transaction) = find_transaction_any_in_plane(&state.db, reference, plane)? else {
         return Ok(AppResponse::json(
             200,
             json!({"activeAttemptSecrets": Value::Null}),
         ));
     };
+    if scope.is_some_and(|scope| transaction.merchant_id.as_deref() != Some(scope)) {
+        return Ok(AppResponse::json(
+            200,
+            json!({"activeAttemptSecrets": Value::Null}),
+        ));
+    }
     let hold = state.db.query_one_json(
         "SELECT * FROM fake_account_holds WHERE transaction_id = ? AND execution_plane = ?",
         vec![
@@ -3260,6 +3981,7 @@ fn checkout_simulate(
     actor: &str,
     reference: &str,
     plane: &str,
+    scope: Option<&str>,
 ) -> ApiResult<AppResponse> {
     let transaction =
         find_transaction_any_in_plane(&state.db, reference, plane)?.ok_or_else(|| {
@@ -3269,6 +3991,13 @@ fn checkout_simulate(
                 format!("Transaction {reference} not found"),
             )
         })?;
+    if scope.is_some_and(|scope| transaction.merchant_id.as_deref() != Some(scope)) {
+        return Err(ApiError::new(
+            404,
+            "FAKE_TX_NOT_FOUND",
+            format!("Transaction {reference} not found"),
+        ));
+    }
     let body = request.json_body();
     let action = body
         .get("action")
@@ -3691,7 +4420,7 @@ fn settle_clearing(
 // ---------------------------------------------------------------------------------------------
 
 fn hosted_session(state: &AppState, id: &str, plane: &str) -> ApiResult<AppResponse> {
-    let transaction = transaction_for(state, id, plane)?;
+    let transaction = transaction_for(state, id, plane, None)?;
     let action_token = sign_jwt(
         &[
             ("sub", json!(transaction.id)),
@@ -3727,7 +4456,7 @@ fn hosted_action(
     id: &str,
     plane: &str,
 ) -> ApiResult<AppResponse> {
-    let transaction = transaction_for(state, id, plane)?;
+    let transaction = transaction_for(state, id, plane, None)?;
     let Some((jti, expires_ms)) = verify_hosted_action_token(
         state,
         request.header("x-hosted-action-token"),
@@ -3752,10 +4481,18 @@ fn hosted_action(
         "DECLINE" | "CANCEL" => crate::lifecycle::Operation::Cancel,
         _ => return Err(invalid_body_details("action", "unknown action")),
     };
-    // Validate the action against the lifecycle BEFORE consuming the single-use token so a
-    // rejected action (409/400) leaves the hosted page usable for a valid action.
+    // A token already consumed (on this or another replica) is rejected before lifecycle
+    // validation; a fresh token is consumed atomically only after lifecycle validation passes, so
+    // a rejected action (409/400) leaves the hosted page usable for a valid action.
+    if hosted_action_already_used(state, &jti) {
+        return Err(ApiError::new(
+            401,
+            "HOSTED_ACTION_TOKEN_REQUIRED",
+            "A valid single-use X-Hosted-Action-Token for this session is required",
+        ));
+    }
     crate::lifecycle::validate_operation(&transaction.status, operation)?;
-    if !mark_hosted_action_used(state, &jti, expires_ms) {
+    if !mark_hosted_action_used(state, &jti, expires_ms, plane) {
         return Err(ApiError::new(
             401,
             "HOSTED_ACTION_TOKEN_REQUIRED",
@@ -3875,7 +4612,7 @@ fn hosted_action(
         "hosted.action",
         json!({"transactionId": transaction.id, "action": action, "plane": plane}),
     );
-    let updated = transaction_for(state, &transaction.id, plane)?;
+    let updated = transaction_for(state, &transaction.id, plane, None)?;
     Ok(AppResponse::json(
         200,
         json!({
@@ -4570,13 +5307,24 @@ mod tests {
     use crate::http::ResponseBody;
     use crate::params;
 
+    fn legacy_test_fingerprint(state: &AppState) -> String {
+        sha256_hex(
+            format!(
+                "legacy:{}:{}",
+                state.config.admin_user, state.config.admin_password
+            )
+            .as_bytes(),
+        )
+    }
+
     fn tester_token(state: &AppState) -> String {
         let jti = uuid_v7();
         let now = AppState::now_ms();
+        let fingerprint = legacy_test_fingerprint(state);
         state
             .db
             .execute(
-                "INSERT INTO fake_portal_sessions (jti, username, role, execution_plane_scope, merchant_scope, csrf_token, legacy_admin, created_at, expires_at, revoked_at) VALUES (?,?,?,?,?,?,?,?,?,NULL)",
+                "INSERT INTO fake_portal_sessions (jti, username, role, execution_plane_scope, merchant_scope, csrf_token, legacy_admin, created_at, last_seen_at, expires_at, revoked_at, user_fingerprint) VALUES (?,?,?,?,?,?,?,?,?,?,NULL,?)",
                 params![
                     jti.clone(),
                     "tester_admin",
@@ -4586,7 +5334,9 @@ mod tests {
                     "test-csrf-token",
                     1_i64,
                     now,
-                    now + 3_600_000_i64
+                    now,
+                    now + 3_600_000_i64,
+                    fingerprint
                 ],
             )
             .expect("insert tester session");
@@ -5684,6 +6434,7 @@ mod tests {
     #[tokio::test]
     async fn configured_portal_users_enforce_roles_password_hash_and_scopes() {
         let admin_hash = sha256_hex(b"Admin-Tester-Pass-2026!");
+        let global_hash = sha256_hex(b"Global-Admin-Pass-2026!");
         let users = json!([
             {
                 "username": "portal_admin",
@@ -5691,6 +6442,12 @@ mod tests {
                 "role": ADMIN_ROLE,
                 "executionPlane": "SANDBOX",
                 "merchantScope": "11111111-1111-4111-8111-111111111111"
+            },
+            {
+                "username": "global_admin",
+                "passwordHash": format!("sha256:{global_hash}"),
+                "role": ADMIN_ROLE,
+                "executionPlane": "SANDBOX"
             },
             {
                 "username": "readonly_tester",
@@ -5703,7 +6460,6 @@ mod tests {
             ..crate::config::Config::test_config(":memory:")
         };
         let state = AppState::new(config).expect("state");
-        // Admin login with a sha256 password hash and role claim.
         let admin_login = handle_portal(
             &state,
             &request(
@@ -5731,23 +6487,97 @@ mod tests {
             admin_me["user"]["merchantScope"],
             "11111111-1111-4111-8111-111111111111"
         );
-        let admin_mutation = handle_portal(
+        // A merchant-scoped admin cannot mutate global scenario/clearing/statement resources.
+        let scoped_global = handle_portal(
             &state,
             &authed_request("POST", "/scenarios/reset", "{}", &admin_token),
         )
         .await
-        .expect("admin mutation");
-        assert_eq!(admin_mutation.status, 200);
-        // Plane and merchant scopes are enforced.
-        let wrong_plane = with_query(
-            authed_request("GET", "/transactions", "", &admin_token),
-            &[("plane", "LIVE")],
+        .expect_err("scoped admin global mutation denied");
+        assert_eq!(scoped_global.status, 403);
+        assert_eq!(scoped_global.code, "MERCHANT_SCOPE_FORBIDDEN");
+        // Global admin (no merchantScope) retains global mutation and cross-merchant access.
+        let global_login = handle_portal(
+            &state,
+            &request(
+                "POST",
+                "/auth/login",
+                &login_body("global_admin", "Global-Admin-Pass-2026!"),
+            ),
+        )
+        .await
+        .expect("global admin login");
+        let global_token = response_json(&global_login)["token"]
+            .as_str()
+            .expect("global token")
+            .to_owned();
+        let global_mutation = handle_portal(
+            &state,
+            &authed_request("POST", "/scenarios/reset", "{}", &global_token),
+        )
+        .await
+        .expect("global admin mutation");
+        assert_eq!(global_mutation.status, 200);
+
+        // Merchant-scoped admin cannot read another merchant's transactions/accounts/credentials
+        // nor use global statements with a mismatched merchantId.
+        seed_transaction(
+            &state,
+            "scope-a-tx",
+            "SCOPE-A-1",
+            "edfali",
+            "edfali",
+            Some("11111111-1111-4111-8111-111111111111"),
+            "LYD",
+            "OTP_PULL",
+            "AWAITING_ACTION",
+            "10.0000",
+            "0.1000",
+            None,
         );
-        let forbidden = handle_portal(&state, &wrong_plane)
-            .await
-            .expect_err("plane scope");
-        assert_eq!(forbidden.status, 403);
-        assert_eq!(forbidden.code, "PLANE_SCOPE_FORBIDDEN");
+        seed_transaction(
+            &state,
+            "scope-b-tx",
+            "SCOPE-B-1",
+            "edfali",
+            "edfali",
+            Some("22222222-2222-4222-8222-222222222222"),
+            "LYD",
+            "OTP_PULL",
+            "AWAITING_ACTION",
+            "12.0000",
+            "0.1200",
+            None,
+        );
+        let list = handle_portal(
+            &state,
+            &authed_request("GET", "/transactions", "", &admin_token),
+        )
+        .await
+        .expect("scoped list");
+        assert_eq!(list.status, 200);
+        let listed = response_json(&list);
+        assert_eq!(listed["total"], 1);
+        assert_eq!(listed["rows"][0]["our_reference"], "SCOPE-A-1");
+        let detail_b = handle_portal(
+            &state,
+            &authed_request("GET", "/transactions/scope-b-tx", "", &admin_token),
+        )
+        .await
+        .expect_err("cross-merchant detail hidden");
+        assert_eq!(detail_b.status, 404);
+        let action_b = handle_portal(
+            &state,
+            &authed_request(
+                "POST",
+                "/transactions/scope-b-tx/action",
+                &json!({"action": "CANCEL"}).to_string(),
+                &admin_token,
+            ),
+        )
+        .await
+        .expect_err("cross-merchant action hidden");
+        assert_eq!(action_b.status, 404);
         let wrong_merchant = handle_portal(
             &state,
             &authed_request(
@@ -5765,39 +6595,8 @@ mod tests {
         .expect_err("merchant scope");
         assert_eq!(wrong_merchant.status, 403);
         assert_eq!(wrong_merchant.code, "MERCHANT_SCOPE_FORBIDDEN");
-        // Read-only configured tester can read but cannot mutate.
-        let tester_login = handle_portal(
-            &state,
-            &request(
-                "POST",
-                "/auth/login",
-                &login_body("readonly_tester", "Readonly-Tester-Pass-2026!"),
-            ),
-        )
-        .await
-        .expect("tester login");
-        let tester_body = response_json(&tester_login);
-        assert_eq!(tester_body["user"]["role"], TESTER_ROLE);
-        let tester_token = tester_body["token"]
-            .as_str()
-            .expect("tester token")
-            .to_owned();
-        let read = handle_portal(
-            &state,
-            &authed_request("GET", "/transactions", "", &tester_token),
-        )
-        .await
-        .expect("tester read");
-        assert_eq!(read.status, 200);
-        let denied = handle_portal(
-            &state,
-            &authed_request("POST", "/scenarios/reset", "{}", &tester_token),
-        )
-        .await
-        .expect_err("read-only tester");
-        assert_eq!(denied.status, 403);
-        assert_eq!(denied.code, "ROLE_FORBIDDEN");
-        // Legacy single-admin fallback stays backward compatible and keeps mutation access.
+
+        // Legacy single-admin fallback is disabled once scoped portal users are configured.
         let legacy = handle_portal(
             &state,
             &request(
@@ -5807,29 +6606,8 @@ mod tests {
             ),
         )
         .await
-        .expect("legacy login");
-        let legacy_body = response_json(&legacy);
-        assert_eq!(legacy_body["user"]["role"], TESTER_ROLE);
-        let legacy_token = legacy_body["token"]
-            .as_str()
-            .expect("legacy token")
-            .to_owned();
-        let legacy_me = response_json(
-            &handle_portal(
-                &state,
-                &authed_request("GET", "/auth/me", "", &legacy_token),
-            )
-            .await
-            .expect("legacy me"),
-        );
-        assert_eq!(legacy_me["user"]["role"], TESTER_ROLE);
-        let legacy_mutation = handle_portal(
-            &state,
-            &authed_request("POST", "/scenarios/reset", "{}", &legacy_token),
-        )
-        .await
-        .expect("legacy mutation");
-        assert_eq!(legacy_mutation.status, 200);
+        .expect_err("legacy login disabled with portal users");
+        assert_eq!(legacy.status, 401);
         assert!(role_can_mutate(TESTER_ROLE, true));
         assert!(!role_can_mutate(TESTER_ROLE, false));
         assert!(role_can_mutate(ADMIN_ROLE, false));

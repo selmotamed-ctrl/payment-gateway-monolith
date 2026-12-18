@@ -3,7 +3,7 @@ id: platform.topology
 title: Service Topology
 status: implemented
 confidence: high
-last_verified: 2026-12-17
+last_verified: 2026-12-18
 verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/Cargo.toml
@@ -66,7 +66,7 @@ gaps:
   - The object vault is a single daemon node (serving physically plane-scoped `live/`/`sandbox/` roots, `pgos2` AAD and per-plane KEK/ACL) with backup parity/escrow and per-plane drills, not a replicated cluster; deploy delivers distinct per-plane Live/Sandbox client certificates and fail-closed per-plane KEK keyrings, while the operator/backup `object-storage-client` identity remains trusted for both planes; a live two-host vault/backup drill is unrecorded.
   - Fake Rails is mandatory in every deployment and runs on a dedicated PostgreSQL 18 store in deploys/launchers (SQLite is embedded dev/test only and refused by production validation); one PostgreSQL-backed emulator serves both plane namespaces with plane-qualified rows and bounded multi-connection writer/read pools (reference-host load 709 req/s / p99 85 ms, 60 s soak 563 req/s, 0 errors). A live multi-host deploy of the Fake Rails store + 20-family Sandbox seed is unrecorded.
   - Sandbox emulated provider seeding runs `seed sandbox-providers` for all 20 families against the Sandbox database in `pgctl up` and both local launchers with independent Vault-sealed credentials; live multi-host fresh-deploy evidence and external official-provider/attested testing-server certification remain unrecorded/`BLOCKED_EXTERNAL`.
-  - Provider contracts (20 manifests + 241 generated docs + embedded Rust runtime contract tables) drive Fake Rails routing/auth/validation/transitions/statements/webhook signing and `tests/provider_conformance.rs` executes every endpoint of all 20 manifests over HTTP; the rebuilt Fake Rails tester portal has 26 unit tests, 28 mocked Playwright pass and a local live-backend smoke, but no automated live-stack portal journey is recorded.
+  - Provider contracts (20 manifests + 321 generated docs including Arabic provider overview/authentication/error guides + embedded Rust runtime contract tables) drive Fake Rails routing/auth/validation/transitions/statements/webhook signing and `tests/provider_conformance.rs` executes every endpoint of all 20 manifests over HTTP; the rebuilt Fake Rails tester portal has 26 unit tests, 28 mocked Playwright pass and a local live-backend smoke, but no automated live-stack portal journey is recorded.
 ---
 
 # Service Topology

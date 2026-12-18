@@ -6,7 +6,7 @@ Generated from: `admin-ui.system`, `admin-ui.routes`, `admin-ui.tables`, `admin-
 
 ## Admin UI System
 
-> Status: `implemented` · Last verified: 2026-12-17
+> Status: `implemented` · Last verified: 2026-12-18
 
 ## 1. Purpose and scope
 
@@ -109,7 +109,7 @@ Current result (2026-12-17 verification): **0 violations across 4 frontends + `@
 - AI importer: requires/derives explicit classification, filters incompatible plane rows, maps policy/plane rejections to stable 400 messages, and surfaces validation/transcript traces.
 - Credentials/attempts/routes: provider badges and source/environment filters, credential verify/rotate flows using the real provider verification path, route provider fields and classifications; Sandbox pages and mirror aliases gated by `sandbox.read`/`sandbox.write`/`sandbox.secrets` and `sandbox.globalReset` projections.
 - Sandbox Studio links/copy fixed to `/portal/sandbox`/`/sandbox` path handling; the shell's mirror section hides entries the user cannot open (`canOpenRoute` with all/any authority checks); provider-identity tests and updated i18n catalogues pass (`admin-front` 71 Vitest + 3 content + build; root tests 678-680 including `sandbox-provider-ui`).
-- Residuals: header/network live provider certification is BLOCKED_EXTERNAL; table filters client-side; browser-storage session; per-process edge limiters; no automated live-stack Fake Rails portal journey.
+- Residuals: header/network live provider certification is BLOCKED_EXTERNAL; table filters client-side; browser-storage session default; no automated live-stack Fake Rails portal journey; edge limiters fall back locally when Redis is unavailable.
 
 ## 4. Contracts and invariants
 
@@ -954,7 +954,7 @@ The content has 27 cards; **26 are wired** to action points across approvals, ad
 
 ## Backups Settings and Operations
 
-> Status: `partial` · Last verified: 2026-12-17
+> Status: `partial` · Last verified: 2026-12-18
 
 ## 1. Purpose and scope
 
@@ -1092,7 +1092,7 @@ The page has tabs for **Transactional outbox**, **Audit outbox**, **Background j
 
 ### 3.5 Reconciliation (`/reconciliation`)
 
-In addition to run monitoring and variance resolution, the page creates and edits **statement sources** with format (`CSV`, `MT940`, `camt.053`), parser metadata and the source checklist (`PARSER_CONFIG_REVIEWED`, `SCHEDULE_LAG_VERIFIED`, `DEDUPE_TEMPLATE_REVIEWED`, `SOURCE_IMPACT_REVIEWED`; the source `type` is required by the strict edge schema). For MT940 and camt.053 it renders a client-side parser preview of `:61:` lines and ISO 20022 `<Ntry>` records before upload. Uploads use the upload checklist (`SOURCE_VERIFIED`, `FILE_REVIEWED`, `PERIOD_VERIFIED`, `DUPLICATE_CHECK_ACKNOWLEDGED`), send the statement currency and `autoPost`, and show the detected statement currency. See `01-route-and-page-catalog.md` and the core storage/reconciliation parts for the server pipeline.
+In addition to run monitoring and variance resolution, the page creates and edits **statement sources** with format (`CSV`, `JSON`, `MT940`, `camt.053`; XLSX is rejected with `XLSX_PARSER_UNAVAILABLE` and is not offered in the parser builder/wizard), parser metadata and the source checklist (`PARSER_CONFIG_REVIEWED`, `SCHEDULE_LAG_VERIFIED`, `DEDUPE_TEMPLATE_REVIEWED`, `SOURCE_IMPACT_REVIEWED`; the source `type` is required by the strict edge schema). For MT940 and camt.053 it renders a client-side parser preview of `:61:` lines and ISO 20022 `<Ntry>` records before upload. Uploads use the upload checklist (`SOURCE_VERIFIED`, `FILE_REVIEWED`, `PERIOD_VERIFIED`, `DUPLICATE_CHECK_ACKNOWLEDGED`), send the statement currency and `autoPost`, and show the detected statement currency. See `01-route-and-page-catalog.md` and the core storage/reconciliation parts for the server pipeline.
 
 ### 3.6 Object & Asset Storage (`/system/object-storage`)
 

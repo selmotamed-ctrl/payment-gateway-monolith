@@ -3,8 +3,8 @@ id: deploy.health
 title: Health Verification, Rollback and Recovery
 status: implemented
 confidence: high
-last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+last_verified: 2026-12-18
+verified_against: round3-remediation-2026-12-18
 code:
   - backend-rs/crates/pg-deploy-plan/src/verify.rs
   - backend-rs/crates/pg-deploy-plan/src/plan.rs
@@ -99,7 +99,7 @@ The code provides rolling/handoff releases and health gates, but not a single cr
 - `release`/`commit` come from the rendered environment (`APP_RELEASE`, `APP_COMMIT`), so a stale listener behind the port fails the handoff even when it says `OK`.
 - `leader` is present only when leader election is configured; it is informational (a `null` leader does not by itself change `msg`), but a multi-node deployment should treat it as an alert because singleton workers cannot run without it.
 
-`pg-deploy-plan::verify` maps a core service to an `mtls-health` check against `https://<private_ip>:<port>/health`; `MANDATORY_SERVICE_PREFIXES`/`missing_mandatory_services` require the Live core, Sandbox core and Fake Rails to be planned, and production refuses the listener-only mTLS fallback. The testing-server attestation is verified by core at boot/deploy validation, not by `pgctl verify`; fleet verification checks service health and release identity.
+`pg-deploy-plan::verify` maps a core service to an `mtls-health` check against `https://<private_ip>:<port>/health`; `MANDATORY_SERVICE_PREFIXES`/`missing_mandatory_services` require the Live core, Sandbox core and Fake Rails to be planned, and production refuses the listener-only mTLS fallback. The testing-server attestation is verified by core at boot/deploy validation and rechecked at runtime (health/policy/checkout decisions); fleet verification checks service health and release identity.
 
 ### 3.2 Edge health contract
 

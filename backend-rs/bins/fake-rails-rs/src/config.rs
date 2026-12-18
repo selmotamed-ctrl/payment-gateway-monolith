@@ -417,6 +417,14 @@ impl Config {
                 "FAKE_RAILS_CONTROL_TOKEN is required in production",
             ));
         }
+        if !matches!(self.node_env.as_str(), "development" | "test") && self.control_token.is_none()
+        {
+            return Err(ApiError::new(
+                500,
+                "FAKE_RAILS_WEAK_CREDENTIALS",
+                "FAKE_RAILS_CONTROL_TOKEN is required outside development/test",
+            ));
+        }
         if self.provider_api_key.is_some() != self.provider_api_secret.is_some() {
             return Err(ApiError::new(
                 500,

@@ -13,7 +13,7 @@
 
 use std::collections::BTreeSet;
 
-use pg_deploy_config::PgctlConfig;
+use pg_deploy_config::{PgctlConfig, Role};
 
 use super::model::{
     codes, ProvisionFinding, ProvisionHost, ProvisionMode, ProvisionPlan, ProvisionStep,
@@ -81,7 +81,7 @@ pub fn plan_redis(
                 .to_owned(),
         );
     }
-    let sources = source_addresses(topology, &mut plan.findings);
+    let sources = source_addresses(topology, config, &mut plan.findings);
     for host in &topology.redis {
         plan.hosts.push(ProvisionHost {
             id: host.id.clone(),
@@ -132,20 +132,32 @@ pub fn plan_redis(
     plan
 }
 
-fn source_addresses(topology: &Topology, findings: &mut Vec<ProvisionFinding>) -> Vec<String> {
+fn source_addresses(
+    topology: &Topology,
+    config: &PgctlConfig,
+    findings: &mut Vec<ProvisionFinding>,
+) -> Vec<String> {
     let mut addresses = BTreeSet::new();
-    for host in topology.core.iter().chain(topology.backup.iter()) {
-        if super::settings::parse_address(&host.private_ip).is_some() {
-            addresses.insert(host.private_ip.clone());
+    let mut add = |address: &str| {
+        if super::settings::parse_address(address).is_some() {
+            addresses.insert(address.to_owned());
         } else {
             findings.push(ProvisionFinding::error(
                 codes::INVALID_ADDRESS,
                 "hosts[].private_ip",
-                format!(
-                    "'{}' is not an IPv4/IPv6 literal for the Redis firewall allowlist",
-                    host.private_ip
-                ),
+                format!("'{address}' is not an IPv4/IPv6 literal for the Redis firewall allowlist"),
             ));
+        }
+    };
+    for host in topology.core.iter().chain(topology.backup.iter()) {
+        add(&host.private_ip);
+    }
+    for host in &config.hosts {
+        if host.has_role(Role::Admin)
+            || host.has_role(Role::Merchant)
+            || host.has_role(Role::Checkout)
+        {
+            add(&host.private_ip);
         }
     }
     addresses.into_iter().collect()

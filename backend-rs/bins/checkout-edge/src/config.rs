@@ -70,6 +70,9 @@ pub struct CheckoutConfig {
     pub commit: String,
     /// `NODE_ENV`, kept for parity checks and logs.
     pub production: bool,
+    /// Shared distributed rate-limit endpoint (`REDIS_URL` / `REDIS_NODES`).
+    pub redis_url: Option<String>,
+    pub redis_tls: Option<pg_redis::RedisTlsConfig>,
 }
 
 impl CheckoutConfig {
@@ -192,6 +195,26 @@ impl CheckoutConfig {
             return Err(ConfigError::new("PORT", "must be between 1 and 65535"));
         }
 
+        let redis_url = env.get_non_empty("REDIS_URL").or_else(|| {
+            env.get_non_empty("REDIS_NODES").and_then(|nodes| {
+                let first = nodes
+                    .split(',')
+                    .map(str::trim)
+                    .find(|node| !node.is_empty())?
+                    .to_owned();
+                if first.contains("://") {
+                    Some(first)
+                } else {
+                    Some(format!("redis://{first}"))
+                }
+            })
+        });
+        let redis_tls = pg_redis::RedisTlsConfig::from_env_paths(
+            env.get_non_empty("REDIS_CA_CERT_PATH").as_deref(),
+            env.get_non_empty("REDIS_CLIENT_CERT_PATH").as_deref(),
+            env.get_non_empty("REDIS_CLIENT_KEY_PATH").as_deref(),
+        );
+
         Ok(Self {
             production: node_env == "production",
             node_env,
@@ -222,6 +245,8 @@ impl CheckoutConfig {
                 .get_non_empty("APP_COMMIT")
                 .or_else(|| env.get_non_empty("GIT_COMMIT"))
                 .unwrap_or_else(|| DEFAULT_COMMIT.to_owned()),
+            redis_url,
+            redis_tls,
         })
     }
 
@@ -267,6 +292,8 @@ impl CheckoutConfig {
             inbound_rate_limit_window: Duration::from_millis(DEFAULT_INBOUND_RATE_LIMIT_WINDOW_MS),
             release: "test".to_owned(),
             commit: "test".to_owned(),
+            redis_url: None,
+            redis_tls: None,
         }
     }
 

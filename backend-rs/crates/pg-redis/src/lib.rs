@@ -24,6 +24,7 @@ pub mod bus;
 pub mod cache;
 pub mod commands;
 pub mod endpoint;
+pub mod fixed_window;
 pub mod invalidation;
 pub mod keys;
 pub mod realtime;
@@ -55,6 +56,7 @@ pub use commands::{eval_with_fallback, RedisCommands, RedisReply};
 pub use endpoint::{
     build_redis_client, RedisClientError, RedisEndpoint, RedisEndpointError, RedisTlsConfig,
 };
+pub use fixed_window::{DistributedFixedWindow, FixedWindowDecision};
 pub use invalidation::{
     configuration_topic, credential_topic, gateway_topic, is_wildcard_topic, parse_envelope,
     topic_matches_pattern, InvalidationEnvelope, LruDedupe, CREDENTIAL_TOPIC_PATTERN,

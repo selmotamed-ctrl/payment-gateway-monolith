@@ -21,6 +21,7 @@ use std::sync::Arc;
 use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -133,6 +134,15 @@ pub struct ObjectStorageManifest {
     pub generated_at: String,
     pub count: usize,
     pub objects: Vec<ManifestObject>,
+    /// HMAC-SHA256 over the manifest payload (domain/plane-separated key derived from the
+    /// deployment master key). Missing on legacy v1/v2 manifests; restore and drill reject an
+    /// unsigned/tampered manifest (finding OS-02).
+    #[serde(
+        rename = "hmacSha256",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub hmac_sha256: Option<String>,
 }
 
 #[must_use]
@@ -149,7 +159,84 @@ pub fn build_object_storage_manifest(
         generated_at: now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         count: objects.len(),
         objects: objects.to_vec(),
+        hmac_sha256: None,
     }
+}
+
+fn manifest_hmac_key(master_hex: &str, plane: &str) -> Result<Vec<u8>, String> {
+    let master = hex::decode(master_hex.trim())
+        .map_err(|_| "backup encryption key is not valid hex".to_owned())?;
+    let catalog_key = crate::crypto::derive_manifest_key(&master)
+        .map_err(|error| format!("cannot derive object manifest key: {error}"))?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(&catalog_key)
+        .map_err(|error| format!("cannot key object manifest HMAC: {error}"))?;
+    mac.update(b"pgw-object-storage-manifest-v2:");
+    mac.update(normalize_plane(plane)?.as_bytes());
+    Ok(mac.finalize().into_bytes().to_vec())
+}
+
+fn manifest_signing_bytes(manifest: &ObjectStorageManifest) -> Result<Vec<u8>, String> {
+    let mut unsigned = manifest.clone();
+    unsigned.hmac_sha256 = None;
+    serde_json::to_vec(&unsigned)
+        .map_err(|error| format!("cannot encode object manifest for signing: {error}"))
+}
+
+/// Attach the authenticated HMAC to a plane manifest before writing it to the repository.
+pub fn sign_object_storage_manifest(
+    master_hex: &str,
+    manifest: &mut ObjectStorageManifest,
+) -> Result<(), String> {
+    let key = manifest_hmac_key(master_hex, &manifest.execution_plane)?;
+    let payload = manifest_signing_bytes(manifest)?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(&key)
+        .map_err(|error| format!("cannot key object manifest HMAC: {error}"))?;
+    mac.update(&payload);
+    manifest.hmac_sha256 = Some(hex::encode(mac.finalize().into_bytes()));
+    Ok(())
+}
+
+/// Verify a manifest's HMAC; unsigned or tampered manifests are rejected.
+pub fn verify_object_storage_manifest(
+    master_hex: &str,
+    manifest: &ObjectStorageManifest,
+) -> Result<(), String> {
+    let _ = manifest_hmac_key(master_hex, &manifest.execution_plane)?;
+    let supplied = manifest
+        .hmac_sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            "OBJECT_STORAGE_MANIFEST_UNSIGNED: the object-storage backup manifest has no HMAC"
+                .to_owned()
+        })?;
+    let expected = {
+        let key = manifest_hmac_key(master_hex, &manifest.execution_plane)?;
+        let payload = manifest_signing_bytes(manifest)?;
+        let mut mac = Hmac::<Sha256>::new_from_slice(&key)
+            .map_err(|error| format!("cannot key object manifest HMAC: {error}"))?;
+        mac.update(&payload);
+        hex::encode(mac.finalize().into_bytes())
+    };
+    if !constant_time_eq(supplied.as_bytes(), expected.as_bytes()) {
+        return Err(
+            "OBJECT_STORAGE_MANIFEST_HMAC_INVALID: the object-storage backup manifest failed authentication"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (a, b) in left.iter().zip(right.iter()) {
+        diff |= a ^ b;
+    }
+    diff == 0
 }
 
 /// Compare the restored active rows with the manifest captured at backup time. Any cross-plane
@@ -297,10 +384,12 @@ pub async fn verify_manifest_parity(
     repository: &Arc<ArtifactRepository>,
     plane: &str,
     restored: &[ManifestObject],
+    master_hex: &str,
 ) -> Result<Option<(bool, String)>, String> {
     let Some(manifest) = load_manifest_for_plane(repository, plane).await? else {
         return Ok(None);
     };
+    verify_object_storage_manifest(master_hex, &manifest)?;
     Ok(Some(compare_object_storage_manifest(&manifest, restored)))
 }
 
@@ -898,7 +987,8 @@ pub async fn sync_object_storage_for_plane(
             stream_nonce_prefix_hex: object.stream_nonce_prefix_hex.clone(),
         })
         .collect();
-    let manifest = build_object_storage_manifest(&manifest_objects, plane, now);
+    let mut manifest = build_object_storage_manifest(&manifest_objects, plane, now);
+    sign_object_storage_manifest(&config.encryption_key_hex, &mut manifest)?;
     let manifest_bytes = serde_json::to_vec(&manifest)
         .map_err(|error| format!("cannot serialise the object manifest: {error}"))?;
     repository
@@ -966,6 +1056,7 @@ pub async fn restore_object_storage_plane(
         .ok_or_else(|| {
             format!("no {plane} object-storage manifest exists in the backup repository")
         })?;
+    verify_object_storage_manifest(master_hex, &manifest)?;
     if manifest.count != manifest.objects.len() {
         return Err(format!(
             "object-storage manifest count {} does not match its {} object(s)",
@@ -1079,6 +1170,22 @@ async fn fetch_active_objects(
     plane_config: &ObjectStoragePlaneConfig,
     plane: &str,
 ) -> Result<Option<Vec<ActiveStorageObject>>, String> {
+    // Verify the database identity before reading any rows: a mis-pointed sandbox DB name must
+    // never copy LIVE rows into the SANDBOX manifest (finding OS-04).
+    let actual_plane = psql_on(
+        config,
+        runner,
+        plane_config,
+        "SELECT plane FROM system_execution_plane WHERE id = 1",
+    )
+    .await?;
+    if !actual_plane.trim().eq_ignore_ascii_case(plane) {
+        return Err(format!(
+            "OBJECT_STORAGE_PLANE_DB_MISMATCH: database {} reports execution plane '{}' but plane {plane} was requested",
+            plane_config.pg_db_name,
+            actual_plane.trim()
+        ));
+    }
     let present = psql_on(config, runner, plane_config, OBJECT_STORAGE_EXISTS_QUERY).await?;
     if present.trim() != "t" && present.trim() != "true" {
         return Ok(None);
@@ -1738,7 +1845,9 @@ mod tests {
                 dek_nonce_hex: metadata.dek_nonce_hex.clone(),
                 stream_nonce_prefix_hex: metadata.stream_nonce_prefix_hex.clone(),
             };
-            let manifest = build_object_storage_manifest(std::slice::from_ref(&object), plane, now);
+            let mut manifest =
+                build_object_storage_manifest(std::slice::from_ref(&object), plane, now);
+            sign_object_storage_manifest(master, &mut manifest).expect("sign manifest");
             store.put_object(
                 &object_storage_manifest_key(plane),
                 serde_json::to_vec(&manifest).expect("manifest json"),

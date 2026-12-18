@@ -3,13 +3,14 @@ import { asObject, deepClone, deepEqual, pickAlias, toText, type JsonObject } fr
 /**
  * Statement-source parser config (core `engine/reconciliation/StatementIngestor.ts`
  * `parseConfig` + `reconciliationSourceRow` in `api/internal/admin.ts`).
- * Read by the ingestor: `format` (CSV|XLSX|JSON), `encoding`, `delimiter`, `headerRow`/`header_row`,
+ * Read by the ingestor: `format` (CSV|JSON|MT940|CAMT053; XLSX is refused with
+ * `XLSX_PARSER_UNAVAILABLE` because no XLSX parser adapter is registered), `encoding`, `delimiter`, `headerRow`/`header_row`,
  * `columnsMap`/`columns_map` (logical -> statement column), `dateFormat`/`date_format`, `timezone`,
  * `supportsBatchNet`/`supports_batch_net`. The source row reads `currency` and `active` too.
  * `PATCH /reconciliation/sources/:id` MERGES the config shallowly (`{...current, ...body.parserConfig}`):
  * a top-level key can be replaced but never removed, so the builder always sends the complete object.
  */
-export const STATEMENT_FORMATS = ["CSV", "XLSX", "JSON", "MT940", "CAMT053"] as const;
+export const STATEMENT_FORMATS = ["CSV", "JSON", "MT940", "CAMT053"] as const;
 export const STATEMENT_ENCODINGS = ["utf8", "utf-8", "utf16le", "ucs2", "latin1", "binary", "ascii", "base64", "base64url", "hex"] as const;
 export const COLUMN_LOGICAL_KEYS = ["ourReference", "providerReference", "batchReference", "amount", "fee", "currency", "occurredAt", "type"] as const;
 export type ColumnLogicalKey = (typeof COLUMN_LOGICAL_KEYS)[number];

@@ -3,8 +3,8 @@ id: deploy.firewall
 title: Firewall Policy and Application
 status: implemented
 confidence: high
-last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+last_verified: 2026-12-18
+verified_against: round3-remediation-2026-12-18
 code:
   - backend-rs/crates/pg-deploy-plan/src/firewall.rs
   - backend-rs/bins/pgctl/src/commands_firewall.rs
@@ -47,7 +47,8 @@ Every host gets a default-deny inbound policy. Only role-specific ports are open
 - core only from the three edge tiers (both Live and mandatory Sandbox core listeners, including a dedicated Sandbox host that carries no `core` role);
 - admin only from the LAN allowlist, with its backend reachable only from local Nginx;
 - merchant/checkout public ports open, backends loopback-only;
-- Redis and audit/log only from core and backup;
+- Redis from core, edges (shared rate limiting) and backup;
+- audit/log only from core and backup;
 - the backup daemon only from core/edges (and database hosts for WAL ingest over the same listener);
 - object storage only from core and backup.
 
@@ -102,7 +103,7 @@ The merge is per host, so one public role can widen a shared port for every role
 | `fake-rails` | backend port; tester portal port; internal `/control` port (if remote cores) | backend: loopback; portal: configured `services.fake_rails.allowed_cidrs`; `/control`: remote core-plane hosts only |
 | `db`, `pg-primary`, `pg-replica` | PostgreSQL port | core, backup, other replicas and loopback |
 | `pgbouncer` | PgBouncer port | core |
-| `redis` | Redis port | core and backup |
+| `redis` | Redis port | core, edges and backup |
 | `audit-db`, `log-db` | PostgreSQL port | core and backup |
 | `backup` | daemon port | core and edge hosts |
 | `object-storage` | vault port | core and backup |

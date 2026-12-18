@@ -548,6 +548,7 @@ pub fn build_check_script(config: &PgctlConfig, plan: &Plan, check: &Verificatio
                 let control_url = format!("{base}/control/accounts?limit=1");
                 let ready_url = format!("{base}/ready");
                 let expected_store = config.services.fake_rails.store_mode.as_str();
+                let latest_schema = fake_rails_rs::migrations::LATEST_POSTGRES_VERSION;
                 format!(
                     "if [ ! -s {token_file} ]; then\n  \
                        echo 'FAKE_RAILS control token credential is missing; control verification is fail-closed' >&2; exit 1\n\
@@ -559,7 +560,7 @@ pub fn build_check_script(config: &PgctlConfig, plan: &Plan, check: &Verificatio
                      printf '%s' \"$ready\" | grep -q '\"ready\":true' || {{ echo 'Fake Rails /ready is not ready' >&2; exit 1; }}\n\
                      printf '%s' \"$ready\" | grep -q '\"storeMode\":\"{expected_store}\"' || {{ echo 'Fake Rails /ready storeMode does not match the configured store' >&2; exit 1; }}\n\
                      if [ {expected_store} = postgres ]; then\n  \
-                       printf '%s' \"$ready\" | grep -q '\"schemaVersion\":1' || {{ echo 'Fake Rails PostgreSQL schema is not migrated to v1' >&2; exit 1; }}\n  \
+                       printf '%s' \"$ready\" | grep -q '\"schemaVersion\":{latest_schema}' || {{ echo 'Fake Rails PostgreSQL schema is not migrated to the latest version' >&2; exit 1; }}\n  \
                        printf '%s' \"$ready\" | grep -q '\"catalog\"' || {{ echo 'Fake Rails /ready catalog missing' >&2; exit 1; }}\n\
                      fi\n\
                      printf '%s' \"$ready\" | grep -q '\"queues\"' || {{ echo 'Fake Rails /ready queues missing' >&2; exit 1; }}\n\
@@ -569,6 +570,7 @@ pub fn build_check_script(config: &PgctlConfig, plan: &Plan, check: &Verificatio
                     webhook_key_file = shell_quote(&webhook_key_file),
                     ready_url = shell_quote(&ready_url),
                     expected_store = expected_store,
+                    latest_schema = latest_schema,
                     control_url = shell_quote(&control_url),
                 )
             } else {
@@ -655,13 +657,14 @@ pub fn build_check_script(config: &PgctlConfig, plan: &Plan, check: &Verificatio
                             "SELECT count(*) FROM pg_roles WHERE rolname = '{}'",
                             fake_role.replace('\'', "''")
                         );
+                        let latest_schema = fake_rails_rs::migrations::LATEST_POSTGRES_VERSION;
                         script.push_str(&format!(
                             "out=$(su - postgres -c {cmd})\n\
                              if [ \"$out\" != '1' ]; then echo 'Fake Rails database {fake_db} is missing' >&2; exit 1; fi\n\
                              out=$(su - postgres -c {role_cmd})\n\
                              if [ \"$out\" != '1' ]; then echo 'Fake Rails database role {fake_role} is missing' >&2; exit 1; fi\n\
                              schema=$(su - postgres -c {schema_cmd})\n\
-                             if [ -z \"$schema\" ] || [ \"$schema\" -lt 1 ] 2>/dev/null; then echo 'Fake Rails PostgreSQL schema is not migrated' >&2; exit 1; fi\n",
+                             if [ -z \"$schema\" ] || [ \"$schema\" -ne {latest_schema} ] 2>/dev/null; then echo 'Fake Rails PostgreSQL schema is not at the latest supported version {latest_schema}' >&2; exit 1; fi\n",
                             cmd = shell_quote(&format!(
                                 "psql -p {port} -d postgres -Atqc \"{}\"",
                                 exists_sql
@@ -927,7 +930,10 @@ mod tests {
                         && script.contains("/fake_rails_webhook_rsa_private_key")
                         && script.contains("/ready")
                         && script.contains("\"storeMode\":\"postgres\"")
-                        && script.contains("\"schemaVersion\":1"),
+                        && script.contains(&format!(
+                            "\"schemaVersion\":{}",
+                            fake_rails_rs::migrations::LATEST_POSTGRES_VERSION
+                        )),
                     "Fake Rails verification must prove authenticated control access and readiness: {script}"
                 );
             }

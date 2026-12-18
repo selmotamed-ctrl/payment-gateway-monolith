@@ -7,8 +7,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{OnceLock, RwLock};
+use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
@@ -45,6 +44,8 @@ pub struct ProviderCredential {
     pub created_at: String,
     pub updated_at: String,
     pub revoked_at: Option<String>,
+    /// SHA-256 fingerprint of the pinned client certificate for `MUTUAL_TLS` credentials.
+    pub client_certificate_sha256: Option<String>,
 }
 
 impl ProviderCredential {
@@ -64,6 +65,7 @@ impl ProviderCredential {
             created_at: text("created_at").unwrap_or_default(),
             updated_at: text("updated_at").unwrap_or_default(),
             revoked_at: text("revoked_at"),
+            client_certificate_sha256: text("client_certificate_sha256"),
         })
     }
 
@@ -84,11 +86,12 @@ impl ProviderCredential {
             "createdAt": self.created_at,
             "updatedAt": self.updated_at,
             "revokedAt": self.revoked_at,
+            "clientCertificateSha256": self.client_certificate_sha256,
         })
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct IssuedCredential {
     pub credential: ProviderCredential,
     /// Plaintext secret returned exactly once by issue/rotate.
@@ -97,6 +100,30 @@ pub struct IssuedCredential {
     pub token: String,
     /// Deterministic per-credential HMAC secret used to sign outbound provider webhooks.
     pub webhook_secret: String,
+    /// Per-credential client certificate returned once for `MUTUAL_TLS` providers.
+    pub client_certificate: Option<String>,
+    /// Matching private key returned once for `MUTUAL_TLS` providers; never stored server-side.
+    pub private_key: Option<String>,
+}
+
+impl std::fmt::Debug for IssuedCredential {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("IssuedCredential")
+            .field("credential", &self.credential)
+            .field("secret", &"[REDACTED]")
+            .field("token", &"[REDACTED]")
+            .field("webhook_secret", &"[REDACTED]")
+            .field(
+                "client_certificate",
+                &self.client_certificate.as_ref().map(|_| "[CERTIFICATE]"),
+            )
+            .field(
+                "private_key",
+                &self.private_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 impl IssuedCredential {
@@ -111,6 +138,18 @@ impl IssuedCredential {
             "token": self.token,
             "webhookSecret": self.webhook_secret,
         });
+        if let Some(object) = value.as_object_mut() {
+            if let Some(certificate) = &self.client_certificate {
+                object.insert(
+                    "clientCertificate".to_owned(),
+                    Value::String(certificate.clone()),
+                );
+                object.insert("certificate".to_owned(), Value::String(certificate.clone()));
+            }
+            if let Some(key) = &self.private_key {
+                object.insert("privateKey".to_owned(), Value::String(key.clone()));
+            }
+        }
         if provider_uses_rsa_webhooks(&self.credential.provider) {
             if let Some(public_key) = crate::webhook::active_webhook_public_key() {
                 if let Some(object) = value.as_object_mut() {
@@ -255,7 +294,7 @@ fn normalize_provider(provider: &str) -> ApiResult<String> {
     Ok(trimmed)
 }
 
-const SELECT_COLUMNS: &str = "id, provider, merchant_id, execution_plane, label, key_id, scheme, status, expires_at, rotated_from, created_at, updated_at, revoked_at";
+const SELECT_COLUMNS: &str = "id, provider, merchant_id, execution_plane, label, key_id, scheme, status, expires_at, rotated_from, created_at, updated_at, revoked_at, client_certificate_sha256";
 
 pub fn list_credentials(
     db: &Db,
@@ -344,15 +383,30 @@ pub fn issue_credential(db: &Db, pepper: &str, input: &IssueInput) -> ApiResult<
     let webhook_secret = derived_webhook_secret(pepper, &key_id);
     let hash = secret_hash(pepper, &key_id, &secret);
     let now = now_iso();
-    let expires_at = input.expires_in_seconds.map(|seconds| {
+    let mut expires_at = input.expires_in_seconds.map(|seconds| {
         (chrono::Utc::now() + chrono::Duration::seconds(seconds))
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
     });
+    let (client_certificate, private_key, client_certificate_sha256) = if scheme == "MUTUAL_TLS" {
+        if expires_at.is_none() {
+            // Per-deployment client certificates have a bounded default lifetime so expiry
+            // monitoring and rotation are exercised even when no TTL was requested.
+            expires_at = Some(
+                (chrono::Utc::now() + chrono::Duration::days(365))
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            );
+        }
+        let (cert, key, fingerprint) = issue_mtls_certificate(&provider, &key_id)?;
+        (Some(cert), Some(key), Some(fingerprint))
+    } else {
+        (None, None, None)
+    };
     db.execute(
         "INSERT INTO fake_provider_credentials
            (id, provider, merchant_id, execution_plane, label, key_id, scheme, secret_hash,
-            status, expires_at, rotated_from, created_at, updated_at, revoked_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,NULL,?,?,NULL)",
+            status, expires_at, rotated_from, created_at, updated_at, revoked_at,
+            client_certificate_sha256)
+         VALUES (?,?,?,?,?,?,?,?,?,?,NULL,?,?,NULL,?)",
         vec![
             text(id.clone()),
             text(provider.clone()),
@@ -369,9 +423,14 @@ pub fn issue_credential(db: &Db, pepper: &str, input: &IssueInput) -> ApiResult<
             text(scheme.clone()),
             text(hash),
             text(STATUS_ACTIVE),
-            expires_at.map_or(crate::sql_compat::SqlValue::Null, text),
+            expires_at
+                .clone()
+                .map_or(crate::sql_compat::SqlValue::Null, text),
             text(now.clone()),
             text(now.clone()),
+            client_certificate_sha256
+                .clone()
+                .map_or(crate::sql_compat::SqlValue::Null, text),
         ],
     )?;
     let credential = find_credential(db, &id)?.ok_or_else(|| {
@@ -381,13 +440,37 @@ pub fn issue_credential(db: &Db, pepper: &str, input: &IssueInput) -> ApiResult<
             "credential was not created",
         )
     })?;
-    refresh_credential_cache(db)?;
     Ok(IssuedCredential {
         credential,
         secret,
         token,
         webhook_secret,
+        client_certificate,
+        private_key,
     })
+}
+
+fn issue_mtls_certificate(provider: &str, key_id: &str) -> ApiResult<(String, String, String)> {
+    use rcgen::{
+        CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, KeyPair,
+        KeyUsagePurpose,
+    };
+    let cert_error =
+        |error: rcgen::Error| ApiError::new(500, "CREDENTIAL_CERT_FAILED", error.to_string());
+    let mut params =
+        CertificateParams::new(vec![format!("{provider}-{key_id}")]).map_err(cert_error)?;
+    let mut name = DistinguishedName::new();
+    name.push(
+        DnType::CommonName,
+        format!("fake-rails-provider:{provider}:{key_id}"),
+    );
+    params.distinguished_name = name;
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    let key = KeyPair::generate().map_err(cert_error)?;
+    let certificate = params.self_signed(&key).map_err(cert_error)?;
+    let fingerprint = crate::crypto::sha256_hex(certificate.der().as_ref());
+    Ok((certificate.pem(), key.serialize_pem(), fingerprint))
 }
 
 /// Rotates an active credential: the old row becomes `REVOKED` and a new credential is issued with
@@ -445,6 +528,18 @@ pub fn rotate_credential(
     let token = format!("{key_id}{TOKEN_SEPARATOR}{secret}");
     let webhook_secret = derived_webhook_secret(pepper, &key_id);
     let hash = secret_hash(pepper, &key_id, &secret);
+    let (client_certificate, private_key, client_certificate_sha256) = if scheme == "MUTUAL_TLS" {
+        if expires_at.is_none() {
+            expires_at = Some(
+                (chrono::Utc::now() + chrono::Duration::days(365))
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            );
+        }
+        let (cert, key, fingerprint) = issue_mtls_certificate(&current.provider, &key_id)?;
+        (Some(cert), Some(key), Some(fingerprint))
+    } else {
+        (None, None, None)
+    };
     db.transaction(|connection| {
         let changed = connection.execute(
             "UPDATE fake_provider_credentials SET status = ?, revoked_at = ?, updated_at = ?
@@ -461,8 +556,9 @@ pub fn rotate_credential(
         connection.execute(
             "INSERT INTO fake_provider_credentials
                (id, provider, merchant_id, execution_plane, label, key_id, scheme, secret_hash,
-                status, expires_at, rotated_from, created_at, updated_at, revoked_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
+                status, expires_at, rotated_from, created_at, updated_at, revoked_at,
+                client_certificate_sha256)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
             crate::params![
                 new_id,
                 current.provider.clone(),
@@ -477,6 +573,7 @@ pub fn rotate_credential(
                 current.id.clone(),
                 now,
                 now_iso(),
+                client_certificate_sha256,
             ],
         )?;
         Ok(())
@@ -488,13 +585,13 @@ pub fn rotate_credential(
             "credential was not rotated",
         )
     })?;
-    forget_cached_credential(&current.id);
-    refresh_credential_cache(db)?;
     Ok(IssuedCredential {
         credential,
         secret,
         token,
         webhook_secret,
+        client_certificate,
+        private_key,
     })
 }
 
@@ -534,8 +631,6 @@ pub fn revoke_credential(
             format!("Credential {id} not found"),
         )
     })?;
-    forget_cached_credential(id);
-    refresh_credential_cache(db)?;
     Ok(credential)
 }
 
@@ -571,7 +666,6 @@ pub fn ensure_bootstrap_credential(db: &Db, config: &Config) -> ApiResult<()> {
             "UPDATE fake_provider_credentials SET secret_hash = ?, status = ?, updated_at = ? WHERE key_id = ?",
             vec![text(hash), text(STATUS_ACTIVE), text(now), text(key_id)],
         )?;
-        refresh_credential_cache(db)?;
         return Ok(());
     }
     let id = uuid_v7();
@@ -592,64 +686,20 @@ pub fn ensure_bootstrap_credential(db: &Db, config: &Config) -> ApiResult<()> {
             text(now),
         ],
     )?;
-    refresh_credential_cache(db)?;
     Ok(())
 }
 
-/// Process-local snapshot of provider credentials used by outbound webhook signing.
-///
-/// Webhook preparation can run from inside an active database transaction, so signing must not
-/// issue another query on the store. The cache is loaded at service startup and refreshed after
-/// every credential mutation (issue/rotate/revoke/bootstrap).
-static CREDENTIAL_CACHE: OnceLock<RwLock<HashMap<String, ProviderCredential>>> = OnceLock::new();
-
-fn credential_cache() -> &'static RwLock<HashMap<String, ProviderCredential>> {
-    CREDENTIAL_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
-}
-
-/// Merges the current credential rows into the process-local snapshot. Merging (rather than
-/// replacing) keeps concurrent in-process stores/tests independent while production still sees
-/// every row in the single Fake Rails database; revoked/rotated rows are forgotten explicitly.
-pub fn refresh_credential_cache(db: &Db) -> ApiResult<()> {
-    let rows = db.query_json(
-        &format!("SELECT {SELECT_COLUMNS} FROM fake_provider_credentials ORDER BY created_at DESC"),
-        vec![],
-    )?;
-    let Ok(mut cache) = credential_cache().write() else {
-        return Ok(());
-    };
-    for row in &rows {
-        let Some(credential) = ProviderCredential::from_row(row) else {
-            continue;
-        };
-        let replace = cache
-            .get(&credential.id)
-            .is_none_or(|existing| credential.updated_at >= existing.updated_at);
-        if replace {
-            cache.insert(credential.id.clone(), credential);
-        }
-    }
-    Ok(())
-}
-
-fn forget_cached_credential(id: &str) {
-    if let Ok(mut cache) = credential_cache().write() {
-        cache.remove(id);
-    }
-}
-
-/// Returns the active credential for `gateway_code` (including aliases), plane and optional
-/// merchant scope from the process-local snapshot, preferring an exact provider and newer issue.
-pub(crate) fn active_credential_for_provider(
+/// Selects the preferred active credential for a provider/plane/merchant triple.
+fn pick_active_credential<'a>(
+    credentials: impl Iterator<Item = &'a ProviderCredential>,
     gateway_code: &str,
     execution_plane: &str,
     merchant_id: Option<&str>,
 ) -> Option<ProviderCredential> {
-    let cache = credential_cache().read().ok()?;
     let now = now_iso();
     let right = canonical_provider_code(gateway_code);
     let mut best: Option<(u8, ProviderCredential)> = None;
-    for credential in cache.values() {
+    for credential in credentials {
         let expired = credential.status == STATUS_EXPIRED
             || credential
                 .expires_at
@@ -694,6 +744,99 @@ pub(crate) fn active_credential_for_provider(
         }
     }
     best.map(|(_, credential)| credential)
+}
+
+/// Fresh authoritative lookup (no cross-replica cache) for request authentication and webhook
+/// signing outside an open write transaction.
+pub fn active_credential_for_provider_db(
+    db: &Db,
+    gateway_code: &str,
+    execution_plane: &str,
+    merchant_id: Option<&str>,
+) -> ApiResult<Option<ProviderCredential>> {
+    let rows = db.query_json(
+        &format!("SELECT {SELECT_COLUMNS} FROM fake_provider_credentials ORDER BY created_at DESC"),
+        vec![],
+    )?;
+    let credentials: Vec<ProviderCredential> = rows
+        .iter()
+        .filter_map(ProviderCredential::from_row)
+        .collect();
+    Ok(pick_active_credential(
+        credentials.iter(),
+        gateway_code,
+        execution_plane,
+        merchant_id,
+    ))
+}
+
+/// Fresh authoritative lookup inside a caller-owned write transaction (`FOR UPDATE`-free read;
+/// the caller already serialized the writer). Avoids nested writer-channel calls/deadlocks and
+/// never observes another replica's stale cache.
+pub fn active_credential_for_provider_conn(
+    connection: &crate::sql_compat::Connection,
+    gateway_code: &str,
+    execution_plane: &str,
+    merchant_id: Option<&str>,
+) -> ApiResult<Option<ProviderCredential>> {
+    let mut statement = connection.prepare_cached(&format!(
+        "SELECT {SELECT_COLUMNS} FROM fake_provider_credentials ORDER BY created_at DESC"
+    ))?;
+    let mut rows = statement.query(crate::sql_compat::params_from_iter(Vec::<
+        crate::sql_compat::SqlValue,
+    >::new()))?;
+    let mut credentials = Vec::new();
+    while let Some(row) = rows.next()? {
+        let value = crate::db::row_to_json(&row)?;
+        if let Some(credential) = ProviderCredential::from_row(&value) {
+            credentials.push(credential);
+        }
+    }
+    Ok(pick_active_credential(
+        credentials.iter(),
+        gateway_code,
+        execution_plane,
+        merchant_id,
+    ))
+}
+
+/// Resolves the signing credential key id for a transaction's gateway (falling back to its
+/// rail) from the authoritative database, outside any open writer transaction.
+pub fn resolve_signing_key_id_db(
+    db: &Db,
+    gateway_code: &str,
+    rail_code: &str,
+    execution_plane: &str,
+    merchant_id: Option<&str>,
+) -> ApiResult<Option<String>> {
+    if let Some(credential) =
+        active_credential_for_provider_db(db, gateway_code, execution_plane, merchant_id)?
+    {
+        return Ok(Some(credential.key_id));
+    }
+    Ok(
+        active_credential_for_provider_db(db, rail_code, execution_plane, merchant_id)?
+            .map(|credential| credential.key_id),
+    )
+}
+
+/// Same resolution using an active transaction connection (no nested writer wait).
+pub fn resolve_signing_key_id_conn(
+    connection: &crate::sql_compat::Connection,
+    gateway_code: &str,
+    rail_code: &str,
+    execution_plane: &str,
+    merchant_id: Option<&str>,
+) -> ApiResult<Option<String>> {
+    if let Some(credential) =
+        active_credential_for_provider_conn(connection, gateway_code, execution_plane, merchant_id)?
+    {
+        return Ok(Some(credential.key_id));
+    }
+    Ok(
+        active_credential_for_provider_conn(connection, rail_code, execution_plane, merchant_id)?
+            .map(|credential| credential.key_id),
+    )
 }
 
 pub(crate) fn same_provider(credential_provider: &str, gateway_code: &str) -> bool {
@@ -1589,6 +1732,66 @@ pub fn authenticate_provider_request_http(
     let profiles = manifest_auth_profiles(contract);
     let headers = request.headers;
 
+    // Manifest MUTUAL_TLS profiles authenticate by pinned client-certificate fingerprint. The
+    // transport/proxy layer injects `x-fake-rails-client-cert-der` only for a verified TLS peer
+    // or a trusted reverse proxy; the credential row binds the certificate to provider/plane/
+    // status/expiry, so rotating or revoking the credential revokes the certificate.
+    if let Some(profile) = profiles.iter().find(|profile| profile.kind == "MUTUAL_TLS") {
+        let certificate_der = manifest_header_value(headers, "x-fake-rails-client-cert-der")
+            .and_then(|value| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(value.as_bytes())
+                    .ok()
+            });
+        let mut last_error: Option<ApiError> = None;
+        if let Some(der) = certificate_der {
+            let fingerprint = crate::crypto::sha256_hex(&der);
+            let rows = state.db.query_json(
+                &format!(
+                    "SELECT {SELECT_COLUMNS} FROM fake_provider_credentials \
+                     WHERE client_certificate_sha256 = ? ORDER BY updated_at DESC"
+                ),
+                vec![text(fingerprint)],
+            )?;
+            let merchant_header = manifest_header_value(headers, "x-pg-merchant-id")
+                .or_else(|| manifest_header_value(headers, "x-merchant-id"));
+            for row in rows {
+                let Some(credential) = ProviderCredential::from_row(&row) else {
+                    continue;
+                };
+                if !same_provider(&credential.provider, &gateway) {
+                    continue;
+                }
+                match authorize_credential(
+                    state,
+                    contract,
+                    &credential,
+                    &gateway,
+                    execution_plane,
+                    merchant_header,
+                ) {
+                    Ok(authorized) => return Ok(Some(authorized)),
+                    Err(error) => {
+                        if last_error.is_none() {
+                            last_error = Some(error);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(error) = last_error {
+            return Err(error);
+        }
+        if profile.required {
+            return Err(ApiError::new(
+                401,
+                "UNAUTHENTICATED",
+                "A valid client certificate is required for this provider",
+            )
+            .with_details(json!({"reason": "PROVIDER_MTLS_CERTIFICATE_REQUIRED"})));
+        }
+    }
+
     // Stateless exchanged OAuth access tokens are accepted first for TOKEN_ENDPOINT profiles.
     if let Some(auth) = manifest_header_value(headers, "authorization") {
         if let Some(token_value) = auth
@@ -2021,7 +2224,7 @@ mod tests {
             &state.db,
             &state.config.seeder_token,
             &IssueInput {
-                provider: "onepay".to_owned(),
+                provider: "edfali".to_owned(),
                 merchant_id: None,
                 execution_plane: "SANDBOX".to_owned(),
                 label: None,
@@ -2038,7 +2241,7 @@ mod tests {
             )
             .expect("expire");
         let expired_bearer = headers(&[("authorization", &format!("Bearer {}", expired.token))]);
-        let err = authenticate_provider_request(&state, "onepay", "SANDBOX", &expired_bearer)
+        let err = authenticate_provider_request(&state, "edfali", "SANDBOX", &expired_bearer)
             .expect_err("expired");
         assert_eq!(err.status, 403);
         assert_eq!(err.code, "FORBIDDEN_CREDENTIAL");

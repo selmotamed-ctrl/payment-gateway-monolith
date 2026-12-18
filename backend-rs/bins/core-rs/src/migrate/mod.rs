@@ -223,6 +223,24 @@ pub enum MigrateCommand {
     Audit(auditlog::ProvisioningArgs),
     /// Log-database migrations (`db/log/migrations`).
     Log(auditlog::ProvisioningArgs),
+    /// Converge the owner-maintained system_execution_plane policy row (external/owner DSN).
+    PlanePolicy(PlanePolicyArgs),
+}
+
+/// `migrate plane-policy`: writer-side convergence of `system_execution_plane` using the owner
+/// connection, so operator-managed external PostgreSQL deployments converge exactly like managed
+/// clusters (finding POL-05).
+#[derive(Debug, Args)]
+pub struct PlanePolicyArgs {
+    /// Execution plane (`LIVE` or `SANDBOX`).
+    #[arg(long)]
+    pub plane: String,
+    /// Allow the scoped Fake Rails emulator on the LIVE plane (attested testing server only).
+    #[arg(long)]
+    pub allow_fake_rails: bool,
+    /// Allow official sandbox provider APIs on the LIVE plane (attested testing server only).
+    #[arg(long)]
+    pub allow_official_sandbox_on_live: bool,
 }
 
 /// `migrate deploy`.
@@ -570,6 +588,7 @@ pub async fn run(pool: &PgPool, command: MigrateCommand) -> Result<(), MigrateEr
             "migrate rehearse needs a connection URL; call migrate::run_url".to_owned(),
         )),
         MigrateCommand::Resolve(args) => run_resolve(pool, &args, None).await,
+        MigrateCommand::PlanePolicy(args) => run_plane_policy(pool, &args).await,
         MigrateCommand::Reset(args) => {
             if !args.force {
                 return Err(MigrateError::Precondition(
@@ -664,6 +683,13 @@ async fn run_url_inner(database_url: &str, command: MigrateCommand) -> Result<()
             let _ = pool.close().await;
             result
         }
+        MigrateCommand::PlanePolicy(args) => {
+            validate_postgres_url(database_url)?;
+            let pool = connect(database_url).await?;
+            let result = run_plane_policy(&pool, &args).await;
+            let _ = pool.close().await;
+            result
+        }
         MigrateCommand::Reset(args) => {
             validate_postgres_url(database_url)?;
             if !args.force {
@@ -690,6 +716,65 @@ async fn connect(url: &str) -> Result<PgPool, MigrateError> {
             context: "connect to the migration database".to_owned(),
             detail: error.to_string(),
         })
+}
+
+async fn run_plane_policy(pool: &PgPool, args: &PlanePolicyArgs) -> Result<(), MigrateError> {
+    let plane = args.plane.trim().to_ascii_uppercase();
+    if !matches!(plane.as_str(), "LIVE" | "SANDBOX") {
+        return Err(MigrateError::Usage(format!(
+            "invalid execution plane '{}': expected LIVE or SANDBOX",
+            args.plane
+        )));
+    }
+    if plane == "SANDBOX" && (args.allow_fake_rails || args.allow_official_sandbox_on_live) {
+        return Err(MigrateError::Precondition(
+            "the SANDBOX execution_plane row must keep allow_fake_rails = false and allow_official_sandbox_on_live = false".to_owned(),
+        ));
+    }
+    if args.allow_official_sandbox_on_live && !args.allow_fake_rails {
+        return Err(MigrateError::Precondition(
+            "allow_official_sandbox_on_live requires allow_fake_rails on a testing-server Live row"
+                .to_owned(),
+        ));
+    }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| db_error("begin plane policy", error))?;
+    sqlx::query(
+        "INSERT INTO system_execution_plane
+           (id, plane, allow_fake_rails, allow_official_sandbox_on_live, updated_at)
+         VALUES (1, $1, $2, $3, now())
+         ON CONFLICT (id) DO UPDATE SET
+           plane = EXCLUDED.plane,
+           allow_fake_rails = EXCLUDED.allow_fake_rails,
+           allow_official_sandbox_on_live = EXCLUDED.allow_official_sandbox_on_live,
+           updated_at = now()",
+    )
+    .bind(&plane)
+    .bind(args.allow_fake_rails)
+    .bind(args.allow_official_sandbox_on_live)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| db_error("converge system_execution_plane", error))?;
+    let verified: (String, bool, bool) = sqlx::query_as(
+        "SELECT plane, allow_fake_rails, allow_official_sandbox_on_live
+           FROM system_execution_plane WHERE id = 1 FOR SHARE",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| db_error("verify system_execution_plane", error))?;
+    if verified.0 != plane
+        || verified.1 != args.allow_fake_rails
+        || verified.2 != args.allow_official_sandbox_on_live
+    {
+        return Err(MigrateError::Precondition(
+            "the system_execution_plane row did not converge to the requested policy (the DB role may not own the table; run as the migration owner)".to_owned(),
+        ));
+    }
+    tx.commit()
+        .await
+        .map_err(|error| db_error("commit plane policy", error))
 }
 
 async fn run_deploy(

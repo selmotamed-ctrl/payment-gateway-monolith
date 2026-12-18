@@ -913,7 +913,7 @@ Refund a captured payment in full or partially. Contract endpoint for Sahara Pay
 
 ### reversal — `POST /reversal`
 
-Reverse or answer a chargeback/dispute. Contract endpoint for Sahara Pay.
+Open an emulated dispute (action DISPUTE) or record/answer a reversal; amount limits a partial reversal.
 
 | Property | Value |
 | :--- | :--- |

@@ -13,10 +13,18 @@ describe("merchant session token helpers (GAP-019)", () => {
         expect(tokenFromLoginPayload({ mfaRequired: true })).toBeUndefined();
     });
 
-    test("cookie sessions send the csrf marker and never an Authorization header", () => {
-        expect(sessionHeaders(COOKIE_SESSION_TOKEN)).toEqual({ "X-Pg-Csrf": "1" });
-        expect(sessionHeaders("abc.def.ghi")).toEqual({ Authorization: "Bearer abc.def.ghi" });
-        expect(sessionHeaders(null)).toEqual({});
+    test("cookie sessions send the session-bound csrf cookie value and no Authorization header", () => {
+        const original = (globalThis as { document?: unknown }).document;
+        (globalThis as { document?: unknown }).document = { cookie: "theme=dark; pg_csrf=bound-token-123" };
+        try {
+            expect(sessionHeaders(COOKIE_SESSION_TOKEN)).toEqual({ "X-Pg-Csrf": "bound-token-123" });
+            (globalThis as { document?: unknown }).document = { cookie: "theme=dark" };
+            expect(sessionHeaders(COOKIE_SESSION_TOKEN)).toEqual({});
+            expect(sessionHeaders("abc.def.ghi")).toEqual({ Authorization: "Bearer abc.def.ghi" });
+            expect(sessionHeaders(null)).toEqual({});
+        } finally {
+            (globalThis as { document?: unknown }).document = original;
+        }
     });
 
     test("logout calls the server revoke endpoint and swallows failures", async () => {

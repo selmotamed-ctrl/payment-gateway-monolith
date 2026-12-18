@@ -3,7 +3,7 @@ id: platform.rust-ntex-port
 title: Backend Architecture on Rust and ntex (Implemented)
 status: implemented
 confidence: high
-last_verified: 2026-12-17
+last_verified: 2026-12-18
 verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/Cargo.toml
@@ -116,7 +116,7 @@ Current facts:
 
 - **31 library crates and 9 binaries.**
 - **672 mounted core routes** from one policy table: admin 456, merchant 126, sandbox 67, checkout 20, internal 3.
-- **Schema version 53 with 82 core migrations**, 158 models and 133 enums under `backend-rs/db/migrations`, applied by `core-rs migrate`. Schema 51 is the provider identity/plane policy migration; schema 52 adds object-storage plane isolation (migration 81); schema 53 persists `crypto_profiles.tolerance_seconds` (migration 82).
+- **Schema version 54 with 83 core migrations**, 158 models and 133 enums under `backend-rs/db/migrations`, applied by `core-rs migrate`. Schema 51 is the provider identity/plane policy migration; schema 52 adds object-storage plane isolation (migration 81); schema 53 persists `crypto_profiles.tolerance_seconds` (migration 82).
 - The 2026-12-02 finalization gate recorded **5,301 passed / 3 skipped / 0 failed**; the 2026-12-17 audit-closure run on fresh PostgreSQL 18.7 + Redis is green (**181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored**) including Fake Rails PostgreSQL 12 tests, provider conformance 11, egress/gateway-contract/worker-remediation/seed tests and deploy crates.
 
 This part describes the Rust architecture: the crate map, the HTTP dispatcher and policy registry, the data/money model, the domain engines, the workers, the deploy tooling and the verification strategy. Detailed API contracts live in the Core Back parts; the topology, security, runtime and observability are in the sibling `00-platform` parts.
@@ -193,7 +193,7 @@ Core `/health` reports queue, leader, worker health, release and commit. The opt
 
 - `pg-db` parses the URL, opens bounded `sqlx` pools, opens read replicas with lag-aware routing, validates the schema gate `[N-1, N]`, checks the execution plane and provides the leader-election connection.
 - Migrations are `backend-rs/db/migrations/*/migration.sql`, checksummed in `migrations.sha256` and applied by the checksummed migration runner in `bins/core-rs/src/migrate` (compatible with the historical migration layout). `migrate status|rehearse|lint|deploy|resolve|reset` are the operator commands. The audit and log histories are separate.
-- Schema 53 has 82 migrations. `core-rs schema check-sql-objects --strict` fingerprints the SQL-only objects (triggers, filtered indexes, constraints) against the reviewed allow-list; `schema snapshot` and `schema codegen` keep the snapshot and Rust types current. Fake Rails maintains a separate schema v1 (`migrations/postgres/0001_init.sql`) in its own dedicated database.
+- Schema 54 has 83 migrations. `core-rs schema check-sql-objects --strict` fingerprints the SQL-only objects (triggers, filtered indexes, constraints) against the reviewed allow-list; `schema snapshot` and `schema codegen` keep the snapshot and Rust types current. Fake Rails maintains a separate PostgreSQL schema v4 (`migrations/postgres/0001_init.sql` through `0004_portal_security_lifecycle.sql`) in its own dedicated database.
 - `README.md`/`schema-snapshot.sql` are the introspection source for the generated schema catalogue used by the report engine.
 
 ### 4.2 Money
@@ -262,7 +262,7 @@ Non-singletons claim rows with `SKIP LOCKED` and leases. Singletons hold a Postg
 
 - **Server-side PDF.** `SERVER_PDF` remains an explicit `501 SERVER_PDF_NOT_CONFIGURED` request mode; reports render client-side with Paged.js. The report executor/Studio routes are implemented.
 - **Sandbox session continuity.** The Live→Sandbox session mirror is implemented (fail-closed MFA requirement from the token, preserves the maker flag); a mirrored user is still not re-checked against the Live row after creation/refresh.
-- **Provider redesign residuals.** Fake Rails dedicated PostgreSQL store, manifest-generated runtime contract tables, 20-family Sandbox provider seed with independent Vault-sealed credentials, per-plane object-vault/backup isolation (schema 52 migration 81), authoritative Live introspection/Sandbox mirror and deploy provisioning/strict verification are implemented and the integrated fresh-PG workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored). Truthful residuals: external official-provider sandbox/attested testing-server live certification is `BLOCKED_EXTERNAL`; no live multi-host deploy, two-host vault/backup drill or automated live-stack browser journey is recorded; pre-schema-52 vaults require documented manual rebuild/copy; admin/merchant cookie mode validates the static `x-pg-csrf: 1` marker and edge limiters remain per-process; Fake Rails portal session pruning/row-level merchant filtering, deferred `payment.authorized`/`payment.captured` producers and unavailable XLSX statement parsing remain open.
+- **Provider redesign residuals.** Fake Rails dedicated PostgreSQL store, manifest-generated runtime contract tables, 20-family Sandbox provider seed with independent Vault-sealed credentials, per-plane object-vault/backup isolation (schema 52 migration 81), authoritative Live introspection/Sandbox mirror and deploy provisioning/strict verification are implemented and the integrated fresh-PG workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored). Truthful residuals: external official-provider sandbox/attested testing-server live certification is `BLOCKED_EXTERNAL`; no live multi-host deploy, two-host vault/backup drill or automated live-stack browser journey is recorded; pre-schema-52 vaults require documented manual rebuild/copy; admin/merchant cookie mode validates the session-bound `x-pg-csrf` token and edge limiters use shared Redis windows when configured; Fake Rails portal session pruning/row-level merchant filtering and unavailable XLSX statement parsing remain open (UI/API reject it).
 - **Multi-host evidence.** Host plans, PKI, firewalls, provisioners, releases, readiness handoff, `pgctl lab` and `pgctl stress` are implemented and unit-tested; a production-shaped multi-host run, rolling failover and the two-host object-storage/restore drill are not recorded.
 - **Backup engines.** `pg-native` has run full/delta/drill cycles in a live lab; WAL-G and Barman are compiled, typed options that have never run live.
 - **Hardware keys.** The `KeyProvider` trait is ready for PKCS#11/cloud KMS, but only the local credential provider ships. `pgctl ops vault-rewrap` is a dry-run stub; v1 ciphertext remains readable, and Vault v2 writes are opt-in.

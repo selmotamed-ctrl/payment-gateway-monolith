@@ -2254,6 +2254,166 @@ async fn stored_step_events_redact_authorization_cookie_and_api_key_headers() {
 // ---------------------------------------------------------------------------------------------
 
 #[ntex::test]
+async fn provider_refund_reference_is_unique_durable_and_replayed_by_adjustment_identity() {
+    let state = state();
+    let app = service(state.clone()).await;
+    let verify = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(json!({"reference": "DUR-REF-1", "amount": "100.00", "phone": "0910000001"})),
+        &[],
+    )
+    .await;
+    let otp = verify.json()["otp"].as_str().expect("otp").to_owned();
+    let confirmed = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/confirm",
+        Some(json!({"reference": "DUR-REF-1", "otp": otp})),
+        &[],
+    )
+    .await;
+    assert_eq!(confirmed.json()["status"], "PAID");
+
+    let refund_body = json!({
+        "reference": "DUR-REF-1",
+        "amount": "30.00",
+        "adjustment_id": "adj-durable-0001",
+        "reason": "durable refund"
+    });
+    let first = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/refund",
+        Some(refund_body.clone()),
+        &[("idempotency-key", "adj-durable-0001")],
+    )
+    .await;
+    assert_eq!(first.status, 200, "{}", first.text());
+    let ref_one = first.json()["provider_refund_ref"]
+        .as_str()
+        .expect("provider refund ref")
+        .to_owned();
+    assert!(ref_one.starts_with("RF-"), "{ref_one}");
+    assert_eq!(first.json()["remaining_amount"], "70.0000");
+
+    // The same logical refund replays the stored response and provider reference (including after
+    // the HTTP idempotency cache TTL would have expired: the durable fake_refunds row is used).
+    let replay = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/refund",
+        Some(refund_body.clone()),
+        &[("idempotency-key", "adj-durable-0001")],
+    )
+    .await;
+    assert_eq!(replay.status, 200, "{}", replay.text());
+    assert_eq!(replay.json()["provider_refund_ref"], ref_one);
+    assert_eq!(replay.json()["remaining_amount"], "70.0000");
+    let stored: i64 = state
+        .db
+        .count(
+            "SELECT COUNT(*) FROM fake_refunds WHERE provider_refund_ref = ?",
+            vec![fake_rails_rs::db::text(ref_one.clone())],
+        )
+        .expect("count");
+    assert_eq!(stored, 1);
+    let remaining_after_replay: i64 = state
+        .db
+        .count(
+            "SELECT COUNT(*) FROM fake_transactions WHERE our_reference = 'DUR-REF-1' AND settled_amount_lyd = '70.0000'",
+            vec![],
+        )
+        .expect("transaction remaining");
+    assert_eq!(remaining_after_replay, 1);
+
+    // Reusing the same identity with a different amount is a conflict, not a second refund.
+    let conflict = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/refund",
+        Some(json!({
+            "reference": "DUR-REF-1",
+            "amount": "10.00",
+            "adjustment_id": "adj-durable-0001"
+        })),
+        &[("idempotency-key", "adj-durable-0001")],
+    )
+    .await;
+    assert_eq!(conflict.status, 409, "{}", conflict.text());
+    assert_eq!(conflict.json()["code"], "IDEMPOTENCY_CONFLICT");
+
+    // A second logical partial refund in the same millisecond receives a distinct reference.
+    let second = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/refund",
+        Some(json!({
+            "reference": "DUR-REF-1",
+            "amount": "20.00",
+            "adjustment_id": "adj-durable-0002"
+        })),
+        &[("idempotency-key", "adj-durable-0002")],
+    )
+    .await;
+    assert_eq!(second.status, 200, "{}", second.text());
+    let ref_two = second.json()["provider_refund_ref"]
+        .as_str()
+        .expect("second provider refund ref")
+        .to_owned();
+    assert_ne!(ref_one, ref_two);
+    assert_eq!(second.json()["remaining_amount"], "50.0000");
+    let total: i64 = state
+        .db
+        .count("SELECT COUNT(*) FROM fake_refunds", vec![])
+        .expect("refund rows");
+    assert_eq!(total, 2);
+
+    // A full refund reaches terminal REFUNDED; its retry must still replay the stored response
+    // before lifecycle validation (durable identity survives terminal state and cache TTL).
+    let full_body = json!({
+        "reference": "DUR-REF-1",
+        "amount": "50.00",
+        "adjustment_id": "adj-durable-0003"
+    });
+    let full = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/refund",
+        Some(full_body.clone()),
+        &[("idempotency-key", "adj-durable-0003")],
+    )
+    .await;
+    assert_eq!(full.status, 200, "{}", full.text());
+    assert_eq!(full.json()["status"], "REFUNDED");
+    let full_ref = full.json()["provider_refund_ref"]
+        .as_str()
+        .expect("full refund ref")
+        .to_owned();
+    assert_ne!(full_ref, ref_one);
+    assert_ne!(full_ref, ref_two);
+    let replay_full = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/refund",
+        Some(full_body),
+        &[("idempotency-key", "adj-durable-0003")],
+    )
+    .await;
+    assert_eq!(replay_full.status, 200, "{}", replay_full.text());
+    assert_eq!(replay_full.json()["provider_refund_ref"], full_ref);
+    assert_eq!(replay_full.json()["status"], "REFUNDED");
+    assert_eq!(
+        state
+            .db
+            .count("SELECT COUNT(*) FROM fake_refunds", vec![])
+            .expect("refund rows"),
+        3
+    );
+}
+
+#[ntex::test]
 async fn ready_and_health_report_store_schema_plane_and_queue_metrics() {
     let app = service(state()).await;
     let health = request(&app, Method::GET, "/health", None, &[]).await;
@@ -2261,7 +2421,7 @@ async fn ready_and_health_report_store_schema_plane_and_queue_metrics() {
     let health_body = health.json();
     assert_eq!(health_body["status"], "ok");
     assert_eq!(health_body["storeMode"], "sqlite");
-    assert_eq!(health_body["schemaVersion"], 7);
+    assert_eq!(health_body["schemaVersion"], 9);
     assert_eq!(health_body["executionPlane"], "SANDBOX");
     let ready = request(&app, Method::GET, "/ready", None, &[]).await;
     assert_eq!(ready.status, 200);
@@ -2269,12 +2429,12 @@ async fn ready_and_health_report_store_schema_plane_and_queue_metrics() {
     assert_eq!(body["ready"], true);
     assert_eq!(body["status"], "ready");
     assert_eq!(body["store"]["mode"], "sqlite");
-    assert_eq!(body["store"]["schemaVersion"], 7);
-    assert_eq!(body["store"]["latestSchemaVersion"], 7);
+    assert_eq!(body["store"]["schemaVersion"], 9);
+    assert_eq!(body["store"]["latestSchemaVersion"], 9);
     assert_eq!(body["store"]["supported"], true);
     assert_eq!(body["catalog"]["postgresSchemaCommitted"], true);
     assert!(body["catalog"]["postgresSchemaBytes"].as_u64().unwrap_or(0) > 1000);
-    assert_eq!(body["schemaVersion"], 7);
+    assert_eq!(body["schemaVersion"], 9);
     assert_eq!(body["executionPlane"], "SANDBOX");
     assert_eq!(body["loops"]["autoApproval"]["enabled"], true);
     assert_eq!(body["loops"]["holdSweep"]["enabled"], true);

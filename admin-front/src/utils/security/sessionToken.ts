@@ -18,12 +18,29 @@ export const tokenFromLoginPayload = (payload: any): string | undefined => {
     return payload?.sessionCookie === true ? COOKIE_SESSION_TOKEN : undefined;
 };
 
-/** Request headers for the current session token (bearer, or csrf marker for a cookie session). */
+const readCookie = (name: string): string => {
+    if (typeof document === "undefined" || typeof document.cookie !== "string") {
+        return "";
+    }
+    for (const part of document.cookie.split(";")) {
+        const [key, ...rest] = part.trim().split("=");
+        if (key === name) {
+            return rest.join("=");
+        }
+    }
+    return "";
+};
+
+/** Request headers for the current session token (bearer, or the session-bound CSRF token). */
 export const sessionHeaders = (token: string | null | undefined): Record<string, string> => {
     if (!token) {
         return {};
     }
-    return isCookieSession(token) ? { [CSRF_HEADER]: "1" } : { Authorization: `Bearer ${token}` };
+    if (isCookieSession(token)) {
+        const csrf = readCookie("pg_csrf");
+        return csrf ? { [CSRF_HEADER]: csrf } : {};
+    }
+    return { Authorization: `Bearer ${token}` };
 };
 
 /**

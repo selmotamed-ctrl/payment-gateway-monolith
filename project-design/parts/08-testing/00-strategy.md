@@ -3,8 +3,8 @@ id: testing.strategy
 title: Testing Strategy
 status: partial
 confidence: high
-last_verified: 2026-12-17
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-18
+verified_against: round3-remediation-2026-12-18
 code:
   - backend-rs/Cargo.toml
   - backend-rs/.config/nextest.toml
@@ -34,7 +34,7 @@ tests:
   - companion-app/tests
 gaps:
   - The 2026-12-17 audit closure ran the integrated workspace suite on fresh PostgreSQL 18 + Redis: `cargo fmt --all --check`, workspace clippy `-D warnings`, `cargo test --workspace --no-fail-fast -- --test-threads=1` exit 0 (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored), including Fake Rails PostgreSQL 12 tests, all-20-manifest conformance 11, egress/gateway-contract/worker-remediation/seed DB tests, and deploy/provider-policy suites; no live multi-host deploy, attended external testing-server/official-provider sandbox certification (`BLOCKED_EXTERNAL`) or automated live-stack browser journey is recorded.
-  - Fake Rails runtime has dedicated PostgreSQL store tests (12 real-PG + 1 portal/session PG), bounded writer/read pools/row locks, atomic auto-approval/webhook leases and generated manifest contract tables with all-20-manifest HTTP conformance (11); the rebuilt `fake-rails-front` has 26 unit tests across 3 files, 28 mocked Playwright pass and a local live-backend smoke with revocable cookie/CSRF sessions/multi-user roles, but no automated live-stack portal journey; Playwright has no live provider/Sandbox provider-source journey. Fake Rails load harness: 709 req/s / p99 85 ms at concurrency 32, 60 s soak 563 req/s / p99 109 ms, 0 errors/invariant failures.
+  - Fake Rails runtime has dedicated PostgreSQL store tests (12 real-PG + 1 portal/session PG), bounded writer/read pools/row locks/queue cap, atomic auto-approval/webhook leases and generated manifest contract tables with all-20-manifest HTTP conformance (12); the rebuilt `fake-rails-front` has 26 unit tests across 3 files, 28 mocked Playwright pass and a local live-backend smoke with revocable cookie/CSRF sessions/multi-user roles, but no automated live-stack portal journey; Playwright has no live provider/Sandbox provider-source journey. Fake Rails load harness: 709 req/s / p99 85 ms at concurrency 32, 60 s soak 563 req/s / p99 109 ms, 0 errors/invariant failures.
   - The exhaustive runner (and CI) does not fail on skipped Playwright/live suites; only the Rust DB layers have an explicit `REQUIRE_DB_TESTS=1` guard.
   - Playwright suites still intercept every API with `tests/e2e/fixtures.ts`; they prove rendering, navigation and geometry, not permissions, persistence or payment state.
   - No Playwright journey covers the F1–F5 admin/merchant/checkout write flows end to end; the new coverage is Rust HTTP tests, live-shadow and UAT.

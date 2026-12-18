@@ -1027,13 +1027,49 @@ fn converge_execution_plane_policy(
     secrets: Option<&crate::secrets::SecretMap>,
     sudo_password_env: &str,
     policy: KnownHostsPolicy,
+    bin: &str,
+    migration_env: &[(String, String)],
 ) -> Result<(), String> {
     if !config.database.is_managed() {
-        // External databases remain operator-managed; the deploy cannot assume a local postgres
-        // superuser on an arbitrary SSH host. Verify/fail closed via the migration owner instead.
-        return Err(format!(
-            "cannot converge system_execution_plane policy on external database '{db_name}': managed PostgreSQL 18 is required for the owner-maintained plane flags"
-        ));
+        // External/operator-managed PostgreSQL: converge the owner policy through the deployed
+        // core-rs binary using the migrated owner DSN (the schema owner owns the table and the
+        // guard trigger allows the owner). No local postgres superuser/psql is required (POL-05).
+        let mut runner = connect_host(core_host, known_hosts, secrets, sudo_password_env, policy)?;
+        let stdin = crate::db_urls::stdin_env_block(migration_env)?;
+        let mut flags = String::new();
+        if allow_fake_rails {
+            flags.push_str(" --allow-fake-rails");
+        }
+        if allow_official_sandbox_on_live {
+            flags.push_str(" --allow-official-sandbox-on-live");
+        }
+        let script = format!(
+            "set -eu\n\
+             unset MTLS_CA_CERT_PATH MTLS_SERVER_CERT_PATH MTLS_SERVER_KEY_PATH MTLS_CRL_PATH \\
+               OBJECT_STORAGE_TLS_CA_PATH OBJECT_STORAGE_TLS_CLIENT_CERT_PATH OBJECT_STORAGE_TLS_CLIENT_KEY_PATH\n\
+             {prelude}{bin} migrate plane-policy --plane {plane}{flags}\n",
+            prelude = crate::db_urls::STDIN_ENV_PRELUDE,
+            bin = bin,
+            plane = shell_quote(plane),
+            flags = flags,
+        );
+        let out = runner
+            .run_privileged_with_stdin(&script, Duration::from_secs(120), &stdin)
+            .map_err(|error| {
+                format!(
+                    "converge external execution-plane policy on {} ({db_name}): {error}",
+                    core_host.name
+                )
+            })?;
+        let _ = runner.close();
+        if !out.success() {
+            return Err(format!(
+                "converge external execution-plane policy on {} ({db_name}) failed: {}",
+                core_host.name,
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        return Ok(());
     }
     let db_host = config
         .hosts
@@ -3355,6 +3391,8 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 Some(secrets_ref),
                 sudo_env_ref,
                 effective_policy,
+                &bin,
+                &live_env,
             ) {
                 let _ = runner.close();
                 return Report::failure(error);
@@ -3425,6 +3463,8 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 Some(secrets_ref),
                 sudo_env_ref,
                 effective_policy,
+                &bin,
+                &sandbox_env,
             ) {
                 let _ = runner.close();
                 return Report::failure(error);

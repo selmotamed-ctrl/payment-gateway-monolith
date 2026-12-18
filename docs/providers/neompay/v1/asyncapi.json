@@ -674,6 +674,9 @@
       "defaultOtp": "123456",
       "otpLength": 6,
       "collectionModes": [
+        "OTP_PULL",
+        "PUSH_APPROVAL",
+        "QR_DISPLAY",
         "HYBRID"
       ],
       "aliases": [

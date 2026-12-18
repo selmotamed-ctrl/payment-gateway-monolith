@@ -673,7 +673,8 @@
         "PUSH_APPROVAL",
         "QR_DISPLAY",
         "OTP_PULL",
-        "DEEP_LINK"
+        "DEEP_LINK",
+        "HYBRID"
       ],
       "aliases": [
         "hawelli"

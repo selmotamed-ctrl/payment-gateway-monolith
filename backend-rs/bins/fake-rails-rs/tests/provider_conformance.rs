@@ -1387,7 +1387,8 @@ async fn manifest_basic_bearer_and_mutual_tls_profiles_enforce_credentials() {
     .await;
     assert_eq!(wrong.status, 401, "{}", wrong.text());
 
-    // MUTUAL_TLS local test fallback uses the issued credential pair (no TLS listener in tests).
+    // MUTUAL_TLS uses the per-credential client certificate issued once; the API key pair is not
+    // accepted for this profile.
     let issued = send_with_headers(
         &app,
         "POST",
@@ -1398,8 +1399,11 @@ async fn manifest_basic_bearer_and_mutual_tls_profiles_enforce_credentials() {
     .await;
     assert_eq!(issued.status, 201, "{}", issued.text());
     let issued = issued.json();
-    let neo_key = issued["apiKey"].as_str().expect("neo key").to_owned();
-    let neo_secret = issued["apiSecret"].as_str().expect("neo secret").to_owned();
+    let neo_cert = issued["clientCertificate"]
+        .as_str()
+        .expect("neo client certificate")
+        .to_owned();
+    assert!(issued["privateKey"].is_string());
     assert_eq!(issued["credential"]["scheme"], "MUTUAL_TLS");
     let neo_body = json!({
         "reference": "CONF-MTLS-1",
@@ -1416,16 +1420,33 @@ async fn manifest_basic_bearer_and_mutual_tls_profiles_enforce_credentials() {
     )
     .await;
     assert_eq!(unauth.status, 401, "{}", unauth.text());
-    let ok = send_with_headers(
-        &app,
-        "POST",
-        "/providers/neompay/v1/payments/requests",
-        Some(&neo_body),
-        &[("x-api-key", &neo_key), ("x-api-secret", &neo_secret)],
-    )
-    .await;
-    assert_eq!(ok.status, 200, "{}", ok.text());
-    assert_eq!(ok.json()["status"], "AWAITING_CUSTOMER");
+    {
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(neo_cert.as_bytes());
+        let ok = send_with_headers(
+            &app,
+            "POST",
+            "/providers/neompay/v1/payments/requests",
+            Some(&neo_body),
+            &[("x-fake-rails-client-cert", &encoded)],
+        )
+        .await;
+        assert_eq!(ok.status, 200, "{}", ok.text());
+        assert_eq!(ok.json()["status"], "AWAITING_CUSTOMER");
+        let spoofed = send_with_headers(
+            &app,
+            "POST",
+            "/providers/neompay/v1/payments/requests",
+            Some(&neo_body),
+            &[(
+                "x-fake-rails-client-cert",
+                &base64::engine::general_purpose::STANDARD
+                    .encode("-----BEGIN CERTIFICATE-----\nWRONG\n-----END CERTIFICATE-----"),
+            )],
+        )
+        .await;
+        assert_eq!(spoofed.status, 401, "{}", spoofed.text());
+    }
 }
 
 #[ntex::test]
@@ -1925,6 +1946,132 @@ async fn concurrent_duplicate_confirmations_allow_exactly_one_state_transition()
     .await;
     assert_eq!(status.status, 200, "{}", status.text());
     assert_eq!(status.json()["status"], "PAID");
+}
+
+#[ntex::test]
+async fn partial_reversal_dispute_and_remaining_chargeback_lifecycle() {
+    let app_state = state();
+    let app = service(app_state.clone()).await;
+
+    let verify = send_with_headers(
+        &app,
+        "POST",
+        "/providers/edfali/v1/verify",
+        Some(&json!({
+            "reference": "CONF-REV-PARTIAL",
+            "amount": "10.00",
+            "phone": "0910000001",
+            "currency": "LYD"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(verify.status, 200, "{}", verify.text());
+    let otp = verify.json()["otp"].as_str().expect("otp").to_owned();
+    let confirm = send_with_headers(
+        &app,
+        "POST",
+        "/providers/edfali/v1/confirm",
+        Some(&json!({"reference": "CONF-REV-PARTIAL", "otp": otp})),
+        &[],
+    )
+    .await;
+    assert_eq!(confirm.status, 200, "{}", confirm.text());
+
+    let partial = send_with_headers(
+        &app,
+        "POST",
+        "/providers/edfali/v1/reversal",
+        Some(&json!({"reference": "CONF-REV-PARTIAL", "amount": "4.00", "reason": "chargeback"})),
+        &[],
+    )
+    .await;
+    assert_eq!(partial.status, 200, "{}", partial.text());
+    assert_eq!(partial.json()["status"], "PARTIALLY_REFUNDED");
+    assert_eq!(partial.json()["remaining_amount"], "6.0000");
+    assert_eq!(partial.json()["reversed_amount"], "4.0000");
+    assert_eq!(partial.json()["partial"], true);
+
+    // An oversized partial reversal is refused without mutating the remaining amount.
+    let too_much = send_with_headers(
+        &app,
+        "POST",
+        "/providers/edfali/v1/reversal",
+        Some(&json!({"reference": "CONF-REV-PARTIAL", "amount": "9.00"})),
+        &[],
+    )
+    .await;
+    assert_eq!(too_much.status, 409, "{}", too_much.text());
+    assert_eq!(too_much.json()["code"], "REVERSAL_EXCEEDS_CAPTURED_AMOUNT");
+
+    let rest = send_with_headers(
+        &app,
+        "POST",
+        "/providers/edfali/v1/reversal",
+        Some(&json!({"reference": "CONF-REV-PARTIAL"})),
+        &[],
+    )
+    .await;
+    assert_eq!(rest.status, 200, "{}", rest.text());
+    assert_eq!(rest.json()["status"], "REVERSED");
+    assert_eq!(rest.json()["canonical_status"], "CHARGEBACK_REVERSED");
+    assert_eq!(rest.json()["remaining_amount"], "0.0000");
+
+    let terminal = send_with_headers(
+        &app,
+        "POST",
+        "/providers/edfali/v1/reversal",
+        Some(&json!({"reference": "CONF-REV-PARTIAL"})),
+        &[],
+    )
+    .await;
+    assert_eq!(terminal.status, 409, "{}", terminal.text());
+    assert_eq!(terminal.json()["code"], "INVALID_STATE");
+
+    // An explicit DISPUTE action opens a dispute and cannot be opened twice.
+    let verify = send_with_headers(
+        &app,
+        "POST",
+        "/providers/edfali/v1/verify",
+        Some(&json!({
+            "reference": "CONF-DISPUTE-OPEN",
+            "amount": "7.00",
+            "phone": "0910000001",
+            "currency": "LYD"
+        })),
+        &[],
+    )
+    .await;
+    let otp = verify.json()["otp"].as_str().expect("otp").to_owned();
+    let confirm = send_with_headers(
+        &app,
+        "POST",
+        "/providers/edfali/v1/confirm",
+        Some(&json!({"reference": "CONF-DISPUTE-OPEN", "otp": otp})),
+        &[],
+    )
+    .await;
+    assert_eq!(confirm.status, 200, "{}", confirm.text());
+    let opened = send_with_headers(
+        &app,
+        "POST",
+        "/providers/edfali/v1/reversal",
+        Some(&json!({"reference": "CONF-DISPUTE-OPEN", "action": "DISPUTE"})),
+        &[],
+    )
+    .await;
+    assert_eq!(opened.status, 200, "{}", opened.text());
+    assert_eq!(opened.json()["status"], "DISPUTED");
+    let duplicate = send_with_headers(
+        &app,
+        "POST",
+        "/providers/edfali/v1/reversal",
+        Some(&json!({"reference": "CONF-DISPUTE-OPEN", "action": "DISPUTE"})),
+        &[],
+    )
+    .await;
+    assert_eq!(duplicate.status, 409, "{}", duplicate.text());
+    assert_eq!(duplicate.json()["code"], "DISPUTE_ALREADY_OPEN");
 }
 
 #[ntex::test]

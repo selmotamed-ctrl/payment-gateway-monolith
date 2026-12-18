@@ -49,7 +49,7 @@ use pg_domain_auth::{
 };
 use pg_http::ApiError;
 use pg_provider_policy::DeploymentEnvironment;
-use pg_redis::auth_state::{auth_state_for, AuthStateError, AuthStateStore, RedisAuthStateStore};
+use pg_redis::auth_state::{AuthStateError, AuthStateStore, RedisAuthStateStore};
 use pg_redis::revocation::RevocationEntry;
 use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 use serde::{Deserialize, Serialize};
@@ -810,7 +810,6 @@ impl AuthService {
         redis_configured: bool,
     ) -> Result<Self, AuthStartupError> {
         let env = pg_config::Env::load_default().unwrap_or_else(|_| pg_config::Env::process());
-        let auth_state = auth_state_for(redis.clone());
         let shared_configured =
             redis_configured || redis.is_some() || shared_revocation_configured(&env);
         // `state.rs` owns the normal `REDIS_URL`/`REDIS_NODES` connection and passes it as `redis`.
@@ -818,9 +817,19 @@ impl AuthService {
         // does not open) is built here; an absent `redis` must count as unavailable, not silently
         // become another lazy connection from the process environment.
         let shared_connection = if env.get_non_empty("AUTH_REVOCATION_REDIS_URL").is_some() {
-            shared_revocation_connection_from_env(&env).or(redis)
+            shared_revocation_connection_from_env(&env).or_else(|| redis.clone())
         } else {
-            redis
+            redis.clone()
+        };
+        // Login/MFA throttles share one authority across replicas and fail closed when the
+        // configured shared store is unavailable: never silently degrade to a per-process
+        // memory window (finding RL-02 / AUTH-04).
+        let auth_state: Arc<dyn AuthStateStore> = match redis {
+            Some(connection) => Arc::new(RedisAuthStateStore::new(connection)),
+            None if redis_configured || shared_configured => Arc::new(UnavailableAuthStateStore {
+                reason: "shared auth throttle store unavailable at boot".to_owned(),
+            }),
+            None => Arc::new(pg_redis::auth_state::MemoryAuthStateStore::default()),
         };
         let decision = classify_revocation_boot(
             plane,
@@ -2935,7 +2944,7 @@ mod tests {
     async fn an_unconfigured_redis_uses_the_process_copy() {
         // The selection helper is the composition rule applied by `AuthService::new`: no
         // connection means the bounded process store, and it answers every call.
-        let store = auth_state_for(None);
+        let store = pg_redis::auth_state::auth_state_for(None);
         assert!(store.flag_remaining_ms("pgauth:revoked:x").await.is_ok());
         assert_eq!(
             store.incr_window("pgauth:login-id:x:count", 60_000).await,

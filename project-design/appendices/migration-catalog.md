@@ -86,3 +86,4 @@
 | `20261217091000_provider_identity_indexes` | 13 | pgw:no-transaction |
 | `20261217120000_object_storage_plane_isolation` | 379 | pgw:no-transaction |
 | `20261217130000_crypto_profile_tolerance_seconds` | 26 | Persist the crypto-profile tolerance (schema 53). |
+| `20261218100000_sandbox_refund_operations` | 77 | pgw:no-transaction |

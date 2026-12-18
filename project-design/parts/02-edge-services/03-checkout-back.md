@@ -3,8 +3,8 @@ id: edge.checkout
 title: Checkout Edge BFF
 status: partial
 confidence: high
-last_verified: 2026-12-17
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-18
+verified_against: round3-remediation-2026-12-18
 code:
   - backend-rs/bins/checkout-edge/src/**
   - backend-rs/crates/pg-edge/src/**
@@ -25,7 +25,7 @@ gaps:
   - The return handler trusts core's redirected reference only for display and never verifies the attempt itself; it tries Live first and falls back to Sandbox only on a `404 PAYMENT_ATTEMPT_NOT_FOUND` when a Sandbox pool is configured (never sends a Sandbox return to Live unconditionally).
   - The edge exposes no authenticated operational route; all pay/return/inbound routes are anonymous by design.
   - The capture route is a checkout-channel core route; the staff settlement-fetch inquiry lives on the admin channel (`/internal/admin/checkout/...`) and the payer edge never exposes it.
-  - Edge rate limiters remain per-process; Stream handshake retry covers establishment only.
+  - Edge limiters use shared Redis windows when configured (bounded process-local fallback); stream handshake retry covers establishment only.
 ---
 
 # Checkout Edge BFF
@@ -268,4 +268,4 @@ The suites use a deterministic fake core and need no PostgreSQL/Redis; `scripts/
 - A retryable 502-504 `Live` body is capped at `max_response_bytes`; a core node or upstream
   returning an endless chunked body can no longer grow the edge without bound before failover.
 
-- 2026-12-17: Pay-summary provider/plane/test-mode/sandboxInspector capability fields (per-rail provider identity), server-gated inspector, and channel execution-plane enforcement relayed from core (edge route table unchanged in count); return handler falls back from Live to Sandbox only on `404 PAYMENT_ATTEMPT_NOT_FOUND` when a Sandbox pool exists; HS256/EdDSA session shape via shared `pg-edge`; per-process edge limiter remains (the inbound `x-pg-ack-mode` header no longer bypasses the flag).
+- 2026-12-17: Pay-summary provider/plane/test-mode/sandboxInspector capability fields (per-rail provider identity), server-gated inspector, and channel execution-plane enforcement relayed from core (edge route table unchanged in count); return handler falls back from Live to Sandbox only on `404 PAYMENT_ATTEMPT_NOT_FOUND` when a Sandbox pool exists; HS256/EdDSA session shape via shared `pg-edge`; shared Redis-backed edge limiter with bounded local fallback (the inbound `x-pg-ack-mode` header no longer bypasses the flag).

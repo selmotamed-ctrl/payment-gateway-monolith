@@ -6,7 +6,7 @@ Generated from: `deploy.topology`, `deploy.planner`, `deploy.pki`, `deploy.firew
 
 ## Deploy Topology and Configuration
 
-> Status: `implemented` · Last verified: 2026-12-17
+> Status: `implemented` · Last verified: 2026-12-18
 
 ## 1. Purpose and scope
 
@@ -93,7 +93,7 @@ A host that terminates public vhosts should set `public_ip`; the verification pl
 
 `[audit_database]` and `[log_database]` each carry `manage_via_ssh`, `name`, `user`, `password` and SSH defaults; the log database also carries `retention_months`. `[redis]` carries `enabled`, `host`, `port`, `db`, `tls`, `password`, `manage_via_ssh`, `maxmemory` and SSH defaults. A production Redis link must use TLS (`REDIS_TLS_REQUIRED_IN_PRODUCTION`).
 
-Schema 53 (82 migrations) is applied by `core-rs migrate deploy`; the deploy engine never edits the schema. The RLS policy `pgw_tenant_isolation` and the tenant tables come from that migration. The four NOLOGIN runtime groups (`pgw_core_rt`, `pgw_merchant_rt`, `pgw_worker_rt`, `pgw_report_ro`) are created and converged by the PostgreSQL bootstrap SQL, not by the migration. A separate Fake Rails database/role uses Fake Rails's own schema v1 (`fake-rails-rs db migrate`), never the core schema.
+Schema 54 (83 migrations) is applied by `core-rs migrate deploy`; the deploy engine never edits the schema. The RLS policy `pgw_tenant_isolation` and the tenant tables come from that migration. The four NOLOGIN runtime groups (`pgw_core_rt`, `pgw_merchant_rt`, `pgw_worker_rt`, `pgw_report_ro`) are created and converged by the PostgreSQL bootstrap SQL, not by the migration. A separate Fake Rails database/role uses Fake Rails's own schema v1 (`fake-rails-rs db migrate`), never the core schema.
 
 ### 3.5 Object storage, backup, communication, observability, sandbox and seed
 
@@ -295,6 +295,7 @@ The config crate covers parsing, every validation rule, the JSON Schema, port co
 - 2026-12-14 (`D-22` control-host state backup & production secret ban): added `[state_backup]` / `[state_backup.gdrive]` (`DEPLOY_STATE_BACKUP_*`, `DEPLOY_STATE_GDRIVE_*`, default `enabled = true` in all environments including development), `SecretId` entries for `DeployStateBackupPassphrase` and Google Drive Service Account / OAuth 2.0 secrets, passphrase entropy and `AIza...` public API key rejection, and hard ban on `AUTO_GENERATE_MISSING_SECRETS=true` (and `.pgctl-state/<name>/generated-secrets.env`) in production (`PRODUCTION_FORBIDS_AUTO_GENERATED_SECRETS`, `PRODUCTION_DATA_KEY_REQUIRED`).
 
 - 2026-12-17 — Mandatory Fake Rails/Sandbox config defaults/validation (no opt-in in production, hardening checks, placeholder secret rejection, auto-generation in non-production), `testing_server`/`allow_official_sandbox_on_live` fields and import (`TESTING_SERVER`/`ALLOW_OFFICIAL_SANDBOX_ON_LIVE`, legacy `IS_TEST_SERVER` alias), provider policy validation export and shared `core_provider_policy`.
+- 2026-12-18 (round-3 remediation) — edge Redis URL/client material and Redis firewall access for edges (shared rate limiting); external PostgreSQL policy convergence runs `core-rs migrate plane-policy`; Fake Rails latest PostgreSQL schema verification; schema 54 / 83 migrations; provider docs Arabic coverage.
 - 2026-12-17 (audit closure) — Fake Rails dedicated PG store/provider-auth/SSL fields and production SQLite refusal; per-plane vault KEK/plane-list config and per-plane backup settings; semantic sandbox sync excludes immutable `gateways`; testing-server attestation fingerprint/key-id/rotation-overlap delivery; schema 53 / 82 migrations; deploy crates tests (`pg-deploy-config` 121, `pg-deploy-plan` 289 + 3, `pg-provider-policy` 7, `pgctl` 546 + 4) and workspace green; live multi-host deploy, two-host vault drill and manual pre-schema-52 vault upgrade remain residuals (distinct per-plane client leaves and fail-closed KEK keyrings are implemented).
 
 ## Host Planner
@@ -782,7 +783,7 @@ Covered: CA/leaf shape, SAN sets per topology, idempotent issue, renewal window,
 
 ## Firewall Policy and Application
 
-> Status: `implemented` · Last verified: 2026-12-17
+> Status: `implemented` · Last verified: 2026-12-18
 
 ## 1. Purpose and scope
 
@@ -800,7 +801,8 @@ Every host gets a default-deny inbound policy. Only role-specific ports are open
 - core only from the three edge tiers (both Live and mandatory Sandbox core listeners, including a dedicated Sandbox host that carries no `core` role);
 - admin only from the LAN allowlist, with its backend reachable only from local Nginx;
 - merchant/checkout public ports open, backends loopback-only;
-- Redis and audit/log only from core and backup;
+- Redis from core, edges (shared rate limiting) and backup;
+- audit/log only from core and backup;
 - the backup daemon only from core/edges (and database hosts for WAL ingest over the same listener);
 - object storage only from core and backup.
 
@@ -855,7 +857,7 @@ The merge is per host, so one public role can widen a shared port for every role
 | `fake-rails` | backend port; tester portal port; internal `/control` port (if remote cores) | backend: loopback; portal: configured `services.fake_rails.allowed_cidrs`; `/control`: remote core-plane hosts only |
 | `db`, `pg-primary`, `pg-replica` | PostgreSQL port | core, backup, other replicas and loopback |
 | `pgbouncer` | PgBouncer port | core |
-| `redis` | Redis port | core and backup |
+| `redis` | Redis port | core, edges and backup |
 | `audit-db`, `log-db` | PostgreSQL port | core and backup |
 | `backup` | daemon port | core and edge hosts |
 | `object-storage` | vault port | core and backup |
@@ -1011,7 +1013,7 @@ Covered: base ruleset on every host, SSH allowlist restriction and the empty-all
 
 ## Deployment Pipeline
 
-> Status: `implemented` · Last verified: 2026-12-17
+> Status: `implemented` · Last verified: 2026-12-18
 
 ## 1. Purpose and scope
 
@@ -1262,7 +1264,7 @@ The handoff (`release/handoff.rs`, `pg-deploy-plan::systemd`):
 
 Migrations are part of the release tree and are applied by the Rust runtime, not by `pgctl`:
 
-- `core-rs migrate deploy` applies the Prisma-compatible migrations under `share/db/migrations` (schema 53, 82 migrations at the time of writing) through the session-safe owner URL (PgBouncer `pgw_session` alias or a direct primary), never the transaction pool. The Sandbox database is migrated/seeded in its stage; the dedicated Fake Rails database runs `fake-rails-rs db migrate` (schema v1).
+- `core-rs migrate deploy` applies the Prisma-compatible migrations under `share/db/migrations` (schema 54, 83 migrations at the time of writing) through the session-safe owner URL (PgBouncer `pgw_session` alias or a direct primary), never the transaction pool. The Sandbox database is migrated/seeded in its stage; the dedicated Fake Rails database runs `fake-rails-rs db migrate` (schema v1).
 - `core-rs migrate lint` checks the migration set; `core-rs migrate status` reports applied/pending; `core-rs migrate resolve`/`reset` handle a failed or reset database.
 - `core-rs schema snapshot --check`, `schema codegen --check` and `schema check-sql-objects --strict` keep the SQL-only objects and the report catalog in sync with the migrations.
 
@@ -1525,6 +1527,7 @@ Covered: release build determinism, manifest/checksum validation, sidecar loadin
 - 2026-12-05: **first fully successful hosted fresh run.** Run `47543618338` on `76f03d58` finished 14/14 in 1671 s. The stack had 14,885 synthetic attempts, all Live/Sandbox cores/edges/Fake Rails healthy, public admin/merchant/checkout 200, admin login 200, and the backup overview healthy with a full 43.6 MB backup PASSED (local repository + shared object vault). The run exposed and fixed four generated-config defects: PgBouncer needs plaintext credentials for the PostgreSQL SCRAM handshake; the pooled owner rule must be `verify-ca` like the app rule; the Redis ACL verification must read the ACL file instead of `ACL LIST`; and the co-located backup daemon needs loopback PostgreSQL plus `pg_hba` replication lines for its local WAL stream.
 - 2026-12-17: Mandatory Fake Rails/Sandbox deploy policy/planning, testing-server attestation preparation and credential delivery, production hardening validation, provider-policy rendering and provider-aware seeds (`seed base` without blueprints, Sandbox-only `seed sandbox-providers`); the Sandbox database stage and local launchers now run `seed sandbox-providers`.
 - 2026-12-17 (follow-up): `tests/unit/sandbox-provider-seed-wiring.test.ts` pins Sandbox-only `seed sandbox-providers` in `pgctl up` and both local launchers and the absence of the retired Live `seed fake-rails` path.
+- 2026-12-18 (round-3 remediation): schema 54 / 83 migrations; Fake Rails latest PG schema v4 verification; external PostgreSQL owner-side `migrate plane-policy` convergence; edge Redis credentials and firewall access; signed object-storage backup manifests fail closed on restore/drill.
 - 2026-12-17 (audit closure): Dedicated Fake Rails PostgreSQL store provisioning/migration/provider auth/SSL and launcher wiring; all-20-family Sandbox seed with independent Vault-sealed credentials; strict verify checks `/ready`/control auth/DB plane flags/seed presence; attestation fingerprint/key-id/rotation-overlap delivery; semantic `sandbox sync` excludes immutable gateways; schema 53/82 migrations; deploy/plan/pgctl crates and workspace green; live multi-host deploy and external certification remain `BLOCKED_EXTERNAL`/unrecorded.
 - 2026-12-10: **role/authority release deployment hardening.** Verified `v0.1.0-21ce9a0e-dirty` to the single-host test server with `--update --rotate-certs` after preserving the generated DB/KMS/Redis/KEK/backup secrets from the target and rotating the explicit app credentials plus the internal CA/leaves. Fixed two generated-script defects exposed by the run: `redis_apply_script` now restarts Redis before the TLS `CONFIG SET` and wraps every `redis-cli` probe in `timeout` (the old order hung against the previous leaf during `--rotate-certs`), and `release::build` makes the staging tree traversable (`0755` directories, world-readable files) before creating the archive (extracted releases were `0754`, causing `203/EXEC` for `pg-object-storage-daemon` and other service users). Result: 16/16 fleet verify, all four portals 200, admin/UAT/Fake Rails old passwords 401 and new passwords 200, catalog 54 authorities/10 groups, 7 system roles, reverse lookup 200.
 - 2026-12-06: **Fake Rails egress and route recovery.** `service_env` now renders `FAKE_RAILS_ALLOWED_HOSTS` on every core service from `fake_rails.allowed_hosts` (falling back to the public base URL host) and, when that base URL is plain HTTP and the core is a test server / the deployment is non-production / `allow_in_production` is set, `FAKE_RAILS_ALLOW_IN_SECURE_HTTP=true` -> `FAKE_RAILS_ALLOW_INSECURE_HTTP=true`.
@@ -1855,7 +1858,7 @@ Not covered: a real PostgreSQL install/replica stream, a live Patroni/etcd clust
 
 ## Backup Daemon
 
-> Status: `implemented` · Last verified: 2026-12-17
+> Status: `implemented` · Last verified: 2026-12-18
 
 ## 1. Purpose and scope
 
@@ -1926,7 +1929,7 @@ Ingest is idempotent (same bytes acknowledged), refuses different bytes for an e
 
 Three tiers behind one interface, addressed by relative keys (`backups/<target>/<id>.tar.zst.enc`, `wal/<target>/<segment>.zst.enc`, `logical/<db>/<id>.dump.enc`, `catalog/catalog.json.enc`): a local repository, S3/MinIO/R2 (SigV4) and an off-site vault (`rsync` + remote `sha256sum`, or `rclone`). The vault is append-only unless `backup.secondary_mirror_delete = true`. The local repository, and S3 when configured, are required for a write to succeed; the vault is best effort. S3 is optional for pg-native.
 
-`crypto.rs` writes `PGBKv3 | version | salt(16) | noncePrefix(7)` followed by frames `final(1) | len(uint32be) | AES-256-GCM ciphertext | tag(16)` (R1 P2), with the per-object key `HKDF-SHA256(master, salt, "pg-backup-v2:payload:<target>:<id>")` and the header plus `<target>:<id>`, chunk index and final flag as additional data. Every frame is authenticated, so a modified or reordered blob fails closed and leaves no partial plaintext. Sealing streams the plaintext through a 1 MiB buffer (compression via the `zstd` CLI runs file-to-file) and opening decrypts frame by frame; the whole artifact is never buffered. `seal_buffer` keeps the historical `PGBKv2 | version | salt(16) | iv(12) | ciphertext | tag(16)` single-tag layout for the small catalog payload. `open_to_buffer` dispatches on the envelope magic and stream-decrypts either format, so `wal-fetch` (WAL PITR) and the WAL duplicate check work on v3 artifacts; `open_to_file` also reads pre-change `PGBKv2` artifacts. A live drill replayed WAL past the backup end LSN through `wal-fetch`, proving the restore path. Compression precedes encryption. Manifest times come from the primary's `clock_timestamp()` (falling back to the local clock); manifests record LSNs, WAL range, parent, sizes, plaintext/ciphertext SHA-256, encryption metadata, the `pg_verifybackup` result and tiers, and are HMAC-SHA256 signed. A manifest that does not verify is ignored.
+`crypto.rs` writes `PGBKv3 | version | salt(16) | noncePrefix(7)` followed by frames `final(1) | len(uint32be) | AES-256-GCM ciphertext | tag(16)` (R1 P2), with the per-object key `HKDF-SHA256(master, salt, "pg-backup-v2:payload:<target>:<id>")` and the header plus `<target>:<id>`, chunk index and final flag as additional data. Every frame is authenticated, so a modified or reordered blob fails closed and leaves no partial plaintext. Sealing streams the plaintext through a 1 MiB buffer (compression via the `zstd` CLI runs file-to-file) and opening decrypts frame by frame; the whole artifact is never buffered. `seal_buffer` keeps the historical `PGBKv2 | version | salt(16) | iv(12) | ciphertext | tag(16)` single-tag layout for the small catalog payload. `open_to_buffer` dispatches on the envelope magic and stream-decrypts either format, so `wal-fetch` (WAL PITR) and the WAL duplicate check work on v3 artifacts; `open_to_file` also reads pre-change `PGBKv2` artifacts. A live drill replayed WAL past the backup end LSN through `wal-fetch`, proving the restore path. Compression precedes encryption. Manifest times come from the primary's `clock_timestamp()` (falling back to the local clock); manifests record LSNs, WAL range, parent, sizes, plaintext/ciphertext SHA-256, encryption metadata, the `pg_verifybackup` result and tiers, and are HMAC-SHA256 signed. A manifest that does not verify is ignored; object-storage backup manifests are HMAC-SHA256 authenticated with a master-derived plane-separated key and restore/drill rejects unsigned, tampered, missing-manifest or cross-plane-identity objects.
 
 **Rollback constraint.** PGBKv3 is forward-only. The reader in this release accepts both v3 and the pre-change v2, but an older daemon release only understands v2, so once this release has written v3 WAL or backups a binary rollback cannot restore them. After an upgrade, keep a v3-capable daemon available for restores (or complete restores before downgrading); do not treat the backup tier as freely rollback-compatible. A compressed v3 restore also stages the decrypted compressed payload in the system temp directory (`tempfile::tempdir()`) before decompressing to the destination, so `TMPDIR` must have room for the largest compressed restore.
 
@@ -2076,7 +2079,7 @@ cargo test -p pg-deploy-plan backup_daemon
 cargo test -p pgctl --lib provision
 ```
 
-The daemon suite covers the HTTP contract and roles, queue/idempotency, restart recovery, catalog mirror, crypto envelope, WAL names/ingest, retention, pg-native build/verify/restore command construction including `WAL_FETCH_BIN`, the drill checks, S3 store and per-plane object-storage manifest/escrow/decrypt parity (`object_storage_manifest_test.rs` 5 pass; lib suite 135 pass; config 16, drill 20). `live-pg18-pitr`-style live tests run against a throwaway PostgreSQL when the required binaries exist; the two-host lab is manual (`LAB_B_*`, `pgctl lab`). Integrated audit-closure verification (2026-12-17): `backup-daemon-rs` tests pass, `backup-daemon-rs` built in release workspace, `pg-objstore` 35+1 and `object-storage-daemon-rs` 18; workspace green on fresh PostgreSQL 18 + Redis.
+The daemon suite covers the HTTP contract and roles, queue/idempotency, restart recovery, catalog mirror, crypto envelope, WAL names/ingest, retention, pg-native build/verify/restore command construction including `WAL_FETCH_BIN`, the drill checks, S3 store and per-plane object-storage manifest/escrow/decrypt parity (`object_storage_manifest_test.rs` 5 pass (signed manifests and fail-closed restore/drill); lib suite 135 pass; config 16, drill 20). `live-pg18-pitr`-style live tests run against a throwaway PostgreSQL when the required binaries exist; the two-host lab is manual (`LAB_B_*`, `pgctl lab`). Integrated audit-closure verification (2026-12-17): `backup-daemon-rs` tests pass, `backup-daemon-rs` built in release workspace, `pg-objstore` 35+1 and `object-storage-daemon-rs` 18; workspace green on fresh PostgreSQL 18 + Redis.
 
 ## 9. Source references
 
@@ -2112,7 +2115,7 @@ The daemon suite covers the HTTP contract and roles, queue/idempotency, restart 
 
 ## Health Verification, Rollback and Recovery
 
-> Status: `implemented` · Last verified: 2026-12-17
+> Status: `implemented` · Last verified: 2026-12-18
 
 ## 1. Purpose and scope
 
@@ -2167,7 +2170,7 @@ The code provides rolling/handoff releases and health gates, but not a single cr
 - `release`/`commit` come from the rendered environment (`APP_RELEASE`, `APP_COMMIT`), so a stale listener behind the port fails the handoff even when it says `OK`.
 - `leader` is present only when leader election is configured; it is informational (a `null` leader does not by itself change `msg`), but a multi-node deployment should treat it as an alert because singleton workers cannot run without it.
 
-`pg-deploy-plan::verify` maps a core service to an `mtls-health` check against `https://<private_ip>:<port>/health`; `MANDATORY_SERVICE_PREFIXES`/`missing_mandatory_services` require the Live core, Sandbox core and Fake Rails to be planned, and production refuses the listener-only mTLS fallback. The testing-server attestation is verified by core at boot/deploy validation, not by `pgctl verify`; fleet verification checks service health and release identity.
+`pg-deploy-plan::verify` maps a core service to an `mtls-health` check against `https://<private_ip>:<port>/health`; `MANDATORY_SERVICE_PREFIXES`/`missing_mandatory_services` require the Live core, Sandbox core and Fake Rails to be planned, and production refuses the listener-only mTLS fallback. The testing-server attestation is verified by core at boot/deploy validation and rechecked at runtime (health/policy/checkout decisions); fleet verification checks service health and release identity.
 
 ### 3.2 Edge health contract
 

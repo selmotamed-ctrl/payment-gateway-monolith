@@ -219,13 +219,16 @@ pub async fn handle(
             request.peer,
             &state.config.trusted_proxies,
         );
-        if let Err(mut refusal) = state.preflight_upload(
-            &request.headers,
-            &client_ip,
-            request.content_length,
-            &request.method,
-            &request.path,
-        ) {
+        if let Err(mut refusal) = state
+            .preflight_upload(
+                &request.headers,
+                &client_ip,
+                request.content_length,
+                &request.method,
+                &request.path,
+            )
+            .await
+        {
             refusal.finalize(&state.config.cors, None);
             return finish(
                 refusal,

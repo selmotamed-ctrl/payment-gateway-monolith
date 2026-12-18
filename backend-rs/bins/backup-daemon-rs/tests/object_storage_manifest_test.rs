@@ -7,7 +7,8 @@ use std::sync::Arc;
 use backup_daemon::artifacts::{ArtifactRepository, MemoryArtifactStore, StoreKind};
 use backup_daemon::object_storage::{
     build_object_storage_manifest, compare_object_storage_manifest, load_manifest_for_plane,
-    object_storage_manifest_key, verify_manifest_parity, ManifestObject,
+    object_storage_manifest_key, sign_object_storage_manifest, verify_manifest_parity,
+    ManifestObject,
 };
 use chrono::{DateTime, Utc};
 
@@ -28,11 +29,15 @@ fn object(id: &str, key: &str, hash: &str) -> ManifestObject {
     }
 }
 
+const TEST_MASTER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
 fn manifest(objects: &[ManifestObject]) -> backup_daemon::object_storage::ObjectStorageManifest {
     let now = DateTime::parse_from_rfc3339("2026-11-06T00:00:00Z")
         .expect("date")
         .with_timezone(&Utc);
-    build_object_storage_manifest(objects, "LIVE", now)
+    let mut manifest = build_object_storage_manifest(objects, "LIVE", now);
+    sign_object_storage_manifest(TEST_MASTER, &mut manifest).expect("sign");
+    manifest
 }
 
 #[test]
@@ -133,12 +138,12 @@ async fn the_recorded_manifest_is_read_from_the_backup_repository_per_plane() {
         .expect("load sandbox")
         .is_none());
 
-    let (ok, detail) = verify_manifest_parity(&repository, "LIVE", &objects)
+    let (ok, detail) = verify_manifest_parity(&repository, "LIVE", &objects, TEST_MASTER)
         .await
         .expect("parity")
         .expect("manifest");
     assert!(ok, "{detail}");
-    let (ok, _) = verify_manifest_parity(&repository, "LIVE", &[])
+    let (ok, _) = verify_manifest_parity(&repository, "LIVE", &[], TEST_MASTER)
         .await
         .expect("parity")
         .expect("manifest");

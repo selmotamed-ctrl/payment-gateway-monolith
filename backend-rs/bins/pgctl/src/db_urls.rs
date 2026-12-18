@@ -224,129 +224,133 @@ pub fn runtime_credentials(
         );
         return Ok(out);
     }
-    if !service.starts_with("pg-core") {
+    let is_edge = service.starts_with("pg-admin-back")
+        || service.starts_with("pg-merchant-back")
+        || service.starts_with("pg-checkout-back");
+    if !service.starts_with("pg-core") && !is_edge {
         return Ok(out);
     }
     let sandbox = service.starts_with("pg-core-sandbox");
-    let database = &config.database;
-    if let Some(external) = database
-        .url
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-    {
-        // An external database supplies its own DSN reference.
-        let value = secrets
-            .value(external)
-            .ok_or_else(|| format!("database.url: secret {external} is not in the store"))?;
-        out.insert("DATABASE_URL".to_owned(), value);
-    } else {
-        let password = required(
-            secrets,
-            database.app_password.as_ref(),
-            "database.app_password",
-        )?;
-        let host = if database.pgbouncer {
-            pgbouncer_host(config, host_name)
-        } else {
-            db_host(config, host_name)
-        };
-        let query = ssl_query(config);
-        let (port, transaction_db, session_db) = if database.pgbouncer {
-            if sandbox {
-                (
-                    database.pgbouncer_port,
-                    "pgw_sandbox".to_owned(),
-                    "pgw_sandbox_session".to_owned(),
-                )
-            } else {
-                let settings = pg_deploy_plan::storage::StorageSettings::from_config(config);
-                (
-                    database.pgbouncer_port,
-                    database.name.clone(),
-                    settings.pgbouncer.session_alias,
-                )
-            }
-        } else {
-            let name = if sandbox {
-                config.sandbox.db_name.clone()
-            } else {
-                database.name.clone()
-            };
-            (database.port, name.clone(), name)
-        };
-        out.insert(
-            "DATABASE_URL".to_owned(),
-            url(
-                &database.app_role,
-                &password,
-                &host,
-                port,
-                &transaction_db,
-                &query,
-            ),
-        );
-        if let Some(leader) = database
-            .leader_election_url
+    if service.starts_with("pg-core") {
+        let database = &config.database;
+        if let Some(external) = database
+            .url
             .as_deref()
             .filter(|value| !value.trim().is_empty())
         {
-            if let Some(value) = secrets.value(leader) {
-                out.insert("LEADER_ELECTION_DATABASE_URL".to_owned(), value);
-            }
+            // An external database supplies its own DSN reference.
+            let value = secrets
+                .value(external)
+                .ok_or_else(|| format!("database.url: secret {external} is not in the store"))?;
+            out.insert("DATABASE_URL".to_owned(), value);
         } else {
+            let password = required(
+                secrets,
+                database.app_password.as_ref(),
+                "database.app_password",
+            )?;
+            let host = if database.pgbouncer {
+                pgbouncer_host(config, host_name)
+            } else {
+                db_host(config, host_name)
+            };
+            let query = ssl_query(config);
+            let (port, transaction_db, session_db) = if database.pgbouncer {
+                if sandbox {
+                    (
+                        database.pgbouncer_port,
+                        "pgw_sandbox".to_owned(),
+                        "pgw_sandbox_session".to_owned(),
+                    )
+                } else {
+                    let settings = pg_deploy_plan::storage::StorageSettings::from_config(config);
+                    (
+                        database.pgbouncer_port,
+                        database.name.clone(),
+                        settings.pgbouncer.session_alias,
+                    )
+                }
+            } else {
+                let name = if sandbox {
+                    config.sandbox.db_name.clone()
+                } else {
+                    database.name.clone()
+                };
+                (database.port, name.clone(), name)
+            };
             out.insert(
-                "LEADER_ELECTION_DATABASE_URL".to_owned(),
+                "DATABASE_URL".to_owned(),
                 url(
                     &database.app_role,
                     &password,
                     &host,
                     port,
-                    &session_db,
+                    &transaction_db,
                     &query,
                 ),
             );
-        }
-    }
-
-    // Audit and operational-log writers talk to their own databases directly (no pooler alias).
-    let query = ssl_query(config);
-    if !sandbox {
-        let audit = &config.audit_database;
-        if !audit.name.trim().is_empty() {
-            if let Some(password) = audit.password.as_ref().and_then(|r| secrets.value(r)) {
-                let audit_host = tier_host(config, host_name, Role::AuditDb);
+            if let Some(leader) = database
+                .leader_election_url
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+            {
+                if let Some(value) = secrets.value(leader) {
+                    out.insert("LEADER_ELECTION_DATABASE_URL".to_owned(), value);
+                }
+            } else {
                 out.insert(
-                    "AUDIT_DATABASE_URL".to_owned(),
+                    "LEADER_ELECTION_DATABASE_URL".to_owned(),
                     url(
-                        &audit.user,
+                        &database.app_role,
                         &password,
-                        &audit_host,
-                        database.port,
-                        &audit.name,
+                        &host,
+                        port,
+                        &session_db,
                         &query,
                     ),
                 );
             }
         }
-        let log = &config.log_database;
-        if !log.name.trim().is_empty() {
-            if let Some(password) = log.password.as_ref().and_then(|r| secrets.value(r)) {
-                let log_host = tier_host(config, host_name, Role::LogDb);
-                out.insert(
-                    "LOG_DATABASE_URL".to_owned(),
-                    url(
-                        &log.user,
-                        &password,
-                        &log_host,
-                        database.port,
-                        &log.name,
-                        &query,
-                    ),
-                );
+
+        // Audit and operational-log writers talk to their own databases directly (no pooler alias).
+        let query = ssl_query(config);
+        if !sandbox {
+            let audit = &config.audit_database;
+            if !audit.name.trim().is_empty() {
+                if let Some(password) = audit.password.as_ref().and_then(|r| secrets.value(r)) {
+                    let audit_host = tier_host(config, host_name, Role::AuditDb);
+                    out.insert(
+                        "AUDIT_DATABASE_URL".to_owned(),
+                        url(
+                            &audit.user,
+                            &password,
+                            &audit_host,
+                            database.port,
+                            &audit.name,
+                            &query,
+                        ),
+                    );
+                }
+            }
+            let log = &config.log_database;
+            if !log.name.trim().is_empty() {
+                if let Some(password) = log.password.as_ref().and_then(|r| secrets.value(r)) {
+                    let log_host = tier_host(config, host_name, Role::LogDb);
+                    out.insert(
+                        "LOG_DATABASE_URL".to_owned(),
+                        url(
+                            &log.user,
+                            &password,
+                            &log_host,
+                            database.port,
+                            &log.name,
+                            &query,
+                        ),
+                    );
+                }
             }
         }
     }
-
     let redis = &config.redis;
     if redis.enabled {
         let colocated = config
@@ -374,11 +378,18 @@ pub fn runtime_credentials(
         } else {
             ("", redis.password.clone().unwrap_or_default())
         };
-        let auth = secrets
+        let password = secrets
             .value(&reference)
-            .or_else(|| redis.password.as_ref().and_then(|r| secrets.value(r)))
-            .map(|password| format!("{}:{}@", encode(user), encode(&password)))
-            .unwrap_or_default();
+            .or_else(|| redis.password.as_ref().and_then(|r| secrets.value(r)));
+        let auth = match password {
+            Some(password) => format!("{}:{}@", encode(user), encode(&password)),
+            None if settings.redis.acl => {
+                return Err(format!(
+                    "redis ACL password secret {reference} is not in the store"
+                ))
+            }
+            None => String::new(),
+        };
         // The sandbox plane gets its own logical database so caches and velocity counters never mix.
         let db = if sandbox {
             redis.db.saturating_add(1)
@@ -593,6 +604,10 @@ mod tests {
             urls["AUDIT_DATABASE_URL"].contains("gw_audit_user:audit@127.0.0.1:5432/pg_audit_db")
         );
         assert_eq!(urls["REDIS_URL"], "redis://core:redis@127.0.0.1:6379/0");
+        let edge =
+            runtime_credentials(&config(), "pg-admin-back", "main", &secrets()).expect("edge");
+        assert_eq!(edge.len(), 1);
+        assert_eq!(edge["REDIS_URL"], "redis://core:redis@127.0.0.1:6379/0");
         let sandbox =
             runtime_credentials(&config(), "pg-core-sandbox", "main", &secrets()).expect("urls");
         assert!(sandbox["DATABASE_URL"].contains("/pgw_sandbox?"));
@@ -692,9 +707,12 @@ mod tests {
     fn missing_secret_fails_closed() {
         let empty = BTreeMap::new();
         assert!(runtime_credentials(&config(), "pg-core-back", "main", &empty).is_err());
+        assert!(runtime_credentials(&config(), "pg-admin-back", "main", &empty).is_err());
+        let mut disabled = config();
+        disabled.redis.enabled = false;
         assert!(
-            runtime_credentials(&config(), "pg-admin-back", "main", &empty)
-                .expect("edge")
+            runtime_credentials(&disabled, "pg-admin-back", "main", &empty)
+                .expect("edge without redis")
                 .is_empty()
         );
     }

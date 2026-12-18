@@ -25,14 +25,14 @@ This package is the versioned provider contract for **CBL LYPay** (لاي باي
 | Versioned provider base path | `/providers/cbl_lypay/v1` |
 | Blueprint keys | `cbl-lypay` |
 | Blueprint rail code | `lypay` |
-| Collection modes | `PUSH_APPROVAL`, `QR_DISPLAY` |
+| Collection modes | `QR_DISPLAY`, `PUSH_APPROVAL` |
 
 ### Collection modes
 
 | Mode | Meaning | Customer action |
 | :--- | :--- | :--- |
-| `PUSH_APPROVAL` | Provider sends a push notification/wallet approval request to the payer's device. | Tap approve/decline in the wallet app (simulated in the tester portal). |
 | `QR_DISPLAY` | Checkout shows an EMVCo-style QR payload for the payer's bank/wallet app. | Scan the QR code with a wallet/bank app. |
+| `PUSH_APPROVAL` | Provider sends a push notification/wallet approval request to the payer's device. | Tap approve/decline in the wallet app (simulated in the tester portal). |
 
 ### Capability flags
 
@@ -117,12 +117,13 @@ This package is the versioned provider contract for **CBL LYPay** (لاي باي
 - [Changelog](changelog.md)
 - [OpenAPI 3.1](openapi.json)
 - [AsyncAPI 3.0](asyncapi.json)
+- [العربية (Arabic)](ar/README.md)
 
 ## Generated outputs
 
 All files in this directory are generated from the manifest. Do not edit them by hand.
 
-- Human manual: [Authentication](authentication.md), [Endpoints](endpoints.md), [Lifecycle & FSM](lifecycle.md), [Webhooks](webhooks.md), [Errors](errors.md), [Testing & chaos](testing.md), [Reconciliation](reconciliation.md), [Examples](examples.md), [Changelog](changelog.md)
+- Human manual: [Authentication](authentication.md), [Endpoints](endpoints.md), [Lifecycle & FSM](lifecycle.md), [Webhooks](webhooks.md), [Errors](errors.md), [Testing & chaos](testing.md), [Reconciliation](reconciliation.md), [Examples](examples.md), [Changelog](changelog.md), [العربية (Arabic)](ar/README.md)
 - Machine-readable: [OpenAPI 3.1](openapi.json), [AsyncAPI 3.0](asyncapi.json)
 - Manifest: [manifest.json](../../../../provider-contracts/cbl_lypay/v1/manifest.json)
 

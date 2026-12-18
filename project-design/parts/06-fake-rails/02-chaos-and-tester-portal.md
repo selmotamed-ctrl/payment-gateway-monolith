@@ -3,8 +3,8 @@ id: fake-rails.chaos
 title: Fake Rails Chaos Engine and Tester Portal
 status: partial
 confidence: high
-last_verified: 2026-12-17
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-18
+verified_against: round3-remediation-2026-12-18
 code:
   - backend-rs/bins/fake-rails-rs/src/chaos.rs
   - backend-rs/bins/fake-rails-rs/src/portal.rs
@@ -43,7 +43,7 @@ gaps:
   - The SSE hub has no persisted replay cursor/resume and no multi-instance fan-out; a reconnect can lose events while disconnected.
   - The webhook dispatcher does not consult a transaction's pinned `WEBHOOK` failure fate (webhook anomalies are controlled separately); outbound signing uses manifest profiles but delivery claims are process-local rather than a cross-instance lease.
   - Statement generation remains download-only (filtered server-side by merchant/currency/window/amount); no automated server-side delivery into core reconciliation.
-  - Multi-instance PostgreSQL concurrency is covered by real-PG tests (bounded writer/read pools, row locks, atomic duplicate confirmation and clearing rollback), and the reference-host load harness reaches 709 req/s / p99 85 ms at concurrency 32 plus 563 req/s / p99 109 ms over a 60 s soak with 0 errors; one process/database still serves both plane namespaces. Optional XLSX statement parsing remains unavailable by decision.
+  - Multi-instance PostgreSQL concurrency is covered by real-PG tests (bounded writer/read pools, row locks, atomic duplicate confirmation and clearing rollback), and the reference-host load harness reaches 709 req/s / p99 85 ms at concurrency 32 plus 563 req/s / p99 109 ms over a 60 s soak with 0 errors; one process/database still serves both plane namespaces. Optional XLSX statement parsing remains unavailable by decision (UI/API reject it); provider docs now include Arabic overview/quick-start/authentication/errors for all 20 providers.
 ---
 
 # Fake Rails Chaos Engine and Tester Portal
@@ -149,7 +149,7 @@ tester session uses revocable cookie/CSRF persistence with legacy bearer compati
 ## 4. Verification
 
 Unit tests in `chaos.rs`, `portal.rs`, `provider_auth.rs`, `plane.rs`, `redact.rs`, `statements.rs`
-and `webhook.rs`; HTTP tests in `tests/http.rs` (46 pass); `tests/provider_conformance.rs` (11
+and `webhook.rs`; HTTP tests in `tests/http.rs` (47 pass); `tests/provider_conformance.rs` (12
 pass), `tests/postgres.rs` (12 real-PG pass) and `tests/portal_postgres.rs` (1 pass) in `fake-rails-rs`; `fake-rails-front` unit tests
 in `fake-rails-front/tests` (26 pass across 3 files including `session-auth.test.ts`); mocked-API Playwright specs
 in `tests/e2e/exhaustive/exhaustive-fake-rails-surface.spec.ts` (login geometry) and

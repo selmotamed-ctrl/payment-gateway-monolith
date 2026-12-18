@@ -6,7 +6,8 @@
 //! JavaScript: login/MFA responses set it as `HttpOnly; SameSite=Strict` cookie and the body
 //! carries `sessionCookie: true` instead of `token`. The edge turns the cookie back into the
 //! `Authorization: Bearer` header forwarded to core, which still verifies signature, audience and
-//! revoke list. Unsafe methods authenticated by cookie must also carry `x-pg-csrf: 1`.
+//! revoke list. Unsafe methods authenticated by cookie must also carry the session-bound
+//! `x-pg-csrf` token returned in the readable `pg_csrf` cookie.
 //!
 //! The JWT checks here are advisory exactly like the TypeScript ones: the signature is verified by
 //! core; the edge only refuses an obviously malformed/expired/wrong-audience credential before it
@@ -17,6 +18,7 @@
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::error::EdgeError;
 
@@ -32,8 +34,8 @@ pub const MERCHANT_SESSION_AUDIENCE: &str = "payment-gateway-merchant";
 pub const SESSION_COOKIE_MAX_AGE_SECONDS: u64 = 43_200;
 
 pub const CSRF_HEADER: &str = "x-pg-csrf";
-/// Legacy single-value header required by the current portals; new per-session double-submit
-/// helpers below let callers bind the header to a random `pg_csrf` cookie value.
+/// Legacy single-value marker still accepted only by callers with no session-bound token.
+/// Edge dispatch requires the per-session double-submit token value.
 pub const CSRF_REQUIRED_VALUE: &str = "1";
 pub const CSRF_COOKIE_NAME: &str = "pg_csrf";
 
@@ -267,6 +269,93 @@ fn is_safe_method(method: &str) -> bool {
         || method.eq_ignore_ascii_case("OPTIONS")
 }
 
+/// Per-session CSRF token: `hex(SHA-256("pgw-csrf-v1:" || session_token))`. It is bound to the
+/// HttpOnly session cookie value, so rotation of the session token rotates the CSRF token and a
+/// stolen/guessed static marker cannot satisfy the check.
+#[must_use]
+pub fn session_csrf_token(session_token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"pgw-csrf-v1:");
+    hasher.update(session_token.as_bytes());
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Like [`cookie_session_decision`] but requires a session-bound CSRF token (derived from the
+/// actual cookie session token) on unsafe cookie-authenticated methods.
+#[must_use]
+pub fn cookie_session_decision_bound(
+    cookie_mode: bool,
+    authorization: Option<&str>,
+    method: &str,
+    path: &str,
+    cookie_header: Option<&str>,
+    csrf_header: Option<&str>,
+    config: &SessionCookieConfig,
+) -> CookieDecision {
+    if let Some(header) = authorization
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return CookieDecision::Bearer(header.to_owned());
+    }
+    if !cookie_mode || is_auth_exempt_path(path) {
+        return CookieDecision::Skip;
+    }
+    let Some(token) = read_session_cookie(cookie_header, config.name) else {
+        return CookieDecision::Skip;
+    };
+    if !is_safe_method(method) {
+        let expected = session_csrf_token(&token);
+        let provided = csrf_header.unwrap_or_default();
+        if !csrf_token_matches(&expected, provided) {
+            return CookieDecision::CsrfRequired;
+        }
+    }
+    CookieDecision::Bearer(format!("Bearer {token}"))
+}
+
+/// Captures a session token AND the matching session-bound CSRF cookie on login/MFA/refresh.
+/// `refreshToken` remains in the body (the portals may rotate it); the CSRF value is readable by
+/// same-origin JavaScript and must be echoed in `x-pg-csrf`.
+#[must_use]
+pub fn capture_session_tokens(
+    config: &SessionCookieConfig,
+    status: u16,
+    body: &mut Value,
+) -> Vec<String> {
+    if status >= 400 {
+        return Vec::new();
+    }
+    let Some(object) = body.as_object_mut() else {
+        return Vec::new();
+    };
+    let Some(token) = object
+        .get("token")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    else {
+        return Vec::new();
+    };
+    object.remove("token");
+    object.insert("sessionCookie".to_owned(), Value::Bool(true));
+    let csrf = session_csrf_token(&token);
+    vec![config.set_header(&token), csrf_cookie_header(config, &csrf)]
+}
+
+/// Clears both the HttpOnly session cookie and the readable CSRF double-submit cookie.
+#[must_use]
+pub fn clear_session_cookie_headers(config: &SessionCookieConfig) -> Vec<String> {
+    let secure = if config.secure { "; Secure" } else { "" };
+    vec![
+        config.clear_header(),
+        format!("{CSRF_COOKIE_NAME}=; Path=/; SameSite=Strict{secure}; Max-Age=0"),
+    ]
+}
+
 /// Port of the `cookieSession` middleware decision.
 ///
 /// Decision order (the TypeScript middleware order expressed as an effective credential):
@@ -276,7 +365,7 @@ fn is_safe_method(method: &str) -> bool {
 /// 2. Cookie mode off → no cookie credential, continue.
 /// 3. An auth route (`login`, `mfa`, …) → the cookie must not authenticate it, continue.
 /// 4. No valid session cookie → continue.
-/// 5. An unsafe method without `x-pg-csrf: 1` → refuse.
+/// 5. An unsafe method without the required `x-pg-csrf` token → refuse.
 /// 6. Otherwise use the cookie as `Bearer <token>`.
 #[must_use]
 pub fn cookie_session_decision(

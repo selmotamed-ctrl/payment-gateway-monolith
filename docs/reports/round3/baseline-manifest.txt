@@ -1,0 +1,7 @@
+campaign: third-round-final
+captured_at: 2026-12-18T16:55:04Z
+commit: 1f9496316253ea7b38ea5953e2122ebc25d78e0c
+branch: master
+working_tree_status:
+  ?? docs/reports/round3/
+tracked_file_count: 4146

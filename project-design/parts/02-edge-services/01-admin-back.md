@@ -3,8 +3,8 @@ id: edge.admin
 title: Admin Edge BFF
 status: partial
 confidence: high
-last_verified: 2026-12-17
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-18
+verified_against: round3-remediation-2026-12-18
 code:
   - backend-rs/bins/admin-edge/src/**
   - backend-rs/crates/pg-edge/src/**
@@ -21,12 +21,12 @@ tests:
   - backend-rs/bins/admin-edge/src/dispatch.rs
 gaps:
   - Edge authority hints are advisory and cannot verify the session signature (core owns the key); core remains the enforcement point. The session-shape check accepts both legacy HS256 and EdDSA (86-char signature) tokens and does not verify signatures, expiry/revocation/status/authorities/MFA.
-  - "Cookie session mode is opt-in (`SESSION_COOKIE_MODE`, default off); with it off the token lives in browser storage (GAP-019 residual). Cookie mode captures a refreshed session from `/auth/refresh`, exempts exact auth paths (not suffix-matched paths), and verifies the static `x-pg-csrf: 1` marker; per-session CSRF cookie binding helpers exist in `pg-edge` but are not wired."
+  - "Cookie session mode is opt-in (`SESSION_COOKIE_MODE`, default off); with it off the token lives in browser storage (GAP-019 residual). Cookie mode captures a refreshed session from `/auth/refresh`, omits refreshToken in cookie mode, exempts exact auth paths (not suffix-matched paths), and verifies the session-bound `x-pg-csrf` token derived from the session (`SHA-256("pgw-csrf-v1:" || session)`) and delivered in the readable `pg_csrf` cookie."
   - The staff settlement-fetch route is an admin-channel core route (`/internal/admin/checkout/pay/:linkKey/logs/:attemptId/settlement-fetch`, `finance:read`), so config validate, the admin path guard and core channel policy agree.
   - Backup trigger/drill relay an `Idempotency-Key` but core has no replay store, so a retry can start a second job.
   - `ADMIN_AUTHORITY_HINTS` is a restriction list; a copied old value can deny routes until it is cleared.
   - Sandbox mirror `/mirror/*` supports Forward/Raw/Local/Upload handlers through the normal admin route table (normal schemas/mappers/authorities) and forwards with `Plane::Sandbox`; `GET /provider-policy` is proxied for the policy state UI. Provider identity is rendered from core fields; an edge-specific cache does not exist.
-  - Edge rate limiters remain per-process (no shared Redis bucket); a multi-node deployment can admit more than the per-process ceiling.
+  - Edge limiters use shared Redis fixed/sliding windows when `REDIS_URL`/`REDIS_NODES` is configured; when Redis is unavailable they fall back to the bounded in-process map (availability trade-off documented).
 ---
 
 # Admin Edge BFF
@@ -75,7 +75,7 @@ The admin surface is intentionally broad: users, join requests and KYB, merchant
 | Request id / access log | See 3.1; no bodies, cookies, credentials or PAN/CVV are logged. |
 | Health | `GET`/`HEAD` only (a trailing slash is accepted). |
 | LAN guard | Resolves the client through `TRUSTED_PROXY_CIDRS` (`x-real-ip` first, `x-real-client-ip` second) and requires `ADMIN_LAN_CIDRS`; failure is `403 ADMIN_LAN_ONLY` with `details.clientIp`. Applied to the whole `/api/v1/admin` router, including `/auth`. `pg-deploy-plan` renders `ADMIN_LAN_CIDRS` from the deployment `LAN_ALLOWED_CIDRS`; when `expose_public=true` and the risk is acknowledged it renders `0.0.0.0/0,::/0` so the public vhost and the edge agree. |
-| Cookie session | With `SESSION_COOKIE_MODE=true`, converts the `pg_admin_session` cookie to `Authorization` when no header was sent; unsafe methods require `x-pg-csrf: 1`; login/MFA are exempt. `/auth/refresh` captures a rotated token into the cookie; cookie-exempt paths are matched exactly (not by suffix) so `/anything/login`-shaped protected paths cannot bypass CSRF; per-session CSRF cookie binding helpers exist in `pg-edge` but are not yet wired (residual). |
+| Cookie session | With `SESSION_COOKIE_MODE=true`, converts the `pg_admin_session` cookie to `Authorization` when no header was sent; unsafe methods require the session-bound `x-pg-csrf` token from the readable `pg_csrf` cookie; login/MFA are exempt. `/auth/refresh` captures a rotated token into the cookie and clears both cookies on logout; cookie-exempt paths are matched exactly (not by suffix) so `/anything/login`-shaped protected paths cannot bypass CSRF. |
 | Limiters | Admin protected 600/60 s; auth 10/15 min; per-account failed-login buckets (account+address, 5× account ceiling); search 120/min per (address, subject); academy 60/min per user; uploads 20/window; backup jobs 6/10 min. Limiters are in-process (per edge node). |
 | Session shape | `require_session` rejects anything that is not a live core-shaped session JWT: HS256 or EdDSA (`alg`, `typ`, admin audience, `exp`, optional `nbf`, signature length 43 for HS256 or 86 for EdDSA). Signatures are not verified. |
 | Authority hints | Mount-level any-of read/write lists; `COMPLIANCE`/`MLRO` alias `aml:read`/`aml:write`; `*` honoured; `ADMIN_AUTHORITY_HINTS` can only narrow. Failure is `403 EDGE_AUTHORITY_DENIED`. |
@@ -216,7 +216,7 @@ cargo clippy -p admin-edge --all-targets -- -D warnings
 - LAN-only ingress with CIDR guard and firewall alignment.
 - Complete admin forwarding surface with strict schemas and a single translation table.
 - mTLS pool, channel confinement, retries, trace/identity headers, LSN propagation and rate-limit-header relay.
-- Advisory session shape/authority guards, cookie mode with CSRF, search/academy/backup/upload limiters.
+- Advisory session shape/authority guards, cookie mode with session-bound CSRF, search/academy/backup/upload limiters (shared Redis when configured).
 - Multipart parsing with magic-byte validation, hashed raw upload and raw download disposition/CSP.
 - Sandbox Studio proxy and Live-parity mirror resolved through regular route/schema/mapper validation (no raw passthrough).
 - Provider-identity fields on gateway/credential/route/attempt/sandbox responses and provider filters pass through the strict contract translators.
@@ -242,7 +242,7 @@ cargo clippy -p admin-edge --all-targets -- -D warnings
 - The edge does not enforce per-call MFA, session revocation or per-user IP allowlists; core enforces session expiry/status/authorities but these additional controls remain unevenly implemented.
 - The join-request KYB upload validates MIME/magic bytes at the edge, but core must still treat the file as untrusted.
 - CORS is off unless configured; the LAN guard is the network control.
-- Edge rate limiters are per-process and per-session CSRF binding is not wired; the Sandbox mirror runs in the same process as the Live admin edge and relies on the core plane fence/DB separation.
+- Edge limiters use shared Redis fixed/sliding windows when `REDIS_URL`/`REDIS_NODES` is configured (bounded local fallback); per-session CSRF binding is wired; the Sandbox mirror runs in the same process as the Live admin edge and relies on the core plane fence/DB separation.
 
 ## 8. Verification and tests
 
@@ -300,5 +300,5 @@ There is no live PostgreSQL/Redis requirement; a live mTLS check is part of the 
 ## 2026-12-17 audit remediation
 
 - Route table now 450 rows (provider-policy added; prior doc count 433 was stale relative to the route assertions). Mirror `/mirror/*` resolves Forward/Raw/Local/Upload handlers through the normal route/schema/mapper/authority pipeline on `Plane::Sandbox`; raw body passthrough removed.
-- Session shape accepts HS256 and EdDSA (86-char signature) without verifying signatures; `/auth/refresh` captures the rotated token into the cookie in cookie mode; cookie-exempt paths match exactly to prevent suffix bypass; static `x-pg-csrf: 1` remains (per-session binding helpers unwired).
-- Settlement-fetch is a valid admin-channel core route (`/internal/admin/checkout/...`, `finance:read`); the earlier channel-defect risk note is resolved. Edge limiters remain per-process. Verification: `admin-edge` 152 tests pass, clippy clean; integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored).
+- Session shape accepts HS256 and EdDSA (86-char signature) without verifying signatures; `/auth/refresh` captures the rotated token into the cookie in cookie mode; cookie-exempt paths match exactly to prevent suffix bypass; session-bound `x-pg-csrf` validation is wired.
+- Settlement-fetch is a valid admin-channel core route (`/internal/admin/checkout/...`, `finance:read`); the earlier channel-defect risk note is resolved. Edge limiters use shared Redis windows when configured. Verification: `admin-edge` 152 tests pass, clippy clean; round-3 remediation added cookie-CSRF/rate-limit coverage (see TRACKER).
