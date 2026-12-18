@@ -41,7 +41,7 @@ tests:
   - backend-rs/bins/core-rs/tests/**
   - tests/unit/system-finalization.test.ts
 gaps:
-  - The Sandbox overview copy ("Sandbox and Fake Rails data are deliberately excluded from backup targets") is imprecise for a shared PostgreSQL cluster: logical backup targets exclude the Sandbox database and Fake Rails SQLite, but a physical cluster backup includes `payment_gateway_sandbox` and must never be restored into Live. A dedicated backup/reset policy and copy correction are still open.
+  - The Sandbox overview copy ("Sandbox and Fake Rails data are deliberately excluded from backup targets") is imprecise for a shared PostgreSQL cluster: logical backup targets exclude the Sandbox database and the dedicated Fake Rails database, but a physical cluster backup includes `payment_gateway_sandbox` and must never be restored into Live. A dedicated backup/reset policy and copy correction are still open.
   - Backup policy edits create an approval request; the backup page does not link straight to that pending approval, so the checker uses the Approvals queue (the subject type is selectable).
   - Platform settings and checkout-support saves are immediate and audited, not maker-checker; high-risk settings rely on a second reviewer out of band.
   - The settings catalog lives in the admin frontend; a core key without a catalog entry appears as Unregistered until catalog, hints and translations are added.

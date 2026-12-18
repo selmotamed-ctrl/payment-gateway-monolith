@@ -2698,6 +2698,8 @@ mod tests {
         config.services.fake_rails.seeder_token = Some("secret:fake_rails_seeder_token".to_owned());
         config.services.fake_rails.control_token =
             Some("secret:fake_rails_control_token".to_owned());
+        config.services.fake_rails.webhook_rsa_private_key =
+            Some("secret:fake_rails_webhook_rsa_private_key".to_owned());
         config.tls.mode = TlsMode::Certbot;
         config.tls.certbot_domains = vec![
             "merchant.example.ly".to_owned(),

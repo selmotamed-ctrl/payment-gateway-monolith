@@ -4,7 +4,7 @@ title: Governance and Compliance
 status: implemented
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/crates/pg-domain-gov/src/**
   - backend-rs/crates/pg-gov-exec/src/**
@@ -25,6 +25,10 @@ code:
   - backend-rs/bins/admin-edge/src/contract.rs
   - backend-rs/crates/pg-domain-auth/src/admin_authorities.rs
   - backend-rs/crates/pg-gov-exec/src/access_roles.rs
+  - backend-rs/crates/pg-gov-exec/src/commerce.rs
+  - backend-rs/crates/pg-gov-exec/src/evolution.rs
+  - backend-rs/bins/core-rs/src/routes/admin_operations/approval_actions.rs
+  - backend-rs/bins/core-rs/src/security/mfa.rs
   - backend-rs/db/migrations/20261210000000_access_roles_and_direct_authorities
   - backend-rs/bins/core-rs/src/routes/merchant/**
 design_sources:
@@ -42,13 +46,18 @@ tests:
   - backend-rs/crates/pg-domain-gov/src/**
   - backend-rs/crates/pg-gov-exec/tests/cashout_netting_live.rs
   - backend-rs/crates/pg-guard/tests/golden_screening.rs
+  - backend-rs/crates/pg-guard/tests/resolver_parity.rs
+  - backend-rs/crates/pg-workers/tests/worker_remediation.rs
   - backend-rs/crates/pg-workers/tests/db_workers.rs
   - backend-rs/bins/core-rs/tests/evolution_e2e.rs
+  - backend-rs/bins/core-rs/tests/worker_remediation.rs
 gaps:
   - FIU-confirmed XSDs and CBL XLSX workbooks are not in the repository; the seven baseline schemas are `PROVISIONAL` and the filing gate blocks XML/XLSX filing until a schema is promoted to `CONFIRMED`.
   - A merchant-direct AML-held attempt has no platform-held escrow; the AML case is case-only and cannot post a release.
   - The no-tipping-off guard covers templates and notifications; free-text operator notes are not machine-scanned.
-  - Some reporting outputs (DOCX narrative, incidents) are generated, but filing adapters remain environment-specific configuration.
+  - Some reporting outputs (DOCX narrative, incidents) are generated, but filing adapters remain environment-specific configuration; authorized external filing certification is BLOCKED_EXTERNAL.
+  - The reference XLSX statement parser is unavailable by documented decision; strict CSV/MT940/CAMT.053 parsing is implemented.
+  - Dispute loss default under D7 remains handed to the finance chargeback approval rather than auto-posted; edge rate limiters remain per-process. `crypto_profiles.tolerance_seconds` is persisted (schema 53); Sandbox refunds now reverse commission proportionally and execute the provider refund flow transactionally with cumulative caps/idempotency.
 ---
 
 # Governance and Compliance
@@ -73,7 +82,7 @@ The design also specifies the onboarding state machine, KYB controls, the seven-
 
 Authentication resolves a principal (session or API token) in `pg-domain-auth`. A staff session carries a role and a non-empty authority list; `require_authorities` is an OR check and `*` satisfies for staff. The merchant catalogue is closed (`17` authorities plus a v2 token scope catalogue of `7`); unknown strings and `*` are rejected for merchants, implications are applied (`merchant:read`/`merchant:write`, `link:write` → `link:read`/`payment:read`, etc.) and the UI projection is derived, not authoritative. The staff catalogue has 58 canonical keys including the four dedicated Sandbox control authorities (`sandbox:read`, `sandbox:write`, `sandbox:secrets`, `sandbox:global_reset`); Sandbox handlers enforce them per route (Fake Rails account secrets and destructive resets are separated from ordinary reads/writes, with wildcard-only escalation) and the gateway/security system roles receive them in the authority baseline.
 
-`actor_from_request` requires a human user, rejects `SYSTEM_AUTOMATION` as a human actor/checker and marks a checker only with `approval:check`. The admin routes declare authorities per policy; the edge/UI duplicates are advisory.
+`actor_from_request` requires a human user, rejects `SYSTEM_AUTOMATION` as a human actor/checker and marks a checker only with `approval:check`. Checker equality compares UUIDs canonically (upper-case/simple/braced forms are the same checker, malformed values mismatch), staff wildcard `*` satisfies the checker authority check, and the approval action/route requires `approval:write` + `approval:check`; the domain checker role is additionally enforced by the executor. The admin routes declare authorities per policy; the edge/UI duplicates are advisory. Executing `USER`, `MERCHANT` or `ACCESS_ROLE` approvals drops the process MFA-required cache, updates shared auth-context snapshots for the Sandbox mirror, advances `users.sessions_invalid_before`/revokes refresh families (and merchant-status USER/MERCHANT changes invalidate every affected staff/merchant user's sessions and refresh families in the same transaction); suspension/closure/reinstatement never removes the revocation cutoff.
 
 AML reads require `has_confidential_aml_access`: role `COMPLIANCE`/`MLRO`, or `aml:read`/`aml:write`. Reporting submit/acknowledge additionally requires `assert_reporting_authority` (MLRO/COMPLIANCE or the reporting authority list). The approval route also enforces the domain checker role, so `approval:check` alone cannot approve an AML case.
 
@@ -83,7 +92,7 @@ AML reads require `has_confidential_aml_access`: role `COMPLIANCE`/`MLRO`, or `a
 
 - `propose` creates `PENDING_REVIEW` (some producers may start from a draft);
 - `approve` requires a pending/approved request, a different checker, a valid base version, an unexpired request and the domain checker role; it executes the subject and sets `APPROVED` or `EXECUTED`;
-- `reject` requires a reason and sets `REJECTED`; a withdrawal sets `WITHDRAWN`; an undecided expired request is closed as `EXPIRED`;
+- `reject` requires a reason and sets `REJECTED`; a withdrawal (maker, or an authorised `approval:write` officer) sets `WITHDRAWN`; an undecided expired request is closed as `EXPIRED`; the withdrawal authority is enforced at core;
 - emergency execution records `EMERGENCY_RATIFICATION`, a deadline and a ratifier; the ratifier does not re-run the execution;
 - `extend-emergency` extends once with a second officer; unratified emergency actions escalate and lapse per D7.
 
@@ -232,6 +241,12 @@ AML reads are gated by `has_confidential_aml_access` on every `/admin/aml/*` rou
 
 Provider classification (`provider_source`/`provider_environment`) is immutable on a gateway and enforced by schema-51 triggers and the shared `pg-provider-policy` matrix; creating a forbidden class is rejected at the core API (`400 PROVIDER_POLICY_VIOLATION`) rather than via an approval, and changing classification requires a new integration row. The testing-server designation is a deployment/signed-attestation control (production refused), not an approval subject. Platform setting/provider-policy questions recorded in the deferred/known-gap list remain unchanged.
 
+### 3.x Session invalidation, maker-checker and flow-guard remediation (2026-12-17)
+
+- Merchant suspension/closure/session/role changes and executed `USER`/`ACCESS_ROLE` approvals revoke refresh token families and advance `sessions_invalid_before` inside the same governance transaction; refresh-token rotation binds an optional device hash (mismatch revokes the family), replay of a rotated token revokes all the user's refresh families and cuts off older access tokens, and `logout all sessions`/password reset revoke older families while preserving the replacement session.
+- The route resolver used by `pg-guard`/`pg-gov-exec` is shared (credential policy/owner binding, route health/canary, commission hierarchy with effective windows and currency), with parity tests against the core checkout resolver. Effective-dated settings readers now filter on `effective_from`/`effective_to` in worker and governance paths.
+- Approval subject context, one-open-per-record (`approval_requests_one_open_subject_idx`), canonical UUID checker comparison and wildcard checker authority are enforced with tests; `SYSTEM_AUTOMATION` remains unable to check.
+
 ## 4. Contracts and invariants
 
 1. Maker and checker are different users; the database enforces this on insert/update and the application re-checks.
@@ -300,9 +315,11 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 - Onboarding, KYB lifecycle/scanning and the four-eyes decision.
 - Screening, AML rules, daily monitoring, case resolution and hold escrow.
 - Dispute intake, chargeback/fee corrections and cash-out safeguards.
-- Format-aware reporting with XML/XLSX/DOCX outputs, schema promotions and a filing gate.
+- Format-aware reporting with XML/XLSX/DOCX outputs, schema promotions and a filing gate; strict regulatory/AML parsing.
 - Incidents, operator cases, inquiry schedules and source-cleared resolution.
 - Confidential AML access and tipping-off guards.
+- Canonical UUID maker-checker comparison, wildcard staff authority, explicit withdraw authority and immediate session/refresh-family cut-off on user/merchant/role approval execution.
+- Shared route-resolver parity in `pg-guard`/`pg-gov-exec` and effective-dated settings reads.
 
 ### Partial
 
@@ -330,7 +347,9 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 - `pg-guard` golden screening tests — Arabic normalisation, match classification, suppressions.
 - `pg-workers` tests — AML monitoring, KYB scan/expiry, regulatory drafts, deadline/expiry housekeeping.
 - `bins/core-rs/tests/evolution_e2e.rs` — worker/flag/config/setting/cash-out approvals end to end.
-- Full workspace gate: 5,301 passed / 3 skipped / 0 failed (2026-12-02).
+- `crates/pg-workers/tests/{worker_remediation,db_workers}.rs` and `bins/core-rs/tests/worker_remediation.rs` — strict statement/MT940/CAMT.053, reconciliation/chargeback/settlement follow-ups and effective-dated settings against PostgreSQL.
+- `crates/pg-guard/tests/resolver_parity.rs` — route-resolver parity with core checkout.
+- Campaign verification (2026-12-17 closure): `pg-gov-exec` and `pg-guard` tests pass; core `admin_operations` approval-action tests pass; final fresh-PG18 + Redis workspace suite results are recorded in `project-design/TRACKER.md`. Historical baseline 2026-12-02: 5,301 passed / 3 skipped / 0 failed.
 
 ## 9. Source references
 
@@ -357,6 +376,7 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 ## 10. Change history
 
 - 2026-12-17: provider classification immutability/policy enforcement in schema 51 and shared `pg-provider-policy`; testing-server designation is deployment attestation (production forbidden), not an approval subject.
+- 2026-12-17 (audit remediation): canonical UUID checker comparison, wildcard staff authority, explicit approval withdraw authority, session/refresh-family cut-off on user/merchant/role changes and approval execution, refresh-family device binding/reuse revocation, shared route-resolver parity in `pg-guard`/`pg-gov-exec`, effective-dated settings readers and strict statement parsing; `DISPUTED` transitions no longer emit payment events and `PARTIALLY_REFUNDED` maps to `payment.refunded`.
 
 - 2026-12-14 — v3opt 15: `pg-gov-exec` governance lifecycle notifications ensure the six rows (3 codes × IN_APP/EMAIL, EN) with one `jsonb_to_recordset` insert on the caller's connection before queueing, instead of one insert per row. The conflict clause is unchanged, and a failure still rolls back or retries with the caller's transaction.
 - 2026-12-14 — v3opt 14: the admin merchant lifecycle (six rows: 3 codes × IN_APP/EMAIL, EN) and KYB (twenty rows) notification helpers share an `ensure_templates` batch that inserts all rows with one `jsonb_to_recordset` statement on the caller's connection (`ON CONFLICT DO NOTHING` unchanged). The swallow-and-return behaviour on a seeding failure is preserved.

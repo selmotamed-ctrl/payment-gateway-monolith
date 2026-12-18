@@ -100,7 +100,10 @@ pub async fn read_kyb_refresh_policy(
     conn: &mut PgConnection,
 ) -> Result<KybRefreshPolicy, WorkerError> {
     let value: Option<Value> = sqlx::query_scalar(
-        "SELECT value_json FROM platform_settings WHERE key = $1 ORDER BY version DESC LIMIT 1",
+        "SELECT value_json FROM platform_settings
+          WHERE key = $1 AND effective_from <= now()
+            AND (effective_to IS NULL OR effective_to > now())
+          ORDER BY version DESC LIMIT 1",
     )
     .bind("kyb.refresh_policy")
     .fetch_optional(&mut *conn)
@@ -159,7 +162,10 @@ pub async fn read_required_documents(
     business_category: Option<&str>,
 ) -> Result<Vec<String>, WorkerError> {
     let value: Option<Value> = sqlx::query_scalar(
-        "SELECT value_json FROM platform_settings WHERE key = $1 ORDER BY version DESC LIMIT 1",
+        "SELECT value_json FROM platform_settings
+          WHERE key = $1 AND effective_from <= now()
+            AND (effective_to IS NULL OR effective_to > now())
+          ORDER BY version DESC LIMIT 1",
     )
     .bind("onboarding.required_documents")
     .fetch_optional(&mut *conn)

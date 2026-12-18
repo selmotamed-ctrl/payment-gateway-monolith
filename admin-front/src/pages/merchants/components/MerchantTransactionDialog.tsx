@@ -10,7 +10,7 @@ import {statusTone} from "@pg/ui";
 import {SlideOverDrawer} from "@pg/ui";
 import {StatusBadge, type BadgeTone} from "@pg/ui";
 import {DescriptionList, type DescriptionItem} from "@pg/ui";
-import {MonoRef} from "@pg/ui";
+import {MonoRef, PgProviderBadge} from "@pg/ui";
 import {MoneyDisplay} from "@pg/ui";
 import {SegmentedTabs} from "@pg/ui";
 import {SurfaceCard} from "@pg/ui";
@@ -222,6 +222,22 @@ const MerchantTransactionDialog = dc(
                 },
                 { label: t("Rail"), value: `${data.rail.code} · ${data.rail.nameEn}` },
                 { label: t("Gateway"), value: `${data.gateway.code} · ${data.gateway.name}` },
+                {
+                    label: t("Provider"),
+                    value:
+                        attempt.providerSource || attempt.providerEnvironment ? (
+                            <PgProviderBadge
+                                providerSource={attempt.providerSource ?? undefined}
+                                providerEnvironment={attempt.providerEnvironment ?? undefined}
+                                executionPlane={attempt.env === "SANDBOX" ? "SANDBOX" : "LIVE"}
+                                showEnvironment={true}
+                                showPlane={true}
+                                size="sm"
+                            />
+                        ) : (
+                            "—"
+                        ),
+                },
                 { label: t("Link key"), value: <MonoRef value={attempt.link?.key ?? ""} /> },
                 {
                     label: t("Ledger entry"),

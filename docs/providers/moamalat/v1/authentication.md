@@ -46,7 +46,8 @@ The provider API authenticates every request before any state mutation. Missing,
     "MerchantReference",
     "TerminalId"
   ],
-  "canonicalTemplate": "sorted key=value pairs joined by '&'"
+  "canonicalTemplate": "sorted key=value pairs joined by '&'",
+  "timestampToleranceSeconds": 300
 }
 ```
 

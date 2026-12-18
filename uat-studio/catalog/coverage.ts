@@ -91,7 +91,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     cadence: "5 min",
     singleton: true,
     purpose:
-      "Runs shared pgos1 vault housekeeping: AV fallback, staging garbage collection, orphan blob sweep, integrity scrub, lock reconciliation, and KEK DEK-rewrap passes.",
+      "Runs plane-scoped pgos2 vault housekeeping: AV fallback, staging garbage collection, orphan blob sweep, integrity scrub, lock reconciliation, and KEK DEK-rewrap passes.",
     rustStatus: "PORTED",
     stepIds: ["act10-s04", "act14-s02"],
   },
@@ -173,7 +173,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     cadence: "60 s (5 min claim lease)",
     singleton: false,
     purpose:
-      "Fetches pgos1 KYB blobs, scans PENDING documents (and periodic CLEAN rescans) via ClamAV clamd or built-in gate, promotes CLEAN blobs, and quarantines INFECTED uploads with P1 cases.",
+      "Fetches plane-scoped pgos2 KYB blobs, scans PENDING documents (and periodic CLEAN rescans) via ClamAV clamd or built-in gate, promotes CLEAN blobs, and quarantines INFECTED uploads with P1 cases.",
     rustStatus: "PORTED",
     stepIds: ["act05-s02", "act05-s04", "act14-s02"],
   },
@@ -603,7 +603,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
 ];
 
 /**
- * All 25 Safeguard Cards from admin-front/src/content/guide/generated/cards.en.json
+ * All 27 Safeguard Cards from admin-front/src/content/guide/generated/cards.en.json
  * (24 currently wired via useSafeguard(), 1 catalog-only pending UI modal wiring).
  */
 export const SAFEGUARD_COVERAGE: SafeguardCoverageItem[] = [
@@ -749,7 +749,7 @@ export const RUST_DEVIATIONS: RustDeviationItem[] = [
     category: "DEVIATION",
     surface: "bins/fake-rails-rs · Transport & Chaos",
     summary:
-      "Fake Rails supports real TCP reset, any IANA timezone, optional TLS/mTLS and HMAC control auth; RSA_SHA256 signing is implemented (requires the openssl CLI) and SOCKET_RESET terminates the connection without an HTTP response.",
+      "Fake Rails supports real TCP reset, any IANA timezone, optional TLS/mTLS and HMAC control auth; webhook signing follows provider manifests (RSA_SHA256 for `evo_pay`, HMAC_SHA256 for the other 19 families) and SOCKET_RESET terminates the connection without an HTTP response.",
     stepIds: ["act04-s02", "act04-s03", "act08-s02", "act16-s03"],
   },
   {
@@ -829,7 +829,7 @@ export const PORTAL_ROUTE_COVERAGE: PortalRouteCoverageItem[] = [
   { portal: "admin-front", route: "/settings/checkout-help", screenName: "Checkout Help Content Editor", stepIds: ["act02-s03"] },
   { portal: "admin-front", route: "/system/jobs-outbox", screenName: "Jobs, Outbox, Worker Telemetry & Workers Ops", stepIds: ["act02-s04", "act14-s03", "act17-s03"] },
   { portal: "admin-front", route: "/system/backups", screenName: "Backup Control & Restore Drills", stepIds: ["act14-s01"] },
-  { portal: "admin-front", route: "/system/object-storage", screenName: "Shared Object Storage Vault (pgos1)", stepIds: ["act14-s02"] },
+  { portal: "admin-front", route: "/system/object-storage", screenName: "Object & Asset Storage Vault (pgos2)", stepIds: ["act14-s02"] },
   { portal: "admin-front", route: "/gateways", screenName: "Payment Gateways Catalog", stepIds: ["act03-s01", "act03-s02"] },
   { portal: "admin-front", route: "/gateways/ai-import", screenName: "Gateway AI Spec Importer", stepIds: ["act03-s01"] },
   { portal: "admin-front", route: "/gateways/wizard/:id", screenName: "Gateway Version Flow Wizard & Simulator", stepIds: ["act03-s02"] },
@@ -876,8 +876,8 @@ export const PORTAL_ROUTE_COVERAGE: PortalRouteCoverageItem[] = [
   { portal: "admin-front", route: "/reports/merchant-reports", screenName: "Merchant Report Studio Oversight", stepIds: ["act13-s03"] },
   { portal: "admin-front", route: "/guide", screenName: "Admin Interactive Guide v2 Home (14 Books)", stepIds: ["act15-s01"] },
   { portal: "admin-front", route: "/guide/book/:bookId", screenName: "Guide Book Reader", stepIds: ["act15-s01"] },
-  { portal: "admin-front", route: "/guide/a/:articleId", screenName: "Guide Article Reader (137 Articles)", stepIds: ["act15-s01"] },
-  { portal: "admin-front", route: "/guide/glossary/:slug?", screenName: "Interactive Glossary (154 Terms)", stepIds: ["act15-s01"] },
+  { portal: "admin-front", route: "/guide/a/:articleId", screenName: "Guide Article Reader (148 Articles)", stepIds: ["act15-s01"] },
+  { portal: "admin-front", route: "/guide/glossary/:slug?", screenName: "Interactive Glossary (173 Terms)", stepIds: ["act15-s01"] },
   { portal: "admin-front", route: "/guide/playbook/:id?", screenName: "Operational Playbooks (32 Situations)", stepIds: ["act15-s01"] },
   { portal: "admin-front", route: "/guide/cards/:id?", screenName: "Safeguard Cards Library (25 Cards)", stepIds: ["act15-s01"] },
   { portal: "admin-front", route: "/guide/edge-cases", screenName: "Edge Cases Encyclopedia (140 Cases A–I)", stepIds: ["act15-s01"] },
@@ -886,7 +886,7 @@ export const PORTAL_ROUTE_COVERAGE: PortalRouteCoverageItem[] = [
   { portal: "admin-front", route: "/academy/tracks", screenName: "Academy Tracks & Progress (8 Tracks)", stepIds: ["act15-s02"] },
   { portal: "admin-front", route: "/academy/track/:trackId", screenName: "Academy Track Detail", stepIds: ["act15-s02"] },
   { portal: "admin-front", route: "/academy/module/:moduleId", screenName: "Academy Module Detail (11 Modules)", stepIds: ["act15-s02"] },
-  { portal: "admin-front", route: "/academy/lesson/:lessonId", screenName: "Academy Lesson & Checks (51 Lessons)", stepIds: ["act15-s02"] },
+  { portal: "admin-front", route: "/academy/lesson/:lessonId", screenName: "Academy Lesson & Checks (58 Lessons)", stepIds: ["act15-s02"] },
   { portal: "admin-front", route: "/academy/lab/:labId", screenName: "Browser-Graded Interactive Lab (16 Labs)", stepIds: ["act15-s02"] },
   { portal: "admin-front", route: "/academy/exam/:examId", screenName: "Server-Graded Certification Exam (8 Exams)", stepIds: ["act15-s02"] },
   { portal: "admin-front", route: "/academy/help", screenName: "Academy Staging Drills (11 Drills)", stepIds: ["act15-s02"] },
@@ -948,12 +948,19 @@ export const PORTAL_ROUTE_COVERAGE: PortalRouteCoverageItem[] = [
   { portal: "checkout-front", route: "/verify/certificate/:publicId", screenName: "Public Unauthenticated Certificate Verifier", stepIds: ["act15-s03"] },
   { portal: "checkout-front", route: "/:pathMatch(.*)*", screenName: "Checkout Not-Found Guard (BUG-08 Watch)", stepIds: ["act07-s02"] },
 
-  // ── fake-rails-front (7 routes) ───────────────────────────────────────────
+  // ── fake-rails-front (14 routes; /chaos-matrix redirects to /scenarios) ───
   { portal: "fake-rails-front", route: "/login", screenName: "Fake Rails Tester Portal Login", stepIds: ["act04-s03"] },
   { portal: "fake-rails-front", route: "/dashboard", screenName: "Fake Rails Emulator Dashboard & SSE Stream", stepIds: ["act04-s03"] },
+  { portal: "fake-rails-front", route: "/providers", screenName: "Fake Rails Provider Contracts & Docs Index", stepIds: ["act04-s03"] },
+  { portal: "fake-rails-front", route: "/providers/:code", screenName: "Fake Rails Provider Contract Detail", stepIds: ["act04-s03"] },
+  { portal: "fake-rails-front", route: "/merchants", screenName: "Fake Rails Plane-Scoped Merchants", stepIds: ["act04-s03"] },
   { portal: "fake-rails-front", route: "/transactions", screenName: "Fake Rails Simulated Transactions & Webhooks", stepIds: ["act04-s03"] },
-  { portal: "fake-rails-front", route: "/chaos-matrix", screenName: "Fake Rails Chaos Matrix & Fault Injection", stepIds: ["act04-s03", "act08-s02"] },
+  { portal: "fake-rails-front", route: "/accounts", screenName: "Fake Rails Test Accounts & Clearing", stepIds: ["act04-s03"] },
+  { portal: "fake-rails-front", route: "/scenarios", screenName: "Fake Rails Scenarios & Chaos Fault Injection", stepIds: ["act04-s03", "act08-s02"] },
+  { portal: "fake-rails-front", route: "/webhooks", screenName: "Fake Rails Webhook Delivery Log", stepIds: ["act04-s03"] },
   { portal: "fake-rails-front", route: "/statements", screenName: "Fake Rails Settlement & Statement Generator", stepIds: ["act04-s03", "act09-s04"] },
+  { portal: "fake-rails-front", route: "/diagnostics", screenName: "Fake Rails Health, Readiness & Diagnostics", stepIds: ["act04-s03"] },
+  { portal: "fake-rails-front", route: "/help", screenName: "Fake Rails Provider Docs Help", stepIds: ["act04-s03"] },
   { portal: "fake-rails-front", route: "/hosted/redirect/:sessionId", screenName: "Fake Rails Hosted 3DS / Redirect Page", stepIds: ["act07-s03"] },
   { portal: "fake-rails-front", route: "/hosted/widget-frame", screenName: "Fake Rails Embedded Widget Frame", stepIds: ["act07-s03"] },
 
@@ -998,16 +1005,16 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     previewCommands: ["cd backend-rs && cargo run -p core-rs -- seed base"],
   },
   {
-    id: "cli-seed-fake-rails",
+    id: "cli-seed-sandbox-providers",
     category: "CLI_SEEDER",
-    title: "Seed Fake Payment Rails Gateways & Routes",
+    title: "Provision Sandbox Emulated Providers",
     description:
-      "Seeds all 20 Fake Payment Rails gateway versions, flows, routes, webhook channels, and test credential sets in core-rs.",
-    targetPlane: "BOTH",
+      "Seeds the emulated provider families from provider manifests (gateways, rails/routes, webhook channels, and test credential sets) into the SANDBOX execution-plane database only; Live production keeps official providers only.",
+    targetPlane: "SANDBOX",
     riskLevel: "SAFE",
-    appendOnlyNote: "Idempotent catalog seed targeting test/sandbox Fake Rails hosts only.",
+    appendOnlyNote: "Idempotent Sandbox-only provider bootstrap (`seed sandbox-providers`); never writes Live and never mutates provider classification of an existing integration.",
     relatedActIds: ["act-03", "act-04", "act-07", "act-14"],
-    previewCommands: ["cd backend-rs && cargo run -p core-rs -- seed fake-rails"],
+    previewCommands: ["cd backend-rs && cargo run -p core-rs -- seed sandbox-providers"],
   },
   {
     id: "cli-seed-case-showcase",
@@ -1114,7 +1121,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     category: "VERIFICATION_GATE",
     title: "Verify Companion App Snapshot & Zero Exam Leak",
     description:
-      "Runs companion-app content:check confirming canonical Guide/Academy snapshot SHA-256 parity and zero leakage of the 224-question official exam bank.",
+      "Runs companion-app content:check confirming canonical Guide/Academy snapshot SHA-256 parity and zero leakage of the 242-question official exam bank.",
     targetPlane: "LOCAL_CLI",
     riskLevel: "SAFE",
     appendOnlyNote: "Read-only verification command; modifies zero files or DB rows.",
@@ -1307,7 +1314,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
       "Restores all simulated customer wallet/card balances and clears active authorization holds in fake-rails-rs.",
     targetPlane: "FAKE_RAILS",
     riskLevel: "MODERATE",
-    appendOnlyNote: "Operates solely on Fake Rails SQLite emulator state (:4104).",
+    appendOnlyNote: "Operates solely on the Fake Rails emulator state (dedicated PostgreSQL store in deployed/local stack; reset is plane- and merchant-scoped).",
     relatedActIds: ["act-04", "act-07", "act-08"],
     previewCommands: ["POST http://127.0.0.1:4104/portal-api/accounts/reset"],
     params: [
@@ -1322,12 +1329,12 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
   {
     id: "fr-chaos-preset",
     category: "FAKE_RAILS",
-    title: "Apply Fake Rails Chaos Matrix Preset",
+    title: "Apply Fake Rails Scenarios & Chaos Preset",
     description:
       "Injects deterministic chaos profiles (healthy, timeout, decline, slow-webhook, unknown-drift, duplicate-callback) globally or for a single rail.",
     targetPlane: "FAKE_RAILS",
     riskLevel: "SAFE",
-    appendOnlyNote: "Modifies in-memory/SQLite Fake Rails chaos rules only; zero DB impact on core-rs.",
+    appendOnlyNote: "Modifies Fake Rails chaos/scenario rules only; zero DB impact on core-rs.",
     relatedActIds: ["act-04", "act-08"],
     previewCommands: ["POST http://127.0.0.1:4104/portal-api/chaos"],
     params: [

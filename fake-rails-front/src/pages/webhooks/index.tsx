@@ -25,6 +25,7 @@ import AppTable from "@/components/AppTable";
 import JsonBlock from "@/components/JsonBlock";
 import WebhookDialog from "@/components/WebhookDialog";
 import { api, withQuery } from "@/utils/api";
+import { describeDeliveryState } from "@/utils/deliveries";
 import { describeError } from "@/utils/errors";
 import { formatDateTime, safeJsonParse } from "@/utils/format";
 import { DELIVERY_STATE_KEYS } from "@/utils/labels";
@@ -138,8 +139,15 @@ const WebhooksPage = dc(() => {
   const sendNow = async (delivery: WebhookDelivery) => {
     actionBusy.value = `${delivery.id}:send`;
     try {
-      await api(`/portal-api/webhooks/${encodeURIComponent(delivery.id)}/send-now`, { method: "POST", body: {} });
-      showToast({ tone: "success", message: t("Delivery sent") });
+      const response = await api<{ delivery?: WebhookDelivery }>(
+        `/portal-api/webhooks/${encodeURIComponent(delivery.id)}/send-now`,
+        { method: "POST", body: {} },
+      );
+      const outcome = describeDeliveryState(response?.delivery ?? delivery);
+      showToast({
+        tone: outcome.tone,
+        message: outcome.detail ? `${t(outcome.key)}: ${outcome.detail}` : t(outcome.key),
+      });
       await loadDeliveries();
     } catch (caught) {
       showToast({ tone: "danger", message: describeError(caught, t) });
@@ -318,6 +326,11 @@ const WebhooksPage = dc(() => {
       <div class="fr-page-section">
         {error.value ? <PgAlert tone="danger">{error.value}</PgAlert> : null}
         <PgMetricStrip items={metrics()} loading={loading.value} />
+        {deliveries.value.length >= 500 ? (
+          <PgAlert tone="info" density="compact">
+            {t("Showing the most recent 500 deliveries; older deliveries are not listed.")}
+          </PgAlert>
+        ) : null}
         <PgCard title={t("Webhook composer")} subtitle={t("Fire a synthetic provider webhook for a transaction, or open a dispute webhook.")}>
           <div class="fr-field-grid" style={{ alignItems: "end" }}>
             <div class="pg-field-wrapper">
@@ -424,7 +437,7 @@ const WebhooksPage = dc(() => {
             </div>
           )}
           <PgAlert tone="info" density="compact">
-            {t("Webhook targets must be on the server-side allowed hosts list. Tamper replay rewrites signature headers with a forged value for negative tests.")}
+            {t("The service accepts and sends webhook deliveries only to hosts on its allowlist (CORE_INBOUND_BASE_URL and FAKE_RAILS_WEBHOOK_ALLOWED_HOSTS). Redirects are not followed; tamper replay rewrites signature headers with a forged value for negative tests.")}
           </PgAlert>
         </PgCard>
         <PgCard title={t("Provider signature profiles")} subtitle={t("Signing algorithm and header declared by each provider contract.")} noPadding>

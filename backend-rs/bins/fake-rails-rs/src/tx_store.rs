@@ -47,9 +47,12 @@ fn shard_index(key: &str) -> usize {
 }
 
 #[inline]
-fn make_ref_key(gateway_code: &str, reference: &str) -> String {
-    let mut key = String::with_capacity(gateway_code.len() + 1 + reference.len());
+fn make_ref_key(gateway_code: &str, execution_plane: &str, reference: &str) -> String {
+    let mut key =
+        String::with_capacity(gateway_code.len() + execution_plane.len() + reference.len() + 2);
     key.push_str(gateway_code);
+    key.push('\0');
+    key.push_str(execution_plane);
     key.push('\0');
     key.push_str(reference);
     key
@@ -114,12 +117,12 @@ impl TxShard {
                         id: removed.id,
                         provider_key: make_ref_key(
                             &removed.gateway_code,
+                            &removed.execution_plane,
                             &removed.provider_reference,
                         ),
-                        network_key: removed
-                            .network_reference
-                            .as_deref()
-                            .map(|nr| make_ref_key(&removed.gateway_code, nr)),
+                        network_key: removed.network_reference.as_deref().map(|nr| {
+                            make_ref_key(&removed.gateway_code, &removed.execution_plane, nr)
+                        }),
                     });
                 }
             } else if self.by_our_ref.contains_key(&candidate_key) {
@@ -539,8 +542,13 @@ impl ShardedTxStore {
         }
     }
 
-    pub fn get_by_reference(&self, gateway_code: &str, reference: &str) -> Option<Transaction> {
-        let ref_key = make_ref_key(gateway_code, reference);
+    pub fn get_by_reference(
+        &self,
+        gateway_code: &str,
+        execution_plane: &str,
+        reference: &str,
+    ) -> Option<Transaction> {
+        let ref_key = make_ref_key(gateway_code, execution_plane, reference);
         let idx = shard_index(&ref_key);
         if let Ok(shard) = self.tx_shards[idx].read() {
             if let Some(tx) = shard.by_our_ref.get(&ref_key) {
@@ -575,12 +583,16 @@ impl ShardedTxStore {
     }
 
     pub fn upsert(&self, tx: Transaction) {
-        let our_key = make_ref_key(&tx.gateway_code, &tx.our_reference);
-        let provider_key = make_ref_key(&tx.gateway_code, &tx.provider_reference);
+        let our_key = make_ref_key(&tx.gateway_code, &tx.execution_plane, &tx.our_reference);
+        let provider_key = make_ref_key(
+            &tx.gateway_code,
+            &tx.execution_plane,
+            &tx.provider_reference,
+        );
         let network_key = tx
             .network_reference
             .as_deref()
-            .map(|nr| make_ref_key(&tx.gateway_code, nr));
+            .map(|nr| make_ref_key(&tx.gateway_code, &tx.execution_plane, nr));
         let id = tx.id.clone();
 
         let evicted = {
@@ -608,13 +620,14 @@ impl ShardedTxStore {
     pub fn apply_patch(
         &self,
         gateway_code: &str,
+        execution_plane: &str,
         our_reference: &str,
         patch: &[(&str, Value)],
     ) -> ApiResult<Option<Transaction>> {
         if patch.is_empty() {
-            return Ok(self.get_by_reference(gateway_code, our_reference));
+            return Ok(self.get_by_reference(gateway_code, execution_plane, our_reference));
         }
-        let our_key = make_ref_key(gateway_code, our_reference);
+        let our_key = make_ref_key(gateway_code, execution_plane, our_reference);
         let idx = shard_index(&our_key);
         let mut new_provider_key: Option<String> = None;
         let mut new_network_key: Option<String> = None;
@@ -632,12 +645,16 @@ impl ShardedTxStore {
             apply_patch_to_tx(tx, patch)?;
             for &(column, _) in patch {
                 if column == "provider_reference" {
-                    new_provider_key = Some(make_ref_key(&tx.gateway_code, &tx.provider_reference));
+                    new_provider_key = Some(make_ref_key(
+                        &tx.gateway_code,
+                        &tx.execution_plane,
+                        &tx.provider_reference,
+                    ));
                 } else if column == "network_reference" {
                     new_network_key = tx
                         .network_reference
                         .as_deref()
-                        .map(|nr| make_ref_key(&tx.gateway_code, nr));
+                        .map(|nr| make_ref_key(&tx.gateway_code, &tx.execution_plane, nr));
                 }
             }
             tx.clone()
@@ -825,22 +842,37 @@ mod tests {
         store.upsert(tx.clone());
 
         assert_eq!(
-            store.get_by_reference("moamalat", "REF-1").unwrap().id,
+            store
+                .get_by_reference("moamalat", "SANDBOX", "REF-1")
+                .unwrap()
+                .id,
             tx.id
         );
         assert_eq!(
-            store.get_by_reference("moamalat", "PROV-REF-1").unwrap().id,
+            store
+                .get_by_reference("moamalat", "SANDBOX", "PROV-REF-1")
+                .unwrap()
+                .id,
             tx.id
         );
         assert_eq!(
-            store.get_by_reference("moamalat", "NET-REF-1").unwrap().id,
+            store
+                .get_by_reference("moamalat", "SANDBOX", "NET-REF-1")
+                .unwrap()
+                .id,
             tx.id
         );
-        assert!(store.get_by_reference("sadad", "REF-1").is_none());
+        assert!(store
+            .get_by_reference("sadad", "SANDBOX", "REF-1")
+            .is_none());
+        assert!(store
+            .get_by_reference("moamalat", "LIVE", "REF-1")
+            .is_none());
 
         let updated = store
             .apply_patch(
                 "moamalat",
+                "SANDBOX",
                 "REF-1",
                 &[
                     ("status", json!("PAID")),
@@ -852,7 +884,7 @@ mod tests {
         assert_eq!(updated.status, "PAID");
         assert_eq!(
             store
-                .get_by_reference("moamalat", "NET-UPDATED")
+                .get_by_reference("moamalat", "SANDBOX", "NET-UPDATED")
                 .unwrap()
                 .status,
             "PAID"
@@ -867,7 +899,7 @@ mod tests {
         let mut i = 0usize;
         while inserted.len() < MAX_SHARD_ENTRIES + 5 {
             let ref_id = format!("EVICT-{i}");
-            let key = make_ref_key("moamalat", &ref_id);
+            let key = make_ref_key("moamalat", "SANDBOX", &ref_id);
             if shard_index(&key) == 0 {
                 store.upsert(sample_tx(&ref_id, "PAID"));
                 inserted.push(ref_id);
@@ -876,9 +908,11 @@ mod tests {
         }
         let shard_len = store.tx_shards[0].read().unwrap().by_our_ref.len();
         assert_eq!(shard_len, MAX_SHARD_ENTRIES);
-        assert!(store.get_by_reference("moamalat", &inserted[0]).is_none());
         assert!(store
-            .get_by_reference("moamalat", inserted.last().unwrap())
+            .get_by_reference("moamalat", "SANDBOX", &inserted[0])
+            .is_none());
+        assert!(store
+            .get_by_reference("moamalat", "SANDBOX", inserted.last().unwrap())
             .is_some());
     }
 

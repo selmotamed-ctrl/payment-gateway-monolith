@@ -61,7 +61,7 @@ Given tag `v2026.11.30` on commit `abc1234def56` (`release_id = 2026.11.30-abc12
 | `pg-release-<release_id>.tar.zst` | Deterministic archive: `bin/core-rs`, `bin/admin-edge`, `bin/merchant-edge`, `bin/checkout-edge`, `bin/fake-rails-rs`, `bin/backup-daemon-rs`, `bin/object-storage-daemon-rs`, `bin/wal-fetch`, `manifest.json`, `sbom.json`. `pgctl` is the control-plane CLI and is built on the operator host, not shipped in the service release. |
 | `pg-release-<release_id>.tar.zst.sha256` | Single-line SHA-256 sidecar written by `pgctl release build` (consumed by `pgctl deploy`). |
 | `pg-release-<release_id>.tar.zst.minisig` | minisign signature of the archive. |
-| `manifest.json` | Version, commit, target, schema bounds, and SHA-256/size/mode of every file in the archive. The current workspace schema is **v48** (`pg_db::REQUIRED_SCHEMA_VERSION`); a deploy refuses a database outside `[schema_min, schema_max]`. |
+| `manifest.json` | Version, commit, target, schema bounds, and SHA-256/size/mode of every file in the archive. The current workspace schema is **v53** (`pg_db::REQUIRED_SCHEMA_VERSION`); a deploy refuses a database outside `[schema_min, schema_max]`. |
 | `sbom-<release_id>.inventory.json` | Deterministic dependency inventory from `cargo metadata --locked`: every package, version, checksum, licence, source, `Cargo.lock` SHA-256 and workspace members. |
 | `SHA256SUMS` | SHA-256 of the archive, its `.sha256`, `manifest.json` and the inventory. |
 | `SHA256SUMS.minisig` | minisign signature of `SHA256SUMS`. |

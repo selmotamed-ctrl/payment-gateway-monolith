@@ -1,14 +1,20 @@
 //! The five-layer pre-flight safety gate.
 //!
-//! Port of `core-back/prisma/syntheticSeeder/SeederSafetyGate.ts`. A test server may legitimately
-//! run with `NODE_ENV=production` to match the production build, so the gate never relies on
-//! `NODE_ENV` alone. It refuses unless:
+//! Port of `core-back/prisma/syntheticSeeder/SeederSafetyGate.ts`, migrated from the retired
+//! `IS_TEST_SERVER` / `FAKE_RAILS_ALLOW_IN_PRODUCTION` escape flags to the shared testing-server
+//! and execution-plane policy. It refuses unless:
 //!
-//! 1. `IS_TEST_SERVER=true`;
-//! 2. `FAKE_RAILS_ENABLED=true` and a public base URL are set;
-//! 3. in production, `FAKE_RAILS_ALLOW_IN_PRODUCTION=true`;
+//! 1. the deployment environment is not `production` and `TESTING_SERVER=true` (the legacy
+//!    `IS_TEST_SERVER` alias is honoured only outside production and never unlocks production);
+//! 2. the shared provider policy allows emulated providers (`EMULATED`) for the deployment
+//!    environment and execution plane (`EXECUTION_PLANE`, default `LIVE`);
+//! 3. `FAKE_RAILS_ENABLED=true` and a public base URL are set;
 //! 4. every configured gateway environment points only at allowed Fake Rails hosts;
 //! 5. a live handshake with the Fake Rails service succeeds.
+//!
+//! `NODE_ENV=production` is a build-mode flag and is no longer an escape hatch: the gate reads
+//! `DEPLOYMENT_ENV`/`ENVIRONMENT` for the deployment profile (falling back to `NODE_ENV` when no
+//! deployment env is provided). The legacy `FAKE_RAILS_ALLOW_IN_PRODUCTION` variable is ignored.
 //!
 //! The gate still does not inspect `DATABASE_URL`, the host name of the core database or the
 //! presence of production data (the TypeScript gap is preserved; changing it is a product
@@ -16,6 +22,8 @@
 
 use sqlx::{PgPool, Row as SqlRow};
 use url::Url;
+
+use pg_provider_policy::{allowed_provider_classes, PolicyContext, ProviderClass};
 
 use crate::synthetic_seed::config::SafetyConfig;
 use crate::synthetic_seed::error::SyntheticSeedError;
@@ -32,24 +40,33 @@ pub fn allowed_hosts(config: &SafetyConfig) -> Vec<String> {
         .collect()
 }
 
-/// Layers 1-3: the declared test server, Fake Rails enabled and the production override.
+/// Layers 1-3: non-production `TESTING_SERVER`, shared provider policy and Fake Rails enabled.
 pub fn assert_declared_test_server(config: &SafetyConfig) -> Result<(), SyntheticSeedError> {
-    if !config.is_test_server {
+    if config.deployment_environment.is_production() {
         return Err(SyntheticSeedError::Blocked(
-            "SEEDER_BLOCKED_NOT_TEST_SERVER: Refusing to run synthetic seeder because IS_TEST_SERVER is not 'true'. \
-             This seeder is strictly restricted to designated test/sandbox servers."
+            "SEEDER_BLOCKED_PRODUCTION: Refusing to run synthetic seeder in a production deployment. \
+             TESTING_SERVER is a non-production designation and no production override flag unlocks it."
+                .to_string(),
+        ));
+    }
+    if !config.testing_server {
+        return Err(SyntheticSeedError::Blocked(
+            "SEEDER_BLOCKED_NOT_TEST_SERVER: Refusing to run synthetic seeder because TESTING_SERVER is not 'true'. \
+             This seeder is strictly restricted to designated non-production testing servers."
+                .to_string(),
+        ));
+    }
+    let policy = PolicyContext::new(config.deployment_environment, config.execution_plane)
+        .with_testing_server(config.testing_server);
+    if !allowed_provider_classes(&policy).contains(&ProviderClass::EMULATED) {
+        return Err(SyntheticSeedError::Blocked(
+            "SEEDER_BLOCKED_PROVIDER_POLICY: the shared provider policy does not allow emulated providers for this deployment environment and execution plane."
                 .to_string(),
         ));
     }
     if !config.fake_rails_enabled || config.fake_rails_public_base_url.is_none() {
         return Err(SyntheticSeedError::Blocked(
             "SEEDER_BLOCKED_FAKE_RAILS_DISABLED: FAKE_RAILS_ENABLED='true' and FAKE_RAILS_PUBLIC_BASE_URL are required."
-                .to_string(),
-        ));
-    }
-    if config.node_env_production && !config.fake_rails_allow_in_production {
-        return Err(SyntheticSeedError::Blocked(
-            "SEEDER_BLOCKED_PROD_GUARD: NODE_ENV is 'production' but FAKE_RAILS_ALLOW_IN_PRODUCTION is not 'true'."
                 .to_string(),
         ));
     }
@@ -164,11 +181,12 @@ mod tests {
 
     fn safety() -> SafetyConfig {
         SafetyConfig {
-            is_test_server: true,
+            testing_server: true,
             fake_rails_enabled: true,
             fake_rails_public_base_url: Some("http://127.0.0.1:8444".to_string()),
             node_env_production: false,
-            fake_rails_allow_in_production: false,
+            deployment_environment: pg_provider_policy::DeploymentEnvironment::Test,
+            execution_plane: pg_provider_policy::ExecutionPlane::Live,
             fake_rails_allowed_hosts: vec!["127.0.0.1".to_string()],
             fake_rails_seeder_token: Some("token".to_string()),
             live_handshake: false,
@@ -180,7 +198,7 @@ mod tests {
         let base = safety();
         assert!(assert_declared_test_server(&base).is_ok());
         let mut blocked = base.clone();
-        blocked.is_test_server = false;
+        blocked.testing_server = false;
         assert!(matches!(
             assert_declared_test_server(&blocked),
             Err(SyntheticSeedError::Blocked(_))
@@ -189,10 +207,40 @@ mod tests {
         disabled.fake_rails_enabled = false;
         assert!(assert_declared_test_server(&disabled).is_err());
         let mut production = base;
+        production.deployment_environment = pg_provider_policy::DeploymentEnvironment::Production;
+        assert!(assert_declared_test_server(&production).is_err());
+        // No legacy production unlock exists: even with testing_server kept true, production is
+        // refused by the deployment-environment check.
         production.node_env_production = true;
         assert!(assert_declared_test_server(&production).is_err());
-        production.fake_rails_allow_in_production = true;
-        assert!(assert_declared_test_server(&production).is_ok());
+    }
+
+    #[test]
+    fn legacy_is_test_server_alias_only_applies_outside_production() {
+        let non_prod = SafetyConfig::from_lookup(|key| match key {
+            "IS_TEST_SERVER" => Some("true".to_string()),
+            "DEPLOYMENT_ENV" => Some("test".to_string()),
+            _ => None,
+        });
+        assert!(non_prod.testing_server);
+
+        let production = SafetyConfig::from_lookup(|key| match key {
+            "IS_TEST_SERVER" => Some("true".to_string()),
+            "TESTING_SERVER" => Some("false".to_string()),
+            "DEPLOYMENT_ENV" => Some("production".to_string()),
+            _ => None,
+        });
+        assert!(!production.testing_server);
+
+        let production_by_node_env = SafetyConfig::from_lookup(|key| match key {
+            "IS_TEST_SERVER" => Some("true".to_string()),
+            "NODE_ENV" => Some("production".to_string()),
+            _ => None,
+        });
+        assert!(!production_by_node_env.testing_server);
+        assert!(production_by_node_env
+            .deployment_environment
+            .is_production());
     }
 
     #[test]

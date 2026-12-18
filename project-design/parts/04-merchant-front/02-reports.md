@@ -73,7 +73,7 @@ Every execution:
 
 ## 5. Staff oversight
 
-`admin-front` `/reports/merchant-reports` lists merchant-authored reports per merchant with execution history and a `SUSPEND`/`RESUME` Studio action (`security:write`, audited). The merchant registry, usage rows and execution audit are separate tables (introduced at schema version 33; current schema 51).
+`admin-front` `/reports/merchant-reports` lists merchant-authored reports per merchant with execution history and a `SUSPEND`/`RESUME` Studio action (`security:write`, audited). The merchant registry, usage rows and execution audit are separate tables (introduced at schema version 33; current schema 53).
 
 ## 6. Merchant branding chrome and migration
 

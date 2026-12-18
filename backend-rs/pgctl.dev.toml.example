@@ -62,12 +62,26 @@ enabled = true
 impl = "rs"
 # allow_in_production is deprecated and ignored; Fake Rails is mandatory and
 # production hardening is validated instead.
-public_base_url = "http://127.0.0.1:4104"
+# Browser/portal origin for generated links/SDKs; the API listener itself stays on :4104.
+public_base_url = "http://127.0.0.1:5104"
+store_mode = "postgres"
+database_name = "payment_gateway_fake_rails"
+database_user = "gw_fake_rails"
+database_password = "secret:FAKE_RAILS_DB_PASSWORD"
+database_pool_size = 16
+require_provider_auth = true
+provider_api_key = "secret:FAKE_RAILS_PROVIDER_API_KEY"
+provider_api_secret = "secret:FAKE_RAILS_PROVIDER_API_SECRET"
 admin_user = "tester_admin"
 admin_password = "secret:FAKE_RAILS_ADMIN_PASSWORD"
 jwt_secret = "secret:FAKE_RAILS_JWT_SECRET"
 seeder_token = "secret:FAKE_RAILS_SEEDER_TOKEN"
 control_token = "secret:FAKE_RAILS_CONTROL_TOKEN"
+# Persistent PKCS#8 RSA-2048 PEM webhook signing key (base64:<PEM> in the secret store).
+# Left commented in local development: `pgctl local up` generates and persists a 0600 key
+# file under .local/pgctl/fake-rails-data/ unless FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH
+# or a secret reference is configured.
+# webhook_rsa_private_key = "secret:FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY"
 
 [services.backup]
 enabled = false
@@ -88,6 +102,11 @@ tls = false
 enabled = false
 
 [object_storage]
+# Legacy shared keyring for local development compatibility (`pgctl pki dev` / launcher
+# secrets include OBJECT_STORAGE_KEK_KEYRING). Production deployments must instead set
+# explicit, distinct per-plane references:
+#   live_kek = "secret:OBJECT_STORAGE_LIVE_KEK_KEYRING"
+#   sandbox_kek = "secret:OBJECT_STORAGE_SANDBOX_KEK_KEYRING"
 kek = "secret:OBJECT_STORAGE_KEK_KEYRING"
 active_kek_version = 1
 allow_insecure_http = false

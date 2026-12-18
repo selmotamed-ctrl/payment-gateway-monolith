@@ -110,6 +110,8 @@ pub enum StartupError {
     MasterKeyMissing,
     #[error("Redis: {0}")]
     Redis(String),
+    #[error("auth startup refused: {0}")]
+    Auth(String),
 }
 
 /// The leader-election probe result reported on `/health`.
@@ -321,7 +323,11 @@ impl AppState {
             Some(url) => match connect_redis(url, config.redis_tls.as_ref()).await {
                 Ok(manager) => Some(manager),
                 Err(error) => {
-                    warn!(error = %error, "Redis unavailable; session revocation uses the table only");
+                    warn!(
+                        error = %error,
+                        "Redis unavailable at boot; session revocation will fail closed unless \
+                         this is an explicit single-plane local development/test Live process"
+                    );
                     None
                 }
             },
@@ -347,7 +353,18 @@ impl AppState {
         });
 
         let cooldown_redis = redis.clone();
-        let auth = AuthService::new(main.clone(), master_key, config.execution_plane, redis);
+        // Cross-plane revocation must never silently downgrade to durable-only rows on Sandbox or
+        // staging/production. `try_new` enforces the boot policy and fails closed (or refuses
+        // boot) when the shared revocation store cannot be established.
+        let auth = AuthService::try_new(
+            main.clone(),
+            master_key,
+            config.execution_plane,
+            config.deployment_environment,
+            redis,
+            redis_configured,
+        )
+        .map_err(|error| StartupError::Auth(error.to_string()))?;
         let checkout = crate::routes::checkout::service::CheckoutPorts::new(main.clone());
         checkout.set_return_inquiry(crate::routes::checkout::return_cooldown::from_redis(
             redis_configured,

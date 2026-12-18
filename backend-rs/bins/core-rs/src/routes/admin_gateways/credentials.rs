@@ -40,6 +40,20 @@ pub(super) fn credential_set_view(
         "providerEnvironment".to_owned(),
         col_opt_text(row, "provider_environment")?.map_or(Value::Null, Value::String),
     );
+    let status = col_text(row, "status")?;
+    map.insert("credentialState".to_owned(), Value::String(status.clone()));
+    map.insert(
+        "readiness".to_owned(),
+        Value::String(if status == "VERIFIED" {
+            "READY".to_owned()
+        } else {
+            "NOT_READY".to_owned()
+        }),
+    );
+    map.insert(
+        "provenanceDetail".to_owned(),
+        col_opt_text(row, "contract_version")?.map_or(Value::Null, Value::String),
+    );
     map.insert(
         "ownerType".to_owned(),
         Value::String(col_text(row, "owner_type")?),
@@ -124,6 +138,7 @@ async fn credential_list(state: &AppState, request: &HttpRequest) -> Result<Valu
             "g.code AS gateway_code",
             "g.provider_source::text AS provider_source",
             "g.provider_environment::text AS provider_environment",
+            "g.contract_version",
             "c.env::text AS env",
             "c.owner_type::text AS owner_type",
             "c.owner_merchant_id",
@@ -148,7 +163,14 @@ async fn credential_list(state: &AppState, request: &HttpRequest) -> Result<Valu
     let mut items = Vec::with_capacity(rows.len());
     for row in &rows {
         let gateway_code = col_opt_text(row, "gateway_code")?;
-        items.push(credential_set_view(row, gateway_code.as_deref())?);
+        let mut view = credential_set_view(row, gateway_code.as_deref())?;
+        if let Some(map) = view.as_object_mut() {
+            map.insert(
+                "executionPlane".to_owned(),
+                Value::String(state.config.execution_plane.as_str().to_owned()),
+            );
+        }
+        items.push(view);
     }
     Ok(list_body("credentialSets", items, total, &built))
 }
@@ -160,6 +182,7 @@ async fn credential_detail(state: &AppState, request: &HttpRequest) -> Result<Va
         "SELECT c.id, g.code AS gateway_code,
                 g.provider_source::text AS provider_source,
                 g.provider_environment::text AS provider_environment,
+                g.contract_version,
                 c.env::text AS env, c.owner_type::text AS owner_type,
                 c.owner_merchant_id, c.external_merchant_id,
                 c.settlement_target::text AS settlement_target, c.status::text AS status,
@@ -227,6 +250,10 @@ async fn credential_detail(state: &AppState, request: &HttpRequest) -> Result<Va
         ]));
     }
     let mut map = view.as_object().cloned().unwrap_or_default();
+    map.insert(
+        "executionPlane".to_owned(),
+        Value::String(state.config.execution_plane.as_str().to_owned()),
+    );
     map.insert("entries".to_owned(), Value::Array(mapped));
     Ok(Value::Object(map))
 }

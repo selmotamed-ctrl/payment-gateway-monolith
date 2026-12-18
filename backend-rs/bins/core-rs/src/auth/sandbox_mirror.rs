@@ -53,9 +53,14 @@ pub(crate) struct MirrorClaims {
     pub merchant_id: Option<Uuid>,
     pub authorities: Vec<String>,
     pub app_scope_ids: Vec<String>,
-    /// True when the signed session already completed MFA. Mirror rows fail closed: a Live
-    /// account whose MFA requirement is not proven by the token remains MFA-gated on Sandbox.
+    /// True when the signed session already completed MFA.
     pub mfa_completed: bool,
+    /// Authoritative `users.mfa_required` snapshot carried by the token (`mfar`). Legacy tokens
+    /// without the claim fall back to `!mfa_completed` (fail closed).
+    pub mfa_required: Option<bool>,
+    /// `users.is_maker` / `users.is_checker` snapshots carried by the token.
+    pub is_maker: Option<bool>,
+    pub is_checker: Option<bool>,
     /// `iat` in milliseconds; `None` never refreshes an existing row.
     pub issued_at_ms: Option<i128>,
 }
@@ -79,17 +84,110 @@ impl MirrorClaims {
             authorities: claims.authorities.clone(),
             app_scope_ids: claims.app_scope_ids.clone(),
             mfa_completed: claims.mfa,
+            mfa_required: claims.mfa_required,
+            is_maker: claims.maker,
+            is_checker: claims.checker,
             issued_at_ms: claims.issued_at_millis(),
         })
     }
 
     fn is_checker(&self) -> bool {
-        MIRROR_CHECKER_ROLES.contains(&self.role.as_str())
+        self.is_checker
+            .unwrap_or_else(|| MIRROR_CHECKER_ROLES.contains(&self.role.as_str()))
+    }
+
+    fn is_maker(&self) -> bool {
+        self.is_maker.unwrap_or(false)
     }
 
     fn mfa_required(&self) -> bool {
-        !self.mfa_completed
+        self.mfa_required.unwrap_or(!self.mfa_completed)
     }
+}
+
+/// The authoritative Live auth context returned by `/internal/auth/introspect` (or the shared
+/// plane-neutral snapshot) and mirrored into the Sandbox database verbatim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AuthoritativeMirror {
+    pub user_id: Uuid,
+    pub status: String,
+    pub role: String,
+    pub merchant_id: Option<Uuid>,
+    pub authorities: Vec<String>,
+    pub app_scope_ids: Vec<String>,
+    pub mfa_required: bool,
+    pub is_maker: bool,
+    pub is_checker: bool,
+    pub merchant_status: Option<String>,
+}
+
+/// Upsert the mirror row from authoritative Live state, preserving no stale local synthesis:
+/// role, authorities, app scopes, MFA requirement, maker/checker flags and the merchant envelope
+/// status all come from the authoritative context. A local mirror row suspended by a prior local
+/// action stays suspended (the caller then rejects the session), so an upsert never unsuspends a
+/// local row. Returns `None` when the authoritative status is not ACTIVE.
+pub(crate) async fn sync_authoritative(
+    pool: &sqlx::PgPool,
+    mirror: &AuthoritativeMirror,
+    now: DateTime<Utc>,
+) -> Result<Option<UserRow>, DbError> {
+    if mirror.status != "ACTIVE" {
+        return Ok(None);
+    }
+    let mut tx = pool.begin().await?;
+    if let Some(merchant_id) = mirror.merchant_id {
+        let status = mirror.merchant_status.as_deref().unwrap_or("ACTIVE");
+        // The caller rejects non-ACTIVE merchant sessions; store the authoritative status when
+        // active and preserve an inactive status fail-closed otherwise.
+        let status = if status == "ACTIVE" { "ACTIVE" } else { status };
+        let short = &merchant_id.simple().to_string()[..8];
+        let name = format!("Sandbox Merchant {short}");
+        sqlx::query(
+            "INSERT INTO merchants (id, updated_at, legal_name, trade_name, onboarding_channel,
+                                    country, status, kyb_status, contact_email)
+             VALUES ($1, $2, $3, $3, 'SANDBOX', 'LY',
+                     $4::\"MerchantStatus\", 'VERIFIED'::\"KybStatus\", $5)
+             ON CONFLICT (id) DO UPDATE
+                SET status = EXCLUDED.status, updated_at = EXCLUDED.updated_at",
+        )
+        .bind(merchant_id)
+        .bind(now.naive_utc())
+        .bind(name)
+        .bind(status)
+        .bind(format!("sandbox+{merchant_id}@sandbox.local"))
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query(
+        "INSERT INTO users (id, updated_at, email, role, merchant_id, authorities_map,
+                            app_scope_ids, is_maker, is_checker, mfa_required, status)
+         VALUES ($1, $2, $3, $4::\"UserRole\", $5, $6, $7, $8, $9, $10, 'ACTIVE'::\"UserStatus\")
+         ON CONFLICT (id) DO UPDATE
+            SET updated_at = EXCLUDED.updated_at,
+                role = EXCLUDED.role,
+                merchant_id = EXCLUDED.merchant_id,
+                authorities_map = EXCLUDED.authorities_map,
+                app_scope_ids = EXCLUDED.app_scope_ids,
+                is_maker = EXCLUDED.is_maker,
+                is_checker = EXCLUDED.is_checker,
+                mfa_required = EXCLUDED.mfa_required
+          WHERE users.status = 'ACTIVE'::\"UserStatus\"",
+    )
+    .bind(mirror.user_id)
+    .bind(now.naive_utc())
+    .bind(format!("sandbox+{}@sandbox.local", mirror.user_id))
+    .bind(&mirror.role)
+    .bind(mirror.merchant_id)
+    .bind(serde_json::json!(mirror.authorities))
+    .bind(serde_json::json!(mirror.app_scope_ids))
+    .bind(mirror.is_maker)
+    .bind(mirror.is_checker)
+    .bind(mirror.mfa_required)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    crate::security::mfa::invalidate_mfa_required(mirror.user_id);
+    pg_db::find_user(pool, mirror.user_id).await
 }
 
 /// `shouldRefreshSandboxMirror`: refresh only from a newer token, only an `ACTIVE` row, and only
@@ -113,6 +211,8 @@ pub(crate) fn should_refresh(
         || authorities != claims.authorities
         || scopes != claims.app_scope_ids
         || existing.mfa_required != claims.mfa_required()
+        || existing.is_maker != claims.is_maker()
+        || existing.is_checker != claims.is_checker()
 }
 
 /// Find the Sandbox user for `claims`, creating or refreshing the mirror row.
@@ -129,6 +229,7 @@ pub(crate) async fn ensure_user(
             return Ok(Some(existing));
         }
         refresh(pool, claims).await?;
+        crate::security::mfa::invalidate_mfa_required(claims.user_id);
         tracing::info!(
             user_id = %claims.user_id,
             role = %claims.role,
@@ -137,6 +238,7 @@ pub(crate) async fn ensure_user(
         return pg_db::find_user(pool, claims.user_id).await;
     }
     create(pool, claims).await?;
+    crate::security::mfa::invalidate_mfa_required(claims.user_id);
     tracing::info!(
         user_id = %claims.user_id,
         role = %claims.role,
@@ -164,7 +266,7 @@ async fn refresh(pool: &sqlx::PgPool, claims: &MirrorClaims) -> Result<(), DbErr
     sqlx::query(
         "UPDATE users
             SET role = $2::\"UserRole\", merchant_id = $3, authorities_map = $4,
-                app_scope_ids = $5, is_checker = $6, mfa_required = $7,
+                app_scope_ids = $5, is_maker = $6, is_checker = $7, mfa_required = $8,
                 updated_at = now() AT TIME ZONE 'UTC'
           WHERE id = $1 AND status = 'ACTIVE'",
     )
@@ -173,6 +275,7 @@ async fn refresh(pool: &sqlx::PgPool, claims: &MirrorClaims) -> Result<(), DbErr
     .bind(claims.merchant_id)
     .bind(serde_json::json!(claims.authorities))
     .bind(serde_json::json!(claims.app_scope_ids))
+    .bind(claims.is_maker())
     .bind(claims.is_checker())
     .bind(claims.mfa_required())
     .execute(&mut *tx)
@@ -189,8 +292,8 @@ async fn create(pool: &sqlx::PgPool, claims: &MirrorClaims) -> Result<(), DbErro
     sqlx::query(
         "INSERT INTO users (id, updated_at, email, role, merchant_id, authorities_map,
                             app_scope_ids, is_maker, is_checker, mfa_required, status)
-         VALUES ($1, now() AT TIME ZONE 'UTC', $2, $3::\"UserRole\", $4, $5, $6, true, $7,
-                 $8, 'ACTIVE'::\"UserStatus\")
+         VALUES ($1, now() AT TIME ZONE 'UTC', $2, $3::\"UserRole\", $4, $5, $6, $7, $8,
+                 $9, 'ACTIVE'::\"UserStatus\")
          ON CONFLICT DO NOTHING",
     )
     .bind(claims.user_id)
@@ -199,6 +302,7 @@ async fn create(pool: &sqlx::PgPool, claims: &MirrorClaims) -> Result<(), DbErro
     .bind(claims.merchant_id)
     .bind(serde_json::json!(claims.authorities))
     .bind(serde_json::json!(claims.app_scope_ids))
+    .bind(claims.is_maker())
     .bind(claims.is_checker())
     .bind(claims.mfa_required())
     .execute(&mut *tx)
@@ -245,6 +349,9 @@ mod tests {
                 .collect(),
             app_scope_ids: Vec::new(),
             mfa_completed: true,
+            mfa_required: Some(false),
+            is_maker: Some(false),
+            is_checker: Some(true),
             issued_at_ms,
         }
     }
@@ -259,6 +366,9 @@ mod tests {
             app_scope_ids: json!([]),
             sessions_invalid_before: None,
             mfa_required: false,
+            last_activity_at: None,
+            is_maker: false,
+            is_checker: true,
         }
     }
 
@@ -350,6 +460,9 @@ mod tests {
         {
             Ok(pool) => Some(pool),
             Err(error) => {
+                if std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1") {
+                    panic!("REQUIRE_DB_TESTS=1 but PostgreSQL is unreachable at {url}: {error}");
+                }
                 eprintln!("SKIP: PostgreSQL is unreachable at {url}: {error}");
                 None
             }
@@ -360,12 +473,18 @@ mod tests {
         pool: &sqlx::PgPool,
         plane: pg_domain_auth::ExecutionPlane,
     ) -> super::super::AuthService {
-        super::super::AuthService::with_auth_state(
+        let mut service = super::super::AuthService::with_auth_state(
             pool.clone(),
             MASTER_KEY.to_owned(),
             plane,
             std::sync::Arc::new(pg_redis::auth_state::MemoryAuthStateStore::default()),
-        )
+        );
+        // These mirror tests exercise the local-development claims fallback explicitly; deployed
+        // Test/Production configurations keep it disabled (see `claims_fallback_requires_...`).
+        if plane == pg_domain_auth::ExecutionPlane::Sandbox {
+            service.claims_fallback_allowed = true;
+        }
+        service
     }
 
     fn headers(

@@ -368,24 +368,41 @@ pub fn credentials(config: &PgctlConfig, service_name: &str) -> Vec<Credential> 
         ));
     }
     // Restore drills decrypt sampled vault objects and verify object-storage parity, so the
-    // daemon needs the same mTLS leaf pair and KEK as the core.
+    // daemon needs BOTH per-plane KEK keyrings (as separate credential files, never one aliased
+    // value) and the matching per-plane mTLS client leaves. The backup identity is authorized for
+    // both planes, but each plane is addressed with its own certificate.
     if config.services.object_storage.enabled {
         if !config.object_storage.allow_insecure_http {
             credentials.push(Credential::new(
-                "obj-client-cert",
+                "obj-live-client-cert",
                 service_name,
-                "object-storage-client.crt",
+                "object-storage-live-client.crt",
             ));
             credentials.push(Credential::new(
-                "obj-client-key",
+                "obj-live-client-key",
                 service_name,
-                "object-storage-client.key",
+                "object-storage-live-client.key",
+            ));
+            credentials.push(Credential::new(
+                "obj-sandbox-client-cert",
+                service_name,
+                "object-storage-sandbox-client.crt",
+            ));
+            credentials.push(Credential::new(
+                "obj-sandbox-client-key",
+                service_name,
+                "object-storage-sandbox-client.key",
             ));
         }
         credentials.push(Credential::new(
-            "object_storage_kek_keyring",
+            crate::object_storage::LIVE_KEK_FILE,
             service_name,
-            "object_storage_kek_keyring",
+            crate::object_storage::LIVE_KEK_FILE,
+        ));
+        credentials.push(Credential::new(
+            crate::object_storage::SANDBOX_KEK_FILE,
+            service_name,
+            crate::object_storage::SANDBOX_KEK_FILE,
         ));
     }
     // The pre-migration trigger runs on the backup host and calls the daemon's own control plane.
@@ -882,6 +899,19 @@ pub fn render_env_file(config: &PgctlConfig, port: u16) -> String {
                 lines.push(format!("{key}={value}"));
             }
         }
+        // D-27: back up and drill both execution planes independently. The SANDBOX database
+        // carries its own `storage_objects` rows and manifest/escrow under `object-storage/sandbox/`;
+        // it shares the primary PostgreSQL cluster owner credentials and the plane-scoped daemon
+        // endpoint. The launcher exports each plane's own KEK credential file into its explicit
+        // per-plane variable; the two planes never share key material or a credential value.
+        lines.push("OBJECT_STORAGE_BACKUP_PLANES=LIVE,SANDBOX".to_owned());
+        lines.push(format!(
+            "BACKUP_SANDBOX_PG_DB_NAME={}",
+            config.sandbox.db_name.trim()
+        ));
+        lines.push(format!("BACKUP_SANDBOX_PG_HOST={primary_host}"));
+        lines.push(format!("BACKUP_SANDBOX_PG_PORT={}", config.database.port));
+        lines.push(format!("BACKUP_SANDBOX_PG_USER={owner_role}"));
     }
     if let Some(bind) = metrics_bind_for(config, SERVICE_NAME) {
         lines.push(format!("{}={bind}", crate::metrics::METRICS_BIND_ENV));
@@ -1086,13 +1116,21 @@ for pair in pg-primary-password:PG_PRIMARY_PASSWORD pg-replication-password:PG_R
     export \"$key=$(cat \"$CREDENTIALS_DIRECTORY/$file\")\"\n\
   fi\n\
 done\n\
-if [ -r \"$CREDENTIALS_DIRECTORY/object_storage_kek_keyring\" ]; then\n\
-  export OBJECT_STORAGE_KEK_KEYRING=\"$(cat \"$CREDENTIALS_DIRECTORY/object_storage_kek_keyring\")\"\n\
+if [ -r \"$CREDENTIALS_DIRECTORY/object_storage_live_kek_keyring\" ]; then\n\
+  export OBJECT_STORAGE_LIVE_KEK_KEYRING=\"$(cat \"$CREDENTIALS_DIRECTORY/object_storage_live_kek_keyring\")\"\n\
 fi\n\
-if [ -r \"$CREDENTIALS_DIRECTORY/obj-client-cert\" ] && [ -r \"$CREDENTIALS_DIRECTORY/obj-client-key\" ]; then\n\
-  export OBJECT_STORAGE_TLS_CA_PATH=\"$CREDENTIALS_DIRECTORY/tls-ca\"\n\
-  export OBJECT_STORAGE_TLS_CLIENT_CERT_PATH=\"$CREDENTIALS_DIRECTORY/obj-client-cert\"\n\
-  export OBJECT_STORAGE_TLS_CLIENT_KEY_PATH=\"$CREDENTIALS_DIRECTORY/obj-client-key\"\n\
+if [ -r \"$CREDENTIALS_DIRECTORY/object_storage_sandbox_kek_keyring\" ]; then\n\
+  export OBJECT_STORAGE_SANDBOX_KEK_KEYRING=\"$(cat \"$CREDENTIALS_DIRECTORY/object_storage_sandbox_kek_keyring\")\"\n\
+fi\n\
+if [ -r \"$CREDENTIALS_DIRECTORY/obj-live-client-cert\" ] && [ -r \"$CREDENTIALS_DIRECTORY/obj-live-client-key\" ]; then\n\
+  export OBJECT_STORAGE_LIVE_TLS_CA_PATH=\"$CREDENTIALS_DIRECTORY/tls-ca\"\n\
+  export OBJECT_STORAGE_LIVE_TLS_CLIENT_CERT_PATH=\"$CREDENTIALS_DIRECTORY/obj-live-client-cert\"\n\
+  export OBJECT_STORAGE_LIVE_TLS_CLIENT_KEY_PATH=\"$CREDENTIALS_DIRECTORY/obj-live-client-key\"\n\
+fi\n\
+if [ -r \"$CREDENTIALS_DIRECTORY/obj-sandbox-client-cert\" ] && [ -r \"$CREDENTIALS_DIRECTORY/obj-sandbox-client-key\" ]; then\n\
+  export OBJECT_STORAGE_SANDBOX_TLS_CA_PATH=\"$CREDENTIALS_DIRECTORY/tls-ca\"\n\
+  export OBJECT_STORAGE_SANDBOX_TLS_CLIENT_CERT_PATH=\"$CREDENTIALS_DIRECTORY/obj-sandbox-client-cert\"\n\
+  export OBJECT_STORAGE_SANDBOX_TLS_CLIENT_KEY_PATH=\"$CREDENTIALS_DIRECTORY/obj-sandbox-client-key\"\n\
 fi\n\
 {s3_exports}exec {DAEMON_BINARY} serve\n",
         crate::storage::GENERATOR_VERSION
@@ -1378,9 +1416,12 @@ mod tests {
             "pg-primary-password",
             "pg-replication-password",
             "pg-audit-password",
-            "obj-client-cert",
-            "obj-client-key",
-            "object_storage_kek_keyring",
+            "obj-live-client-cert",
+            "obj-live-client-key",
+            "obj-sandbox-client-cert",
+            "obj-sandbox-client-key",
+            "object_storage_live_kek_keyring",
+            "object_storage_sandbox_kek_keyring",
         ] {
             assert!(ids.iter().any(|candidate| candidate == id), "{ids:?}");
         }
@@ -1388,7 +1429,18 @@ mod tests {
         assert!(launcher.contains("pg-primary-password:PG_PRIMARY_PASSWORD"));
         assert!(launcher.contains("pg-replication-password:PG_REPLICATION_PASSWORD"));
         assert!(launcher.contains("pg-audit-password:PG_AUDIT_PASSWORD"));
-        assert!(launcher.contains("OBJECT_STORAGE_KEK_KEYRING"));
+        assert!(launcher.contains("OBJECT_STORAGE_LIVE_KEK_KEYRING"));
+        assert!(launcher.contains("OBJECT_STORAGE_SANDBOX_KEK_KEYRING"));
+        assert!(
+            !launcher.contains("OBJECT_STORAGE_KEK_KEYRING"),
+            "the backup daemon must not alias both plane keyrings to one shared variable: {launcher}"
+        );
+        assert!(launcher.contains("OBJECT_STORAGE_LIVE_TLS_CLIENT_CERT_PATH"));
+        assert!(launcher.contains("OBJECT_STORAGE_SANDBOX_TLS_CLIENT_CERT_PATH"));
+        let env_text = render_env_file(&config, 4090);
+        assert!(env_text.contains("OBJECT_STORAGE_BACKUP_PLANES=LIVE,SANDBOX"));
+        assert!(env_text.contains("BACKUP_SANDBOX_PG_DB_NAME=payment_gateway_sandbox"));
+        assert!(env_text.contains("BACKUP_SANDBOX_PG_USER="));
         assert!(!launcher.contains("pg_db_password="));
     }
 

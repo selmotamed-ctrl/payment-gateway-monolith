@@ -5,8 +5,9 @@
 
 #![forbid(unsafe_code)]
 
-use rusqlite::types::Value as SqlValue;
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::params;
+use crate::sql_compat::types::Value as SqlValue;
+use crate::sql_compat::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 use crate::chaos::{resolve_rail, RailDescriptor, RAIL_DESCRIPTORS};
@@ -59,7 +60,7 @@ pub struct Account {
 }
 
 impl Account {
-    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+    fn from_row(row: &crate::sql_compat::Row<'_>) -> crate::sql_compat::Result<Self> {
         Ok(Self {
             id: row.get("id")?,
             rail_code: row.get("rail_code")?,
@@ -328,7 +329,7 @@ fn account_where(filters: &AccountFilters, execution_plane: &str) -> (String, Ve
         params.push(text(value));
     }
     if let Some(value) = &filters.search {
-        clauses.push("(identifier LIKE ? OR holder_name LIKE ? OR notes LIKE ?)");
+        clauses.push("(LOWER(identifier) LIKE LOWER(?) OR LOWER(holder_name) LIKE LOWER(?) OR LOWER(notes) LIKE LOWER(?))");
         let term = format!("%{value}%");
         params.push(text(term.clone()));
         params.push(text(term.clone()));
@@ -699,7 +700,7 @@ pub fn find_or_auto_create_account_conn_in_plane(
         let spec = rail.map(|rail| instrument_for_rail(rail, rail_index(rail), rail.gateway_code));
         connection
             .prepare_cached(
-                "INSERT INTO fake_accounts (
+                "INSERT OR IGNORE INTO fake_accounts (
                     id, rail_code, gateway_code, execution_plane, merchant_id, instrument_type, identifier,
                     holder_name, secret_pin, expiry, currency, available_balance_lyd,
                     reserved_balance_lyd, daily_limit_lyd, daily_spent_lyd, daily_spent_date,
@@ -720,9 +721,17 @@ pub fn find_or_auto_create_account_conn_in_plane(
                 now,
                 now
             ])?;
-        return get_account_in(connection, &id)?.ok_or_else(|| {
-            ApiError::new(500, "FAKE_ACCOUNT_CREATE_FAILED", "account not created")
-        });
+        if let Some(created) = get_account_in(connection, &id)? {
+            return Ok(created);
+        }
+        return by_rail_identifier(
+            connection,
+            input.rail_code,
+            &clean,
+            merchant_id,
+            execution_plane,
+        )?
+        .ok_or_else(|| ApiError::new(500, "FAKE_ACCOUNT_CREATE_FAILED", "account not created"));
     }
 
     let fallback = if let Some(merchant_id) = merchant_id {
@@ -832,6 +841,18 @@ fn get_account_in(connection: &Connection, id: &str) -> ApiResult<Option<Account
         .optional()?)
 }
 
+fn get_account_in_locked(connection: &Connection, id: &str) -> ApiResult<Option<Account>> {
+    let sql = if connection.is_postgres() {
+        "SELECT * FROM fake_accounts WHERE id = ? FOR UPDATE"
+    } else {
+        "SELECT * FROM fake_accounts WHERE id = ?"
+    };
+    Ok(connection
+        .prepare_cached(sql)?
+        .query_row(params![id], Account::from_row)
+        .optional()?)
+}
+
 fn roll_daily_spent(connection: &Connection, account: &Account, today: &str) -> ApiResult<Account> {
     if account.daily_spent_date.as_deref() == Some(today) {
         return Ok(account.clone());
@@ -881,6 +902,8 @@ pub(crate) fn decline_for_status(account: &Account) -> Option<HoldResult> {
 fn insert_movement(
     connection: &Connection,
     account_id: &str,
+    execution_plane: &str,
+    currency: &str,
     transaction_id: Option<&str>,
     direction: &str,
     amount_lyd: &str,
@@ -889,14 +912,6 @@ fn insert_movement(
     reason: &str,
     actor: &str,
 ) -> ApiResult<()> {
-    let (execution_plane, currency): (String, String) = connection
-        .query_row(
-            "SELECT execution_plane, currency FROM fake_accounts WHERE id = ?",
-            params![account_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?
-        .unwrap_or_else(|| ("SANDBOX".to_owned(), "LYD".to_owned()));
     connection
         .prepare_cached(
             "INSERT INTO fake_account_movements (
@@ -956,11 +971,24 @@ pub fn reserve_account_funds_conn(
             merchant_id: input.merchant_id,
         },
     )?;
+    let account = if connection.is_postgres() {
+        get_account_in_locked(connection, &account.id)?.unwrap_or(account)
+    } else {
+        account
+    };
     let account = roll_daily_spent(connection, &account, today)?;
+    let mut refreshed = account.clone();
     if let Some(decline) = decline_for_status(&account) {
         return Ok(decline);
     }
     let requested = micros(input.amount_lyd);
+    if requested <= 0 {
+        return Err(ApiError::new(
+            400,
+            "AMOUNT_INVALID",
+            "Reserve amount must be greater than zero",
+        ));
+    }
     let available = micros(&account.available_balance_lyd);
     let reserved = micros(&account.reserved_balance_lyd);
     let remaining_daily = micros(&account.daily_limit_lyd) - micros(&account.daily_spent_lyd);
@@ -1024,6 +1052,8 @@ pub fn reserve_account_funds_conn(
         insert_movement(
             connection,
             &account.id,
+            &execution_plane,
+            &account.currency,
             Some(input.transaction_id),
             "HOLD",
             &lyd(requested),
@@ -1032,13 +1062,15 @@ pub fn reserve_account_funds_conn(
             "Payment initiated hold",
             "switch",
         )?;
+        refreshed.available_balance_lyd = next_available;
+        refreshed.reserved_balance_lyd = next_reserved;
+        refreshed.updated_at = now;
     }
     connection
         .prepare_cached(
             "UPDATE fake_transactions SET account_id = ?, held_amount_lyd = ?, updated_at = ? WHERE id = ? AND execution_plane = ?",
         )?
         .execute(params![account.id, lyd(requested), now_iso(), input.transaction_id, execution_plane])?;
-    let refreshed = get_account_in(connection, &account.id)?.unwrap_or(account.clone());
     Ok(HoldResult {
         allowed: true,
         decline_code: None,
@@ -1065,6 +1097,7 @@ pub fn reserve_account_funds(db: &Db, input: &Reserve<'_>) -> ApiResult<HoldResu
 fn add_clearing_entry(
     connection: &Connection,
     transaction_id: &str,
+    execution_plane: &str,
     gateway_code: &str,
     rail_code: &str,
     account_id: Option<&str>,
@@ -1076,14 +1109,6 @@ fn add_clearing_entry(
     amount_lyd: &str,
     gateway_fee_lyd: &str,
 ) -> ApiResult<()> {
-    let execution_plane: String = connection
-        .query_row(
-            "SELECT execution_plane FROM fake_transactions WHERE id = ?",
-            params![transaction_id],
-            |row| row.get(0),
-        )
-        .optional()?
-        .unwrap_or_else(|| "SANDBOX".to_owned());
     connection
         .prepare_cached(
             "INSERT INTO fake_clearing_entries (
@@ -1118,6 +1143,38 @@ fn add_clearing_entry(
     } else {
         0
     };
+    if connection.is_postgres() {
+        // PostgreSQL NUMERIC columns support atomic arithmetic, so concurrent writer
+        // connections can update the clearing pool without a read-modify-write race. The
+        // upsert is a derived aggregate update; queue it for the end of the transaction
+        // (immediately before COMMIT) so the single pool row is not locked while the rest of
+        // the transaction (webhooks, step events) finishes, while still committing atomically
+        // in the same WAL flush and rolling back with the transaction.
+        connection.defer_until_commit(
+            "INSERT INTO fake_merchant_clearing_pools (
+                id, gateway_code, rail_code, execution_plane, currency, pending_settlement_lyd,
+                settled_lyd, accumulated_gateway_fee_lyd, tx_count, updated_at
+             ) VALUES (?,?,?,?,?, ?, '0.0000', ?, ?, ?)
+             ON CONFLICT (gateway_code, rail_code, execution_plane, currency)
+             DO UPDATE SET
+                pending_settlement_lyd = fake_merchant_clearing_pools.pending_settlement_lyd + excluded.pending_settlement_lyd,
+                accumulated_gateway_fee_lyd = fake_merchant_clearing_pools.accumulated_gateway_fee_lyd + excluded.accumulated_gateway_fee_lyd,
+                tx_count = fake_merchant_clearing_pools.tx_count + excluded.tx_count,
+                updated_at = excluded.updated_at",
+            params![
+                uuid_v7(),
+                gateway_code,
+                rail_code,
+                execution_plane,
+                currency,
+                lyd(delta),
+                lyd(fee),
+                i64::from(entry_type == "CAPTURE"),
+                now_iso()
+            ],
+        )?;
+        return Ok(());
+    }
     connection
         .prepare_cached(
             "INSERT OR IGNORE INTO fake_merchant_clearing_pools (
@@ -1170,47 +1227,120 @@ pub fn capture_hold_conn(
     transaction_id: &str,
     settled_override: Option<&str>,
 ) -> ApiResult<Option<Account>> {
-    let hold: Option<(String, String, String, String)> = connection
-        .prepare_cached(
-            "SELECT id, account_id, state, amount_lyd FROM fake_account_holds WHERE transaction_id = ?",
-        )?
+    // One joined read loads the hold, account and transaction fields (3 statements -> 1).
+    // PostgreSQL locks the hold and account rows; SQLite is serialized by its single writer.
+    let hold_sql = if connection.is_postgres() {
+        "SELECT a.*,
+                h.id AS hold_id, h.state AS hold_state, h.amount_lyd AS hold_amount_lyd,
+                h.expires_at AS hold_expires_at,
+                t.gateway_code AS tx_gateway_code, t.rail_code AS tx_rail_code,
+                t.our_reference AS tx_our_reference,
+                t.provider_reference AS tx_provider_reference,
+                t.currency AS tx_currency, t.gateway_fee_lyd AS tx_gateway_fee_lyd
+         FROM fake_account_holds h
+         JOIN fake_accounts a ON a.id = h.account_id
+         LEFT JOIN fake_transactions t ON t.id = h.transaction_id
+         WHERE h.transaction_id = ?
+         FOR UPDATE OF h, a"
+    } else {
+        "SELECT a.*,
+                h.id AS hold_id, h.state AS hold_state, h.amount_lyd AS hold_amount_lyd,
+                h.expires_at AS hold_expires_at,
+                t.gateway_code AS tx_gateway_code, t.rail_code AS tx_rail_code,
+                t.our_reference AS tx_our_reference,
+                t.provider_reference AS tx_provider_reference,
+                t.currency AS tx_currency, t.gateway_fee_lyd AS tx_gateway_fee_lyd
+         FROM fake_account_holds h
+         JOIN fake_accounts a ON a.id = h.account_id
+         LEFT JOIN fake_transactions t ON t.id = h.transaction_id
+         WHERE h.transaction_id = ?"
+    };
+    let hold_row = connection
+        .prepare_cached(hold_sql)?
         .query_row(params![transaction_id], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok((
+                Account::from_row(row)?,
+                row.get::<_, String>("hold_id")?,
+                row.get::<_, String>("hold_state")?,
+                row.get::<_, String>("hold_amount_lyd")?,
+                row.get::<_, Option<String>>("hold_expires_at")?,
+                row.get::<_, Option<String>>("tx_gateway_code")?,
+                row.get::<_, Option<String>>("tx_rail_code")?,
+                row.get::<_, Option<String>>("tx_our_reference")?,
+                row.get::<_, Option<String>>("tx_provider_reference")?,
+                row.get::<_, Option<String>>("tx_currency")?,
+                row.get::<_, Option<String>>("tx_gateway_fee_lyd")?,
+            ))
         })
         .optional()?;
-    let Some((hold_id, account_id, hold_state, hold_amount)) = hold else {
-        return Ok(None);
+    let Some((
+        found,
+        hold_id,
+        hold_state,
+        hold_amount,
+        hold_expires_at,
+        tx_gateway_code,
+        tx_rail_code,
+        tx_our_reference,
+        tx_provider_reference,
+        tx_currency,
+        tx_gateway_fee_lyd,
+    )) = hold_row
+    else {
+        return Err(ApiError::new(
+            409,
+            "CAPTURE_HOLD_NOT_ACTIVE",
+            "Capture requires an active held test-customer account hold",
+        ));
     };
+    let account_id = found.id.clone();
     if hold_state == "CAPTURED" {
         return get_account_in(connection, &account_id);
+    }
+    if hold_state == "HELD"
+        && hold_expires_at
+            .as_deref()
+            .is_some_and(|expires| expires <= now_iso().as_str())
+    {
+        return Err(ApiError::new(
+            409,
+            "CAPTURE_HOLD_NOT_ACTIVE",
+            "The account hold has expired and cannot be captured",
+        ));
     }
     if hold_state != "HELD" {
         return Err(ApiError::new(
             409,
-            "HOLD_NOT_CAPTURABLE",
+            "CAPTURE_HOLD_NOT_ACTIVE",
             format!("Only HELD holds can be captured (hold is {hold_state})"),
         ));
     }
-    let Some(found) = get_account_in(connection, &account_id)? else {
-        return Ok(None);
-    };
     let account = roll_daily_spent(connection, &found, today)?;
-    let transaction = connection
-        .prepare_cached(
-            "SELECT gateway_code, rail_code, our_reference, provider_reference, currency, gateway_fee_lyd
-             FROM fake_transactions WHERE id = ?",
-        )?
-        .query_row(params![transaction_id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-            ))
-        })
-        .optional()?;
+    let transaction = match (
+        tx_gateway_code,
+        tx_rail_code,
+        tx_our_reference,
+        tx_provider_reference,
+        tx_currency,
+        tx_gateway_fee_lyd,
+    ) {
+        (
+            Some(gateway_code),
+            Some(rail_code),
+            Some(our_reference),
+            Some(provider_reference),
+            Some(currency),
+            Some(fee),
+        ) => Some((
+            gateway_code,
+            rail_code,
+            our_reference,
+            provider_reference,
+            currency,
+            fee,
+        )),
+        _ => None,
+    };
     let held_micros = micros(&hold_amount);
     let captured = settled_override.map_or(held_micros, micros);
     let reserved = micros(&account.reserved_balance_lyd);
@@ -1223,7 +1353,11 @@ pub fn capture_hold_conn(
             "The captured amount exceeds the available test balance",
         ));
     }
-    let next_available = available - extra;
+    let next_available = if extra >= 0 {
+        available - extra
+    } else {
+        available + (-extra)
+    };
     let next_reserved = if reserved >= held_micros {
         reserved - held_micros
     } else {
@@ -1231,6 +1365,12 @@ pub fn capture_hold_conn(
     };
     let next_spent = micros(&account.daily_spent_lyd) + captured;
     let now = now_iso();
+    let mut refreshed = account.clone();
+    refreshed.available_balance_lyd = lyd(next_available);
+    refreshed.reserved_balance_lyd = lyd(next_reserved);
+    refreshed.daily_spent_lyd = lyd(next_spent);
+    refreshed.daily_spent_date = Some(today.to_owned());
+    refreshed.updated_at = now.clone();
     connection
         .prepare_cached(
             "UPDATE fake_accounts
@@ -1253,6 +1393,8 @@ pub fn capture_hold_conn(
     insert_movement(
         connection,
         &account.id,
+        &account.execution_plane,
+        &account.currency,
         Some(transaction_id),
         "CAPTURE",
         &lyd(captured),
@@ -1267,6 +1409,7 @@ pub fn capture_hold_conn(
         add_clearing_entry(
             connection,
             transaction_id,
+            &account.execution_plane,
             &gateway_code,
             &rail_code,
             Some(&account.id),
@@ -1279,7 +1422,7 @@ pub fn capture_hold_conn(
             &fee,
         )?;
     }
-    get_account_in(connection, &account.id)
+    Ok(Some(refreshed))
 }
 
 /// SUBMIT / hosted APPROVE: captures the held amount and credits the clearing pool.
@@ -1300,10 +1443,13 @@ pub fn release_hold_conn(
     transaction_id: &str,
     reason: &str,
 ) -> ApiResult<Option<Account>> {
+    let hold_sql = if connection.is_postgres() {
+        "SELECT id, account_id, state, amount_lyd FROM fake_account_holds WHERE transaction_id = ? FOR UPDATE"
+    } else {
+        "SELECT id, account_id, state, amount_lyd FROM fake_account_holds WHERE transaction_id = ?"
+    };
     let hold: Option<(String, String, String, String)> = connection
-        .prepare_cached(
-            "SELECT id, account_id, state, amount_lyd FROM fake_account_holds WHERE transaction_id = ?",
-        )?
+        .prepare_cached(hold_sql)?
         .query_row(params![transaction_id], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })
@@ -1311,7 +1457,7 @@ pub fn release_hold_conn(
     let Some((hold_id, account_id, hold_state, amount)) = hold else {
         return Ok(None);
     };
-    let Some(account) = get_account_in(connection, &account_id)? else {
+    let Some(account) = get_account_in_locked(connection, &account_id)? else {
         return Ok(None);
     };
     if hold_state != "HELD" {
@@ -1323,6 +1469,10 @@ pub fn release_hold_conn(
     let next_available = available + held;
     let next_reserved = if reserved >= held { reserved - held } else { 0 };
     let now = now_iso();
+    let mut refreshed = account.clone();
+    refreshed.available_balance_lyd = lyd(next_available);
+    refreshed.reserved_balance_lyd = lyd(next_reserved);
+    refreshed.updated_at = now.clone();
     connection
         .prepare_cached(
             "UPDATE fake_accounts SET available_balance_lyd = ?, reserved_balance_lyd = ?, updated_at = ? WHERE id = ?",
@@ -1336,6 +1486,8 @@ pub fn release_hold_conn(
     insert_movement(
         connection,
         &account.id,
+        &account.execution_plane,
+        &account.currency,
         Some(transaction_id),
         "RELEASE",
         &amount,
@@ -1344,7 +1496,7 @@ pub fn release_hold_conn(
         reason,
         "switch",
     )?;
-    get_account_in(connection, &account.id)
+    Ok(Some(refreshed))
 }
 
 /// CANCEL / DECLINE / expiry: returns the held amount to the available balance.
@@ -1359,22 +1511,24 @@ pub fn refund_transaction_conn(
     amount_lyd: Option<&str>,
     reason: &str,
 ) -> ApiResult<Option<Account>> {
+    let transaction_sql = if connection.is_postgres() {
+        "SELECT account_id, gateway_code, rail_code, our_reference, provider_reference, currency
+         FROM fake_transactions WHERE id = ? FOR UPDATE"
+    } else {
+        "SELECT account_id, gateway_code, rail_code, our_reference, provider_reference, currency
+         FROM fake_transactions WHERE id = ?"
+    };
     let transaction = connection
-        .query_row(
-            "SELECT account_id, gateway_code, rail_code, our_reference, provider_reference, currency
-             FROM fake_transactions WHERE id = ?",
-            params![transaction_id],
-            |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                ))
-            },
-        )
+        .query_row(transaction_sql, params![transaction_id], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })
         .optional()?;
     let Some((account_id, gateway_code, rail_code, our_reference, provider_reference, currency)) =
         transaction
@@ -1384,7 +1538,7 @@ pub fn refund_transaction_conn(
     let Some(account_id) = account_id else {
         return Ok(None);
     };
-    let Some(account) = get_account_in(connection, &account_id)? else {
+    let Some(account) = get_account_in_locked(connection, &account_id)? else {
         return Ok(None);
     };
     let mut captured = 0i64;
@@ -1425,13 +1579,19 @@ pub fn refund_transaction_conn(
         ));
     }
     let next_available = micros(&account.available_balance_lyd) + requested;
+    let now = now_iso();
+    let mut refreshed = account.clone();
+    refreshed.available_balance_lyd = lyd(next_available);
+    refreshed.updated_at = now.clone();
     connection.execute(
         "UPDATE fake_accounts SET available_balance_lyd = ?, updated_at = ? WHERE id = ?",
-        params![lyd(next_available), now_iso(), account.id],
+        params![lyd(next_available), now, account.id],
     )?;
     insert_movement(
         connection,
         &account.id,
+        &account.execution_plane,
+        &account.currency,
         Some(transaction_id),
         "REFUND_CREDIT",
         &lyd(requested),
@@ -1443,6 +1603,7 @@ pub fn refund_transaction_conn(
     add_clearing_entry(
         connection,
         transaction_id,
+        &account.execution_plane,
         &gateway_code,
         &rail_code,
         Some(&account.id),
@@ -1454,7 +1615,7 @@ pub fn refund_transaction_conn(
         &lyd(requested),
         "0.0000",
     )?;
-    get_account_in(connection, &account.id)
+    Ok(Some(refreshed))
 }
 
 /// REFUND: credits the customer back; can never exceed the captured amount.
@@ -1489,14 +1650,23 @@ pub fn adjust_account_in_plane(
 ) -> ApiResult<Account> {
     let today = db.business_date();
     db.transaction(|connection| {
-        let found = get_account_in_plane_conn(connection, input.account_id, plane)?
-            .ok_or_else(|| {
-                ApiError::new(
-                    404,
-                    "FAKE_ACCOUNT_NOT_FOUND",
-                    format!("Fake account {} not found", input.account_id),
-                )
-            })?;
+        let found = (if connection.is_postgres() {
+            connection
+                .prepare_cached(
+                    "SELECT * FROM fake_accounts WHERE id = ? AND execution_plane = ? FOR UPDATE",
+                )?
+                .query_row(params![input.account_id, plane], Account::from_row)
+                .optional()?
+        } else {
+            get_account_in_plane_conn(connection, input.account_id, plane)?
+        })
+        .ok_or_else(|| {
+            ApiError::new(
+                404,
+                "FAKE_ACCOUNT_NOT_FOUND",
+                format!("Fake account {} not found", input.account_id),
+            )
+        })?;
         let account = roll_daily_spent(connection, &found, &today)?;
         let next_available = if let Some(value) = input.available_balance_lyd {
             micros(value)
@@ -1558,6 +1728,8 @@ pub fn adjust_account_in_plane(
             insert_movement(
                 connection,
                 &account.id,
+                &account.execution_plane,
+                &account.currency,
                 None,
                 "BALANCE_ADJUSTMENT",
                 &lyd(difference.abs()),
@@ -1664,7 +1836,7 @@ pub fn reset_accounts_in_plane(db: &Db, merchant_id: Option<&str>, plane: &str) 
                     "SELECT id FROM fake_accounts WHERE execution_plane = ? AND merchant_id IS NOT NULL",
                 )?
             };
-            let mapped = if let Some(merchant_id) = merchant_id {
+            if let Some(merchant_id) = merchant_id {
                 statement
                     .query_map(params![plane, merchant_id], |row| row.get::<_, String>(0))?
                     .collect::<Result<Vec<_>, _>>()?
@@ -1672,8 +1844,7 @@ pub fn reset_accounts_in_plane(db: &Db, merchant_id: Option<&str>, plane: &str) 
                 statement
                     .query_map(params![plane], |row| row.get::<_, String>(0))?
                     .collect::<Result<Vec<_>, _>>()?
-            };
-            mapped
+            }
         };
         for id in &rows {
             connection.execute(
@@ -1907,10 +2078,34 @@ pub fn release_expired_holds(db: &Db, now: &str) -> ApiResult<i64> {
     )?;
     let mut released = 0i64;
     for row in rows {
-        if let Some(transaction_id) = row.get("transaction_id").and_then(Value::as_str) {
-            if release_hold(db, transaction_id, "Sandbox hold expired")?.is_some() {
-                released += 1;
+        let Some(transaction_id) = row
+            .get("transaction_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let changed = db.transaction(|connection| {
+            let account =
+                release_hold_conn(connection, &transaction_id, "Sandbox hold expired")?;
+            if account.is_none() {
+                return Ok(false);
             }
+            connection.execute(
+                "UPDATE fake_account_holds SET state = 'EXPIRED', updated_at = ?
+                 WHERE transaction_id = ? AND state = 'RELEASED'",
+                params![now_iso(), transaction_id],
+            )?;
+            let changed = connection.execute(
+                "UPDATE fake_transactions
+                    SET status = 'EXPIRED', settled_amount_lyd = NULL, updated_at = ?
+                  WHERE id = ? AND execution_plane = ? AND status IN ('INITIATED','AUTHORIZED','AWAITING_ACTION')",
+                params![now_iso(), transaction_id, db.plane()],
+            )?;
+            Ok(changed > 0)
+        })?;
+        if changed {
+            released += 1;
         }
     }
     Ok(released)
@@ -1935,20 +2130,45 @@ pub fn mark_clearing_settled_in_plane(
                 params![now_iso(), plane],
             )?
         };
-        if let Some(gateway_code) = gateway_code {
-            connection.execute(
-                "UPDATE fake_merchant_clearing_pools
-                    SET settled_lyd = pending_settlement_lyd, pending_settlement_lyd = '0.0000', updated_at = ?
-                  WHERE gateway_code = ? AND execution_plane = ?",
-                params![now_iso(), gateway_code, plane],
-            )?;
+        let mut pools = if let Some(gateway_code) = gateway_code {
+            connection
+                .prepare_cached(
+                    "SELECT id, settled_lyd, pending_settlement_lyd FROM fake_merchant_clearing_pools
+                     WHERE gateway_code = ? AND execution_plane = ?",
+                )?
+                .query_map(params![gateway_code, plane], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?
         } else {
-            connection.execute(
-                "UPDATE fake_merchant_clearing_pools
-                    SET settled_lyd = pending_settlement_lyd, pending_settlement_lyd = '0.0000', updated_at = ?
-                  WHERE execution_plane = ?",
-                params![now_iso(), plane],
-            )?;
+            connection
+                .prepare_cached(
+                    "SELECT id, settled_lyd, pending_settlement_lyd FROM fake_merchant_clearing_pools
+                     WHERE execution_plane = ?",
+                )?
+                .query_map(params![plane], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let now = now_iso();
+        for (id, settled, pending) in pools.drain(..) {
+            let next_settled = lyd(micros(&settled) + micros(&pending));
+            connection
+                .prepare_cached(
+                    "UPDATE fake_merchant_clearing_pools
+                        SET settled_lyd = ?, pending_settlement_lyd = '0.0000', updated_at = ?
+                      WHERE id = ?",
+                )?
+                .execute(params![next_settled, now, id])?;
         }
         Ok(changed as i64)
     })
@@ -2357,7 +2577,7 @@ mod tests {
         let rich = rich_account(&db, "sadad");
         db.execute(
             "UPDATE fake_accounts SET daily_spent_lyd = '12.0000', daily_spent_date = '1999-01-01' WHERE id = ?",
-            vec![rusqlite::types::Value::Text(rich.id.clone())],
+            vec![crate::sql_compat::SqlValue::Text(rich.id.clone())],
         )
         .expect("seed stale date");
         let adjusted = adjust_account(

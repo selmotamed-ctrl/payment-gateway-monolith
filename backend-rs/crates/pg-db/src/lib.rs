@@ -61,9 +61,11 @@ pub use pool::{
     DEFAULT_MAX_CONNECTIONS, DEFAULT_STATEMENT_CACHE,
 };
 pub use repo::{
-    find_access_token, find_access_token_v2_by_public_id, find_session_revocation, find_user,
-    prune_expired_revocations, read_background_job_queue, touch_access_token,
-    upsert_session_revocation, AccessTokenRow, QueueCounts, UserRow,
+    application_status, find_access_token, find_access_token_v2_by_public_id,
+    find_session_revocation, find_user, invalidate_user_sessions, merchant_status,
+    prune_expired_revocations, read_background_job_queue, revoke_refresh_families_for_user,
+    revoke_refresh_family, touch_access_token, touch_user_activity, upsert_session_revocation,
+    AccessTokenRow, QueueCounts, UserRow,
 };
 pub use rls::{
     apply_merchant_tenant_context, find_tables_missing_tenant_rls, CORE_RUNTIME_ROLE,

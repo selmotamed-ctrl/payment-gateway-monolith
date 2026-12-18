@@ -2,7 +2,7 @@ import { dc } from "@/utils/dc";
 import { computed, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useRoute, useRouter } from "vue-router";
-import {PgAlert, PgButton, PgAutocomplete, PgCheckbox, PgProviderBadge, PgTextField, PgTextarea} from "@pg/ui";
+import {PgAlert, PgButton, PgAutocomplete, PgCheckbox, PgTextField, PgTextarea} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {SummaryExportCard} from "@pg/ui";
@@ -92,7 +92,7 @@ const SandboxLinksPage = dc(() => {
                 currency: form.value.currency.toUpperCase(),
                 feeBearer: form.value.feeBearer,
                 ...(form.value.infiniteUse ? { infiniteUse: true } : { maxUses: Number(form.value.maxUses) || 1 }),
-                ...(form.value.expiresAt ? { expiresAt: form.value.expiresAt } : {}),
+                ...(form.value.expiresAt ? { expiresAt: (() => { const date = new Date(form.value.expiresAt); return Number.isNaN(date.getTime()) ? form.value.expiresAt : date.toISOString(); })() } : {}),
                 ...(form.value.redirectUrl.trim() ? { redirectUrl: form.value.redirectUrl.trim() } : {}),
                 ...(form.value.allowedRails.trim() ? { allowedRails: form.value.allowedRails.split(",").map((entry) => entry.trim()).filter(Boolean) } : {}),
             });
@@ -135,7 +135,7 @@ const SandboxLinksPage = dc(() => {
                 <TableRowActions
                     primaryAction={{ label: t("Open checkout"), icon: "mdi-open-in-new", onClick: () => { window.open(checkoutUrl(row.key), "_blank", "noopener"); } }}
                     items={[
-                        { key: "detail", label: t("Inspect link"), icon: "mdi-text-search", onClick: () => void router.push(`/sandbox/links/${row.id}`) },
+                        { key: "detail", label: t("Inspect link"), icon: "mdi-text-search", onClick: () => void router.push(`/portal/sandbox/links/${row.id}`) },
                         { key: "copy", label: t("Copy checkout URL"), icon: "mdi-content-copy", onClick: () => { copyToClipboard(checkoutUrl(row.key)); showSnackBar({ type: "success", message: t("Copied") }); } },
                         { key: "cancel", label: t("Cancel link"), icon: "mdi-close-circle-outline", danger: true, hidden: row.state === "COMPLETED" || row.state === "CANCELLED", onClick: () => void cancel(row) },
                     ]}
@@ -172,8 +172,6 @@ const SandboxLinksPage = dc(() => {
             <FormModal modelValue={createOpen.value} onUpdate:modelValue={(v: any) => (createOpen.value = v)} title={t("Create sandbox payment link")} size="md" loading={creating.value} errorMessage={formError.value} submitLabel={t("Create")} onSubmit={() => void create()}>
                 <SectionFields title={t("Link details")}>
                     <div style={{ gridColumn: "1 / -1", display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-                        <PgProviderBadge providerSource="EMULATED_FAKE_RAILS" providerEnvironment="EMULATOR" executionPlane="SANDBOX" showEnvironment={true} showPlane={true} size="sm" />
-                        <PgProviderBadge providerSource="OFFICIAL_PROVIDER" providerEnvironment="SANDBOX" executionPlane="SANDBOX" showEnvironment={true} showPlane={true} size="sm" />
                         <span class="text-caption text-medium-emphasis">{t("Allowed rails narrow the provider routes shown at checkout.")}</span>
                     </div>
                     <FormField label={t("Application")} required><PgAutocomplete items={applications.value.map((app) => ({ title: app.name, value: app.id }))} modelValue={form.value.applicationId} onUpdate:modelValue={(v: string) => (form.value.applicationId = v)} hideDetails /></FormField>

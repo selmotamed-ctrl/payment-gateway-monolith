@@ -24,13 +24,12 @@
 use std::path::{Path, PathBuf};
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use pg_deploy_config::{PgctlConfig, CONFIG_VERSION};
+use pg_deploy_config::PgctlConfig;
 use pg_provider_policy::{
     sign_testing_server_attestation, validate_testing_server_designation,
     SignedTestingServerAttestation, TestingServerAttestationClaims,
     TESTING_SERVER_PRODUCTION_FORBIDDEN,
 };
-use sha2::{Digest, Sha256};
 
 use crate::secrets::SecretMap;
 use crate::util;
@@ -43,6 +42,12 @@ pub const ATTESTATION_SECRET: &str = "TESTING_SERVER_ATTESTATION";
 pub const PUBKEY_SECRET: &str = "TESTING_SERVER_ATTESTATION_PUBKEY";
 /// Optional explicit key id override; derived from the public key when absent.
 pub const KEY_ID_SECRET: &str = "TESTING_SERVER_ATTESTATION_KEY_ID";
+/// JSON keyring `{key_id: pubkey_hex}` delivered to core for rotation-overlap verification.
+pub const PUBKEYS_SECRET: &str = "TESTING_SERVER_ATTESTATION_PUBKEYS";
+/// Comma-separated allowed key ids delivered to core (rotation overlap allowlist).
+pub const KEY_IDS_SECRET: &str = "TESTING_SERVER_ATTESTATION_KEY_IDS";
+/// Previous public keys retained while a rotated token overlap window is active.
+pub const PREVIOUS_PUBKEYS_SECRET: &str = "TESTING_SERVER_ATTESTATION_PREVIOUS_PUBKEYS";
 /// Persistent control-host signing key file under the deployment state root.
 pub const SIGNING_KEY_FILE: &str = "testing-server-attestation.key";
 /// Default attestation lifetime (90 days); every deploy issues a fresh token.
@@ -172,19 +177,7 @@ fn write_signing_key_file(state_root: &Path, seed_hex: &str) -> Result<(), Strin
 
 /// Compute the canonical configuration fingerprint bound into the attestation.
 pub fn config_fingerprint(config: &PgctlConfig) -> Result<String, String> {
-    let mut value = serde_json::to_value(config).map_err(|error| {
-        format!("cannot encode deployment configuration for the attestation fingerprint: {error}")
-    })?;
-    if let Some(object) = value.as_object_mut() {
-        object.insert(
-            "config_version".to_owned(),
-            serde_json::Value::from(CONFIG_VERSION),
-        );
-    }
-    let bytes = serde_json::to_vec(&value).map_err(|error| {
-        format!("cannot encode deployment configuration for the attestation fingerprint: {error}")
-    })?;
-    Ok(hex::encode(Sha256::digest(&bytes)))
+    pg_deploy_config::config_fingerprint(config)
 }
 
 /// Resolve or generate the deployment's Ed25519 signing key.
@@ -248,6 +241,8 @@ pub fn prepare(
         remove_secret(secrets, ATTESTATION_SECRET);
         remove_secret(secrets, PUBKEY_SECRET);
         remove_secret(secrets, KEY_ID_SECRET);
+        remove_secret(secrets, PUBKEYS_SECRET);
+        remove_secret(secrets, KEY_IDS_SECRET);
         return Ok(None);
     }
     let environment = pg_deploy_config::provider_environment(config.deployment.environment);
@@ -277,6 +272,18 @@ pub fn prepare(
     insert_secret(secrets, ATTESTATION_SECRET, token_json.clone());
     insert_secret(secrets, PUBKEY_SECRET, public_key_hex.clone());
     insert_secret(secrets, KEY_ID_SECRET, key_id.clone());
+    // Key-rotation overlap metadata: keep previously rotated public keys in the allowlisted
+    // keyring while the explicit overlap secret is present, and always include the current key.
+    let mut keyring: std::collections::BTreeMap<String, String> =
+        secret_value(secrets, PREVIOUS_PUBKEYS_SECRET)
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_default();
+    keyring.insert(key_id.clone(), public_key_hex.clone());
+    let allowed: Vec<String> = keyring.keys().cloned().collect();
+    if let Ok(json) = serde_json::to_string(&keyring) {
+        insert_secret(secrets, PUBKEYS_SECRET, json);
+    }
+    insert_secret(secrets, KEY_IDS_SECRET, allowed.join(","));
     Ok(Some(PreparedAttestation {
         token_json,
         public_key_hex,
@@ -298,6 +305,8 @@ pub fn rotate(
         remove_secret(secrets, ATTESTATION_SECRET);
         remove_secret(secrets, PUBKEY_SECRET);
         remove_secret(secrets, KEY_ID_SECRET);
+        remove_secret(secrets, PUBKEYS_SECRET);
+        remove_secret(secrets, KEY_IDS_SECRET);
         return Ok(None);
     }
     let environment = pg_deploy_config::provider_environment(config.deployment.environment);
@@ -308,8 +317,33 @@ pub fn rotate(
             "{TESTING_SERVER_PRODUCTION_FORBIDDEN}: refusing to rotate a testing-server attestation key for production"
         ));
     }
+    // Preserve the current public key in the overlap metadata so a token issued just before
+    // rotation remains verifiable while the allowlist still names its key id.
+    if let (Some(old_key_id), Some(old_pubkey)) = (
+        secret_value(secrets, KEY_ID_SECRET).map(str::to_owned),
+        secret_value(secrets, PUBKEY_SECRET).map(str::to_owned),
+    ) {
+        let mut previous: std::collections::BTreeMap<String, String> =
+            secret_value(secrets, PREVIOUS_PUBKEYS_SECRET)
+                .and_then(|raw| serde_json::from_str(raw).ok())
+                .unwrap_or_default();
+        previous.insert(old_key_id, old_pubkey);
+        // Bound the overlap set to the current key + the three most recent rotated keys.
+        while previous.len() > 3 {
+            if let Some(first) = previous.keys().next().cloned() {
+                previous.remove(&first);
+            } else {
+                break;
+            }
+        }
+        if let Ok(json) = serde_json::to_string(&previous) {
+            insert_secret(secrets, PREVIOUS_PUBKEYS_SECRET, json);
+        }
+    }
     remove_secret(secrets, SIGNING_KEY_SECRET);
     remove_secret(secrets, KEY_ID_SECRET);
+    remove_secret(secrets, PUBKEYS_SECRET);
+    remove_secret(secrets, KEY_IDS_SECRET);
     let path = signing_key_path(state_root);
     if path.exists() {
         std::fs::remove_file(&path)
@@ -527,6 +561,38 @@ mod tests {
         );
         assert!(
             verify_rendered(&rotated.token_json, &rotated.public_key_hex, &config, 3_500).is_ok()
+        );
+    }
+
+    #[test]
+    fn rotation_keeps_previous_key_in_the_overlap_keyring() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = testing_config(Environment::Test);
+        let mut secrets = SecretMap::new();
+        let first = prepare(&config, dir.path(), &mut secrets, 1_000)
+            .expect("prepare")
+            .expect("testing server");
+        let rotated = rotate(&config, dir.path(), &mut secrets, 2_000)
+            .expect("rotate")
+            .expect("testing server");
+        assert_ne!(first.key_id, rotated.key_id);
+        let pubkeys = secret_value(&secrets, PUBKEYS_SECRET).expect("overlap keyring");
+        let keyring: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(pubkeys).expect("keyring json");
+        assert_eq!(
+            keyring.get(&first.key_id).map(String::as_str),
+            Some(first.public_key_hex.as_str())
+        );
+        assert_eq!(
+            keyring.get(&rotated.key_id).map(String::as_str),
+            Some(rotated.public_key_hex.as_str())
+        );
+        let allowed = secret_value(&secrets, KEY_IDS_SECRET).expect("allowed key ids");
+        assert!(allowed.split(',').any(|id| id == first.key_id));
+        assert!(allowed.split(',').any(|id| id == rotated.key_id));
+        assert_eq!(
+            secret_value(&secrets, ATTESTATION_SECRET),
+            Some(rotated.token_json.as_str())
         );
     }
 

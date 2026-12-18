@@ -1,11 +1,12 @@
 import { dc } from "@/utils/dc";
-import { computed } from "vue";
+import { computed, onMounted } from "vue";
 import { useLocale } from "@/utils/vael-compat";
-import {PgAlert, PgAutocomplete, PgProviderBadge, PgTextField, providerClassOptions} from "@pg/ui";
+import {PgAlert, PgAutocomplete, PgProviderBadge, PgTextField} from "@pg/ui";
 import {SurfaceCard, SurfaceCardText} from "@pg/ui";
 import {StatusBadge} from "@pg/ui";
 import {FormField} from "@pg/ui";
 import { sandboxMode } from "@/state/sandbox";
+import { effectiveProviderClassOptions, loadProviderPolicy } from "@/state/providerPolicy";
 import type { WizardDraft } from "./types";
 
 export type WizardStepProps = {
@@ -33,8 +34,11 @@ export const StepIdentity = dc(
     (props: WizardStepProps) => {
         const { t } = useLocale();
         const plane = computed(() => (sandboxMode.value ? "SANDBOX" : "LIVE") as "SANDBOX" | "LIVE");
+        onMounted(() => {
+            void loadProviderPolicy();
+        });
         const providerClassItems = computed(() =>
-            providerClassOptions(plane.value).map((entry) => ({
+            effectiveProviderClassOptions(plane.value).map((entry) => ({
                 title: `${t(entry.sourceLabelKey)} · ${t(entry.environmentLabelKey)}`,
                 value: `${entry.source}|${entry.environment}`,
             })),
@@ -136,7 +140,9 @@ export const StepIdentity = dc(
                             <PgAutocomplete
                                 items={providerClassItems.value}
                                 modelValue={providerValue.value}
+                                disabled={Boolean(props.model.id)}
                                 onUpdate:modelValue={(value: string) => {
+                                    if (props.model.id) return;
                                     const [source, environment] = String(value ?? "").split("|");
                                     updateProvider({
                                         providerSource: (source as WizardDraft["provider"]["providerSource"]) ?? "",
@@ -164,6 +170,11 @@ export const StepIdentity = dc(
                     <PgAlert tone="info" density="compact">
                         {t("Provider source and environment are explicit and cannot be inferred from a name or URL.")}
                     </PgAlert>
+                    {props.model.id ? (
+                        <PgAlert tone="info" density="compact">
+                            {t("Provider classification is immutable after creation.")}
+                        </PgAlert>
+                    ) : null}
                 </SurfaceCardText>
             </SurfaceCard>
         );

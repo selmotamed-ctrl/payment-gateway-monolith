@@ -418,10 +418,20 @@ async fn the_core_environment_header_selects_the_live_plane() {
         Method::GET,
         &format!("/rails/edfali/status/{reference}"),
         None,
-        &[],
+        &headers,
     )
     .await;
     assert_eq!(inquiry.json()["env"], "LIVE");
+    // Plane isolation: an unqualified inquiry on the SANDBOX default must not read a LIVE row.
+    let cross_plane = request(
+        &app,
+        Method::GET,
+        &format!("/rails/edfali/status/{reference}"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(cross_plane.status, 404, "{}", cross_plane.text());
 }
 
 #[ntex::test]
@@ -1820,11 +1830,11 @@ async fn unknown_gateways_and_endpoints_return_the_ts_error_codes() {
 async fn period_and_otp_magic_values_drive_the_fifteen_scenario_contract() {
     let app = service(state()).await;
     let scenario = |otp: &str, amount: &str, phone: &str| json!({"reference": format!("MAGIC-{otp}-{amount}"), "amount": amount, "phone": phone, "otp": otp});
-    // Magic OTP 999999: terminal decline (HTTP 200 business failure).
+    // Magic OTP 999999: terminal decline (HTTP 200 business failure) on a 6-digit OTP rail.
     request(
         &app,
         Method::POST,
-        "/rails/edfali/verify",
+        "/rails/sadad/verify",
         Some(scenario("999999", "10.00", "0911234567")),
         &[],
     )
@@ -1832,7 +1842,7 @@ async fn period_and_otp_magic_values_drive_the_fifteen_scenario_contract() {
     let decline = request(
         &app,
         Method::POST,
-        "/rails/edfali/confirm",
+        "/rails/sadad/confirm",
         Some(scenario("999999", "10.00", "0911234567")),
         &[],
     )
@@ -2001,7 +2011,7 @@ async fn otp_static_account_otp_is_honoured_on_confirm() {
         &app,
         Method::PATCH,
         &format!("/control/accounts/{account_id}"),
-        Some(json!({"staticOtp": "777777", "reason": "static otp test"})),
+        Some(json!({"staticOtp": "7777", "reason": "static otp test"})),
         &[],
     )
     .await;
@@ -2013,12 +2023,12 @@ async fn otp_static_account_otp_is_honoured_on_confirm() {
         &[],
     )
     .await;
-    assert_eq!(verify.json()["otp"], "777777");
+    assert_eq!(verify.json()["otp"], "7777");
     let confirm = request(
         &app,
         Method::POST,
         "/rails/edfali/confirm",
-        Some(json!({"reference": "STATIC-OTP-1", "otp": "777777"})),
+        Some(json!({"reference": "STATIC-OTP-1", "otp": "7777"})),
         &[],
     )
     .await;
@@ -2251,7 +2261,7 @@ async fn ready_and_health_report_store_schema_plane_and_queue_metrics() {
     let health_body = health.json();
     assert_eq!(health_body["status"], "ok");
     assert_eq!(health_body["storeMode"], "sqlite");
-    assert_eq!(health_body["schemaVersion"], 6);
+    assert_eq!(health_body["schemaVersion"], 7);
     assert_eq!(health_body["executionPlane"], "SANDBOX");
     let ready = request(&app, Method::GET, "/ready", None, &[]).await;
     assert_eq!(ready.status, 200);
@@ -2259,12 +2269,12 @@ async fn ready_and_health_report_store_schema_plane_and_queue_metrics() {
     assert_eq!(body["ready"], true);
     assert_eq!(body["status"], "ready");
     assert_eq!(body["store"]["mode"], "sqlite");
-    assert_eq!(body["store"]["schemaVersion"], 6);
-    assert_eq!(body["store"]["latestSchemaVersion"], 6);
+    assert_eq!(body["store"]["schemaVersion"], 7);
+    assert_eq!(body["store"]["latestSchemaVersion"], 7);
     assert_eq!(body["store"]["supported"], true);
     assert_eq!(body["catalog"]["postgresSchemaCommitted"], true);
     assert!(body["catalog"]["postgresSchemaBytes"].as_u64().unwrap_or(0) > 1000);
-    assert_eq!(body["schemaVersion"], 6);
+    assert_eq!(body["schemaVersion"], 7);
     assert_eq!(body["executionPlane"], "SANDBOX");
     assert_eq!(body["loops"]["autoApproval"]["enabled"], true);
     assert_eq!(body["loops"]["holdSweep"]["enabled"], true);
@@ -2273,13 +2283,32 @@ async fn ready_and_health_report_store_schema_plane_and_queue_metrics() {
     assert!(body["queues"]["pendingTransactions"].is_i64());
     assert_eq!(body["metrics"]["sseClients"], 0);
 
-    // Postgres store mode is validated and fails closed at startup with an explicit error.
+    // Postgres store mode requires a reachable database; a malformed URL is rejected by config
+    // validation and a syntactically valid but unreachable URL fails closed at open with an
+    // explicit storage error instead of falling back to SQLite.
+    let mut pg_invalid = config();
+    pg_invalid.store_mode = "postgres".to_owned();
+    pg_invalid.database_url = Some("not-a-valid-postgres-url".to_owned());
+    match fake_rails_rs::state::AppState::new(pg_invalid) {
+        Ok(_) => panic!("a malformed postgres URL must fail config validation"),
+        Err(error) => assert_eq!(error.code, "CONFIG_ERROR"),
+    }
     let mut pg = config();
     pg.store_mode = "postgres".to_owned();
-    pg.database_url = Some("postgresql://localhost/fake_rails".to_owned());
+    pg.database_url = Some(
+        "postgresql://postgres@localhost/fake_rails?host=/nonexistent-fake-rails-socket-dir"
+            .to_owned(),
+    );
     match fake_rails_rs::state::AppState::new(pg) {
-        Ok(_) => panic!("postgres store must fail closed in the embedded build"),
-        Err(error) => assert_eq!(error.code, "FAKE_RAILS_STORE_UNAVAILABLE"),
+        Ok(_) => panic!("an unreachable postgres store must fail closed"),
+        Err(error) => assert_eq!(error.code, "DB_OPEN_FAILED"),
+    }
+    let mut pg_missing = config();
+    pg_missing.store_mode = "postgres".to_owned();
+    pg_missing.database_url = None;
+    match fake_rails_rs::state::AppState::new(pg_missing) {
+        Ok(_) => panic!("postgres store without a database url must fail"),
+        Err(error) => assert_eq!(error.code, "CONFIG_ERROR"),
     }
     let mut bad_plane = config();
     bad_plane.execution_plane = "MARS".to_owned();
@@ -2363,7 +2392,7 @@ async fn control_credentials_provider_auth_rotation_revocation_and_provider_path
     )
     .await;
     assert_eq!(unauth.status, 401);
-    assert_eq!(unauth.json()["code"], "PROVIDER_AUTH_REQUIRED");
+    assert_eq!(unauth.json()["code"], "UNAUTHENTICATED");
     let provider_path_unauth = request(
         &app,
         Method::POST,
@@ -2373,10 +2402,7 @@ async fn control_credentials_provider_auth_rotation_revocation_and_provider_path
     )
     .await;
     assert_eq!(provider_path_unauth.status, 401);
-    assert_eq!(
-        provider_path_unauth.json()["code"],
-        "PROVIDER_AUTH_REQUIRED"
-    );
+    assert_eq!(provider_path_unauth.json()["code"], "UNAUTHENTICATED");
     let wrong = request(
         &app,
         Method::POST,
@@ -2389,7 +2415,7 @@ async fn control_credentials_provider_auth_rotation_revocation_and_provider_path
     )
     .await;
     assert_eq!(wrong.status, 401);
-    assert_eq!(wrong.json()["code"], "PROVIDER_AUTH_INVALID");
+    assert_eq!(wrong.json()["code"], "UNAUTHENTICATED");
     // No transaction was created by any rejected request.
     let count = request(
         &app,
@@ -2458,7 +2484,7 @@ async fn control_credentials_provider_auth_rotation_revocation_and_provider_path
     )
     .await;
     assert_eq!(old_used.status, 403);
-    assert_eq!(old_used.json()["code"], "PROVIDER_CREDENTIAL_REVOKED");
+    assert_eq!(old_used.json()["code"], "FORBIDDEN_CREDENTIAL");
     let new_bearer = format!("Bearer {new_token}");
     let after_rotate = request(
         &app,
@@ -2494,7 +2520,7 @@ async fn control_credentials_provider_auth_rotation_revocation_and_provider_path
     )
     .await;
     assert_eq!(after_revoke.status, 403);
-    assert_eq!(after_revoke.json()["code"], "PROVIDER_CREDENTIAL_REVOKED");
+    assert_eq!(after_revoke.json()["code"], "FORBIDDEN_CREDENTIAL");
 
     // Credentials on another plane do not satisfy SANDBOX and are plane-scoped.
     let live_issued = request(
@@ -2607,6 +2633,14 @@ async fn idempotency_replays_provider_and_control_requests_and_blocks_conflicts(
     .await;
     assert_eq!(second.status, 200);
     assert_eq!(second.json(), first_json);
+    assert_eq!(
+        second
+            .headers
+            .get("idempotent-replayed")
+            .map(String::as_str),
+        Some("true")
+    );
+    assert!(!first.headers.contains_key("idempotent-replayed"));
     // Only one transaction was created and no second side effect happened.
     let listed = request(
         &app,
@@ -2627,7 +2661,7 @@ async fn idempotency_replays_provider_and_control_requests_and_blocks_conflicts(
     )
     .await;
     assert_eq!(conflict.status, 409);
-    assert_eq!(conflict.json()["code"], "IDEMPOTENCY_KEY_CONFLICT");
+    assert_eq!(conflict.json()["code"], "IDEMPOTENCY_CONFLICT");
     assert_eq!(
         request(
             &app,
@@ -2703,20 +2737,24 @@ async fn idempotency_replays_provider_and_control_requests_and_blocks_conflicts(
     // An in-flight key returns 409 IDEMPOTENCY_IN_PROGRESS.
     let inflight_body =
         json!({"reference": "IDEM-INFLIGHT", "amount": "5.00", "phone": "0910000001"});
-    let fingerprint = fake_rails_rs::idempotency::request_fingerprint(
+    let fingerprint = fake_rails_rs::idempotency::request_fingerprint_with_content_type(
         "POST",
-        "/rails/edfali/verify",
+        "/verify",
         &BTreeMap::new(),
+        Some("application/json"),
         inflight_body.to_string().as_bytes(),
     );
     db.execute(
         "INSERT INTO fake_idempotency_keys
            (id, scope, endpoint, gateway_code, execution_plane, idempotency_key, request_hash,
             state, created_at, updated_at, expires_at)
-         VALUES ('inflight-1', 'provider:edfali', 'POST /rails/edfali/verify', NULL, 'SANDBOX',
-                 'inflight-key', ?, 'IN_PROGRESS', '2026-01-01T00:00:00.000Z',
-                 '2026-01-01T00:00:00.000Z', '2999-01-01T00:00:00.000Z')",
-        vec![fake_rails_rs::db::text(fingerprint)],
+         VALUES ('inflight-1', 'provider:edfali', 'POST /verify', NULL, 'SANDBOX',
+                 'inflight-key', ?, 'IN_PROGRESS', ?, ?, '2999-01-01T00:00:00.000Z')",
+        vec![
+            fake_rails_rs::db::text(fingerprint),
+            fake_rails_rs::db::text(fake_rails_rs::db::now_iso()),
+            fake_rails_rs::db::text(fake_rails_rs::db::now_iso()),
+        ],
     )
     .expect("insert in-flight claim");
     let inflight = request(
@@ -2820,7 +2858,7 @@ async fn lifecycle_guards_unknown_refs_otp_capture_void_and_partial_refunds() {
     ] {
         let reply = request(&app, method, uri, Some(body), &[]).await;
         assert_eq!(reply.status, 404, "{uri}");
-        assert_eq!(reply.json()["code"], "NOT_FOUND");
+        assert_eq!(reply.json()["code"], "UNKNOWN_REFERENCE");
     }
     let unknown_status = request(
         &app,
@@ -3063,7 +3101,7 @@ async fn capture_of_a_released_hold_fails_atomically_and_keeps_the_transaction_p
     )
     .await;
     assert_eq!(confirm.status, 409);
-    assert_eq!(confirm.json()["code"], "HOLD_NOT_CAPTURABLE");
+    assert_eq!(confirm.json()["code"], "CAPTURE_HOLD_NOT_ACTIVE");
     let listed = request(
         &app,
         Method::GET,
@@ -3551,7 +3589,7 @@ async fn provider_docs_openapi_asyncapi_and_nested_credentials_endpoints() {
     )
     .await;
     assert_eq!(asyncapi.status, 200);
-    assert_eq!(asyncapi.json()["asyncapi"], "2.6.0");
+    assert_eq!(asyncapi.json()["asyncapi"], "3.0.0");
     assert!(asyncapi.json()["channels"].get("payment.paid").is_some());
     let docs = authed(
         &app,

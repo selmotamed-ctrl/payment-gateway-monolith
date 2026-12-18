@@ -154,6 +154,17 @@ fn hydrate_secret(name: &str) {
 }
 
 fn hydrate_runtime_secrets() {
+    // Per-plane object-storage KEK: the unit provides only the matching plane file
+    // (`OBJECT_STORAGE_LIVE_KEK_KEYRING_PATH` or `OBJECT_STORAGE_SANDBOX_KEK_KEYRING_PATH`).
+    // Hydrate the plane-specific variable (authoritative and required in production) plus the
+    // legacy generic name pointing at the same plane file for direct route readers.
+    let plane = std::env::var("EXECUTION_PLANE")
+        .map(|value| value.trim().to_ascii_uppercase())
+        .unwrap_or_else(|_| "LIVE".to_owned());
+    match plane.as_str() {
+        "SANDBOX" => hydrate_secret("OBJECT_STORAGE_SANDBOX_KEK_KEYRING"),
+        _ => hydrate_secret("OBJECT_STORAGE_LIVE_KEK_KEYRING"),
+    }
     hydrate_secret("OBJECT_STORAGE_KEK_KEYRING");
     hydrate_secret("FAKE_RAILS_CONTROL_TOKEN");
     hydrate_secret("SMTP_PASSWORD");
@@ -286,43 +297,12 @@ async fn seed_command(command: SeedCommand) -> std::io::Result<()> {
                             .to_owned(),
                     );
                 }
-                let token = std::env::var("FAKE_RAILS_SEEDER_TOKEN")
-                    .map_err(|_| "FAKE_RAILS_SEEDER_TOKEN is required".to_owned())?;
-                let public_base_url = std::env::var("FAKE_RAILS_PUBLIC_BASE_URL")
-                    .unwrap_or_else(|_| "http://127.0.0.1:8444".to_owned());
-                let allowed_hosts = std::env::var("FAKE_RAILS_ALLOWED_HOSTS")
-                    .unwrap_or_default()
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_owned)
-                    .collect();
-                let plaintext = env_bool("SEED_PLAINTEXT_SECRETS", false);
-                // Blueprints are provisioned only into the Sandbox plane, then bound to Fake Rails.
-                let base_options = core_rs::seed::SeedOptions {
-                    plaintext,
-                    blueprints: true,
-                    ..core_rs::seed::SeedOptions::default()
-                };
-                let base_summary = core_rs::seed::seed_base(&pool, &base_options)
+                // The legacy `seed fake-rails` command is a Sandbox-only alias of the new
+                // provider bootstrap; it never derives credentials from the seeder token.
+                let options = core_rs::seed::SandboxProviderSeedOptions::from_env();
+                let summary = core_rs::seed::seed_sandbox_providers(&pool, &options)
                     .await
                     .map_err(|error| error.to_string())?;
-                let options = core_rs::seed::FakeRailsSeedOptions {
-                    public_base_url: public_base_url.clone(),
-                    browser_base_url: std::env::var("FAKE_RAILS_BROWSER_BASE_URL").ok(),
-                    seeder_token: token,
-                    allowed_hosts,
-                    plaintext,
-                    execution_plane: std::env::var("EXECUTION_PLANE").ok(),
-                    sandbox_db_name: std::env::var("SANDBOX_DB_NAME").ok(),
-                    node_env_production: std::env::var("NODE_ENV").ok().as_deref()
-                        == Some("production"),
-                    plane_fence_allow_fake_rails_on_live: false,
-                };
-                let summary = core_rs::seed::seed_fake_rails(&pool, &options)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                println!("{}", core_rs::seed::base::summary_line(&base_summary));
                 println!("{}", summary.summary_line());
                 Ok(())
             }

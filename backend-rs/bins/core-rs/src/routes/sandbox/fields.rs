@@ -355,6 +355,12 @@ pub const ATTEMPT_FIELDS: Fields = &[
     f("gateway_reference", "gatewayReference", FieldKind::Text),
     f("provider_reference", "providerReference", FieldKind::Text),
     f("network_reference", "networkReference", FieldKind::Text),
+    f("provider_source", "providerSource", FieldKind::Text),
+    f(
+        "provider_environment",
+        "providerEnvironment",
+        FieldKind::Text,
+    ),
     f("requested_amount", "requestedAmount", FieldKind::Decimal),
     f("surcharge_amount", "surchargeAmount", FieldKind::Decimal),
     f(
@@ -407,6 +413,7 @@ pub const ATTEMPT_COLUMNS: &str = "pa.id, pa.created_at, pa.updated_at, pa.refer
      pa.rail_id, pa.route_id, pa.credential_set_id, pa.gateway_version_id, \
      pa.commission_profile_id, pa.env::text AS env, pa.mode, pa.sub_mode, pa.status::text AS status, \
      pa.substatus, pa.gateway_reference, pa.provider_reference, pa.network_reference, \
+     pa.provider_source::text AS provider_source, pa.provider_environment::text AS provider_environment, \
      pa.requested_amount, pa.surcharge_amount, pa.total_charged_amount, pa.gateway_amount_wire, \
      pa.settled_amount, pa.gateway_fee_amount, pa.platform_commission_amount, \
      pa.net_merchant_amount, pa.fee_bearer::text AS fee_bearer, \

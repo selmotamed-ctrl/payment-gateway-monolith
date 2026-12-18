@@ -760,7 +760,7 @@
     {
       "kind": "FUNCTION",
       "name": "enforce_storage_object_invariants()",
-      "fingerprint": "8fef583365af652db40a16f4f780776d"
+      "fingerprint": "bdb0cd96dee32779ee071136857869b5"
     },
     {
       "kind": "FUNCTION",
@@ -2691,6 +2691,36 @@
       "kind": "TRIGGER",
       "name": "system_execution_plane.trg_guard_system_execution_plane",
       "fingerprint": "92c65daa04ddab00e2ca4cf4fd917573"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "guard_storage_access_log_plane()",
+      "fingerprint": "5d6f63e56eb7ff8284cfdfc5b9f8f137"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "guard_storage_lock_plane()",
+      "fingerprint": "c65264fbb5cf47b75fc03bef56b0457a"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "guard_storage_object_plane()",
+      "fingerprint": "fff9c6be532ffaef1378acfbafce7089"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "storage_object_access_logs.trg_storage_access_logs_plane_fence",
+      "fingerprint": "99e13bb80fce8ef4d9c31546b59735b2"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "storage_object_locks.trg_storage_object_locks_plane_fence",
+      "fingerprint": "e9680a0a523a27b4654fa877b59c55bb"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "storage_objects.trg_storage_objects_plane_fence",
+      "fingerprint": "ba17d2f8e8d4af53be2bba5ca784e7a6"
     }
   ]
 }

@@ -134,6 +134,7 @@ test("the context help for /transactions is the Transactions screen, not Operato
 test("opening help preserves form state and closing keeps it", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/operator-cases");
+  await page.getByRole("button", { name: /^Filters/ }).first().click();
   const merchantFilter = page.getByRole("textbox", { name: "Merchant name" });
   await expect(merchantFilter).toBeVisible();
   await merchantFilter.fill("Acme keeps typing");

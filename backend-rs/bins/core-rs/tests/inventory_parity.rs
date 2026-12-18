@@ -124,6 +124,9 @@ fn every_mounted_route_is_in_the_typescript_inventory() {
         ("POST", "/internal/admin/gateways/:id/retire"),
         ("POST", "/internal/admin/gateways/:id/health/override"),
         ("POST", "/internal/admin/gateways/:id/health/override/clear"),
+        // Fake Rails / Sandbox redesign (2026-12-17): provider policy context and Live auth bridge.
+        ("GET", "/internal/admin/provider-policy"),
+        ("POST", "/internal/auth/introspect"),
     ];
 
     let mut unknown = Vec::new();

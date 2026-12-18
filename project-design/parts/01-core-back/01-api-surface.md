@@ -4,7 +4,7 @@ title: Core API Surface
 status: implemented
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/bins/core-rs/src/routes/**
   - backend-rs/bins/core-rs/routes-policy.json
@@ -22,6 +22,11 @@ code:
   - backend-rs/bins/core-rs/src/routes/checkout/pay.rs
   - backend-rs/bins/core-rs/src/routes/checkout/inbound_writes.rs
   - backend-rs/bins/core-rs/src/routes/admin_gateways/route_health.rs
+  - backend-rs/bins/core-rs/src/routes/admin_gateways.rs
+  - backend-rs/bins/core-rs/src/routes/auth_v2.rs
+  - backend-rs/bins/core-rs/src/routes/checkout/service.rs
+  - backend-rs/bins/core-rs/src/routes/search/providers.rs
+  - backend-rs/bins/core-rs/src/seed/sandbox_providers.rs
   - packages/ui/src/data/PgProviderIdentity.tsx
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#16-complete-multi-service-api-surface-mapping
@@ -34,20 +39,20 @@ tests:
   - backend-rs/bins/core-rs/tests/shell.rs
   - backend-rs/bins/core-rs/tests/inventory_parity.rs
   - backend-rs/bins/core-rs/tests/evolution_e2e.rs
+  - backend-rs/bins/core-rs/tests/seed_sandbox_providers_db.rs
   - backend-rs/crates/pg-db/tests/golden_cursor.rs
   - backend-rs/crates/pg-gov-exec/tests/cashout_netting_live.rs
   - backend-rs/bins/core-rs/tests/seed_base_db.rs
-  - backend-rs/bins/core-rs/tests/evolution_e2e.rs
   - tests/unit/sandbox-provider-ui.test.ts
 gaps:
   - Keyset pagination is implemented in `pg-db::list_query` and adopted by merchant payments/links, the AML lists, admin disputes, incidents, object-storage objects/access-logs and report-engine merchant specs; other admin lists/exports remain offset-paged.
   - There is no `/api/public` namespace; the public surface is the three edge services.
-  - The route policy records `rateClass`, but the limiters are enforced by the edges, not by core.
+  - The route policy records `rateClass`, but the limiters are enforced by the edges, not by core (and edge limiters are per-process).
   - A few report paths still answer `501 SERVER_PDF_NOT_CONFIGURED` when a server-rendered PDF is requested; the supported print path is client-side Paged.js.
   - Commission and velocity creation propose an approval only when the caller sets `proposeApproval: true`; the direct create path is still available to an authorised maker.
-  - Provider classification is returned on gateway/credential/route/attempt APIs and accepted as create/filter fields, but not every admin/merchant response embeds a full provider-identity object; portal badges are assembled from flat provider fields.
-  - Official-provider sandbox/emulated Live creation policies are enforced at the core API/DB trigger, but there is no recorded HTTP-level negative test matrix for every create/update route and no live official-sandbox E2E.
-  - The deploy orchestrator and local launchers now run `seed sandbox-providers` against the Sandbox database; a live fresh-deploy run of that stage and the 13-of-20 blueprint gateway coverage remain open.
+  - Provider classification is returned on gateway/credential/route/attempt/provider-policy APIs and accepted as create/filter fields; portal badges are assembled from flat provider fields. Official-provider sandbox/emulated Live external E2E remains BLOCKED_EXTERNAL.
+  - The deploy orchestrator and local launchers run `seed sandbox-providers` (20 families) against the Sandbox database and create/migrate a dedicated Fake Rails PostgreSQL database; a live fresh-deploy of that stage is unrecorded.
+  - Inbound async v2 is gated by the runtime-evaluated `async_inbound_v2` feature flag; the caller `x-pg-ack-mode` header cannot override a disabled flag. `crypto_profiles.tolerance_seconds` is persisted (schema 53, default 300 s, range 0–86400); Sandbox clearing imports now use the shared reconciliation worker path and Sandbox Studio refunds execute the provider refund flow transactionally.
 ---
 
 # Core API Surface
@@ -56,7 +61,7 @@ gaps:
 
 This part maps the Rust core's internal HTTP surface: the channel namespaces, the route families, authentication and authority behaviour, the shared list/export/summary contract, the maker-checker subjects and execution, and the checkout/inbound paths. The generated `appendices/api-route-matrix.md` is the authoritative one-row-per-route inventory.
 
-At verification time `core-rs routes check` reports **653 mounted routes**. The registry is declared once in `routes::mounted_routes()` (modules under `bins/core-rs/src/routes/**`) and exported to `bins/core-rs/routes-policy.json`; a route cannot exist without a policy, and a policy cannot name a route the binary does not mount.
+At verification time `core-rs routes check` reports **672 mounted routes** (schema 53). The registry is declared once in `routes::mounted_routes()` (modules under `bins/core-rs/src/routes/**`) and exported to `bins/core-rs/routes-policy.json`; a route cannot exist without a policy, and a policy cannot name a route the binary does not mount. The 2026-12-17 audit campaign added `GET /internal/admin/provider-policy` and `POST /internal/auth/introspect` (plus per-plane/object-storage route scoping and route-policy entries for the new provider-identity enumeration), taking the inventory from 653 to 672.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
@@ -76,13 +81,13 @@ The design expects a stable error envelope, validation at the edge and in core, 
 
 | Channel | Prefix | Edge identity | Route count | Bearer behaviour |
 | :--- | :--- | :--- | ---: | :--- |
-| Admin | `/internal/admin` | `admin-back` | 437 | session after the auth routes; 434 routes declare explicit authorities |
+| Admin | `/internal/admin` | `admin-back` | 456 | session after the auth routes; 434 routes declare explicit authorities |
 | Merchant | `/internal/merchant` | `merchant-back` | 126 | session, except the public auth routes and the 14 `session_or_api_token` external routes |
 | Sandbox | `/internal/sandbox` | `merchant-back` or `admin-back` | 67 | session; the handler scopes the merchant from the principal |
-| Checkout | `/internal/checkout` | `checkout-back` | 21 | no bearer; link key/attempt token capability |
-| Internal | `/health`, `/internal/auth/jwks.json` | any valid certificate / none | 2 | none |
+| Checkout | `/internal/checkout` | `checkout-back` | 20 | no bearer; link key/attempt token capability |
+| Internal | `/health`, `/internal/auth/jwks.json`, `/internal/auth/introspect` | any valid certificate / none | 3 | `/health` none; introspect/JWKS mTLS CN allow-list |
 
-Only 50 routes have `authn: none` (health, channel health, admin/merchant auth entry points, JWKS and certificate verification). 589 are session-only and 14 accept a session or an API token. 106 routes require a merchant binding (`merchantScope: required`).
+Only 52 routes have `authn: none` (health, channel health, admin/merchant auth entry points, JWKS, introspection and certificate verification). 606 are session-only and 14 accept a session or an API token; API tokens are rejected on all session-only routes (`403 API_TOKEN_SCOPE_VIOLATION`). 106 routes require a merchant binding (`merchantScope: required`).
 
 The checkout edge maps `/api/v1/pay/* → /internal/checkout/pay/*`, `/api/v1/return/* → /internal/checkout/return/*` and `/api/v1/inbound/* → /internal/checkout/inbound/*`. The merchant edge maps `/api/v1/merchant/*` to the merchant channel and `/api/v1/external/*` to `/internal/merchant/external/*`; the admin edge maps `/api/v1/admin/*` to `/internal/admin/*`. Edge-specific behaviour belongs to `02-edge-services/**`.
 
@@ -229,15 +234,13 @@ The Evolution Phase adds route families that are part of the surface, not side t
 - `GET /internal/auth/jwks.json`, `POST /internal/{admin,merchant}/auth/refresh` — Ed25519 JWKS and refresh rotation.
 - `GET /internal/merchant/reports/bundles/:bundleId/assets/:assetKey/signed-url` — HMAC-signed, expiring report asset URLs.
 
-### 3.6 Provider identity and plane policy (schema 51, 2026-12-17)
+### 3.6 Provider identity, plane policy and auth introspection (schema 51–53, 2026-12-17)
 
-- `POST /internal/admin/gateways` accepts explicit `providerFamily` (defaults to `code`), `providerSource` (`EMULATED_FAKE_RAILS`/`OFFICIAL_PROVIDER`), `providerEnvironment` (`EMULATOR`/`SANDBOX`/`PRODUCTION`), `provenance`, `contractVersion`, `contractHash`. When source/environment are omitted the plane's legal default is applied (Sandbox: emulated/emulator; Live: official/production); an explicit forbidden class returns `400 PROVIDER_POLICY_VIOLATION` before insert and the DB trigger refuses it again. Classification is immutable: updates cannot change source/environment/family.
-- `GET /internal/admin/gateways`, gateway detail, credential list/detail, routes/route-health and attempts include the explicit provider fields (`providerSource`, `providerEnvironment`, plus family/provenance/contract fields on gateways and route/attempt snapshots) and accept equality filters for provider source/environment. `PUT` environment/auth and credential-set creation reject rows whose `env` differs from the core execution plane (`PROVIDER_ENVIRONMENT_MISMATCH`, `CREDENTIAL_ENV_MISMATCH`).
-- `confirmation_channels.execution_plane` is exposed/validated; inbound processing rejects a channel bound to another plane (`INBOUND_PLANE_MISMATCH`).
-- Checkout `GET /internal/checkout/pay/:linkKey` (and its edge/public projection) adds `executionPlane`, `provider` (`{providerSource, providerEnvironment}` of the selected visible route or null), `testMode` (true on Sandbox) and `sandboxInspectorEnabled`; visible rails include `providerSource`/`providerEnvironment`. The Sandbox inspector payload is only produced when the capability is true.
-- `GET /internal/sandbox/merchant/fake-rails/accounts/summary` is a server-side aggregate used by the merchant Studio (no client page-walking loop).
-- The Sandbox/admin and merchant Live Mirror edges resolve mirrored paths through their normal route tables and forward with an explicit Sandbox plane; they no longer raw-forward arbitrary bodies to `/internal/*`.
-- Seed commands: `seed base` (no blueprints), `seed sandbox-providers` (Sandbox DB only; alias `seed fake-rails`) provisions blueprints and binds only emulated gateways to Fake Rails.
+- `GET /internal/admin/provider-policy` returns the deployment/plane policy context: deployment environment, execution plane, testing-server/attestation state and `allowedProviderClasses` derived from `pg-provider-policy` (no secrets). `POST /internal/auth/introspect` is an mTLS-only Live endpoint (CN allow-list) that verifies a presented session/token and returns the authoritative user/merchant/plane/MFA/maker-checker/authority context for Sandbox mirroring; `/internal/auth/jwks.json` is also mTLS-gated.
+- Gateway/provider fields: `POST /internal/admin/gateways` accepts explicit `providerFamily` (defaults to `code`), `providerSource`, `providerEnvironment`, `provenance`, `contractVersion`, `contractHash`; omitted class defaults to the plane's legal pair (Sandbox emulated/emulator; Live official/production). Forbidden/illegal pairs return `400 PROVIDER_POLICY_VIOLATION` before insert and again at the DB trigger; classification is immutable (a change requires a new integration). `GET /internal/admin/gateways`, credentials, routes/route-health and attempts expose provider fields and accept equality filters. `PUT` env/auth and credential create reject a plane mismatch (`PROVIDER_ENVIRONMENT_MISMATCH`, `CREDENTIAL_ENV_MISMATCH`).
+- Checkout `GET /internal/checkout/pay/:linkKey` adds `executionPlane`, `provider` (selected route's source/environment or null), `testMode` and `sandboxInspectorEnabled`, with per-rail `providerSource`/`providerEnvironment`. Inbound processing validates the channel's `execution_plane`, correlates the reference within the channel gateway/version/route/provider snapshot, checks the attempt's pinned credential set belongs to the channel gateway/environment and evaluates IPv4/IPv6 allowlists.
+- Sandbox mirror requests (`admin`/`merchant`) resolve through normal route tables/schemas/mappers/authorities and forward on the Sandbox plane; the reconciliation summary/export aliases map to the core routes. `GET /internal/sandbox/merchant/fake-rails/accounts/summary` is a server-side aggregate. Per-route `sandbox:*` authorities separate reads/writes/secrets/global reset; the Sandbox admin vault-maintenance/backup routes are refused (403) and Sandbox reset cleans its plane's storage.
+- Seed commands: `seed base` seeds reference data only (no blueprints/credential sets); `seed sandbox-providers` (alias `seed fake-rails`) runs only against a SANDBOX database and provisions all 20 emulator families with independent vault-sealed credentials. Route inventory is **672** (admin 456, merchant 126, sandbox 67, checkout 20, internal 3; 352 GET, 248 POST, 30 PATCH, 28 PUT, 14 DELETE).
 
 ## 4. Contracts and invariants
 
@@ -258,14 +261,14 @@ The Evolution Phase adds route families that are part of the surface, not side t
 
 | Channel | Routes |
 | :--- | ---: |
-| Admin | 437 |
+| Admin | 456 |
 | Merchant | 126 |
 | Sandbox | 67 |
-| Checkout | 21 |
-| Internal | 2 |
-| **Total** | **653** |
+| Checkout | 20 |
+| Internal | 3 |
+| **Total** | **672** |
 
-Method distribution: 344 GET, 239 POST, 29 PATCH, 28 PUT, 13 DELETE.
+Method distribution: 352 GET, 248 POST, 30 PATCH, 28 PUT, 14 DELETE.
 
 ### 5.2 Edge mapping
 
@@ -314,27 +317,30 @@ A wrong channel certificate fails at the CN guard (`403 FORBIDDEN_SERVICE_IDENTI
 
 ### Implemented
 
-- 653 mounted routes with policy export/check and inventory parity.
-- Admin, merchant, sandbox and checkout namespaces with the documented auth model.
-- Session + API token v1/v2, merchant/application scoping, MFA re-check.
+- 672 mounted routes with policy export/check and inventory parity (schema 53, 82 migrations).
+- Admin, merchant, sandbox and checkout namespaces with the documented auth model; provider-policy and introspection endpoints; plane-neutral fail-closed session revocation, refresh-family/idle timeout and API-token rejection on session routes.
+- Session + API token v1/v2, merchant/application scoping, MFA re-check, channel-pinned audiences.
 - Keyset-capable list contract with adoption on the F3 route set.
-- Bounded/audited JSON exports and summaries.
+- Bounded/audited JSON exports and summaries with consolidated SQL summaries.
 - 27 executable approval subjects with domain checkers and atomic execution.
-- Evolution config/worker/flag/policy/sandbox-sync/event/OpenAPI routes.
-- Full checkout lifecycle including capture/settlement-fetch and the Sandbox inspector.
+- Evolution config/worker/flag/policy/sandbox-sync/event/OpenAPI routes; semantic sandbox sync rejects immutable `gateways` rather than materialising them.
+- Full checkout lifecycle including capture/settlement-fetch and the provider-aware server-gated Sandbox inspector.
+- 20-family Sandbox provider seed with independent vault-sealed credentials; per-plane object-storage route scoping and Sandbox vault-maintenance refusal.
 
 ### Partial
 
 - **Pagination adoption.** Keyset exists but the long tail of admin lists still uses offset + COUNT.
-- **Rate limiting.** `rateClass` is declared; enforcement lives in the edges.
+- **Rate limiting.** `rateClass` is declared; enforcement lives in the edges and is per-process.
 - **Report PDF.** Only the client Paged.js print path is supported; server PDF is a `501`.
 - **Direct-vs-approval creation.** Commission/velocity create supports both paths; only the approval path is four-eyes.
+- **Provider/edge residuals.** Official-provider sandbox/emulated Live external certification is `BLOCKED_EXTERNAL`; no live multi-host deploy or automated live-stack browser journey is recorded. Inbound async v2 is gated by the evaluated `async_inbound_v2` feature flag (the header cannot override it); Fake Rails `CREDENTIAL.*` profile refs and timestamp-selector headers are normalized during inbound verification; `crypto_profiles.tolerance_seconds` is persisted in schema 53; Sandbox clearing imports share the reconciliation worker path and Sandbox refunds use the provider flow transactionally.
 
 ### Missing / deferred
 
 - A `/api/public` namespace.
 - A server-side XLSX stream from the list/export routes (the portals export client-side).
 - Full keyset coverage for every admin list.
+- Per-session CSRF binding and shared edge rate-limit buckets.
 
 ### Known risks
 
@@ -350,7 +356,7 @@ A wrong channel certificate fails at the CN guard (`403 FORBIDDEN_SERVICE_IDENTI
 - `crates/pg-gov-exec/tests/cashout_netting_live.rs` — cash-out approval/execution against live PostgreSQL.
 - `routes check` (663) and `cargo nextest run --workspace` are the gates.
 
-Verified 2026-12-02: 653 routes; schema 48; 5,301 tests passed / 3 skipped / 0 failed.
+Verified 2026-12-02: schema 48; 5,301 tests passed / 3 skipped / 0 failed. 2026-12-17 campaign closure: `routes check` 672, schema/check-sql-objects 544, migration lint 82/0 failing; targeted core/edge/provider/flow tests pass, and the integrated fresh-PG18 + Redis `cargo test --workspace --no-fail-fast -- --test-threads=1` is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored; see `project-design/TRACKER.md`).
 
 ## 9. Source references
 
@@ -381,3 +387,4 @@ Verified 2026-12-02: 653 routes; schema 48; 5,301 tests passed / 3 skipped / 0 f
 - 2026-12-13 — v3opt 02: the `api_token_double_check_happy_path_and_failures` shell test now polls `access_tokens.last_used_at` for up to one second instead of racing the authenticator's spawned touch; the assertion and the negative cases are unchanged.
 - 2026-11-03: Initial canonical core API part written against the TypeScript tree.
 - 2026-12-10: Audited and exported the 10 `/internal/admin/roles/**` and `/internal/admin/authorities/:key/holders` routes (`routes-policy.json` 663 routes), added `roleId` list filtering on `GET /internal/admin/users`, added `hasAuthority` filtering and full archive/delete diff metadata on access roles, and added `ACCESS_ROLE` / RBAC user context to approvals.
+- 2026-12-17 (audit remediation): 672 routes (added `/internal/admin/provider-policy`, `/internal/auth/introspect` and per-plane/sandbox/provider-identity additions), schema 52, provider policy/gateway classification API validation and filters, inbound correlation/credential-binding validation, 20-family Sandbox seed, semantic sandbox sync, fail-closed session/API-token boundaries and Sandbox vault-maintenance 403.

@@ -21,8 +21,8 @@ use uuid::Uuid;
 use super::super::common;
 use super::{
     as_number_array, as_record, as_record_array, as_string_array, col_bool, col_date, col_i32,
-    col_opt_json, col_opt_text, col_opt_uuid, col_text, col_uuid, decimal_json, get_json,
-    not_found, object, uuid_param,
+    col_json, col_opt_date, col_opt_json, col_opt_text, col_opt_uuid, col_text, col_uuid,
+    decimal_json, get_json, not_found, object, uuid_param,
 };
 use crate::state::AppState;
 
@@ -35,6 +35,9 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
                 g.code, g.name, g.operator, g.country::text AS country, g.aliases,
                 g.kind::text AS kind, g.verification_state::text AS verification_state,
                 g.risk_class::text AS risk_class,
+                g.provider_family, g.provider_source::text AS provider_source,
+                g.provider_environment::text AS provider_environment,
+                g.provenance, g.contract_version, g.contract_hash,
                 COALESCE(gs.amount_scale, 1) AS amount_scale,
                 COALESCE(gs.amount_precision, 3) AS amount_precision,
                 COALESCE(gs.amount_rounding, 'NONE') AS amount_rounding,
@@ -121,7 +124,8 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
         "SELECT id, name, purpose::text AS purpose, algorithm::text AS algorithm,
                 secret_key_encoding::text AS secret_key_encoding,
                 canonicalization_mode::text AS canonicalization_mode, secret_key_ref,
-                included_fields
+                template_string, included_fields, excluded_fields,
+                output_encoding::text AS output_encoding, tolerance_seconds
            FROM crypto_profiles
           WHERE gateway_version_id = $1
           ORDER BY created_at ASC, id ASC",
@@ -131,7 +135,7 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
     .await
     .map_err(common::database_error)?;
     let flows = sqlx::query(
-        "SELECT id, phase::text AS phase
+        "SELECT id, rail_id, sub_mode, phase::text AS phase
            FROM flows
           WHERE gateway_version_id = $1
           ORDER BY created_at ASC, id ASC",
@@ -149,13 +153,47 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
     } else {
         sqlx::query(
             "SELECT id, flow_id, order_index, type::text AS type, method, url_template,
+                    content_type::text AS content_type, xml_template, timeout_ms, success_check,
                     side_effect::text AS side_effect, retry_policy::text AS retry_policy,
-                    point_of_no_return
+                    idempotency_config, point_of_no_return
                FROM flow_steps
               WHERE flow_id = ANY($1)
               ORDER BY flow_id, order_index ASC, id ASC",
         )
         .bind(&flow_ids)
+        .fetch_all(&state.pools.main)
+        .await
+        .map_err(common::database_error)?
+    };
+    let step_ids: Vec<Uuid> = steps
+        .iter()
+        .filter_map(|row| row.try_get::<Uuid, _>("id").ok())
+        .collect();
+    let step_parameters = if step_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query(
+            "SELECT id, step_id, place::text AS place, key, source::text AS source, selector,
+                    constant_value, crypto_profile_id, transforms
+               FROM step_parameters
+              WHERE step_id = ANY($1)
+              ORDER BY created_at ASC, id ASC",
+        )
+        .bind(&step_ids)
+        .fetch_all(&state.pools.main)
+        .await
+        .map_err(common::database_error)?
+    };
+    let step_outputs = if step_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query(
+            "SELECT id, step_id, name, selector, transforms, store_as::text AS store_as, required
+               FROM step_outputs
+              WHERE step_id = ANY($1)
+              ORDER BY created_at ASC, id ASC",
+        )
+        .bind(&step_ids)
         .fetch_all(&state.pools.main)
         .await
         .map_err(common::database_error)?
@@ -183,8 +221,11 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
     .await
     .map_err(common::database_error)?;
     let channels = sqlx::query(
-        "SELECT id, type::text AS type, path_token, event_map, crypto_profile_id, ip_allowlist,
-                must_inquire, timestamp_tolerance_sec
+        "SELECT id, route_id, type::text AS type, path_token, event_map, crypto_profile_id,
+                verify_method::text AS verify_method, signature_header, timestamp_selector,
+                timestamp_tolerance_sec, ip_allowlist, body_format::text AS body_format,
+                correlation_selector, dedupe_key_selector, must_inquire, ack_status,
+                ack_body_template
            FROM confirmation_channels
           WHERE gateway_version_id = $1
           ORDER BY created_at ASC, id ASC",
@@ -194,8 +235,9 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
     .await
     .map_err(common::database_error)?;
     let credential_rows = sqlx::query(
-        "SELECT id, env::text AS env, owner_type::text AS owner_type, external_merchant_id,
-                settlement_target::text AS settlement_target, status::text AS status
+        "SELECT id, env::text AS env, owner_type::text AS owner_type, owner_merchant_id,
+                external_merchant_id, settlement_target::text AS settlement_target,
+                status::text AS status, last_verified_at, expires_at
            FROM credential_sets
           WHERE gateway_id = $1
           ORDER BY created_at ASC, id ASC",
@@ -429,80 +471,42 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
         ]));
     }
 
-    let mut auth_values = auth_rows.iter();
+    let mut auth_by_env = Map::new();
+    for row in &auth_rows {
+        let env = col_text(row, "env")?;
+        let method = col_text(row, "method")?;
+        let apply = col_text(row, "auth_apply")?;
+        let raw = as_record(&col_opt_json(row, "refresh_config_json")?.unwrap_or(Value::Null));
+        auth_by_env.insert(env, auth_projection(&method, &apply, &raw));
+    }
     let selected_auth = auth_rows
         .iter()
         .find(|row| {
             row.try_get::<String, _>("env")
-                .map(|env| env == "LIVE")
+                .map(|env| env.eq_ignore_ascii_case("LIVE"))
                 .unwrap_or(false)
         })
-        .or_else(|| auth_values.next());
-    let (auth_method, auth_apply, auth_config) = match selected_auth {
-        Some(row) => (
-            col_text(row, "method")?,
-            col_text(row, "auth_apply")?,
-            as_record(&col_opt_json(row, "refresh_config_json")?.unwrap_or(Value::Null)),
-        ),
-        None => ("API_KEY".to_owned(), "HEADER".to_owned(), Map::new()),
+        .or_else(|| auth_rows.first());
+    let auth = match selected_auth {
+        Some(row) => {
+            let env = col_text(row, "env")?;
+            let method = col_text(row, "method")?;
+            let apply = col_text(row, "auth_apply")?;
+            let raw = as_record(&col_opt_json(row, "refresh_config_json")?.unwrap_or(Value::Null));
+            let mut projected = auth_projection(&method, &apply, &raw);
+            if let Some(map) = projected.as_object_mut() {
+                map.insert("env".to_owned(), Value::String(env));
+            }
+            projected
+        }
+        None => {
+            let mut projected = auth_projection("API_KEY", "HEADER", &Map::new());
+            if let Some(map) = projected.as_object_mut() {
+                map.insert("env".to_owned(), Value::String("LIVE".to_owned()));
+            }
+            projected
+        }
     };
-    let string_key = |key: &str| {
-        auth_config
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned()
-    };
-    let extra_headers = as_record_array(auth_config.get("extraHeaders").unwrap_or(&Value::Null))
-        .into_iter()
-        .map(|entry| {
-            object(vec![
-                (
-                    "key",
-                    Value::String(
-                        entry
-                            .get("key")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
-                    ),
-                ),
-                (
-                    "value",
-                    Value::String(
-                        entry
-                            .get("value")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
-                    ),
-                ),
-            ])
-        })
-        .collect::<Vec<_>>();
-    let auth = object(vec![
-        ("method", Value::String(auth_method)),
-        ("authApply", Value::String(auth_apply)),
-        ("username", Value::String(string_key("username"))),
-        ("keyRef", Value::String(string_key("keyRef"))),
-        (
-            "tokenUrl",
-            Value::String(
-                auth_config
-                    .get("tokenUrl")
-                    .and_then(Value::as_str)
-                    .or_else(|| auth_config.get("token_endpoint").and_then(Value::as_str))
-                    .unwrap_or_default()
-                    .to_owned(),
-            ),
-        ),
-        ("clientIdRef", Value::String(string_key("clientIdRef"))),
-        (
-            "clientSecretRef",
-            Value::String(string_key("clientSecretRef")),
-        ),
-        ("extraHeaders", Value::Array(extra_headers)),
-    ]);
 
     let mut credential_items = Vec::with_capacity(credential_rows.len());
     for credential in &credential_rows {
@@ -517,6 +521,15 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
                 Value::String(col_text(credential, "owner_type")?),
             ),
             (
+                "ownerMerchantId",
+                col_opt_uuid(credential, "owner_merchant_id")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "externalMerchantId",
+                col_opt_text(credential, "external_merchant_id")?
+                    .map_or(Value::Null, Value::String),
+            ),
+            (
                 "settlementTarget",
                 Value::String(col_text(credential, "settlement_target")?),
             ),
@@ -524,6 +537,14 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
             ("secret", Value::String(String::new())),
             ("secretRef", Value::String(String::new())),
             ("status", Value::String(col_text(credential, "status")?)),
+            (
+                "lastVerifiedAt",
+                col_opt_date(credential, "last_verified_at")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "expiresAt",
+                col_opt_date(credential, "expires_at")?.map_or(Value::Null, Value::String),
+            ),
         ]));
     }
 
@@ -546,6 +567,10 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
                     Value::String(col_text(profile, "canonicalization_mode")?),
                 ),
                 (
+                    "templateString",
+                    col_opt_text(profile, "template_string")?.map_or(Value::Null, Value::String),
+                ),
+                (
                     "secretRef",
                     col_opt_text(profile, "secret_key_ref")?
                         .unwrap_or_default()
@@ -557,7 +582,20 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
                         &col_opt_json(profile, "included_fields")?.unwrap_or(Value::Null),
                     )),
                 ),
-                ("toleranceSeconds", Value::from(300)),
+                (
+                    "excludedFields",
+                    Value::Array(as_string_array(
+                        &col_opt_json(profile, "excluded_fields")?.unwrap_or(Value::Null),
+                    )),
+                ),
+                (
+                    "outputEncoding",
+                    Value::String(col_text(profile, "output_encoding")?),
+                ),
+                (
+                    "toleranceSeconds",
+                    Value::from(col_i32(profile, "tolerance_seconds")?),
+                ),
             ]))
         })
         .collect::<Result<Vec<Value>, ApiError>>()?;
@@ -568,6 +606,9 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
                 if secret_ref.is_null() {
                     map.insert("secretRef".to_owned(), Value::String(String::new()));
                 }
+            }
+            if map.get("templateString").is_some_and(Value::is_null) {
+                map.insert("templateString".to_owned(), Value::String(String::new()));
             }
         }
     }
@@ -584,8 +625,66 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
         }) {
             let step_type = col_text(step, "type")?;
             let method = col_opt_text(step, "method")?;
+            let step_id = col_uuid(step, "id")?;
+            let mut parameter_items = Vec::new();
+            for parameter in step_parameters.iter().filter(|parameter| {
+                parameter
+                    .try_get::<Uuid, _>("step_id")
+                    .map(|id| id.to_string() == step_id)
+                    .unwrap_or(false)
+            }) {
+                parameter_items.push(object(vec![
+                    ("id", Value::String(col_uuid(parameter, "id")?)),
+                    ("place", Value::String(col_text(parameter, "place")?)),
+                    ("key", Value::String(col_text(parameter, "key")?)),
+                    ("source", Value::String(col_text(parameter, "source")?)),
+                    (
+                        "selector",
+                        col_opt_text(parameter, "selector")?.map_or(Value::Null, Value::String),
+                    ),
+                    (
+                        "constantValue",
+                        col_opt_text(parameter, "constant_value")?
+                            .map_or(Value::Null, Value::String),
+                    ),
+                    (
+                        "cryptoProfileId",
+                        col_opt_uuid(parameter, "crypto_profile_id")?
+                            .map_or(Value::Null, Value::String),
+                    ),
+                    (
+                        "transforms",
+                        col_json(parameter, "transforms").unwrap_or(Value::Array(Vec::new())),
+                    ),
+                ]));
+            }
+            let mut output_items = Vec::new();
+            for output in step_outputs.iter().filter(|output| {
+                output
+                    .try_get::<Uuid, _>("step_id")
+                    .map(|id| id.to_string() == step_id)
+                    .unwrap_or(false)
+            }) {
+                output_items.push(object(vec![
+                    ("id", Value::String(col_uuid(output, "id")?)),
+                    ("name", Value::String(col_text(output, "name")?)),
+                    (
+                        "selector",
+                        col_opt_text(output, "selector")?.map_or(Value::Null, Value::String),
+                    ),
+                    (
+                        "transforms",
+                        col_json(output, "transforms").unwrap_or(Value::Array(Vec::new())),
+                    ),
+                    ("storeAs", Value::String(col_text(output, "store_as")?)),
+                    ("required", Value::Bool(col_bool(output, "required")?)),
+                ]));
+            }
+            let content_type = col_opt_text(step, "content_type")?;
+            let idempotency = col_opt_json(step, "idempotency_config")?.unwrap_or(Value::Null);
+            let success_check = col_opt_json(step, "success_check")?.unwrap_or(Value::Null);
             step_items.push(object(vec![
-                ("id", Value::String(col_uuid(step, "id")?)),
+                ("id", Value::String(step_id)),
                 ("phase", Value::String(flow_phase.clone())),
                 ("order", Value::from(col_i32(step, "order_index")?)),
                 ("type", Value::String(step_type.clone())),
@@ -598,16 +697,36 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
                     "url",
                     Value::String(col_opt_text(step, "url_template")?.unwrap_or_default()),
                 ),
+                (
+                    "urlTemplate",
+                    Value::String(col_opt_text(step, "url_template")?.unwrap_or_default()),
+                ),
+                (
+                    "contentType",
+                    content_type.map_or(Value::Null, Value::String),
+                ),
+                (
+                    "xmlTemplate",
+                    col_opt_text(step, "xml_template")?.map_or(Value::Null, Value::String),
+                ),
+                (
+                    "timeoutMs",
+                    super::col_opt_i32(step, "timeout_ms")?.map_or(Value::Null, Value::from),
+                ),
+                ("successCheck", success_check.clone()),
+                ("assert", success_check),
                 ("sideEffect", Value::String(col_text(step, "side_effect")?)),
                 (
                     "retryPolicy",
                     Value::String(col_text(step, "retry_policy")?),
                 ),
-                ("idempotencyConfig", Value::String(String::new())),
+                ("idempotencyConfig", idempotency),
                 (
                     "pointOfNoReturn",
                     Value::Bool(col_bool(step, "point_of_no_return")?),
                 ),
+                ("parameters", Value::Array(parameter_items)),
+                ("outputs", Value::Array(output_items)),
                 ("transforms", Value::Array(Vec::new())),
                 ("assertExpression", Value::String(String::new())),
                 ("outputName", Value::String(String::new())),
@@ -615,6 +734,14 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
         }
         flow_items.push(object(vec![
             ("id", Value::String(flow_id)),
+            (
+                "railId",
+                col_opt_uuid(flow, "rail_id")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "subMode",
+                col_opt_text(flow, "sub_mode")?.map_or(Value::Null, Value::String),
+            ),
             ("phase", Value::String(flow_phase)),
             ("steps", Value::Array(step_items)),
         ]));
@@ -679,8 +806,21 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
                 "POLL" => "INQUIRY_POLL".to_owned(),
                 other => other.to_owned(),
             };
-            let event_map =
-                as_record_array(&col_opt_json(channel, "event_map")?.unwrap_or(Value::Null))
+            let event_map_raw = col_opt_json(channel, "event_map")?.unwrap_or(Value::Null);
+            let event_map = match &event_map_raw {
+                Value::Object(map) => map
+                    .iter()
+                    .map(|(event, canonical)| {
+                        object(vec![
+                            ("event", Value::String(event.clone())),
+                            (
+                                "canonical",
+                                Value::String(canonical.as_str().unwrap_or_default().to_owned()),
+                            ),
+                        ])
+                    })
+                    .collect::<Vec<_>>(),
+                _ => as_record_array(&event_map_raw)
                     .into_iter()
                     .map(|entry| {
                         object(vec![
@@ -706,12 +846,54 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
                             ),
                         ])
                     })
-                    .collect::<Vec<_>>();
+                    .collect::<Vec<_>>(),
+            };
+            let event_map_object = match &event_map_raw {
+                Value::Object(map) => Value::Object(map.clone()),
+                _ => Value::Object(Map::new()),
+            };
             Ok(object(vec![
                 ("id", Value::String(col_uuid(channel, "id")?)),
-                ("kind", Value::String(kind)),
+                (
+                    "routeId",
+                    col_opt_uuid(channel, "route_id")?.map_or(Value::Null, Value::String),
+                ),
+                ("kind", Value::String(kind.clone())),
+                ("type", Value::String(col_text(channel, "type")?)),
                 ("name", Value::String(col_text(channel, "path_token")?)),
+                ("pathToken", Value::String(col_text(channel, "path_token")?)),
                 ("eventMap", Value::Array(event_map)),
+                ("eventMapObject", event_map_object),
+                (
+                    "cryptoProfileId",
+                    col_opt_uuid(channel, "crypto_profile_id")?.map_or(Value::Null, Value::String),
+                ),
+                (
+                    "verifyMethod",
+                    Value::String(col_text(channel, "verify_method")?),
+                ),
+                (
+                    "signatureHeader",
+                    col_opt_text(channel, "signature_header")?.map_or(Value::Null, Value::String),
+                ),
+                (
+                    "timestampSelector",
+                    col_opt_text(channel, "timestamp_selector")?.map_or(Value::Null, Value::String),
+                ),
+                (
+                    "bodyFormat",
+                    Value::String(col_text(channel, "body_format")?),
+                ),
+                (
+                    "correlationSelector",
+                    col_opt_text(channel, "correlation_selector")?
+                        .map_or(Value::Null, Value::String),
+                ),
+                (
+                    "dedupeKeySelector",
+                    col_opt_text(channel, "dedupe_key_selector")?
+                        .map_or(Value::Null, Value::String),
+                ),
                 (
                     "secretRef",
                     col_opt_uuid(channel, "crypto_profile_id")?
@@ -731,6 +913,11 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
                 (
                     "timestampToleranceSeconds",
                     Value::from(col_i32(channel, "timestamp_tolerance_sec")?),
+                ),
+                ("ackStatus", Value::from(col_i32(channel, "ack_status")?)),
+                (
+                    "ackBodyTemplate",
+                    col_opt_text(channel, "ack_body_template")?.map_or(Value::Null, Value::String),
                 ),
             ]))
         })
@@ -967,6 +1154,49 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
         ),
         ("environments", Value::Array(environment_items)),
         ("auth", auth),
+        ("authByEnv", Value::Object(auth_by_env)),
+        (
+            "providerSource",
+            Value::String(col_text(&version, "provider_source")?),
+        ),
+        (
+            "providerEnvironment",
+            Value::String(col_text(&version, "provider_environment")?),
+        ),
+        (
+            "providerFamily",
+            Value::String(col_text(&version, "provider_family")?),
+        ),
+        (
+            "provider",
+            object(vec![
+                (
+                    "providerSource",
+                    Value::String(col_text(&version, "provider_source")?),
+                ),
+                (
+                    "providerEnvironment",
+                    Value::String(col_text(&version, "provider_environment")?),
+                ),
+                (
+                    "providerFamily",
+                    Value::String(col_text(&version, "provider_family")?),
+                ),
+            ]),
+        ),
+        (
+            "provenance",
+            Value::String(col_text(&version, "provenance")?),
+        ),
+        (
+            "provenanceDetail",
+            col_opt_text(&version, "contract_version")?.map_or(Value::Null, Value::String),
+        ),
+        (
+            "executionPlane",
+            Value::String(state.config.execution_plane.as_str().to_owned()),
+        ),
+        ("classificationLocked", Value::Bool(true)),
         ("credentialSets", Value::Array(credential_items)),
         ("rails", Value::Array(rails)),
         ("cryptoProfiles", Value::Array(crypto_items)),
@@ -1010,6 +1240,63 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
         ("evidenceRanAt", evidence_ran_at),
         ("gateReport", gate_report),
     ]))
+}
+
+fn auth_projection(method: &str, auth_apply: &str, raw: &Map<String, Value>) -> Value {
+    let mut map = raw.clone();
+    map.insert("method".to_owned(), Value::String(method.to_owned()));
+    map.insert("authApply".to_owned(), Value::String(auth_apply.to_owned()));
+    let string_of = |key: &str| raw.get(key).and_then(Value::as_str).map(str::to_owned);
+    let first_string = |keys: &[&str]| keys.iter().find_map(|key| string_of(key));
+    for (snake, camel) in [
+        ("header_name", "headerName"),
+        ("query_name", "queryName"),
+        ("body_name", "bodyName"),
+        ("token_endpoint", "tokenEndpoint"),
+        ("refresh_url", "refreshUrl"),
+        ("refresh_period_ms", "refreshPeriodMs"),
+        ("signature_header", "signatureHeader"),
+        ("timestamp_header", "timestampHeader"),
+        ("signature_algorithm", "signatureAlgorithm"),
+    ] {
+        if !map.contains_key(camel) {
+            if let Some(value) = raw.get(snake) {
+                map.insert(camel.to_owned(), value.clone());
+            }
+        }
+    }
+    let token_url =
+        first_string(&["tokenUrl", "token_endpoint", "refresh_url"]).unwrap_or_default();
+    map.insert("tokenUrl".to_owned(), Value::String(token_url));
+    let key_ref =
+        first_string(&["keyRef", "key_ref", "clientIdRef", "client_id_ref"]).unwrap_or_default();
+    map.insert("keyRef".to_owned(), Value::String(key_ref));
+    for field in ["username", "clientIdRef", "clientSecretRef"] {
+        if !map.get(field).is_some_and(Value::is_string) {
+            map.insert(field.to_owned(), Value::String(String::new()));
+        }
+    }
+    if !map.get("extraHeaders").is_some_and(Value::is_array) {
+        map.insert("extraHeaders".to_owned(), Value::Array(Vec::new()));
+    }
+    for field in [
+        "headerName",
+        "queryName",
+        "bodyName",
+        "tokenEndpoint",
+        "refreshUrl",
+        "signatureHeader",
+        "timestampHeader",
+        "signatureAlgorithm",
+    ] {
+        if !map.contains_key(field) {
+            map.insert(field.to_owned(), Value::String(String::new()));
+        }
+    }
+    if !map.contains_key("refreshPeriodMs") {
+        map.insert("refreshPeriodMs".to_owned(), Value::Null);
+    }
+    Value::Object(map)
 }
 
 fn wizard_field_type(field_type: &str) -> String {

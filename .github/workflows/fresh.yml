@@ -110,6 +110,12 @@ jobs:
           restore-keys: |
             bun-${{ runner.os }}-
 
+      - name: Verify provider contracts and Guide/Academy references
+        run: |
+          set -euo pipefail
+          bun scripts/provider-contracts/build.ts --check
+          bun scripts/overhaul-guide-and-academy-clarity.ts --check
+
       - name: Install deploy tools
         run: |
           set -euo pipefail

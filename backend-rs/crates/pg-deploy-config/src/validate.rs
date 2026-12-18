@@ -58,6 +58,8 @@ pub const SECRET_FIELDS: &[&str] = &[
     "services.core.kms_keys_json",
     "services.core.session_signing_ed25519_seed",
     "object_storage.kek",
+    "object_storage.live_kek",
+    "object_storage.sandbox_kek",
     "backup.access_key",
     "backup.secret_key",
     "backup.encryption_key",
@@ -65,6 +67,11 @@ pub const SECRET_FIELDS: &[&str] = &[
     "services.fake_rails.jwt_secret",
     "services.fake_rails.seeder_token",
     "services.fake_rails.control_token",
+    "services.fake_rails.database_password",
+    "services.fake_rails.database_url",
+    "services.fake_rails.provider_api_key",
+    "services.fake_rails.provider_api_secret",
+    "services.fake_rails.webhook_rsa_private_key",
     "observability.grafana.admin_password",
     "observability.postgres_exporter.data_source",
     "admin_bootstrap.password",
@@ -1881,33 +1888,74 @@ fn check_object_storage(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>)
                 "exactly one host may carry role = \"object-storage\"",
             ));
         }
-        if config.is_production() && config.object_storage.kek.is_none() {
-            problems.push(ConfigProblem::error(
-                codes::OBJECT_STORAGE_KEK_REQUIRED,
-                "object_storage.kek",
-                "is required in production: the vault cannot be written without a KEK",
-            ));
+        if config.is_production() {
+            // Production must use distinct per-plane keyrings. The legacy shared `kek` alone is
+            // not accepted: every plane's core receives only its own key material.
+            if config.object_storage.live_kek.is_none() {
+                problems.push(ConfigProblem::error(
+                    codes::OBJECT_STORAGE_KEK_REQUIRED,
+                    "object_storage.live_kek",
+                    "is required in production (OBJECT_STORAGE_LIVE_KEK_KEYRING): the Live vault cannot be written without its own per-plane KEK",
+                ));
+            }
+            if config.object_storage.sandbox_kek.is_none() {
+                problems.push(ConfigProblem::error(
+                    codes::OBJECT_STORAGE_KEK_REQUIRED,
+                    "object_storage.sandbox_kek",
+                    "is required in production (OBJECT_STORAGE_SANDBOX_KEK_KEYRING): the Sandbox vault cannot be written without its own per-plane KEK",
+                ));
+            }
+            if let (Some(live), Some(sandbox)) = (
+                config.object_storage.live_kek.as_deref(),
+                config.object_storage.sandbox_kek.as_deref(),
+            ) {
+                if live.trim().eq_ignore_ascii_case(sandbox.trim()) {
+                    problems.push(ConfigProblem::error(
+                        codes::OBJECT_STORAGE_KEK_SHARED,
+                        "object_storage.sandbox_kek",
+                        "live_kek and sandbox_kek must reference distinct secret keys in production; Live and Sandbox must not share KEK material",
+                    ));
+                }
+            }
         }
-        if !config
-            .object_storage
-            .allowed_client_cns
-            .iter()
-            .any(|cn| cn == "object-storage-client")
-        {
-            problems.push(ConfigProblem::error(
-                codes::OBJECT_STORAGE_CLIENT_CN_REQUIRED,
-                "object_storage.allowed_client_cns",
-                "must include object-storage-client",
-            ));
+        for required_cn in [
+            "object-storage-live-client",
+            "object-storage-sandbox-client",
+            "object-storage-client",
+        ] {
+            if !config
+                .object_storage
+                .allowed_client_cns
+                .iter()
+                .any(|cn| cn == required_cn)
+            {
+                problems.push(ConfigProblem::error(
+                    codes::OBJECT_STORAGE_CLIENT_CN_REQUIRED,
+                    "object_storage.allowed_client_cns",
+                    format!("must include {required_cn}"),
+                ));
+            }
         }
     }
-    if let Some(kek) = &config.object_storage.kek {
-        if !is_secret_reference(kek) {
-            problems.push(ConfigProblem::error(
-                codes::OBJECT_STORAGE_KEK_MUST_BE_REFERENCE,
-                "object_storage.kek",
-                "must be a reference (secret:<name>): key material never belongs in pgctl.toml",
-            ));
+    for (path, kek) in [
+        ("object_storage.kek", config.object_storage.kek.as_ref()),
+        (
+            "object_storage.live_kek",
+            config.object_storage.live_kek.as_ref(),
+        ),
+        (
+            "object_storage.sandbox_kek",
+            config.object_storage.sandbox_kek.as_ref(),
+        ),
+    ] {
+        if let Some(kek) = kek {
+            if !is_secret_reference(kek) {
+                problems.push(ConfigProblem::error(
+                    codes::OBJECT_STORAGE_KEK_MUST_BE_REFERENCE,
+                    path,
+                    "must be a reference (secret:<name>): key material never belongs in pgctl.toml",
+                ));
+            }
         }
     }
     let root = &config.object_storage.root;
@@ -2309,6 +2357,13 @@ fn check_sandbox_and_seed(config: &PgctlConfig, problems: &mut Vec<ConfigProblem
             "must differ from database.name: the sandbox core must never receive the Live database name",
         ));
     }
+    if !config.seed.fake_rails_blueprints {
+        problems.push(ConfigProblem::warning(
+            codes::SEED_FAKE_RAILS_BLUEPRINTS_DEPRECATED,
+            "seed.fake_rails_blueprints",
+            "SEED_FAKE_RAILS_BLUEPRINTS is deprecated and ignored: Sandbox emulated providers (`seed sandbox-providers`) are provisioned unconditionally on the Sandbox database in every deploy",
+        ));
+    }
     if config.seed.run_synthetic {
         if config.is_production() {
             problems.push(ConfigProblem::error(
@@ -2576,6 +2631,91 @@ fn check_services(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
             "FAKE_RAILS_ALLOW_IN_PRODUCTION is deprecated and ignored: Fake Rails is mandatory in every environment and production is accepted with hardening (HTTPS, TLS, scoped tester allowlist, explicit secrets)",
         ));
     }
+    if config.is_production() && fake_rails.store_mode == crate::model::FakeRailsStoreMode::Sqlite {
+        problems.push(ConfigProblem::error(
+            codes::FAKE_RAILS_STORE_INVALID,
+            "services.fake_rails.store_mode",
+            "Fake Rails must use its dedicated PostgreSQL database in production (FAKE_RAILS_STORE=postgres)",
+        ));
+    }
+    if !fake_rails.require_provider_auth {
+        problems.push(ConfigProblem::error(
+            codes::FAKE_RAILS_PROVIDER_AUTH_REQUIRED,
+            "services.fake_rails.require_provider_auth",
+            "FAKE_RAILS_REQUIRE_PROVIDER_AUTH must stay true: Fake Rails provider APIs are authenticated in every deployed environment",
+        ));
+    }
+    if !is_identifier(&fake_rails.database_name)
+        || fake_rails
+            .database_name
+            .to_ascii_lowercase()
+            .starts_with("pg_")
+        || [&config.database.name, &config.sandbox.db_name].contains(&&fake_rails.database_name)
+        || (!config.audit_database.name.trim().is_empty()
+            && config.audit_database.name == fake_rails.database_name)
+        || (!config.log_database.name.trim().is_empty()
+            && config.log_database.name == fake_rails.database_name)
+    {
+        problems.push(ConfigProblem::error(
+            codes::FAKE_RAILS_DB_CONFIG_INVALID,
+            "services.fake_rails.database_name",
+            "must be a distinct PostgreSQL identifier (no pg_ prefix) that differs from the Live, Sandbox, audit and log database names",
+        ));
+    }
+    if !is_identifier(&fake_rails.database_user)
+        || fake_rails
+            .database_user
+            .to_ascii_lowercase()
+            .starts_with("pg_")
+        || [
+            &config.database.owner_role,
+            &config.database.app_role,
+            &config.database.worker_role,
+            &config.database.replication_role,
+        ]
+        .contains(&&fake_rails.database_user)
+    {
+        problems.push(ConfigProblem::error(
+            codes::FAKE_RAILS_DB_CONFIG_INVALID,
+            "services.fake_rails.database_user",
+            "must be a dedicated PostgreSQL identifier (no pg_ prefix) different from the core database roles",
+        ));
+    }
+    if !(1..=256).contains(&fake_rails.database_pool_size) {
+        problems.push(ConfigProblem::error(
+            codes::FAKE_RAILS_DB_CONFIG_INVALID,
+            "services.fake_rails.database_pool_size",
+            "must be between 1 and 256 connections",
+        ));
+    }
+    if fake_rails.database_port == Some(0) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "services.fake_rails.database_port",
+            "port must be 1..65535",
+        ));
+    }
+    if let Some(host) = fake_rails
+        .database_host
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        if host.parse::<IpAddr>().is_err() && !is_fqdn(host) && host != "localhost" {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_HOST_ADDRESS,
+                "services.fake_rails.database_host",
+                format!("'{host}' must be an IPv4/IPv6 address or hostname"),
+            ));
+        }
+    }
+    if fake_rails.ssl_cert_path.is_some() != fake_rails.ssl_key_path.is_some() {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_ENV_VALUE,
+            "services.fake_rails.ssl_cert_path",
+            "FAKE_RAILS_SSL_CERT_PATH and FAKE_RAILS_SSL_KEY_PATH must be set together",
+        ));
+    }
     let fake_hosts = config.hosts_with_role(Role::FakeRails);
     if fake_rails.enabled && !fake_hosts.is_empty() && config.core_plane_hosts().is_empty() {
         problems.push(ConfigProblem::error(
@@ -2633,6 +2773,10 @@ fn check_services(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
             ("jwt_secret", fake_rails.jwt_secret.as_deref()),
             ("seeder_token", fake_rails.seeder_token.as_deref()),
             ("control_token", fake_rails.control_token.as_deref()),
+            (
+                "webhook_rsa_private_key",
+                fake_rails.webhook_rsa_private_key.as_deref(),
+            ),
         ] {
             if value.map(str::trim).filter(|v| !v.is_empty()).is_none() {
                 problems.push(ConfigProblem::error(
@@ -3047,6 +3191,14 @@ fn check_secret_references(config: &PgctlConfig, problems: &mut Vec<ConfigProble
             config.services.core.session_signing_ed25519_seed.as_ref(),
         ),
         ("object_storage.kek", config.object_storage.kek.as_ref()),
+        (
+            "object_storage.live_kek",
+            config.object_storage.live_kek.as_ref(),
+        ),
+        (
+            "object_storage.sandbox_kek",
+            config.object_storage.sandbox_kek.as_ref(),
+        ),
         ("backup.access_key", config.backup.access_key.as_ref()),
         ("backup.secret_key", config.backup.secret_key.as_ref()),
         (
@@ -3068,6 +3220,26 @@ fn check_secret_references(config: &PgctlConfig, problems: &mut Vec<ConfigProble
         (
             "services.fake_rails.control_token",
             config.services.fake_rails.control_token.as_ref(),
+        ),
+        (
+            "services.fake_rails.database_password",
+            config.services.fake_rails.database_password.as_ref(),
+        ),
+        (
+            "services.fake_rails.database_url",
+            config.services.fake_rails.database_url.as_ref(),
+        ),
+        (
+            "services.fake_rails.provider_api_key",
+            config.services.fake_rails.provider_api_key.as_ref(),
+        ),
+        (
+            "services.fake_rails.provider_api_secret",
+            config.services.fake_rails.provider_api_secret.as_ref(),
+        ),
+        (
+            "services.fake_rails.webhook_rsa_private_key",
+            config.services.fake_rails.webhook_rsa_private_key.as_ref(),
         ),
         (
             "admin_bootstrap.password",
@@ -3482,7 +3654,7 @@ pub fn validate_secrets(
     secrets: &BTreeMap<String, String>,
 ) -> Vec<ConfigProblem> {
     let mut problems = Vec::new();
-    let refs: [(&str, Option<&String>); 26] = [
+    let refs: [(&str, Option<&String>); 28] = [
         (
             "database.owner_password",
             config.database.owner_password.as_ref(),
@@ -3533,6 +3705,14 @@ pub fn validate_secrets(
             config.services.core.session_signing_ed25519_seed.as_ref(),
         ),
         ("object_storage.kek", config.object_storage.kek.as_ref()),
+        (
+            "object_storage.live_kek",
+            config.object_storage.live_kek.as_ref(),
+        ),
+        (
+            "object_storage.sandbox_kek",
+            config.object_storage.sandbox_kek.as_ref(),
+        ),
         ("backup.access_key", config.backup.access_key.as_ref()),
         ("backup.secret_key", config.backup.secret_key.as_ref()),
         (
@@ -3589,6 +3769,49 @@ pub fn validate_secrets(
             }
         }
     }
+    if config.object_storage_active() && config.is_production() {
+        for (path, reference) in [
+            (
+                "object_storage.live_kek",
+                config.object_storage.live_kek.as_deref(),
+            ),
+            (
+                "object_storage.sandbox_kek",
+                config.object_storage.sandbox_kek.as_deref(),
+            ),
+        ] {
+            let Some(ref_str) = reference else {
+                continue;
+            };
+            let key = ref_str.strip_prefix("secret:").unwrap_or(ref_str);
+            if crate::secrets_registry::lookup_secret(secrets, key).is_none() {
+                problems.push(ConfigProblem::error(
+                    codes::OBJECT_STORAGE_KEK_REQUIRED,
+                    format!("secrets.{path}"),
+                    format!("secret for {path} is not present in the secret store (required in production)"),
+                ));
+            }
+        }
+        if let (Some(live), Some(sandbox)) = (
+            config.object_storage.live_kek.as_deref(),
+            config.object_storage.sandbox_kek.as_deref(),
+        ) {
+            let live_key = live.strip_prefix("secret:").unwrap_or(live);
+            let sandbox_key = sandbox.strip_prefix("secret:").unwrap_or(sandbox);
+            if let (Some(live_val), Some(sandbox_val)) = (
+                crate::secrets_registry::lookup_secret(secrets, live_key),
+                crate::secrets_registry::lookup_secret(secrets, sandbox_key),
+            ) {
+                if live_val.trim() == sandbox_val.trim() {
+                    problems.push(ConfigProblem::error(
+                        codes::OBJECT_STORAGE_KEK_SHARED,
+                        "secrets.object_storage.sandbox_kek",
+                        "Live and Sandbox per-plane KEK secrets must not contain the same key material in production",
+                    ));
+                }
+            }
+        }
+    }
     if config.services.fake_rails.enabled {
         for (path, reference) in [
             (
@@ -3606,6 +3829,22 @@ pub fn validate_secrets(
             (
                 "services.fake_rails.control_token",
                 config.services.fake_rails.control_token.as_deref(),
+            ),
+            (
+                "services.fake_rails.provider_api_key",
+                config.services.fake_rails.provider_api_key.as_deref(),
+            ),
+            (
+                "services.fake_rails.provider_api_secret",
+                config.services.fake_rails.provider_api_secret.as_deref(),
+            ),
+            (
+                "services.fake_rails.webhook_rsa_private_key",
+                config
+                    .services
+                    .fake_rails
+                    .webhook_rsa_private_key
+                    .as_deref(),
             ),
         ] {
             let trimmed = reference.map(str::trim).filter(|value| !value.is_empty());
@@ -3633,13 +3872,84 @@ pub fn validate_secrets(
                     }
                 }
                 Some(val) => {
-                    if let Some(reason) = weak_secret_reason(val) {
+                    if path == "services.fake_rails.webhook_rsa_private_key" {
+                        if let Err(reason) =
+                            crate::fake_rails_key::decode_fake_rails_webhook_rsa_key(val)
+                        {
+                            problems.push(ConfigProblem::error(
+                                codes::FAKE_RAILS_WEBHOOK_RSA_KEY_INVALID,
+                                format!("secrets.{path}"),
+                                format!("Fake Rails webhook RSA key {reason}"),
+                            ));
+                        }
+                    } else if let Some(reason) = weak_secret_reason(val) {
                         problems.push(ConfigProblem::error(
                             codes::FAKE_RAILS_WEAK_SECRET,
                             format!("secrets.{path}"),
                             format!("secret for {path} {reason}"),
                         ));
                     }
+                }
+            }
+        }
+        if config.services.fake_rails.store_mode == crate::model::FakeRailsStoreMode::Postgres {
+            let has_url = config
+                .services
+                .fake_rails
+                .database_url
+                .as_deref()
+                .is_some_and(|v| !v.trim().is_empty());
+            let password = config
+                .services
+                .fake_rails
+                .database_password
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            match password {
+                Some(reference) => {
+                    let key = reference.strip_prefix("secret:").unwrap_or(reference);
+                    match crate::secrets_registry::lookup_secret(secrets, key) {
+                        None => problems.push(ConfigProblem::error(
+                            codes::FAKE_RAILS_SECRET_REQUIRED,
+                            "services.fake_rails.database_password",
+                            "secret for the Fake Rails database password is not present in the secret store",
+                        )),
+                        Some(value) => {
+                            if let Some(reason) = weak_secret_reason(value) {
+                                problems.push(ConfigProblem::error(
+                                    codes::FAKE_RAILS_WEAK_SECRET,
+                                    "services.fake_rails.database_password",
+                                    format!("Fake Rails database password {reason}"),
+                                ));
+                            }
+                        }
+                    }
+                }
+                None if !has_url && config.is_production() => problems.push(ConfigProblem::error(
+                    codes::FAKE_RAILS_SECRET_REQUIRED,
+                    "services.fake_rails.database_password",
+                    "services.fake_rails.database_password (FAKE_RAILS_DB_PASSWORD) is required in production when no database_url secret reference is configured",
+                )),
+                None => {}
+            }
+            if let Some(reference) = config
+                .services
+                .fake_rails
+                .database_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                let key = reference.strip_prefix("secret:").unwrap_or(reference);
+                if crate::secrets_registry::lookup_secret(secrets, key).is_none()
+                    && config.is_production()
+                {
+                    problems.push(ConfigProblem::error(
+                        codes::FAKE_RAILS_SECRET_REQUIRED,
+                        "services.fake_rails.database_url",
+                        "FAKE_RAILS_DATABASE_URL secret is not present in the secret store",
+                    ));
                 }
             }
         }
@@ -3904,6 +4214,8 @@ mod tests {
         config.services.fake_rails.seeder_token = Some("secret:fake_rails_seeder_token".to_owned());
         config.services.fake_rails.control_token =
             Some("secret:fake_rails_control_token".to_owned());
+        config.services.fake_rails.webhook_rsa_private_key =
+            Some("secret:fake_rails_webhook_rsa_private_key".to_owned());
         config.services.fake_rails.allow_in_production = false;
         let found = codes(&config);
         for absent in [
@@ -4134,6 +4446,70 @@ mod tests {
         assert!(codes(&config).contains(&codes::OBJECT_STORAGE_HOST_REQUIRED));
         assert!(codes(&config).contains(&codes::OBJECT_STORAGE_KEK_REQUIRED));
         assert!(problems.iter().any(|problem| problem.path == "hosts"));
+    }
+
+    #[test]
+    fn production_object_storage_requires_distinct_explicit_per_plane_keks() {
+        let mut config = base();
+        config.deployment.environment = Environment::Production;
+        config.services.fake_rails.enabled = false;
+        config.services.object_storage.enabled = true;
+        config
+            .hosts
+            .push(host("obj-1", Role::ObjectStorage, "10.0.0.50"));
+        config.object_storage = ObjectStorage {
+            allowed_client_cns: vec![
+                "object-storage-live-client".to_owned(),
+                "object-storage-sandbox-client".to_owned(),
+                "object-storage-client".to_owned(),
+            ],
+            ..ObjectStorage::default()
+        };
+        // Legacy shared KEK alone is not enough in production.
+        config.object_storage.kek = Some("secret:object_storage_kek_keyring".to_owned());
+        let problems = validate(&config);
+        assert!(problems.iter().any(|problem| {
+            problem.code == codes::OBJECT_STORAGE_KEK_REQUIRED
+                && problem.path == "object_storage.live_kek"
+        }));
+        assert!(problems.iter().any(|problem| {
+            problem.code == codes::OBJECT_STORAGE_KEK_REQUIRED
+                && problem.path == "object_storage.sandbox_kek"
+        }));
+
+        // Same reference for both planes is refused.
+        config.object_storage.live_kek = Some("secret:shared_keyring".to_owned());
+        config.object_storage.sandbox_kek = Some("secret:shared_keyring".to_owned());
+        let problems = validate(&config);
+        assert!(problems
+            .iter()
+            .any(|problem| problem.code == codes::OBJECT_STORAGE_KEK_SHARED));
+
+        // Distinct per-plane references pass validation (secret values checked separately).
+        config.object_storage.live_kek = Some("secret:object_storage_live_kek_keyring".to_owned());
+        config.object_storage.sandbox_kek =
+            Some("secret:object_storage_sandbox_kek_keyring".to_owned());
+        let problems = validate(&config);
+        assert!(
+            !problems.iter().any(|problem| {
+                problem.is_error()
+                    && (problem.path.starts_with("object_storage.live_kek")
+                        || problem.path.starts_with("object_storage.sandbox_kek")
+                        || problem.code == codes::OBJECT_STORAGE_KEK_SHARED)
+            }),
+            "{problems:?}"
+        );
+
+        // A missing per-plane client CN is refused.
+        config
+            .object_storage
+            .allowed_client_cns
+            .retain(|cn| cn != "object-storage-sandbox-client");
+        let problems = validate(&config);
+        assert!(problems.iter().any(|problem| {
+            problem.code == codes::OBJECT_STORAGE_CLIENT_CN_REQUIRED
+                && problem.message.contains("object-storage-sandbox-client")
+        }));
     }
 
     #[test]
@@ -4725,6 +5101,146 @@ mod tests {
         for value in ["", "1Up", "has space", "has-dash", "a.b"] {
             assert!(!is_prometheus_alert_name(value), "{value}");
         }
+    }
+
+    #[test]
+    fn fake_rails_store_provider_auth_and_database_fields_are_validated() {
+        let mut config = base();
+        config.services.fake_rails.store_mode = crate::model::FakeRailsStoreMode::Sqlite;
+        config.deployment.environment = Environment::Production;
+        assert!(
+            codes(&config).contains(&codes::FAKE_RAILS_STORE_INVALID),
+            "production must refuse the embedded SQLite store"
+        );
+
+        let mut config = base();
+        config.services.fake_rails.require_provider_auth = false;
+        assert!(codes(&config).contains(&codes::FAKE_RAILS_PROVIDER_AUTH_REQUIRED));
+
+        let mut config = base();
+        config.database.name = "payment_gateway_fake_rails".to_owned();
+        assert!(codes(&config).contains(&codes::FAKE_RAILS_DB_CONFIG_INVALID));
+
+        let mut config = base();
+        config.services.fake_rails.database_user = "pg_fake_rails".to_owned();
+        assert!(codes(&config).contains(&codes::FAKE_RAILS_DB_CONFIG_INVALID));
+
+        let mut config = base();
+        config.services.fake_rails.ssl_cert_path = Some("/etc/pg/fake-rails.crt".to_owned());
+        assert!(codes(&config).contains(&codes::INVALID_ENV_VALUE));
+    }
+
+    #[test]
+    fn production_fake_rails_secret_refs_cover_database_and_provider_auth() {
+        let mut config = base();
+        config.deployment.environment = Environment::Production;
+        let problems = validate_secrets(&config, &BTreeMap::new());
+        for path in [
+            "services.fake_rails.provider_api_key",
+            "services.fake_rails.provider_api_secret",
+            "services.fake_rails.database_password",
+            "services.fake_rails.webhook_rsa_private_key",
+        ] {
+            assert!(
+                problems
+                    .iter()
+                    .any(|problem| problem.code == codes::FAKE_RAILS_SECRET_REQUIRED
+                        && problem.message.contains(path)),
+                "missing {path}: {problems:?}"
+            );
+        }
+
+        for (field, secret) in [
+            ("admin_password", "fake_rails_admin_password"),
+            ("jwt_secret", "fake_rails_jwt_secret"),
+            ("seeder_token", "fake_rails_seeder_token"),
+            ("control_token", "fake_rails_control_token"),
+            ("database_password", "fake_rails_password"),
+            ("provider_api_key", "fake_rails_provider_api_key"),
+            ("provider_api_secret", "fake_rails_provider_api_secret"),
+            (
+                "webhook_rsa_private_key",
+                "fake_rails_webhook_rsa_private_key",
+            ),
+        ] {
+            let reference = Some(format!("secret:{secret}"));
+            match field {
+                "admin_password" => config.services.fake_rails.admin_password = reference,
+                "jwt_secret" => config.services.fake_rails.jwt_secret = reference,
+                "seeder_token" => config.services.fake_rails.seeder_token = reference,
+                "control_token" => config.services.fake_rails.control_token = reference,
+                "database_password" => config.services.fake_rails.database_password = reference,
+                "provider_api_key" => config.services.fake_rails.provider_api_key = reference,
+                "provider_api_secret" => config.services.fake_rails.provider_api_secret = reference,
+                "webhook_rsa_private_key" => {
+                    config.services.fake_rails.webhook_rsa_private_key = reference
+                }
+                _ => unreachable!(),
+            }
+        }
+        let webhook_pem =
+            crate::fake_rails_key::generate_fake_rails_webhook_rsa_key_pem().expect("key");
+        let secrets = BTreeMap::from([
+            (
+                "fake_rails_webhook_rsa_private_key".to_owned(),
+                crate::fake_rails_key::encode_fake_rails_webhook_rsa_key(&webhook_pem),
+            ),
+            (
+                "fake_rails_admin_password".to_owned(),
+                "T7!qZ2#vL9@wR4$xK8&mN3".to_owned(),
+            ),
+            (
+                "fake_rails_jwt_secret".to_owned(),
+                "f3a8c2e19d7b6504a1e8c3f72b9d605e".to_owned(),
+            ),
+            (
+                "fake_rails_seeder_token".to_owned(),
+                "7b3e9d1c6a4f80e25d9c2b7a1f603e84".to_owned(),
+            ),
+            (
+                "fake_rails_control_token".to_owned(),
+                "c4f8e2a9b7d1635f0a1c9e7d2b4865f3".to_owned(),
+            ),
+            (
+                "fake_rails_password".to_owned(),
+                "N6#vB2!qM9@xK4$pT7&wR3".to_owned(),
+            ),
+            (
+                "fake_rails_provider_api_key".to_owned(),
+                "fk_uat_8c2e4a7f1b9d6053e2a8c4f1b7d9e605".to_owned(),
+            ),
+            (
+                "fake_rails_provider_api_secret".to_owned(),
+                "S8!dF2@hJ5#kL9$mN4%pQ".to_owned(),
+            ),
+        ]);
+        let remaining: Vec<_> = validate_secrets(&config, &secrets)
+            .into_iter()
+            .filter(|problem| {
+                matches!(
+                    problem.code,
+                    codes::FAKE_RAILS_SECRET_REQUIRED | codes::FAKE_RAILS_WEAK_SECRET
+                )
+            })
+            .collect();
+        assert!(
+            remaining.is_empty(),
+            "strong explicit references must clear the errors: {remaining:?}"
+        );
+
+        // A malformed or wrong-size webhook RSA key fails closed with a dedicated code.
+        let mut bad = secrets.clone();
+        bad.insert(
+            "fake_rails_webhook_rsa_private_key".to_owned(),
+            "base64:AAAA".to_owned(),
+        );
+        let invalid = validate_secrets(&config, &bad);
+        assert!(
+            invalid
+                .iter()
+                .any(|problem| problem.code == codes::FAKE_RAILS_WEBHOOK_RSA_KEY_INVALID),
+            "{invalid:?}"
+        );
     }
 
     #[test]

@@ -495,10 +495,24 @@ fn is_private_host(host: &str) -> bool {
 }
 
 fn encode_path_segment(value: &Value) -> Result<String, EngineError> {
+    if value.is_null() {
+        return Err(EngineError::new(
+            400,
+            codes::MISSING_URL_PARAMETER,
+            "URL path parameter is missing",
+        ));
+    }
     let text = value
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| stringify_value(value));
+    if text.trim().is_empty() {
+        return Err(EngineError::new(
+            400,
+            codes::MISSING_URL_PARAMETER,
+            "URL path parameter is empty",
+        ));
+    }
     assert_no_control_characters(&text, "path parameter")?;
     if text.contains('/') || text.contains('\\') {
         return Err(path_error(
@@ -515,6 +529,13 @@ fn substitute_path_parameters(
 ) -> Result<String, EngineError> {
     let mut encoded = BTreeMap::new();
     for (key, value) in parameters {
+        if value.is_null() {
+            return Err(EngineError::new(
+                400,
+                codes::MISSING_URL_PARAMETER,
+                format!("URL parameter '{key}' is missing"),
+            ));
+        }
         encoded.insert(key.clone(), encode_path_segment(value)?);
     }
     let rendered = render_template_with(template, |key| match encoded.get(key) {

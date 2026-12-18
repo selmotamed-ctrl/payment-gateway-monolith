@@ -78,7 +78,7 @@ use pg_flow_engine::ports::{
     Attempt, CallbackVerification, CallbackVerifier, CredentialResolver, EgressError, EgressPort,
     EgressRequest, EgressResponse,
 };
-use pg_flow_engine::step::{StepExecutor, StepExecutorOptions};
+use pg_flow_engine::step::StepExecutor;
 use pg_flow_engine::EngineError;
 use pg_http::limits::RAW_CHECKOUT_INBOUND;
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy};
@@ -272,16 +272,13 @@ async fn process_inbound(
     let event_id = Uuid::now_v7();
     let pending_dedupe_key = pending_dedupe_key(&channel.id, &Uuid::new_v4().to_string());
 
-    // Async ingestion fast-path (`E-F09`): when `x-pg-ack-mode: async` is set or feature flag
-    // `async_inbound_v2` is enabled, queue raw bytes in `inbound_events_v2` and return 202 Accepted.
-    let async_header = headers
-        .get("x-pg-ack-mode")
-        .is_some_and(|v| v.eq_ignore_ascii_case("async"));
-    let async_flag_enabled: bool = if async_header {
-        true
-    } else {
-        super::feature_enabled(pool, "async_inbound_v2", environment, None, false).await
-    };
+    // Async ingestion fast-path (`E-F09`): queue raw bytes in `inbound_events_v2` and return 202
+    // Accepted only while the runtime `async_inbound_v2` drain policy is enabled. A caller-supplied
+    // `x-pg-ack-mode: async` header may request async ack, but it must never bypass a disabled
+    // drain (an accepted-but-never-drained event would be silently stranded); when the flag is off
+    // the callback falls through to the synchronous verified path.
+    let async_flag_enabled: bool =
+        super::feature_enabled(pool, "async_inbound_v2", environment, None, false).await;
     if async_flag_enabled {
         let mut headers_map = serde_json::Map::new();
         for (k, v) in &headers {
@@ -339,6 +336,7 @@ async fn process_inbound(
                 &headers,
                 raw_body.len(),
                 channel.signature_header.as_deref(),
+                channel.timestamp_selector.as_deref(),
             ),
             source_ip: &source_ip,
             dedupe_key: &pending_dedupe_key,
@@ -376,10 +374,13 @@ async fn process_inbound(
 
     let correlation = extract_correlation(raw_body, channel.correlation_selector.as_deref());
     let attempt_id = match correlation.as_deref() {
-        Some(correlation) => find_attempt(pool, correlation)
+        Some(correlation) => match find_attempt(pool, &channel, correlation)
             .await
             .map_err(database_error)?
-            .map(|attempt| attempt.id),
+        {
+            AttemptLookup::Found(attempt) => Some(attempt.id),
+            AttemptLookup::NotFound | AttemptLookup::Ambiguous => None,
+        },
         None => None,
     };
     if let Some(attempt_id) = attempt_id {
@@ -404,10 +405,13 @@ async fn process_inbound(
             // nor the ack body changes: both keep the TS JSON-only correlation.
             let payload = parse_payload(raw_body, &channel.body_format);
             match read_selector(&payload, channel.correlation_selector.as_deref()) {
-                Some(correlation) => find_attempt(pool, &correlation)
+                Some(correlation) => match find_attempt(pool, &channel, &correlation)
                     .await
                     .map_err(database_error)?
-                    .map(|attempt| attempt.id),
+                {
+                    AttemptLookup::Found(attempt) => Some(attempt.id),
+                    AttemptLookup::NotFound | AttemptLookup::Ambiguous => None,
+                },
                 None => None,
             }
         }
@@ -430,22 +434,30 @@ async fn process_inbound(
 
     let mut verified = false;
     let mut verification_error: Option<String> = None;
-    let processing_result;
+    let processing_result: String;
     let mut retry_later = false;
-    match engine
-        .verify_callback(path_token, &json!({ "environment": environment }))
-        .await
-    {
-        Ok(result) => {
-            verified = true;
-            processing_result = result.status.as_str().to_owned();
-        }
+    match engine {
         Err(error) => {
             let outcome = inbound_route_failure_outcome(&error);
             verification_error = Some(outcome.verification_error);
             processing_result = outcome.processing_result.to_owned();
             retry_later = outcome.retry_later;
         }
+        Ok(engine) => match engine
+            .verify_callback(path_token, &json!({ "environment": environment }))
+            .await
+        {
+            Ok(result) => {
+                verified = true;
+                processing_result = result.status.as_str().to_owned();
+            }
+            Err(error) => {
+                let outcome = inbound_route_failure_outcome(&error);
+                verification_error = Some(outcome.verification_error);
+                processing_result = outcome.processing_result.to_owned();
+                retry_later = outcome.retry_later;
+            }
+        },
     }
 
     if !verified && owns_canonical_key {
@@ -570,6 +582,7 @@ fn expect_event_updated(affected: u64) -> Result<(), ApiError> {
 
 const LOAD_CHANNEL_SQL: &str = "SELECT cc.id,
        cc.gateway_version_id,
+       cc.route_id,
        gv.gateway_id,
        cc.verify_method::text AS verify_method,
        cc.signature_header,
@@ -600,6 +613,7 @@ const LOAD_CHANNEL_SQL: &str = "SELECT cc.id,
 struct ChannelDbRow {
     id: Uuid,
     gateway_version_id: Uuid,
+    route_id: Option<Uuid>,
     gateway_id: Uuid,
     verify_method: String,
     signature_header: Option<String>,
@@ -629,6 +643,7 @@ struct InboundChannel {
     id: Uuid,
     gateway_id: Uuid,
     gateway_version_id: Uuid,
+    route_id: Option<Uuid>,
     verify_method: String,
     signature_header: Option<String>,
     timestamp_selector: Option<String>,
@@ -682,6 +697,7 @@ fn into_channel(row: ChannelDbRow) -> InboundChannel {
     let ChannelDbRow {
         id,
         gateway_version_id,
+        route_id,
         gateway_id,
         verify_method,
         signature_header,
@@ -719,6 +735,7 @@ fn into_channel(row: ChannelDbRow) -> InboundChannel {
         id,
         gateway_id,
         gateway_version_id,
+        route_id,
         verify_method,
         signature_header,
         timestamp_selector,
@@ -766,30 +783,83 @@ async fn environment_bound(
 }
 
 /// `payment_attempts.findFirst({OR: [reference, providerReference, networkReference,
-/// gatewayReference]})`.
+/// gatewayReference]})`, scoped to the callback channel's gateway/version/route/provider
+/// classification.
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct AttemptRefRow {
     id: Uuid,
     env: String,
     credential_set_id: Option<Uuid>,
+    match_priority: i32,
 }
 
+#[derive(Debug, Clone)]
+enum AttemptLookup {
+    Found(AttemptRefRow),
+    NotFound,
+    Ambiguous,
+}
+
+/// Correlates a callback reference to one attempt inside the channel binding.
+///
+/// Scoping rules (CORE-A-05/A14):
+/// - the attempt's pinned `gateway_version_id` must be the channel's version and belong to the
+///   channel's gateway;
+/// - the attempt's pinned route must belong to that same gateway;
+/// - the attempt provider classification snapshot must equal the gateway classification;
+/// - when several attempts match, the most specific reference column wins deterministically
+///   (`reference`, then `provider_reference`, `network_reference`, `gateway_reference`, newest
+///   first); two attempts tying at the same priority are rejected as ambiguous instead of guessing.
 async fn find_attempt(
     pool: &PgPool,
+    channel: &InboundChannel,
     correlation: &str,
-) -> Result<Option<AttemptRefRow>, sqlx::Error> {
-    sqlx::query_as::<_, AttemptRefRow>(
-        "SELECT id, env::text AS env, credential_set_id
-           FROM payment_attempts
-          WHERE reference = $1
-             OR provider_reference = $1
-             OR network_reference = $1
-             OR gateway_reference = $1
-          LIMIT 1",
+) -> Result<AttemptLookup, sqlx::Error> {
+    let rows = sqlx::query_as::<_, AttemptRefRow>(
+        "SELECT a.id,
+                a.env::text AS env,
+                a.credential_set_id,
+                CASE
+                  WHEN a.reference = $1 THEN 0
+                  WHEN a.provider_reference = $1 THEN 1
+                  WHEN a.network_reference = $1 THEN 2
+                  WHEN a.gateway_reference = $1 THEN 3
+                  ELSE 4
+                END AS match_priority
+           FROM payment_attempts a
+           JOIN gateway_versions gv ON gv.id = a.gateway_version_id
+           JOIN gateways g ON g.id = gv.gateway_id
+           JOIN rail_routes rr ON rr.id = a.route_id
+          WHERE a.gateway_version_id = $2
+            AND gv.gateway_id = $3
+            AND g.id = $3
+            AND rr.gateway_id = $3
+            AND ($4::uuid IS NULL OR a.route_id = $4)
+            AND rr.provider_source = a.provider_source
+            AND rr.provider_environment = a.provider_environment
+            AND a.provider_source = g.provider_source
+            AND a.provider_environment = g.provider_environment
+            AND (a.reference = $1
+                 OR a.provider_reference = $1
+                 OR a.network_reference = $1
+                 OR a.gateway_reference = $1)
+          ORDER BY match_priority ASC, a.created_at DESC, a.id DESC
+          LIMIT 2",
     )
     .bind(correlation)
-    .fetch_optional(pool)
-    .await
+    .bind(channel.gateway_version_id)
+    .bind(channel.gateway_id)
+    .bind(channel.route_id)
+    .fetch_all(pool)
+    .await?;
+    match rows.as_slice() {
+        [] => Ok(AttemptLookup::NotFound),
+        [only] => Ok(AttemptLookup::Found(only.clone())),
+        [first, second] if first.match_priority == second.match_priority => {
+            Ok(AttemptLookup::Ambiguous)
+        }
+        [first, ..] => Ok(AttemptLookup::Found(first.clone())),
+    }
 }
 
 async fn verified_event_exists(
@@ -956,6 +1026,7 @@ fn stored_headers_json(
     headers: &BTreeMap<String, String>,
     content_length: usize,
     signature_header: Option<&str>,
+    timestamp_selector: Option<&str>,
 ) -> Value {
     let mut stored = Map::new();
     stored.insert(
@@ -970,14 +1041,18 @@ fn stored_headers_json(
         .iter()
         .map(|name| (*name).to_owned())
         .collect();
-    if let Some(name) = signature_header {
-        let key = name.to_ascii_lowercase();
-        if !names.contains(&key) {
+    for configured in [signature_header, timestamp_selector].into_iter().flatten() {
+        let key = configured.trim().to_ascii_lowercase();
+        if !key.is_empty() && !names.contains(&key) {
             names.push(key);
         }
     }
     for name in names {
-        if let Some(value) = headers.get(&name) {
+        let value = headers
+            .get(&name)
+            .map(String::as_str)
+            .or_else(|| header_value_ci(headers, &name));
+        if let Some(value) = value {
             stored.insert(name, Value::String(take_chars(value, 1024)));
         }
     }
@@ -1025,12 +1100,20 @@ impl InboundCallbackVerifier {
             channel.verify_method != "IP_ONLY" && channel.verify_method != "NONE_PLUS_INQUIRY";
         let tolerance = channel.timestamp_tolerance_sec;
         let canonicalization = channel.canonicalization_mode();
-        let timestamp = read_timestamp(
+        let timestamp_parts = read_timestamp_parts(
             &payload,
             &request.headers,
             &channel,
             canonicalization.as_str(),
         );
+        let timestamp = timestamp_parts.as_ref().map(|parts| parts.millis);
+        let timestamp_required = keyed_method
+            && tolerance > 0
+            && (channel
+                .timestamp_selector
+                .as_deref()
+                .is_some_and(|selector| !selector.trim().is_empty())
+                || canonicalization != "SORTED_KEY_VALUE_AMP");
         if let Some(timestamp) = timestamp {
             if tolerance > 0 {
                 let drift_seconds = (now_millis() - timestamp).abs() / 1000.0;
@@ -1040,8 +1123,10 @@ impl InboundCallbackVerifier {
                     ));
                 }
             }
-        } else if keyed_method && tolerance > 0 {
-            // A replay window is configured but no SIGNED timestamp is available: fail closed.
+        } else if timestamp_required {
+            // A replay window is configured but no timestamp is available: fail closed. Seeded
+            // SORTED_KEY_VALUE_AMP profiles without a configured timestamp header are the
+            // documented exception (their manifest carries no timestamp source).
             return Ok(CallbackVerification::rejected("INBOUND_TIMESTAMP_MISSING"));
         }
 
@@ -1051,16 +1136,30 @@ impl InboundCallbackVerifier {
                 "INBOUND_CORRELATION_MISSING",
             ));
         };
-        let Some(attempt) = find_attempt(&self.pool, &correlation)
+        let attempt = match find_attempt(&self.pool, &channel, &correlation)
             .await
             .map_err(|error| verifier_db_error(&error))?
-        else {
-            return Ok(CallbackVerification::rejected("INBOUND_ATTEMPT_UNKNOWN"));
+        {
+            AttemptLookup::Found(attempt) => attempt,
+            AttemptLookup::NotFound => {
+                return Ok(CallbackVerification::rejected("INBOUND_ATTEMPT_UNKNOWN"))
+            }
+            AttemptLookup::Ambiguous => {
+                return Ok(CallbackVerification::rejected("INBOUND_ATTEMPT_AMBIGUOUS"))
+            }
         };
         if attempt.env != request.environment {
             return Ok(CallbackVerification::rejected(
                 "INBOUND_ENVIRONMENT_MISMATCH",
             ));
+        }
+        // The attempt's pinned credential set must belong to the channel's gateway and plane
+        // before any IP-only / inquiry-only path can finalize it.
+        if let Some(reason) = self
+            .validate_attempt_credential_binding(&channel, &attempt)
+            .await?
+        {
+            return Ok(CallbackVerification::rejected(reason));
         }
 
         if channel.verify_method == "IP_ONLY" {
@@ -1091,19 +1190,26 @@ impl InboundCallbackVerifier {
             .as_ref()
             .and_then(|profile| profile.secret_key_ref.as_deref())
             .filter(|value| !value.is_empty());
-        let resolved = self
-            .resolve_secrets(attempt.credential_set_id, secret_key_ref)
-            .await?;
+        let resolved = match self
+            .resolve_bound_secrets(&channel, &attempt, secret_key_ref)
+            .await?
+        {
+            Ok(resolved) => resolved,
+            Err(reason) => return Ok(CallbackVerification::rejected(reason)),
+        };
         if resolved.entries.is_empty() {
             return Ok(CallbackVerification::rejected("INBOUND_CREDENTIAL_MISSING"));
         }
         let verified = resolved.entries.iter().any(|secret| {
-            verify_with_secret(
+            verify_with_secret_at(
                 channel.profile.as_ref(),
                 secret,
                 &payload,
                 &request.raw_body,
                 timestamp,
+                timestamp_parts
+                    .as_ref()
+                    .map(|parts| parts.signed_text.as_str()),
                 &signature,
             )
         });
@@ -1145,71 +1251,153 @@ impl InboundCallbackVerifier {
         })
     }
 
-    /// `resolveSecrets(attempt.credentialSetId, secretKeyRef)`.
-    async fn resolve_secrets(
+    /// Validates that the attempt's credential set belongs to the channel gateway/environment.
+    async fn validate_attempt_credential_binding(
         &self,
-        credential_set_id: Option<Uuid>,
-        secret_key_ref: Option<&str>,
-    ) -> Result<ResolvedSecrets, EngineError> {
-        let Some(credential_set_id) = credential_set_id else {
-            return Ok(ResolvedSecrets::default());
+        channel: &InboundChannel,
+        attempt: &AttemptRefRow,
+    ) -> Result<Option<&'static str>, EngineError> {
+        let Some(credential_set_id) = attempt.credential_set_id else {
+            return Ok(Some("INBOUND_CREDENTIAL_MISSING"));
         };
-        let row = sqlx::query_as::<_, CredentialSetRow>(
-            "SELECT entries_ciphertext, owner_type::text AS owner_type
-               FROM credential_sets
-              WHERE id = $1",
+        let row = sqlx::query_as::<_, CredentialBindingRow>(
+            "SELECT gateway_id, env::text AS env FROM credential_sets WHERE id = $1",
         )
         .bind(credential_set_id)
         .fetch_optional(&self.pool)
         .await
         .map_err(|error| verifier_db_error(&error))?;
         let Some(row) = row else {
-            return Ok(ResolvedSecrets::default());
+            return Ok(Some("INBOUND_CREDENTIAL_MISSING"));
         };
-        let entries = match row.entries_ciphertext {
-            Value::Array(entries) => entries,
-            _ => Vec::new(),
-        };
-        let mut resolved = ResolvedSecrets {
-            entries: Vec::new(),
-            merchant_owned: row.owner_type == "MERCHANT",
-        };
-        for entry in entries {
-            let Value::Object(entry) = entry else {
-                continue;
-            };
-            let Some(key) = entry.get("key").and_then(Value::as_str) else {
-                continue;
-            };
-            if secret_key_ref.is_some_and(|wanted| key != wanted) {
-                continue;
-            }
-            let Some(value) = entry.get("value").and_then(Value::as_str) else {
-                continue;
-            };
-            let is_secret = entry
-                .get("isSecret")
-                .or_else(|| entry.get("is_secret"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let plaintext = if is_secret {
-                match self.vault.open_with(value, CREDENTIAL_SET_KEY) {
-                    Ok(plaintext) => plaintext,
-                    // A credential the vault cannot open never verifies a callback.
-                    Err(_) => continue,
-                }
-            } else {
-                value.to_owned()
-            };
-            resolved.entries.push(plaintext);
+        if row.gateway_id != channel.gateway_id
+            || !row.env.eq_ignore_ascii_case(&channel.execution_plane)
+        {
+            return Ok(Some("INBOUND_CREDENTIAL_BINDING_MISMATCH"));
         }
-        Ok(resolved)
+        if let Some(route_id) = channel.route_id {
+            let route: Option<(Uuid, Uuid)> = sqlx::query_as(
+                "SELECT gateway_id, credential_set_id FROM rail_routes WHERE id = $1",
+            )
+            .bind(route_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| verifier_db_error(&error))?;
+            let Some((route_gateway_id, _)) = route else {
+                return Ok(Some("INBOUND_ROUTE_MISSING"));
+            };
+            if route_gateway_id != channel.gateway_id {
+                return Ok(Some("INBOUND_ROUTE_GATEWAY_MISMATCH"));
+            }
+        }
+        Ok(None)
     }
+
+    /// Resolves verification secrets from the channel-bound credential sets: the channel route's
+    /// credential set (when the channel names a route) and the attempt's pinned set. Every set
+    /// must belong to the channel's gateway and plane; a cross-gateway credential set is rejected.
+    async fn resolve_bound_secrets(
+        &self,
+        channel: &InboundChannel,
+        attempt: &AttemptRefRow,
+        secret_key_ref: Option<&str>,
+    ) -> Result<Result<ResolvedSecrets, &'static str>, EngineError> {
+        let Some(attempt_credential_set_id) = attempt.credential_set_id else {
+            return Ok(Err("INBOUND_CREDENTIAL_MISSING"));
+        };
+        let mut candidate_ids = vec![attempt_credential_set_id];
+        if let Some(route_id) = channel.route_id {
+            let route: Option<(Uuid, Uuid)> = sqlx::query_as(
+                "SELECT gateway_id, credential_set_id FROM rail_routes WHERE id = $1",
+            )
+            .bind(route_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| verifier_db_error(&error))?;
+            let Some((route_gateway_id, route_credential_set_id)) = route else {
+                return Ok(Err("INBOUND_ROUTE_MISSING"));
+            };
+            if route_gateway_id != channel.gateway_id {
+                return Ok(Err("INBOUND_ROUTE_GATEWAY_MISMATCH"));
+            }
+            if route_credential_set_id != attempt_credential_set_id {
+                candidate_ids.push(route_credential_set_id);
+            }
+        }
+        let mut resolved = ResolvedSecrets::default();
+        for credential_set_id in candidate_ids {
+            let row = sqlx::query_as::<_, CredentialSetRow>(
+                "SELECT gateway_id, env::text AS env, entries_ciphertext,
+                        owner_type::text AS owner_type
+                   FROM credential_sets
+                  WHERE id = $1",
+            )
+            .bind(credential_set_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| verifier_db_error(&error))?;
+            let Some(row) = row else {
+                return Ok(Err("INBOUND_CREDENTIAL_MISSING"));
+            };
+            if row.gateway_id != channel.gateway_id
+                || !row.env.eq_ignore_ascii_case(&channel.execution_plane)
+            {
+                return Ok(Err("INBOUND_CREDENTIAL_BINDING_MISMATCH"));
+            }
+            let entries = match row.entries_ciphertext {
+                Value::Array(entries) => entries,
+                _ => Vec::new(),
+            };
+            if row.owner_type == "MERCHANT" {
+                resolved.merchant_owned = true;
+            }
+            for entry in entries {
+                let Value::Object(entry) = entry else {
+                    continue;
+                };
+                let Some(key) = entry.get("key").and_then(Value::as_str) else {
+                    continue;
+                };
+                if secret_key_ref.is_some_and(|wanted| !secret_key_matches(key, wanted)) {
+                    continue;
+                }
+                let Some(value) = entry.get("value").and_then(Value::as_str) else {
+                    continue;
+                };
+                let is_secret = entry
+                    .get("isSecret")
+                    .or_else(|| entry.get("is_secret"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let plaintext = if is_secret {
+                    match self.vault.open_with(value, CREDENTIAL_SET_KEY) {
+                        Ok(plaintext) => plaintext,
+                        // A credential the vault cannot open never verifies a callback.
+                        Err(_) => continue,
+                    }
+                } else {
+                    value.to_owned()
+                };
+                if !resolved.entries.contains(&plaintext) {
+                    resolved.entries.push(plaintext);
+                }
+            }
+        }
+        Ok(Ok(resolved))
+    }
+}
+
+#[derive(Clone, sqlx::FromRow)]
+struct CredentialBindingRow {
+    gateway_id: Uuid,
+    env: String,
 }
 
 /// Deliberately not `Debug`: the value is encrypted credential material.
 #[derive(Clone, sqlx::FromRow)]
 struct CredentialSetRow {
+    gateway_id: Uuid,
+    env: String,
     entries_ciphertext: Value,
     owner_type: String,
 }
@@ -1219,6 +1407,34 @@ struct CredentialSetRow {
 struct ResolvedSecrets {
     entries: Vec<String>,
     merchant_owned: bool,
+}
+
+/// Normalizes a credential key reference (`CREDENTIAL.webhook_secret`) or a credential entry key
+/// (`webhook_secret`, `webhookSecret`, `PublicKey`, ...) so manifest-style references match the
+/// runtime entry keys case- and underscore-insensitively.
+fn normalize_secret_key(value: &str) -> String {
+    const PREFIX: &str = "CREDENTIAL.";
+    let trimmed = value.trim();
+    let without_prefix = if trimmed
+        .as_bytes()
+        .get(..PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PREFIX.as_bytes()))
+    {
+        &trimmed[PREFIX.len()..]
+    } else {
+        trimmed
+    };
+    let mut normalized = String::with_capacity(without_prefix.len());
+    for character in without_prefix.chars() {
+        if character.is_ascii_alphanumeric() {
+            normalized.push(character.to_ascii_lowercase());
+        }
+    }
+    normalized
+}
+
+fn secret_key_matches(entry_key: &str, wanted_ref: &str) -> bool {
+    entry_key == wanted_ref || normalize_secret_key(entry_key) == normalize_secret_key(wanted_ref)
 }
 
 fn verified_inquiry_only(attempt_id: Uuid, reason: &str) -> CallbackVerification {
@@ -1271,12 +1487,36 @@ fn verifier_db_error(error: &sqlx::Error) -> EngineError {
 // ---------------------------------------------------------------------------------------------
 
 /// `verifyWithSecret`: only keyed (HMAC) or asymmetric (RSA) methods may verify a callback.
+#[cfg_attr(not(test), allow(dead_code))]
 fn verify_with_secret(
     profile: Option<&CryptoProfile>,
     secret_value: &str,
     payload: &Value,
     raw_body: &[u8],
     timestamp: Option<f64>,
+    signature: &str,
+) -> bool {
+    let signed_timestamp = timestamp.map(js_number_to_string);
+    verify_with_secret_at(
+        profile,
+        secret_value,
+        payload,
+        raw_body,
+        timestamp,
+        signed_timestamp.as_deref(),
+        signature,
+    )
+}
+
+/// Same as [`verify_with_secret`], with the exact timestamp text the signer covered (webhook
+/// headers are unix seconds while freshness math works in milliseconds).
+fn verify_with_secret_at(
+    profile: Option<&CryptoProfile>,
+    secret_value: &str,
+    payload: &Value,
+    raw_body: &[u8],
+    timestamp: Option<f64>,
+    signed_timestamp: Option<&str>,
     signature: &str,
 ) -> bool {
     let algorithm = profile
@@ -1286,7 +1526,9 @@ fn verify_with_secret(
     if !matches!(algorithm, "HMAC_SHA256" | "HMAC_SHA512" | "RSA_SHA256") {
         return false;
     }
-    let Some(canonical) = canonical_string(profile, payload, raw_body, timestamp) else {
+    let Some(canonical) =
+        canonical_string_at(profile, payload, raw_body, timestamp, signed_timestamp)
+    else {
         return false;
     };
     let output = output_encoding(profile);
@@ -1317,23 +1559,44 @@ fn verify_with_secret(
 }
 
 /// `canonicalString`: the signer's canonicalisation, including the template and field filters.
+#[cfg_attr(not(test), allow(dead_code))]
 fn canonical_string(
     profile: Option<&CryptoProfile>,
     payload: &Value,
     raw_body: &[u8],
     timestamp: Option<f64>,
 ) -> Option<String> {
+    let signed_timestamp = timestamp.map(js_number_to_string);
+    canonical_string_at(
+        profile,
+        payload,
+        raw_body,
+        timestamp,
+        signed_timestamp.as_deref(),
+    )
+}
+
+fn canonical_string_at(
+    profile: Option<&CryptoProfile>,
+    payload: &Value,
+    raw_body: &[u8],
+    timestamp: Option<f64>,
+    signed_timestamp: Option<&str>,
+) -> Option<String> {
     let mode = profile
         .map(|profile| profile.canonicalization_mode.as_str())
         .and_then(CanonicalizationMode::parse)
         .unwrap_or(CanonicalizationMode::RawBody);
+    let signed_timestamp = signed_timestamp
+        .map(str::to_owned)
+        .or_else(|| timestamp.map(js_number_to_string));
     let input = CanonicalizationInput {
         fields: match payload {
             Value::Object(fields) => fields.clone(),
             _ => Map::new(),
         },
         raw_body: Some(raw_body.to_vec()),
-        timestamp: timestamp.map(js_number_to_string),
+        timestamp: signed_timestamp,
         included_fields: profile.and_then(|profile| string_list(profile.included_fields.as_ref())),
         excluded_fields: profile.and_then(|profile| string_list(profile.excluded_fields.as_ref())),
         template_string: profile.and_then(|profile| profile.template_string.clone()),
@@ -1521,33 +1784,86 @@ fn read_signature(
     None
 }
 
-/// `readTimestamp`: only a SIGNED timestamp may drive freshness.
+/// Case-insensitive header lookup for verifier headers.
+fn header_value_ci<'a>(headers: &'a BTreeMap<String, String>, name: &str) -> Option<&'a str> {
+    headers
+        .get(name)
+        .or_else(|| {
+            headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value)
+        })
+        .map(String::as_str)
+}
+
+struct ParsedTimestamp {
+    /// Milliseconds since the Unix epoch, used for the replay window.
+    millis: f64,
+    /// Exact timestamp token covered by the signature (`TIMESTAMP_DOT_RAW_BODY`).
+    signed_text: String,
+}
+
+/// `readTimestamp`: reads the signed timestamp field or the channel's configured timestamp header
+/// (case-insensitively) plus the legacy common-header fallback.
+fn read_timestamp_parts(
+    payload: &Value,
+    headers: &BTreeMap<String, String>,
+    channel: &InboundChannel,
+    canonicalization: &str,
+) -> Option<ParsedTimestamp> {
+    let selector = channel
+        .timestamp_selector
+        .as_deref()
+        .map(str::trim)
+        .filter(|selector| !selector.is_empty());
+    let from_payload = read_selector(payload, selector);
+    let from_selector_header = if from_payload.is_none() {
+        selector
+            .and_then(|name| header_value_ci(headers, name))
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    } else {
+        None
+    };
+    let from_common_header = if canonicalization == "TIMESTAMP_DOT_RAW_BODY" {
+        header_value_ci(headers, "x-timestamp")
+            .or_else(|| header_value_ci(headers, "x-gateway-timestamp"))
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    } else {
+        None
+    };
+    let raw = from_payload
+        .or(from_selector_header)
+        .or(from_common_header)?;
+    let signed_text = raw.trim().to_owned();
+    if let Some(numeric) = js_number(&raw) {
+        if numeric.is_finite() {
+            return Some(ParsedTimestamp {
+                millis: if numeric > 1_000_000_000_000.0 {
+                    numeric
+                } else {
+                    numeric * 1000.0
+                },
+                signed_text,
+            });
+        }
+    }
+    parse_js_date(&raw).map(|millis| ParsedTimestamp {
+        millis: millis as f64,
+        signed_text,
+    })
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn read_timestamp(
     payload: &Value,
     headers: &BTreeMap<String, String>,
     channel: &InboundChannel,
     canonicalization: &str,
 ) -> Option<f64> {
-    let from_payload = read_selector(payload, channel.timestamp_selector.as_deref());
-    let header_value = if canonicalization == "TIMESTAMP_DOT_RAW_BODY" {
-        headers
-            .get("x-timestamp")
-            .or_else(|| headers.get("x-gateway-timestamp"))
-            .cloned()
-    } else {
-        None
-    };
-    let raw = from_payload.or(header_value)?;
-    if let Some(numeric) = js_number(&raw) {
-        if numeric.is_finite() {
-            return Some(if numeric > 1_000_000_000_000.0 {
-                numeric
-            } else {
-                numeric * 1000.0
-            });
-        }
-    }
-    parse_js_date(&raw).map(|millis| millis as f64)
+    read_timestamp_parts(payload, headers, channel, canonicalization).map(|parts| parts.millis)
 }
 
 fn now_millis() -> f64 {
@@ -1572,15 +1888,28 @@ fn parse_js_date(raw: &str) -> Option<i64> {
     None
 }
 
-/// `isIpAllowed` + `ipInCidr` (IPv4 CIDRs, exact entries).
+/// `isIpAllowed` + CIDR matching for IPv4 and IPv6 (exact entries and `network/prefix`).
 fn ip_allowed(source_ip: &str, allowlist: Option<&Value>) -> bool {
     let entries = allowlist_entries(allowlist);
     if entries.is_empty() {
         return true;
     }
-    entries
-        .iter()
-        .any(|entry| entry == source_ip || cidr_contains(source_ip, entry))
+    let source = normalize_ip_text(source_ip);
+    entries.iter().any(|entry| {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            return false;
+        }
+        if entry == source_ip.trim() {
+            return true;
+        }
+        if let (Some(source_addr), Ok(entry_addr)) = (source, entry.parse::<std::net::IpAddr>()) {
+            if normalize_ip(entry_addr) == source_addr {
+                return true;
+            }
+        }
+        cidr_contains(source, entry)
+    })
 }
 
 fn allowlist_entries(allowlist: Option<&Value>) -> Vec<String> {
@@ -1594,49 +1923,66 @@ fn allowlist_entries(allowlist: Option<&Value>) -> Vec<String> {
     }
 }
 
-fn cidr_contains(source_ip: &str, entry: &str) -> bool {
-    if !entry.contains('/') {
-        return false;
+fn normalize_ip(address: std::net::IpAddr) -> std::net::IpAddr {
+    match address {
+        std::net::IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(std::net::IpAddr::V4)
+            .unwrap_or(std::net::IpAddr::V6(v6)),
+        other => other,
     }
-    let mut segments = entry.split('/');
-    let network = segments.next().unwrap_or_default();
-    // `Number(segments[1] ?? "0")`; a non-finite value is not a CIDR.
-    let Some(bits) = segments.next().map_or(Some(0.0), js_number) else {
-        return false;
-    };
-    let (Some(source), Some(network)) = (ipv4_to_u32(source_ip), ipv4_to_u32(network)) else {
-        return false;
-    };
-    if bits <= 0.0 {
-        return true;
-    }
-    if bits > 32.0 {
-        return false;
-    }
-    // JavaScript shifts convert the count with ToUint32 and then use it modulo 32.
-    let shift = ((32.0 - bits) as u32) % 32;
-    let mask = if shift == 0 {
-        u32::MAX
-    } else {
-        u32::MAX << shift
-    };
-    (source & mask) == (network & mask)
 }
 
-fn ipv4_to_u32(value: &str) -> Option<u32> {
-    let mut octets = value.split('.');
-    let mut result: u32 = 0;
-    for _ in 0..4 {
-        let octet = js_number(octets.next()?)?;
-        if !is_integral_float(octet) || !(0.0..=255.0).contains(&octet) {
-            return None;
+fn normalize_ip_text(value: &str) -> Option<std::net::IpAddr> {
+    value
+        .trim()
+        .trim_matches(['[', ']'])
+        .parse::<std::net::IpAddr>()
+        .ok()
+        .map(normalize_ip)
+}
+
+fn cidr_contains(source: Option<std::net::IpAddr>, entry: &str) -> bool {
+    let Some((network_text, prefix_text)) = entry.split_once('/') else {
+        return false;
+    };
+    let Ok(prefix) = prefix_text.trim().parse::<u32>() else {
+        return false;
+    };
+    let Ok(network_addr) = network_text
+        .trim()
+        .trim_matches(['[', ']'])
+        .parse::<std::net::IpAddr>()
+    else {
+        return false;
+    };
+    let network = normalize_ip(network_addr);
+    let Some(source) = source else {
+        return false;
+    };
+    match (source, network) {
+        (std::net::IpAddr::V4(source), std::net::IpAddr::V4(network)) => {
+            if prefix > 32 {
+                return false;
+            }
+            if prefix == 0 {
+                return true;
+            }
+            let mask = u32::MAX << (32 - prefix);
+            (u32::from(source) & mask) == (u32::from(network) & mask)
         }
-        result = result * 256 + octet as u32;
+        (std::net::IpAddr::V6(source), std::net::IpAddr::V6(network)) => {
+            if prefix > 128 {
+                return false;
+            }
+            if prefix == 0 {
+                return true;
+            }
+            let mask = u128::MAX << (128 - prefix);
+            (u128::from(source) & mask) == (u128::from(network) & mask)
+        }
+        _ => false,
     }
-    if octets.next().is_some() {
-        return None;
-    }
-    Some(result)
 }
 
 /// A finite float with no fractional part (`10.0` and `-0.0` are integral).
@@ -1962,9 +2308,11 @@ async fn build_engine(
     checkout: &CheckoutPorts,
     attempt: Option<&Attempt>,
     verifier: Arc<InboundCallbackVerifier>,
-) -> RailEngine {
+) -> Result<RailEngine, EngineError> {
     let mut egress: Arc<dyn EgressPort> = Arc::new(UnavailableEgress);
     let mut credentials: Option<Arc<dyn CredentialResolver>> = None;
+    let mut executor_options = None;
+    let mut outbound_policy = None;
     if let Some(attempt) = attempt {
         match checkout.egress.bind(attempt).await {
             Ok(bound) => {
@@ -1983,17 +2331,26 @@ async fn build_engine(
                 );
             }
         }
+        let identity = super::service::attempt_provider_identity(&checkout.pool, &attempt.id)
+            .await
+            .map_err(|error| {
+                EngineError::with_code(
+                    error.status,
+                    "PROVIDER_IDENTITY_UNAVAILABLE",
+                    format!("{}: {}", error.code, error.message),
+                )
+            })?;
+        executor_options = Some(checkout.step_executor_options());
+        outbound_policy = Some(checkout.outbound_policy(&identity));
     }
     let callback_verifier: Arc<dyn CallbackVerifier> = verifier;
-    let (provider_source, provider_environment) = match attempt {
-        Some(attempt) => {
-            super::service::attempt_provider_identity(&checkout.pool, &attempt.id).await
-        }
-        None => (None, None),
-    };
     let executor = StepExecutor::new(egress, checkout.clock.clone(), checkout.rng.clone())
-        .with_options(executor_options(provider_source, provider_environment));
-    RailEngine::new(RailEngineOptions {
+        .with_options(executor_options.unwrap_or_default());
+    let executor = match outbound_policy {
+        Some(policy) => executor.with_outbound_policy(policy),
+        None => executor,
+    };
+    Ok(RailEngine::new(RailEngineOptions {
         store: checkout.store.clone(),
         slots: checkout.slots.clone(),
         flow: checkout.flow.clone(),
@@ -2013,7 +2370,7 @@ async fn build_engine(
             "pan".to_owned(),
             "card_number".to_owned(),
         ],
-    })
+    }))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2090,7 +2447,26 @@ pub(crate) async fn retry_stored_inbound(
             environment: event.environment.clone(),
         }),
     });
-    let engine = build_engine(checkout, attempt.as_ref(), verifier).await;
+    let engine = match build_engine(checkout, attempt.as_ref(), verifier).await {
+        Ok(engine) => engine,
+        Err(error) => {
+            let outcome = inbound_route_failure_outcome(&error);
+            let _ = sqlx::query(
+                "UPDATE inbound_events
+                    SET verified = false, verification_error = $2, updated_at = now()
+                  WHERE id = $1::uuid",
+            )
+            .bind(event.event_id)
+            .bind(&outcome.verification_error)
+            .execute(pool)
+            .await;
+            return if outcome.retry_later {
+                StoredInboundResult::Retryable(outcome.processing_result.to_owned())
+            } else {
+                StoredInboundResult::Failed(outcome.processing_result.to_owned())
+            };
+        }
+    };
     match engine
         .verify_callback(
             &path_token,
@@ -2128,55 +2504,6 @@ pub(crate) async fn retry_stored_inbound(
                 StoredInboundResult::Failed(outcome.processing_result.to_owned())
             }
         }
-    }
-}
-
-/// The `StepExecutorOptions` of `CheckoutPorts::engine` (same env keys; the service reads them once
-/// at boot, this path reads them per request).
-fn executor_options(
-    provider_source: Option<String>,
-    provider_environment: Option<String>,
-) -> StepExecutorOptions {
-    let truthy = |key: &str| {
-        std::env::var(key).ok().is_some_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-    };
-    let fake_rails_hosts = std::env::var("FAKE_RAILS_ALLOWED_HOSTS")
-        .or_else(|_| std::env::var("ALLOW_FAKE_RAILS_HOSTS"))
-        .map(|value| {
-            value
-                .split(',')
-                .map(str::trim)
-                .filter(|entry| !entry.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    StepExecutorOptions {
-        allowed_hosts: None,
-        allow_any_host: false,
-        allow_insecure_http: truthy("FAKE_RAILS_ALLOW_INSECURE_HTTP"),
-        fake_rails_hosts,
-        literal_secrets: Vec::new(),
-        pan_field_names: vec![
-            "cardNumber".to_owned(),
-            "pan".to_owned(),
-            "card_number".to_owned(),
-            "cvv".to_owned(),
-            "cvc".to_owned(),
-        ],
-        max_response_bytes: 2 * 1024 * 1024,
-        max_json_depth: 64,
-        default_timeout_ms: 30_000,
-        egress_policy: None,
-        resolver: None,
-        sandbox_plane_pinned: crate::routes::checkout::sandbox_plane_pinned(),
-        provider_source,
-        provider_environment,
     }
 }
 
@@ -2355,10 +2682,11 @@ mod tests {
         assert!(ip_allowed("203.0.113.9", None));
         assert!(ip_allowed("203.0.113.9", Some(&json!([]))));
         // `/0` matches every IPv4 address; `/33` matches nothing.
-        assert!(cidr_contains("8.8.8.8", "0.0.0.0/0"));
-        assert!(!cidr_contains("8.8.8.8", "0.0.0.0/33"));
-        assert!(cidr_contains("8.8.8.8", "8.8.8.8/32"));
-        assert!(!cidr_contains("8.8.8.8", "8.8.8.0"));
+        let source = normalize_ip_text("8.8.8.8");
+        assert!(cidr_contains(source, "0.0.0.0/0"));
+        assert!(!cidr_contains(source, "0.0.0.0/33"));
+        assert!(cidr_contains(source, "8.8.8.8/32"));
+        assert!(!cidr_contains(source, "8.8.8.0"));
     }
 
     #[test]
@@ -2367,6 +2695,7 @@ mod tests {
             id: Uuid::nil(),
             gateway_id: Uuid::nil(),
             gateway_version_id: Uuid::nil(),
+            route_id: None,
             verify_method: "HMAC_BODY".to_owned(),
             signature_header: None,
             timestamp_selector: Some("ts".to_owned()),
@@ -2424,6 +2753,260 @@ mod tests {
             read_timestamp(&json!({}), &BTreeMap::new(), &no_selector, "RAW_BODY"),
             None
         );
+    }
+
+    #[test]
+    fn credential_secret_references_match_manifest_and_runtime_aliases() {
+        for (entry, wanted) in [
+            ("webhook_secret", "CREDENTIAL.webhook_secret"),
+            ("webhookSecret", "CREDENTIAL.webhook_secret"),
+            ("publicKey", "CREDENTIAL.publicKey"),
+            ("PublicKey", "CREDENTIAL.publicKey"),
+            ("public_key", "CREDENTIAL.publicKey"),
+            ("privateKey", "CREDENTIAL.PrivateKey"),
+            ("secret", "CREDENTIAL.secret"),
+            ("secret", "secret"),
+        ] {
+            assert!(secret_key_matches(entry, wanted), "{entry} vs {wanted}");
+        }
+        assert!(!secret_key_matches(
+            "api_secret",
+            "CREDENTIAL.webhook_secret"
+        ));
+        assert_eq!(
+            normalize_secret_key("CREDENTIAL.webhook_secret"),
+            "webhooksecret"
+        );
+        assert_eq!(normalize_secret_key("credential.publicKey"), "publickey");
+    }
+
+    #[test]
+    fn timestamp_headers_use_the_channel_selector_case_insensitively() {
+        let mut channel = InboundChannel {
+            id: Uuid::nil(),
+            gateway_id: Uuid::nil(),
+            gateway_version_id: Uuid::nil(),
+            route_id: None,
+            verify_method: "HMAC_BODY".to_owned(),
+            signature_header: Some("X-DPay-Signature".to_owned()),
+            timestamp_selector: Some("X-DPay-Timestamp".to_owned()),
+            timestamp_tolerance_sec: 300,
+            ip_allowlist: None,
+            body_format: "JSON".to_owned(),
+            correlation_selector: Some("reference".to_owned()),
+            event_map: json!({}),
+            must_inquire: false,
+            ack_status: 200,
+            ack_body_template: None,
+            execution_plane: "SANDBOX".to_owned(),
+            profile: Some(profile("TIMESTAMP_DOT_RAW_BODY")),
+        };
+        let mut headers = BTreeMap::new();
+        headers.insert("x-dpay-timestamp".to_owned(), "1765939200".to_owned());
+        let parts = read_timestamp_parts(&json!({}), &headers, &channel, "TIMESTAMP_DOT_RAW_BODY")
+            .expect("selector header timestamp");
+        assert_eq!(parts.millis as i64, 1_765_939_200_000_i64);
+        assert_eq!(parts.signed_text, "1765939200");
+        assert_eq!(
+            read_timestamp(&json!({}), &headers, &channel, "TIMESTAMP_DOT_RAW_BODY")
+                .map(|value| value as i64),
+            Some(1_765_939_200_000_i64)
+        );
+
+        // Header names are matched case-insensitively and selector headers count for sorted
+        // key/value profiles too.
+        channel.timestamp_selector = Some("timestamp".to_owned());
+        channel.profile = Some(profile("SORTED_KEY_VALUE_AMP"));
+        let mut mixed_headers = BTreeMap::new();
+        mixed_headers.insert("Timestamp".to_owned(), "1765939200".to_owned());
+        let sorted =
+            read_timestamp_parts(&json!({}), &mixed_headers, &channel, "SORTED_KEY_VALUE_AMP")
+                .expect("mixed-case selector header");
+        assert_eq!(sorted.millis as i64, 1_765_939_200_000_i64);
+
+        // A payload timestamp still wins over the header.
+        let payload_parts = read_timestamp_parts(
+            &json!({ "timestamp": "1700000000" }),
+            &mixed_headers,
+            &channel,
+            "SORTED_KEY_VALUE_AMP",
+        )
+        .expect("payload timestamp");
+        assert_eq!(payload_parts.signed_text, "1700000000");
+
+        // No selector and a non-timestamp canonicalisation keeps ignoring arbitrary headers.
+        channel.timestamp_selector = None;
+        channel.profile = Some(profile("RAW_BODY"));
+        assert_eq!(
+            read_timestamp(&json!({}), &mixed_headers, &channel, "RAW_BODY"),
+            None
+        );
+        assert_eq!(
+            read_timestamp(&json!({}), &BTreeMap::new(), &channel, "RAW_BODY"),
+            None
+        );
+    }
+
+    fn generated_rsa_pem_pair() -> (String, String) {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        let generated = Command::new("openssl")
+            .args([
+                "genpkey",
+                "-algorithm",
+                "RSA",
+                "-pkeyopt",
+                "rsa_keygen_bits:2048",
+            ])
+            .output()
+            .expect("openssl genpkey");
+        assert!(generated.status.success(), "openssl genpkey failed");
+        let private = String::from_utf8(generated.stdout).expect("private pem");
+        let mut child = Command::new("openssl")
+            .args(["pkey", "-pubout"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("openssl pkey");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(private.as_bytes())
+            .expect("write private pem");
+        let output = child.wait_with_output().expect("openssl pkey output");
+        assert!(output.status.success(), "openssl pkey failed");
+        let public = String::from_utf8(output.stdout).expect("public pem");
+        (private, public)
+    }
+
+    #[test]
+    fn seeded_webhook_profiles_verify_with_resolved_secrets_and_algorithms() {
+        let payload = json!({
+            "event": "payment.paid",
+            "reference": "REF-1",
+            "provider_reference": "FK-1",
+            "network_reference": null,
+            "amount": "10.0000",
+            "currency": "LYD",
+            "status": "PAID"
+        });
+        let raw_body = payload.to_string().into_bytes();
+        let secret = "derived-webhook-secret";
+
+        // edfali: HMAC_SHA256 / SORTED_VALUES_HASH / HEX_UPPER.
+        let edfali = CryptoProfile {
+            algorithm: "HMAC_SHA256".to_owned(),
+            secret_key_encoding: "UTF8".to_owned(),
+            canonicalization_mode: "SORTED_VALUES_HASH".to_owned(),
+            output_encoding: "HEX_UPPER".to_owned(),
+            ..profile("SORTED_VALUES_HASH")
+        };
+        let canonical =
+            canonical_string(Some(&edfali), &payload, &raw_body, None).expect("edfali canonical");
+        let signature = encode_output(
+            &hmac_sha256(secret.as_bytes(), canonical.as_bytes()),
+            OutputEncoding::HexUpper,
+        );
+        assert!(verify_with_secret(
+            Some(&edfali),
+            secret,
+            &payload,
+            &raw_body,
+            None,
+            &signature
+        ));
+        assert!(!verify_with_secret(
+            Some(&edfali),
+            "wrong-secret",
+            &payload,
+            &raw_body,
+            None,
+            &signature
+        ));
+
+        // dpay: TIMESTAMP_DOT_RAW_BODY where the header carries unix seconds and the freshness
+        // check works in milliseconds.
+        let dpay = CryptoProfile {
+            algorithm: "HMAC_SHA256".to_owned(),
+            canonicalization_mode: "TIMESTAMP_DOT_RAW_BODY".to_owned(),
+            output_encoding: "HEX_LOWER".to_owned(),
+            ..profile("TIMESTAMP_DOT_RAW_BODY")
+        };
+        let timestamp = "1765939200";
+        let canonical = format!("{timestamp}.{}", String::from_utf8_lossy(&raw_body));
+        let signature = encode_output(
+            &hmac_sha256(secret.as_bytes(), canonical.as_bytes()),
+            OutputEncoding::HexLower,
+        );
+        assert!(verify_with_secret_at(
+            Some(&dpay),
+            secret,
+            &payload,
+            &raw_body,
+            Some(1_765_939_200_000.0),
+            Some(timestamp),
+            &signature
+        ));
+
+        // moamalat: SORTED_KEY_VALUE_AMP includes null fields as empty values.
+        let moamalat = CryptoProfile {
+            algorithm: "HMAC_SHA256".to_owned(),
+            canonicalization_mode: "SORTED_KEY_VALUE_AMP".to_owned(),
+            output_encoding: "HEX_LOWER".to_owned(),
+            ..profile("SORTED_KEY_VALUE_AMP")
+        };
+        let canonical = canonical_string(Some(&moamalat), &payload, &raw_body, None)
+            .expect("moamalat canonical");
+        assert!(canonical.contains("network_reference="), "{canonical}");
+        let signature = encode_output(
+            &hmac_sha256(secret.as_bytes(), canonical.as_bytes()),
+            OutputEncoding::HexLower,
+        );
+        assert!(verify_with_secret(
+            Some(&moamalat),
+            secret,
+            &payload,
+            &raw_body,
+            None,
+            &signature
+        ));
+
+        // evo_pay: RSA_SHA256 / JSON_CANONICAL / BASE64 verified with a public PEM.
+        let (private_pem, public_pem) = generated_rsa_pem_pair();
+        let evo = CryptoProfile {
+            algorithm: "RSA_SHA256".to_owned(),
+            canonicalization_mode: "JSON_CANONICAL".to_owned(),
+            output_encoding: "BASE64".to_owned(),
+            ..profile("JSON_CANONICAL")
+        };
+        let canonical =
+            canonical_string(Some(&evo), &payload, &raw_body, None).expect("evo canonical");
+        let signature = pg_crypto::rsa_sha256_sign(
+            private_pem.as_bytes(),
+            canonical.as_bytes(),
+            OutputEncoding::Base64,
+        )
+        .expect("rsa sign");
+        assert!(verify_with_secret_at(
+            Some(&evo),
+            &public_pem,
+            &payload,
+            &raw_body,
+            None,
+            None,
+            &signature
+        ));
+        assert!(!verify_with_secret_at(
+            Some(&evo),
+            &public_pem,
+            &json!({"tampered": true}),
+            &raw_body,
+            None,
+            None,
+            &signature
+        ));
     }
 
     #[test]
@@ -2732,17 +3315,246 @@ mod tests {
         headers.insert("content-type".to_owned(), "application/json".to_owned());
         headers.insert("x-signature".to_owned(), "a".repeat(2000));
         headers.insert("x-custom".to_owned(), "sig".to_owned());
-        let stored = stored_headers_json(&headers, 42, Some("X-Custom"));
+        headers.insert("x-dpay-timestamp".to_owned(), "1765939200".to_owned());
+        let stored = stored_headers_json(&headers, 42, Some("X-Custom"), Some("X-DPay-Timestamp"));
         assert_eq!(stored["content-type"], "application/json");
         assert_eq!(stored["content-length"], 42);
         assert_eq!(stored["x-signature"].as_str().map(str::len), Some(1024));
         assert_eq!(stored["x-custom"], "sig");
+        assert_eq!(stored["x-dpay-timestamp"], "1765939200");
         assert!(stored.get("x-timestamp").is_none());
 
         let mut absent = BTreeMap::new();
         absent.insert("content-length".to_owned(), "999".to_owned());
-        let stored = stored_headers_json(&absent, 7, None);
+        let stored = stored_headers_json(&absent, 7, None, None);
         assert_eq!(stored["content-type"], Value::Null);
         assert_eq!(stored["content-length"], 7);
+    }
+
+    #[test]
+    fn ip_allowlist_matches_ipv4_and_ipv6_cidrs_and_exact_entries() {
+        let allow_v4 = Some(json!(["10.0.0.0/8"]));
+        assert!(ip_allowed("10.1.2.3", allow_v4.as_ref()));
+        assert!(!ip_allowed("11.0.0.1", allow_v4.as_ref()));
+        assert!(!ip_allowed("::1", allow_v4.as_ref()));
+        // `::/0` matches every IPv6 address but never an IPv4 address.
+        let allow_v6_any = Some(json!(["::/0"]));
+        assert!(ip_allowed("2001:db8::1", allow_v6_any.as_ref()));
+        assert!(ip_allowed("::1", allow_v6_any.as_ref()));
+        assert!(!ip_allowed("10.1.2.3", allow_v6_any.as_ref()));
+        // 0.0.0.0/0 matches any IPv4 address but no IPv6 address.
+        let allow_v4_any = Some(json!(["0.0.0.0/0"]));
+        assert!(ip_allowed("203.0.113.7", allow_v4_any.as_ref()));
+        assert!(!ip_allowed("2001:db8::1", allow_v4_any.as_ref()));
+        // IPv6 prefix and exact IPv6 entry.
+        let allow_v6 = Some(json!(["2001:db8::/32", "::1"]));
+        assert!(ip_allowed("2001:db8:1::5", allow_v6.as_ref()));
+        assert!(!ip_allowed("2001:db9::1", allow_v6.as_ref()));
+        assert!(ip_allowed("0:0:0:0:0:0:0:1", allow_v6.as_ref()));
+        // IPv4-mapped IPv6 source matches the IPv4 CIDR.
+        assert!(ip_allowed("::ffff:10.1.2.3", allow_v4.as_ref()));
+        // An empty allowlist allows everything (non-IP_ONLY channels).
+        assert!(ip_allowed("203.0.113.7", None));
+        // Invalid entries never match.
+        let invalid = Some(json!(["not-an-ip/24", "10.0.0.0/99"]));
+        assert!(!ip_allowed("10.0.0.1", invalid.as_ref()));
+    }
+
+    #[tokio::test]
+    async fn scoped_correlation_binding_and_ip_only_wrong_gateway_are_enforced() {
+        use sqlx::postgres::PgConnectOptions;
+        use std::str::FromStr;
+
+        let base = std::env::var("PG_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .unwrap_or_else(|_| "postgresql://postgres@127.0.0.1:55434/postgres".to_owned());
+        let admin_options = match PgConnectOptions::from_str(&base) {
+            Ok(options) => options,
+            Err(_) => {
+                eprintln!("SKIP: invalid test database URL");
+                return;
+            }
+        };
+        let admin = match sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(std::time::Duration::from_secs(3))
+            .connect_with(admin_options)
+            .await
+        {
+            Ok(pool) => pool,
+            Err(error) => {
+                eprintln!("SKIP: PostgreSQL is unreachable at {base}: {error}");
+                return;
+            }
+        };
+        let suffix = &Uuid::new_v4().simple().to_string()[..10];
+        let schema = format!("inbound_test_{suffix}");
+        let create = format!("CREATE SCHEMA \"{schema}\"");
+        if sqlx::query(sqlx::AssertSqlSafe(create.as_str()))
+            .execute(&admin)
+            .await
+            .is_err()
+        {
+            eprintln!("SKIP: cannot create scratch schema");
+            return;
+        }
+        let mut admin_conn = admin.acquire().await.expect("admin connection");
+        let set_path = format!("SET search_path TO \"{schema}\"");
+        sqlx::query(sqlx::AssertSqlSafe(set_path.as_str()))
+            .execute(&mut *admin_conn)
+            .await
+            .expect("search_path");
+        let ddl = [
+            "CREATE TABLE gateways (id uuid PRIMARY KEY, code text NOT NULL, provider_source text NOT NULL, provider_environment text NOT NULL)",
+            "CREATE TABLE gateway_versions (id uuid PRIMARY KEY, gateway_id uuid NOT NULL)",
+            "CREATE TABLE crypto_profiles (id uuid PRIMARY KEY, algorithm text, secret_key_ref text, secret_key_encoding text, canonicalization_mode text, template_string text, included_fields jsonb, excluded_fields jsonb, output_encoding text)",
+            "CREATE TABLE credential_sets (id uuid PRIMARY KEY, gateway_id uuid NOT NULL, env text NOT NULL, owner_type text NOT NULL, owner_merchant_id uuid, settlement_target text, entries_ciphertext jsonb NOT NULL, status text NOT NULL, created_at timestamptz DEFAULT now())",
+            "CREATE TABLE rail_routes (id uuid PRIMARY KEY, gateway_id uuid NOT NULL, credential_set_id uuid NOT NULL, provider_source text NOT NULL, provider_environment text NOT NULL)",
+            "CREATE TABLE payment_attempts (id uuid PRIMARY KEY, reference text, provider_reference text, network_reference text, gateway_reference text, env text NOT NULL, credential_set_id uuid, gateway_version_id uuid NOT NULL, route_id uuid NOT NULL, provider_source text NOT NULL, provider_environment text NOT NULL, created_at timestamptz DEFAULT now())",
+            "CREATE TABLE confirmation_channels (id uuid PRIMARY KEY, gateway_version_id uuid NOT NULL, route_id uuid, path_token text NOT NULL, crypto_profile_id uuid, verify_method text NOT NULL, signature_header text, timestamp_selector text, timestamp_tolerance_sec integer NOT NULL, ip_allowlist jsonb, body_format text NOT NULL, correlation_selector text, event_map jsonb NOT NULL, must_inquire boolean NOT NULL, ack_status integer NOT NULL, ack_body_template text, execution_plane text NOT NULL)",
+        ];
+        for statement in ddl {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&mut *admin_conn)
+                .await
+                .expect("ddl");
+        }
+        drop(admin_conn);
+        let pool_options = PgConnectOptions::from_str(&base)
+            .expect("options")
+            .options([("search_path", schema.as_str())]);
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(4)
+            .connect_with(pool_options)
+            .await
+            .expect("scratch pool");
+
+        let sql = [
+            "INSERT INTO gateways VALUES ('00000000-0000-4000-8000-000000000001','gw1','EMULATED_FAKE_RAILS','EMULATOR')",
+            "INSERT INTO gateways VALUES ('00000000-0000-4000-8000-000000000002','gw2','EMULATED_FAKE_RAILS','EMULATOR')",
+            "INSERT INTO gateway_versions VALUES ('00000000-0000-4000-8000-000000000011','00000000-0000-4000-8000-000000000001')",
+            "INSERT INTO gateway_versions VALUES ('00000000-0000-4000-8000-000000000012','00000000-0000-4000-8000-000000000002')",
+            "INSERT INTO credential_sets (id,gateway_id,env,owner_type,settlement_target,entries_ciphertext,status) VALUES ('00000000-0000-4000-8000-000000000021','00000000-0000-4000-8000-000000000001','LIVE','PLATFORM','PLATFORM_CLEARING','[{\"key\":\"secret\",\"value\":\"shared-secret\",\"isSecret\":false}]'::jsonb,'VERIFIED')",
+            "INSERT INTO credential_sets (id,gateway_id,env,owner_type,settlement_target,entries_ciphertext,status) VALUES ('00000000-0000-4000-8000-000000000022','00000000-0000-4000-8000-000000000002','LIVE','PLATFORM','PLATFORM_CLEARING','[{\"key\":\"secret\",\"value\":\"shared-secret\",\"isSecret\":false}]'::jsonb,'VERIFIED')",
+            "INSERT INTO rail_routes VALUES ('00000000-0000-4000-8000-000000000031','00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000021','EMULATED_FAKE_RAILS','EMULATOR')",
+            "INSERT INTO rail_routes VALUES ('00000000-0000-4000-8000-000000000032','00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000022','EMULATED_FAKE_RAILS','EMULATOR')",
+            // Second route on gateway 1 (different route from the channel's bound route).
+            "INSERT INTO rail_routes VALUES ('00000000-0000-4000-8000-000000000033','00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000021','EMULATED_FAKE_RAILS','EMULATOR')",
+            "INSERT INTO payment_attempts (id,reference,provider_reference,env,credential_set_id,gateway_version_id,route_id,provider_source,provider_environment) VALUES ('00000000-0000-4000-8000-000000000041','REF-ONE','PROV-1','LIVE','00000000-0000-4000-8000-000000000021','00000000-0000-4000-8000-000000000011','00000000-0000-4000-8000-000000000031','EMULATED_FAKE_RAILS','EMULATOR')",
+            // Attempt on gateway 1 pinned to route 033, not the channel route 031.
+            "INSERT INTO payment_attempts (id,reference,provider_reference,env,credential_set_id,gateway_version_id,route_id,provider_source,provider_environment) VALUES ('00000000-0000-4000-8000-000000000048','REF-ROUTE','PROV-ROUTE','LIVE','00000000-0000-4000-8000-000000000021','00000000-0000-4000-8000-000000000011','00000000-0000-4000-8000-000000000033','EMULATED_FAKE_RAILS','EMULATOR')",
+            // Attempt on gateway 2 uses a provider reference that overlaps gateway 1's route.
+            "INSERT INTO payment_attempts (id,reference,provider_reference,env,credential_set_id,gateway_version_id,route_id,provider_source,provider_environment) VALUES ('00000000-0000-4000-8000-000000000042','REF-TWO','PROV-2','LIVE','00000000-0000-4000-8000-000000000022','00000000-0000-4000-8000-000000000012','00000000-0000-4000-8000-000000000032','EMULATED_FAKE_RAILS','EMULATOR')",
+            // Attempt on gateway 1 pinned to gateway 2's credential set (cross-gateway binding).
+            "INSERT INTO payment_attempts (id,reference,provider_reference,env,credential_set_id,gateway_version_id,route_id,provider_source,provider_environment) VALUES ('00000000-0000-4000-8000-000000000043','REF-MISMATCH','PROV-MISMATCH','LIVE','00000000-0000-4000-8000-000000000022','00000000-0000-4000-8000-000000000011','00000000-0000-4000-8000-000000000031','EMULATED_FAKE_RAILS','EMULATOR')",
+            // Two same-priority attempts on gateway 1 sharing a provider reference (ambiguous).
+            "INSERT INTO payment_attempts (id,reference,provider_reference,env,credential_set_id,gateway_version_id,route_id,provider_source,provider_environment) VALUES ('00000000-0000-4000-8000-000000000044','REF-A','PROV-AMB','LIVE','00000000-0000-4000-8000-000000000021','00000000-0000-4000-8000-000000000011','00000000-0000-4000-8000-000000000031','EMULATED_FAKE_RAILS','EMULATOR')",
+            "INSERT INTO payment_attempts (id,reference,provider_reference,env,credential_set_id,gateway_version_id,route_id,provider_source,provider_environment) VALUES ('00000000-0000-4000-8000-000000000045','REF-B','PROV-AMB','LIVE','00000000-0000-4000-8000-000000000021','00000000-0000-4000-8000-000000000011','00000000-0000-4000-8000-000000000031','EMULATED_FAKE_RAILS','EMULATOR')",
+            // Deterministic priority: exact reference wins over another attempt's provider_reference.
+            "INSERT INTO payment_attempts (id,reference,provider_reference,env,credential_set_id,gateway_version_id,route_id,provider_source,provider_environment) VALUES ('00000000-0000-4000-8000-000000000046','PRIO-1','PROV-PRIO','LIVE','00000000-0000-4000-8000-000000000021','00000000-0000-4000-8000-000000000011','00000000-0000-4000-8000-000000000031','EMULATED_FAKE_RAILS','EMULATOR')",
+            "INSERT INTO payment_attempts (id,reference,provider_reference,env,credential_set_id,gateway_version_id,route_id,provider_source,provider_environment) VALUES ('00000000-0000-4000-8000-000000000047','REF-PRIO','PRIO-1','LIVE','00000000-0000-4000-8000-000000000021','00000000-0000-4000-8000-000000000011','00000000-0000-4000-8000-000000000031','EMULATED_FAKE_RAILS','EMULATOR')",
+            // Channel 1 on gateway 1 (IP_ONLY, IPv4 + IPv6 allowlist).
+            "INSERT INTO confirmation_channels (id,gateway_version_id,route_id,path_token,verify_method,timestamp_tolerance_sec,ip_allowlist,body_format,correlation_selector,event_map,must_inquire,ack_status,execution_plane) VALUES ('00000000-0000-4000-8000-000000000051','00000000-0000-4000-8000-000000000011','00000000-0000-4000-8000-000000000031','tok-gw1','IP_ONLY',0,'[\"10.0.0.0/8\",\"2001:db8::/32\"]'::jsonb,'JSON','reference','{}'::jsonb,false,200,'LIVE')",
+            // Channel 2 on gateway 2 sharing the same family and credentials.
+            "INSERT INTO confirmation_channels (id,gateway_version_id,route_id,path_token,verify_method,timestamp_tolerance_sec,ip_allowlist,body_format,correlation_selector,event_map,must_inquire,ack_status,execution_plane) VALUES ('00000000-0000-4000-8000-000000000052','00000000-0000-4000-8000-000000000012','00000000-0000-4000-8000-000000000032','tok-gw2','IP_ONLY',0,'[\"10.0.0.0/8\"]'::jsonb,'JSON','reference','{}'::jsonb,false,200,'LIVE')",
+        ];
+        for statement in sql {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&pool)
+                .await
+                .expect("fixture");
+        }
+
+        let verify = |token: &'static str, body: Value, source_ip: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let verifier = InboundCallbackVerifier {
+                    pool: pool.clone(),
+                    vault: Arc::new(PgVaultAdapter::from_process_env()),
+                    request: Arc::new(InboundRequest {
+                        raw_body: body.to_string().into_bytes(),
+                        headers: BTreeMap::new(),
+                        source_ip: source_ip.to_owned(),
+                        environment: "LIVE".to_owned(),
+                    }),
+                };
+                verifier
+                    .verify_request(token, &json!({"environment": "LIVE"}))
+                    .await
+                    .expect("verify")
+            }
+        };
+
+        // Gateway 1 channel cannot correlate gateway 2's attempt through an overlapping reference.
+        let wrong_gateway = verify("tok-gw1", json!({"reference": "PROV-2"}), "10.1.2.3").await;
+        assert!(!wrong_gateway.verified);
+        assert_eq!(
+            wrong_gateway.reason.as_deref(),
+            Some("INBOUND_ATTEMPT_UNKNOWN")
+        );
+
+        // The same gateway's attempt pinned to another route is not correlated to this
+        // route-bound channel either.
+        let wrong_route = verify("tok-gw1", json!({"reference": "PROV-ROUTE"}), "10.1.2.3").await;
+        assert!(!wrong_route.verified);
+        assert_eq!(
+            wrong_route.reason.as_deref(),
+            Some("INBOUND_ATTEMPT_UNKNOWN")
+        );
+
+        // Gateway 1 channel accepts its own attempt and returns an inquiry-only verification; IPv6
+        // CIDR source is accepted too.
+        let own = verify("tok-gw1", json!({"reference": "PROV-1"}), "2001:db8::5").await;
+        assert!(own.verified);
+        assert_eq!(
+            own.attempt_id.as_deref(),
+            Some("00000000-0000-4000-8000-000000000041")
+        );
+        assert!(own.must_inquire);
+        assert_eq!(own.reason.as_deref(), Some("IP_ONLY_REQUIRES_INQUIRY"));
+
+        // IP allowlist rejects a source outside the CIDR.
+        let blocked_ip = verify("tok-gw1", json!({"reference": "PROV-1"}), "192.0.2.10").await;
+        assert!(!blocked_ip.verified);
+        assert_eq!(blocked_ip.reason.as_deref(), Some("INBOUND_IP_NOT_ALLOWED"));
+
+        // Attempt pinned to another gateway's credential set is rejected for IP_ONLY too.
+        let mismatch = verify("tok-gw1", json!({"reference": "PROV-MISMATCH"}), "10.1.2.3").await;
+        assert!(!mismatch.verified);
+        assert_eq!(
+            mismatch.reason.as_deref(),
+            Some("INBOUND_CREDENTIAL_BINDING_MISMATCH")
+        );
+
+        // Ambiguous same-priority matches are rejected instead of guessing.
+        let ambiguous = verify("tok-gw1", json!({"reference": "PROV-AMB"}), "10.1.2.3").await;
+        assert!(!ambiguous.verified);
+        assert_eq!(
+            ambiguous.reason.as_deref(),
+            Some("INBOUND_ATTEMPT_AMBIGUOUS")
+        );
+
+        // Deterministic priority selects the exact reference over a provider_reference match.
+        let prio = verify("tok-gw1", json!({"reference": "PRIO-1"}), "10.1.2.3").await;
+        assert!(prio.verified);
+        assert_eq!(
+            prio.attempt_id.as_deref(),
+            Some("00000000-0000-4000-8000-000000000046")
+        );
+
+        // Gateway 2 channel accepts gateway 2's attempt, not gateway 1's.
+        let own2 = verify("tok-gw2", json!({"reference": "PROV-2"}), "10.1.2.3").await;
+        assert!(own2.verified);
+        assert_eq!(
+            own2.attempt_id.as_deref(),
+            Some("00000000-0000-4000-8000-000000000042")
+        );
+
+        pool.close().await;
+        let drop_schema = format!("DROP SCHEMA \"{schema}\" CASCADE");
+        let _ = sqlx::query(sqlx::AssertSqlSafe(drop_schema.as_str()))
+            .execute(&admin)
+            .await;
+        admin.close().await;
     }
 }

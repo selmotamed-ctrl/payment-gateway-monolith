@@ -80,6 +80,13 @@ pub struct PostgresSettings {
     pub database: String,
     /// Sandbox database, when the parallel plane is enabled.
     pub sandbox_database: Option<String>,
+    /// Dedicated Fake Rails database (separate from Live/Sandbox), when Fake Rails runs its
+    /// PostgreSQL store.
+    pub fake_rails_database: Option<String>,
+    /// Role that owns/logs into the dedicated Fake Rails database.
+    pub fake_rails_role: Option<String>,
+    /// Reference to the Fake Rails database password (`secret:<name>`).
+    pub fake_rails_password: Option<String>,
     /// Reference to the owner password (`secret:<name>`).
     pub owner_password: Option<String>,
     /// Reference to the application password.
@@ -120,6 +127,9 @@ impl Default for PostgresSettings {
             roles: PgRoles::default(),
             database: "payment_gateway_prod".to_owned(),
             sandbox_database: None,
+            fake_rails_database: None,
+            fake_rails_role: None,
+            fake_rails_password: None,
             owner_password: None,
             app_password: None,
             worker_password: None,
@@ -619,6 +629,8 @@ pub struct Topology {
     pub core: Vec<HostRef>,
     /// Backup hosts (replication/HBA source and WAL consumer).
     pub backup: Vec<HostRef>,
+    /// Fake Rails hosts (HBA source for the dedicated Fake Rails database role).
+    pub fake_rails: Vec<HostRef>,
 }
 
 impl Topology {
@@ -679,6 +691,13 @@ impl Topology {
                 .iter()
                 .map(|host| HostRef::from_host(host, Role::Backup, config.services.backup.port))
                 .collect(),
+            fake_rails: config
+                .hosts_with_role(Role::FakeRails)
+                .iter()
+                .map(|host| {
+                    HostRef::from_host(host, Role::FakeRails, config.services.fake_rails.port)
+                })
+                .collect(),
         }
     }
 }
@@ -694,6 +713,31 @@ impl StorageSettings {
                 // The Sandbox plane is mandatory; provision its database and PgBouncer aliases
                 // in every deployment.
                 sandbox_database: Some(config.sandbox.db_name.clone()),
+                fake_rails_database: if config.services.fake_rails.enabled
+                    && config.services.fake_rails.store_mode
+                        == pg_deploy_config::FakeRailsStoreMode::Postgres
+                    && config
+                        .services
+                        .fake_rails
+                        .database_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .is_none()
+                {
+                    Some(config.services.fake_rails.database_name.clone())
+                } else {
+                    None
+                },
+                fake_rails_role: Some(config.services.fake_rails.database_user.clone()),
+                fake_rails_password: if config.services.fake_rails.enabled
+                    && config.services.fake_rails.store_mode
+                        == pg_deploy_config::FakeRailsStoreMode::Postgres
+                {
+                    config.services.fake_rails.database_password.clone()
+                } else {
+                    None
+                },
                 roles: PgRoles {
                     owner: config.database.owner_role.clone(),
                     app: config.database.app_role.clone(),

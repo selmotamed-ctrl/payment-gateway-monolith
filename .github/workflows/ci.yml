@@ -26,6 +26,10 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: bun scripts/project-design/build.ts --check
       - run: bun scripts/project-design/check.ts
+      - name: Provider contracts, generated docs and runtime table are current
+        run: bun scripts/provider-contracts/build.ts --check
+      - name: Guide and Academy inline references are labelled
+        run: bun scripts/overhaul-guide-and-academy-clarity.ts --check
       - name: Whitespace check of the change under test
         run: |
           if git rev-parse --verify -q HEAD^1 >/dev/null; then git diff --check HEAD^1 HEAD; fi
@@ -129,6 +133,38 @@ jobs:
       - name: Test @pg/ui
         run: bun run ui:test
 
+  content:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: Install admin-front extractor dependencies
+        working-directory: admin-front
+        run: bun install --frozen-lockfile
+      - name: Install Companion dependencies
+        working-directory: companion-app
+        run: bun install --frozen-lockfile
+      - name: Guide/Academy extractor output matches canonical sources
+        run: |
+          set -euo pipefail
+          (cd admin-front && bun run content:guide && bun run content:academy)
+          git diff --exit-code -- \
+            admin-front/src/content/guide/generated \
+            admin-front/src/content/academy/generated \
+            backend-rs/content/academy/catalog.json \
+            backend-rs/content/academy/exam-bank.json
+      - name: Companion content snapshot, typecheck, tests and build
+        working-directory: companion-app
+        run: |
+          set -euo pipefail
+          bun run content:check
+          bun run typecheck
+          bun test
+          bun run build
+
   unit-tests:
     runs-on: ubuntu-latest
     strategy:
@@ -137,6 +173,7 @@ jobs:
         workspace:
           - admin-front
           - merchant-front
+          - fake-rails-front
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -202,6 +239,44 @@ jobs:
       - name: Build
         working-directory: ${{ matrix.workspace }}
         run: bun run build
+
+  playwright:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: Install @pg/ui and portal dependencies
+        run: |
+          set -euo pipefail
+          for workspace in packages/ui admin-front merchant-front checkout-front fake-rails-front tests; do
+            (cd "$workspace" && bun install --frozen-lockfile)
+          done
+      - name: Build portal previews used by Playwright
+        run: |
+          set -euo pipefail
+          for workspace in admin-front merchant-front checkout-front fake-rails-front; do
+            (cd "$workspace" && bun run build)
+          done
+      - name: Install Playwright Chromium
+        working-directory: tests
+        run: bunx playwright install --with-deps chromium
+      - name: Mocked portal journey suites (admin, merchant, checkout)
+        working-directory: tests
+        run: bunx playwright test --project=admin --project=merchant --project=checkout
+      - name: Fake Rails tester portal mocked suite
+        working-directory: tests
+        run: bunx playwright test -c playwright.exhaustive.config.ts --project=fake-rails
+      - name: Upload Playwright traces on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results
+          path: tests/test-results
+          if-no-files-found: ignore
+          retention-days: 7
 
   # One-command Codespaces launcher: validate the dev container files and boot the Rust `core`
   # profile (PostgreSQL 18, mTLS certificates, migrations, seeds, core-rs over mTLS).

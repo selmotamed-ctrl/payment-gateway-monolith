@@ -21,6 +21,9 @@ services:
       DB_PORT: "5432"
       DB_USER: postgres
       DB_NAME: payment_gateway_monolith
+      # Fake Rails owns a dedicated PostgreSQL 18 database + login role (created by the launcher).
+      FAKE_RAILS_DB_NAME: payment_gateway_fake_rails
+      FAKE_RAILS_DB_USER: gw_fake_rails
       REDIS_URL: redis://redis:6379
       # Isolated database for `bun test` (never the development database).
       # test/setup.ts prefers this over DATABASE_URL, so the launcher can keep

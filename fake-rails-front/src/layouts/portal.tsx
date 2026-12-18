@@ -18,7 +18,7 @@ import {
   useDisplay,
   useLocale,
 } from "@pg/ui";
-import { api, clearSession, getUser, setUser, type TesterUser } from "@/utils/api";
+import { api, getUser, logoutSession, setUser, type TesterUser } from "@/utils/api";
 import { onMounted } from "vue";
 
 interface NavItem {
@@ -72,8 +72,8 @@ export const PortalLayout = dc(
     const drawerOpen = ref(false);
     const user = ref<TesterUser | null>(getUser());
 
-    const logout = () => {
-      clearSession();
+    const logout = async () => {
+      await logoutSession();
       void router.push("/login");
     };
 
@@ -155,7 +155,7 @@ export const PortalLayout = dc(
             variant="text"
             ariaLabel={t("Logout")}
             title={t("Logout")}
-            onClick={logout}
+            onClick={() => void logout()}
           >
             <PgIcon icon="mdi-logout" />
           </PgButton>
@@ -224,7 +224,7 @@ export const PortalLayout = dc(
                 size="sm"
                 ariaLabel={t("Logout")}
                 title={t("Logout")}
-                onClick={logout}
+                onClick={() => void logout()}
               />
             </div>
             <PgDivider />

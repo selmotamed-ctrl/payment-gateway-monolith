@@ -3,7 +3,7 @@ import { useLocale } from "@/utils/vael-compat";
 import { PgIcon, PgProviderBadge } from "@pg/ui";
 import { ThemedText } from "@pg/ui";
 import type { RailDescriptor } from "@/components/renderers/types";
-import { paySummaryProviderInput } from "@/utils/sandboxCapability";
+import { railProviderInput } from "@/utils/sandboxCapability";
 
 export type RailCardsProps = {
     rails: RailDescriptor[];
@@ -87,7 +87,7 @@ export const RailCards = dc(
                                     <span class="pg-rail-choice__name">{title}</span>
                                     <span class="pg-rail-choice__meta">{t(collectionModeLabel(rail.collectionMode))}</span>
                                     {(() => {
-                                        const provider = paySummaryProviderInput(rail as unknown as Parameters<typeof paySummaryProviderInput>[0]);
+                                        const provider = railProviderInput(rail as unknown as Parameters<typeof railProviderInput>[0], null);
                                         return provider ? (
                                             <PgProviderBadge provider={provider} showEnvironment={true} showPlane={true} size="sm" />
                                         ) : null;

@@ -104,13 +104,50 @@ pub fn assert_control_access_for(
         method.to_ascii_uppercase().as_str(),
         "GET" | "HEAD" | "OPTIONS"
     );
+    // Sandbox control routes are session-only: an API token must never reach them even if its
+    // scopes contain merchant:* authorities (`P3-T02`, SB-A-10).
+    if principal.kind != PrincipalKind::Session {
+        return Err(ApiError::new(
+            403,
+            "API_TOKEN_SCOPE_VIOLATION",
+            "API access tokens can only call the external API",
+        ));
+    }
     if !principal.is_staff() {
+        // A merchant session must be bound to its own merchant and be on the merchant channel.
+        if principal.session_channel != Some(pg_domain_auth::Channel::Merchant) {
+            return Err(crate::auth::api_error(
+                pg_domain_auth::Channel::Merchant.audience_error(),
+            ));
+        }
+        if principal.merchant_id.is_none() {
+            return Err(ApiError::new(
+                403,
+                "MERCHANT_CONTEXT_REQUIRED",
+                "A merchant principal is required",
+            ));
+        }
+        let path_norm = path.trim_end_matches('/');
+        if path_norm.starts_with("/internal/sandbox/fake-rails/clearing") {
+            return Err(ApiError::new(
+                403,
+                "STAFF_ONLY",
+                "Clearing pools are staff-only Sandbox control data",
+            ));
+        }
         let required: &[&str] = if read {
             &SANDBOX_READ_AUTHORITIES
         } else {
             &["merchant:write"]
         };
         return assert_merchant_authority(principal, required);
+    }
+    // Staff Sandbox control is an admin-channel session surface, even when the route helper is
+    // reached without `require_staff_for`.
+    if principal.session_channel != Some(pg_domain_auth::Channel::Admin) {
+        return Err(crate::auth::api_error(
+            pg_domain_auth::Channel::Admin.audience_error(),
+        ));
     }
     let required = staff_control_authorities(method, path);
     principal
@@ -138,6 +175,11 @@ fn staff_control_authorities(method: &str, path: &str) -> &'static [&'static str
     {
         return &["sandbox:secrets"];
     }
+    if path.starts_with("/internal/sandbox/fake-rails/clearing") {
+        // Clearing pools are global emulator control data; staff need the secrets-level grant
+        // and merchants are refused above.
+        return &["sandbox:secrets"];
+    }
     if read {
         &["sandbox:read", "sandbox:secrets"]
     } else {
@@ -149,11 +191,24 @@ fn staff_control_authorities(method: &str, path: &str) -> &'static [&'static str
 /// must still run [`assert_control_access_for`] (or [`require_staff_for`]) for the route authority.
 pub fn require_staff(principal_ref: Option<&Principal>) -> Result<&Principal, ApiError> {
     let principal = principal(principal_ref)?;
+    if principal.kind != PrincipalKind::Session {
+        return Err(ApiError::new(
+            403,
+            "API_TOKEN_SCOPE_VIOLATION",
+            "API access tokens can only call the external API",
+        ));
+    }
     if !principal.is_staff() {
         return Err(ApiError::new(
             403,
             "STAFF_ONLY",
             "A staff principal is required",
+        ));
+    }
+    // Staff Sandbox control is an admin-channel session surface.
+    if principal.session_channel != Some(pg_domain_auth::Channel::Admin) {
+        return Err(crate::auth::api_error(
+            pg_domain_auth::Channel::Admin.audience_error(),
         ));
     }
     Ok(principal)
@@ -223,6 +278,22 @@ pub fn merchant_scope_for_accounts(
     if let Some(raw) = principal.merchant_id.as_deref() {
         return Ok(Some(raw.to_owned()));
     }
+    // Only a staff principal may name another merchant; a non-staff session is always scoped to
+    // its own bound merchant and can never widen the scope through the header/query.
+    if !principal.is_staff() {
+        if required {
+            return Err(ApiError::new(
+                403,
+                "MERCHANT_CONTEXT_REQUIRED",
+                "A merchant principal is required",
+            ));
+        }
+        return Err(ApiError::new(
+            403,
+            "MERCHANT_CONTEXT_REQUIRED",
+            "A merchant principal is required",
+        ));
+    }
     let candidate = header_value(request, "x-sandbox-merchant-id")
         .or_else(|| query_scalar(request, "merchantId"))
         .map(|value| value.trim().to_owned())
@@ -235,13 +306,6 @@ pub fn merchant_scope_for_accounts(
             400,
             "SANDBOX_MERCHANT_REQUIRED",
             "A merchant id is required for this account operation",
-        ));
-    }
-    if !principal.is_staff() {
-        return Err(ApiError::new(
-            403,
-            "MERCHANT_CONTEXT_REQUIRED",
-            "A merchant principal is required",
         ));
     }
     Ok(None)
@@ -723,7 +787,15 @@ pub fn session_principal(
         token_plane: None,
         session_jti: None,
         session_exp: None,
-        session_channel: None,
+        session_channel: if kind == PrincipalKind::Session {
+            if merchant_id.is_some() || role.starts_with("MERCHANT_") {
+                Some(pg_domain_auth::Channel::Merchant)
+            } else {
+                Some(pg_domain_auth::Channel::Admin)
+            }
+        } else {
+            None
+        },
         app_scope_ids: Vec::new(),
     }
 }
@@ -789,6 +861,143 @@ mod tests {
         let error = resolve_merchant_id(&principal, &request).expect_err("invalid");
         assert_eq!(error.status, 400);
         assert_eq!(error.code, "SANDBOX_MERCHANT_REQUIRED");
+    }
+
+    #[test]
+    fn api_tokens_and_checkout_sessions_are_refused_and_clearing_is_staff_only() {
+        let api_token = session_principal(
+            Some("00000000-0000-4000-8000-000000000001"),
+            "MERCHANT_ADMIN",
+            &["merchant:read", "merchant:write"],
+            PrincipalKind::ApiToken,
+        );
+        for (method, path) in [
+            ("GET", "/internal/sandbox/admin/overview"),
+            ("POST", "/internal/sandbox/merchant/seed-demo"),
+            ("GET", "/internal/sandbox/fake-rails/accounts"),
+        ] {
+            let error = assert_control_access_for(&api_token, method, path)
+                .expect_err("api tokens never reach sandbox control");
+            assert_eq!(error.code, "API_TOKEN_SCOPE_VIOLATION");
+        }
+        assert_eq!(
+            require_staff(Some(&api_token)).expect_err("token").code,
+            "API_TOKEN_SCOPE_VIOLATION"
+        );
+
+        let mut checkout = session_principal(
+            Some("00000000-0000-4000-8000-000000000001"),
+            "MERCHANT_ADMIN",
+            &["merchant:read"],
+            PrincipalKind::Session,
+        );
+        checkout.session_channel = Some(pg_domain_auth::Channel::Checkout);
+        assert_eq!(
+            assert_control_access_for(&checkout, "GET", "/internal/sandbox/merchant/overview")
+                .expect_err("checkout channel")
+                .code,
+            "SESSION_AUDIENCE_INVALID"
+        );
+
+        let merchant = session_principal(
+            Some("00000000-0000-4000-8000-000000000001"),
+            "MERCHANT_ADMIN",
+            &["merchant:read", "merchant:write"],
+            PrincipalKind::Session,
+        );
+        assert_eq!(
+            assert_control_access_for(
+                &merchant,
+                "GET",
+                "/internal/sandbox/fake-rails/clearing/pools"
+            )
+            .expect_err("clearing pools are staff-only")
+            .code,
+            "STAFF_ONLY"
+        );
+        let read_staff = session_principal(
+            None,
+            "COMPLIANCE",
+            &["sandbox:read"],
+            PrincipalKind::Session,
+        );
+        assert_eq!(
+            assert_control_access_for(
+                &read_staff,
+                "GET",
+                "/internal/sandbox/fake-rails/clearing/pools"
+            )
+            .expect_err("clearing pools need secrets")
+            .code,
+            "AUTHORITY_REQUIRED"
+        );
+        let secrets_staff = session_principal(
+            None,
+            "COMPLIANCE",
+            &["sandbox:secrets"],
+            PrincipalKind::Session,
+        );
+        assert!(assert_control_access_for(
+            &secrets_staff,
+            "GET",
+            "/internal/sandbox/fake-rails/clearing/pools"
+        )
+        .is_ok());
+
+        let mut staff_on_merchant_channel = read_staff.clone();
+        staff_on_merchant_channel.session_channel = Some(pg_domain_auth::Channel::Merchant);
+        assert_eq!(
+            require_staff(Some(&staff_on_merchant_channel))
+                .expect_err("staff control needs admin channel")
+                .code,
+            "SESSION_AUDIENCE_INVALID"
+        );
+        assert_eq!(
+            assert_control_access_for(
+                &staff_on_merchant_channel,
+                "GET",
+                "/internal/sandbox/admin/overview"
+            )
+            .expect_err("staff control needs admin channel")
+            .code,
+            "SESSION_AUDIENCE_INVALID"
+        );
+    }
+
+    #[test]
+    fn unbound_merchant_sessions_cannot_name_another_merchant_in_the_header() {
+        let unbound = session_principal(
+            None,
+            "MERCHANT_ADMIN",
+            &["merchant:read"],
+            PrincipalKind::Session,
+        );
+        let request = ntex::web::test::TestRequest::default()
+            .uri("/internal/sandbox/fake-rails/accounts?merchantId=00000000-0000-4000-8000-000000000009")
+            .header("x-sandbox-merchant-id", "00000000-0000-4000-8000-000000000008")
+            .to_http_request();
+        let error = merchant_scope_for_accounts(&unbound, &request, false)
+            .expect_err("unbound merchant cannot widen scope");
+        assert_eq!(error.code, "MERCHANT_CONTEXT_REQUIRED");
+        assert_eq!(
+            assert_control_access_for(&unbound, "GET", "/internal/sandbox/fake-rails/accounts")
+                .expect_err("unbound")
+                .code,
+            "MERCHANT_CONTEXT_REQUIRED"
+        );
+        // A staff principal may explicitly name a merchant.
+        let staff = session_principal(
+            None,
+            "COMPLIANCE",
+            &["sandbox:secrets"],
+            PrincipalKind::Session,
+        );
+        let resolved =
+            merchant_scope_for_accounts(&staff, &request, true).expect("staff names merchant");
+        assert_eq!(
+            resolved.as_deref(),
+            Some("00000000-0000-4000-8000-000000000008")
+        );
     }
 
     #[test]

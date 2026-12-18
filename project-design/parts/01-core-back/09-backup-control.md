@@ -348,7 +348,7 @@ The scratch clusters use `--auth=trust` and listen only on loopback; the forced 
 - For a policy change, submit without an approval id, then have a different authorised checker submit with the returned id.
 - Watch `archiveLagSeconds` against `BACKUP_ALERT_LAG_SECONDS`. A non-zero lag with a healthy bucket usually means `archive_command`, credentials or the archive process is failing.
 - Inspect `backup_catalog_runs` and `backup_restore_drills` for the local copy and the daemon catalog for the in-process view. A failed drill's checks identify double-entry, parity, audit-chain or object-storage failure.
-- After a real restore, verify schema version 51, the ledger invariant, shard parity and the audit chain.
+- After a real restore, verify the current schema version (53), the ledger invariant, shard parity and the audit chain.
 - Do not rely on policy `fullRetentionDays` for WAL-G pruning; WAL-G uses `BACKUP_RETENTION_FULL_COUNT` and Barman uses its server-side policy.
 
 ## 7. Status and deviations

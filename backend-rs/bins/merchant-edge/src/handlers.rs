@@ -94,13 +94,24 @@ pub async fn token_create(
     prepared: &Prepared,
     spec: &ForwardSpec,
 ) -> Result<EdgeResponse, EdgeApiError> {
+    token_create_with_plane(app, prepared, spec, &prepared.params, None).await
+}
+
+/// Token creation through the normal edge TTL/CIDR/scope policy, optionally forced to a plane.
+pub async fn token_create_with_plane(
+    app: &AppState,
+    prepared: &Prepared,
+    spec: &ForwardSpec,
+    route_params: &std::collections::BTreeMap<String, String>,
+    plane: Option<Plane>,
+) -> Result<EdgeResponse, EdgeApiError> {
     let body = schemas::validate_token_create(
         prepared.json_body.clone(),
         app.config.token_default_ttl_days,
         app.config.token_max_ttl_days,
         app.config.token_max_scopes,
     )?;
-    forward::deliver_with_body(app, prepared, spec, body).await
+    forward::deliver_with_body_on_plane(app, prepared, spec, body, route_params, plane).await
 }
 
 /// `POST /auth/logout`.
@@ -206,6 +217,15 @@ pub async fn google_callback(
 
 /// `PATCH /users`: core patches one user per call, so the portal request is fanned out.
 pub async fn bulk_users(app: &AppState, prepared: &Prepared) -> Result<EdgeResponse, EdgeApiError> {
+    bulk_users_with_plane(app, prepared, None).await
+}
+
+/// Plane-aware user bulk patch (Sandbox mirror forces `Plane::Sandbox`).
+pub async fn bulk_users_with_plane(
+    app: &AppState,
+    prepared: &Prepared,
+    plane: Option<Plane>,
+) -> Result<EdgeResponse, EdgeApiError> {
     if prepared.authorization.is_none() {
         return Err(EdgeApiError::auth_required());
     }
@@ -225,7 +245,7 @@ pub async fn bulk_users(app: &AppState, prepared: &Prepared) -> Result<EdgeRespo
         let response = call_core(
             app,
             prepared,
-            None,
+            plane,
             CoreMethod::Patch,
             "/internal/merchant/users".to_owned(),
             Vec::new(),
@@ -805,10 +825,60 @@ pub async fn sandbox_proxy(
         let Some((route, params)) = crate::routes::match_route(lookup_method, &normal_path) else {
             return Err(EdgeApiError::not_found(&req.method, &req.path));
         };
-        let crate::routes::Action::Forward(spec) = &route.action else {
-            return Err(EdgeApiError::not_found(&req.method, &req.path));
+        return match &route.action {
+            crate::routes::Action::Forward(spec) => {
+                forward::deliver_on_plane(app, prepared, spec, &params, Plane::Sandbox).await
+            }
+            crate::routes::Action::TokenCreate(spec) => {
+                token_create_with_plane(app, prepared, spec, &params, Some(Plane::Sandbox)).await
+            }
+            crate::routes::Action::BulkUsers => {
+                bulk_users_with_plane(app, prepared, Some(Plane::Sandbox)).await
+            }
+            crate::routes::Action::AttachmentContent {
+                path,
+                params: schema,
+            } => {
+                attachment_content_with_plane(
+                    app,
+                    prepared,
+                    req,
+                    path,
+                    schema,
+                    &params,
+                    Plane::Sandbox,
+                )
+                .await
+            }
+            crate::routes::Action::PosStream {
+                path,
+                params: schema,
+            } => open_stream(app, prepared, req, path, schema, &params, Plane::Sandbox).await,
+            crate::routes::Action::SignedDownload { path } => {
+                signed_download(app, prepared, path, Plane::Sandbox).await
+            }
+            _ => Err(EdgeApiError::not_found(&req.method, &req.path)),
         };
-        return forward::deliver_on_plane(app, prepared, spec, &params, Plane::Sandbox).await;
+    }
+    // Native Sandbox Studio token writes go through the same validated edge token policy
+    // (CIDR/scope/TTL rules) as Live instead of raw-proxying the body.
+    if sub_path == "/tokens" && req.method == "POST" {
+        let normal_path = "/api/v1/merchant/tokens";
+        if let Some((route, params)) = crate::routes::match_route("POST", normal_path) {
+            if let crate::routes::Action::TokenCreate(spec) = &route.action {
+                return token_create_with_plane(app, prepared, spec, &params, Some(Plane::Sandbox))
+                    .await;
+            }
+        }
+    }
+    if sub_path == "/users" && req.method == "PATCH" {
+        if let Some((route, params)) = crate::routes::match_route("PATCH", "/api/v1/merchant/users")
+        {
+            if matches!(route.action, crate::routes::Action::BulkUsers) {
+                let _ = params;
+                return bulk_users_with_plane(app, prepared, Some(Plane::Sandbox)).await;
+            }
+        }
     }
     let path = proxy_path(sub_path);
     let response = call_core(
@@ -890,16 +960,30 @@ pub async fn attachment_content(
     path: &PathTemplate,
     params: &Schema,
 ) -> Result<EdgeResponse, EdgeApiError> {
-    open_stream(
+    attachment_content_with_plane(
         app,
         prepared,
         req,
         path,
         params,
-        &prepared.params,
+        &prepared.params.clone(),
         Plane::Live,
     )
     .await
+}
+
+/// Plane-aware attachment download stream (the Sandbox mirror must read the Sandbox pool).
+#[allow(clippy::too_many_arguments)]
+pub async fn attachment_content_with_plane(
+    app: &AppState,
+    prepared: &Prepared,
+    req: &crate::app::IncomingRequest,
+    path: &PathTemplate,
+    params: &Schema,
+    route_params: &std::collections::BTreeMap<String, String>,
+    plane: Plane,
+) -> Result<EdgeResponse, EdgeApiError> {
+    open_stream(app, prepared, req, path, params, route_params, plane).await
 }
 
 struct GuardedStream {

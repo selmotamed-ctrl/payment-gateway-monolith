@@ -4,7 +4,7 @@ title: Internal PKI and mTLS Certificates
 status: implemented
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/bins/pgctl/src/pki/mod.rs
   - backend-rs/bins/pgctl/src/pki/catalog.rs
@@ -14,7 +14,12 @@ code:
   - backend-rs/bins/pgctl/src/pki/inventory.rs
   - backend-rs/bins/pgctl/src/pki/storage.rs
   - backend-rs/bins/pgctl/src/credential_upload.rs
+  - backend-rs/bins/pgctl/src/attestation.rs
+  - backend-rs/bins/pgctl/src/commands_local.rs
+  - backend-rs/crates/pg-deploy-config/src/policy.rs
   - backend-rs/crates/pg-deploy-plan/src/systemd.rs
+  - backend-rs/crates/pg-deploy-plan/src/service_env.rs
+  - backend-rs/crates/pg-deploy-plan/src/object_storage.rs
   - backend-rs/crates/pg-mtls/src/lib.rs
   - backend-rs/crates/pg-deploy-plan/src/nginx.rs
 design_sources:
@@ -24,11 +29,16 @@ design_sources:
   - design/14-rust-port/07_deploy_engine_v2.md
 tests:
   - backend-rs/bins/pgctl/src/pki/**
+  - backend-rs/bins/pgctl/src/attestation.rs
+  - backend-rs/bins/pgctl/src/commands_local.rs
   - backend-rs/crates/pg-mtls/src/lib.rs
+  - backend-rs/crates/pg-deploy-config/src/policy.rs
   - backend-rs/crates/pg-deploy-plan/src/**
 gaps:
-  - `pgctl` now owns the testing-server Ed25519 attestation key (0600 under state, included in the state backup bundle) and delivers the signed attestation/public key via `LoadCredential`; no live attested testing-server PKI/attestation deploy run is recorded.
-  - Fake Rails and Sandbox are mandatory; Fake Rails control client leaf is delivered only to the Sandbox core (remote Fake Rails topology), never the Live core.
+  - `pgctl` owns the testing-server Ed25519 attestation key (0600 under state, included in the state backup bundle) and delivers the signed attestation/public key, rotation-overlap public keys and key ids + config fingerprint via `LoadCredential`; core verifies the signature/binding/key id at config load and rechecks expiry at runtime. No live attested testing-server deploy/forged-attestation run is recorded (`BLOCKED_EXTERNAL`).
+  - Fake Rails and Sandbox are mandatory; the `fake-rails` server leaf and `fake-rails-client` client leaf are delivered only for the remote Fake Rails `/control` vhost, never to a Live core as Fake Rails credentials.
+  - Deploy issues distinct `object-storage-live-client` and `object-storage-sandbox-client` leaves mapped one-to-one per vault plane and delivers only the matching certificate/keyring to each core (operator/backup `object-storage-client` remains cross-plane privileged material); pre-schema-52 vault layout requires the documented rebuild/copy procedure.
+  - `pgctl` attestation/remote Fake Rails/Nginx/PKI/object-storage wiring tests and the workspace suite pass on fresh PostgreSQL 18; live multi-host PKI/attestation rotation, external official-provider sandbox and attested testing-server certification remain `BLOCKED_EXTERNAL`/unrecorded.
   - "Nothing renews on a schedule inside the engine: `pgctl pki renew` (or `pgctl provision apply` with a fresh PKI) must be run by a timer or an operator; `pgctl pki verify` is the alert hook."
   - "A CA rotation re-issues every leaf and invalidates sessions and pinned trust until every service has reloaded; there is no staged rollover."
   - "`pgctl provision apply` uploads the leaves it needs, but a dedicated storage leaf placed by hand outside `pki issue` is not verified by the provisioner."
@@ -116,9 +126,9 @@ Server leaves require at least one DNS or IP SAN (`CertificateSpec::normalize`);
 | admin/merchant/checkout edge | `tls-ca`, its own `*-client` cert/key, `tls-crl` |
 | Fake Rails | `tls-ca`, `FAKE_RAILS_JWT_SECRET`, `FAKE_RAILS_SEEDER_TOKEN`, required server credentials (tester admin password/JWT/seeder/control secrets); production requires strong values |
 | core (`pg-core-sandbox`, remote Fake Rails only) | `fake-rails-client-cert`, `fake-rails-client-key`, `FAKE_RAILS_CONTROL_TOKEN`, `FAKE_RAILS_SEEDER_TOKEN` |
-| core (attested non-production testing server) | `TESTING_SERVER_ATTESTATION`, `TESTING_SERVER_ATTESTATION_PUBKEY` through `LoadCredential` |
-| backup daemon | `tls-ca`, server cert/key, `tls-crl`, `backup-key`, S3 access/secret when configured |
-| object-storage daemon | `tls-ca`, server cert/key, `tls-crl`, `kek` |
+| core (attested non-production testing server) | `TESTING_SERVER_ATTESTATION`, `TESTING_SERVER_ATTESTATION_PUBKEY`, `TESTING_SERVER_ATTESTATION_PUBKEYS`, `TESTING_SERVER_ATTESTATION_KEY_IDS` through `LoadCredential` |
+| backup daemon | `tls-ca`, server cert/key, `tls-crl`, `backup-key`, S3 access/secret when configured, per-plane object-storage backup config |
+| object-storage daemon | `tls-ca`, server cert/key, `tls-crl`, `kek` (and per-plane KEK keyrings/ACLs when configured) |
 
 The CA private key is never uploaded. A credential is re-uploaded when its digest changes, and the digest is folded into the step's convergence marker, so a rotated leaf re-runs the unit instead of being skipped as unchanged. An edge host never receives `DATABASE_URL`, `KMS_MASTER_KEY` or another host's key.
 
@@ -243,7 +253,7 @@ Changing a private IP: update `[[hosts]].private_ip`, run `pgctl pki issue --fil
 - Least-privilege `LoadCredential` distribution with digest-bound convergence.
 - `verify-full` storage TLS plan for PostgreSQL, PgBouncer and Redis.
 - Sentinel host distribution: the CA, each Sentinel host's own server leaf and the `redis-client` leaf reach every Sentinel host; the missing-leaf path fails closed.
-- Object-storage and Fake Rails leaves; public vhost certificate and certbot renewal units.
+- Object-storage and Fake Rails leaves; public vhost certificate and certbot renewal units; distinct `object-storage-live-client`/`object-storage-sandbox-client` leaves mapped one-to-one per vault plane (operator/backup `object-storage-client` remains cross-plane privileged material), plus Fake Rails server/client leaves for the internal control vhost.
 - Local development PKI.
 
 ### Partial
@@ -274,7 +284,7 @@ cargo run -p pgctl -- pki dev --dir /tmp/pki
 cargo run -p pgctl -- pki verify --dir /tmp/pki --within-days 0
 ```
 
-Covered: CA/leaf shape, SAN sets per topology, idempotent issue, renewal window, revocation and CRL, inventory determinism, verification problem codes, dev bundle, storage TLS plan paths and client settings (including every Sentinel host's `redis-client` leaf), the missing-leaf precondition, and the `pg-mtls` CN allow-list and CRL handling.
+Covered: CA/leaf shape, SAN sets per topology, idempotent issue, renewal window, revocation and CRL, inventory determinism, verification problem codes, dev bundle, storage TLS plan paths and client settings (including every Sentinel host's `redis-client` leaf), the missing-leaf precondition, the `pg-mtls` CN allow-list/CRL handling, and testing-server Ed25519 attestation signing/verification/fingerprint/key-id/rotation-overlap delivery (`pgctl` 544 tests, `pg-deploy-config` 118, `pg-deploy-plan` 284, `pg-provider-policy` 7, `pg-mtls` tests; integrated workspace green on fresh PostgreSQL 18 + Redis).
 
 ## 9. Source references
 
@@ -307,3 +317,4 @@ Covered: CA/leaf shape, SAN sets per topology, idempotent issue, renewal window,
 - 2026-12-06 (DC-06, Redis Sentinel TLS): the storage TLS plan gains a `sentinels` section (`storage.redis.ha = "sentinel"`) with one endpoint per selected Sentinel host; `redis_install()` lists `client_cert`/`client_key` under `/etc/pg-redis/tls`; `pgctl provision apply --target redis` uploads the CA, CRL, server leaf and `redis-client` leaf to every Sentinel host (0600 key) and fails closed on a missing leaf before SSH; Sentinel apply/monitor probes and the `tls-client-cert-file`/`tls-client-key-file` directives present the client certificate. The Sentinel listener now uses its own per-Sentinel server leaf; a live multi-host handshake is not exercised in CI.
 
 - 2026-12-17 — Mandatory Sandbox/Fake Rails hosts in SAN/catalogue; Sandbox-only Fake Rails client/control credentials; testing-server Ed25519 attestation key in state backup and token/public key delivered to cores through LoadCredential.
+- 2026-12-17 (audit closure) — Attestation delivery extended with config fingerprint/key-id/rotation-overlap public keys and runtime expiry recheck; Fake Rails remote `/control` leaf/allowlists verified; object-storage per-plane KEK keyrings and distinct `object-storage-live-client`/`object-storage-sandbox-client` leaves mapped one-to-one are issued and delivered only to matching cores (operator/backup leaf privileged cross-plane); pre-schema-52 vault layout rebuild/copy documented; no live attested/multi-host run (BLOCKED_EXTERNAL/unrecorded).

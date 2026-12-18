@@ -91,6 +91,12 @@ fn get(path: &str, authorities: &[&str], ts_origin: &str, handler: CustomHandler
 pub fn routes() -> Vec<MountedRoute> {
     vec![
         get(
+            "/internal/admin/provider-policy",
+            &["gateway:read", "gateway:write"],
+            "Fake Rails/Sandbox redesign: effective provider policy context",
+            provider_policy,
+        ),
+        get(
             "/internal/admin/gateways",
             &["gateway:read"],
             "core-back/api/internal/admin.ts:13006",
@@ -245,6 +251,60 @@ pub fn routes() -> Vec<MountedRoute> {
             pricing::velocity_history,
         ),
     ]
+}
+
+get_json!(provider_policy, provider_policy_inner);
+async fn provider_policy_inner(
+    state: &AppState,
+    _request: &HttpRequest,
+) -> Result<Value, ApiError> {
+    let plane = match state.config.execution_plane {
+        pg_domain_auth::ExecutionPlane::Live => pg_provider_policy::ExecutionPlane::Live,
+        pg_domain_auth::ExecutionPlane::Sandbox => pg_provider_policy::ExecutionPlane::Sandbox,
+    };
+    let context = pg_provider_policy::PolicyContext {
+        deployment_environment: state.config.deployment_environment,
+        testing_server_attested: state.config.testing_server_attested,
+        allow_official_sandbox_on_live: state.config.allow_official_sandbox_on_live,
+        execution_plane: plane,
+    };
+    let classes: Vec<Value> = pg_provider_policy::allowed_provider_classes(&context)
+        .into_iter()
+        .map(|class| {
+            object(vec![
+                (
+                    "providerSource",
+                    Value::String(class.source.as_str().to_owned()),
+                ),
+                (
+                    "providerEnvironment",
+                    Value::String(class.environment.as_str().to_owned()),
+                ),
+                ("badgeKey", Value::String(class.badge_key().to_owned())),
+            ])
+        })
+        .collect();
+    Ok(object(vec![
+        ("executionPlane", Value::String(plane.as_str().to_owned())),
+        (
+            "deploymentEnvironment",
+            Value::String(state.config.deployment_environment.as_str().to_owned()),
+        ),
+        ("production", Value::Bool(context.is_production())),
+        (
+            "testingServer",
+            Value::Bool(context.testing_server_active()),
+        ),
+        (
+            "testingServerAttested",
+            Value::Bool(state.config.testing_server_attested),
+        ),
+        (
+            "allowOfficialSandboxOnLive",
+            Value::Bool(context.allow_official_sandbox_on_live),
+        ),
+        ("allowedProviderClasses", Value::Array(classes)),
+    ]))
 }
 
 /// Wrap a `Result<Value, ApiError>` body as a mounted handler.

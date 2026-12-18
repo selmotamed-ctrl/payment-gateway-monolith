@@ -395,7 +395,7 @@ The edge does not verify the session HMAC; it rejects malformed tokens and wrong
 6. calls the core with request id, resolved client IP, user agent and bearer token;
 7. relays core's status or the declared status (201 for creates, 202 for approval submissions), preserving the error envelope and rate-limit headers.
 
-`contract.rs` and `schemas.rs` hold the public→core translation and strict input schemas; `validate.rs` provides the strict-schema primitives (strict objects, `unrecognized_keys`, enum/cidr/money checks). `contract.rs` has 16 unit tests covering translation of onboarding, wallets, applications, cash-outs, credential sets, POS terminals, users, commissions and token scopes.
+- `contract.rs` and `schemas.rs` hold the public→core translation and strict input schemas; `validate.rs` provides the strict-schema primitives (strict objects, `unrecognized_keys`, enum/cidr/money checks). `contract.rs` has 16 unit tests covering translation of onboarding, wallets, applications, cash-outs, credential sets, POS terminals, users, commissions and token scopes. `handlers.rs`/`forward.rs` add plane-aware variants (`deliver_with_body_on_plane`, `token_create_with_plane`, `bulk_users_with_plane`, `attachment_content_with_plane`, POS stream/signed download on `Plane::Sandbox`) so mirror execution uses normal edge validation/limits and the Sandbox pool.
 
 ### 3.3 Uploads and attachments
 
@@ -453,7 +453,8 @@ Core stamps the application/merchant scope on every external route; the edge nev
 - control calls (`/overview`, `/seed-demo`, `/seed-history`, `/reset`, `/wallets/:id/*`, `/payments/:id/*`, `/disputes/:id/resolve`, `/reconciliation/*`, `/fake-rails/*`, `/webhooks/test-ping`) map to `/internal/sandbox/merchant|admin/...`;
 - Studio resource lists/creates (`wallets`, `applications`, `links`, `payments`, `tokens`, `accounts`, plus the server-side `fake-rails/accounts/summary`) use the sandbox core's `/internal/merchant/*` or the Sandbox control API (same router, separate database);
 - `pg_test_*` external tokens select the Sandbox pool; the client keeps one pool per URL set, so failover never crosses planes;
-- `/mirror/*` is resolved through the normal merchant route table (`match_route`, params/query/body validation, mappers and authorities) and delivered with an explicit `Plane::Sandbox` (`forward::deliver_on_plane`); the earlier raw `/internal/merchant/*` passthrough is removed. It covers Live-parity pages, including dispute evidence (multipart), report-engine bodies (24 MB) and POS SSE;
+- `/mirror/*` is resolved through the normal merchant route table (`match_route`, params/query/body validation, mappers and authorities) and delivered with an explicit `Plane::Sandbox` (`deliver_on_plane`/plane-aware handlers); the earlier raw `/internal/merchant/*` passthrough is removed. It covers Live-parity pages, including dispute evidence (multipart), report-engine bodies (24 MB), POS SSE, token creation through the normal TTL/CIDR/scope policy, bulk users, attachment content and signed report downloads on the Sandbox pool;
+- native Sandbox Studio resource writes (`tokens`, `users` bulk patch) reuse the same validated edge policies with a `Plane::Sandbox` override instead of sending raw bodies;
 - an unconfigured Sandbox pool is `503 SANDBOX_NODE_UNAVAILABLE`.
 
 ### 3.6 POS stream
@@ -570,7 +571,8 @@ Key suites:
 
 - `tests/inventory.rs`: every inventory route registered, only the documented Sandbox wildcard plus eighteen named post-inventory additions are extra, and the 125/124 counts.
 - `tests/core_forwarding.rs`: auth/onboarding translation, applications re-validation, users bulk patch, credential sets, cash-outs, POS terminals, dispute evidence, deep pagination, report engine/studio routes, webhook routes, KYB raw upload and health — all against a recording fake core.
-- `tests/security_and_sandbox.rs`: external token shapes, token-create policy, unauthenticated/malformed/oversized upload refusal, magic bytes, upload budget, website/cash-out idempotency, header spoofing, CORS, logout/cookie/CSRF, audience refusal, rate-limit headers, sandbox control/mirror/plane selection, POS stream relay and per-address stream limits.
+- `tests/security_and_sandbox.rs`: external token shapes, token-create policy, unauthenticated/malformed/oversized upload refusal, magic bytes, upload budget, website/cash-out idempotency, header spoofing, CORS, logout/cookie/CSRF, audience refusal, rate-limit headers, sandbox control/mirror/plane selection (including token create/bulk/attachment/POS/signed download), POS stream relay and per-address stream limits.
+- 2026-12-17 campaign closure: `merchant-edge` suites pass (mirror raw/upload/local handlers, plane-aware guard, token/BulkUsers/attachment/POS/signed downloads); admin-edge 152, merchant/checkout-edge suites pass; integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored).
 - `tests/mtls_handshake.rs` + `tests/client_build.rs`: real TLS 1.3 mTLS against an in-test core, CA rejection, startup material validation, Sandbox plane reporting.
 - `tests/http_server.rs`: real HTTP stack, health headers, the `NOT_FOUND` envelope and login.
 - In-file tests: `app.rs` (cookie/audience, per-address budgets, signed download routes), `contract.rs` (16), `schemas.rs`/`validate.rs` (25), `routes.rs` (11), `access_log.rs` (10), `http.rs` (9), `multipart.rs`/`limits.rs`/`config.rs`/`error.rs`/`handlers.rs`/`server.rs`/`upstream.rs` (single-digit each).
@@ -602,3 +604,4 @@ Key suites:
 
 - 2026-11-03: initial canonical part (TypeScript `merchant-back`).
 - 2026-12-02: rewritten for `merchant-edge` (Rust/ntex): 125-route table, strict Rust schemas/contract, shared `pg-upstream` client, external v2 tokens, POS cancel/stream, webhook/report/Evolution/sandbox routes, real Rust tests and current gaps.
+- 2026-12-17 (audit remediation): plane-aware mirror handlers (Forward/TokenCreate/BulkUsers/AttachmentContent/PosStream/SignedDownload) routed through normal validation/limits to the Sandbox pool; native Sandbox Studio token/user writes reuse edge policy instead of raw proxying; HS256/EdDSA token-shape check via shared `pg-edge`; cookie/CSRF exact exemptions; per-process edge limiter residual.

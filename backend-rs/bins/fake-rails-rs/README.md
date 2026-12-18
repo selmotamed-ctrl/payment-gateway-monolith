@@ -1,12 +1,14 @@
 # fake-rails-rs — Fake Payment Rails daemon (P9-T01)
 
 Standalone, mandatory Fake Payment Rails emulator (Rust/ntex). It runs in every deployment
-environment (including production with hardening), uses an embedded plane-namespaced SQLite store
-(WAL) with versioned migrations, and has no dependency on the gateway database. Provider auth,
-credentials, lifecycle guards, plane namespaces and body redaction were added in the 2026-12-17
-provider redesign; `FAKE_RAILS_STORE=postgres` is validated and ships a PostgreSQL schema
-artifact (`migrations/postgres/0001_init.sql`) but fails at startup with
-`FAKE_RAILS_STORE_UNAVAILABLE` in the embedded build.
+environment (including production with hardening), has no dependency on the gateway database, and
+runs on a dedicated PostgreSQL 18 store in deployed/local stacks (`FAKE_RAILS_STORE=postgres`;
+production refuses SQLite). Embedded plane-namespaced SQLite remains for explicit single-process
+development/unit tests only. PostgreSQL schema migration `migrations/postgres/0001_init.sql`
+(version 1) creates the provider/store tables and `0002_portal_sessions.sql` (version 2) adds
+revocable portal sessions and durable login-lockout buckets; SQLite schema version is 7. The runtime
+loads generated manifest contract tables (`contracts.rs`/`contracts_data.rs`) for all 20 provider
+manifests and `tests/provider_conformance.rs` executes every manifest endpoint over HTTP.
 
 - Entrypoint: `backend-rs/bins/fake-rails-rs` (`fake-rails-rs serve`).
 - Contract: `design/14-rust-port/02_contracts_reference.md` §30 and the TypeScript service.
@@ -17,7 +19,7 @@ artifact (`migrations/postgres/0001_init.sql`) but fails at startup with
 ```bash
 cd backend-rs
 cargo run -p fake-rails-rs -- serve          # PORT default 4104
-cargo run -p fake-rails-rs -- db migrate     # create/upgrade the SQLite store
+cargo run -p fake-rails-rs -- db migrate     # create/upgrade the configured store
 cargo run -p fake-rails-rs -- db reset       # delete the store (WAL/SHM too) and recreate it
 ```
 
@@ -32,14 +34,16 @@ Environment (validated before the listener starts; the process exits non-zero on
 | `FAKE_RAILS_ALLOW_IN_PRODUCTION` | `false` | deprecated/ignored; Fake Rails is mandatory in every environment |
 | `FAKE_RAILS_PUBLIC_BASE_URL` | `http://127.0.0.1:8444` | hosted links + SDK base |
 | `FAKE_RAILS_EXECUTION_PLANE` / `FAKE_RAILS_PLANE_NAMESPACE` | `SANDBOX` | mutable-state namespace (`SANDBOX` or `LIVE`; unknown explicit requests rejected) |
-| `FAKE_RAILS_STORE` / `FAKE_RAILS_DATABASE_URL` | `sqlite` | `postgres` is validated but refused at startup in the embedded build (`FAKE_RAILS_STORE_UNAVAILABLE`) |
+| `FAKE_RAILS_STORE` / `FAKE_RAILS_DATABASE_URL` | `sqlite` | `postgres` uses the dedicated PostgreSQL 18 store (`0001_init.sql`, version 2 with portal sessions); production refuses any non-postgres store. SQLite is development/unit only; `FAKE_RAILS_PG_WRITER_CONNECTIONS` (8) / `FAKE_RAILS_PG_WRITER_BATCH_MAX` (16) bound the PostgreSQL writer/read pools |
 | `FAKE_RAILS_REQUIRE_PROVIDER_AUTH` | `true` in production | require provider credentials on `/rails/*` (also auto-required when a credential exists for the gateway/plane) |
 | `FAKE_RAILS_PROVIDER_API_KEY` / `_SECRET` | unset | optional bootstrap provider credential (validated pair; secret 16-512 chars, non-placeholder) |
 | `FAKE_RAILS_IDEMPOTENCY_TTL_SECONDS` | `86400` | TTL for persisted request-idempotency records (`Idempotency-Key` on `/rails/*`, `/providers/*`, `/portal-api/*` and `/control/*` mutations: replay/conflict/in-progress semantics in `src/idempotency.rs`) |
 | `FAKE_RAILS_DATA_DIR` | `shared/data` | used when `FAKE_RAILS_DB_PATH` is absent |
 | `FAKE_RAILS_DB_PATH` | `<DATA_DIR>/fake-rails.sqlite` | `:memory:` is supported for tests |
 | `CORE_INBOUND_BASE_URL` | `http://127.0.0.1:4103/api/v1/inbound` | default webhook target host |
-| `FAKE_RAILS_ADMIN_USER` / `FAKE_RAILS_ADMIN_PASSWORD` | — | required; 4–128 / 12–512 chars |
+| `FAKE_RAILS_ADMIN_USER` / `FAKE_RAILS_ADMIN_PASSWORD` | — | required; 4–128 / 12–512 chars; legacy single-admin fallback |
+| `FAKE_RAILS_PORTAL_USERS` | unset | optional JSON array of portal users (`username`, `password` or `sha256:<hex>`, `role` `FAKE_RAILS_ADMIN`/`FAKE_RAILS_TESTER`, optional `executionPlane`/`merchantScope`); tester users are read-only |
+| `FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH` | unset | persistent PKCS#8 RSA-2048 private key PEM for RSA provider webhooks (evo_pay); deploy generates/delivers it per environment; if unset a non-persistent per-process key is generated |
 | `FAKE_RAILS_JWT_SECRET` | — | required; 32–512 chars, non-placeholder, differs from the seeder token |
 | `FAKE_RAILS_SEEDER_TOKEN` | — | required; 32–512 chars, non-placeholder |
 | `FAKE_RAILS_CONTROL_TOKEN` | unset | when set, `/control/*` needs `x-fake-rails-control-token` (or a valid `x-fake-rails-control-signature`); production refuses an unset token |
@@ -62,12 +66,17 @@ Weak/placeholder secrets are rejected (same word/pattern/entropy rules as the TS
 `JWT_SECRET == SEEDER_TOKEN` is refused and the tester username must differ from the password.
 Production requires `FAKE_RAILS_REQUIRE_PROVIDER_AUTH=true` and a strong `FAKE_RAILS_CONTROL_TOKEN`;
 provider credentials are stored hashed (HMAC-SHA256 keyed by the seeder token) and issued/rotated/
-revoked through the control/portal credential endpoints.
+revoked through the control/portal credential endpoints. Credential issuance/rotation returns
+`webhookSecret` (derived per credential) and `webhookPublicKey` (for RSA/evo_pay) so the core
+seeder can store the matching inbound verification material. Portal sessions are persisted and
+revocable (`fake_portal_sessions`) with HttpOnly cookie support, bearer compatibility, CSRF
+double-submit on cookie mutations, logout revocation and durable login lockout; session prune and
+full row-level merchant-scope filtering remain optional hardening.
 
 ## Provider contracts and documentation
 
 20 provider contract manifests live at `provider-contracts/<provider>/v1/manifest.json`; generated
-manuals, OpenAPI 3.1 and AsyncAPI 3.0 live under `docs/providers/**` (`bun scripts/provider-contracts/build.ts --check`). The runtime route table (`rails.rs`/`chaos.rs`) is still hand-maintained and not loaded from the manifests. `/providers/{provider}/v1/*` is mounted as a provider-shaped alias of the `/rails/{gateway}` handlers (same provider auth and plane resolution), and `/control/providers`, `/control/providers/:code`, `/control/providers/:code/openapi.json|asyncapi.json|docs` expose descriptor-derived provider views (OpenAPI 3.1 and an AsyncAPI 2.6 skeleton; not the generated files).
+manuals, OpenAPI 3.1 and AsyncAPI 3.0 live under `docs/providers/**` (`bun scripts/provider-contracts/build.ts --check`). Generated embedded runtime tables (`contracts.rs`/`contracts_data.rs`) enforce manifest aliases, auth profiles, request validation, canonical responses/errors, expected-status atomic transitions, idempotency, statements and webhook signing; `tests/provider_conformance.rs` executes every endpoint of all 20 manifests through `/providers/{provider}/v1/*`. Handler-specific business logic remains in `rails.rs`/`chaos.rs` (not generated); `/control/providers` and `/control/providers/:code/...` expose descriptor-derived provider views. The load/soak harness `src/bin/fake-rails-load.rs` drives real PostgreSQL-backed HTTP `verify -> confirm` journeys and verifies ledger/account/clearing invariants (reference-host run: 709 req/s / p99 85 ms at concurrency 32, 0 errors; 60 s soak 563 req/s / p99 109 ms, 0 errors).
 
 ## Routes
 
@@ -292,8 +301,9 @@ Not implemented / deviations from the TS service:
 | `tls.rs` | S-SEC-10 listener material (rustls, optional mTLS) |
 | `redact.rs` | S-SEC-10 header redaction for stored step events |
 
-## Provider redesign residuals (2026-12-17)
+## Provider redesign residuals (final 2026-12-17)
 
-- Embedded SQLite only; plane namespaces share one file; PostgreSQL persistence/ref-counted multi-instance operation not implemented.
-- Persisted HTTP idempotency is implemented and tested for mutations on `/rails/*`, `/providers/*`, `/portal-api/*` and `/control/*` (24 h default TTL; non-HTTP Rust callers are not wrapped); provider contracts are not enforced by runtime generation; no all-provider manifest HTTP conformance suite.
-- `fake-rails-front` has been rebuilt (provider docs/credentials/accounts/scenarios/webhooks/diagnostics/help, EN/AR, theme) with 11 unit tests (`fake-rails-front/tests/*.test.ts`) and mocked-API Playwright specs (`tests/e2e/exhaustive/exhaustive-fake-rails-portal.spec.ts`); no live-stack portal journey yet; SSE has no replay cursor; LYD-centric statements/currencies; some portal/hosted paths ignore hold-capture errors.
+- Production/deploy use the dedicated PostgreSQL 18 store (`0001_init.sql` + `0002_portal_sessions.sql`); SQLite schema v7 is dev/unit only and production refuses it at both service config and deploy validation. One Fake Rails process/database serves both plane namespaces with plane-qualified rows; a live multi-host deploy/failover run is not recorded.
+- Embedded manifest runtime contracts enforce all 20 provider families (auth families/rotation/revocation, validation/errors, canonical responses, atomic transitions, OTP/holds/partial capture/clearing/reversal/dispute, idempotency, statements, per-credential HMAC/RSA webhook signing); `tests/provider_conformance.rs` (11) executes every endpoint of all 20 manifests over HTTP. Handler-specific business logic remains hand-written in `rails.rs`/`chaos.rs`, and optional XLSX statement/format parsing is unavailable by documented decision.
+- Persistent HTTP idempotency covers mutations on `/rails/*`, `/providers/*`, `/portal-api/*` and `/control/*` (24 h default TTL; non-HTTP Rust callers are not wrapped). Auto-approval capture and webhook `SENDING` claims are transactional/lease-fenced.
+- `fake-rails-front` is rebuilt on `@pg/ui` (provider docs/credentials/accounts/scenarios/webhooks/statements/diagnostics/help, EN/AR, theme) with 26 unit tests across 3 files, 28 mocked-API Playwright portal passes and a local live-backend smoke. Residual: no automated live-stack portal journey; session pruning and full row-level merchant list/detail filtering; SSE has no replay cursor; provider manuals are English (OD-11). External official-provider sandbox and attested testing-server Live certification are `BLOCKED_EXTERNAL`.

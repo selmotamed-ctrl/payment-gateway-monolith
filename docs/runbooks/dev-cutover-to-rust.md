@@ -65,9 +65,9 @@ listener and exits non-zero when one is down. A real payment journey is in
 ## Migrations and the schema
 
 - Apply migrations with `cd backend-rs && cargo run -p core-rs -- migrate deploy`; the current
-  schema is **v48** (`backend-rs/db/migrations`). `migrate lint` validates the SQL, `migrate status`
+  schema is **v53** (`backend-rs/db/migrations`, 82 migrations). `migrate lint` validates the SQL, `migrate status`
   prints applied/pending and the schema version.
-- The API surface gate is `cargo run -p core-rs -- routes check` (611 core routes plus the edge
+- The API surface gate is `cargo run -p core-rs -- routes check` (672 core routes plus the edge
   inventories).
 
 ## Historical compatibility aliases

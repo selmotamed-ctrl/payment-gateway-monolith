@@ -101,7 +101,15 @@ Current result (2026-12-17 verification): **0 violations across 4 frontends + `@
 
 ### 2.9 Provider identity and execution plane
 
-`pg-provider-policy` defines the four concepts (deployment environment, PG execution plane, provider source, provider environment). The UI renders explicit `PgProviderBadge`/`PgProviderSummaryCard` groups and `PgExecutionPlaneBanner`; the Sandbox/merchant banners now use the shared `PgExecutionPlaneBanner` with router-driven exit. Provider class options are plane-aware (`SANDBOX`: emulated + official sandbox; `LIVE`: official live; attested testing server additionally emulated, and official sandbox with policy). The provider glossary keys have Arabic catalogue entries in admin, merchant and checkout portals (`tests/unit/sandbox-provider-ui.test.ts`).
+`pg-provider-policy` defines the four concepts (deployment environment, PG execution plane, provider source, provider environment). The UI renders explicit `PgProviderBadge`/`PgProviderSummaryCard` groups and `PgExecutionPlaneBanner`; the Sandbox/merchant banners now use the shared `PgExecutionPlaneBanner` with router-driven exit. Provider class options are plane-aware (`SANDBOX`: emulated + official sandbox; `LIVE`: official live; attested testing server additionally emulated, and official sandbox with policy). The provider glossary keys have Arabic catalogue entries in admin, merchant and checkout portals (`tests/unit/sandbox-provider-ui.test.ts`). `admin-front/src/state/providerPolicy` reads the server policy context (`GET /internal/admin/provider-policy`) for policy-aware wizard/importer state; the classification selector is explicit, immutable on edit and filters incompatible plane classes before submit. `TableFilters` translates option titles through the active i18n catalogue so Arabic filter options render translated rather than raw keys.
+
+### 2.10 Admin portal audit remediation (2026-12-17)
+
+- Gateway create/wizard: explicit provider classification (source/environment/family), plane-filtered legal classes, immutable class on edit, lossless per-environment auth/crypto/flow/channel/step params/outputs/transforms/assert saves, real credential-check phase wiring (not an offline false-positive), phase-aware dry-run/simulator, and provider fields/filters on gateways, credential sets, routes and attempts.
+- AI importer: requires/derives explicit classification, filters incompatible plane rows, maps policy/plane rejections to stable 400 messages, and surfaces validation/transcript traces.
+- Credentials/attempts/routes: provider badges and source/environment filters, credential verify/rotate flows using the real provider verification path, route provider fields and classifications; Sandbox pages and mirror aliases gated by `sandbox.read`/`sandbox.write`/`sandbox.secrets` and `sandbox.globalReset` projections.
+- Sandbox Studio links/copy fixed to `/portal/sandbox`/`/sandbox` path handling; the shell's mirror section hides entries the user cannot open (`canOpenRoute` with all/any authority checks); provider-identity tests and updated i18n catalogues pass (`admin-front` 71 Vitest + 3 content + build; root tests 678-680 including `sandbox-provider-ui`).
+- Residuals: header/network live provider certification is BLOCKED_EXTERNAL; table filters client-side; browser-storage session; per-process edge limiters; no automated live-stack Fake Rails portal journey.
 
 ## 4. Contracts and invariants
 
@@ -170,6 +178,7 @@ Deviations and residuals:
 - **Feature composites (GAP-085).** `DataTable`, `DataPage`, `InputFields`, `FiltersContainer`, `AuthoritiesPicker`, `ApiImage`, `CordsInputMap` and `Printables` remain per-portal data-connected feature code; they are not duplicated primitives.
 - **Workspace (GAP-086).** The package is consumed by alias so the four independent lockfiles and installs are untouched; single-source is guaranteed by the alias, the barrel and the gate, not by a root install.
 - **No visual regression suite.** Token changes are covered by unit/CSS-contract tests and Playwright geometry checks, not screenshot diffing.
+- **Provider/policy and i18n gates.** The 2026-12-17 campaign added provider identity/policy components, explicit classification flows and `TableFilters` option translation; Arabic/English catalogue parity is checked by `tests/unit/i18n-catalogue.test.ts` and the frontend security tests. No live external provider journey is recorded.
 
 ## 8. Verification and tests
 
@@ -184,7 +193,7 @@ cd checkout-front && bun run type-check && bun run build
 cd fake-rails-front && bun run type-check && bun run build
 ```
 
-`packages/ui/test/**` covers the governance rules, inputs, overlay behavior, table pagination/expansion, `dc` re-render context and shell primitives. Playwright covers shell geometry, navigation state, focus, palettes, row menus, the table/filter chrome, the full-height help drawer, the mobile date sheet screenshots and the removed scale transform. None of these need PostgreSQL or Redis.
+Package tests plus campaign frontend verification (2026-12-17): `ui:audit` 0 (467 sources/302 icons), `ui:icons:check`, `ui:typecheck`, `ui:test` 459; admin-front type-check, 71 Vitest + build; merchant-front type-check, 23 content tests + build; checkout-front type-check/build; fake-rails-front type-check/26 unit tests/build; root Vitest 681 (targeted Playwright 34 pass incl. admin create/tokens/settings 14, transactions 1, checkout pay 6, merchant inspect+shell 12). Full fresh-DB workspace and automated live-stack browser journeys were not run.
 
 ## 9. Source references
 
@@ -219,6 +228,7 @@ cd fake-rails-front && bun run type-check && bun run build
 - 2026-12-09 — side inspectors: 1000 px approvals drawer, 860-900 px record drawers, 16 px/20 px header and 20 px body padding, 14 px section gap, one content card per row; the approvals drawer adds the decision brief, current-to-proposed table and collapsed technical payload.
 - 2026-11-26 — vael-ui Vapor intermediate migration (superseded 2026-11-27).
 - 2026-11-09 — System/light/dark theme modes across the four portals.
+- 2026-12-17 (audit remediation) — Provider identity/policy wiring in admin (policy state, explicit immutable classification, plane-filtered legal classes, real credential verification, lossless wizard saves, filters/fixes), shared `@pg/ui` `TableFilters` option-title translation; EN/AR catalogues, provider identity and sandbox UI tests updated. Residuals: no live official-provider browser E2E; admin/merchant portal sessions remain browser-storage JWTs with opt-in cookie mode checking the static `x-pg-csrf: 1` marker; edge limiters remain per-process; Fake Rails portal session pruning/row-level merchant filtering remain open.
 
 ## Admin Route and Page Catalog
 
@@ -379,7 +389,7 @@ Every protected merchant route now has a `routesAuthorities` entry, including `S
 - **Add a merchant page:** route, section item, `routesAuthorities` entry and merchant `ROUTE_HELP` entry.
 - **Provider identity:** pages consuming gateways/credentials/routes/attempts render explicit provider fields via `PgProviderBadge`/`PgProviderSummaryCard`; do not infer source/environment from names or URLs.
 
-**Provider content (2026-12-17):** Guide/Academy content and context-map summaries for the Gateway/Sandbox screens were updated for provider identity, the two Sandbox provider sources and mandatory Fake Rails/Sandbox; the new Guide article `b06-18` documents the policy matrix. Contextual-help components reuse the updated map.
+**Provider content and audit remediation (2026-12-17):** Guide/Academy content and context-map summaries for the Gateway/Sandbox screens were updated for provider identity, the two Sandbox provider sources, mandatory Fake Rails/Sandbox and the policy matrix (`b06-18`). The admin gateway wizard/credential/route/transaction/Sandbox pages now use the provider-policy state (`admin-front/src/state/providerPolicy`), explicit plane-filtered classification, real credential verification, lossless per-environment auth/flow/channel saves and provider identity columns/filters; AI import maps classification failure to clear 400 messages. The shell's Sandbox Mirror section applies `canOpenRoute` with the route's all-of authorities, and Sandbox Studio/Router copy and links were corrected for `/portal/sandbox` routing. Contextual-help components reuse the updated map.
 - **Add a checkout page:** keep the router minimal; declare `/pay/status`-style fixed paths before dynamic segments.
 - **Test a route:** verify the hidden-navigation case and the direct-URL case; a hidden nav item is not a route gate.
 
@@ -424,6 +434,7 @@ Playwright needs a running preview stack with mocked APIs; the unit checks are p
 
 - 2026-12-10 — Fixed Roles & Authorities admin UI (`admin-front/src/pages/roles/{index,components/RoleWorkspace}.tsx`, `UserAccessFields.tsx`, `users/{index,[id]}.tsx`, `approvals/{approvalPresentation,AuthorityApprovalDiff}.tsx`): replaced unsupported `header.actions` on the Roles table with `@pg/ui` `TableRowActions` (Inspect, Edit role, Duplicate as template, Assigned users, Open approval, Archive/Unarchive reason modal, Delete confirmation), wired `PgAuthorityMatrix` selection/deny bindings, added full role editing tabs (Authorities & Details, Assigned Users, Audit & Approvals), Archive/Unarchive/Delete/Duplicate controls with pending-approval locks, directory filters (`status`, `isSystem`, `governanceTrack`), `?roleId=` cross-filtering into `AdminUsers`, `PgCheckbox` comparison toggle, direct-override reset button, EN/AR i18n registration, and guide screen context entries (`AdminRoles`, `AdminRoleCreate`, `AdminRoleDetail`).
 - 2026-12-17 — Provider identity columns/filters/badges in gateways/credentials/routes, provider-class create form and wizard per-environment auth/credential editing, Sandbox mirror gateway detail/wizard/migration aliases (35 mirror aliases, 109 admin route records); Guide/Academy content and context-map summaries updated.
+- 2026-12-17 (audit remediation) — Admin frontend fixes for provider-policy state, explicit/immutable plane-aware classification, real credential verification, lossless wizard auth/flow/channel/step params-outputs-transforms-assert saves, phase-aware dry-run/simulator, AI-importer explicit classification/plane filtering/stable error mapping, provider fields/filters on transaction/route/credential/Sandbox tables, shared `TableFilters` option translation, Sandbox mirror `allAuthorities` navigation gates and link fixes; EN/AR strings updated; admin 71 Vitest + build, root Vitest 681, targeted Playwright 34 pass. External live certification BLOCKED_EXTERNAL.
 - 2026-12-02 — Historical count: 108 admin route records (74 live + 34 mirror), 50 merchant routes, checkout `/pay/status` and certificate verification; Statements gated; 404 recovery fixed; Platform Settings tabs, Workers Ops, approvals withdraw and change password recorded.
 - 2026-11-27 — Admin route count/tables refreshed after the `@pg/ui` and detail-page fixes.
 - 2026-11-13 — Sandbox Studio and Live Mirror routes.
@@ -497,7 +508,7 @@ It does not own column business meaning or the backend list endpoints. Merchant 
 | `AuditLogs` | `auditLogs` | Actor, action, entity, date. |
 | `Users` | `users` | Role, status, search. |
 | `Rails` | `rails` | Gateway, collection mode, status. |
-| `GatewayRoutes` | `routes` | Gateway, rail, environment, health, provider source/environment. |
+| `GatewayRoutes` | `routes` | Gateway, rail, credential policy, health, status, minimum amount, provider source/environment (the legacy gateway `environment` filter is retired; execution plane comes from the row). |
 | `Merchants` | `merchants` | Widest filter set (status, risk, KYB, dates, text). |
 | `JoinRequests` | `joinRequests` | Status, channel, SLA, dates. |
 | `KybReview` | `kybDocuments` | Document type/status/AV/subject, expiry. |
@@ -512,8 +523,10 @@ It does not own column business meaning or the backend list endpoints. Merchant 
 | `OperatorCases` | `cases` | Status, priority, type, assignee, SLA, dates. |
 | `GatewayInquiries` | `schedules` | Gateway, route, state, next run. |
 | `Reconciliation` | `sources` | Storage key `pg.admin.reconciliation.sources`. |
+| `Transactions` | `transactions` | Status, rail, gateway, merchant, application, provider source/environment, currency, amount, date (shared `ledgerOps` filter list). |
+| `CredentialSets` | `credentialSets` | Gateway code, environment, owner, provider source/environment, status, created date (registry and `ledgerOps.credentialSetFilters` share the extended list). |
 
-Attempts/route-health/credential/token tables also expose provider source/environment fields and filters. The attempt drawer deep-links `/disputes?attemptId=…&merchantId=…`; the page starts on All, keeps that scope across Open/Resolved/All, and clears the route scope when filters are cleared.
+Attempts, transactions, route-health, credential-set and token tables also expose provider source/environment fields and filters; the global transaction search can deep-link into the provider-aware Transactions and Disputes filters. The attempt drawer deep-links `/disputes?attemptId=…&merchantId=…`; the page starts on All, keeps that scope across Open/Resolved/All, and clears the route scope when filters are cleared.
 
 ### 3.5 Session persistence and server mode
 
@@ -600,7 +613,7 @@ Known risks: large result sets page only within the first 200 rows in DataTable 
 - `packages/ui/test/table-page-swap.test.tsx` pins stable row keys across pagination.
 - `tests/e2e/admin/table-and-padding-geometry.spec.ts` checks compact rows, action discipline, filter padding and expanded filters.
 - `tests/e2e/admin/table-row-context-menu.spec.ts` checks right-click, sticky geometry, one menu at a time, keyboard, native exclusions, RTL and phone viewport.
-- `tests/e2e/admin/{ui-polish,jobs-outbox}.spec.ts` cover the flat chrome, checklist geometry and the `MonitorTable` prop contract.
+- `tests/e2e/admin/{ui-polish,jobs-outbox}.spec.ts` cover the flat chrome, checklist geometry, expanded filter toolbar and the `MonitorTable` prop contract.
 - `tests/unit/{report-ui-styles,system-finalization}.test.ts` pin styling and contract strings.
 
 The geometry Playwright suites require the preview stack; the package/unit checks do not.
@@ -632,7 +645,7 @@ The geometry Playwright suites require the preview stack; the package/unit check
 - 2026-11-07 — Row context menu and sticky action column.
 - 2026-11-03 — Initial canonical table/export part.
 
-- 2026-12-17: Provider identity columns and filters added to gateways, routes, credential sets, attempts and route-health table registries; Arabic filter/column labels added.
+- 2026-12-17: Provider identity columns and filters added to gateways, routes, credential sets, transactions, attempts and route-health table registries; Arabic filter/column labels added; filter toolbar collapses by default and expands on the Filters trigger; option titles are localized; credential-set filter list consolidated in `ledgerOps.credentialSetFilters`; legacy route `environment` filter removed in favour of explicit provider classification.
 
 ## Admin Guide and Academy
 
@@ -847,6 +860,7 @@ Every new or edited Guide article and Academy lesson follows this standard: read
 - 2026-11-04 — Academy rebuild and Guide v1.
 
 - 2026-12-17: Provider redesign content update — Guide 15 books / 148 articles (148 Arabic overlays), 173 terms, 27 cards (123 checks), 36 situations, 75 quick answers, 33 context screens; new provider-identity article `b06-18` and updated `b01-08`/`b03-03`/`b03-10`/`b03-11`/`b05-01`/`b05-07`/`b06-01`/`b06-10`/`b06-13`/`b07-05`/`b12-01`/`b12-03`/`b12-06`/`b13-05`/`b14-05`/`b14-06` + Arabic overlays; Academy 12 modules / 58 lessons / 116 checks / 242 exam-pool questions / 18 labs / 104 tasks / 8 exams / 13 drills / 7 pages with updated exam bank/lessons; Companion bundle regenerated; extractor/content tests updated.
+- 2026-12-17 (audit closure): Guide/Academy/Companion content re-aligned with the final implementation (20-family Sandbox provider seed with Vault-sealed credentials, dedicated Fake Rails PostgreSQL store, manifest runtime contracts, semantic sandbox sync excluding immutable gateways, per-plane object-vault/backup isolation schema 52, strict verification, `BLOCKED_EXTERNAL` external certification and remaining residuals); `content:guide`, `content:academy`, clarity check and Companion content tests pass; provider docs remain English (OD-11) with Arabic portal chrome/learning overlays.
 
 ## Contextual Help
 

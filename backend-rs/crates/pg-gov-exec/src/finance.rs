@@ -186,7 +186,7 @@ async fn resolve_adjustment_merchant_id(
 /// 4 decimal places (`RoundingStrategy::MidpointAwayFromZero`), capped cleanly at both
 /// `total_commission` and `refund_amount`.
 #[must_use]
-pub(crate) fn proportional_refund_commission(
+pub fn proportional_refund_commission(
     total_commission: Decimal,
     refund_amount: Decimal,
     refundable_gross: Decimal,

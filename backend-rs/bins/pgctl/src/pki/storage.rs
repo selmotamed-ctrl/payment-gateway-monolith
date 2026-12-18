@@ -551,7 +551,9 @@ pub fn plan_for_config(config: &PgctlConfig, dir_override: Option<&Path>) -> Sto
         ("redis-client", vec!["core", "workers", "sentinel"]),
         ("wal-archive-client", vec!["postgres archive_command"]),
         ("backup-client", vec!["backup control"]),
-        ("object-storage-client", vec!["core", "backup"]),
+        ("object-storage-live-client", vec!["core-live"]),
+        ("object-storage-sandbox-client", vec!["core-sandbox"]),
+        ("object-storage-client", vec!["backup", "operator"]),
     ] {
         clients.push(StorageClient {
             name: name.to_owned(),

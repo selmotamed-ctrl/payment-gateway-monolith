@@ -346,6 +346,7 @@ async fn pan_fields_are_wiped_from_the_customer_and_state_maps() {
 
 #[tokio::test]
 async fn the_sandbox_plane_refuses_non_fake_rails_targets() {
+    use pg_provider_policy::{DeploymentEnvironment, ExecutionPlane, PolicyContext};
     let egress = Arc::new(FakeEgress::new());
     egress.enqueue_json("/api", 200, json!({"ok": true}));
     let step = FlowStep::json(
@@ -353,10 +354,19 @@ async fn the_sandbox_plane_refuses_non_fake_rails_targets() {
         HttpMethod::Post,
         format!("https://{API_HOST}/api"),
     );
+    let outbound = pg_flow_engine::policy::OutboundPolicyOptions {
+        policy_context: PolicyContext::new(DeploymentEnvironment::Test, ExecutionPlane::Sandbox),
+        provider_source: Some("EMULATED_FAKE_RAILS".to_owned()),
+        provider_environment: Some("EMULATOR".to_owned()),
+        endpoint_class: None,
+        gateway_allowed_hosts: Vec::new(),
+        emulator_hosts: vec!["fake-rails.local".to_owned()],
+        emulator_extra_ports: vec![4003],
+        allow_insecure_http_emulator: true,
+        official_extra_ports: Vec::new(),
+    };
     let options = StepExecutorOptions {
         allowed_hosts: Some(vec![API_HOST.to_owned()]),
-        fake_rails_hosts: vec!["fake-rails.local".to_owned()],
-        sandbox_plane_pinned: true,
         ..StepExecutorOptions::default()
     };
     let executor = StepExecutor::new(
@@ -364,20 +374,18 @@ async fn the_sandbox_plane_refuses_non_fake_rails_targets() {
         Arc::new(pg_flow_engine::FixedClock::at(1_700_000_000_000)),
         Arc::new(pg_flow_engine::CounterRng::new(1)),
     )
-    .with_options(options);
-    let outcome = executor.execute(&step, &mut context()).await;
-    let refused = match outcome {
-        Err(error) => format!("{error:?}").contains("SANDBOX_TARGET_NOT_FAKE_RAILS"),
-        Ok(result) => {
-            result.status == pg_flow_engine::CanonicalStepStatus::Failed
-                && format!("{result:?}").contains("Fake Rails")
-        }
-    };
-    assert!(refused, "sandbox plane must refuse a live bank host");
+    .with_options(options)
+    .with_outbound_policy(outbound);
+    let error = executor
+        .execute(&step, &mut context())
+        .await
+        .expect_err("emulated provider must target the scoped emulator allowlist");
+    assert_eq!(error.code, "DESTINATION_NOT_ALLOWED");
 }
 
 #[tokio::test]
 async fn official_provider_sandbox_targets_are_allowed_inside_the_sandbox_plane() {
+    use pg_provider_policy::{DeploymentEnvironment, ExecutionPlane, PolicyContext};
     let egress = Arc::new(FakeEgress::new());
     egress.enqueue_json("/api", 200, json!({"ok": true}));
     let step = FlowStep::json(
@@ -385,20 +393,29 @@ async fn official_provider_sandbox_targets_are_allowed_inside_the_sandbox_plane(
         HttpMethod::Post,
         format!("https://{API_HOST}/api"),
     );
+    let policy_context = PolicyContext::new(DeploymentEnvironment::Test, ExecutionPlane::Sandbox);
     let options = StepExecutorOptions {
         allowed_hosts: Some(vec![API_HOST.to_owned()]),
-        fake_rails_hosts: vec!["fake-rails.local".to_owned()],
-        sandbox_plane_pinned: true,
+        ..StepExecutorOptions::default()
+    };
+    let official_policy = pg_flow_engine::policy::OutboundPolicyOptions {
+        policy_context,
         provider_source: Some("OFFICIAL_PROVIDER".to_owned()),
         provider_environment: Some("SANDBOX".to_owned()),
-        ..StepExecutorOptions::default()
+        endpoint_class: None,
+        gateway_allowed_hosts: vec![API_HOST.to_owned()],
+        emulator_hosts: vec!["fake-rails.local".to_owned()],
+        emulator_extra_ports: vec![4003],
+        allow_insecure_http_emulator: true,
+        official_extra_ports: Vec::new(),
     };
     let executor = StepExecutor::new(
         egress.clone(),
         Arc::new(pg_flow_engine::FixedClock::at(1_700_000_000_000)),
         Arc::new(pg_flow_engine::CounterRng::new(1)),
     )
-    .with_options(options);
+    .with_options(options)
+    .with_outbound_policy(official_policy);
     let mut official_context = context();
     official_context
         .attempt
@@ -415,13 +432,19 @@ async fn official_provider_sandbox_targets_are_allowed_inside_the_sandbox_plane(
     );
 
     // An official sandbox integration must never be pointed at the emulated Fake Rails host.
-    let wrong = StepExecutorOptions {
-        allowed_hosts: Some(vec!["fake-rails.local".to_owned()]),
-        fake_rails_hosts: vec!["fake-rails.local".to_owned()],
-        allow_insecure_http: true,
-        sandbox_plane_pinned: true,
+    let wrong_policy = pg_flow_engine::policy::OutboundPolicyOptions {
+        policy_context,
         provider_source: Some("OFFICIAL_PROVIDER".to_owned()),
         provider_environment: Some("SANDBOX".to_owned()),
+        endpoint_class: None,
+        gateway_allowed_hosts: vec!["fake-rails.local".to_owned()],
+        emulator_hosts: vec!["fake-rails.local".to_owned()],
+        emulator_extra_ports: vec![4003],
+        allow_insecure_http_emulator: true,
+        official_extra_ports: Vec::new(),
+    };
+    let wrong = StepExecutorOptions {
+        allowed_hosts: Some(vec!["fake-rails.local".to_owned()]),
         ..StepExecutorOptions::default()
     };
     let executor = StepExecutor::new(
@@ -429,7 +452,8 @@ async fn official_provider_sandbox_targets_are_allowed_inside_the_sandbox_plane(
         Arc::new(pg_flow_engine::FixedClock::at(1_700_000_000_000)),
         Arc::new(pg_flow_engine::CounterRng::new(1)),
     )
-    .with_options(wrong);
+    .with_options(wrong)
+    .with_outbound_policy(wrong_policy);
     let step = FlowStep::json(
         "verify",
         HttpMethod::Post,
@@ -439,11 +463,12 @@ async fn official_provider_sandbox_targets_are_allowed_inside_the_sandbox_plane(
         .execute(&step, &mut context())
         .await
         .expect_err("official provider cannot target Fake Rails");
-    assert_eq!(error.code, "PROVIDER_POLICY_VIOLATION");
+    assert_eq!(error.code, "DESTINATION_NOT_ALLOWED");
 }
 
 #[tokio::test]
-async fn the_scoped_fake_rails_headers_are_injected() {
+async fn emulated_calls_do_not_receive_special_core_headers() {
+    use pg_provider_policy::{DeploymentEnvironment, ExecutionPlane, PolicyContext};
     let egress = Arc::new(FakeEgress::new());
     egress.enqueue_json("/api", 200, json!({"ok": true}));
     let step = FlowStep::json(
@@ -453,16 +478,26 @@ async fn the_scoped_fake_rails_headers_are_injected() {
     );
     let options = StepExecutorOptions {
         allowed_hosts: Some(vec!["fake-rails.local".to_owned()]),
-        fake_rails_hosts: vec!["fake-rails.local".to_owned()],
-        allow_insecure_http: true,
         ..StepExecutorOptions::default()
+    };
+    let outbound = pg_flow_engine::policy::OutboundPolicyOptions {
+        policy_context: PolicyContext::new(DeploymentEnvironment::Test, ExecutionPlane::Sandbox),
+        provider_source: Some("EMULATED_FAKE_RAILS".to_owned()),
+        provider_environment: Some("EMULATOR".to_owned()),
+        endpoint_class: None,
+        gateway_allowed_hosts: Vec::new(),
+        emulator_hosts: vec!["fake-rails.local".to_owned()],
+        emulator_extra_ports: vec![4003],
+        allow_insecure_http_emulator: true,
+        official_extra_ports: Vec::new(),
     };
     let executor = StepExecutor::new(
         egress.clone(),
         Arc::new(pg_flow_engine::FixedClock::at(1_700_000_000_000)),
         Arc::new(pg_flow_engine::CounterRng::new(1)),
     )
-    .with_options(options);
+    .with_options(options)
+    .with_outbound_policy(outbound);
     let mut context = context();
     context
         .attempt
@@ -472,18 +507,9 @@ async fn the_scoped_fake_rails_headers_are_injected() {
         .insert("credentialSetId".to_owned(), json!(CREDENTIAL_SET_ID));
     executor.execute(&step, &mut context).await.expect("step");
     let request = &egress.requests()[0];
-    assert_eq!(
-        request.headers.get("x-pg-merchant-id"),
-        Some(&MERCHANT_ID.to_owned())
-    );
-    assert_eq!(
-        request.headers.get("x-pg-credential-set-id"),
-        Some(&CREDENTIAL_SET_ID.to_owned())
-    );
-    assert_eq!(
-        request.headers.get("x-pg-environment"),
-        Some(&"LIVE".to_owned())
-    );
+    assert!(!request.headers.contains_key("x-pg-merchant-id"));
+    assert!(!request.headers.contains_key("x-pg-credential-set-id"));
+    assert!(!request.headers.contains_key("x-pg-environment"));
 }
 
 #[tokio::test]

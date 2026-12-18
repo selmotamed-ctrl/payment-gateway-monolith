@@ -4,7 +4,7 @@ title: Admin UI System
 status: implemented
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - packages/ui/src/**
   - packages/ui/src/tokens/**
@@ -30,6 +30,9 @@ code:
   - admin-front/src/printables/**
   - admin-front/src/components/**
   - admin-front/src/utils/**
+  - admin-front/src/state/providerPolicy/index.ts
+  - admin-front/src/pages/__tests__/providerIdentity.test.ts
+  - packages/ui/src/data/table/TableFilters.tsx
   - admin-front/src/state/**
   - merchant-front/src/main.ts
   - merchant-front/src/App.tsx
@@ -73,10 +76,15 @@ tests:
   - tests/e2e/admin/a11y.spec.ts
   - tests/e2e/merchant/shell.spec.ts
   - tests/e2e/checkout/pay.spec.ts
+  - tests/e2e/admin/guide-reader.spec.ts
+  - tests/unit/sandbox-provider-ui.test.ts
 gaps:
   - GAP-084: PgAutocomplete/PgDateInput/PgMenu/PgTooltip/PgDialog/PgDrawer/PgCommandPalette use fixed-position inline panels instead of Vue Teleport because Teleport does not mount inside the Vapor `dc` render path on this rc; revisit when the runtime supports it.
   - GAP-085: DataTable/DataPage/InputFields/FiltersContainer/AuthoritiesPicker/ApiImage/CordsInputMap/Printables remain per-portal feature composites under src/{tables,forms,features,printables}; they are data-connected feature code, not UI primitives, but some logic is still copied.
   - "GAP-086: @pg/ui is consumed through the Vite/TS alias and each portal keeps its own Bun lockfile, not a hoisted root workspace."
+  - Admin provider policy state (`state/providerPolicy`) is read-only reflection of `/internal/admin/provider-policy`; per-rail/test-mode UI is server-driven and no live browser journey against a real official-provider sandbox is recorded (BLOCKED_EXTERNAL).
+  - Shared TableFilters translates option titles via the portal i18n catalogue (fixes Arabic option labels); admin/merchant portal sessions remain browser-storage JWTs with opt-in cookie mode checking the static `x-pg-csrf: 1` marker; edge limiters are per-process.
+  - Fake Rails tester portal uses revocable persisted cookie/CSRF sessions, multi-user admin/tester roles with plane/merchant-scope checks, logout and durable lockout (26 unit tests, 28 mocked Playwright pass, local live-backend smoke); automated live-stack browser journeys, session pruning and full row-level merchant filtering remain open.
 ---
 
 # Admin UI System
@@ -174,7 +182,15 @@ Current result (2026-12-17 verification): **0 violations across 4 frontends + `@
 
 ### 2.9 Provider identity and execution plane
 
-`pg-provider-policy` defines the four concepts (deployment environment, PG execution plane, provider source, provider environment). The UI renders explicit `PgProviderBadge`/`PgProviderSummaryCard` groups and `PgExecutionPlaneBanner`; the Sandbox/merchant banners now use the shared `PgExecutionPlaneBanner` with router-driven exit. Provider class options are plane-aware (`SANDBOX`: emulated + official sandbox; `LIVE`: official live; attested testing server additionally emulated, and official sandbox with policy). The provider glossary keys have Arabic catalogue entries in admin, merchant and checkout portals (`tests/unit/sandbox-provider-ui.test.ts`).
+`pg-provider-policy` defines the four concepts (deployment environment, PG execution plane, provider source, provider environment). The UI renders explicit `PgProviderBadge`/`PgProviderSummaryCard` groups and `PgExecutionPlaneBanner`; the Sandbox/merchant banners now use the shared `PgExecutionPlaneBanner` with router-driven exit. Provider class options are plane-aware (`SANDBOX`: emulated + official sandbox; `LIVE`: official live; attested testing server additionally emulated, and official sandbox with policy). The provider glossary keys have Arabic catalogue entries in admin, merchant and checkout portals (`tests/unit/sandbox-provider-ui.test.ts`). `admin-front/src/state/providerPolicy` reads the server policy context (`GET /internal/admin/provider-policy`) for policy-aware wizard/importer state; the classification selector is explicit, immutable on edit and filters incompatible plane classes before submit. `TableFilters` translates option titles through the active i18n catalogue so Arabic filter options render translated rather than raw keys.
+
+### 2.10 Admin portal audit remediation (2026-12-17)
+
+- Gateway create/wizard: explicit provider classification (source/environment/family), plane-filtered legal classes, immutable class on edit, lossless per-environment auth/crypto/flow/channel/step params/outputs/transforms/assert saves, real credential-check phase wiring (not an offline false-positive), phase-aware dry-run/simulator, and provider fields/filters on gateways, credential sets, routes and attempts.
+- AI importer: requires/derives explicit classification, filters incompatible plane rows, maps policy/plane rejections to stable 400 messages, and surfaces validation/transcript traces.
+- Credentials/attempts/routes: provider badges and source/environment filters, credential verify/rotate flows using the real provider verification path, route provider fields and classifications; Sandbox pages and mirror aliases gated by `sandbox.read`/`sandbox.write`/`sandbox.secrets` and `sandbox.globalReset` projections.
+- Sandbox Studio links/copy fixed to `/portal/sandbox`/`/sandbox` path handling; the shell's mirror section hides entries the user cannot open (`canOpenRoute` with all/any authority checks); provider-identity tests and updated i18n catalogues pass (`admin-front` 71 Vitest + 3 content + build; root tests 678-680 including `sandbox-provider-ui`).
+- Residuals: header/network live provider certification is BLOCKED_EXTERNAL; table filters client-side; browser-storage session; per-process edge limiters; no automated live-stack Fake Rails portal journey.
 
 ## 4. Contracts and invariants
 
@@ -243,6 +259,7 @@ Deviations and residuals:
 - **Feature composites (GAP-085).** `DataTable`, `DataPage`, `InputFields`, `FiltersContainer`, `AuthoritiesPicker`, `ApiImage`, `CordsInputMap` and `Printables` remain per-portal data-connected feature code; they are not duplicated primitives.
 - **Workspace (GAP-086).** The package is consumed by alias so the four independent lockfiles and installs are untouched; single-source is guaranteed by the alias, the barrel and the gate, not by a root install.
 - **No visual regression suite.** Token changes are covered by unit/CSS-contract tests and Playwright geometry checks, not screenshot diffing.
+- **Provider/policy and i18n gates.** The 2026-12-17 campaign added provider identity/policy components, explicit classification flows and `TableFilters` option translation; Arabic/English catalogue parity is checked by `tests/unit/i18n-catalogue.test.ts` and the frontend security tests. No live external provider journey is recorded.
 
 ## 8. Verification and tests
 
@@ -257,7 +274,7 @@ cd checkout-front && bun run type-check && bun run build
 cd fake-rails-front && bun run type-check && bun run build
 ```
 
-`packages/ui/test/**` covers the governance rules, inputs, overlay behavior, table pagination/expansion, `dc` re-render context and shell primitives. Playwright covers shell geometry, navigation state, focus, palettes, row menus, the table/filter chrome, the full-height help drawer, the mobile date sheet screenshots and the removed scale transform. None of these need PostgreSQL or Redis.
+Package tests plus campaign frontend verification (2026-12-17): `ui:audit` 0 (467 sources/302 icons), `ui:icons:check`, `ui:typecheck`, `ui:test` 459; admin-front type-check, 71 Vitest + build; merchant-front type-check, 23 content tests + build; checkout-front type-check/build; fake-rails-front type-check/26 unit tests/build; root Vitest 681 (targeted Playwright 34 pass incl. admin create/tokens/settings 14, transactions 1, checkout pay 6, merchant inspect+shell 12). Full fresh-DB workspace and automated live-stack browser journeys were not run.
 
 ## 9. Source references
 
@@ -292,3 +309,4 @@ cd fake-rails-front && bun run type-check && bun run build
 - 2026-12-09 — side inspectors: 1000 px approvals drawer, 860-900 px record drawers, 16 px/20 px header and 20 px body padding, 14 px section gap, one content card per row; the approvals drawer adds the decision brief, current-to-proposed table and collapsed technical payload.
 - 2026-11-26 — vael-ui Vapor intermediate migration (superseded 2026-11-27).
 - 2026-11-09 — System/light/dark theme modes across the four portals.
+- 2026-12-17 (audit remediation) — Provider identity/policy wiring in admin (policy state, explicit immutable classification, plane-filtered legal classes, real credential verification, lossless wizard saves, filters/fixes), shared `@pg/ui` `TableFilters` option-title translation; EN/AR catalogues, provider identity and sandbox UI tests updated. Residuals: no live official-provider browser E2E; admin/merchant portal sessions remain browser-storage JWTs with opt-in cookie mode checking the static `x-pg-csrf: 1` marker; edge limiters remain per-process; Fake Rails portal session pruning/row-level merchant filtering remain open.

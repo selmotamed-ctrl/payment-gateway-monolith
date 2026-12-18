@@ -716,22 +716,39 @@ impl EdgeService {
             "/internal/checkout/return/{}",
             encode_uri_component(&attempt_token)
         );
-        let mut call = self.api_call(meta, Plane::Live, CoreMethod::Get, path);
-        // TS: `method: req.method === "GET" ? "GET" : "POST"`. Express routes HEAD through the
-        // GET handler but `req.method` remains HEAD, so a HEAD probe becomes a POST (parity).
-        if meta.method == Method::GET {
-            let query = single_value_query(&meta.query);
-            call = call.with_query(query);
-        } else {
-            call.method = CoreMethod::Post;
-            call = call.with_body(
-                serde_json::to_vec(&serde_json::json!({
-                    "hint": "browser_return"
-                }))
-                .unwrap_or_default(),
-            );
-        }
-        let value = self.call_json(call).await?;
+        let make_call = |plane: Plane| {
+            let mut call = self.api_call(meta, plane, CoreMethod::Get, path.clone());
+            // TS: `method: req.method === "GET" ? "GET" : "POST"`. Express routes HEAD through the
+            // GET handler but `req.method` remains HEAD, so a HEAD probe becomes a POST (parity).
+            if meta.method == Method::GET {
+                let query = single_value_query(&meta.query);
+                call = call.with_query(query);
+            } else {
+                call.method = CoreMethod::Post;
+                call = call.with_body(
+                    serde_json::to_vec(&serde_json::json!({
+                        "hint": "browser_return"
+                    }))
+                    .unwrap_or_default(),
+                );
+            }
+            call
+        };
+        // The attempt token is opaque (the attempt reference) and carries no plane prefix. Try
+        // the Live plane first and fall back to the Sandbox plane only when the token is not
+        // found there (`404 PAYMENT_ATTEMPT_NOT_FOUND`); never send a Sandbox return to Live
+        // unconditionally. A Sandbox token has no side effect on Live (no matching row).
+        let value = match self.call_json(make_call(Plane::Live)).await {
+            Ok(value) => value,
+            Err(failure)
+                if failure.status == 404
+                    && failure.code == "PAYMENT_ATTEMPT_NOT_FOUND"
+                    && self.core.sandbox_pool().is_some() =>
+            {
+                self.call_json(make_call(Plane::Sandbox)).await?
+            }
+            Err(failure) => return Err(failure),
+        };
         let reference = value
             .get("reference")
             .and_then(serde_json::Value::as_str)

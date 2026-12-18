@@ -51,7 +51,7 @@ Open a redirect, OTP or embedded session. Contract endpoint for DPay.
 | `currency` | string | No | ISO 4217 currency code. | enum: `LYD`; default: `"LYD"` |
 | `customer_mobile` | PHONE | No | Customer mobile number (Libyan local 09 format). | format: `09XXXXXXXX`; pattern: `"^09[0-9]{8}$"` |
 | `card_number` | PAN | No | Customer card number (sensitive; never log; memory-only during the outbound call). | sensitive (never log) |
-| `subMode` | string | No | Collection sub-mode for this hybrid/multi-mode provider (defaults to OTP_PULL). | enum: `OTP_PULL`, `REDIRECT`, `EMBEDDED` |
+| `subMode` | string | No | Collection sub-mode for this hybrid/multi-mode provider (defaults to OTP_PULL). | enum: `OTP_PULL`, `REDIRECT`, `EMBEDDED`, `HYBRID` |
 | `return_url` | string | No | Browser return URL after redirect/hosted flow. | format: `uri` |
 | `cancel_url` | string | No | Browser cancel URL after hosted flow. | format: `uri` |
 | `webhook_url` | string | No | Allowlisted callback URL; defaults to the bound core inbound channel. | format: `uri` |
@@ -103,6 +103,8 @@ Open a redirect, OTP or embedded session. Contract endpoint for DPay.
 | `cancel_url` | string | No | Cancel URL echoed from the request. | format: `uri` |
 | `session_id` | string | Yes | Hosted/embedded session identifier. | — |
 | `widget_url` | string | Yes | Embedded widget/lightbox URL. | format: `uri` |
+| `otp` | string | No | Emulator test-mode OTP reveal for automated tests and the tester portal (optional). | — |
+| `expected_otp` | string | No | Alias of otp for automated tests (optional). | — |
 
 **Response example**
 
@@ -283,6 +285,7 @@ Verify the session and confirm the payment. Contract endpoint for DPay.
 | `INVALID_STATE` | 409 | No | INVALID_STATE | Operation is not valid for the payment's current lifecycle state. |
 | `GATEWAY_FAULT` | 503 | Yes | GATEWAY_FAULT | Simulated upstream gateway fault/outage. |
 | `TIMEOUT` | 504 | Yes | GATEWAY_FAULT | Simulated upstream timeout/hang. |
+| `OTP_REQUIRED` | 400 | No | VALIDATION | An OTP is required to confirm this OTP-pull or hybrid transaction. |
 
 ### verify — `GET /sessions/{id}`
 
@@ -1003,6 +1006,8 @@ Returns settled statement lines for DPay as CSV (default), JSON or XLSX.
 | `from` | string | No | Inclusive window start. | — |
 | `to` | string | No | Inclusive window end. | — |
 | `format` | string | No | Statement format (default csv). | `csv`, `json`, `xlsx` |
+| `cursor` | string | No | Keyset pagination cursor returned by a truncated response. | — |
+| `limit` | integer | No | Page size (default 1000, maximum 100000). | — |
 
 **Request example**
 
@@ -1026,19 +1031,44 @@ Returns settled statement lines for DPay as CSV (default), JSON or XLSX.
 
 | Field | Type | Required | Description | Constraints |
 | :--- | :--- | :--- | :--- | :--- |
-| `provider_reference` | string | Yes | Statement column provider_reference. | — |
-| `our_reference` | string | Yes | Statement column our_reference. | — |
-| `amount` | string | Yes | Statement column amount. | — |
-| `fee` | string | Yes | Statement column fee. | — |
-| `currency` | string | Yes | Statement column currency. | — |
-| `status` | string | Yes | Statement column status. | — |
-| `settled_at` | string | Yes | Statement column settled_at. | — |
+| `gateway` | string | Yes | Provider gateway code. | — |
+| `window_start` | string | Yes | Window start (RFC 3339). | — |
+| `window_end` | string | Yes | Window end (RFC 3339). | — |
+| `currency` | string | Yes | Statement currency or MIXED. | — |
+| `execution_plane` | string | Yes | SANDBOX or LIVE. | — |
+| `row_count` | integer | Yes | Lines returned in this page. | — |
+| `total_count` | integer | Yes | Total matching lines in the window. | — |
+| `truncated` | boolean | Yes | True when more lines remain; follow next_cursor. | — |
+| `next_cursor` | string | No | Opaque cursor for the next page. | — |
+| `checksum_sha256` | string | Yes | SHA-256 of the response artifact (also X-Statement-SHA256). | — |
+| `lines` | array | Yes | Statement lines (provider_reference, our_reference, amount, fee, currency, status, settled_at). | — |
 
 **Response example**
 
 ```json
-provider_reference,our_reference,amount,fee,currency,status,settled_at
-FK-DPAY-DEMO-0001,REF-DEMO-001,10.5000,0.1000,LYD,PAID,2026-12-17T00:00:00.000Z
+{
+  "gateway": "dpay",
+  "window_start": "2026-01-01T00:00:00.000Z",
+  "window_end": "2026-01-31T23:59:59.999Z",
+  "currency": "LYD",
+  "execution_plane": "SANDBOX",
+  "row_count": 1,
+  "total_count": 1,
+  "truncated": false,
+  "next_cursor": null,
+  "checksum_sha256": "<sha256>",
+  "lines": [
+    {
+      "provider_reference": "FK-DEMO-0001",
+      "our_reference": "REF-DEMO-001",
+      "amount": "10.5000",
+      "fee": "0.1000",
+      "currency": "LYD",
+      "status": "PAID",
+      "settled_at": "2026-01-15T10:00:00.000Z"
+    }
+  ]
+}
 ```
 
 **Wire status → canonical status**
@@ -1058,6 +1088,7 @@ FK-DPAY-DEMO-0001,REF-DEMO-001,10.5000,0.1000,LYD,PAID,2026-12-17T00:00:00.000Z
 | `UNAUTHENTICATED` | 401 | No | AUTHENTICATION | Missing or invalid provider credential. |
 | `RATE_LIMITED` | 429 | Yes | RATE_LIMITED | Provider or emulator rate limit exceeded. |
 | `GATEWAY_FAULT` | 503 | Yes | GATEWAY_FAULT | Simulated upstream gateway fault/outage. |
+| `INVALID_WINDOW` | 400 | No | VALIDATION | Statement from/to window is malformed or from is after to. |
 
 ## Hosted, redirect, embedded, QR, push, pay-code and SDK surfaces
 

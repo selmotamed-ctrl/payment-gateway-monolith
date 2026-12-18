@@ -29,6 +29,10 @@ pub struct AccessTokenRow {
     pub expires_at: Option<NaiveDateTime>,
     /// `merchants.status` (`PENDING|ACTIVE|SUSPENDED|CLOSED`) or `None` when there is no merchant.
     pub merchant_status: Option<String>,
+    /// `applications.status` (`PENDING|ACTIVE|SUSPENDED|REVOKED|…`) or `None` when there is no
+    /// application or it was removed. An API token may only authenticate while its application is
+    /// `ACTIVE` (`P3-T02`).
+    pub application_status: Option<String>,
     /// `access_token_ips.cidr` entries.
     pub cidrs: Vec<String>,
 }
@@ -50,6 +54,12 @@ impl AccessTokenRow {
     pub fn merchant_active(&self, expected: Option<&str>) -> bool {
         expected.is_some_and(|status| status == "ACTIVE")
     }
+
+    /// An API token is only valid while the application it belongs to is ACTIVE.
+    #[must_use]
+    pub fn application_active(&self) -> bool {
+        self.application_status.as_deref() == Some("ACTIVE")
+    }
 }
 
 /// The subset of `users` the session double check reads.
@@ -67,6 +77,12 @@ pub struct UserRow {
     /// `users.mfa_required`: when true, a session without the `mfa` claim may not use staff or
     /// merchant-sensitive routes (S-SEC-04).
     pub mfa_required: bool,
+    /// `users.last_activity_at`: the idle-timeout activity clock (S-SEC-02). Missing until the
+    /// first authenticated request after login.
+    pub last_activity_at: Option<DateTime<Utc>>,
+    /// `users.is_maker` / `users.is_checker`, mirrored into the Sandbox plane verbatim.
+    pub is_maker: bool,
+    pub is_checker: bool,
 }
 
 impl UserRow {
@@ -93,12 +109,14 @@ pub async fn find_access_token(
                 t.revoked_at,
                 t.expires_at,
                 m.status::text AS merchant_status,
+                a.status::text AS application_status,
                 COALESCE(
                     (SELECT array_agg(i.cidr ORDER BY i.cidr) FROM access_token_ips i WHERE i.token_id = t.id),
                     ARRAY[]::text[]
                 ) AS cidrs
            FROM access_tokens t
            LEFT JOIN merchants m ON m.id = t.merchant_id
+           LEFT JOIN applications a ON a.id = t.application_id
           WHERE t.token_hash = $1",
     )
     .bind(token_hash)
@@ -114,6 +132,7 @@ pub async fn find_access_token(
         revoked_at: row.get("revoked_at"),
         expires_at: row.get("expires_at"),
         merchant_status: row.get("merchant_status"),
+        application_status: row.get("application_status"),
         cidrs: row.get("cidrs"),
     }))
 }
@@ -134,12 +153,14 @@ pub async fn find_access_token_v2_by_public_id(
                 t.expires_at,
                 t.secret_hmac,
                 m.status::text AS merchant_status,
+                a.status::text AS application_status,
                 COALESCE(
                     (SELECT array_agg(i.cidr ORDER BY i.cidr) FROM access_token_ips i WHERE i.token_id = t.id),
                     ARRAY[]::text[]
                 ) AS cidrs
            FROM access_tokens t
            LEFT JOIN merchants m ON m.id = t.merchant_id
+           LEFT JOIN applications a ON a.id = t.application_id
           WHERE t.public_id = $1 AND t.token_version = 2
           LIMIT 1",
     )
@@ -159,6 +180,7 @@ pub async fn find_access_token_v2_by_public_id(
                 revoked_at: row.get("revoked_at"),
                 expires_at: row.get("expires_at"),
                 merchant_status: row.get("merchant_status"),
+                application_status: row.get("application_status"),
                 cidrs: row.get("cidrs"),
             },
             secret_hmac,
@@ -185,7 +207,7 @@ pub async fn find_user(pool: &PgPool, id: Uuid) -> Result<Option<UserRow>, DbErr
     let row = sqlx::query(
         "SELECT id, status::text AS status, role::text AS role, merchant_id,
                 authorities_map, app_scope_ids, sessions_invalid_before,
-                mfa_required
+                mfa_required, last_activity_at, is_maker, is_checker
            FROM users
           WHERE id = $1",
     )
@@ -206,7 +228,105 @@ pub async fn find_user(pool: &PgPool, id: Uuid) -> Result<Option<UserRow>, DbErr
             .unwrap_or_else(|| serde_json::json!([])),
         sessions_invalid_before: row.get("sessions_invalid_before"),
         mfa_required: row.get("mfa_required"),
+        last_activity_at: row.get("last_activity_at"),
+        is_maker: row.get("is_maker"),
+        is_checker: row.get("is_checker"),
     }))
+}
+
+/// `merchants.status` for session resolution (a suspended/closed merchant's sessions are refused).
+pub async fn merchant_status(pool: &PgPool, id: Uuid) -> Result<Option<String>, DbError> {
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status::text FROM merchants WHERE id = $1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(status)
+}
+
+/// `applications.status` for API-token resolution (a token is only valid while its application is
+/// active). `None` when the application row is absent or not linked.
+pub async fn application_status(pool: &PgPool, id: Uuid) -> Result<Option<String>, DbError> {
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status::text FROM applications WHERE id = $1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(status)
+}
+
+/// Bounded activity-clock write for the idle timeout (`E-SEC-02`). Callers debounce per process so
+/// hot authenticated requests do not issue an UPDATE each time.
+pub async fn touch_user_activity(
+    pool: &PgPool,
+    user_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<(), DbError> {
+    sqlx::query("UPDATE users SET last_activity_at = $2 WHERE id = $1")
+        .bind(user_id)
+        .bind(now)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Revoke every refresh-token family of a user (logout everywhere, reuse detection, password
+/// reset/change, suspension).
+pub async fn revoke_refresh_families_for_user(
+    pool: &PgPool,
+    user_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<u64, DbError> {
+    let result = sqlx::query(
+        "UPDATE refresh_token_families
+            SET revoked = TRUE, updated_at = $2
+          WHERE user_id = $1 AND revoked = FALSE",
+    )
+    .bind(user_id)
+    .bind(now.naive_utc())
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
+}
+
+/// Revoke one refresh-token family (logout of the session bound to it).
+pub async fn revoke_refresh_family(
+    pool: &PgPool,
+    family_id: Uuid,
+    user_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<u64, DbError> {
+    let result = sqlx::query(
+        "UPDATE refresh_token_families
+            SET revoked = TRUE, updated_at = $3
+          WHERE id = $1 AND user_id = $2 AND revoked = FALSE",
+    )
+    .bind(family_id)
+    .bind(user_id)
+    .bind(now.naive_utc())
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
+}
+
+/// Move `users.sessions_invalid_before` forward and revoke every refresh family of the user.
+///
+/// Used by direct security edits (password/change, role/status changes, logout everywhere) so an
+/// access token issued before the change and the refresh tokens minted alongside it both die. A
+/// non-ACTIVE status also refuses future sessions.
+pub async fn invalidate_user_sessions(
+    pool: &PgPool,
+    user_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<(), DbError> {
+    sqlx::query("UPDATE users SET sessions_invalid_before = $2, updated_at = $3 WHERE id = $1")
+        .bind(user_id)
+        .bind(now)
+        .bind(now.naive_utc())
+        .execute(pool)
+        .await?;
+    revoke_refresh_families_for_user(pool, user_id, now).await?;
+    Ok(())
 }
 
 /// `sessionRevocation.findUnique({ where: { jti }, select: { expiresAt: true } })`.
@@ -286,6 +406,7 @@ mod tests {
             revoked_at: None,
             expires_at: None,
             merchant_status: Some("ACTIVE".to_owned()),
+            application_status: Some("ACTIVE".to_owned()),
             cidrs: Vec::new(),
         }
     }
@@ -315,6 +436,9 @@ mod tests {
             app_scope_ids: serde_json::json!([]),
             sessions_invalid_before: None,
             mfa_required: true,
+            last_activity_at: None,
+            is_maker: false,
+            is_checker: false,
         };
         assert!(user.is_active());
         user.status = "SUSPENDED".to_owned();

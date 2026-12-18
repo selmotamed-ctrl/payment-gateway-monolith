@@ -45,7 +45,7 @@ use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use ntex::http::{Method, StatusCode};
 use ntex::web::types::Payload;
 use ntex::web::HttpRequest;
-use pg_domain_auth::Principal;
+use pg_domain_auth::{ExecutionPlane, Principal};
 use pg_http::limits::MAX_JSON_BODY_BYTES_DEFAULT;
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy};
 use pg_objstore::{
@@ -120,7 +120,42 @@ const SAFE_OBJECT_SELECT: &str = "id, bucket::text AS bucket, namespace::text AS
     uploaded_by_actor_id, required_authority, confidentiality_tier, retain_until, legal_hold,
     legal_hold_reason, legal_hold_by_admin_id, legal_hold_placed_at, gc_eligible_at, gc_claimed_at,
     av_scan_status::text AS av_scan_status, av_scanned_at, av_signature, last_scrubbed_at,
-    scrub_error_count, metadata, staging_expires_at, activated_at, purged_at, created_at, updated_at";
+    scrub_error_count, metadata, staging_expires_at, activated_at, purged_at, created_at, updated_at,
+    execution_plane";
+
+/// True on the Sandbox core (`EXECUTION_PLANE=SANDBOX`). The Sandbox Live Mirror reuses the
+/// admin route table, so backup and object-vault operations must refuse on this plane rather than
+/// reach the Live backup daemon or a shared vault through a mirrored admin call.
+fn is_sandbox_plane(state: &AppState) -> bool {
+    state.config.execution_plane == ExecutionPlane::Sandbox
+}
+
+fn sandbox_plane_forbidden() -> ApiError {
+    ApiError::new(
+        403,
+        "SANDBOX_PLANE_FORBIDDEN",
+        "Backup and object-storage maintenance/legal-hold operations are LIVE-only; the SANDBOX execution plane does not expose Live vault or backup administration",
+    )
+}
+
+fn current_plane_str(state: &AppState) -> &'static str {
+    match state.config.execution_plane {
+        ExecutionPlane::Sandbox => "SANDBOX",
+        ExecutionPlane::Live => "LIVE",
+    }
+}
+
+/// `OBJECT_STORAGE_GC_CLAIM_LEASE_SECONDS` (default 900 = 15 minutes): a GC claim older than
+/// this may be recovered by another maintenance pass instead of sticking forever.
+fn gc_claim_lease_ms() -> i64 {
+    std::env::var("OBJECT_STORAGE_GC_CLAIM_LEASE_SECONDS")
+        .ok()
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .map_or(900_000.0, |seconds| {
+            (seconds * 1_000.0).min(i64::MAX as f64)
+        }) as i64
+}
 
 /// `OBJECT_STORAGE_GC_GRACE_HOURS` (default 24).
 fn gc_grace_ms() -> i64 {
@@ -517,6 +552,9 @@ pub fn trigger_backup<'a>(
     payload: Payload,
 ) -> HandlerFuture<'a> {
     respond(request, async move {
+        if is_sandbox_plane(state) {
+            return Err(sandbox_plane_forbidden());
+        }
         let body = json_body(payload, MAX_JSON_BODY_BYTES_DEFAULT).await?;
         let map = body_object(&body);
         let mut issues = Issues::default();
@@ -646,6 +684,9 @@ pub fn run_drill<'a>(
     payload: Payload,
 ) -> HandlerFuture<'a> {
     respond(request, async move {
+        if is_sandbox_plane(state) {
+            return Err(sandbox_plane_forbidden());
+        }
         let body = json_body(payload, MAX_JSON_BODY_BYTES_DEFAULT).await?;
         let map = body_object(&body);
         let mut issues = Issues::default();
@@ -981,6 +1022,9 @@ pub fn put_policy<'a>(
     payload: Payload,
 ) -> HandlerFuture<'a> {
     respond(request, async move {
+        if is_sandbox_plane(state) {
+            return Err(sandbox_plane_forbidden());
+        }
         let body = json_body(payload, MAX_JSON_BODY_BYTES_DEFAULT).await?;
         let parsed = parse_backup_policy(&body)?;
         let (actor_id, role, is_checker) =
@@ -1222,6 +1266,7 @@ fn object_json(row: &PgRow) -> Result<Value, ApiError> {
         "legalHoldReason": col_opt_text(row, "legal_hold_reason")?,
         "legalHoldByAdminId": super::support::col_opt_uuid(row, "legal_hold_by_admin_id")?,
         "legalHoldPlacedAt": col_opt_timestamptz(row, "legal_hold_placed_at")?,
+        "executionPlane": col_text(row, "execution_plane")?,
         "gcEligibleAt": col_opt_timestamptz(row, "gc_eligible_at")?,
         "gcClaimedAt": col_opt_timestamptz(row, "gc_claimed_at")?,
         "avScanStatus": col_text(row, "av_scan_status")?,
@@ -1366,20 +1411,28 @@ pub fn place_legal_hold<'a>(
     payload: Payload,
 ) -> HandlerFuture<'a> {
     respond(request, async move {
+        if is_sandbox_plane(state) {
+            return Err(sandbox_plane_forbidden());
+        }
         let object_id = object_id_param(request)?;
+        let plane = current_plane_str(state);
         let body = json_body(payload, MAX_JSON_BODY_BYTES_DEFAULT).await?;
         let (reason, checklist) = legal_hold_body(&body)?;
         let actor = audit_actor(principal, request)?;
         let mut tx = state.pools.main.begin().await.map_err(database_error)?;
-        let _ = sqlx::query("SELECT id FROM storage_objects WHERE id = $1 FOR UPDATE")
-            .bind(object_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(database_error)?;
+        let _ = sqlx::query(
+            "SELECT id FROM storage_objects WHERE id = $1 AND execution_plane = $2 FOR UPDATE",
+        )
+        .bind(object_id)
+        .bind(plane)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(database_error)?;
         let current = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT {SAFE_OBJECT_SELECT}, gc_claim_token FROM storage_objects WHERE id = $1"
+            "SELECT {SAFE_OBJECT_SELECT}, gc_claim_token FROM storage_objects WHERE id = $1 AND execution_plane = $2"
         )))
         .bind(object_id)
+        .bind(plane)
         .fetch_optional(&mut *tx)
         .await
         .map_err(database_error)?;
@@ -1404,18 +1457,20 @@ pub fn place_legal_hold<'a>(
             "UPDATE storage_objects
                 SET legal_hold = true, legal_hold_reason = $2, legal_hold_by_admin_id = $3::uuid,
                     legal_hold_placed_at = now(), updated_at = now()
-              WHERE id = $1",
+              WHERE id = $1 AND execution_plane = $4",
         )
         .bind(object_id)
         .bind(&reason)
         .bind(actor.id)
+        .bind(plane)
         .execute(&mut *tx)
         .await
         .map_err(database_error)?;
         let updated = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT {SAFE_OBJECT_SELECT} FROM storage_objects WHERE id = $1"
+            "SELECT {SAFE_OBJECT_SELECT} FROM storage_objects WHERE id = $1 AND execution_plane = $2"
         )))
         .bind(object_id)
+        .bind(plane)
         .fetch_one(&mut *tx)
         .await
         .map_err(database_error)?;
@@ -1449,6 +1504,9 @@ pub fn lift_legal_hold<'a>(
     payload: Payload,
 ) -> HandlerFuture<'a> {
     respond(request, async move {
+        if is_sandbox_plane(state) {
+            return Err(sandbox_plane_forbidden());
+        }
         let object_id = object_id_param(request)?;
         let body = json_body(payload, MAX_JSON_BODY_BYTES_DEFAULT).await?;
         let (reason, checklist) = legal_hold_body(&body)?;
@@ -1574,6 +1632,9 @@ pub fn maintenance<'a>(
     payload: Payload,
 ) -> HandlerFuture<'a> {
     respond(request, async move {
+        if is_sandbox_plane(state) {
+            return Err(sandbox_plane_forbidden());
+        }
         let job = request
             .path()
             .rsplit('/')
@@ -1620,13 +1681,17 @@ pub fn maintenance<'a>(
 
 async fn run_gc_batch(state: &AppState) -> Result<Value, ApiError> {
     let now = Utc::now();
+    let plane = current_plane_str(state);
+    let lease_cutoff = now - Duration::milliseconds(gc_claim_lease_ms());
     let candidates = sqlx::query(
         "SELECT id, bucket::text AS bucket, storage_key, status::text AS status, legal_hold,
                 gc_claim_token, staging_expires_at, gc_eligible_at, retain_until
            FROM storage_objects
-          WHERE legal_hold = false AND gc_claim_token IS NULL
+          WHERE legal_hold = false AND execution_plane = $2
+            AND (gc_claim_token IS NULL OR gc_claimed_at IS NULL OR gc_claimed_at < $3)
             AND NOT EXISTS (SELECT 1 FROM storage_object_locks l
-                             WHERE l.object_id = storage_objects.id AND l.released_at IS NULL)
+                             WHERE l.object_id = storage_objects.id AND l.released_at IS NULL
+                               AND l.execution_plane = $2)
             AND ((status IN ('STAGING'::\"StorageObjectStatus\",
                              'QUARANTINE_PENDING_AV'::\"StorageObjectStatus\",
                              'QUARANTINE_REJECTED'::\"StorageObjectStatus\")
@@ -1636,6 +1701,8 @@ async fn run_gc_batch(state: &AppState) -> Result<Value, ApiError> {
           LIMIT 100",
     )
     .bind(now)
+    .bind(plane)
+    .bind(lease_cutoff)
     .fetch_all(&state.pools.main)
     .await
     .map_err(database_error)?;
@@ -1646,19 +1713,24 @@ async fn run_gc_batch(state: &AppState) -> Result<Value, ApiError> {
         let storage_key: String = candidate.try_get("storage_key").map_err(database_error)?;
         let claim = Uuid::new_v4();
         let mut tx = state.pools.main.begin().await.map_err(database_error)?;
-        let _ = sqlx::query("SELECT id FROM storage_objects WHERE id = $1 FOR UPDATE")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(database_error)?;
-        let current = sqlx::query(
-            "SELECT status::text AS status, legal_hold, gc_claim_token, staging_expires_at,
-                    gc_eligible_at, retain_until,
-                    (SELECT count(*) FROM storage_object_locks l
-                      WHERE l.object_id = storage_objects.id AND l.released_at IS NULL) AS locks
-               FROM storage_objects WHERE id = $1",
+        let _ = sqlx::query(
+            "SELECT id FROM storage_objects WHERE id = $1 AND execution_plane = $2 FOR UPDATE",
         )
         .bind(id)
+        .bind(plane)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(database_error)?;
+        let current = sqlx::query(
+            "SELECT status::text AS status, legal_hold, gc_claim_token, gc_claimed_at,
+                    staging_expires_at, gc_eligible_at, retain_until,
+                    (SELECT count(*) FROM storage_object_locks l
+                      WHERE l.object_id = storage_objects.id AND l.released_at IS NULL
+                        AND l.execution_plane = $2) AS locks
+               FROM storage_objects WHERE id = $1 AND execution_plane = $2",
+        )
+        .bind(id)
+        .bind(plane)
         .fetch_optional(&mut *tx)
         .await
         .map_err(database_error)?;
@@ -1669,6 +1741,10 @@ async fn run_gc_batch(state: &AppState) -> Result<Value, ApiError> {
         let legal_hold: bool = current.try_get("legal_hold").map_err(database_error)?;
         let claim_token: Option<Uuid> =
             current.try_get("gc_claim_token").map_err(database_error)?;
+        let claimed_at: Option<DateTime<Utc>> =
+            current.try_get("gc_claimed_at").map_err(database_error)?;
+        let claim_active =
+            claim_token.is_some() && claimed_at.is_some_and(|value| value > lease_cutoff);
         let active_locks: i64 = current.try_get("locks").map_err(database_error)?;
         let retain_until: Option<DateTime<Utc>> =
             current.try_get("retain_until").map_err(database_error)?;
@@ -1677,7 +1753,7 @@ async fn run_gc_batch(state: &AppState) -> Result<Value, ApiError> {
             .map_err(database_error)?;
         let gc_eligible_at: Option<DateTime<Utc>> =
             current.try_get("gc_eligible_at").map_err(database_error)?;
-        if legal_hold || claim_token.is_some() || active_locks > 0 {
+        if legal_hold || claim_active || active_locks > 0 {
             continue;
         }
         if retain_until.is_some_and(|value| value > now) {
@@ -1697,12 +1773,15 @@ async fn run_gc_batch(state: &AppState) -> Result<Value, ApiError> {
             "UPDATE storage_objects
                 SET gc_claim_token = $2, gc_claimed_at = $3, updated_at = now()
               WHERE id = $1 AND status = $4::\"StorageObjectStatus\"
-                AND gc_claim_token IS NULL AND legal_hold = false",
+                AND execution_plane = $5 AND legal_hold = false
+                AND (gc_claim_token IS NULL OR gc_claimed_at IS NULL OR gc_claimed_at < $6)",
         )
         .bind(id)
         .bind(claim)
         .bind(now)
         .bind(&current_status)
+        .bind(plane)
+        .bind(lease_cutoff)
         .execute(&mut *tx)
         .await
         .map_err(database_error)?
@@ -1734,12 +1813,14 @@ async fn run_gc_batch(state: &AppState) -> Result<Value, ApiError> {
         }
         let purged_rows = sqlx::query(
             "UPDATE storage_objects
-                SET status = 'PURGED'::\"StorageObjectStatus\", purged_at = $2, updated_at = now()
-              WHERE id = $1 AND gc_claim_token = $3",
+                SET status = 'PURGED'::\"StorageObjectStatus\", purged_at = $2,
+                    gc_claim_token = NULL, gc_claimed_at = NULL, updated_at = now()
+              WHERE id = $1 AND gc_claim_token = $3 AND execution_plane = $4",
         )
         .bind(id)
         .bind(now)
         .bind(claim)
+        .bind(plane)
         .execute(&state.pools.main)
         .await
         .map_err(database_error)?
@@ -1757,10 +1838,11 @@ async fn release_gc_claim(state: &AppState, id: Uuid, claim: Uuid) {
     let _ = sqlx::query(
         "UPDATE storage_objects
             SET gc_claim_token = NULL, gc_claimed_at = NULL, updated_at = now()
-          WHERE id = $1 AND gc_claim_token = $2",
+          WHERE id = $1 AND gc_claim_token = $2 AND execution_plane = $3",
     )
     .bind(id)
     .bind(claim)
+    .bind(current_plane_str(state))
     .execute(&state.pools.main)
     .await;
 }
@@ -1772,8 +1854,8 @@ async fn run_blob_sweep(state: &AppState) -> Result<Value, ApiError> {
         std::env::var("OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED").as_deref(),
         Ok("false") | Ok("0") | Ok("no") | Ok("off")
     );
-    let plane = std::env::var("EXECUTION_PLANE").unwrap_or_else(|_| "LIVE".to_owned());
-    let sweep_orphans = orphan_sweep_allowed(orphan_enabled, &plane);
+    let plane = current_plane_str(state);
+    let sweep_orphans = orphan_sweep_allowed(orphan_enabled, plane);
     let store = open_store()
         .await
         .map_err(|error| storage_error("sweep", &error.to_string()))?;
@@ -1794,10 +1876,12 @@ async fn run_blob_sweep(state: &AppState) -> Result<Value, ApiError> {
                 }
                 let row = sqlx::query(
                     "SELECT id, status::text AS status FROM storage_objects
-                      WHERE bucket = $1::\"StorageBucketTier\" AND storage_key = $2",
+                      WHERE bucket = $1::\"StorageBucketTier\" AND storage_key = $2
+                        AND execution_plane = $3",
                 )
                 .bind(name)
                 .bind(&file.rel_path)
+                .bind(plane)
                 .fetch_optional(&state.pools.main)
                 .await
                 .map_err(database_error)?;
@@ -1864,8 +1948,27 @@ fn object_crypto_metadata(row: &PgRow) -> Result<ObjectCryptoMetadata, String> {
 }
 
 fn open_keyring() -> Result<Arc<KekKeyring>, String> {
-    let keyring_spec = std::env::var("OBJECT_STORAGE_KEK_KEYRING")
-        .map_err(|_| "OBJECT_STORAGE_KEK_KEYRING is not configured".to_owned())?;
+    let plane = ExecutionPlane::parse(std::env::var("EXECUTION_PLANE").ok().as_deref())
+        .unwrap_or(ExecutionPlane::Live);
+    let objstore_plane = match plane {
+        ExecutionPlane::Sandbox => pg_objstore::ExecutionPlane::Sandbox,
+        ExecutionPlane::Live => pg_objstore::ExecutionPlane::Live,
+    };
+    let legacy = std::env::var("OBJECT_STORAGE_KEK_KEYRING")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let explicit = std::env::var(pg_objstore::plane_env_name(
+        "OBJECT_STORAGE",
+        objstore_plane,
+        "KEK_KEYRING",
+    ))
+    .ok()
+    .map(|value| value.trim().to_owned())
+    .filter(|value| !value.is_empty());
+    let keyring_spec = explicit
+        .or(legacy)
+        .ok_or_else(|| "OBJECT_STORAGE_KEK_KEYRING is not configured".to_owned())?;
     let active = std::env::var("OBJECT_STORAGE_ACTIVE_KEK_VERSION")
         .ok()
         .and_then(|value| value.parse::<u32>().ok());
@@ -1883,7 +1986,11 @@ async fn run_rewrap_batch(state: &AppState, batch_size: i64) -> Result<Value, Ap
         Some(Arc::new(
             pg_workers::platform_workers::Pgos1DekRewrapper::new(keyring),
         )),
-        pg_workers::platform_workers::ObjectStorageWorkerConfig::default(),
+        pg_workers::platform_workers::ObjectStorageWorkerConfig {
+            execution_plane: current_plane_str(state).to_owned(),
+            gc_claim_lease_ms: gc_claim_lease_ms(),
+            ..pg_workers::platform_workers::ObjectStorageWorkerConfig::default()
+        },
     );
     let count = worker
         .rewrap_batch(batch_size)
@@ -1902,7 +2009,11 @@ async fn run_av_scan_batch(state: &AppState, batch_size: i64) -> Result<Value, A
         Some(store),
         Some(keyring),
         None,
-        pg_workers::platform_workers::ObjectStorageWorkerConfig::default(),
+        pg_workers::platform_workers::ObjectStorageWorkerConfig {
+            execution_plane: current_plane_str(state).to_owned(),
+            gc_claim_lease_ms: gc_claim_lease_ms(),
+            ..pg_workers::platform_workers::ObjectStorageWorkerConfig::default()
+        },
     );
     let count = worker
         .av_scan_batch(batch_size)
@@ -1969,15 +2080,17 @@ fn scrub_storage_outcome(error: StorageError) -> ScrubOutcome {
 }
 
 async fn run_scrub_batch(state: &AppState, batch_size: i64) -> Result<Value, ApiError> {
+    let plane = current_plane_str(state);
     let rows = sqlx::query(
         "SELECT id, bucket::text AS bucket, storage_key, sha256_hex, byte_size, chunk_size_bytes,
                 chunk_count, kek_key_version, wrapped_dek, dek_nonce, stream_nonce_prefix
            FROM storage_objects
-          WHERE status = 'ACTIVE'::\"StorageObjectStatus\"
+          WHERE status = 'ACTIVE'::\"StorageObjectStatus\" AND execution_plane = $2
           ORDER BY last_scrubbed_at ASC NULLS FIRST, created_at ASC
           LIMIT $1",
     )
     .bind(batch_size)
+    .bind(plane)
     .fetch_all(&state.pools.main)
     .await
     .map_err(database_error)?;
@@ -1990,9 +2103,10 @@ async fn run_scrub_batch(state: &AppState, batch_size: i64) -> Result<Value, Api
                 sqlx::query(
                     "UPDATE storage_objects
                         SET last_scrubbed_at = now(), scrub_error_count = 0, updated_at = now()
-                      WHERE id = $1",
+                      WHERE id = $1 AND execution_plane = $2",
                 )
                 .bind(id)
+                .bind(plane)
                 .execute(&state.pools.main)
                 .await
                 .map_err(database_error)?;
@@ -2005,9 +2119,10 @@ async fn run_scrub_batch(state: &AppState, batch_size: i64) -> Result<Value, Api
                     "UPDATE storage_objects
                         SET last_scrubbed_at = now(), scrub_error_count = scrub_error_count + 1,
                             updated_at = now()
-                      WHERE id = $1",
+                      WHERE id = $1 AND execution_plane = $2",
                 )
                 .bind(id)
+                .bind(plane)
                 .execute(&state.pools.main)
                 .await
                 .map_err(database_error)?;
@@ -2126,10 +2241,12 @@ async fn rails_still_holding(
 }
 
 async fn run_lock_reconcile(state: &AppState) -> Result<Value, ApiError> {
+    let plane = current_plane_str(state);
     let rows = sqlx::query(
         "SELECT object_id, holder_type, holder_id FROM storage_object_locks
-          WHERE released_at IS NULL",
+          WHERE released_at IS NULL AND execution_plane = $1",
     )
+    .bind(plane)
     .fetch_all(&state.pools.main)
     .await
     .map_err(database_error)?;
@@ -2168,27 +2285,31 @@ async fn run_lock_reconcile(state: &AppState) -> Result<Value, ApiError> {
                         SET released_at = now(), released_by_actor_id = 'lock-reconciler-worker',
                             release_reason = 'HOLDER_ROW_MISSING_RECONCILED'
                       WHERE object_id = $1 AND holder_type = $2 AND holder_id = $3
-                        AND released_at IS NULL",
+                        AND released_at IS NULL AND execution_plane = $4",
                 )
                 .bind(lock.object_id)
                 .bind(&holder_type)
                 .bind(&lock.holder_id)
+                .bind(plane)
                 .execute(&mut *tx)
                 .await
                 .map_err(database_error)?;
                 let remaining: i64 = sqlx::query_scalar(
                     "SELECT count(*) FROM storage_object_locks
-                      WHERE object_id = $1 AND released_at IS NULL",
+                      WHERE object_id = $1 AND released_at IS NULL AND execution_plane = $2",
                 )
                 .bind(lock.object_id)
+                .bind(plane)
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(database_error)?;
                 if remaining == 0 {
                     let object = sqlx::query(
-                        "SELECT status::text AS status, retain_until FROM storage_objects WHERE id = $1",
+                        "SELECT status::text AS status, retain_until FROM storage_objects
+                          WHERE id = $1 AND execution_plane = $2",
                     )
                     .bind(lock.object_id)
+                    .bind(plane)
                     .fetch_optional(&mut *tx)
                     .await
                     .map_err(database_error)?;
@@ -2199,10 +2320,12 @@ async fn run_lock_reconcile(state: &AppState) -> Result<Value, ApiError> {
                                 object.try_get("retain_until").map_err(database_error)?;
                             let eligible = gc_eligible_after_release(now, retain_until, grace_ms);
                             sqlx::query(
-                                "UPDATE storage_objects SET gc_eligible_at = $2, updated_at = now() WHERE id = $1",
+                                "UPDATE storage_objects SET gc_eligible_at = $2, updated_at = now()
+                                  WHERE id = $1 AND execution_plane = $3",
                             )
                             .bind(lock.object_id)
                             .bind(eligible)
+                            .bind(plane)
                             .execute(&mut *tx)
                             .await
                             .map_err(database_error)?;

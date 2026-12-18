@@ -282,7 +282,7 @@ fn load_from_env(
     if gen_path.exists() {
         if is_prod_env {
             return Err(LoadError::SecretsPrecondition(format!(
-                "refusing to load {} for production: move all durable secrets (KMS_MASTER_KEY, OBJECT_STORAGE_KEK_KEYRING, BACKUP_ENCRYPTION_KEY_HEX, DB/Redis passwords) into {} (or secrets.age) and remove generated-secrets.env",
+                "refusing to load {} for production: move all durable secrets (KMS_MASTER_KEY, OBJECT_STORAGE_LIVE_KEK_KEYRING, OBJECT_STORAGE_SANDBOX_KEK_KEYRING, BACKUP_ENCRYPTION_KEY_HEX, DB/Redis passwords) into {} (or secrets.age) and remove generated-secrets.env",
                 gen_path.display(),
                 env_path.display()
             )));

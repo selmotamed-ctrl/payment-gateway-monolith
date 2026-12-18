@@ -3,12 +3,15 @@ id: core.workers
 title: Background Workers and Outboxes
 status: implemented
 confidence: high
-last_verified: 2026-12-14
-verified_against: final-audit-2026-12-02
+last_verified: 2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/crates/pg-workers/src/**
   - backend-rs/bins/core-rs/src/worker_runtime.rs
   - backend-rs/bins/core-rs/src/worker_ports/**
+  - backend-rs/bins/core-rs/src/worker_ports/scenario_poster.rs
+  - backend-rs/bins/core-rs/src/routes/admin_writes/catalog.rs
+  - backend-rs/crates/pg-domain-recon/src/**
   - backend-rs/bins/core-rs/src/workers.rs
   - backend-rs/crates/pg-db/src/**
   - backend-rs/crates/pg-ledger/src/projection.rs
@@ -24,6 +27,9 @@ design_sources:
 tests:
   - backend-rs/crates/pg-workers/tests/db_workers.rs
   - backend-rs/crates/pg-workers/tests/remaining_workers.rs
+  - backend-rs/crates/pg-workers/tests/worker_remediation.rs
+  - backend-rs/bins/core-rs/tests/worker_remediation.rs
+  - backend-rs/crates/pg-domain-recon/src/**
   - backend-rs/crates/pg-workers/tests/golden_outbox_payloads.rs
   - backend-rs/crates/pg-workers/tests/golden_audit_hash.rs
   - backend-rs/crates/pg-workers/tests/enum_bind.rs
@@ -33,6 +39,9 @@ gaps:
   - Regulatory report generation, audit-chain anchoring and audit shipping require their optional adapters (report cipher/generator, dedicated audit database, signer); a missing port skips the worker with one warning.
   - `RetentionWorker` is opt-in because it removes evidence; the ledger and audit chain are never purged by it.
   - The daily-balance projection is inline in the posting transaction, not an outbox consumer; adding a consumer would double-count.
+  - Inbound async v2 requires the evaluated `async_inbound_v2` feature flag (the ingress `x-pg-ack-mode: async` header cannot bypass it). Sandbox clearing imports now call the shared reconciliation worker follow-up/settlement path; direct `payment.authorized`/`payment.captured` outbox producers remain deferred (merchant webhooks rely on `attempt.transitioned`/dispute/cash-out events).
+  - The optional XLSX statement parser remains unavailable by documented decision; strict CSV/MT940/CAMT.053 parsing is implemented.
+  - A live 30-60 minute distributed soak and cross-host worker failover lab are not recorded; single-host benchmarks and fresh-PG worker remediation tests exist.
 ---
 
 # Background Workers and Outboxes
@@ -129,21 +138,19 @@ The `PlatformMonitor` additionally registers certificate, backup-daemon, communi
 
 `ExpirySweeperWorker` selects attempts in `CREATED`, `INITIATING`, `AWAITING_CUSTOMER`, `AUTHORIZING` or `VERIFYING` past `COALESCE(grace_expires_at, expires_at)`, excluding `AML_HOLD`. It asks the gateway first when the route supports inquiry:
 
-- a definitive terminal outcome is applied with a conditional update;
+- a definitive terminal outcome is applied with a conditional update in the same transaction as the slot/terminal state write;
 - an inquiry error moves the attempt to `UNKNOWN` with a 60 s next check;
 - no definitive answer with money possibly moved (`point_of_no_return` and `AUTHORIZING`/`VERIFYING`) holds `UNKNOWN`/`next_check_at=now`, keeps the slot and writes `ATTEMPT_EXPIRY_HELD_UNKNOWN`;
-- otherwise it expires with one conditional statement repeating the whole rule (`terminal_at IS NULL AND status = observed AND NOT (point_of_no_return AND status IN ('AUTHORIZING','VERIFYING'))`), releases the slot and audits.
+- otherwise it expires with one conditional statement repeating the whole rule (`terminal_at IS NULL AND status = observed AND NOT (point_of_no_return AND status IN ('AUTHORIZING','VERIFYING'))`), releases the slot, writes the terminal transition/outbox and audits atomically.
 
-`PollWorker` selects due `next_check_at` rows including `UNKNOWN`, reconciles persisted inquiry schedules, applies backoff `[5,15,30,60,120,300]` s within a 900 s default window, applies terminal states with conditional writes, and releases the slot on `FAILED`/`CANCELLED` (not `EXPIRED`/`BLOCKED`). A route `stopOnStates` match completes the schedule.
+`PollWorker` selects due `next_check_at` rows including `UNKNOWN`, reconciles persisted inquiry schedules, applies backoff `[5,15,30,60,120,300]` s within a 900 s default window, applies terminal states with conditional writes (atomic with terminal transition/outbox/slot release), and releases the slot on `FAILED`/`CANCELLED` (not `EXPIRED`/`BLOCKED`). A route `stopOnStates` match completes the schedule. Effective-dated retry/SLA/calendar settings are filtered by `effective_from`/`effective_to`.
 
 ### 3.5 Inbound inbox and webhook delivery
 
 `InboundInboxWorker` drains both queues:
 
 - legacy `inbound_events` with a durable `claimed_at`/`claimed_by` lease (120 s) and conditional result writes;
-- v2 `inbound_events_v2` (partitioned) with the `inbound_event_dedupe` registry when `async_inbound_v2` evaluates on for the plane, a signature flag, backoff and a lease.
-
-Only transient errors retry (connection/timeout/lock/resource SQLSTATEs and our own 502/503/504); a deterministic 4xx/failed verification is `SKIPPED`. A terminal failure opens an `UNKNOWN` case with a 4 h SLA. The checkout route remains the synchronous producer; a transient route failure answers `503 Retry-After` and leaves the row for this worker, so a database blip cannot drop a "payment succeeded" webhook.
+- v2 `inbound_events_v2` (partitioned) with the `inbound_event_dedupe` registry, a durable claim/lease, per-tick dynamic feature-flag evaluation (not frozen at boot), signature/evidence updates on the v2 table, and retry backoff; a failed processing attempt releases the claim/lease so a gateway retry is not silently swallowed as a duplicate. Only transient errors retry (connection/timeout/lock/resource SQLSTATEs and our own 502/503/504); a deterministic 4xx/failed verification is `SKIPPED`. A terminal failure opens an `UNKNOWN` case with a 4 h SLA. The checkout route remains the synchronous producer; a transient route failure answers `503 Retry-After` and leaves the row for this worker, so a database blip cannot drop a "payment succeeded" webhook. The ingress route always evaluates the `async_inbound_v2` feature flag; the `x-pg-ack-mode: async` header cannot override a disabled flag.
 
 `MerchantWebhookWorker` delivers rows created by the outbox fan-out:
 
@@ -173,25 +180,25 @@ Only transient errors retry (connection/timeout/lock/resource SQLSTATEs and our 
 
 `BackgroundJobWorker` is the durable queue:
 
-- claims `QUEUED` jobs with `available_at <= now` and marks them `RUNNING` with a lease in one transaction;
+- claims `QUEUED` jobs with `available_at <= now` and marks them `RUNNING` with a lease/owner in one transaction; every transition is fenced by the lease owner so a stale worker cannot overwrite a recovered/reclaimed job, and a retry increments `attempts`;
 - recovers expired leases (default 300 s);
 - retries with exponential backoff (30 s base, 30 min cap) up to `max_attempts` (default 5), then `FAILED`;
 - on success sets `SUCCEEDED`, `completed_at` and clears the lease.
 
 Handlers:
 
-- `RECONCILIATION_RUN` — parse a statement (CSV/XLSX/MT940/CAMT.053), match, post settlement sweeps for batch sources and fee-variance true-ups;
+- `RECONCILIATION_RUN` — parse a statement (strict CSV/MT940/CAMT.053; optional XLSX parser unavailable by decision), match attempts constrained by gateway/environment/credential/currency with an explicit ambiguous-match case rather than global LIMIT 1, post settlement sweeps and fee-variance true-ups through the real transactional `LedgerScenarioPoster` (`worker_ports/scenario_poster.rs`), and hold chargeback follow-ups under a lock;
 - `ADJUSTMENT_EXECUTION` — `DISPUTE_INTAKE` opens the dispute/drafted adjustment/reserve; `ADJUSTMENT_EXECUTION` executes the approved adjustment with the recorded checker;
 - `REFUND_INQUIRY` — resolves a refund stuck in `EXECUTING`; dry run by default (audits and hands to an operator), with a definitive answer booking/rejecting as the canonical system principal when enabled.
 
-The job payload never carries an independent checker.
+The job payload never carries an independent checker. `WorkerRuntime` boot refuses disabling `WORKER_LIFECYCLE_ENABLED` while background jobs are enabled without an external drainer, and `AuditShipperWorker`/audit-outbox registration requires the lifecycle family + dedicated audit pool.
 
 ### 3.10 Outbox relay and audit shipper
 
 `OutboxRelayWorker` claims unprocessed `outbox_events` with `FOR UPDATE SKIP LOCKED`, runs consumers inside the transaction (batch savepoint first, then one-by-one so a poison event cannot block the batch), acknowledges with one `UPDATE … WHERE id = ANY(...)`, and:
 
 - `attempt.transitioned` → `rm_merchant_daily_stats`/`rm_route_daily_volumes`;
-- merchant-facing topics → `merchant_webhook_deliveries` via `MerchantWebhookFanout`;
+- merchant-facing topics → `merchant_webhook_deliveries` via `MerchantWebhookFanout`; `PARTIALLY_REFUNDED` maps to `payment.refunded`, `REFUNDED` to `payment.refunded`, `DISPUTED` emits only the dispute events (not a fake payment failure); `payment.authorized`/`payment.captured` direct producers remain absent and `payment.succeeded`/`failed`/`expired` derive from terminal attempt transitions;
 - unknown topic → acknowledged with `UNKNOWN_TOPIC` in `last_error` and counted;
 - failure → attempts++, `last_error`, park at `OUTBOX_MAX_ATTEMPTS` (10) with one `outbox.parked:<topic>` case and an `OUTBOX_EVENT_PARKED` audit per event;
 - processed rows pruned after `STORAGE_OUTBOX_RETENTION_MS` (default 1 h) strictly below the oldest unprocessed id.
@@ -207,6 +214,15 @@ Attempt transitions are published to `PgTransitionSink` and bridged to the Redis
 `/health` reports the queue (`enabled`, `queued`, oldest age, threshold, degraded) and a `workers` array from the registry. It degrades when workers/background jobs are disabled, the queue probe fails, or the oldest job exceeds `WORKER_BACKGROUND_JOBS_MAX_QUEUE_AGE_MS` (300 s). Worker records are informational and never change `status`.
 
 `METRICS_BIND` exposes `pg_core_workers_registered`, `pg_core_workers_unhealthy`, `pg_core_leader_held{key=…}`, the HTTP counters and pool gauges. Shutdown stops workers after the listener drains and releases leader keys.
+
+### 3.13 A14 audit remediation (2026-12-17)
+
+- Reconciliation settlement sweeps/fee-variance true-ups now post real ledger entries in the worker transaction through `worker_ports::scenario_poster::LedgerScenarioPoster` (stable per-attempt/batch/economic-event idempotency refs, advisory locks, durable `worker_cursors` posting state with ledger-derived fallback, incremental revised-fee deltas, sweepable/accrued context filtering, overlapping-run idempotency, gateway/env/credential/currency context, atomic ledger+outbox+audit); Sandbox clearing imports now use this shared worker path.
+- Strict statement/MT940/CAMT.053 parsers reject malformed/missing amounts rather than coercing to zero; statement attempt matching is scoped by gateway/environment/credential/currency and raises ambiguous-match cases; chargeback follow-up is lock-protected; duplicate/ambiguous clearing references are contained.
+- Inbound v2 uses durable dedupe leases, dynamic feature-flag drain evaluation, evidence updates on the correct row and failure release; background-job leases carry owner fencing and increment attempts on retry; expiry/poll terminal transitions are atomic with terminal/outbox writes; worker settings/policies honour `effective_from`/`effective_to`.
+- Lifecycle/compliance worker family env flags are typed (no direct `std::env`), the lifecycle queue-drain guard is enforced in `main` and the worker runtime, and `AuditShipperWorker`/audit-outbox mirror registration requires the lifecycle family + dedicated audit pool.
+- `pg-workers/src/webhook_fanout.rs` maps `PARTIALLY_REFUNDED` to `payment.refunded` and keeps `DISPUTED` out of payment webhook events; tests pin the mapping.
+- Residuals: direct `payment.authorized`/`payment.captured` outbox producers remain deferred; optional XLSX parsing remains unavailable; live 30–60 minute distributed soak/cross-host worker failover lab is unrecorded.
 
 ## 4. Contracts and invariants
 
@@ -268,7 +284,9 @@ Use `worker_controls` for a temporary cadence/batch/pause; use env for the durab
 - Expiry/poll inquiry-first behaviour and UNKNOWN protection.
 - Background jobs with leases, backoff, recovery and dispute/refund handlers.
 - Checkpoint/invariant/scaler, onboarding/KYB, screening, AML monitoring, regulatory drafts, webhook delivery, retention, partitions, statement schedule, consistency audit and platform monitor.
-- Merchant event fan-out and webhook attempt history.
+- Merchant event fan-out and webhook attempt history with partial-refund event mapping.
+- Real reconciliation settlement/fee-variance ledger posting, strict statement parsing, scoped matching and lease-fenced background jobs; atomic expiry/poll transitions; lifecycle/compliance family gates and audit-shipper registration guard.
+- Effective-dated retry/SLA/calendar/settings readers.
 
 ### Partial
 
@@ -276,26 +294,30 @@ Use `worker_controls` for a temporary cadence/batch/pause; use env for the durab
 - **Retention.** Opt-in only; coverage excludes legal-hold objects and the ledger.
 - **Commission netting.** Dry run by default until the target policy is confirmed.
 - **Refund inquiry.** Dry run by default.
+- **Inbound/clearing residuals.** Inbound async v2 is gated by the evaluated `async_inbound_v2` feature flag; sandbox clearing import uses its own path and does not yet invoke worker settlement follow-ups; direct authorized/captured outbox producers are absent.
 
 ### Missing / deferred
 
 - A fully automatic schema/partition retention policy beyond partition creation.
 - Cross-node singleton coverage for workers that are non-singletons by design (they rely on claims/leases).
 - A distributed scheduler for cron jobs outside the worker cadence.
+- XLSX statement parsing (documented unavailable).
 
 ### Known risks
 
 - A slow tick can delay the next tick of that worker (per-worker single-flight); the dedicated runtime protects HTTP only.
 - A database blip during a non-retryable webhook can lose a delivery; the attempt rows and monitor case make it visible.
 - Policy/worker-control changes are admin-approval controlled but take effect within the 60 s TTL.
+- Effective-dated policy rows are read on the worker path; an incorrect effective window silently selects the prior/default policy.
 
 ## 8. Verification and tests
 
 - `crates/pg-workers/tests/db_workers.rs` — outbox, inbox, checkpoint, scaler, background jobs and lifecycle against PostgreSQL.
 - `remaining_workers.rs` — retention, partitions, statement schedule, consistency, expiry housekeeping.
-- `golden_outbox_payloads.rs` / `golden_audit_hash.rs` — payload and audit-chain invariants.
+- `worker_remediation.rs` (pg-workers 14 cases, core-rs 3 cases, `core-rs --lib worker_runtime::tests` 19) — strict parsing, scoped matching, overlapping/revised statement settlement/fee-variance idempotency, inbound/outbox/expiry remediation against fresh PostgreSQL schema 53.
+- `golden_outbox_payloads.rs` / `golden_audit_hash.rs` — payload/audit-chain invariants, including PARTIALLY_REFUNDED/DISPUTED event mapping.
 - `bins/core-rs/tests/shell.rs` — health/worker snapshot and startup gate.
-- Full workspace gate 2026-12-02: 5,301 passed / 3 skipped / 0 failed.
+- Campaign verification (2026-12-17 closure): `pg-workers --lib` 347 pass; fresh PG `worker_remediation` suites (14) and runtime tests pass; final fresh-PG18 + Redis workspace suite results are recorded in `project-design/TRACKER.md`. Historical baseline 2026-12-02: 5,301 passed / 3 skipped / 0 failed.
 
 ## 9. Source references
 
@@ -323,3 +345,4 @@ Use `worker_controls` for a temporary cadence/batch/pause; use env for the durab
 - 2026-12-14 — v3opt 16: `ensure_notice_templates` inserts every template of every supplied definition with one `jsonb_to_recordset` statement on the caller's connection (audience class per row) instead of an insert per row. An empty definition list is a no-op, a duplicate row is absorbed by the unchanged conflict clause, and there is no process-global memo, so a rollback is retried on the next call.
 - 2026-11-03: Initial canonical worker part written against the TypeScript runtime.
 - 2026-12-02: Rewritten for the Rust runtime: 29 workers, `worker_controls` hot reload, policy registry, v2 inbox, outbox park/fan-out/attempts, daily AML monitoring, inline daily balances, platform monitor and the Evolution ops summary. Retired PM2/TS worker paths and stale "idle inbox/outbox" claims.
+- 2026-12-17 (audit remediation): real transactional settlement/fee-variance `LedgerScenarioPoster`; inbound v2 durable dedupe leases/dynamic flag drain/evidence updates; background-job lease fencing/attempt increment; lifecycle/compliance family env gates + drain guard + audit-shipper registration; `PARTIALLY_REFUNDED` webhook mapping; scoped statement matching/ambiguous cases/chargeback lock; atomic expiry/poll terminal transitions; effective-dated settings reads; strict statement/MT940/CAMT.053 parsing. Residuals: sandbox clearing import follow-up, authorized/captured producers, XLSX parsing unavailable.

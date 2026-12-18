@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::NaiveDateTime;
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
@@ -400,8 +400,23 @@ impl PollWorker {
 
         let terminal = TERMINAL_STATUSES.contains(&outcome.status.as_str());
         if terminal {
-            let transitioned = match self.terminate(attempt.id, &outcome.status, now).await {
-                Ok(value) => value,
+            // The conditional terminal write, the detail updates, the `attempt.transitioned`
+            // outbox row, the inquiry completion and the slot release commit in ONE transaction.
+            let mut tx = match self.pool.begin().await {
+                Ok(tx) => tx,
+                Err(error) => {
+                    error!(attempt_id = %attempt.id, %error, "poll worker: cannot open the terminal transaction");
+                    return;
+                }
+            };
+            let transitioned = match sqlx::query(POLL_TERMINATE_SQL)
+                .bind(&outcome.status)
+                .bind(now)
+                .bind(attempt.id)
+                .execute(&mut *tx)
+                .await
+            {
+                Ok(result) => result.rows_affected() > 0,
                 Err(error) => {
                     error!(attempt_id = %attempt.id, %error, "poll worker: cannot terminate the attempt");
                     return;
@@ -410,48 +425,86 @@ impl PollWorker {
             if !transitioned {
                 return;
             }
-            if outcome.substatus.is_some() || outcome.canonical_error.is_some() {
-                let _ = self.update_details(attempt.id, &outcome, false).await;
+            if (outcome.substatus.is_some() || outcome.canonical_error.is_some())
+                && update_details_on(&mut tx, attempt.id, &outcome, false)
+                    .await
+                    .is_err()
+            {
+                return;
             }
-            if outcome.settled_amount.is_some() {
-                let _ = self.update_details(attempt.id, &outcome, true).await;
+            if outcome.settled_amount.is_some()
+                && update_details_on(&mut tx, attempt.id, &outcome, true)
+                    .await
+                    .is_err()
+            {
+                return;
             }
-            let _ = self
-                .emit_terminal(&attempt, &outcome.status, &outcome.substatus)
-                .await;
+            let event = OutboxEnvelope::attempt_transitioned(crate::outbox::AttemptTransition {
+                attempt_id: attempt.id,
+                merchant_id: Some(attempt.merchant_id),
+                route_id: Some(attempt.route_id),
+                currency: &attempt.currency,
+                status: &outcome.status,
+                substatus: outcome.substatus.as_deref(),
+                total_charged_amount: &attempt.total_charged_amount.to_string(),
+                net_merchant_amount: &attempt.net_merchant_amount.to_string(),
+                occurred_at: now_tz(),
+            });
+            if let Err(error) = enqueue_outbox_event(&mut tx, &event, now_tz()).await {
+                error!(attempt_id = %attempt.id, %error, "poll worker: cannot enqueue the terminal event");
+                return;
+            }
             if let Some(schedule) = &schedule {
-                let _ = self
-                    .complete_inquiry(schedule.id, now, Some(outcome.status.as_str()))
-                    .await;
+                if let Err(error) = sqlx::query(INQUIRY_COMPLETED_SQL)
+                    .bind(schedule.id)
+                    .bind(now)
+                    .bind(Some(outcome.status.as_str()))
+                    .execute(&mut *tx)
+                    .await
+                {
+                    error!(attempt_id = %attempt.id, %error, "poll worker: cannot complete the inquiry schedule");
+                    return;
+                }
             }
-        } else {
+            if outcome.status == "FAILED" || outcome.status == "CANCELLED" {
+                if let Err(error) = sqlx::query(
+                    "UPDATE payment_links SET active_locked_count = GREATEST(0, active_locked_count - 1) WHERE id = $1",
+                )
+                .bind(attempt.link_id)
+                .execute(&mut *tx)
+                .await
+                {
+                    error!(attempt_id = %attempt.id, %error, "poll worker: cannot release the link slot");
+                    return;
+                }
+            }
+            if let Err(error) = tx.commit().await {
+                error!(attempt_id = %attempt.id, %error, "poll worker: cannot commit the terminal transition");
+            }
+            return;
+        }
+        let _ = self
+            .update_open_attempt(
+                attempt.id,
+                &outcome.status,
+                outcome
+                    .substatus
+                    .as_deref()
+                    .or(attempt.substatus.as_deref()),
+                outcome.canonical_error.as_deref(),
+                Some(next_check_at),
+                false,
+            )
+            .await;
+        if let Some(schedule) = &schedule {
             let _ = self
-                .update_open_attempt(
-                    attempt.id,
-                    &outcome.status,
-                    outcome
-                        .substatus
-                        .as_deref()
-                        .or(attempt.substatus.as_deref()),
-                    outcome.canonical_error.as_deref(),
-                    Some(next_check_at),
-                    false,
+                .retry_inquiry(
+                    schedule.id,
+                    next_check_at,
+                    Some(outcome.status.as_str()),
+                    None,
                 )
                 .await;
-            if let Some(schedule) = &schedule {
-                let _ = self
-                    .retry_inquiry(
-                        schedule.id,
-                        next_check_at,
-                        Some(outcome.status.as_str()),
-                        None,
-                    )
-                    .await;
-            }
-        }
-
-        if terminal && (outcome.status == "FAILED" || outcome.status == "CANCELLED") {
-            self.release_slot(&attempt).await;
         }
     }
 
@@ -603,63 +656,6 @@ impl PollWorker {
         Ok(())
     }
 
-    async fn update_details(
-        &self,
-        attempt_id: Uuid,
-        outcome: &InquiryOutcome,
-        amounts: bool,
-    ) -> Result<(), WorkerError> {
-        if amounts {
-            // `PollWorker.ts:269-273` applies the settled amount only; the gateway fee is written by
-            // the confirmation/expiry paths, so a poll answer never overwrites it.
-            sqlx::query(POLL_SETTLE_SQL)
-                .bind(attempt_id)
-                .bind(outcome.settled_amount)
-                .execute(&self.pool)
-                .await
-                .map_err(poll_error)?;
-        } else {
-            sqlx::query(
-                "UPDATE payment_attempts SET substatus = COALESCE($2, substatus),
-                        canonical_error = COALESCE($3, canonical_error), updated_at = now()
-                  WHERE id = $1::uuid",
-            )
-            .bind(attempt_id)
-            .bind(&outcome.substatus)
-            .bind(&outcome.canonical_error)
-            .execute(&self.pool)
-            .await
-            .map_err(poll_error)?;
-        }
-        Ok(())
-    }
-
-    async fn emit_terminal(
-        &self,
-        attempt: &AttemptRow,
-        status: &str,
-        substatus: &Option<String>,
-    ) -> Result<(), WorkerError> {
-        let mut tx = self.pool.begin().await.map_err(poll_error)?;
-        enqueue_outbox_event(
-            &mut tx,
-            &OutboxEnvelope::attempt_transitioned(crate::outbox::AttemptTransition {
-                attempt_id: attempt.id,
-                merchant_id: Some(attempt.merchant_id),
-                route_id: Some(attempt.route_id),
-                currency: &attempt.currency,
-                status,
-                substatus: substatus.as_deref(),
-                total_charged_amount: &attempt.total_charged_amount.to_string(),
-                net_merchant_amount: &attempt.net_merchant_amount.to_string(),
-                occurred_at: now_tz(),
-            }),
-            now_tz(),
-        )
-        .await?;
-        tx.commit().await.map_err(poll_error)
-    }
-
     /// Returns false only when the escalation could not be recorded (`PollWorker.ts:322`).
     async fn escalate_unknown(
         &self,
@@ -713,39 +709,38 @@ impl PollWorker {
             }
         }
     }
+}
 
-    async fn terminate(
-        &self,
-        attempt_id: Uuid,
-        status: &str,
-        now: NaiveDateTime,
-    ) -> Result<bool, WorkerError> {
-        let result = sqlx::query(POLL_TERMINATE_SQL)
-            .bind(status)
-            .bind(now)
+/// Applies the terminal inquiry detail updates on the caller's transaction.
+async fn update_details_on(
+    conn: &mut PgConnection,
+    attempt_id: Uuid,
+    outcome: &InquiryOutcome,
+    amounts: bool,
+) -> Result<(), WorkerError> {
+    if amounts {
+        // `PollWorker.ts:269-273` applies the settled amount only; the gateway fee is written by
+        // the confirmation/expiry paths, so a poll answer never overwrites it.
+        sqlx::query(POLL_SETTLE_SQL)
             .bind(attempt_id)
-            .execute(&self.pool)
+            .bind(outcome.settled_amount)
+            .execute(&mut *conn)
             .await
             .map_err(poll_error)?;
-        Ok(result.rows_affected() > 0)
-    }
-
-    async fn release_slot(&self, attempt: &AttemptRow) {
-        if let Err(error) = sqlx::query(
-            "UPDATE payment_links SET active_locked_count = GREATEST(0, active_locked_count - 1) WHERE id = $1",
+    } else {
+        sqlx::query(
+            "UPDATE payment_attempts SET substatus = COALESCE($2, substatus),
+                    canonical_error = COALESCE($3, canonical_error), updated_at = now()
+              WHERE id = $1::uuid",
         )
-        .bind(attempt.link_id)
-        .execute(&self.pool)
+        .bind(attempt_id)
+        .bind(&outcome.substatus)
+        .bind(&outcome.canonical_error)
+        .execute(&mut *conn)
         .await
-        {
-            error!(
-                attempt_id = %attempt.id,
-                link_id = %attempt.link_id,
-                %error,
-                "poll worker: unable to release the link slot"
-            );
-        }
+        .map_err(poll_error)?;
     }
+    Ok(())
 }
 
 fn json_i64_array(value: Option<serde_json::Value>) -> Vec<i64> {

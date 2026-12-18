@@ -504,6 +504,161 @@ pub(super) fn assert_sandbox_link(state: &AppState, link: &LoadedLink) -> Result
     Ok(())
 }
 
+fn json_string_set(value: Option<&Value>) -> Option<std::collections::HashSet<String>> {
+    let entries = value.and_then(Value::as_array)?;
+    if entries.is_empty() {
+        return None;
+    }
+    let set: std::collections::HashSet<String> = entries
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    if set.is_empty() {
+        None
+    } else {
+        Some(set)
+    }
+}
+
+fn link_allows_rail(link: &LoadedLink, rail_code: &str) -> bool {
+    let application_whitelist = json_string_set(link.application_rail_whitelist.as_ref());
+    let link_whitelist = json_string_set(link.rail_whitelist.as_ref());
+    let allowed = match (application_whitelist, link_whitelist) {
+        (None, None) => None,
+        (Some(only), None) | (None, Some(only)) => Some(only),
+        (Some(application), Some(link)) => Some(application.intersection(&link).cloned().collect()),
+    };
+    allowed
+        .as_ref()
+        .is_none_or(|codes| codes.contains(rail_code))
+}
+
+/// Validates that an inspector account target (`railCode` + `gatewayCode`) is an active
+/// emulated Fake Rails route visible to this link. The core is authoritative; the edge/portal
+/// only suggest the values.
+pub(super) async fn assert_emulated_account_target(
+    state: &AppState,
+    link: &LoadedLink,
+    rail_code: &str,
+    gateway_code: Option<&str>,
+) -> Result<(), ApiError> {
+    if state.config.execution_plane.as_str() != "SANDBOX" {
+        return Err(ApiError::new(
+            403,
+            "SANDBOX_INSPECTOR_FORBIDDEN_ON_LIVE_LINK",
+            "The checkout inspector is only available for a Sandbox (sbx_) payment link",
+        ));
+    }
+    if !link_allows_rail(link, rail_code) {
+        return Err(ApiError::new(
+            400,
+            "FAKE_ACCOUNT_TARGET_INVALID",
+            "The test account rail is not available for this payment link",
+        ));
+    }
+    let row = sqlx::query(
+        "SELECT r.code
+           FROM rail_routes rr
+           JOIN rails r ON r.id = rr.rail_id
+           JOIN gateways g ON g.id = rr.gateway_id
+          WHERE r.code = $1
+            AND ($2::text IS NULL OR g.code = $2)
+            AND rr.status = 'ACTIVE'
+            AND r.blocked = false
+            AND g.status = 'LIVE'
+            AND rr.provider_source = 'EMULATED_FAKE_RAILS'::\"ProviderSource\"
+            AND rr.provider_environment = 'EMULATOR'::\"ProviderEnvironment\"
+            AND g.provider_source = 'EMULATED_FAKE_RAILS'::\"ProviderSource\"
+            AND g.provider_environment = 'EMULATOR'::\"ProviderEnvironment\"
+          LIMIT 1",
+    )
+    .bind(rail_code)
+    .bind(gateway_code)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(database_error)?;
+    if row.is_none() {
+        return Err(ApiError::new(
+            400,
+            "FAKE_ACCOUNT_TARGET_INVALID",
+            "The test account rail and gateway must be an active emulated Fake Rails route",
+        ));
+    }
+    Ok(())
+}
+
+/// Official provider attempts never receive Fake Rails inspector secrets or simulations.
+pub(super) fn assert_emulated_attempt(attempt: &LoadedAttempt) -> Result<(), ApiError> {
+    if attempt.provider_source == "EMULATED_FAKE_RAILS"
+        && attempt.provider_environment == "EMULATOR"
+    {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        403,
+        "SANDBOX_INSPECTOR_PROVIDER_UNSUPPORTED",
+        "The Sandbox test helper is only available for emulated Fake Rails provider attempts",
+    ))
+}
+
+/// The Fake Rails checkout helpers (`sandbox-accounts`, `sandbox-inspector`, `sandbox-simulate`)
+/// belong to emulated provider routes only. An official-sandbox or official-production route on
+/// the Sandbox plane never receives the emulator account helper; mixed links keep the helper
+/// only while at least one visible route intersection is emulated.
+pub(super) async fn assert_sandbox_helper_provider(
+    state: &AppState,
+    link: &LoadedLink,
+) -> Result<(), ApiError> {
+    if state.config.execution_plane.as_str() != "SANDBOX" {
+        return Ok(());
+    }
+    let rows = sqlx::query(
+        "SELECT r.code
+           FROM rail_routes rr
+           JOIN rails r ON r.id = rr.rail_id
+           JOIN gateways g ON g.id = rr.gateway_id
+          WHERE rr.status = 'ACTIVE'
+            AND r.blocked = false
+            AND g.status = 'LIVE'
+            AND rr.provider_source = 'EMULATED_FAKE_RAILS'::\"ProviderSource\"
+            AND rr.provider_environment = 'EMULATOR'::\"ProviderEnvironment\"
+            AND g.provider_source = 'EMULATED_FAKE_RAILS'::\"ProviderSource\"
+            AND g.provider_environment = 'EMULATOR'::\"ProviderEnvironment\"",
+    )
+    .fetch_all(&state.pools.main)
+    .await
+    .map_err(database_error)?;
+    if rows.is_empty() {
+        return Err(ApiError::new(
+            403,
+            "SANDBOX_INSPECTOR_PROVIDER_UNSUPPORTED",
+            "The Sandbox test helper is only available for emulated Fake Rails provider routes",
+        ));
+    }
+    let application_whitelist = json_string_set(link.application_rail_whitelist.as_ref());
+    let link_whitelist = json_string_set(link.rail_whitelist.as_ref());
+    let allowed = match (application_whitelist, link_whitelist) {
+        (None, None) => None,
+        (Some(only), None) | (None, Some(only)) => Some(only),
+        (Some(application), Some(link)) => Some(application.intersection(&link).cloned().collect()),
+    };
+    let has_emulated = rows.iter().any(|row| {
+        let Ok(code) = row.try_get::<String, _>("code") else {
+            return false;
+        };
+        allowed.as_ref().is_none_or(|codes| codes.contains(&code))
+    });
+    if !has_emulated {
+        return Err(ApiError::new(
+            403,
+            "SANDBOX_INSPECTOR_PROVIDER_UNSUPPORTED",
+            "The Sandbox test helper is only available for emulated Fake Rails provider routes",
+        ));
+    }
+    Ok(())
+}
+
 /// `loadAttempt` (`checkout.ts:1538`): one relation-scoped read, the link probed only on 404.
 #[derive(Debug, Clone)]
 pub(super) struct LoadedAttempt {
@@ -511,6 +666,8 @@ pub(super) struct LoadedAttempt {
     pub reference: String,
     pub status: String,
     pub substatus: Option<String>,
+    pub provider_source: String,
+    pub provider_environment: String,
     pub total_charged_amount: rust_decimal::Decimal,
     pub currency: String,
     pub fee_bearer: String,
@@ -535,6 +692,8 @@ pub(super) async fn load_attempt(
                         pa.total_charged_amount, pa.currency::text AS currency,
                         pa.fee_bearer::text AS fee_bearer, pa.expires_at, pa.otp_attempts,
                         pa.provider_reference, pa.public_outputs, pad.client_action,
+                        pa.provider_source::text AS provider_source,
+                        pa.provider_environment::text AS provider_environment,
                         pa.created_at, pa.updated_at
                    FROM payment_attempts pa
                    JOIN payment_links pl ON pl.id = pa.link_id
@@ -572,6 +731,8 @@ pub(super) async fn load_attempt(
         reference: get_string(&row, "reference")?,
         status: get_string(&row, "status")?,
         substatus: get_opt_string(&row, "substatus")?,
+        provider_source: get_string(&row, "provider_source")?,
+        provider_environment: get_string(&row, "provider_environment")?,
         total_charged_amount: get_decimal(&row, "total_charged_amount")?,
         currency: get_string(&row, "currency")?,
         fee_bearer: get_string(&row, "fee_bearer")?,
@@ -740,6 +901,16 @@ fn sandbox_accounts_handler<'a>(
             Err(response) => return response,
         };
         let query = Query::parse(request.query_string());
+        if let Some(rail_code) = query
+            .get("railCode")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            if let Err(error) = assert_emulated_account_target(state, &link, rail_code, None).await
+            {
+                return http::error_response(request, error);
+            }
+        }
         let client = fake_rails::ControlClient::from_env();
         match client
             .list_accounts(Some(&link.merchant_id.to_string()), query.get("railCode"))
@@ -795,6 +966,14 @@ fn sandbox_movements_handler<'a>(
                 return fake_account_not_found(request);
             }
         }
+        if let Some(rail_code) = account.get("rail_code").and_then(Value::as_str) {
+            let gateway_code = account.get("gateway_code").and_then(Value::as_str);
+            if let Err(error) =
+                assert_emulated_account_target(state, &link, rail_code, gateway_code).await
+            {
+                return http::error_response(request, error);
+            }
+        }
         let limit = limit_argument(Query::parse(request.query_string()).get("limit"));
         let movements = match client.account_movements(&account_id, &limit).await {
             Ok(movements) => movements,
@@ -834,6 +1013,9 @@ fn sandbox_inspector_handler<'a>(
             Ok(attempt) => attempt,
             Err(error) => return http::error_response(request, error),
         };
+        if let Err(error) = assert_emulated_attempt(&attempt) {
+            return http::error_response(request, error);
+        }
         let client = fake_rails::ControlClient::from_env();
         let mut active_attempt_secrets = Value::Null;
         for reference in [
@@ -899,6 +1081,9 @@ async fn load_sandbox_link(
         Err(error) => return Err(http::error_response(request, error)),
     };
     if let Err(error) = assert_sandbox_link(state, &link) {
+        return Err(http::error_response(request, error));
+    }
+    if let Err(error) = assert_sandbox_helper_provider(state, &link).await {
         return Err(http::error_response(request, error));
     }
     Ok(link)

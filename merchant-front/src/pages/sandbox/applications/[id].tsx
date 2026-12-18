@@ -54,19 +54,19 @@ const SandboxApplicationDetailPage = dc(() => {
         { key: "state", label: "State", Value: ({ row }) => <StatusBadge status={row.state} /> },
         { key: "uses", label: "Uses", value: (row) => `${row.confirmedCount}/${row.useCount}` },
         { key: "createdAt", label: "Created", value: (row) => row.createdAt },
-        { key: "actions", label: "Actions", Value: ({ row }) => <PgButton size="small" variant="tonal" onClick={() => void router.push(`/sandbox/links/${row.id}`)}>{t("Open")}</PgButton> },
+        { key: "actions", label: "Actions", Value: ({ row }) => <PgButton size="small" variant="tonal" onClick={() => void router.push(`/portal/sandbox/links/${row.id}`)}>{t("Open")}</PgButton> },
     ];
     const paymentHeaders: TableHeader<Detail["payments"][number]>[] = [
         { key: "reference", label: "Reference", Value: ({ row }) => <MonoRef value={row.reference} truncate={18} /> },
         { key: "status", label: "Status", Value: ({ row }) => <StatusBadge status={row.status} /> },
         { key: "totalChargedAmount", label: "Amount", Value: ({ row }) => <MoneyDisplay amount={row.totalChargedAmount} currency={row.currency} size="sm" /> },
         { key: "createdAt", label: "Created", value: (row) => row.createdAt },
-        { key: "actions", label: "Actions", Value: ({ row }) => <PgButton size="small" variant="tonal" onClick={() => void router.push(`/sandbox/payments/${row.id}`)}>{t("Open")}</PgButton> },
+        { key: "actions", label: "Actions", Value: ({ row }) => <PgButton size="small" variant="tonal" onClick={() => void router.push(`/portal/sandbox/payments/${row.id}`)}>{t("Open")}</PgButton> },
     ];
 
     return () => (
         <ScreenContainer>
-            <PageHeader title={detail.value?.application.name ?? t("Sandbox Application")} subtitle={detail.value?.application.id ?? applicationId()} badge="SANDBOX" badgeTone="warning" breadcrumbs={[{ label: t("Sandbox Applications"), to: "/sandbox/applications" }, { label: detail.value?.application.name ?? applicationId() }]}><PgButton variant="tonal" onClick={() => void router.push("/sandbox/applications")}>{t("Back")}</PgButton></PageHeader>
+            <PageHeader title={detail.value?.application.name ?? t("Sandbox Application")} subtitle={detail.value?.application.id ?? applicationId()} badge="SANDBOX" badgeTone="warning" breadcrumbs={[{ label: t("Sandbox Applications"), to: "/portal/sandbox/applications" }, { label: detail.value?.application.name ?? applicationId() }]}><PgButton variant="tonal" onClick={() => void router.push("/portal/sandbox/applications")}>{t("Back")}</PgButton></PageHeader>
             <SandboxBanner />
             {error.value ? <PgAlert tone="danger" class="mb-4">{error.value}</PgAlert> : null}
             <StateView loading={loading.value} minHeight="200px">

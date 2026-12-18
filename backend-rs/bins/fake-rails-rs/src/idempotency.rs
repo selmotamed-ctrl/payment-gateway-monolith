@@ -3,7 +3,7 @@
 //! A key is scoped by `(scope, endpoint, idempotency_key, execution_plane)`. The first request
 //! records an `IN_PROGRESS` claim; once the handler finishes successfully (<500) the stored
 //! response is replayed byte-for-byte for duplicate requests with the same body fingerprint.
-//! Reusing the same key with a different request returns `409 IDEMPOTENCY_KEY_CONFLICT`; a
+//! Reusing the same key with a different request returns `409 IDEMPOTENCY_CONFLICT`; a
 //! concurrent in-flight request returns `409 IDEMPOTENCY_IN_PROGRESS`; expired records are
 //! discarded and replaced.
 
@@ -11,9 +11,9 @@
 
 use std::collections::BTreeMap;
 
+use crate::sql_compat::types::Value as SqlValue;
+use crate::sql_compat::OptionalExtension;
 use base64::Engine as _;
-use rusqlite::types::Value as SqlValue;
-use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 
 use crate::db::{int, now_iso, text, uuid_v7, Db};
@@ -44,7 +44,20 @@ pub fn request_fingerprint(
     query: &BTreeMap<String, String>,
     body: &[u8],
 ) -> String {
-    let mut material = Vec::with_capacity(64 + body.len());
+    request_fingerprint_with_content_type(method, path, query, None, body)
+}
+
+/// Fingerprint including the request Content-Type (media type only, parameters such as charset
+/// lowercased). Keeps the historical four-argument helper above as a wrapper for tests.
+#[must_use]
+pub fn request_fingerprint_with_content_type(
+    method: &str,
+    path: &str,
+    query: &BTreeMap<String, String>,
+    content_type: Option<&str>,
+    body: &[u8],
+) -> String {
+    let mut material = Vec::with_capacity(96 + body.len());
     material.extend_from_slice(method.as_bytes());
     material.push(b'\n');
     material.extend_from_slice(path.as_bytes());
@@ -52,6 +65,15 @@ pub fn request_fingerprint(
     if let Ok(query_json) = serde_json::to_string(query) {
         material.extend_from_slice(query_json.as_bytes());
     }
+    material.push(b'\n');
+    let media_type = content_type
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    material.extend_from_slice(media_type.as_bytes());
     material.push(b'\n');
     material.extend_from_slice(body);
     crate::crypto::sha256_hex(&material)
@@ -141,10 +163,10 @@ pub fn begin_claim(
             .query_row(
                 "SELECT * FROM fake_idempotency_keys
                  WHERE scope = ? AND endpoint = ? AND idempotency_key = ? AND execution_plane = ?",
-                rusqlite::params![scope, endpoint, key, execution_plane],
+                crate::params![scope, endpoint, key, execution_plane],
                 |row| {
                     let mut map = serde_json::Map::new();
-                    let names = row.as_ref().column_names();
+                    let names = row.column_names();
                     for (index, name) in names.enumerate() {
                         let value: SqlValue = row.get(index)?;
                         map.insert(name.to_owned(), crate::db::sql_to_json(value));
@@ -166,7 +188,7 @@ pub fn begin_claim(
             if expires_at <= now.as_str() {
                 connection.execute(
                     "DELETE FROM fake_idempotency_keys WHERE id = ?",
-                    rusqlite::params![id],
+                    crate::params![id],
                 )?;
             } else {
                 let stored_hash = row
@@ -176,19 +198,37 @@ pub fn begin_claim(
                 if stored_hash != request_hash {
                     return Err(ApiError::new(
                         409,
-                        "IDEMPOTENCY_KEY_CONFLICT",
+                        "IDEMPOTENCY_CONFLICT",
                         "Idempotency-Key was already used with a different request",
                     ));
                 }
                 let state = row.get("state").and_then(Value::as_str).unwrap_or_default();
                 if state == STATE_IN_PROGRESS {
-                    return Err(ApiError::new(
-                        409,
-                        "IDEMPOTENCY_IN_PROGRESS",
-                        "A request with this Idempotency-Key is still in progress",
-                    ));
+                    let updated_at_value = row
+                        .get("updated_at")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let stale = chrono::DateTime::parse_from_rfc3339(updated_at_value)
+                        .map(|instant| {
+                            chrono::Utc::now() - instant.with_timezone(&chrono::Utc)
+                                > chrono::Duration::seconds(120)
+                        })
+                        .unwrap_or(false);
+                    if !stale {
+                        return Err(ApiError::new(
+                            409,
+                            "IDEMPOTENCY_IN_PROGRESS",
+                            "A request with this Idempotency-Key is still in progress",
+                        ));
+                    }
+                    // Recover a claim abandoned by a crashed/restarted worker after its lease.
+                    connection.execute(
+                        "DELETE FROM fake_idempotency_keys WHERE id = ?",
+                        crate::params![id],
+                    )?;
+                } else {
+                    return Ok(BeginOutcome::Replay(decode_snapshot(&row)?));
                 }
-                return Ok(BeginOutcome::Replay(decode_snapshot(&row)?));
             }
         }
         let id = uuid_v7();
@@ -199,7 +239,7 @@ pub fn begin_claim(
                 request_hash, state, response_status, response_content_type,
                 response_headers_json, response_body_base64, created_at, updated_at, expires_at)
              VALUES (?,?,?,?,NULL,?,?,?,?,NULL,NULL,NULL,NULL,?,?,?)",
-            rusqlite::params![
+            crate::params![
                 id,
                 scope,
                 provider,
@@ -253,7 +293,7 @@ pub fn purge_expired(db: &Db) -> ApiResult<i64> {
     let statement = db.with(|connection| {
         Ok(connection.execute(
             "DELETE FROM fake_idempotency_keys WHERE expires_at <= ?",
-            rusqlite::params![now],
+            crate::params![now],
         )?)
     })?;
     Ok(statement as i64)
@@ -322,7 +362,7 @@ mod tests {
         )
         .expect_err("conflict");
         assert_eq!(err.status, 409);
-        assert_eq!(err.code, "IDEMPOTENCY_KEY_CONFLICT");
+        assert_eq!(err.code, "IDEMPOTENCY_CONFLICT");
         // Complete and replay.
         let snapshot = Snapshot {
             status: 201,

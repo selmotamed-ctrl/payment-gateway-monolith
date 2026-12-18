@@ -832,7 +832,17 @@ fn uuid_context_sql(subject: &str) -> Option<&'static str> {
         "GATEWAY_VERSION" => Some(
             "SELECT jsonb_build_object('contextType','GATEWAY_VERSION','id',gv.id,'versionNumber',gv.version_number,
                     'state',gv.state::text,'gatewayId',gv.gateway_id,
-                    'gateway',jsonb_build_object('code',g.code,'name',g.name)) AS data
+                    'providerFamily',g.provider_family,
+                    'providerSource',g.provider_source::text,
+                    'providerEnvironment',g.provider_environment::text,
+                    'provenance',g.provenance,
+                    'contractVersion',g.contract_version,
+                    'contractHash',g.contract_hash,
+                    'gateway',jsonb_build_object('code',g.code,'name',g.name,
+                        'providerFamily',g.provider_family,
+                        'providerSource',g.provider_source::text,
+                        'providerEnvironment',g.provider_environment::text,
+                        'provenance',g.provenance)) AS data
              FROM gateway_versions gv JOIN gateways g ON g.id = gv.gateway_id WHERE gv.id = $1",
         ),
         "GATEWAY" => Some(
@@ -840,7 +850,13 @@ fn uuid_context_sql(subject: &str) -> Option<&'static str> {
                     'name',g.name,'status',g.status::text,'kind',g.kind::text,
                     'operator',g.operator,'country',g.country,
                     'verificationState',g.verification_state::text,
-                    'riskClass',g.risk_class::text) AS data
+                    'riskClass',g.risk_class::text,
+                    'providerFamily',g.provider_family,
+                    'providerSource',g.provider_source::text,
+                    'providerEnvironment',g.provider_environment::text,
+                    'provenance',g.provenance,
+                    'contractVersion',g.contract_version,
+                    'contractHash',g.contract_hash) AS data
              FROM gateways g WHERE g.id = $1",
         ),
         "COMMISSION_PROFILE" => Some(
@@ -960,7 +976,12 @@ fn uuid_context_sql(subject: &str) -> Option<&'static str> {
         ),
         "CREDENTIAL_SET" => Some(
             "SELECT jsonb_build_object('contextType','CREDENTIAL_SET','id',c.id,
-                    'gatewayCode',g.code,'env',c.env::text,'ownerType',c.owner_type::text,
+                    'gatewayCode',g.code,'gatewayName',g.name,
+                    'providerFamily',g.provider_family,
+                    'providerSource',g.provider_source::text,
+                    'providerEnvironment',g.provider_environment::text,
+                    'env',c.env::text,'ownerType',c.owner_type::text,
+                    'ownerMerchantId',c.owner_merchant_id,
                     'externalMerchantId',c.external_merchant_id,'status',c.status::text,
                     'settlementTarget',c.settlement_target::text,
                     'expiresAt',to_char(c.expires_at,'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) AS data

@@ -360,6 +360,19 @@ pub async fn deliver_with_body(
     spec: &ForwardSpec,
     body: Value,
 ) -> Result<EdgeResponse, EdgeApiError> {
+    deliver_with_body_on_plane(app, prepared, spec, body, &prepared.params, None).await
+}
+
+/// Plane-aware variant for mirrored / sandbox-only token creation. `plane_override = None`
+/// preserves the normal token-prefix routing (`pg_test_` → Sandbox, otherwise Live).
+pub async fn deliver_with_body_on_plane(
+    app: &AppState,
+    prepared: &Prepared,
+    spec: &ForwardSpec,
+    body: Value,
+    route_params: &BTreeMap<String, String>,
+    plane_override: Option<Plane>,
+) -> Result<EdgeResponse, EdgeApiError> {
     if spec.require_auth && prepared.authorization.is_none() {
         return Err(EdgeApiError::auth_required());
     }
@@ -369,7 +382,23 @@ pub async fn deliver_with_body(
             *body_value = validate_to_error(schema, body_value)?;
         }
     }
-    let path = spec.path.render(&prepared.params);
+    let mut params = route_params.clone();
+    if let Some(schema) = &spec.params_schema {
+        let value = Value::Object(
+            params
+                .iter()
+                .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+                .collect(),
+        );
+        let validated = validate_to_error(schema, &value)?;
+        if let Value::Object(object) = validated {
+            params = object
+                .into_iter()
+                .filter_map(|(key, value)| value.as_str().map(|value| (key, value.to_owned())))
+                .collect();
+        }
+    }
+    let path = spec.path.render(&params);
     let body_bytes = body
         .as_ref()
         .map(|value| serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec()));
@@ -380,7 +409,7 @@ pub async fn deliver_with_body(
         path,
         Vec::new(),
         body_bytes,
-        None,
+        plane_override,
         false,
     )
     .await

@@ -55,12 +55,12 @@ const SandboxLinkDetailPage = dc(() => {
         { key: "status", label: "Status", Value: ({ row }) => <StatusBadge status={row.status} /> },
         { key: "totalChargedAmount", label: "Amount", Value: ({ row }) => <MoneyDisplay amount={row.totalChargedAmount} currency={row.currency} size="sm" /> },
         { key: "createdAt", label: "Created", value: (row) => row.createdAt },
-        { key: "actions", label: "Actions", Value: ({ row }) => <PgButton size="small" variant="tonal" onClick={() => void router.push(`/sandbox/payments/${row.id}`)}>{t("Open")}</PgButton> },
+        { key: "actions", label: "Actions", Value: ({ row }) => <PgButton size="small" variant="tonal" onClick={() => void router.push(`/portal/sandbox/payments/${row.id}`)}>{t("Open")}</PgButton> },
     ];
 
     return () => (
         <ScreenContainer>
-            <PageHeader title={detail.value?.link.title ?? t("Sandbox Link")} subtitle={detail.value?.link.key ?? linkId()} badge="SANDBOX" badgeTone="warning" breadcrumbs={[{ label: t("Sandbox Checkout Links"), to: "/sandbox/links" }, { label: detail.value?.link.key ?? linkId() }]}><div class="d-flex flex-wrap ga-2"><PgButton variant="tonal" prependIcon="mdi-refresh" onClick={() => void load()}>{t("Refresh")}</PgButton><PgButton variant="tonal" prependIcon="mdi-content-copy" onClick={() => { copyToClipboard(checkoutUrl()); showSnackBar({ type: "success", message: t("Copied") }); }}>{t("Copy checkout URL")}</PgButton><PgButton color="primary" prependIcon="mdi-open-in-new" onClick={() => window.open(checkoutUrl(), "_blank", "noopener")}>{t("Open checkout")}</PgButton></div></PageHeader>
+            <PageHeader title={detail.value?.link.title ?? t("Sandbox Link")} subtitle={detail.value?.link.key ?? linkId()} badge="SANDBOX" badgeTone="warning" breadcrumbs={[{ label: t("Sandbox Checkout Links"), to: "/portal/sandbox/links" }, { label: detail.value?.link.key ?? linkId() }]}><div class="d-flex flex-wrap ga-2"><PgButton variant="tonal" prependIcon="mdi-refresh" onClick={() => void load()}>{t("Refresh")}</PgButton><PgButton variant="tonal" prependIcon="mdi-content-copy" onClick={() => { copyToClipboard(checkoutUrl()); showSnackBar({ type: "success", message: t("Copied") }); }}>{t("Copy checkout URL")}</PgButton><PgButton color="primary" prependIcon="mdi-open-in-new" onClick={() => window.open(checkoutUrl(), "_blank", "noopener")}>{t("Open checkout")}</PgButton></div></PageHeader>
             <SandboxBanner />
             {error.value ? <PgAlert tone="danger" class="mb-4">{error.value}</PgAlert> : null}
             <StateView loading={loading.value} minHeight="200px">

@@ -281,7 +281,7 @@ export const ACTS_05_08: StoryAct[] = [
               "Checking the actual first bytes of an uploaded file (e.g., `%PDF-` for PDFs) rather than trusting the `.pdf` filename extension or browser MIME header, blocking disguised scripts or executables.",
           },
           {
-            term: "Encrypted Object Store (`pgos1`)",
+            term: "Plane-Scoped Encrypted Object Store (`pgos2`)",
             meaning:
               "The platform's shared encrypted file storage service where uploaded KYB scans are stored as encrypted blobs (never plaintext on disk) and referenced by `storage_object_id`.",
           },
@@ -290,7 +290,7 @@ export const ACTS_05_08: StoryAct[] = [
           whyItExists:
             "Central Bank of Libya PSP rules require complete business identity, beneficial ownership disclosure, authentic document scans, and a verified payout IBAN before a merchant can collect live funds.",
           underTheHood:
-            "The wizard persists a draft join request in PostgreSQL, validates UBO ownership totals (`<= 100%`), inspects raw file magic bytes and enforces a 10 MiB cap, encrypts uploaded files into the shared `pgos1` object store, and queues `KybScanWorker` to run antivirus scanning asynchronously.",
+            "The wizard persists a draft join request in PostgreSQL, validates UBO ownership totals (`<= 100%`), inspects raw file magic bytes and enforces a 10 MiB cap, encrypts uploaded files into the plane-scoped `pgos2` object vault (legacy `pgos1` is LIVE-only), and queues `KybScanWorker` to run antivirus scanning asynchronously.",
           keyInvariants: [
             "Enrolling 2FA (MFA) is mandatory before an onboarding application can be submitted.",
             "The sum of beneficial owner ownership percentages can never exceed 100%.",
@@ -441,7 +441,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["pg-reset-onboarding"],
         rustParity: {
           status: "EXACT",
-          note: "All onboarding routes and encrypted `pgos1` object-storage staging conform to the documented contract; uploaded document bytes are read exclusively through the object store via `storage_object_id` / `storage_key`.",
+          note: "All onboarding routes and plane-scoped encrypted `pgos2` object-storage staging conform to the documented contract; uploaded document bytes are read exclusively through the object store via `storage_object_id` / `storage_key`.",
           deviationIds: ["DEV-090"],
         },
         knownBugIds: ["BUG-06"],
@@ -706,7 +706,7 @@ export const ACTS_05_08: StoryAct[] = [
           whyItExists:
             "Fraud rings often recycle the same forged commercial registry across shell companies or hide malware inside PDF uploads. Global KYB forensics catches duplicate files by hash, quarantines infected uploads fail-closed, and suspends merchants whose mandatory licenses expire.",
           underTheHood:
-            "`KybScanWorker` decrypts staged uploads from the shared `pgos1` object store, scans them via ClamAV (failing closed if the scanner flags malware or errors), quarantines infected blobs, marks the KYB document `REJECTED`, opens P1 operator case `kyb-infected:<id>`, and sends a neutral merchant notice. `KybExpiryWorker` sends 30-day and 7-day expiry reminders and suspends overdue merchants with reason `KYB_EXPIRED`.",
+            "`KybScanWorker` decrypts staged uploads from the plane-scoped `pgos2` object vault (legacy `pgos1` is LIVE-only), scans them via ClamAV (failing closed if the scanner flags malware or errors), quarantines infected blobs, marks the KYB document `REJECTED`, opens P1 operator case `kyb-infected:<id>`, and sends a neutral merchant notice. `KybExpiryWorker` sends 30-day and 7-day expiry reminders and suspends overdue merchants with reason `KYB_EXPIRED`.",
           keyInvariants: [
             "Antivirus scanning is strictly fail-closed: unscanned or infected documents can never be previewed as clean or accepted.",
             "An infected upload opens P1 operator case `kyb-infected:<id>` and sends only a neutral notice to the merchant (never naming the AV engine or signature).",
@@ -828,7 +828,7 @@ export const ACTS_05_08: StoryAct[] = [
             kind: "PARITY",
             label: "Encrypted object-store KYB scanning and quarantine verification",
             detail:
-              "Confirm the antivirus scanner reads document bytes strictly from the encrypted `pgos1` object store, enforces fail-closed quarantine on EICAR, and rejects records missing object-storage references.",
+              "Confirm the antivirus scanner reads document bytes strictly from the plane-scoped encrypted `pgos2` object vault, enforces fail-closed quarantine on EICAR, and rejects records missing object-storage references.",
             howTo: [
               "Open the quarantined EICAR document in `{{adminFront}}/kyb/:id` and confirm its scan verdict is `INFECTED` / `QUARANTINED`.",
               "Try calling `GET /api/v1/admin/kyb/:id/content` for the quarantined document (from DevTools or UI) and verify preview/download is refused.",
@@ -852,7 +852,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["pg-reset-onboarding", "cli-seed-case-showcase"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "`KybScanWorker` reads and decrypts uploaded documents exclusively from the shared `pgos1` object store (legacy inline database ciphertext columns were removed); quarantine state, P1 case `kyb-infected:<id>`, and neutral merchant notices match the documented contract.",
+          note: "`KybScanWorker` reads and decrypts uploaded documents exclusively from the plane-scoped `pgos2` object vault (legacy `pgos1` is LIVE-only) (legacy inline database ciphertext columns were removed); quarantine state, P1 case `kyb-infected:<id>`, and neutral merchant notices match the documented contract.",
           deviationIds: ["DEV-090"],
         },
       },
@@ -2071,7 +2071,7 @@ export const ACTS_05_08: StoryAct[] = [
         workers: [],
         transcripts: [],
         safeguardCards: [],
-        dataActionIds: ["sbx-seed-demo", "cli-seed-fake-rails"],
+        dataActionIds: ["sbx-seed-demo", "cli-seed-sandbox-providers"],
         rustParity: {
           status: "KNOWN_DEVIATION",
           note: "Zero-trust checkout guards (`AMOUNT_NOT_ACCEPTED`, `PAN_NOT_ACCEPTED`) and all 9 Visible Rails predicates match the documented contract; the mounted checkout resolver supports `EFFECTIVE_COST`, `STRICT_PRIORITY`, and `WEIGHTED` ordering, and guard transaction ownership runs natively inside `core-rs`.",
@@ -2265,7 +2265,7 @@ export const ACTS_05_08: StoryAct[] = [
         workers: ["PollWorker", "OutboxRelayWorker"],
         transcripts: [],
         safeguardCards: [],
-        dataActionIds: ["cli-seed-fake-rails", "fr-reset-accounts", "sbx-seed-demo"],
+        dataActionIds: ["cli-seed-sandbox-providers", "fr-reset-accounts", "sbx-seed-demo"],
         rustParity: {
           status: "KNOWN_DEVIATION",
           note: "All 5 client-action renderers and 9 collection modes run on `core-rs` with per-step cursor persistence, per-attempt engine binding, deterministic single-winner replay protection on PostgreSQL unique constraint `23505`, and a per-process 10-second return-inquiry cooldown.",
@@ -2660,7 +2660,7 @@ export const ACTS_05_08: StoryAct[] = [
         workers: ["InboundInboxWorker"],
         transcripts: [],
         safeguardCards: [],
-        dataActionIds: ["cli-seed-synthetic-compact", "cli-seed-fake-rails"],
+        dataActionIds: ["cli-seed-synthetic-compact", "cli-seed-sandbox-providers"],
         rustParity: {
           status: "EXACT",
           note: "Cross-merchant transaction reads, step-log re-redaction, SHA-256 inbound deduplication, `404 INBOUND_NOT_FOUND` collapse, and `SUPPORT` amount redaction match the documented contract; invalid UUID path parameters return typed HTTP `400`/`404` errors.",

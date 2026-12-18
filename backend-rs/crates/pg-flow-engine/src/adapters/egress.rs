@@ -46,21 +46,32 @@ use crate::schema::{HttpMethod, RetryPolicy, SideEffect};
 /// The process egress policy inputs that are deployment configuration, not database rows.
 #[derive(Clone)]
 pub struct EgressAdapterConfig {
-    /// `FAKE_RAILS_ALLOW_INSECURE_HTTP` / development Fake Rails.
+    /// `FAKE_RAILS_ALLOW_INSECURE_HTTP` / development Fake Rails (legacy policy-less mode, and
+    /// emulated endpoints when a policy context is configured).
     pub allow_insecure_http: bool,
-    /// The scoped Fake Rails private-host relaxation. Never enable in production.
+    /// The scoped Fake Rails private-host relaxation. Never enable in production (legacy mode).
     pub allow_private_hosts: bool,
     /// Extra ports (the Fake Rails emulator listens off 443).
     pub extra_ports: Vec<u16>,
-    /// `ALLOW_EMPTY_OUTBOUND_HOST_ALLOWLIST` (`allowAnyHost`).
+    /// `ALLOW_EMPTY_OUTBOUND_HOST_ALLOWLIST` (`allowAnyHost`). Ignored when policy_context set.
     pub allow_any_host: bool,
     /// Deployment trust roots (PEM), never tenant input.
     pub trust_roots_pem: Vec<String>,
+    /// Emulator-only internal CA trust roots (PEM). Never applied to official provider calls.
+    pub emulator_trust_roots_pem: Vec<String>,
     /// Injected resolver; `None` uses the OS resolver.
     pub resolver: Option<Arc<dyn pg_egress::target::Resolver + Send + Sync>>,
     pub connect_timeout: Duration,
     pub read_timeout: Duration,
     pub total_timeout: Duration,
+    /// Provider-policy context (AD-04/AD-07). When set, the adapter derives the per-gateway
+    /// allowlist and TLS/private rules from the gateway classification instead of applying the
+    /// global relaxations above to every integration.
+    pub policy_context: Option<pg_provider_policy::PolicyContext>,
+    /// The scoped emulator (Fake Rails) host allowlist, used only for emulated gateways.
+    pub emulator_hosts: Vec<String>,
+    /// Extra ports permitted only for emulated gateways.
+    pub emulator_extra_ports: Vec<u16>,
 }
 
 impl std::fmt::Debug for EgressAdapterConfig {
@@ -72,6 +83,9 @@ impl std::fmt::Debug for EgressAdapterConfig {
             .field("extra_ports", &self.extra_ports)
             .field("allow_any_host", &self.allow_any_host)
             .field("trust_roots", &self.trust_roots_pem.len())
+            .field("emulator_trust_roots", &self.emulator_trust_roots_pem.len())
+            .field("policy_context", &self.policy_context.is_some())
+            .field("emulator_hosts", &self.emulator_hosts.len())
             .finish_non_exhaustive()
     }
 }
@@ -84,10 +98,14 @@ impl Default for EgressAdapterConfig {
             extra_ports: Vec::new(),
             allow_any_host: false,
             trust_roots_pem: Vec::new(),
+            emulator_trust_roots_pem: Vec::new(),
             resolver: None,
             connect_timeout: Duration::from_millis(pg_egress::DEFAULT_CONNECT_TIMEOUT_MS),
             read_timeout: Duration::from_millis(pg_egress::DEFAULT_TIMEOUT_MS),
             total_timeout: Duration::from_millis(pg_egress::DEFAULT_TIMEOUT_MS),
+            policy_context: None,
+            emulator_hosts: Vec::new(),
+            emulator_extra_ports: Vec::new(),
         }
     }
 }
@@ -155,6 +173,7 @@ struct LoadedCall {
     credential_map: CredentialMap,
     token_key: TokenKey,
     timeout_ms: u64,
+    policy: Option<crate::policy::OutboundPolicyOptions>,
 }
 
 /// Resolves the pinned gateway/credential configuration and runs one attempt's calls.
@@ -252,6 +271,7 @@ impl PgEgressAdapter {
             token_key: loaded.token_key,
             timeout_ms: loaded.timeout_ms,
             attempt_id: attempt.id.clone(),
+            policy: loaded.policy,
         })
     }
 
@@ -288,11 +308,14 @@ impl PgEgressAdapter {
                 .collect(),
             _ => Vec::new(),
         };
+        let policy = self.policy_for_row(&row, &allowed_hosts)?;
         let client = self.client_for(
             gateway_version_id,
             attempt.env.as_str(),
             &allowed_hosts,
             row.timeout_ms.unwrap_or(15_000),
+            &row,
+            policy.as_ref(),
         )?;
         let credential_map = Arc::new(credentials_as_map(&credentials));
         self.credentials
@@ -312,7 +335,77 @@ impl PgEgressAdapter {
                 .timeout_ms
                 .and_then(|value| u64::try_from(value).ok())
                 .unwrap_or(15_000),
+            policy,
         })
+    }
+
+    /// Derives the provider-policy egress options for one gateway version when a policy context
+    /// is configured. Missing/invalid classification fails closed.
+    fn policy_for_row(
+        &self,
+        row: &VersionRow,
+        gateway_allowed_hosts: &[String],
+    ) -> Result<Option<crate::policy::OutboundPolicyOptions>, EngineError> {
+        let Some(context) = self.config.policy_context else {
+            return Ok(None);
+        };
+        let source = row
+            .gateway_provider_source
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .and_then(pg_provider_policy::ProviderSource::parse)
+            .ok_or_else(|| {
+                EngineError::new(
+                    400,
+                    codes::PROVIDER_POLICY_UNRESOLVED,
+                    "The gateway has no valid provider source classification; refusing outbound execution",
+                )
+            })?;
+        let environment = row
+            .gateway_provider_environment
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .and_then(pg_provider_policy::ProviderEnvironment::parse)
+            .ok_or_else(|| {
+                EngineError::new(
+                    400,
+                    codes::PROVIDER_POLICY_UNRESOLVED,
+                    "The gateway has no valid provider environment classification; refusing outbound execution",
+                )
+            })?;
+        pg_provider_policy::validate_provider_classification(&context, source, environment)
+            .map_err(|denial| {
+                EngineError::new(400, codes::PROVIDER_POLICY_VIOLATION, denial.message)
+            })?;
+        let emulated = matches!(
+            (source, environment),
+            (
+                pg_provider_policy::ProviderSource::EmulatedFakeRails,
+                pg_provider_policy::ProviderEnvironment::Emulator
+            )
+        );
+        let emulator_hosts = self.config.emulator_hosts.clone();
+        Ok(Some(crate::policy::OutboundPolicyOptions {
+            policy_context: context,
+            provider_source: Some(source.as_str().to_owned()),
+            provider_environment: Some(environment.as_str().to_owned()),
+            endpoint_class: None,
+            gateway_allowed_hosts: if emulated {
+                Vec::new()
+            } else {
+                gateway_allowed_hosts.to_vec()
+            },
+            emulator_hosts,
+            emulator_extra_ports: if self.config.emulator_extra_ports.is_empty() {
+                self.config.extra_ports.clone()
+            } else {
+                self.config.emulator_extra_ports.clone()
+            },
+            allow_insecure_http_emulator: self.config.allow_insecure_http,
+            official_extra_ports: Vec::new(),
+        }))
     }
 
     async fn load_version_row(
@@ -330,6 +423,8 @@ impl PgEgressAdapter {
             r#"
 SELECT gv.gateway_id::text                       AS gateway_id,
        gv.id::text                               AS gateway_version_id,
+       g.provider_source::text                   AS gateway_provider_source,
+       g.provider_environment::text              AS gateway_provider_environment,
        ga.method::text                           AS auth_method,
        ga.auth_apply::text                       AS auth_apply,
        ga.refresh_config_json                    AS refresh_config,
@@ -337,6 +432,7 @@ SELECT gv.gateway_id::text                       AS gateway_id,
        ge.allowed_hosts                          AS allowed_hosts,
        gs.timeout_ms                             AS timeout_ms
   FROM gateway_versions gv
+  JOIN gateways g ON g.id = gv.gateway_id
   LEFT JOIN LATERAL (
        SELECT * FROM gateway_auth a
         WHERE a.gateway_version_id = gv.id AND a.env = $2
@@ -400,6 +496,8 @@ SELECT gv.gateway_id::text                       AS gateway_id,
         env: &str,
         allowed_hosts: &[String],
         _timeout_ms: i32,
+        row: &VersionRow,
+        policy: Option<&crate::policy::OutboundPolicyOptions>,
     ) -> Result<Arc<EgressClient>, EngineError> {
         let key = format!("{gateway_version_id}|{env}");
         if let Ok(clients) = self.clients.read() {
@@ -407,27 +505,81 @@ SELECT gv.gateway_id::text                       AS gateway_id,
                 return Ok(client.clone());
             }
         }
-        let hosts: Vec<&str> = allowed_hosts.iter().map(String::as_str).collect();
-        let mut allowlist = HostAllowlist::new(&hosts);
-        if self.config.allow_any_host {
+        let (hosts, allow_any, allow_insecure_http, allow_private_hosts, extra_ports) =
+            if let Some(policy) = policy {
+                let source = policy
+                    .provider_source
+                    .as_deref()
+                    .and_then(pg_provider_policy::ProviderSource::parse);
+                let emulated = matches!(
+                    source,
+                    Some(pg_provider_policy::ProviderSource::EmulatedFakeRails)
+                );
+                if emulated {
+                    (
+                        policy.emulator_hosts.clone(),
+                        false,
+                        policy.allow_insecure_http_emulator
+                            && !policy.policy_context.is_production(),
+                        true,
+                        policy.emulator_extra_ports.clone(),
+                    )
+                } else {
+                    (
+                        policy.gateway_allowed_hosts.clone(),
+                        false,
+                        false,
+                        false,
+                        policy.official_extra_ports.clone(),
+                    )
+                }
+            } else {
+                (
+                    allowed_hosts.to_vec(),
+                    self.config.allow_any_host,
+                    self.config.allow_insecure_http,
+                    self.config.allow_private_hosts,
+                    self.config.extra_ports.clone(),
+                )
+            };
+        let hosts_refs: Vec<&str> = hosts.iter().map(String::as_str).collect();
+        let mut allowlist = HostAllowlist::new(&hosts_refs);
+        if allow_any {
             allowlist = allowlist.with_allow_any();
         }
-        let mut policy = EgressPolicy::new(allowlist);
-        policy.allow_insecure_http = self.config.allow_insecure_http;
-        policy.allow_private_hosts = self.config.allow_private_hosts;
-        policy.extra_ports = self.config.extra_ports.clone();
+        let mut egress_policy = EgressPolicy::new(allowlist);
+        egress_policy.allow_insecure_http = allow_insecure_http;
+        egress_policy.allow_private_hosts = allow_private_hosts;
+        egress_policy.extra_ports = extra_ports;
         let resolver: Arc<dyn pg_egress::target::Resolver + Send + Sync> = self
             .config
             .resolver
             .clone()
             .unwrap_or_else(|| Arc::new(SystemResolver));
-        let config = EgressConfig::new(policy, resolver).with_timeouts(
+        let config = EgressConfig::new(egress_policy, resolver).with_timeouts(
             self.config.connect_timeout,
             self.config.read_timeout,
             self.config.total_timeout,
         );
         let mut config = config;
-        config.trust_roots_pem = self.config.trust_roots_pem.clone();
+        let trust_roots = if let Some(policy) = policy {
+            let emulated = matches!(
+                policy
+                    .provider_source
+                    .as_deref()
+                    .and_then(pg_provider_policy::ProviderSource::parse),
+                Some(pg_provider_policy::ProviderSource::EmulatedFakeRails)
+            );
+            if emulated {
+                self.config.emulator_trust_roots_pem.clone()
+            } else {
+                self.config.trust_roots_pem.clone()
+            }
+        } else {
+            self.config.trust_roots_pem.clone()
+        };
+        config.trust_roots_pem = trust_roots;
+        let _ = row;
         let client = EgressClient::new(config).map_err(|error| {
             EngineError::new(
                 500,
@@ -528,6 +680,7 @@ pub struct BoundEgress {
     token_key: TokenKey,
     timeout_ms: u64,
     attempt_id: String,
+    policy: Option<crate::policy::OutboundPolicyOptions>,
 }
 
 impl BoundEgress {
@@ -551,6 +704,7 @@ impl BoundEgress {
             token_key,
             timeout_ms,
             attempt_id: attempt_id.into(),
+            policy: None,
         }
     }
 }
@@ -574,6 +728,11 @@ impl CredentialResolver for BoundEgress {
 #[async_trait]
 impl EgressPort for BoundEgress {
     async fn send(&self, request: EgressRequest) -> Result<EgressResponse, EgressError> {
+        // Defense in depth: re-evaluate the provider destination policy for every request.
+        if let Some(policy) = &self.policy {
+            crate::policy::resolve_outbound_target(policy, &request.url)
+                .map_err(|error| EgressError::blocked(error.message))?;
+        }
         let method = request
             .method
             .as_str()
@@ -764,6 +923,8 @@ fn database_error(error: &sqlx::Error) -> EngineError {
 struct VersionRow {
     gateway_id: String,
     gateway_version_id: String,
+    gateway_provider_source: Option<String>,
+    gateway_provider_environment: Option<String>,
     auth_method: Option<String>,
     auth_apply: Option<String>,
     refresh_config: Option<Value>,
@@ -871,6 +1032,8 @@ mod tests {
         let sample = |vid: &str, env: &str| VersionRow {
             gateway_id: "gw-1".to_owned(),
             gateway_version_id: vid.to_owned(),
+            gateway_provider_source: Some("OFFICIAL_PROVIDER".to_owned()),
+            gateway_provider_environment: Some("PRODUCTION".to_owned()),
             auth_method: Some("API_KEY".to_owned()),
             auth_apply: Some("HEADER".to_owned()),
             refresh_config: None,
@@ -923,5 +1086,82 @@ mod tests {
             .await
             .expect("cached credentials");
         assert_eq!(credentials.get("apiKey"), Some("secret-123"));
+    }
+
+    #[tokio::test]
+    async fn adapter_policy_derivation_fails_closed_and_scopes_by_classification() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/postgres")
+            .expect("lazy pool");
+        let vault = Arc::new(PgVaultAdapter::from_process_env());
+        let context = pg_provider_policy::PolicyContext::new(
+            pg_provider_policy::DeploymentEnvironment::Test,
+            pg_provider_policy::ExecutionPlane::Sandbox,
+        );
+        let adapter = PgEgressAdapter::new(
+            pool.clone(),
+            vault.clone(),
+            EgressAdapterConfig {
+                policy_context: Some(context),
+                emulator_hosts: vec!["fake-rails.internal".to_owned()],
+                allow_insecure_http: true,
+                extra_ports: vec![8444],
+                ..EgressAdapterConfig::default()
+            },
+        );
+        let row = |source: Option<&str>, environment: Option<&str>| VersionRow {
+            gateway_id: "gw".to_owned(),
+            gateway_version_id: "v".to_owned(),
+            gateway_provider_source: source.map(str::to_owned),
+            gateway_provider_environment: environment.map(str::to_owned),
+            auth_method: None,
+            auth_apply: None,
+            refresh_config: None,
+            env: Some("SANDBOX".to_owned()),
+            allowed_hosts: None,
+            timeout_ms: None,
+        };
+        let missing = adapter
+            .policy_for_row(&row(None, None), &[])
+            .expect_err("missing classification");
+        assert_eq!(missing.code, codes::PROVIDER_POLICY_UNRESOLVED);
+        let illegal = adapter
+            .policy_for_row(&row(Some("EMULATED_FAKE_RAILS"), Some("SANDBOX")), &[])
+            .expect_err("illegal pair");
+        assert_eq!(illegal.code, codes::PROVIDER_POLICY_VIOLATION);
+
+        let emulated = adapter
+            .policy_for_row(
+                &row(Some("EMULATED_FAKE_RAILS"), Some("EMULATOR")),
+                &["ignored.provider.example".to_owned()],
+            )
+            .expect("emulated policy")
+            .expect("policy");
+        assert_eq!(
+            emulated.provider_source.as_deref(),
+            Some("EMULATED_FAKE_RAILS")
+        );
+        assert_eq!(emulated.emulator_hosts, vec!["fake-rails.internal"]);
+        assert!(!emulated.emulator_extra_ports.is_empty());
+
+        let official = adapter
+            .policy_for_row(
+                &row(Some("OFFICIAL_PROVIDER"), Some("SANDBOX")),
+                &["sandbox.provider.example".to_owned()],
+            )
+            .expect("official policy")
+            .expect("policy");
+        assert_eq!(
+            official.gateway_allowed_hosts,
+            vec!["sandbox.provider.example"]
+        );
+        assert!(official.official_extra_ports.is_empty());
+
+        // Without a policy context the legacy mode is returned (simulators and unit tests).
+        let legacy = PgEgressAdapter::new(pool, vault, EgressAdapterConfig::default());
+        assert!(legacy
+            .policy_for_row(&row(None, None), &[])
+            .expect("legacy")
+            .is_none());
     }
 }

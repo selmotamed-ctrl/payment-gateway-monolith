@@ -306,6 +306,30 @@ pub fn postgres_bootstrap_sql(
             sql_literal(sandbox)
         ));
     }
+    if let (Some(database), Some(role)) = (
+        settings.fake_rails_database.as_deref(),
+        settings
+            .fake_rails_role
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty()),
+    ) {
+        if let Some(name) = secret_name(&settings.fake_rails_password) {
+            sql.push_str(&create_login_role_sql(role, &name));
+            sql.push_str(&format!(
+                "ALTER ROLE {} NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;\n\
+                 SELECT format('CREATE DATABASE %I OWNER %I', {}, {}) WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = {})\\gexec\n\
+                 ALTER DATABASE {} OWNER TO {};\n",
+                sql_ident(role),
+                sql_literal(database),
+                sql_literal(role),
+                sql_literal(database),
+                sql_ident(database),
+                sql_ident(role)
+            ));
+            secrets.push(name);
+        }
+    }
     if let Some(name) = secret_name(&settings.replication_password) {
         sql.push_str(&create_replication_role_sql(&roles.replication, &name));
         secrets.push(name);

@@ -60,8 +60,12 @@ interface HoldsResponse {
 interface ClearingResult {
   rows: Array<Record<string, any>>;
   totals: { grossLyd: string; refundsLyd: string; netLyd: string; feesLyd: string };
+  byCurrency?: Record<string, { grossLyd: string; refundsLyd: string; netLyd: string; feesLyd: string }>;
+  currency?: string | null;
   csv: string;
 }
+
+const CURRENCY_CODES = ["LYD", "USD", "EUR", "GBP"];
 
 const AccountsPage = dc(() => {
   const route = useRoute();
@@ -99,6 +103,7 @@ const AccountsPage = dc(() => {
   const createAvailable = ref("5000.0000");
   const createLimit = ref("10000.0000");
   const createStatus = ref("ACTIVE");
+  const createCurrency = ref("LYD");
   const createOtp = ref("");
   const createNotes = ref("");
 
@@ -137,6 +142,7 @@ const AccountsPage = dc(() => {
   const clearingTo = ref(todayIso());
   const clearingGateway = ref("");
   const clearingMerchant = ref("");
+  const clearingCurrency = ref("");
   const clearingIncludeSettled = ref(false);
   const clearingIncludeIncluded = ref(false);
   const clearingBusy = ref(false);
@@ -144,6 +150,7 @@ const AccountsPage = dc(() => {
   const clearingResult = ref<ClearingResult | null>(null);
   const clearingRunId = ref("");
   const includeBusy = ref(false);
+  let detailSeq = 0;
 
   const providerOptions = computed(() => [
     { label: t("All providers"), value: "" },
@@ -173,6 +180,10 @@ const AccountsPage = dc(() => {
   const createInstrumentOptions = computed(() =>
     INSTRUMENT_TYPES.map((code) => ({ label: t(INSTRUMENT_TYPE_KEYS[code] ?? code), value: code })),
   );
+  const currencyOptions = computed(() => [
+    { label: t("All currencies"), value: "" },
+    ...CURRENCY_CODES.map((code) => ({ label: code, value: code })),
+  ]);
   const scopeOptions = computed(() => [
     { label: t("All scopes"), value: "" },
     { label: t("Global / shared"), value: "GLOBAL" },
@@ -267,6 +278,7 @@ const AccountsPage = dc(() => {
     createAvailable.value = "5000.0000";
     createLimit.value = "10000.0000";
     createStatus.value = "ACTIVE";
+    createCurrency.value = "LYD";
     createOtp.value = "";
     createNotes.value = "";
     createOpen.value = true;
@@ -312,6 +324,7 @@ const AccountsPage = dc(() => {
           availableBalanceLyd: createAvailable.value.trim() || "5000.0000",
           dailyLimitLyd: createLimit.value.trim() || "10000.0000",
           status: createStatus.value,
+          currency: createCurrency.value || "LYD",
           staticOtp: createOtp.value.trim() || undefined,
           notes: createNotes.value.trim() || undefined,
         },
@@ -408,6 +421,7 @@ const AccountsPage = dc(() => {
   };
 
   const loadDetail = async (id: string) => {
+    const seq = ++detailSeq;
     detailLoading.value = true;
     detailError.value = "";
     try {
@@ -416,13 +430,15 @@ const AccountsPage = dc(() => {
         api<MovementsResponse>(`/portal-api/accounts/${encodeURIComponent(id)}/movements?limit=200`),
         api<HoldsResponse>(`/portal-api/accounts/${encodeURIComponent(id)}/holds?limit=200`),
       ]);
+      if (seq !== detailSeq || detail.value?.id !== id) return;
       detail.value = accountResponse.account;
       movements.value = movementsResponse.movements ?? [];
       holds.value = holdsResponse.holds ?? [];
     } catch (caught) {
+      if (seq !== detailSeq) return;
       detailError.value = describeError(caught, t);
     } finally {
-      detailLoading.value = false;
+      if (seq === detailSeq) detailLoading.value = false;
     }
   };
 
@@ -472,6 +488,7 @@ const AccountsPage = dc(() => {
           to: endOfDayIso(clearingTo.value),
           gatewayCode: clearingGateway.value || undefined,
           merchantId: clearingMerchant.value.trim() || undefined,
+          currency: clearingCurrency.value || undefined,
           includeSettled: clearingIncludeSettled.value,
           includeIncluded: clearingIncludeIncluded.value,
         },
@@ -527,10 +544,15 @@ const AccountsPage = dc(() => {
     try {
       const response = await api<{ settled: number }>("/portal-api/clearing/settle", {
         method: "POST",
-        body: { gatewayCode: pool.gateway_code },
+        body: {
+          gatewayCode: pool.gateway_code,
+          railCode: pool.rail_code,
+          currency: pool.currency || "LYD",
+        },
       });
       showToast({ tone: "success", message: `${t("Clearing pool settled")}: ${response.settled ?? 0}` });
       await loadPools();
+      clearingResult.value = null;
     } catch (caught) {
       showToast({ tone: "danger", message: describeError(caught, t) });
     }
@@ -559,6 +581,11 @@ const AccountsPage = dc(() => {
       key: "instrument_type",
       label: "Instrument",
       Value: ({ row }) => <PgText type="caption">{instrumentLabel(row.instrument_type)}</PgText>,
+    },
+    {
+      key: "currency",
+      label: "Currency",
+      Value: ({ row }) => <span class="fr-mono">{row.currency || "LYD"}</span>,
     },
     {
       key: "status",
@@ -673,6 +700,7 @@ const AccountsPage = dc(() => {
     { key: "ourReference", label: "Reference", Value: ({ row }) => <span class="fr-mono">{String(row.ourReference ?? "")}</span> },
     { key: "providerReference", label: "Provider reference", Value: ({ row }) => <span class="fr-mono">{String(row.providerReference ?? "")}</span> },
     { key: "gatewayCode", label: "Gateway", Value: ({ row }) => <PgMetaPill label={String(row.gatewayCode ?? "")} value={String(row.railCode ?? "")} tone="info" mono /> },
+    { key: "currency", label: "Currency", Value: ({ row }) => <span class="fr-mono">{String(row.currency ?? "LYD")}</span> },
     { key: "entryType", label: "Entry type", Value: ({ row }) => <PgStatusBadge status={row.entryType} label={String(row.entryType ?? "")} toneOverride={row.entryType === "REFUND" ? "warning" : "success"} showDot={false} size="sm" /> },
     { key: "amountLyd", label: "Amount", Value: ({ row }) => <span class="pg-money pg-tabular">{String(row.amountLyd ?? "")}</span> },
     { key: "gatewayFeeLyd", label: "Fee", Value: ({ row }) => <span class="pg-money pg-tabular">{String(row.gatewayFeeLyd ?? "")}</span> },
@@ -685,6 +713,14 @@ const AccountsPage = dc(() => {
   watch(tab, (value) => {
     if (value === "clearing") void loadPools();
   });
+
+  watch(
+    [clearingFrom, clearingTo, clearingGateway, clearingMerchant, clearingCurrency, clearingIncludeSettled, clearingIncludeIncluded],
+    () => {
+      clearingResult.value = null;
+      clearingError.value = "";
+    },
+  );
 
   onMounted(() => {
     if (typeof route.query.tab === "string" && route.query.tab === "clearing") tab.value = "clearing";
@@ -940,6 +976,19 @@ const AccountsPage = dc(() => {
                       }}
                     />
                   </div>
+                  <div class="pg-field-wrapper">
+                    <label>{t("Currency")}</label>
+                    <PgAutocomplete aria-label={t("Currency")}
+                      density="compact"
+                      variant="outlined"
+                      hideDetails
+                      items={currencyOptions.value}
+                      modelValue={clearingCurrency.value}
+                      onUpdate:modelValue={(value: string) => {
+                        clearingCurrency.value = value ?? "";
+                      }}
+                    />
+                  </div>
                 </div>
                 <div class="d-flex flex-wrap align-center ga-4">
                   <PgSwitch
@@ -967,12 +1016,25 @@ const AccountsPage = dc(() => {
                   <div class="fr-page-section">
                     <PgMetricStrip
                       items={[
-                        { key: "gross", label: t("Gross"), value: clearingResult.value.totals.grossLyd, icon: "mdi-trending-up" },
+                        { key: "gross", label: `${t("Gross")}${clearingResult.value.currency ? ` (${clearingResult.value.currency})` : ""}`, value: clearingResult.value.totals.grossLyd, icon: "mdi-trending-up" },
                         { key: "refunds", label: t("Refunds"), value: clearingResult.value.totals.refundsLyd, icon: "mdi-trending-down" },
                         { key: "net", label: t("Net settlement"), value: clearingResult.value.totals.netLyd, icon: "mdi-cash-multiple" },
                         { key: "fees", label: t("Fees"), value: clearingResult.value.totals.feesLyd, icon: "mdi-percent-outline" },
                       ]}
                     />
+                    {clearingResult.value.byCurrency && Object.keys(clearingResult.value.byCurrency).length > 0 ? (
+                      <div class="fr-pill-row">
+                        <PgText type="caption" muted>{`${t("Totals grouped by currency")}:`}</PgText>
+                        {Object.entries(clearingResult.value.byCurrency).map(([code, totals]) => (
+                          <PgMetaPill
+                            key={code}
+                            label={code}
+                            value={`${t("Net settlement")} ${totals.netLyd} · ${t("Fees")} ${totals.feesLyd}`}
+                            tone="info"
+                          />
+                        ))}
+                      </div>
+                    ) : null}
                     <div class="d-flex flex-wrap align-center ga-2 justify-space-between">
                       <PgButton size="sm" variant="outlined" prependIcon="mdi-download" disabled={!clearingResult.value.csv} onClick={downloadClearingCsv}>
                         {t("Download clearing CSV")}
@@ -1060,6 +1122,10 @@ const AccountsPage = dc(() => {
           <div class="pg-field-wrapper">
             <label>{t("Status")}</label>
             <PgAutocomplete aria-label={t("Status")} density="compact" variant="outlined" hideDetails items={accountStatusOptions.value} modelValue={createStatus.value} onUpdate:modelValue={(value: string) => { createStatus.value = value ?? "ACTIVE"; }} />
+          </div>
+          <div class="pg-field-wrapper">
+            <label>{t("Currency")}</label>
+            <PgAutocomplete aria-label={t("Currency")} density="compact" variant="outlined" hideDetails items={CURRENCY_CODES.map((code) => ({ label: code, value: code }))} modelValue={createCurrency.value} onUpdate:modelValue={(value: string) => { createCurrency.value = value || "LYD"; }} />
           </div>
           <div class="pg-field-wrapper">
             <label>{t("Identifier")}</label>

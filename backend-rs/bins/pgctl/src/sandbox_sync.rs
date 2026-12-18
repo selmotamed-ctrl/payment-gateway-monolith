@@ -86,6 +86,35 @@ pub struct SandboxSyncSummary {
     pub note: Option<String>,
 }
 
+/// Tables whose raw rows are intentionally excluded from the raw-copy allowlist even if a
+/// caller names them. Provider classification/provenance is immutable by trigger and must be
+/// provisioned through the provider seed/bootstrap (`seed sandbox-providers`), never copied from
+/// Live; a raw PK copy would bypass credential/output scoping and trip the database trigger.
+const SEMANTIC_SYNC_EXCLUDED_TABLES: &[(&str, &str)] = &[(
+    "gateways",
+    "provider classification is immutable provisioned data (seed sandbox-providers); gateways are never raw-copied",
+)];
+
+/// Apply the semantic exclusions to a planned raw table list.
+fn semantic_sync_tables(allowed: &[String]) -> (Vec<String>, Vec<SkippedTable>) {
+    let mut keep = Vec::new();
+    let mut skipped = Vec::new();
+    for table in allowed {
+        if let Some((_, reason)) = SEMANTIC_SYNC_EXCLUDED_TABLES
+            .iter()
+            .find(|(name, _)| *name == table.as_str())
+        {
+            skipped.push(SkippedTable {
+                table: table.clone(),
+                reason: (*reason).to_owned(),
+            });
+        } else {
+            keep.push(table.clone());
+        }
+    }
+    (keep, skipped)
+}
+
 /// Execute a reference sync from LIVE into SANDBOX.
 ///
 /// The caller has already computed [`SandboxSyncPlan`] from the requested tables, so the allowlist
@@ -118,9 +147,9 @@ pub async fn execute(
     require_plane(&live, "LIVE", &source_identity).await?;
     require_plane(&sandbox, "SANDBOX", &target_identity).await?;
 
-    let live_tables = introspect(&live, &plan.allowed_tables, "LIVE").await?;
-    let target_tables = introspect(&sandbox, &plan.allowed_tables, "SANDBOX").await?;
-    let mut skipped = Vec::new();
+    let (effective_allowed, mut skipped) = semantic_sync_tables(&plan.allowed_tables);
+    let live_tables = introspect(&live, &effective_allowed, "LIVE").await?;
+    let target_tables = introspect(&sandbox, &effective_allowed, "SANDBOX").await?;
     let mut copyable = Vec::new();
     for table in &live_tables {
         match check_table(table, &target_tables) {
@@ -131,7 +160,7 @@ pub async fn execute(
             }),
         }
     }
-    let empty_allowlist = plan.allowed_tables.is_empty();
+    let empty_allowlist = effective_allowed.is_empty();
     let nothing_copied = copyable.is_empty();
 
     let mut tx = sandbox
@@ -161,12 +190,21 @@ pub async fn execute(
     } else {
         previous_revision.saturating_add(1)
     };
-    let note = if empty_allowlist {
+    let note = if empty_allowlist && skipped.is_empty() {
         Some(
             "empty allowlist: no table was requested, so nothing was copied; this audit row \
              records the attempt explicitly"
                 .to_owned(),
         )
+    } else if effective_allowed.is_empty() {
+        Some(format!(
+            "nothing was copied: every requested table is excluded from raw semantic sync ({})",
+            skipped
+                .iter()
+                .map(|entry| format!("{}: {}", entry.table, entry.reason))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ))
     } else if nothing_copied {
         Some(format!(
             "nothing was copied: every allowlisted table was skipped ({})",
@@ -521,6 +559,19 @@ mod tests {
             ],
             primary_key: vec!["code".to_owned()],
         }
+    }
+
+    #[test]
+    fn gateways_are_excluded_from_semantic_sync() {
+        let (kept, skipped) =
+            semantic_sync_tables(&["currencies".to_owned(), "gateways".to_owned()]);
+        assert_eq!(kept, vec!["currencies".to_owned()]);
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].table, "gateways");
+        assert!(skipped[0].reason.contains("immutable"));
+        let (kept, skipped) = semantic_sync_tables(&["gateways".to_owned()]);
+        assert!(kept.is_empty());
+        assert_eq!(skipped.len(), 1);
     }
 
     #[test]

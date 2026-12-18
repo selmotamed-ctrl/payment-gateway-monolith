@@ -185,7 +185,7 @@ export interface ClearingPool {
 }
 
 export interface SummaryResponse {
-  totals: Array<{ status: string; count: number; amount: number }>;
+  totals: Array<{ status: string; count: number; amount: string }>;
   rails: Array<{ rail_code: string; count: number }>;
   pendingActions: TransactionRow[];
   plane?: string;
@@ -198,4 +198,52 @@ export interface HealthResponse {
   release?: string | null;
   commit?: string | null;
   ok?: boolean;
+  storeMode?: string;
+  schemaVersion?: number;
+  executionPlane?: string;
+  ready?: boolean;
+}
+
+export interface ReadyResponse {
+  status?: string;
+  ready: boolean;
+  service?: string;
+  executionPlane?: string;
+  providerAuthRequired?: boolean;
+  store?: {
+    mode?: string;
+    engine?: string;
+    schemaVersion?: number;
+    latestSchemaVersion?: number;
+    supported?: boolean;
+    checkedAt?: string;
+  };
+  storeMode?: string;
+  schemaVersion?: number;
+  latestSchemaVersion?: number;
+  catalog?: {
+    engine?: string;
+    latestSchemaVersion?: number;
+    migrationModel?: string;
+    postgresSchemaCommitted?: boolean;
+    postgresSchemaBytes?: number;
+  };
+  loops?: {
+    autoApproval?: { enabled?: boolean; ticks?: number; lastRunAtMs?: number };
+    holdSweep?: { enabled?: boolean; ticks?: number; lastRunAtMs?: number };
+  };
+  queues?: {
+    webhooksQueued?: number;
+    webhooksFailed?: number;
+    idempotencyInProgress?: number;
+    idempotencyCompleted?: number;
+    pendingTransactions?: number;
+  };
+  metrics?: {
+    railRequests?: number;
+    socketResets?: number;
+    sseClients?: number;
+  };
+  maintenance?: Record<string, unknown>;
+  at?: string;
 }

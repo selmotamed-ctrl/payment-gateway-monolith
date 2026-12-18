@@ -4,7 +4,7 @@ title: Fixtures, Mock API and Live Stack
 status: partial
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - tests/e2e/fixtures.ts
   - tests/playwright.config.ts
@@ -30,7 +30,7 @@ tests:
   - backend-rs/tools/live
   - backend-rs/crates/pg-db/tests
 gaps:
-  - The launchers now seed the Sandbox database with `seed sandbox-providers`; live fixtures still lack official-provider sandbox and attested-testing-server Live scenarios.
+  - The launchers create/migrate the dedicated Fake Rails PostgreSQL 18 database and seed the Sandbox database with the 20-family `seed sandbox-providers` (independent Vault-sealed credentials); live fixtures still lack official-provider sandbox and attested-testing-server Live scenarios (`BLOCKED_EXTERNAL`).
   - `tests/e2e-live/live.spec.ts` still contains committed default hosts, internal e-mail addresses and a password; treat them as compromised test credentials and always override them.
   - The live stack has no automated provisioning for that external host and creates records (gateway) without cleanup.
   - The cross-service journey suite is health/link probes; it is not a merchant-onboarding-to-cash-out browser journey.
@@ -124,10 +124,10 @@ All configs run headless, one worker, `ignoreHTTPSErrors: true`, `--no-sandbox`,
 
 `scripts/deploy-localhost.sh` is the supported local stack:
 
-1. Reads `.local/secrets.env` (created 0600) or generates random `KMS_MASTER_KEY`, `OBJECT_STORAGE_KEK_KEYRING`, `DEV_PASSWORD`, Fake Rails JWT/seeder/control tokens.
+1. Reads `.local/secrets.env` (created 0600) or generates random `KMS_MASTER_KEY`, `OBJECT_STORAGE_KEK_KEYRING`, `DEV_PASSWORD`, Fake Rails JWT/seeder/control/provider credentials and attestation material.
 2. Builds the release binaries (`core-rs`, three edges, `fake-rails-rs`, `object-storage-daemon-rs`, `pgctl`).
 3. Generates dev mTLS certificates with `pgctl pki dev --dir .local/certs`.
-4. Creates/migrates the Live and Sandbox databases, runs `core-rs seed base` on both, `core-rs admin dev-users`, and `seed sandbox-providers` against the Sandbox database.
+4. Creates/migrates the Live and Sandbox databases and the dedicated Fake Rails PostgreSQL database, runs `core-rs seed base` on both, `core-rs admin dev-users`, and the 20-family `seed sandbox-providers` against the Sandbox database only.
 5. Builds the four portals (installing `node_modules` if absent) and starts four `vite preview` servers on `5101`-`5104`.
 6. Creates `.local/pgctl.localhost.toml` from `backend-rs/pgctl.dev.toml.example` and starts the Rust backends with `pgctl local up --profile full`.
 
@@ -176,7 +176,7 @@ All are overridable by `PG_ADMIN_URL`, `PG_MERCHANT_URL`, `PG_CHECKOUT_URL`, `PG
 
 - Rust tests create unique IDs/references and clean their own rows; DB-heavy families are serialised by nextest.
 - The backup daemon uses disposable PostgreSQL clusters under `/tmp` for the live PITR tests and drops them.
-- Fake Rails uses temporary SQLite files and removes `-wal`/`-shm` siblings.
+- Fake Rails uses a temporary SQLite file in unit tests (with `-wal`/`-shm` siblings removed); `tests/postgres.rs` covers the dedicated PostgreSQL 18 store.
 - Playwright tests mostly persist nothing because the APIs are mocked.
 - The live-stack spec creates a gateway and does not delete it.
 - `tests/test-results/` is generated output and is covered by the root ignore rules.
@@ -188,7 +188,7 @@ All are overridable by `PG_ADMIN_URL`, `PG_MERCHANT_URL`, `PG_CHECKOUT_URL`, `PG
 3. **Mock APIs are fixtures, not integration evidence.** A mocked UI suite proves render/layout only.
 4. **Live URLs and credentials must come from the environment.** The committed defaults in `tests/e2e-live/live.spec.ts` are a known violation.
 5. **The local stack must be reproducible from a clean checkout.** `scripts/deploy-localhost.sh` and the Codespaces launcher are the references.
-6. **Fake Rails data is disposable.** Deleting its SQLite store resets the tester catalogue and history.
+6. **Fake Rails data is disposable.** Deleting its SQLite store (or resetting/re-seeding the dedicated PostgreSQL database) resets the tester catalogue and history.
 7. **Playwright is single-worker in every checked-in config.** Parallel UI runs are not supported.
 
 ## 5. Data / API / config / deployment surface
@@ -323,3 +323,4 @@ No test in this part verifies the fixture itself; the fixture is exercised indir
 - 2026-12-02: rewritten for the Rust stack; removed the retired backend test variables and deploy-era paths; documented `pgctl local`, the Codespaces launcher, live-shadow and the current Playwright fixtures.
 
 - 2026-12-17 — Provider redesign documentation audit; local fixtures/launcher seed steps remain to be updated and live provider-source scenarios are unrecorded.
+- 2026-12-17 (audit closure) — Launchers create/migrate the dedicated Fake Rails PostgreSQL 18 database, configure KMS/attestation/provider credentials and seed all 20 emulator families on Sandbox only; live external official-provider/attested testing-server scenarios remain `BLOCKED_EXTERNAL`, and no automated live-stack browser run is recorded.

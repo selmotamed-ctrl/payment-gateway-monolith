@@ -7,7 +7,8 @@
 //! | [`base`] | `prisma/seed.ts`, `prisma/seedGlAccounts.ts`, `prisma/seedGuides.ts` |
 //! | [`blueprints`] | `prisma/seedBlueprints.ts` (the seven production blueprints) |
 //! | [`chrome`] | `engine/reportStudio/seedDefaultChromeSpecs.ts`, `reconcileChromeDefaults.ts` |
-//! | [`fake_rails`] | `prisma/seedFakeRails.ts` |
+//! | [`sandbox_providers`] | `P1-T04` Sandbox emulated provider bootstrap (all 20 manifest families) |
+//! | [`fake_rails`] | deprecated compatibility alias for [`sandbox_providers`] |
 //! | [`platform_settings`] | `prisma/platformSettingsSeed.ts` |
 //!
 //! The bulk data (blueprint catalogue, platform settings, guide copy, chrome specs) lives in
@@ -17,7 +18,8 @@
 //!
 //! Every seeder is idempotent: a second run updates the same rows through the same unique keys as
 //! the Prisma `upsert`/`createMany({skipDuplicates})` calls and creates nothing new. Secrets are
-//! only handled by [`fake_rails`] and are never returned by a summary or written to a log.
+//! only handled by [`sandbox_providers`], are sealed by the Vault, and are never returned by a
+//! summary or written to a log; no credential is derived from the Fake Rails seeder token.
 
 #![forbid(unsafe_code)]
 
@@ -27,13 +29,20 @@ pub mod chrome;
 pub mod data;
 pub mod fake_rails;
 pub mod platform_settings;
+pub mod sandbox_providers;
 
 use thiserror::Error;
 
 pub use base::{seed_base, SeedOptions, SeedSummary};
+pub use blueprints::seed_platform_credential_sets;
 pub use fake_rails::{
-    allowed_hosts_for, derive_fake_rails_secret, seed_fake_rails, FakeRailsSeedOptions,
+    allowed_hosts_for, gateway_base_url, provider_base_url, seed_fake_rails, FakeRailsSeedOptions,
     FakeRailsSeedSummary,
+};
+pub use sandbox_providers::{
+    fixture_catalog, seed_sandbox_providers, EmulatorCredentialProvisioner,
+    FakeRailsControlProvisioner, IssuedEmulatorCredential, SandboxProviderSeedOptions,
+    SandboxProviderSeedSummary,
 };
 
 /// A seed failure. Every variant is safe to log: no secret or ciphertext is formatted.

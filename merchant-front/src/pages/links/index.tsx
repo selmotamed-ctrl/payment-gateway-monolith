@@ -140,7 +140,7 @@ const LinksPage = dc(() => {
                 currency: form.value.currency.toUpperCase(),
                 feeBearer: form.value.feeBearer,
                 maxUses: Number(form.value.maxUses) || 1,
-                ...(form.value.expiresAt.trim() ? { expiresAt: form.value.expiresAt.trim() } : {}),
+                ...(form.value.expiresAt.trim() ? { expiresAt: (() => { const raw = form.value.expiresAt.trim(); const date = new Date(raw); return raw.length <= 16 && !Number.isNaN(date.getTime()) ? date.toISOString() : raw; })() } : {}),
                 ...(allowedRails.length ? { allowedRails } : {}),
             });
             createOpen.value = false;

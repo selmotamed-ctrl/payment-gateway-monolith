@@ -144,7 +144,7 @@ const SandboxWalletDetailPage = dc(() => {
 
     return () => (
         <ScreenContainer>
-            <PageHeader title={wallet.value?.wallet.name || t("Sandbox Wallet")} subtitle={wallet.value?.wallet.id ?? walletId()} badge="SANDBOX" badgeTone="warning" breadcrumbs={[{ label: t("Sandbox Wallets"), to: "/sandbox/wallets" }, { label: wallet.value?.wallet.name ?? walletId() }]}>
+            <PageHeader title={wallet.value?.wallet.name || t("Sandbox Wallet")} subtitle={wallet.value?.wallet.id ?? walletId()} badge="SANDBOX" badgeTone="warning" breadcrumbs={[{ label: t("Sandbox Wallets"), to: "/portal/sandbox/wallets" }, { label: wallet.value?.wallet.name ?? walletId() }]}>
                     <div class="d-flex flex-wrap ga-2">
                         <PgButton variant="tonal" prependIcon="mdi-refresh" onClick={() => { void load(); ledgerRefresh.value?.(); }}>{t("Refresh")}</PgButton>
                         <PgButton variant="tonal" prependIcon="mdi-cash-plus" onClick={() => openAction("CREDIT")}>{t("Top up")}</PgButton>

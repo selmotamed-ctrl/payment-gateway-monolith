@@ -110,6 +110,43 @@ fn client() -> ControlClient {
     ControlClient::from_env()
 }
 
+/// Fake Rails accounts are always emulated provider test accounts. Enrich the control-plane
+/// payload with the explicit server-side identity instead of letting a portal infer it.
+fn enrich_account_provider(account: &mut Value) {
+    let Value::Object(map) = account else {
+        return;
+    };
+    map.insert(
+        "providerSource".to_owned(),
+        Value::String("EMULATED_FAKE_RAILS".to_owned()),
+    );
+    map.insert(
+        "providerEnvironment".to_owned(),
+        Value::String("EMULATOR".to_owned()),
+    );
+    map.insert(
+        "executionPlane".to_owned(),
+        Value::String("SANDBOX".to_owned()),
+    );
+    let family = map
+        .get("gateway_code")
+        .and_then(Value::as_str)
+        .unwrap_or("Fake Rails")
+        .to_owned();
+    map.insert(
+        "providerIdentity".to_owned(),
+        json!({
+            "family": family,
+            "displayNameEn": family,
+            "displayNameAr": family,
+            "providerSource": "EMULATED_FAKE_RAILS",
+            "providerEnvironment": "EMULATOR",
+            "executionPlane": "SANDBOX",
+            "badgeKey": "emulated",
+        }),
+    );
+}
+
 /// The `:accountId` path segment, read like Express `request.params`.
 fn account_id(request: &HttpRequest) -> String {
     // `/internal/sandbox/fake-rails/accounts/:id` → segment 5 (0 is the empty head).
@@ -161,8 +198,8 @@ pub fn list_accounts<'a>(
             ("status", "status"),
             ("instrumentType", "instrumentType"),
             ("scope", "scope"),
-            ("from", "createdFrom"),
-            ("to", "createdTo"),
+            ("from", "from"),
+            ("to", "to"),
             ("search", "search"),
         ] {
             if let Some(value) = query_scalar(request, param).filter(|value| !value.is_empty()) {
@@ -185,7 +222,14 @@ pub fn list_accounts<'a>(
                 .unwrap_or_else(|| "50".to_owned()),
         ));
         match client().accounts_page(&query).await {
-            Ok(payload) => json_ok(&payload),
+            Ok(mut payload) => {
+                if let Some(accounts) = payload.get_mut("accounts").and_then(Value::as_array_mut) {
+                    for account in accounts {
+                        enrich_account_provider(account);
+                    }
+                }
+                json_ok(&payload)
+            }
             Err(error) => crate::http::error_response(request, error),
         }
     })
@@ -198,22 +242,23 @@ async fn owned_account(
     account_id: &str,
 ) -> Result<Value, ApiError> {
     let payload = client.account(account_id).await?;
-    let account = payload.get("account").cloned().ok_or_else(|| {
+    let mut account = payload.get("account").cloned().ok_or_else(|| {
         ApiError::new(
             404,
             "FAKE_ACCOUNT_NOT_FOUND",
             "The test account does not exist",
         )
     })?;
+    enrich_account_provider(&mut account);
     let account_merchant = account.get("merchant_id").and_then(Value::as_str);
-    if !principal.is_staff()
-        && account_merchant.is_some()
-        && account_merchant != principal.merchant_id.as_deref()
-    {
+    // Non-staff merchant principals may only inspect accounts explicitly owned by their own
+    // merchant; global preset accounts (merchant_id null) are staff-only sandbox resources.
+    let merchant_owner = principal.merchant_id.as_deref().filter(|id| !id.is_empty());
+    if !principal.is_staff() && (merchant_owner.is_none() || account_merchant != merchant_owner) {
         return Err(ApiError::new(
             403,
             "FAKE_ACCOUNT_FORBIDDEN",
-            "The test account belongs to another merchant",
+            "The test account is not owned by this merchant",
         ));
     }
     Ok(account)

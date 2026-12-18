@@ -1,9 +1,9 @@
 import { dc } from "@/utils/dc";
-import { computed, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { areChecklistsVisible } from "@/constants/env";
 import { useRouter } from "vue-router";
-import {PgAlert, PgButton, PgDivider, PgExpansionPanel, PgExpansionPanels, PgFileUpload, PgIcon, PgAutocomplete, PgTextField, PgStack} from "@pg/ui";
+import {PgAlert, PgButton, PgDivider, PgExpansionPanel, PgExpansionPanels, PgFileUpload, PgIcon, PgAutocomplete, PgTextField, PgProviderBadge, PgStack} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {ThemedView} from "@pg/ui";
@@ -15,6 +15,20 @@ import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
 import { useSafeguard } from "@/components/guide/useSafeguard";
 import { showConfirm } from "@/utils/confirm";
+import { sandboxMode } from "@/state/sandbox";
+import {
+    defaultProviderClassForPlane,
+    parseProviderClassValue,
+    portalPlane,
+    providerValidationMessageKey,
+    validateAdminProviderClassification,
+} from "@/utils/providerIdentity";
+import {
+    effectiveProviderClassOptions,
+    loadProviderPolicy,
+    providerPolicy,
+    providerPolicyOptions,
+} from "@/state/providerPolicy";
 
 import {SurfaceCard, SurfaceCardText} from "@pg/ui";
 import {MetaPill} from "@pg/ui";
@@ -108,9 +122,18 @@ type CollisionInfo = {
     versionCount: number;
 };
 
+type ProviderClassificationPayload = {
+    providerSource: string;
+    providerEnvironment: string;
+    providerFamily: string;
+    provenance: string;
+};
+
 type VerificationReport = {
     valid: boolean;
     specVersion: string | null;
+    classification?: ProviderClassificationPayload | null;
+    executionPlane?: string | null;
     layers: LayerResult[];
     summary: VerificationSummary;
     requiredCredentials: RequiredCredential[];
@@ -128,6 +151,8 @@ type CredentialCheck = {
 };
 
 type ImportResponse = {
+    classification?: ProviderClassificationPayload;
+    executionPlane?: string;
     gatewayId: string;
     gatewayCode: string;
     gatewayVersionId: string;
@@ -245,6 +270,41 @@ const GatewayAiImportPage = dc(() => {
     const importRepairPrompt = ref<string | null>(null);
     const importResult = ref<ImportResponse | null>(null);
     const importChecklist = ref<Record<string, boolean>>({});
+    const providerSource = ref<"" | "EMULATED_FAKE_RAILS" | "OFFICIAL_PROVIDER">("");
+    const providerEnvironment = ref<"" | "EMULATOR" | "SANDBOX" | "PRODUCTION">("");
+    const providerFamily = ref("");
+
+    const plane = computed(() => portalPlane(sandboxMode.value));
+    const providerClassItems = computed(() =>
+        effectiveProviderClassOptions(plane.value).map((entry) => ({
+            title: `${t(entry.sourceLabelKey)} · ${t(entry.environmentLabelKey)}`,
+            value: `${entry.source}|${entry.environment}`,
+        })),
+    );
+    const providerClassValue = computed(() =>
+        providerSource.value && providerEnvironment.value ? `${providerSource.value}|${providerEnvironment.value}` : "",
+    );
+    const providerErrors = computed(() =>
+        validateAdminProviderClassification(
+            { providerSource: providerSource.value, providerEnvironment: providerEnvironment.value },
+            plane.value,
+            providerPolicyOptions.value,
+        ),
+    );
+    const classificationPayload = (): Record<string, unknown> => ({
+        ...(providerSource.value ? { providerSource: providerSource.value } : {}),
+        ...(providerEnvironment.value ? { providerEnvironment: providerEnvironment.value } : {}),
+        ...(providerFamily.value.trim() ? { providerFamily: providerFamily.value.trim() } : {}),
+    });
+
+    onMounted(() => {
+        void loadProviderPolicy();
+        if (!providerSource.value && !providerEnvironment.value) {
+            const fallback = defaultProviderClassForPlane(plane.value);
+            providerSource.value = fallback.providerSource as typeof providerSource.value;
+            providerEnvironment.value = fallback.providerEnvironment as typeof providerEnvironment.value;
+        }
+    });
 
     const missingRequiredCredentials = computed(() =>
         (report.value?.requiredCredentials ?? [])
@@ -257,7 +317,8 @@ const GatewayAiImportPage = dc(() => {
             !!report.value &&
             report.value.valid &&
             spec.value !== null &&
-            missingRequiredCredentials.value.length === 0,
+            missingRequiredCredentials.value.length === 0 &&
+            providerErrors.value.length === 0,
     );
 
     const loadTranscript = async () => {
@@ -337,10 +398,29 @@ const GatewayAiImportPage = dc(() => {
         importResult.value = null;
         importError.value = null;
         importRepairPrompt.value = null;
+        if (providerErrors.value.length > 0) {
+            verifyError.value = t(providerValidationMessageKey(providerErrors.value[0]!));
+            return;
+        }
         try {
-            const response = await api.post(urlsMap.gatewaySpecVerify, { spec: parsed });
+            const gatewayCode =
+                parsed && typeof parsed === "object"
+                    ? String((parsed as Record<string, any>).gateway?.code ?? "")
+                    : "";
+            if (!providerFamily.value.trim() && gatewayCode) {
+                providerFamily.value = gatewayCode;
+            }
+            const response = await api.post(urlsMap.gatewaySpecVerify, {
+                spec: parsed,
+                ...classificationPayload(),
+            });
             const payload = (response.data?.data ?? response.data) as VerificationReport;
             report.value = payload;
+            if (payload.classification) {
+                providerSource.value = payload.classification.providerSource as typeof providerSource.value;
+                providerEnvironment.value = payload.classification.providerEnvironment as typeof providerEnvironment.value;
+                providerFamily.value = payload.classification.providerFamily || providerFamily.value;
+            }
             seedCredentials(payload);
             importMode.value = payload?.collision?.gatewayExists ? "NEW_VERSION" : "CREATE_NEW";
             showSnackBar({
@@ -401,6 +481,14 @@ const GatewayAiImportPage = dc(() => {
             importError.value = t("Complete all import checklist items before creating the draft");
             return;
         }
+        if (!providerSource.value || !providerEnvironment.value) {
+            importError.value = t(providerValidationMessageKey("PROVIDER_SOURCE_REQUIRED"));
+            return;
+        }
+        if (providerErrors.value.length > 0) {
+            importError.value = t(providerValidationMessageKey(providerErrors.value[0]!));
+            return;
+        }
         if (!(await importSafeguard.confirm())) return;
         importLoading.value = true;
         importError.value = null;
@@ -410,6 +498,7 @@ const GatewayAiImportPage = dc(() => {
                 spec: spec.value,
                 credentialsValues: credentialsValues.value,
                 mode: importMode.value,
+                ...classificationPayload(),
                 checklist: IMPORT_CHECKS.filter((check) => importChecklist.value[check.key]).map((check) => check.key),
             });
             const payload = (response.data?.data ?? response.data) as ImportResponse;
@@ -863,6 +952,52 @@ const GatewayAiImportPage = dc(() => {
 
     const renderStepVerify = () => (
         <ThemedView style={{ gap: "14px" }}>
+            <SurfaceCard title={t("Provider classification")} subtitle={t("Explicit provider source and environment for this import. The classification is validated against the deployment policy and cannot be changed later.")}>
+                <SurfaceCardText style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "14px" }}>
+                        <FormField label={t("Provider class")} required>
+                            <PgAutocomplete
+                                items={providerClassItems.value}
+                                modelValue={providerClassValue.value}
+                                onUpdate:modelValue={(value: string) => {
+                                    const parsed = parseProviderClassValue(value);
+                                    providerSource.value = parsed.providerSource as typeof providerSource.value;
+                                    providerEnvironment.value = parsed.providerEnvironment as typeof providerEnvironment.value;
+                                    if (report.value) report.value = { ...report.value };
+                                }}
+                            />
+                        </FormField>
+                        <FormField label={t("Provider family")}>
+                            <PgTextField
+                                modelValue={providerFamily.value}
+                                onUpdate:modelValue={(value: string) => (providerFamily.value = value)}
+                            />
+                        </FormField>
+                    </div>
+                    <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
+                        <PgProviderBadge
+                            providerSource={providerSource.value}
+                            providerEnvironment={providerEnvironment.value}
+                            executionPlane={plane.value}
+                            family={providerFamily.value}
+                            showEnvironment={true}
+                            showPlane={true}
+                        />
+                        {providerPolicy.value?.testingServer && (
+                            <MetaPill size="small" variant="tonal" color="warning">{t("Testing server")}</MetaPill>
+                        )}
+                        {providerPolicy.value?.allowOfficialSandboxOnLive && (
+                            <MetaPill size="small" variant="tonal" color="info">{t("Official sandbox on Live enabled")}</MetaPill>
+                        )}
+                    </div>
+                    {providerErrors.value.length > 0 && (
+                        <PgAlert tone="danger" density="compact" messages={providerErrors.value.map((error) => t(providerValidationMessageKey(error)))} />
+                    )}
+                    <PgAlert tone="info" density="compact">
+                        {t("Only the environment and auth rows matching the current execution plane are imported; a spec with no matching environment is refused.")}
+                    </PgAlert>
+                </SurfaceCardText>
+            </SurfaceCard>
             <SurfaceCard
                 title={t("Upload & Verify the Spec")}
                 subtitle={t("Select the JSON spec produced by your external AI. It is parsed locally and validated against the four backend layers.")}
@@ -1079,6 +1214,25 @@ const GatewayAiImportPage = dc(() => {
                         items={[
                             { label: t("Gateway"), value: <MonoRef value={result.gatewayCode} /> },
                             { label: t("Rail"), value: <MonoRef value={result.railCode} /> },
+                            ...(result.classification
+                                ? [
+                                      {
+                                          label: t("Provider identity"),
+                                          value: (
+                                              <PgProviderBadge
+                                                  providerSource={result.classification.providerSource}
+                                                  providerEnvironment={result.classification.providerEnvironment}
+                                                  executionPlane={result.executionPlane || plane.value}
+                                                  family={result.classification.providerFamily}
+                                                  showEnvironment={true}
+                                                  showPlane={true}
+                                                  size="sm"
+                                              />
+                                          ),
+                                      },
+                                      { label: t("Provenance"), value: result.classification.provenance, mono: true },
+                                  ]
+                                : []),
                             { label: t("Version"), value: result.versionNumber, mono: true },
                             {
                                 label: t("State"),

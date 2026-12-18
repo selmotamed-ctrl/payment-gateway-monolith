@@ -112,6 +112,12 @@ export const CREDENTIAL_STATUS_KEYS: Record<string, string> = {
 export const CREDENTIAL_SCHEME_KEYS: Record<string, string> = {
   API_KEY: "API key",
   BEARER: "Bearer token",
+  PERMANENT_TOKEN: "Permanent token authentication",
+  HMAC: "HMAC signature",
+  REQUEST_SIGNATURE: "HMAC signature",
+  BASIC: "Basic authentication",
+  TOKEN_ENDPOINT: "Token endpoint authentication",
+  MUTUAL_TLS: "Mutual TLS authentication",
 };
 
 export const ACCOUNT_STATUSES = ["ACTIVE", "FROZEN", "EXPIRED", "BLOCKED"] as const;
@@ -136,8 +142,10 @@ export const WEBHOOK_EVENTS = [
   "DISPUTE_OPENED",
 ] as const;
 
-/** Provider credentials accepted by the portal only support these two schemes. */
-export const CREDENTIAL_SCHEMES = ["API_KEY", "BEARER"] as const;
+/** Provider credentials accepted by the portal: API key, bearer token or HMAC signature. */
+export const CREDENTIAL_SCHEMES = ["API_KEY", "BEARER", "HMAC"] as const;
+
+export const CREDENTIAL_EXPIRY_MAX_SECONDS = 31_536_000;
 
 export const AUTH_PROFILE_KEYS: Record<string, string> = {
   API_KEY: "API key authentication",

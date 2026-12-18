@@ -1,12 +1,22 @@
-import { dc, PgButton, PgCard, useLocale } from "@pg/ui";
-import { copyToClipboard } from "@pg/ui";
+import { ref } from "vue";
+import { dc, PgButton, PgCard, copyToClipboard, showToast, useLocale } from "@pg/ui";
 import { prettyJson } from "@/utils/format";
 
 export const JsonBlock = dc(
   (props: { title?: string; value?: unknown; maxHeight?: number }, _expose, { attrs }) => {
     const { t } = useLocale();
+    const copied = ref(false);
     const copy = async () => {
-      await copyToClipboard(prettyJson(props.value ?? ""));
+      const ok = await copyToClipboard(prettyJson(props.value ?? ""));
+      if (ok) {
+        copied.value = true;
+        showToast({ tone: "success", message: t("Copied to clipboard") });
+        setTimeout(() => {
+          copied.value = false;
+        }, 1500);
+      } else {
+        showToast({ tone: "danger", message: t("Copy failed") });
+      }
     };
     return () => (
       <div {...attrs} class={attrs.class}>
@@ -15,8 +25,8 @@ export const JsonBlock = dc(
             <span class="pg-text pg-text--label" style={{ color: "var(--pg-ink-muted)" }}>
               {props.title}
             </span>
-            <PgButton size="sm" variant="text" prependIcon="mdi-content-copy" onClick={copy}>
-              {t("Copy")}
+            <PgButton size="sm" variant="text" prependIcon={copied.value ? "mdi-check" : "mdi-content-copy"} onClick={() => void copy()}>
+              {copied.value ? t("Copied") : t("Copy")}
             </PgButton>
           </div>
         ) : null}
@@ -42,8 +52,18 @@ export const JsonBlock = dc(
 export const CodeCard = dc(
   (props: { title?: string; value?: unknown; maxHeight?: number }, _expose, { attrs }) => {
     const { t } = useLocale();
+    const copied = ref(false);
     const copy = async () => {
-      await copyToClipboard(prettyJson(props.value ?? ""));
+      const ok = await copyToClipboard(prettyJson(props.value ?? ""));
+      if (ok) {
+        copied.value = true;
+        showToast({ tone: "success", message: t("Copied to clipboard") });
+        setTimeout(() => {
+          copied.value = false;
+        }, 1500);
+      } else {
+        showToast({ tone: "danger", message: t("Copy failed") });
+      }
     };
     return () => (
       <PgCard
@@ -53,8 +73,8 @@ export const CodeCard = dc(
         class={attrs.class}
         v-slots={{
           headerActions: () => (
-            <PgButton size="sm" variant="text" prependIcon="mdi-content-copy" onClick={copy}>
-              {t("Copy")}
+            <PgButton size="sm" variant="text" prependIcon={copied.value ? "mdi-check" : "mdi-content-copy"} onClick={() => void copy()}>
+              {copied.value ? t("Copied") : t("Copy")}
             </PgButton>
           ),
         }}

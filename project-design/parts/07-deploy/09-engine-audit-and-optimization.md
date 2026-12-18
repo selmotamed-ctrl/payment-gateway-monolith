@@ -4,13 +4,30 @@ title: Deployment Engine Audit and Optimization
 status: partial
 confidence: medium
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/bins/pgctl/src/**
+  - backend-rs/bins/pgctl/src/attestation.rs
+  - backend-rs/bins/pgctl/src/sandbox_sync.rs
+  - backend-rs/bins/pgctl/src/commands_verify.rs
+  - backend-rs/bins/pgctl/src/commands_local.rs
+  - backend-rs/bins/pgctl/src/orchestrate.rs
   - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-config/src/model.rs
+  - backend-rs/crates/pg-deploy-config/src/validate.rs
+  - backend-rs/crates/pg-deploy-config/src/policy.rs
+  - backend-rs/crates/pg-deploy-config/src/import_env.rs
   - backend-rs/crates/pg-deploy-plan/src/**
+  - backend-rs/crates/pg-deploy-plan/src/service_env.rs
+  - backend-rs/crates/pg-deploy-plan/src/verify.rs
+  - backend-rs/crates/pg-deploy-plan/src/object_storage.rs
+  - backend-rs/crates/pg-deploy-plan/src/backup_daemon.rs
+  - backend-rs/crates/pg-deploy-plan/src/fake_rails.rs
+  - backend-rs/crates/pg-provider-policy/src/lib.rs
+  - backend-rs/bins/core-rs/src/seed/sandbox_providers.rs
   - scripts/adaptive-cargo-env.sh
   - .github/workflows/fresh.yml
+  - .github/workflows/ci.yml
 design_sources:
   - design/03-deployment/smart_env_driven_deployment_engine_v3_plan.md
   - design/03-deployment/deployment_env_backup_and_restore_drill_plan.md
@@ -28,9 +45,12 @@ tests:
   - backend-rs/bins/pgctl/src/fast_deploy.rs
   - backend-rs/bins/pgctl/src/fast_scope.rs
   - backend-rs/bins/pgctl/src/ssh/pool.rs
+  - backend-rs/crates/pg-provider-policy/src/lib.rs
+  - tests/unit/sandbox-provider-seed-wiring.test.ts
+  - tests/unit/ci-content-playwright-gates.test.ts
 gaps:
-  - **Provider redesign (2026-12-17) implemented in the engine:** `testing_server`/`allow_official_sandbox_on_live` config + validation + Ed25519 attestation lifecycle, shared `pg-provider-policy`/`core_provider_policy` env rendering (Live core receives no Fake Rails credentials; Sandbox core receives scoped env), mandatory Fake Rails/Sandbox validation+planning (dedicated Sandbox host without role), production Fake Rails hardening/secrets/allowlist, Nginx/firewall/PKI/storage/verification updates and provider-aware seeds.
-  - **Residuals:** no live fresh-deploy run of the new Sandbox `seed sandbox-providers` stage; no live attested testing-server deploy/forged-attestation run; Fake Rails PostgreSQL store mode not implemented; separate per-plane vault keys/backup policy not implemented.
+  - **Provider redesign + audit closure (2026-12-17) implemented in the engine:** `testing_server`/`allow_official_sandbox_on_live` config + validation + Ed25519 attestation lifecycle with config fingerprint, key ids and rotation-overlap public keys + runtime expiry recheck; shared `pg-provider-policy`/`core_provider_policy` env rendering (Live core receives no Fake Rails credentials; Sandbox core receives scoped env); mandatory Fake Rails/Sandbox validation+planning (dedicated Sandbox host without role), production Fake Rails hardening/secrets/allowlist/SQLite refusal, dedicated Fake Rails PostgreSQL store/provisioning; strict verify (Live/Sandbox/Fake Rails `/ready`, control auth, DB plane flags, seed presence); Nginx/firewall/PKI/storage/verification updates; semantic `pgctl sandbox sync` excluding immutable `gateways`; D-27 per-plane vault/KEK/backup env wiring; provider-aware 20-family Sandbox seed in `pgctl up` and launchers.
+  - **Residuals:** no live multi-host fresh/update deploy of the full stage (including the Fake Rails PG store and 20-family Sandbox seed); no live attested testing-server/forged-attestation external run (`BLOCKED_EXTERNAL`); pre-schema-52 vault on-disk layout requires documented rebuild/copy and a live two-host vault drill is unrecorded; external database policy convergence is refused (managed databases only). Per-plane client certs/KEK keyrings, introspection rendering, persistent RSA webhook key and Fake Rails DB pre-wipe coverage are implemented and unit/integration tested.
   - The cross-module TLS path contract is not yet enforced by a preflight lint; Redis was fixed, other materials may still drift.
   - Multi-host audit/log authentication now admits the shared-primary owner/writer roles; dedicated writer leaves and per-connection `verify-full` are not wired.
   - Remote Fake Rails is served through an internal-TLS Nginx `/control` vhost with a required client certificate; the synthetic seeder remains co-located-only.
@@ -38,12 +58,11 @@ gaps:
   - Hosted runners pin SSH host keys via the `DEPLOY_KNOWN_HOSTS` secret; TOFU is only the explicit fallback when it is absent.
   - PgBouncer's plaintext userlist and pooled `verify-ca` rule remove the owner/app CN binding; a dedicated pooler role with `pg_ident`/CN mapping is the follow-up.
   - Redis Sentinel hosts on separate machines receive their own server leaf and the `redis-client` leaf; a live multi-host Sentinel handshake is still unverified.
-  - Patroni/etcd leaves are now issued/uploaded per database node; a live three-node cluster remains a lab item.
-  - Sandbox provider seeding is wired into `pgctl up` (Sandbox database stage) and the local launchers; a live fresh-deploy run of the new stage is still unrecorded.
+  - Patroni/etcd leaves are issued/uploaded per database node; a live three-node cluster remains a lab item.
   - The pre-migration override is logged only; it does not create a database audit row because the deploy engine is outside the business database.
-  - `--only`/`--nodes` do not scope every mutation stage (PKI/release/upload/nginx are the main gaps); checkpoints now fingerprint config/source/selection/PKI rotation, but verify does not assert the expected release for every tier. The destructive fresh `--only` guard runs before build/PKI.
-  - `SSH_ALLOWED_CIDRS` is now a first-class SSH-only allowlist; the topology matrix still has to exercise restricted-firewall hosted runners.
-  - The deployment test matrix does not exercise every topology/OS/TLS/sandbox permutation in one gate.
+  - `--only`/`--nodes` do not scope every mutation stage; checkpoints fingerprint config/source/selection/PKI rotation, but verify release identity is strict for selected tiers. The destructive fresh `--only` guard runs before build/PKI.
+  - `SSH_ALLOWED_CIDRS` is a first-class SSH-only allowlist; the topology matrix still has to exercise restricted-firewall hosted runners.
+  - The deployment test matrix does not exercise every topology/OS/TLS/sandbox permutation in one gate; unit/plan/integration suites and a fresh-PG workspace run cover the code, not a distributed fleet.
 ---
 
 # Deployment Engine Audit and Optimization
@@ -170,7 +189,7 @@ Fixed fail-closed:
 
 Implemented: shared policy crate `pg-provider-policy`; deploy policy module/validation (mandatory Fake Rails/Sandbox, production hardening, testing-server production ban); Ed25519 testing-server attestation generation/storage/credential delivery (`pgctl/src/attestation.rs`, state backup bundle inclusion); provider-aware `core_provider_policy` rendering in remote service env and `pgctl local`; Fake Rails planned before core; dedicated Sandbox host (no `core` role) included in core-plane host lists for firewall/Nginx `/control`/PKI/dependencies; Nginx always plans Fake Rails vhost and remote `/control` proxy; firewall scopes Fake Rails tester CIDR and `/control`; storage always plans Sandbox DB/aliases; verify requires mandatory service prefixes and production mTLS fail-closed.
 
-Wired (2026-12-17): `pgctl up` runs `seed sandbox-providers` on the Sandbox database and both local launchers create/migrate/seed the Sandbox plane. Outstanding: live deploy/test run for the redesign; Fake Rails PostgreSQL persistence/separate vault KEK/backup policy.
+Wired (2026-12-17): `pgctl up` runs `seed sandbox-providers` (20 families) on the Sandbox database, creates/migrates the dedicated Fake Rails PostgreSQL database, and both local launchers do the same. Audit closure adds attestation fingerprint/key-id/rotation-overlap + runtime expiry recheck, strict verify checks, semantic sync excluding immutable `gateways`, D-27 per-plane vault/KEK/backup env wiring, and provider credentials/SSL for the Fake Rails store. Workspace and deploy tests pass on fresh PostgreSQL 18 + Redis; live multi-host deploy and external certification remain `BLOCKED_EXTERNAL`/unrecorded.
 
 ## 4. Root-level invariants
 
@@ -267,3 +286,4 @@ Implemented on 2026-12-14 per `design/03-deployment/deployment_env_backup_and_re
 - The GitHub workflow test asserts the parallel build, adaptive script, `--skip-build`, `PGCTL_SKIP_BOOTSTRAP`, PKI restore/rotation input, per-role key rewrite and allowlist validation.
 - Live verification: `pgctl preflight` passes with the matching `deploy/pg-dev/pki` and returns `PKI_TARGET_MISMATCH` with a deliberately different CA; `pgctl up --skip-preflight` returns exit 3 before mutation.
 - The topology matrix is the release gate; a live action run is the integration check, not the primary test.
+- Integrated audit-closure verification (2026-12-17): `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; fresh PostgreSQL 18 + Redis `cargo test --workspace --no-fail-fast -- --test-threads=1` exit 0 (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored, including `fake-rails-rs` PostgreSQL 12 tests and provider conformance 11); `core-rs migrate lint` 82/0 failing; `routes check` 672; schema snapshot/codegen/check-sql-objects 544/0/0; golden manifest OK; `pg-deploy-config` 121, `pg-deploy-plan` 289 + 3, `pg-provider-policy` 7, `pgctl` 546 + 4; provider docs `build --check`; UI audit 0 (467/302), `ui:test` 459; mocked Playwright admin+merchant+checkout 176 passed / 11 live skips and fake-rails exhaustive 28 pass; project-design gates. No live multi-host/fresh deploy, live attested testing-server or real official-provider sandbox certification was run (`BLOCKED_EXTERNAL`).

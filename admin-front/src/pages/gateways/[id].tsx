@@ -34,6 +34,7 @@ import { FormField } from "@pg/ui";
 import { FormChecklist } from "@pg/ui";
 import { SlideOverDrawer } from "@pg/ui";
 import { api } from "@/state/api";
+import { sandboxMode } from "@/state/sandbox";
 import { urlsMap } from "@/constants/urlsMap";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
@@ -219,6 +220,8 @@ type WireLog = {
     requestBodyRedacted?: string | null;
     responseHeadersJson?: unknown;
     responseBodyRedacted?: string | null;
+    providerSource?: string | null;
+    providerEnvironment?: string | null;
 };
 
 type RelatedApproval = {
@@ -877,6 +880,12 @@ const GatewayDetailPage = dc(() => {
                         { label: t("Status"), value: <StatusBadge status={g.status} toneOverride={statusTone(g.status)} /> },
                         { label: t("Verification"), value: g.verificationState },
                         { label: t("Risk class"), value: g.riskClass },
+                        { label: t("Provider source"), value: g.providerSource ?? "—" },
+                        { label: t("Provider environment"), value: g.providerEnvironment ?? "—" },
+                        { label: t("Execution plane"), value: g.executionPlane ?? "—" },
+                        { label: t("Provenance"), value: g.provenance ?? "—" },
+                        { label: t("Credential state"), value: g.credentialState ?? "—" },
+                        { label: t("Readiness"), value: g.readiness ?? "—" },
                         { label: t("Aliases"), value: (g.aliases ?? []).join(", ") || "—" },
                         { label: t("Created"), value: formatWhen(g.createdAt) },
                         { label: t("Updated"), value: formatWhen(g.updatedAt) },
@@ -1231,6 +1240,8 @@ const GatewayDetailPage = dc(() => {
                                 {th(t("Environment"))}
                                 {th(t("Provider identity"))}
                                 {th(t("Owner"))}
+                                {th(t("Credential state"))}
+                                {th(t("Readiness"))}
                                 {th(t("Settlement target"))}
                                 {th(t("Status"))}
                                 {th(t("Last verified"))}
@@ -1251,6 +1262,8 @@ const GatewayDetailPage = dc(() => {
                                         />
                                     </td>
                                     <td>{credential.ownerType}{credential.ownerMerchantId ? ` · ${credential.ownerMerchantId}` : credential.externalMerchantId ? ` · ${credential.externalMerchantId}` : ""}</td>
+                                    <td><StatusBadge status={String((credential as unknown as Record<string, unknown>).credentialState ?? credential.status)} /></td>
+                                    <td><StatusBadge status={String((credential as unknown as Record<string, unknown>).readiness ?? "UNTESTED")} /></td>
                                     <td>{credential.settlementTarget}</td>
                                     <td><StatusBadge status={credential.status} /></td>
                                     <td>{formatWhen(credential.lastVerifiedAt)}</td>
@@ -1599,6 +1612,22 @@ const GatewayDetailPage = dc(() => {
                                 { label: t("Phase"), value: selectedWireLog.value.phase },
                                 { label: t("Method"), value: selectedWireLog.value.method },
                                 { label: t("URL"), value: selectedWireLog.value.url },
+                                {
+                                    label: t("Provider"),
+                                    value:
+                                        selectedWireLog.value.providerSource || selectedWireLog.value.providerEnvironment ? (
+                                            <PgProviderBadge
+                                                providerSource={selectedWireLog.value.providerSource ?? undefined}
+                                                providerEnvironment={selectedWireLog.value.providerEnvironment ?? undefined}
+                                                executionPlane={sandboxMode.value ? "SANDBOX" : "LIVE"}
+                                                showEnvironment={true}
+                                                showPlane={true}
+                                                size="sm"
+                                            />
+                                        ) : (
+                                            "—"
+                                        ),
+                                },
                                 { label: t("Status"), value: selectedWireLog.value.responseStatus === null || selectedWireLog.value.responseStatus === undefined ? "—" : String(selectedWireLog.value.responseStatus) },
                                 { label: t("Latency"), value: selectedWireLog.value.latencyMs === null || selectedWireLog.value.latencyMs === undefined ? "—" : `${selectedWireLog.value.latencyMs} ms` },
                                 { label: t("Error"), value: selectedWireLog.value.errorCode || "—" },

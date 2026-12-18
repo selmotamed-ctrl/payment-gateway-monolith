@@ -3,42 +3,42 @@
     "filename": "ai-integration-transcript-generic.md",
     "contentType": "text/markdown",
     "specVersion": "1.0",
-    "markdownSha256": "1908be76f3027bf84aed4ff5b48ef2f2ce66286dcf441bdd00a8d03d27b3ce9a"
+    "markdownSha256": "01abcb9a85bac125c8be8cb9c1e0c6554871922b0d75f5c1dc9e4e5736d50ed0"
   },
   "OTP_PULL": {
     "filename": "ai-integration-transcript-otp_pull.md",
     "contentType": "text/markdown",
     "specVersion": "1.0",
-    "markdownSha256": "c233e5594368ff7ac72d057b36068c6a69c98a50b6dd16b9f8537b8ae0d2d778"
+    "markdownSha256": "cd838947c5899977f69777c24b1be1904dc3b42938d6251fa8b708fb97ced1fe"
   },
   "REDIRECT": {
     "filename": "ai-integration-transcript-redirect.md",
     "contentType": "text/markdown",
     "specVersion": "1.0",
-    "markdownSha256": "5f6e8aa4a3b064173ba155d621f886090319d96de45bf3090906416bcc2e5476"
+    "markdownSha256": "8b7bac600bc955d444e238495ee81e8039d669cbd0238a482f97558328bfc405"
   },
   "EMBEDDED": {
     "filename": "ai-integration-transcript-embedded.md",
     "contentType": "text/markdown",
     "specVersion": "1.0",
-    "markdownSha256": "71cade26a93f7b9f83ea581ef766016a45b02e8662f630f305ef5a946e5e3547"
+    "markdownSha256": "a9b57fd0e7acdd076a48ddc2770045beab2890b4933c1ce15c2c92718e3273e4"
   },
   "QR_DISPLAY": {
     "filename": "ai-integration-transcript-qr_display.md",
     "contentType": "text/markdown",
     "specVersion": "1.0",
-    "markdownSha256": "8f7d8b863732db6e5f05bb94ef560c0d80ee0b5846a20e96801c62257db99b76"
+    "markdownSha256": "a0a27438c608f63a0d8dd7099254415c54d56051ef73459bae7be64215cc52ee"
   },
   "PUSH_APPROVAL": {
     "filename": "ai-integration-transcript-push_approval.md",
     "contentType": "text/markdown",
     "specVersion": "1.0",
-    "markdownSha256": "20584ee7ffede6c03bfcd7ee0da91c4a694f54681e1866abcbd14e9df51ac241"
+    "markdownSha256": "1d483593ea39dc2bfc3060b5103260dccd1c788b84a00da5f2d435df29a1eed2"
   },
   "HYBRID": {
     "filename": "ai-integration-transcript-hybrid.md",
     "contentType": "text/markdown",
     "specVersion": "1.0",
-    "markdownSha256": "98fe03cd92470143181dc10be04694ad8373e9de25815236ac6124059eca4d40"
+    "markdownSha256": "a74f9d75f7518a3bdaf352b0af4fa20a6069d02dabc44977a34d388e006e9380"
   }
 }

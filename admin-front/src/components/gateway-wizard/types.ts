@@ -29,12 +29,26 @@ export type WizardAuth = {
         | "REQUEST_SIGNATURE"
         | "OAUTH2_CLIENT_CREDENTIALS"
         | "MUTUAL_TLS";
+    authApply: "HEADER" | "QUERY" | "BODY";
     username: string;
     keyRef: string;
     tokenUrl: string;
     clientIdRef: string;
     clientSecretRef: string;
     extraHeaders: { key: string; value: string }[];
+    headerName?: string;
+    queryName?: string;
+    bodyName?: string;
+    tokenEndpoint?: string;
+    refreshUrl?: string;
+    refreshPeriodMs?: number | null;
+    signatureHeader?: string;
+    timestampHeader?: string;
+    signatureAlgorithm?: string;
+    clientId?: string;
+    clientSecret?: string;
+    scope?: string;
+    [extra: string]: unknown;
 };
 
 export type WizardCredentialSet = {
@@ -92,6 +106,9 @@ export type WizardCryptoProfile = {
     secretRef: string;
     fields: string[];
     toleranceSeconds: number;
+    templateString?: string;
+    excludedFields?: string[];
+    outputEncoding?: string;
 };
 
 export type WizardTransform = {
@@ -124,6 +141,13 @@ export type WizardFlowStep = {
     transforms: WizardTransform[];
     assertExpression: string;
     outputName: string;
+    contentType?: string;
+    xmlTemplate?: string;
+    timeoutMs?: number | null;
+    successCheck?: unknown;
+    parameters?: unknown[];
+    outputs?: unknown[];
+    [extra: string]: unknown;
 };
 
 export type WizardFlow = {
@@ -170,6 +194,16 @@ export type WizardConfirmationChannel = {
     ipAllowlist: string[];
     mustInquire: boolean;
     timestampToleranceSeconds: number;
+    verifyMethod?: string;
+    signatureHeader?: string;
+    timestampSelector?: string;
+    bodyFormat?: string;
+    correlationSelector?: string;
+    dedupeKeySelector?: string;
+    ackStatus?: number;
+    ackBodyTemplate?: string;
+    routeId?: string | null;
+    [extra: string]: unknown;
 };
 
 export type WizardPollPolicy = {
@@ -261,16 +295,38 @@ export const FLOW_PHASES: WizardFlowStep["phase"][] = [
 
 export const defaultAuth = (): WizardAuth => ({
     method: "API_KEY",
+    authApply: "HEADER",
     username: "",
     keyRef: "",
     tokenUrl: "",
     clientIdRef: "",
     clientSecretRef: "",
     extraHeaders: [],
+    headerName: "",
+    queryName: "",
+    bodyName: "",
+    tokenEndpoint: "",
+    refreshUrl: "",
+    refreshPeriodMs: null,
+    signatureHeader: "",
+    timestampHeader: "",
+    signatureAlgorithm: "",
+    clientId: "",
+    clientSecret: "",
+    scope: "",
 });
 
-export const emptyDraft = (): WizardDraft => ({
-    // Each environment owns its own auth configuration; `auth` is the legacy view.
+export const emptyEnvironment = (env: "SANDBOX" | "LIVE"): WizardEnvironment => ({
+    env,
+    baseUrl: "",
+    allowedHosts: [],
+    inboundIpAllowlist: [],
+    enabled: true,
+});
+
+export const emptyDraft = (plane: "SANDBOX" | "LIVE" = "LIVE"): WizardDraft => ({
+    // A fresh draft only holds the environment of the current execution plane. Writing the other
+    // plane's environment/auth is rejected by the core and the database plane fence.
     identity: {
         code: "",
         name: "",
@@ -281,22 +337,7 @@ export const emptyDraft = (): WizardDraft => ({
         verificationState: "UNVERIFIED",
         riskClass: "NORMAL",
     },
-    environments: [
-        {
-            env: "SANDBOX",
-            baseUrl: "",
-            allowedHosts: [],
-            inboundIpAllowlist: [],
-            enabled: true,
-        },
-        {
-            env: "LIVE",
-            baseUrl: "",
-            allowedHosts: [],
-            inboundIpAllowlist: [],
-            enabled: false,
-        },
-    ],
+    environments: [emptyEnvironment(plane)],
     auth: defaultAuth(),
     authByEnv: { SANDBOX: defaultAuth(), LIVE: defaultAuth() },
     provider: { providerSource: "", providerEnvironment: "" },

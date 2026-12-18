@@ -4,10 +4,12 @@ title: Synthetic Seeder
 status: implemented
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/bins/core-rs/src/synthetic_seed/**
-  - backend-rs/bins/core-rs/src/seed/**
+  - backend-rs/bins/core-rs/src/seed/sandbox_providers.rs
+  - backend-rs/bins/core-rs/src/seed/data/emulator/**
+  - backend-rs/bins/core-rs/src/cli/**
   - backend-rs/bins/core-rs/src/cli/**
   - backend-rs/crates/pg-config/src/**
   - backend-rs/crates/pg-ledger/src/projection.rs
@@ -19,9 +21,10 @@ code:
 tests:
   - backend-rs/bins/core-rs/src/synthetic_seed/**
   - backend-rs/bins/core-rs/tests/seed_base_db.rs
+  - backend-rs/bins/core-rs/tests/seed_sandbox_providers_db.rs
   - backend-rs/bins/fake-rails-rs/tests/**
 gaps:
-  - The synthetic history seeder still expects a testing-server deployment (`TESTING_SERVER=true`, non-production) with Fake Rails; it is not adapted to provision or validate provider classification itself, and base blueprints now require `seed sandbox-providers` on the Sandbox database (or the normal admin flow on an attested testing Live server) before seeding.
+  - The synthetic history seeder still expects a testing-server deployment (`TESTING_SERVER=true`, non-production) with Fake Rails; it does not itself provision provider classification. The Sandbox database must first run `seed sandbox-providers` (20 emulator families, Sandbox-only) and an attested testing Live deployment uses the normal admin integration flow.
   - The DB-backed COMPACT fixture test (`db_tests.rs`) is opt-in through `SYNTHETIC_SEED_DB_TESTS`/`DATABASE_URL`; without it the writer, Vault/object-storage enrichment and SQL audit are only proven by the in-memory invariant suite.
   - Baseline gateway versions are created at deploy time, so attempts pinned to them predate the version row (`created_at`); the baseline rows are not backdated.
   - Reference collections (`rails`, `railFields`, `railRoutes`, `widgets`, `redirects`, `pollPolicies`) are read, never written (expected from the baseline seed).
@@ -29,7 +32,8 @@ gaps:
   - Disputes are only generated for platform-cleared (`PLATFORM_CLEARING`) payments.
   - `amlCases` is a floor: rule-driven holds can exceed the profile volume; `reconciliationItems` is an upper bound capped by the settled attempts the history can feed.
   - The safety gate still does not verify the database host; the bulk writer is still not transactional/resumable.
-  - `pgctl release` imports the seed flags but does not execute the synthetic seeder; the seed is a manual CLI step after deploy.
+  - `pgctl release` imports the seed flags but does not execute the synthetic seeder; the seed is a manual CLI step after deploy (wired into `pgctl up` stage 12b when enabled, not by `pgctl release`).
+  - Fake Rails now runs a dedicated PostgreSQL 18 store in deploys/launchers and `seed sandbox-providers` issues independent provider credentials via the control API sealed in the Vault; the synthetic seeder's Fake Rails bulk sync still speaks the plane namespace over the HTTP API and has no dedicated live multi-host soak evidence.
 ---
 
 # Synthetic Seeder
@@ -82,13 +86,13 @@ The implementation keeps the two-phase design, the safety gate and the audit. Di
 
 `synthetic_seed/safety.rs` implements five checks before any context is created:
 
-1. `IS_TEST_SERVER === "true"` — otherwise `SEEDER_BLOCKED_NOT_TEST_SERVER`.
-2. `FAKE_RAILS_ENABLED === "true"` and `FAKE_RAILS_PUBLIC_BASE_URL` is set — otherwise `SEEDER_BLOCKED_FAKE_RAILS_DISABLED`.
-3. When `NODE_ENV === "production"`, `FAKE_RAILS_ALLOW_IN_PRODUCTION === "true"` is required.
+1. `TESTING_SERVER === "true"` and the deployment environment is non-production (`DEPLOYMENT_ENV`/`ENVIRONMENT`, falling back to `NODE_ENV`) — otherwise `SEEDER_BLOCKED_PRODUCTION`/`SEEDER_BLOCKED_NOT_TEST_SERVER`. The legacy `IS_TEST_SERVER` alias is honoured only outside production and never unlocks production; `FAKE_RAILS_ALLOW_IN_PRODUCTION` is ignored.
+2. The shared provider policy allows `EMULATED` providers for the deployment environment + execution plane (`EXECUTION_PLANE`, default `LIVE`).
+3. `FAKE_RAILS_ENABLED === "true"` and `FAKE_RAILS_PUBLIC_BASE_URL` is set — otherwise `SEEDER_BLOCKED_FAKE_RAILS_DISABLED`.
 4. `FAKE_RAILS_ALLOWED_HOSTS` is non-empty and every configured gateway base URL host is in that set. Invalid URLs, empty gateway sets and external hosts fail closed.
 5. A live `POST /portal-api/internal/seeder-handshake` with `x-fake-rails-seeder-token` must succeed within 10 seconds.
 
-The CLI never exposes `IS_TEST_SERVER`, `NODE_ENV` or the Fake Rails variables as flags: a command line must not be able to declare a production host a test server. `--skip-fake-rails-sync` skips only layer 5 and the bulk sync; layers 1–4 stay mandatory.
+The CLI never exposes `TESTING_SERVER`, `IS_TEST_SERVER`, `NODE_ENV` or the Fake Rails variables as flags: a command line must not be able to declare a production host a test server. `--skip-fake-rails-sync` skips only layer 5 and the bulk sync; layers 1–4 stay mandatory.
 
 The gate does not inspect `DATABASE_URL`, the database host name or the presence of production data. A mis-pointed test flag against a production database is not blocked by code.
 
@@ -261,7 +265,7 @@ The console summary reports profile, span, phase timings, rows written, KYB/stat
 ## 4. Contracts and invariants
 
 - The seeder must never run unless `TESTING_SERVER=true` (non-production; legacy `IS_TEST_SERVER` is only a deploy/config alias), Fake Rails is enabled with a public URL, every gateway host is allowed and the live handshake succeeds.
-- The seeder requires the baseline seed (gateways, rails, routes, credential sets, GL accounts, statement sources) and Fake Rails blueprints. Empty gateways or rails abort.
+- The seeder requires the baseline seed (platform reference data, GL accounts, statement sources, settings) and the Sandbox provider seed (`seed sandbox-providers`, 20 emulator families on the Sandbox database) or normal admin-configured integrations on an attested testing Live server. Empty gateways or rails abort.
 - The dataset must be deterministic for a given `seedKey`, profile and current time. The PRNG and the chronological clock are seeded from the key.
 - The generated ledger must satisfy `SUM(DEBIT) = SUM(CREDIT)` per entry and system-wide, exactly.
 - Every SUCCEEDED attempt must have a journal entry; attempts in flight must match each link's `active_locked_count`.
@@ -290,10 +294,11 @@ The deploy engine runs the same command with environment-derived options.
 
 | Key | Purpose |
 | :--- | :--- |
-| `IS_TEST_SERVER` | Must be `true` |
+| `TESTING_SERVER` | Must be `true` (non-production designation; canonical key) |
+| `DEPLOYMENT_ENV` / `ENVIRONMENT` | Non-production deployment profile; production is always refused (legacy `IS_TEST_SERVER` alias only outside production) |
 | `FAKE_RAILS_ENABLED` | Must be `true` |
 | `FAKE_RAILS_PUBLIC_BASE_URL` | Public emulator base URL |
-| `FAKE_RAILS_ALLOW_IN_PRODUCTION` | Required when `NODE_ENV=production` |
+| `IS_TEST_SERVER` | Deprecated non-production alias; `FAKE_RAILS_ALLOW_IN_PRODUCTION` is ignored |
 | `FAKE_RAILS_ALLOWED_HOSTS` | Comma-separated allowed emulator hosts |
 | `FAKE_RAILS_SEEDER_TOKEN` | Shared handshake/bulk-seed token |
 | `SYNTHETIC_SEED_PROFILE` | `COMPACT`, `STANDARD`, `STRESS`; an unknown value is a typed error |
@@ -307,7 +312,7 @@ The deploy engine runs the same command with environment-derived options.
 
 ### Deploy surface
 
-`pg-deploy-config`/`pg-deploy-plan` define `RUN_SYNTHETIC_HISTORY_SEED`, `SYNTHETIC_SEED_PROFILE`, `SYNTHETIC_SEED_KEY` and `SYNTHETIC_YEARS_SPAN`, with validation that the run requires `IS_TEST_SERVER=true`, Fake Rails enabled and (in production) the production override. The values are imported into the deploy config (`seed.run_synthetic`, `seed.profile`, `seed.key`, `seed.years_span`), but the current `pgctl` release executor does not run the seeder; an operator runs `core-rs seed synthetic` after the release and migrations. The historical one-hour deploy timeout and “last lines” logging were part of the retired TypeScript deploy engine.
+`pg-deploy-config`/`pg-deploy-plan` define `RUN_SYNTHETIC_HISTORY_SEED`, `SYNTHETIC_SEED_PROFILE`, `SYNTHETIC_SEED_KEY` and `SYNTHETIC_YEARS_SPAN`, with validation that the run requires non-production `TESTING_SERVER=true`, shared policy allowance and Fake Rails enabled (production is always refused; no production override). The values are imported into the deploy config (`seed.run_synthetic`, `seed.profile`, `seed.key`, `seed.years_span`), but the current `pgctl` release executor does not run the seeder; an operator runs `core-rs seed synthetic` after the release and migrations. The historical one-hour deploy timeout and “last lines” logging were part of the retired TypeScript deploy engine.
 
 ### Fake Rails endpoints
 
@@ -318,14 +323,14 @@ Both require the seeder token and are implemented in `fake-rails-rs`.
 
 ## 6. Operational usage
 
-- Provision a test server, install Fake Rails, run the baseline seed and the Fake Rails blueprint seed first.
-- Set `IS_TEST_SERVER=true`, `FAKE_RAILS_ENABLED=true`, `FAKE_RAILS_PUBLIC_BASE_URL`, `FAKE_RAILS_ALLOWED_HOSTS`, a strong `FAKE_RAILS_SEEDER_TOKEN` and the `SYNTHETIC_*` controls.
+- Provision a test server, install Fake Rails (dedicated PostgreSQL store via the deploy or launcher), run the baseline seed and `seed sandbox-providers` (20 emulator families on the Sandbox database) or configure integrations normally on an attested testing Live server.
+- Set `TESTING_SERVER=true` on a non-production deployment, `FAKE_RAILS_ENABLED=true`, `FAKE_RAILS_PUBLIC_BASE_URL`, `FAKE_RAILS_ALLOWED_HOSTS`, a strong `FAKE_RAILS_SEEDER_TOKEN` and the `SYNTHETIC_*` controls.
 - Choose `COMPACT` for a laptop, `STANDARD` for a shared test host and `STRESS` only with enough disk, memory and time. The deploy step allows up to one hour.
 - Use a new `SYNTHETIC_SEED_KEY` for every intentionally distinct history. Reusing a key is a no-op; changing the key does not clean the previous synthetic rows.
 - Run `core-rs seed synthetic` (or the deploy). Watch the phase timings and the final audit line. A nonzero drift, unbalanced entries, succeeded-without-ledger count or slot violation aborts before the completion marker.
 - If Fake Rails sync or the object-storage enrichment fails after the database write, fix the dependency and rerun with `--finalize-existing` (or set `SYNTHETIC_SEED_FINALIZE_EXISTING=true` in the deployment document). The graph is already written; the seeder verifies it, removes any orphan attempt groups left by a retry, and records the marker. Without that flag it refuses to layer a second history.
 - To rebuild cleanly, recreate the database and rerun the baseline seed, the Sandbox provider/bootstrap stage (`seed sandbox-providers` on the Sandbox DB or normal admin configuration on a testing-server Live DB) and the synthetic seeder. Deleting only the marker is not a clean rebuild because the old synthetic rows remain.
-- The deploy `orchestrate.rs` seeding stage is not yet aligned with the Sandbox-only provider seed; verify the Sandbox DB has provider blueprints before a synthetic run on a fresh deploy.
+- The deploy `orchestrate.rs` seed stage and both local launchers are aligned with the Sandbox-only provider seed (`seed sandbox-providers` against the Sandbox database, never Live) and the Fake Rails dedicated PostgreSQL database; verify the Sandbox DB has the 20-family provider seed before a synthetic run on a fresh deploy.
 - Do not run the seeder against a production database or a non-Fake-Rails gateway set.
 - To give the Sandbox plane a copy of operator-customised reference data, use `pgctl sandbox sync` (Live → Sandbox, audited and plane-fenced). The seeder is for synthetic operational history, not for copying live reference configuration.
 
@@ -412,5 +417,6 @@ cd backend-rs && cargo run -p core-rs -- seed synthetic --dry-run
 - 2026-11-04 — Realism rework: engine-template ledger, lifecycle-valid attempts, profile volumes drive generation, Tripoli time, Vault-encrypted columns, approvals bound to real subjects, namespaced ids, derived route health, read models, full invariant suite and DB/dataset equality.
 - 2026-11-27 — Fixed the `approval_requests_maker_user_id_fkey` failure on a fresh deploy by reusing the runtime system-drafter id.
 - 2026-12-02 — Rewritten for the Rust seeder: `core-rs seed synthetic`, 56 collections / 48 write steps + 2 projection tables, daily-balance rebuild, object-vault statement/KYB enrichment, CLI safety and the opt-in DB fixture. Retired all `core-back/prisma/syntheticSeeder` paths.
-- 2026-12-17 — documentation updated for the provider redesign: testing-server naming, Sandbox-only provider seed, plane-scoped Fake Rails sync.
+- 2026-12-17 — documentation updated for the provider redesign: testing-server naming, Sandbox-only provider seed (`seed sandbox-providers`, 20 emulator families with independent Vault-sealed credentials), dedicated Fake Rails PostgreSQL store, plane-scoped Fake Rails sync; synthetic seeder itself unchanged and still requires the testing-server gate.
+- 2026-12-17 (audit remediation verification) — `seed sandbox-providers` verification: `core-rs --lib seed::` pass; fresh PG `seed_base_db` (2) and `seed_sandbox_providers_db` (1) pass covering 20 families, idempotency, credential issue/verify, operator preservation, collision skip, LIVE refusal and base credential safety; `provider-contracts build --check` pass; integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored).
 - 2026-12-03 — Plane-aware credentials (`credential_sets.env` filtered by `system_execution_plane`) and a single transaction for the `journal_lines` step so the deferred balanced-entry trigger accepts chunk boundaries. Verified a COMPACT run through the real object vault: 14,831 attempts, 62,047 journal lines, 0 drift, 0 unbalanced entries, 616 ACTIVE blobs, Fake Rails sync 14,197 transactions / 37,296 events.

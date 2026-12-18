@@ -40,6 +40,13 @@ pub const DEFAULT_MERCHANT_IDLE_TIMEOUT_SECONDS: i64 = 3_600;
 pub const SESSION_SIGNING_V2_ENABLED_ENV: &str = "SESSION_SIGNING_V2_ENABLED";
 /// 32-byte Ed25519 seed, hex or base64url (`SESSION_SIGNING_ED25519_SEED`).
 pub const SESSION_SIGNING_ED25519_SEED_ENV: &str = "SESSION_SIGNING_ED25519_SEED";
+/// Optional explicit Live-plane seed override (`SESSION_SIGNING_ED25519_SEED_LIVE`). When absent
+/// the Live plane keeps using `SESSION_SIGNING_ED25519_SEED` so existing keys remain valid.
+pub const SESSION_SIGNING_ED25519_SEED_LIVE_ENV: &str = "SESSION_SIGNING_ED25519_SEED_LIVE";
+/// Optional explicit Sandbox-plane seed (`SESSION_SIGNING_ED25519_SEED_SANDBOX`). When absent the
+/// Sandbox plane derives a domain-separated seed from `SESSION_SIGNING_ED25519_SEED`, so Sandbox
+/// tokens never verify on Live even when the base seed is shared (`P3-T02`, AD-12).
+pub const SESSION_SIGNING_ED25519_SEED_SANDBOX_ENV: &str = "SESSION_SIGNING_ED25519_SEED_SANDBOX";
 /// Optional explicit `kid`; derived from the public key SHA-256 thumbprint when absent.
 pub const SESSION_SIGNING_KEY_ID_ENV: &str = "SESSION_SIGNING_KEY_ID";
 /// Independent switch for refresh-token families. Defaults to the value of
@@ -315,6 +322,84 @@ impl SessionSigningSettings {
         self.seed.is_some()
     }
 
+    /// Derive the plane-scoped seed for `plane` (`LIVE` / `SANDBOX`).
+    ///
+    /// Live keeps the configured base seed (or `SESSION_SIGNING_ED25519_SEED_LIVE`). Sandbox uses
+    /// `SESSION_SIGNING_ED25519_SEED_SANDBOX` when supplied, otherwise a SHA-256 domain-separated
+    /// derivation from the base seed. A Sandbox core therefore cannot mint an EdDSA token Live
+    /// accepts, and a compromised Sandbox configuration does not hand over the Live signing key.
+    ///
+    /// # Errors
+    /// `SESSION_SIGNING_KEY_MISSING` when EdDSA is enabled without any seed.
+    pub fn plane_seed(
+        values: &BTreeMap<String, String>,
+        plane: &str,
+    ) -> Result<Option<String>, AuthError> {
+        let eddsa_enabled = values
+            .get(SESSION_SIGNING_V2_ENABLED_ENV)
+            .is_some_and(|value| env_flag(value));
+        let read = |key: &str| {
+            values
+                .get(key)
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        };
+        let base = read(SESSION_SIGNING_ED25519_SEED_ENV);
+        if plane.eq_ignore_ascii_case("SANDBOX") {
+            if let Some(explicit) = read(SESSION_SIGNING_ED25519_SEED_SANDBOX_ENV) {
+                return Ok(Some(explicit));
+            }
+            if let Some(base) = base {
+                return Ok(Some(plane_scoped_seed(&base, "SANDBOX")));
+            }
+            if eddsa_enabled {
+                return Err(AuthError::new(
+                    500,
+                    "SESSION_SIGNING_KEY_MISSING",
+                    "SESSION_SIGNING_V2_ENABLED requires SESSION_SIGNING_ED25519_SEED_SANDBOX or SESSION_SIGNING_ED25519_SEED",
+                ));
+            }
+            return Ok(None);
+        }
+        if let Some(explicit) = read(SESSION_SIGNING_ED25519_SEED_LIVE_ENV) {
+            return Ok(Some(explicit));
+        }
+        if let Some(base) = base {
+            return Ok(Some(base));
+        }
+        if eddsa_enabled {
+            return Err(AuthError::new(
+                500,
+                "SESSION_SIGNING_KEY_MISSING",
+                "SESSION_SIGNING_V2_ENABLED requires SESSION_SIGNING_ED25519_SEED",
+            ));
+        }
+        Ok(None)
+    }
+
+    /// Load the plane-scoped signing keypair (`plane`: `LIVE` / `SANDBOX`).
+    ///
+    /// Returns `Ok(None)` when EdDSA signing is off; a missing or malformed seed while the switch
+    /// is on is an error (the process must not silently fall back to a keyless or symmetric-only
+    /// posture).
+    pub fn load_keypair_for_plane(
+        &self,
+        values: &BTreeMap<String, String>,
+        plane: &str,
+    ) -> Result<Option<Ed25519SessionKeyPair>, AuthError> {
+        if !self.eddsa_enabled {
+            return Ok(None);
+        }
+        let seed = Self::plane_seed(values, plane)?.ok_or_else(|| {
+            AuthError::new(
+                500,
+                "SESSION_SIGNING_KEY_MISSING",
+                "SESSION_SIGNING_V2_ENABLED requires a session Ed25519 seed",
+            )
+        })?;
+        Ed25519SessionKeyPair::parse_seed(&seed, self.key_id.clone()).map(Some)
+    }
+
     /// Load the signing keypair. Returns `Ok(None)` when EdDSA signing is off; a missing or
     /// malformed seed while the switch is on is an error (the process must not silently fall back
     /// to a keyless or symmetric-only posture).
@@ -434,6 +519,18 @@ pub fn generate_refresh_token(family_id: &str) -> String {
     )
 }
 
+/// Derive a plane-scoped Ed25519 seed from the shared base seed (`SHA-256` hex). Domain
+/// separation guarantees equality of base seeds never means equality of Live and Sandbox keys.
+#[must_use]
+pub fn plane_scoped_seed(base_seed: &str, plane: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"payment-gateway-session-signing-plane-v1|");
+    hasher.update(plane.as_bytes());
+    hasher.update(b"|");
+    hasher.update(base_seed.trim().as_bytes());
+    hex_encode(&hasher.finalize())
+}
+
 /// The family id carried by a refresh token. The token itself is never trusted for anything else.
 pub fn parse_refresh_token(token: &str) -> Result<Uuid, AuthError> {
     let rest = token
@@ -473,8 +570,14 @@ pub fn check_session_liveness_for_claims(
     policy: SessionLifecyclePolicy,
 ) -> Result<(), AuthError> {
     let issued_at = claims
-        .iat
-        .and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0))
+        .issued_at_millis()
+        .and_then(|millis| i64::try_from(millis).ok())
+        .and_then(DateTime::<Utc>::from_timestamp_millis)
+        .or_else(|| {
+            claims
+                .iat
+                .and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0))
+        })
         .ok_or_else(AuthError::session_invalid)?;
     let activity = last_activity_at.unwrap_or(now);
     if last_activity_at.is_none() {
@@ -732,7 +835,7 @@ pub fn check_session_liveness(
     policy: SessionLifecyclePolicy,
 ) -> Result<(), AuthError> {
     if let Some(cutoff) = sessions_invalid_before {
-        if issued_at < cutoff {
+        if issued_at <= cutoff {
             return Err(AuthError::session_revoked(
                 "The session was invalidated by a security action",
             ));
@@ -1041,6 +1144,48 @@ mod tests {
             .expect("reuse detection returns outcome");
         assert_eq!(replay, RefreshRotationOutcome::ReuseDetectedRevokedFamily);
         assert!(family.revoked);
+    }
+
+    #[test]
+    fn plane_scoped_seeds_are_domain_separated() {
+        let base = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        let values = BTreeMap::from([
+            (SESSION_SIGNING_V2_ENABLED_ENV.to_owned(), "true".to_owned()),
+            (SESSION_SIGNING_ED25519_SEED_ENV.to_owned(), base.to_owned()),
+        ]);
+        let live = SessionSigningSettings::plane_seed(&values, "LIVE").expect("live");
+        let sandbox = SessionSigningSettings::plane_seed(&values, "SANDBOX").expect("sandbox");
+        assert_eq!(live.as_deref(), Some(base));
+        assert_ne!(sandbox.as_deref(), Some(base));
+        assert_eq!(
+            sandbox.as_deref(),
+            Some(plane_scoped_seed(base, "SANDBOX").as_str())
+        );
+        // Explicit plane seeds override the derivation.
+        let mut values = values;
+        values.insert(
+            SESSION_SIGNING_ED25519_SEED_SANDBOX_ENV.to_owned(),
+            "abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd".to_owned(),
+        );
+        assert_eq!(
+            SessionSigningSettings::plane_seed(&values, "SANDBOX")
+                .expect("explicit")
+                .as_deref(),
+            Some("abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd")
+        );
+        // Shared seed + EdDSA on still requires a seed; no silent keyless fallback.
+        let values = BTreeMap::from([
+            (SESSION_SIGNING_V2_ENABLED_ENV.to_owned(), "true".to_owned()),
+            (SESSION_SIGNING_ED25519_SEED_ENV.to_owned(), base.to_owned()),
+        ]);
+        let mut sandbox_values = values.clone();
+        sandbox_values.remove(SESSION_SIGNING_ED25519_SEED_ENV);
+        assert_eq!(
+            SessionSigningSettings::plane_seed(&sandbox_values, "SANDBOX")
+                .expect_err("missing")
+                .code,
+            "SESSION_SIGNING_KEY_MISSING"
+        );
     }
 
     #[test]

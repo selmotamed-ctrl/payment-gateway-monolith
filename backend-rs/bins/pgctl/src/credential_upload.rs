@@ -141,14 +141,31 @@ pub fn secret_name_for_file(file: &str) -> Option<&'static str> {
         "fake_rails_jwt_secret" => Some("FAKE_RAILS_JWT_SECRET"),
         "fake_rails_seeder_token" => Some("FAKE_RAILS_SEEDER_TOKEN"),
         "fake_rails_control_token" => Some("FAKE_RAILS_CONTROL_TOKEN"),
+        "fake_rails_provider_api_key" => Some("FAKE_RAILS_PROVIDER_API_KEY"),
+        "fake_rails_provider_api_secret" => Some("FAKE_RAILS_PROVIDER_API_SECRET"),
+        "fake_rails_webhook_rsa_private_key" => Some("FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY"),
         "testing_server_attestation" => Some("TESTING_SERVER_ATTESTATION"),
         "testing_server_attestation_pubkey" => Some("TESTING_SERVER_ATTESTATION_PUBKEY"),
+        "testing_server_attestation_pubkeys" => Some("TESTING_SERVER_ATTESTATION_PUBKEYS"),
+        "testing_server_attestation_key_ids" => Some("TESTING_SERVER_ATTESTATION_KEY_IDS"),
         "object_storage_kek_keyring" => Some("OBJECT_STORAGE_KEK_KEYRING"),
+        "object_storage_live_kek_keyring" => Some("OBJECT_STORAGE_LIVE_KEK_KEYRING"),
+        "object_storage_sandbox_kek_keyring" => Some("OBJECT_STORAGE_SANDBOX_KEK_KEYRING"),
         "smtp_password" => Some("SMTP_PASSWORD"),
         "sms_webhook_secret" => Some("SMS_WEBHOOK_SECRET"),
         "google_client_secret" => Some("GOOGLE_CLIENT_SECRET"),
         _ => None,
     }
+}
+
+fn object_storage_kek_secret_name(reference: Option<&str>, default: &str) -> String {
+    reference
+        .map(str::trim)
+        .and_then(|value| value.strip_prefix("secret:"))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(default)
+        .to_ascii_uppercase()
 }
 
 /// Credential specs for one service, resolved against the document.
@@ -174,6 +191,7 @@ pub fn service_specs(config: &PgctlConfig, service: &str) -> Result<Vec<Credenti
                 | "AUDIT_DATABASE_URL"
                 | "LOG_DATABASE_URL"
                 | "REDIS_URL"
+                | "FAKE_RAILS_DATABASE_URL"
         ) {
             CredentialSource::Composed(credential.id.clone())
         } else if is_pki_file(&file) {
@@ -201,14 +219,80 @@ pub fn service_specs(config: &PgctlConfig, service: &str) -> Result<Vec<Credenti
                         "pg_audit_password credential has no audit_database.password".to_owned()
                     })?,
             )
+        } else if file == "object_storage_live_kek_keyring" {
+            let reference = if config.is_production() {
+                config.object_storage.live_kek.as_deref()
+            } else {
+                config.object_storage.live_kek_reference()
+            };
+            if config.is_production() && reference.is_none() {
+                return Err(
+                    "object_storage.live_kek is required in production; the legacy shared KEK fallback is disabled"
+                        .to_owned(),
+                );
+            }
+            CredentialSource::Secret(object_storage_kek_secret_name(
+                reference,
+                "OBJECT_STORAGE_LIVE_KEK_KEYRING",
+            ))
+        } else if file == "object_storage_sandbox_kek_keyring" {
+            let reference = if config.is_production() {
+                config.object_storage.sandbox_kek.as_deref()
+            } else {
+                config.object_storage.sandbox_kek_reference()
+            };
+            if config.is_production() && reference.is_none() {
+                return Err(
+                    "object_storage.sandbox_kek is required in production; the legacy shared KEK fallback is disabled"
+                        .to_owned(),
+                );
+            }
+            CredentialSource::Secret(object_storage_kek_secret_name(
+                reference,
+                "OBJECT_STORAGE_SANDBOX_KEK_KEYRING",
+            ))
+        } else if file == "object_storage_kek_keyring" {
+            CredentialSource::Secret(object_storage_kek_secret_name(
+                config.object_storage.kek.as_deref(),
+                "OBJECT_STORAGE_KEK_KEYRING",
+            ))
+        } else if file == pg_deploy_config::FAKE_RAILS_WEBHOOK_RSA_KEY_FILE {
+            let reference = if config.is_production() {
+                config
+                    .services
+                    .fake_rails
+                    .webhook_rsa_private_key
+                    .as_deref()
+            } else {
+                config
+                    .services
+                    .fake_rails
+                    .webhook_rsa_private_key
+                    .as_deref()
+                    .or(Some("secret:FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY"))
+            };
+            if config.is_production() && reference.is_none() {
+                return Err(
+                    "services.fake_rails.webhook_rsa_private_key is required in production; the Fake Rails webhook RSA signing key must be a secret reference"
+                        .to_owned(),
+                );
+            }
+            CredentialSource::Secret(
+                reference
+                    .and_then(|value| value.trim().strip_prefix("secret:"))
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY")
+                    .to_ascii_uppercase(),
+            )
         } else {
             match secret_name_for_file(&file) {
                 Some(name) => CredentialSource::Secret(name.to_owned()),
                 None => {
                     return Err(format!(
-                    "credential {} ({file}) has no known source (PKI file or secret-store name)",
-                    credential.id
-                ))
+                        "credential {} ({file}) has no known source (PKI file or secret-store name)",
+                        credential.id
+                    ));
                 }
             }
         };
@@ -297,15 +381,27 @@ pub fn resolve_specs(
                 let values = store
                     .as_ref()
                     .ok_or_else(|| "secret store failed to load".to_owned())?;
-                store_value(values, name)
-                    .ok_or_else(|| {
-                        format!(
-                            "credential {} needs secret {name}, which is not in the store",
-                            spec.id
-                        )
-                    })?
-                    .as_bytes()
-                    .to_vec()
+                let value = store_value(values, name).ok_or_else(|| {
+                    format!(
+                        "credential {} needs secret {name}, which is not in the store",
+                        spec.id
+                    )
+                })?;
+                if spec.path.ends_with(&format!(
+                    "/{}",
+                    pg_deploy_config::FAKE_RAILS_WEBHOOK_RSA_KEY_FILE
+                )) {
+                    pg_deploy_config::decode_fake_rails_webhook_rsa_key(value)
+                        .map_err(|reason| {
+                            format!(
+                                "credential {} secret {name}: Fake Rails webhook RSA key {reason}",
+                                spec.id
+                            )
+                        })?
+                        .into_bytes()
+                } else {
+                    value.as_bytes().to_vec()
+                }
             }
         };
         resolved.push(ResolvedCredential {
@@ -553,11 +649,68 @@ mod tests {
             secret_name_for_file("object_storage_kek_keyring"),
             Some("OBJECT_STORAGE_KEK_KEYRING")
         );
+        assert_eq!(
+            secret_name_for_file("object_storage_live_kek_keyring"),
+            Some("OBJECT_STORAGE_LIVE_KEK_KEYRING")
+        );
+        assert_eq!(
+            secret_name_for_file("object_storage_sandbox_kek_keyring"),
+            Some("OBJECT_STORAGE_SANDBOX_KEK_KEYRING")
+        );
+        assert_eq!(
+            secret_name_for_file("fake_rails_webhook_rsa_private_key"),
+            Some("FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY")
+        );
         assert_eq!(secret_name_for_file("unknown_file"), None);
         assert!(is_pki_file("crl.pem"));
         assert!(is_pki_file("internal-ca.crt"));
         assert!(is_pki_file("backup-daemon.key"));
         assert!(!is_pki_file("backup_encryption_key"));
+    }
+
+    #[test]
+    fn fake_rails_webhook_rsa_key_is_decoded_from_the_secret_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("internal-ca.crt"), "fixture-ca").expect("ca");
+        let pem = pg_deploy_config::generate_fake_rails_webhook_rsa_key_pem().expect("key");
+        let encoded = pg_deploy_config::encode_fake_rails_webhook_rsa_key(&pem);
+        let store = dir.path().join("secrets.env");
+        std::fs::write(
+            &store,
+            format!(
+                "FAKE_RAILS_ADMIN_PASSWORD=T7!qZ2#vL9@wR4$x\nFAKE_RAILS_JWT_SECRET=f3a8c2e19d7b6504a1e8c3f72b9d605e\nFAKE_RAILS_SEEDER_TOKEN=7b3e9d1c6a4f80e25d9c2b7a1f603e84\nFAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY={encoded}\n"
+            ),
+        )
+        .expect("store");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o600)).expect("mode");
+        }
+        let mut config = config();
+        config.tls.pki_dir = dir.path().display().to_string();
+        config.services.fake_rails.store_mode = pg_deploy_config::FakeRailsStoreMode::Sqlite;
+        config.services.fake_rails.webhook_rsa_private_key =
+            Some("secret:FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY".to_owned());
+        let specs = service_specs(&config, "pg-fake-rails-back").expect("specs");
+        let webhook = specs
+            .iter()
+            .find(|spec| spec.id == "FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY")
+            .expect("webhook key spec");
+        assert_eq!(
+            webhook.source,
+            CredentialSource::Secret("FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY".to_owned())
+        );
+        assert!(webhook
+            .path
+            .ends_with("/fake_rails_webhook_rsa_private_key"));
+        let resolved = resolve_specs(&config, &specs, Some(&store)).expect("resolve");
+        let key = resolved
+            .iter()
+            .find(|credential| credential.id == "FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY")
+            .expect("resolved key");
+        assert_eq!(key.data, pem.as_bytes());
+        assert!(!format!("{resolved:?}").contains("BEGIN PRIVATE KEY"));
     }
 
     #[test]

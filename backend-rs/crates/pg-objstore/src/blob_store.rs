@@ -15,6 +15,8 @@ use tokio::fs;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
+use crate::plane::ExecutionPlane;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum BucketTier {
@@ -158,17 +160,36 @@ pub fn sanitize_rel_path(rel_path: &str) -> Result<String, StorageError> {
     Ok(parts.join("/"))
 }
 
-/// A filesystem blob store rooted at `root_dir`.
+/// A filesystem blob store rooted at `<base_root>/<plane>` (for example `vault/live`).
+///
+/// The plane directory is a hard namespace boundary: listing, trash and purge operations only
+/// ever see blobs inside this plane's subtree. `FsBlobStore::new` defaults to the process
+/// execution plane (`EXECUTION_PLANE`, LIVE when unset); use [`FsBlobStore::new_for_plane`] when a
+/// process manages both planes (the vault daemon and backup daemon).
 #[derive(Debug, Clone)]
 pub struct FsBlobStore {
+    base_root: PathBuf,
     root_dir: PathBuf,
+    plane: ExecutionPlane,
 }
 
 impl FsBlobStore {
     pub async fn new(root_dir: impl Into<PathBuf>) -> Result<Self, StorageError> {
-        let root_dir = root_dir.into();
-        let absolute = std::path::absolute(&root_dir)?;
-        let store = Self { root_dir: absolute };
+        Self::new_for_plane(root_dir, ExecutionPlane::from_env()).await
+    }
+
+    pub async fn new_for_plane(
+        base_root: impl Into<PathBuf>,
+        plane: ExecutionPlane,
+    ) -> Result<Self, StorageError> {
+        let base_root = base_root.into();
+        let absolute = std::path::absolute(&base_root)?;
+        let root_dir = absolute.join(plane.dir_name());
+        let store = Self {
+            base_root: absolute,
+            root_dir,
+            plane,
+        };
         store.ensure_layout().await?;
         Ok(store)
     }
@@ -183,6 +204,17 @@ impl FsBlobStore {
     #[must_use]
     pub fn root_dir(&self) -> &Path {
         &self.root_dir
+    }
+
+    /// The shared vault root that contains every plane subtree.
+    #[must_use]
+    pub fn base_root(&self) -> &Path {
+        &self.base_root
+    }
+
+    #[must_use]
+    pub fn plane(&self) -> ExecutionPlane {
+        self.plane
     }
 
     /// Write a blob atomically, reusing a caller-verified SHA-256 hex digest when provided so
@@ -727,9 +759,88 @@ mod tests {
             Err(StorageError::UnsafePath(_))
         ));
         // The tmp directory never leaks a partial file after a successful write.
-        let tmp_entries = std::fs::read_dir(dir.path().join("tmp"))
+        let tmp_entries = std::fs::read_dir(dir.path().join("live").join("tmp"))
             .expect("tmp dir")
             .count();
         assert_eq!(tmp_entries, 0, "the temporary file was renamed away");
+    }
+
+    #[tokio::test]
+    async fn plane_stores_are_physically_isolated_and_trash_purge_is_scoped() {
+        use crate::plane::ExecutionPlane;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let live = FsBlobStore::new_for_plane(dir.path(), ExecutionPlane::Live)
+            .await
+            .expect("live store");
+        let sandbox = FsBlobStore::new_for_plane(dir.path(), ExecutionPlane::Sandbox)
+            .await
+            .expect("sandbox store");
+        assert_eq!(live.plane(), ExecutionPlane::Live);
+        assert_eq!(sandbox.plane(), ExecutionPlane::Sandbox);
+        assert_eq!(live.root_dir(), dir.path().join("live"));
+        assert_eq!(sandbox.root_dir(), dir.path().join("sandbox"));
+
+        live.put(BucketTier::Hot, "shared/key.bin", b"live-bytes")
+            .await
+            .expect("live put");
+        sandbox
+            .put(BucketTier::Hot, "shared/key.bin", b"sandbox-bytes")
+            .await
+            .expect("sandbox put");
+        assert_eq!(
+            live.read_bytes(BucketTier::Hot, "shared/key.bin")
+                .await
+                .expect("live read"),
+            b"live-bytes"
+        );
+        assert_eq!(
+            sandbox
+                .read_bytes(BucketTier::Hot, "shared/key.bin")
+                .await
+                .expect("sandbox read"),
+            b"sandbox-bytes"
+        );
+        assert_eq!(
+            live.list(BucketTier::Hot, "")
+                .await
+                .expect("live list")
+                .len(),
+            1
+        );
+        assert_eq!(
+            sandbox
+                .list(BucketTier::Hot, "")
+                .await
+                .expect("sandbox list")
+                .len(),
+            1
+        );
+
+        live.move_to_trash(BucketTier::Hot, "shared/key.bin", Some("2026-12-01"))
+            .await
+            .expect("live trash");
+        sandbox
+            .move_to_trash(BucketTier::Hot, "shared/key.bin", Some("2026-12-01"))
+            .await
+            .expect("sandbox trash");
+        // Purging the LIVE trash never deletes the SANDBOX trash folder.
+        assert_eq!(
+            live.purge_trash_older_than("2026-12-02")
+                .await
+                .expect("live purge"),
+            1
+        );
+        assert!(
+            dir.path().join("sandbox/.trash/2026-12-01").exists(),
+            "sandbox trash must remain after the LIVE purge"
+        );
+        assert_eq!(
+            sandbox
+                .purge_trash_older_than("2026-12-02")
+                .await
+                .expect("sandbox purge"),
+            1
+        );
     }
 }

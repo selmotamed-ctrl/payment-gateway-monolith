@@ -14,10 +14,12 @@ type LooseSummary = Partial<PayLinkSummary> & {
     sandboxInspectorEnabled?: boolean | null;
     testHelperEnabled?: boolean | null;
     testMode?: boolean | null;
-    testModeNotice?: string | null;
+    testModeNotice?: string | { key?: string; [key: string]: unknown } | null;
 };
 
 const upper = (value: unknown): string => String(value ?? "").trim().toUpperCase();
+
+export const TEST_MODE_NOTICE_KEY = "Test mode — no real money will be charged";
 
 const nestedProvider = (summary: LooseSummary | null | undefined): Record<string, unknown> | null => {
     const nested = summary?.providerIdentity ?? summary?.provider;
@@ -52,6 +54,93 @@ export const paySummaryProviderInput = (summary: LooseSummary | null | undefined
         credentialState: nested.credentialState ?? nested.credential_state,
         readiness: nested.readiness,
     };
+};
+
+type LooseRail = Partial<Record<string, unknown>> & {
+    provider?: Record<string, unknown> | null;
+    providerIdentity?: Record<string, unknown> | null;
+    providerSource?: string | null;
+    providerEnvironment?: string | null;
+    executionPlane?: string | null;
+    sandboxInspectorEnabled?: boolean | null;
+    routes?: Array<Record<string, unknown>>;
+};
+
+const routeProviderFromRail = (rail: LooseRail | null | undefined): Record<string, unknown> | null => {
+    const routes = Array.isArray(rail?.routes) ? rail!.routes! : [];
+    for (const route of routes) {
+        const nested = (route?.provider ?? route?.providerIdentity) as Record<string, unknown> | undefined;
+        if (nested && typeof nested === "object") return nested;
+        if (route?.providerSource || route?.providerEnvironment) {
+            return {
+                providerSource: route.providerSource,
+                providerEnvironment: route.providerEnvironment,
+                executionPlane: route.executionPlane,
+                family: route.providerFamily,
+            };
+        }
+    }
+    return null;
+};
+
+/**
+ * Provider identity of the selected rail/client integration. The server emits per-rail
+ * `provider` (and per-route `provider`); the top-level summary `provider` is only used when the
+ * rail carries no identity at all. A rail is never inferred from its code/name.
+ */
+export const railProviderInput = (
+    rail: LooseRail | null | undefined,
+    summary: LooseSummary | null | undefined,
+) => {
+    if (!rail) return paySummaryProviderInput(summary);
+    const nested = ((rail.provider ?? rail.providerIdentity ?? routeProviderFromRail(rail)) ?? null) as Record<string, unknown> | null;
+    const providerSource =
+        rail.providerSource ?? nested?.providerSource ?? nested?.provider_source;
+    const providerEnvironment =
+        rail.providerEnvironment ?? nested?.providerEnvironment ?? nested?.provider_environment;
+    const executionPlane = rail.executionPlane ?? nested?.executionPlane ?? nested?.execution_plane ?? summary?.executionPlane;
+    if (!providerSource && !providerEnvironment && !executionPlane) return null;
+    return {
+        family: nested?.family ?? nested?.providerFamily ?? rail.code,
+        displayNameEn: nested?.displayNameEn ?? nested?.display_name_en,
+        displayNameAr: nested?.displayNameAr ?? nested?.display_name_ar,
+        providerSource,
+        providerEnvironment,
+        executionPlane,
+        badgeKey: nested?.badgeKey ?? nested?.badge_key,
+        provenance: nested?.provenance,
+        provenanceDetail: nested?.provenanceDetail ?? nested?.provenance_detail,
+        credentialState: nested?.credentialState ?? nested?.credential_state,
+        readiness: nested?.readiness,
+    };
+};
+
+/**
+ * Per-rail Sandbox assistant visibility. Official-sandbox integrations never get the Fake
+ * Rails account inspector; the server's per-rail capability is authoritative when present.
+ */
+export const resolveRailSandboxInspectorVisibility = (
+    rail: LooseRail | null | undefined,
+    summary: LooseSummary | null | undefined,
+    linkKey?: string | null,
+): boolean => {
+    const railNested = ((rail?.provider ?? rail?.providerIdentity ?? routeProviderFromRail(rail ?? null)) ?? null) as Record<string, unknown> | null;
+    const railSource = upper(rail?.providerSource ?? railNested?.providerSource ?? railNested?.provider_source);
+    const railEnvironment = upper(rail?.providerEnvironment ?? railNested?.providerEnvironment ?? railNested?.provider_environment);
+    if (railSource === "OFFICIAL_PROVIDER" || railSource === "INTERNAL" || railSource === "UNKNOWN") return false;
+    if (railEnvironment && railEnvironment !== "EMULATOR") return false;
+    if (typeof rail?.sandboxInspectorEnabled === "boolean") {
+        return rail.sandboxInspectorEnabled && railSource !== "OFFICIAL_PROVIDER";
+    }
+    const base = resolveSandboxInspectorVisibility(summary, linkKey);
+    if (!base) return false;
+    if (rail && railSource && railSource !== "EMULATED_FAKE_RAILS") return false;
+    const topProvider = paySummaryProviderInput(summary);
+    if (topProvider && upper((topProvider as Record<string, unknown>).providerSource) === "OFFICIAL_PROVIDER") {
+        // Top-level capability for a mixed link can still grant emulated rails; only deny when
+        // the selected rail's own identity is not emulated (handled above).
+    }
+    return true;
 };
 
 /**
@@ -127,7 +216,16 @@ export const resolveTestMode = (summary: LooseSummary | null | undefined, linkKe
     return resolveCheckoutPlane(summary, linkKey) === "SANDBOX";
 };
 
+/**
+ * Returns a localized catalogue key (never arbitrary server prose). Structured server notices
+ * `{ key }` are accepted only for known keys; otherwise the canonical test-mode key is used.
+ */
 export const paySummaryTestModeNotice = (summary: LooseSummary | null | undefined): string | null => {
-    const notice = summary?.testModeNotice;
-    return typeof notice === "string" && notice.trim() ? notice.trim() : null;
+    const notice = (summary as Record<string, unknown> | null | undefined)?.testModeNotice;
+    if (notice && typeof notice === "object") {
+        const key = (notice as Record<string, unknown>).key;
+        if (typeof key === "string" && key.trim()) return key.trim();
+    }
+    if (typeof notice === "string" && notice.trim()) return notice.trim();
+    return null;
 };

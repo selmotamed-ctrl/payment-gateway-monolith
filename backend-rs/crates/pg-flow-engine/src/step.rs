@@ -38,6 +38,7 @@ use serde_json::{Map, Value};
 use crate::compute::{ComputeContext, ComputeRegistry};
 use crate::crypto_profile::{sign_payload, signing_payload, CryptoProfileResolver};
 use crate::error::{codes, EngineError};
+use crate::policy::{resolve_outbound_target, OutboundPolicyOptions};
 use crate::ports::{
     Clock, EgressBody, EgressError, EgressPort, EgressRequest, EgressResponse, Rng,
 };
@@ -187,13 +188,30 @@ pub struct StepOutputs {
 impl StepOutputs {
     fn is_present(&self, output: &StepOutput) -> bool {
         match output.store_as {
-            OutputStore::State => self.state.contains_key(&output.name),
-            OutputStore::Public => self.public.contains_key(&output.name),
+            OutputStore::State => self.state.get(&output.name).is_some_and(value_is_present),
+            OutputStore::Public => self.public.get(&output.name).is_some_and(value_is_present),
             OutputStore::SettledAmount => self.settled_amount.is_some(),
             OutputStore::ProviderFee => self.provider_fee.is_some(),
-            OutputStore::ProviderRef => self.provider_reference.is_some(),
-            OutputStore::NetworkRef => self.network_reference.is_some(),
+            OutputStore::ProviderRef => self
+                .provider_reference
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty()),
+            OutputStore::NetworkRef => self
+                .network_reference
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty()),
         }
+    }
+}
+
+/// A value is absent when it is JSON null or a blank string (including a missing nested selector,
+/// which resolves to null). Required outputs and URL path parameters treat absent as missing.
+#[must_use]
+pub fn value_is_present(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::String(text) => !text.trim().is_empty(),
+        _ => true,
     }
 }
 
@@ -254,9 +272,10 @@ pub struct StepExecutorOptions {
     pub allowed_hosts: Option<Vec<String>>,
     /// Explicit opt-out; with an empty list the HTTP request is refused by the URL compiler.
     pub allow_any_host: bool,
-    /// Development-only plain HTTP (never set in production).
+    /// Development-only plain HTTP (never set in production). Legacy (policy-less) callers only.
     pub allow_insecure_http: bool,
-    /// The resolved Fake Rails scoped allowlist (`ALLOW_FAKE_RAILS_HOSTS` + `FAKE_RAILS_ALLOWED_HOSTS`).
+    /// Deprecated compatibility field: ignored by the executor. Emulated host allowlisting is
+    /// configured through [`Self::outbound_policy`].
     pub fake_rails_hosts: Vec<String>,
     pub literal_secrets: Vec<String>,
     pub pan_field_names: Vec<String>,
@@ -267,14 +286,13 @@ pub struct StepExecutorOptions {
     /// the pinned address is never used for a second DNS answer.
     pub egress_policy: Option<pg_egress::EgressPolicy>,
     pub resolver: Option<Arc<dyn pg_egress::Resolver + Send + Sync>>,
-    /// Sandbox execution plane: provider policy is enforced for every outbound HTTP step.
-    /// Emulated providers must target a scoped Fake Rails host; official provider sandbox
-    /// integrations may target their explicitly allowlisted HTTPS host (never Fake Rails).
+    /// Deprecated compatibility field: ignored by the executor. The runtime provider-policy
+    /// context is carried by [`Self::outbound_policy`].
     pub sandbox_plane_pinned: bool,
-    /// Provider source (`EMULATED_FAKE_RAILS` or `OFFICIAL_PROVIDER`) of the attempt integration.
-    /// `None` keeps the legacy sandbox pin treating every target as emulated for old callers.
+    /// Deprecated compatibility field: ignored by the executor when [`Self::outbound_policy`] is
+    /// set. Kept so existing call sites compile; see [`OutboundPolicyOptions`].
     pub provider_source: Option<String>,
-    /// Provider environment (`EMULATOR`, `SANDBOX` or `PRODUCTION`) of the attempt integration.
+    /// Deprecated compatibility field: see [`Self::provider_source`].
     pub provider_environment: Option<String>,
 }
 
@@ -311,6 +329,10 @@ pub struct StepExecutor {
     secrets: Option<Arc<dyn SecretResolver>>,
     waiter: Option<Arc<dyn WaitPort>>,
     options: StepExecutorOptions,
+    /// Runtime provider-policy egress options (AD-04/AD-07, CORE-A-02/09). When set, every HTTP
+    /// step resolves its destination through `pg-provider-policy` against the attempt's
+    /// classification snapshot before any packet is sent; missing classification fails closed.
+    outbound_policy: Option<OutboundPolicyOptions>,
 }
 
 impl StepExecutor {
@@ -327,6 +349,7 @@ impl StepExecutor {
             secrets: None,
             waiter: None,
             options: StepExecutorOptions::default(),
+            outbound_policy: None,
         }
     }
 
@@ -334,6 +357,21 @@ impl StepExecutor {
     pub fn with_options(mut self, options: StepExecutorOptions) -> Self {
         self.options = options;
         self
+    }
+
+    /// Installs the runtime provider-policy egress options. Service wiring always sets this for
+    /// payment execution; without it the executor keeps the legacy URL-allowlist behaviour used by
+    /// offline simulators and dry runs.
+    #[must_use]
+    pub fn with_outbound_policy(mut self, policy: OutboundPolicyOptions) -> Self {
+        self.outbound_policy = Some(policy);
+        self
+    }
+
+    /// The configured outbound policy, if any.
+    #[must_use]
+    pub fn outbound_policy(&self) -> Option<&OutboundPolicyOptions> {
+        self.outbound_policy.as_ref()
     }
 
     #[must_use]
@@ -580,20 +618,34 @@ impl StepExecutor {
         }
         let outputs =
             self.extract_outputs(step, &response.data, Some(&response.raw_text), context)?;
-        let missing_required = step
+        let missing_required: Vec<&str> = step
             .outputs
             .iter()
-            .any(|output| output.required && !outputs.is_present(output));
-        let mapped = self.map_status(step, &response.data, response.status)?;
+            .filter(|output| output.required && !outputs.is_present(output))
+            .map(|output| output.name.as_str())
+            .collect();
+        let mapped = self.map_status(step, context, &response.data, response.status)?;
         let mut status = mapped.status;
+        let mut substatus = mapped.substatus;
+        let mut canonical_error = mapped.canonical_error;
         if step.side_effect == SideEffect::MovesMoney
             && !mapped.rule_matched
             && status == schema::CanonicalStepStatus::Failed
         {
             status = schema::CanonicalStepStatus::Unknown;
         }
-        if step.side_effect == SideEffect::MovesMoney && missing_required {
-            status = schema::CanonicalStepStatus::Unknown;
+        if !missing_required.is_empty() {
+            status = if step.side_effect == SideEffect::MovesMoney || step.point_of_no_return {
+                schema::CanonicalStepStatus::Unknown
+            } else {
+                schema::CanonicalStepStatus::Failed
+            };
+            substatus = None;
+            canonical_error = Some(format!(
+                "{}: {}",
+                codes::MISSING_REQUIRED_OUTPUT,
+                missing_required.join(", ")
+            ));
         }
         let log = self.log(
             step,
@@ -606,8 +658,8 @@ impl StepExecutor {
         Ok(StepExecutionResult {
             step_id: step.id.clone(),
             status,
-            substatus: mapped.substatus,
-            canonical_error: mapped.canonical_error,
+            substatus,
+            canonical_error,
             output: outputs,
             response: Some(response.data),
             raw_text: Some(response.raw_text),
@@ -841,6 +893,13 @@ impl StepExecutor {
                     .pipeline
                     .apply(value, &parameter.transforms, &transform_context)?;
             }
+            if parameter.place == ParameterPlace::Path && !value_is_present(&value) {
+                return Err(EngineError::new(
+                    400,
+                    codes::MISSING_URL_PARAMETER,
+                    format!("URL path parameter '{}' is missing or empty", parameter.key),
+                ));
+            }
             if value.is_null() {
                 continue;
             }
@@ -950,7 +1009,8 @@ impl StepExecutor {
             }
         }
 
-        // Resolve the URL once to detect the scoped Fake Rails target, then apply the real policy.
+        // Resolve the URL once to obtain the destination, then evaluate the provider policy on the
+        // parsed host/scheme/port before applying the final URL compilation policy.
         let probe_options = UrlOptions {
             allowed_hosts: None,
             require_https: false,
@@ -960,108 +1020,31 @@ impl StepExecutor {
             allow_insecure_http: true,
         };
         let resolved = compile_url(template, &query, &path_parameters, &probe_options)?;
-        let host = url::Url::parse(&resolved)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_owned))
-            .unwrap_or_default();
-        let fake_rails = self.is_fake_rails_host(&host);
-        let provider_source = self
-            .options
-            .provider_source
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_ascii_uppercase);
-        let provider_environment = self
-            .options
-            .provider_environment
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_ascii_uppercase);
-        if self.options.sandbox_plane_pinned {
-            match provider_source.as_deref() {
-                Some("OFFICIAL_PROVIDER") => {
-                    if provider_environment.as_deref() != Some("SANDBOX") {
-                        return Err(EngineError::new(
-                            400,
-                            codes::PROVIDER_ENVIRONMENT_MISMATCH,
-                            "Official provider integrations in the Sandbox execution plane must use the provider SANDBOX environment",
-                        ));
-                    }
-                    if fake_rails {
-                        return Err(EngineError::new(
-                            400,
-                            codes::PROVIDER_POLICY_VIOLATION,
-                            "An official provider sandbox integration cannot target an emulated Fake Rails endpoint",
-                        ));
-                    }
-                    // Official sandbox endpoints use the normal HTTPS/host allowlist and egress
-                    // policy below; no Fake Rails relaxation or injected emulator headers.
-                }
-                Some("EMULATED_FAKE_RAILS") | None => {
-                    if !fake_rails {
-                        return Err(EngineError::new(
-                            400,
-                            codes::SANDBOX_TARGET_NOT_FAKE_RAILS,
-                            "Sandbox execution plane may only call scoped Fake Rails hosts for emulated providers",
-                        ));
-                    }
-                }
-                Some(other) => {
-                    return Err(EngineError::new(
-                        400,
-                        codes::PROVIDER_SOURCE_FORBIDDEN,
-                        format!("Unknown provider source '{other}' on the Sandbox execution plane"),
-                    ));
-                }
-            }
-        } else if provider_source.as_deref() == Some("OFFICIAL_PROVIDER")
-            && provider_environment.as_deref() == Some("SANDBOX")
-            && fake_rails
-        {
-            return Err(EngineError::new(
-                400,
-                codes::PROVIDER_POLICY_VIOLATION,
-                "An official provider sandbox integration cannot target an emulated Fake Rails endpoint",
-            ));
-        }
-        if fake_rails {
-            let merchant_id = context
-                .attempt
-                .get("merchantId")
-                .map(stringify_value)
-                .unwrap_or_default();
-            let credential_set_id = context
-                .attempt
-                .get("credentialSetId")
-                .map(stringify_value)
-                .unwrap_or_default();
-            let environment = context
-                .attempt
-                .get("env")
-                .map(stringify_value)
-                .unwrap_or_default()
-                .to_ascii_uppercase();
-            if is_uuid(&merchant_id) {
-                headers.insert("x-pg-merchant-id".to_owned(), merchant_id);
-            }
-            if is_uuid(&credential_set_id) {
-                headers.insert("x-pg-credential-set-id".to_owned(), credential_set_id);
-            }
-            if environment == "LIVE" || environment == "SANDBOX" {
-                headers.insert("x-pg-environment".to_owned(), environment);
-            }
-        }
-        let options = UrlOptions {
-            allowed_hosts: self.options.allowed_hosts.clone(),
-            require_https: !fake_rails,
-            allow_any_host: self.allow_any_host(),
-            allow_private_hosts: fake_rails,
-            allow_fragment: false,
-            allow_insecure_http: fake_rails && self.options.allow_insecure_http,
+        let url = if let Some(policy) = &self.outbound_policy {
+            let target = resolve_outbound_target(policy, &resolved)?;
+            let options = UrlOptions {
+                allowed_hosts: Some(target.allowed_hosts.clone()),
+                require_https: target.require_https,
+                allow_any_host: false,
+                allow_private_hosts: target.allow_private_hosts,
+                allow_fragment: false,
+                allow_insecure_http: target.allow_insecure_http,
+            };
+            let compiled = compile_url(template, &query, &path_parameters, &options)?;
+            // Re-evaluate the final URL so a query/path cannot change the host or scheme.
+            let _ = resolve_outbound_target(policy, &compiled)?;
+            compiled
+        } else {
+            let options = UrlOptions {
+                allowed_hosts: self.options.allowed_hosts.clone(),
+                require_https: !self.options.allow_insecure_http,
+                allow_any_host: self.allow_any_host(),
+                allow_private_hosts: false,
+                allow_fragment: false,
+                allow_insecure_http: self.options.allow_insecure_http,
+            };
+            compile_url(template, &query, &path_parameters, &options)?
         };
-        let url = compile_url(template, &query, &path_parameters, &options)?;
         let log_request = serde_json::json!({
             "method": method.as_str(),
             "url": url,
@@ -1082,47 +1065,6 @@ impl StepExecutor {
 
     fn allow_any_host(&self) -> bool {
         self.options.allow_any_host || self.options.allowed_hosts.is_none()
-    }
-
-    fn is_fake_rails_host(&self, host: &str) -> bool {
-        let normalized = host
-            .trim()
-            .to_ascii_lowercase()
-            .trim_end_matches('.')
-            .to_owned();
-        if normalized.is_empty() {
-            return false;
-        }
-        // `allowed_hosts: None` means the executor has no gateway-level host list and defers to
-        // the egress adapter's own allowlist. The scoped `fake_rails_hosts` list is still the
-        // authoritative restriction for the Fake Rails relaxation; without this `None` branch a
-        // test deployment's HTTP Fake Rails URL is always classified as a live endpoint and
-        // refused with `INSECURE_URL_BLOCKED`.
-        let declared = self.options.allowed_hosts.as_ref().is_none_or(|hosts| {
-            hosts
-                .iter()
-                .map(|entry| {
-                    entry
-                        .trim()
-                        .to_ascii_lowercase()
-                        .trim_end_matches('.')
-                        .to_owned()
-                })
-                .any(|entry| entry == normalized)
-        });
-        declared
-            && self
-                .options
-                .fake_rails_hosts
-                .iter()
-                .map(|entry| {
-                    entry
-                        .trim()
-                        .to_ascii_lowercase()
-                        .trim_end_matches('.')
-                        .to_owned()
-                })
-                .any(|entry| entry == normalized)
     }
 
     fn select_parameter(
@@ -1216,10 +1158,32 @@ impl StepExecutor {
             &context.constants,
         ];
         let direct_refs: Vec<&Map<String, Value>> = direct.to_vec();
+        let rendered = selector::render_context_template(template, &roots, &direct_refs);
+        let mut value = rendered;
+        // Refund/Void operations use a per-adjustment idempotency key even when the stored flow
+        // template is the shared attempt reference: append the adjustment id so a second refund
+        // is never treated as a replay of the first.
+        if matches!(context.phase, Some(FlowPhase::Refund | FlowPhase::Void)) {
+            if let Some(adjustment_id) = context
+                .state
+                .get("adjustmentId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+            {
+                if !value.contains(adjustment_id) {
+                    value = if value.is_empty() {
+                        adjustment_id.to_owned()
+                    } else {
+                        format!("{value}:{adjustment_id}")
+                    };
+                }
+            }
+        }
         Ok(Some(ResolvedIdempotency {
             mode: config.mode,
             key_name: key_name.to_owned(),
-            value: selector::render_context_template(template, &roots, &direct_refs),
+            value,
         }))
     }
 
@@ -1308,6 +1272,11 @@ impl StepExecutor {
                     .pipeline
                     .apply(value, &definition.transforms, &transform_context)?;
             }
+            if !value_is_present(&value) {
+                // Missing, null and blank outputs are absent: no null key is inserted into state
+                // or public outputs, and required-output validation sees the gap.
+                continue;
+            }
             match definition.store_as {
                 OutputStore::State => {
                     output.state.insert(definition.name.clone(), value);
@@ -1316,24 +1285,16 @@ impl StepExecutor {
                     output.public.insert(definition.name.clone(), value);
                 }
                 OutputStore::SettledAmount => {
-                    if !value.is_null() {
-                        output.settled_amount = Some(parse_money(&value, &definition.name)?);
-                    }
+                    output.settled_amount = Some(parse_money(&value, &definition.name)?);
                 }
                 OutputStore::ProviderFee => {
-                    if !value.is_null() {
-                        output.provider_fee = Some(parse_money(&value, &definition.name)?);
-                    }
+                    output.provider_fee = Some(parse_money(&value, &definition.name)?);
                 }
                 OutputStore::ProviderRef => {
-                    if !value.is_null() {
-                        output.provider_reference = Some(stringify_value(&value));
-                    }
+                    output.provider_reference = Some(stringify_value(&value));
                 }
                 OutputStore::NetworkRef => {
-                    if !value.is_null() {
-                        output.network_reference = Some(stringify_value(&value));
-                    }
+                    output.network_reference = Some(stringify_value(&value));
                 }
             }
         }
@@ -1349,21 +1310,93 @@ impl StepExecutor {
     fn map_status(
         &self,
         step: &FlowStep,
+        context: &StepContext,
         response: &Value,
         http_status: u16,
     ) -> Result<MappedStatus, EngineError> {
+        let canonical = interpret_canonical_gateway_outcome(step, context, response, http_status)
+            .map(|mut outcome| {
+                // During INITIATE a non-money step (notification/redirect creation) returning a
+                // pending/customer-action wire status still completed the step; the render or next
+                // step in the phase must run and the engine moves the attempt to AWAITING_CUSTOMER.
+                if step.side_effect != SideEffect::MovesMoney
+                    && context.phase == Some(FlowPhase::Initiate)
+                    && matches!(
+                        outcome.status,
+                        schema::CanonicalStepStatus::AwaitingCustomer
+                            | schema::CanonicalStepStatus::Verifying
+                    )
+                {
+                    outcome.status = schema::CanonicalStepStatus::Succeeded;
+                    outcome.substatus = None;
+                    outcome.canonical_error = None;
+                }
+                outcome
+            });
+        let mut matched: Option<MappedStatus> = None;
         for rule in &step.status_rules {
             let assertion = Assertion::new(rule.selector.clone(), rule.op, rule.value.clone());
             if selector::evaluate_assertion(&assertion, response)? {
-                return Ok(MappedStatus {
+                matched = Some(MappedStatus {
                     status: rule.canonical_status,
                     substatus: rule.canonical_substatus.clone(),
                     canonical_error: rule.canonical_error.clone(),
                     rule_matched: true,
                 });
+                break;
             }
         }
+        if let Some(rule) = matched {
+            if let Some(canonical) = canonical.as_ref() {
+                let conflict = matches!(
+                    (canonical.status, rule.status),
+                    (
+                        schema::CanonicalStepStatus::AwaitingCustomer
+                            | schema::CanonicalStepStatus::Verifying,
+                        schema::CanonicalStepStatus::Succeeded
+                            | schema::CanonicalStepStatus::Failed
+                    ) | (
+                        schema::CanonicalStepStatus::Failed,
+                        schema::CanonicalStepStatus::Succeeded
+                            | schema::CanonicalStepStatus::AwaitingCustomer
+                            | schema::CanonicalStepStatus::Verifying
+                    ) | (
+                        schema::CanonicalStepStatus::Succeeded,
+                        schema::CanonicalStepStatus::Failed
+                            | schema::CanonicalStepStatus::AwaitingCustomer
+                            | schema::CanonicalStepStatus::Verifying
+                    )
+                );
+                if conflict {
+                    return Ok(MappedStatus {
+                        status: canonical.status,
+                        substatus: canonical.substatus.clone(),
+                        canonical_error: canonical.canonical_error.clone(),
+                        rule_matched: true,
+                    });
+                }
+            }
+            return Ok(rule);
+        }
+        if let Some(canonical) = canonical {
+            return Ok(MappedStatus {
+                status: canonical.status,
+                substatus: canonical.substatus,
+                canonical_error: canonical.canonical_error,
+                rule_matched: true,
+            });
+        }
         if (200..300).contains(&http_status) {
+            if step.side_effect == SideEffect::MovesMoney {
+                // A 2xx money-moving response without a matched rule or a recognised canonical
+                // success status must never silently succeed: the money may or may not have moved.
+                return Ok(MappedStatus {
+                    status: schema::CanonicalStepStatus::Unknown,
+                    substatus: None,
+                    canonical_error: Some(codes::UNMATCHED_GATEWAY_RESPONSE.to_owned()),
+                    rule_matched: true,
+                });
+            }
             return Ok(MappedStatus {
                 status: schema::CanonicalStepStatus::Succeeded,
                 substatus: None,
@@ -1444,15 +1477,252 @@ fn wipe_value(value: &mut Value, names: &[String]) {
     }
 }
 
-fn is_uuid(value: &str) -> bool {
-    value.len() == 36
-        && value.chars().enumerate().all(|(index, character)| {
-            if matches!(index, 8 | 13 | 18 | 23) {
-                character == '-'
-            } else {
-                character.is_ascii_hexdigit()
+#[derive(Debug, Clone)]
+struct CanonicalGatewayOutcome {
+    status: schema::CanonicalStepStatus,
+    substatus: Option<String>,
+    canonical_error: Option<String>,
+}
+
+fn field_string(response: &Value, keys: &[&str]) -> Option<String> {
+    let object = response.as_object()?;
+    for key in keys {
+        if let Some(value) = object.get(*key) {
+            if let Some(text) = value.as_str() {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_owned());
+                }
             }
-        })
+        }
+    }
+    None
+}
+
+fn nested_status_string(response: &Value) -> Option<String> {
+    let object = response.as_object()?;
+    if let Some(text) = field_string(
+        response,
+        &[
+            "status",
+            "payment_status",
+            "paymentStatus",
+            "paymentState",
+            "action",
+        ],
+    ) {
+        return Some(text);
+    }
+    for key in ["result", "data", "payment", "transaction", "details"] {
+        if let Some(nested) = object.get(key).and_then(Value::as_object) {
+            for field in ["status", "statusCode", "state", "paymentStatus"] {
+                if let Some(text) = nested.get(field).and_then(Value::as_str) {
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn nested_error_string(response: &Value) -> Option<String> {
+    let object = response.as_object()?;
+    for key in ["error", "error_code", "errorCode", "code", "failure_code"] {
+        if let Some(value) = object.get(key) {
+            if let Some(text) = value.as_str() {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_owned());
+                }
+            }
+            if let Some(nested) = value.as_object() {
+                if let Some(text) = nested
+                    .get("code")
+                    .or_else(|| nested.get("error"))
+                    .or_else(|| nested.get("error_code"))
+                    .and_then(Value::as_str)
+                {
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    for key in ["result", "data"] {
+        if let Some(nested) = object.get(key).and_then(Value::as_object) {
+            for field in ["error", "error_code", "errorCode", "code"] {
+                if let Some(text) = nested.get(field).and_then(Value::as_str) {
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn pending_status_for(
+    phase: Option<FlowPhase>,
+    explicit_verifying: bool,
+) -> schema::CanonicalStepStatus {
+    if explicit_verifying
+        || matches!(phase, Some(FlowPhase::Verify)) && !matches!(phase, Some(FlowPhase::Initiate))
+    {
+        schema::CanonicalStepStatus::Verifying
+    } else {
+        schema::CanonicalStepStatus::AwaitingCustomer
+    }
+}
+
+fn classify_status_text(raw: &str, phase: Option<FlowPhase>) -> Option<CanonicalGatewayOutcome> {
+    let upper = raw.trim().to_ascii_uppercase();
+    if upper.is_empty() {
+        return None;
+    }
+    let awaiting =
+        |status: schema::CanonicalStepStatus, error: Option<&str>| CanonicalGatewayOutcome {
+            status,
+            substatus: None,
+            canonical_error: error.map(str::to_owned),
+        };
+    match upper.as_str() {
+        "SUCCESS" | "SUCCEEDED" | "PAID" | "CAPTURED" | "CONFIRMED" | "APPROVED" | "AUTHORIZED"
+        | "COMPLETED" | "SETTLED" | "OK" | "REFUNDED" | "PARTIALLY_REFUNDED"
+        | "PAYMENT_SUCCESS" => Some(awaiting(schema::CanonicalStepStatus::Succeeded, None)),
+        "VERIFYING" => Some(awaiting(schema::CanonicalStepStatus::Verifying, None)),
+        "PENDING" | "PROCESSING" | "IN_PROGRESS" | "INITIATED" | "CREATED" | "AUTHORIZING"
+        | "PENDING_CUSTOMER" => Some(awaiting(
+            pending_status_for(phase, !matches!(phase, Some(FlowPhase::Initiate))),
+            None,
+        )),
+        "AWAITING_CUSTOMER"
+        | "AWAITING_ACTION"
+        | "REQUIRES_ACTION"
+        | "REQUIRES_CUSTOMER_ACTION"
+        | "OTP_SENT"
+        | "ACTION_REQUIRED" => Some(awaiting(
+            schema::CanonicalStepStatus::AwaitingCustomer,
+            None,
+        )),
+        "INVALID_OTP" | "WRONG_OTP" | "OTP_INVALID" => Some(awaiting(
+            schema::CanonicalStepStatus::AwaitingCustomer,
+            Some("RETRYABLE_OTP"),
+        )),
+        "OTP_REQUIRED" => Some(awaiting(
+            schema::CanonicalStepStatus::AwaitingCustomer,
+            Some("OTP_REQUIRED"),
+        )),
+        "FAILED" | "DECLINED" | "REJECTED" | "EXPIRED" | "ERROR" | "ABORTED"
+        | "INSUFFICIENT_FUNDS" | "LIMIT_EXCEEDED" | "PAYMENT_FAILED" => Some(awaiting(
+            schema::CanonicalStepStatus::Failed,
+            Some("TERMINAL_DECLINE"),
+        )),
+        "CANCELLED" | "CANCELED" | "VOIDED" => Some(awaiting(
+            if matches!(
+                phase,
+                Some(FlowPhase::Cancel | FlowPhase::Void | FlowPhase::Refund)
+            ) {
+                schema::CanonicalStepStatus::Succeeded
+            } else {
+                schema::CanonicalStepStatus::Failed
+            },
+            Some("TERMINAL_DECLINE"),
+        )),
+        _ => None,
+    }
+}
+
+/// Interprets canonical provider wire fields (`status`, nested `result.status`, `result`,
+/// `Approved`, `ActionCode`, error codes) independently of the stored blueprint's status rules.
+///
+/// This makes core robust to the canonical provider contract (for example Fake Rails
+/// `PAID`/`AWAITING_CUSTOMER`/`WRONG_OTP`/`FAILED`/`PARTIALLY_REFUNDED`/`REFUNDED`) while still
+/// honouring provider-specific blueprint selectors.
+fn interpret_canonical_gateway_outcome(
+    _step: &FlowStep,
+    context: &StepContext,
+    response: &Value,
+    _http_status: u16,
+) -> Option<CanonicalGatewayOutcome> {
+    let phase = context.phase;
+    let error = nested_error_string(response);
+    if let Some(error) = error.as_deref() {
+        let upper = error.trim().to_ascii_uppercase();
+        if matches!(upper.as_str(), "WRONG_OTP" | "INVALID_OTP" | "OTP_INVALID") {
+            return Some(CanonicalGatewayOutcome {
+                status: schema::CanonicalStepStatus::AwaitingCustomer,
+                substatus: None,
+                canonical_error: Some("RETRYABLE_OTP".to_owned()),
+            });
+        }
+    }
+    if let Some(status) = nested_status_string(response) {
+        if let Some(mut outcome) = classify_status_text(&status, phase) {
+            if outcome.status == schema::CanonicalStepStatus::Failed {
+                if let Some(error) = error.as_deref() {
+                    let upper = error.to_ascii_uppercase();
+                    if !matches!(upper.as_str(), "FAILED" | "DECLINED" | "ERROR" | "REJECTED") {
+                        outcome.canonical_error = Some(upper);
+                    }
+                }
+            }
+            return Some(outcome);
+        }
+    }
+    if let Some(result) = response.get("result").and_then(Value::as_str) {
+        if let Some(outcome) = classify_status_text(result, phase) {
+            return Some(outcome);
+        }
+    }
+    let approved = response
+        .get("Approved")
+        .or_else(|| response.get("approved"))
+        .and_then(Value::as_bool);
+    if approved == Some(true) {
+        return Some(CanonicalGatewayOutcome {
+            status: schema::CanonicalStepStatus::Succeeded,
+            substatus: None,
+            canonical_error: None,
+        });
+    }
+    if let Some(action_code) = field_string(response, &["ActionCode", "actionCode", "action_code"])
+    {
+        let code = action_code.trim();
+        if code == "00" {
+            return Some(CanonicalGatewayOutcome {
+                status: schema::CanonicalStepStatus::Succeeded,
+                substatus: None,
+                canonical_error: None,
+            });
+        }
+        if code == "09" {
+            return Some(CanonicalGatewayOutcome {
+                status: pending_status_for(phase, true),
+                substatus: None,
+                canonical_error: None,
+            });
+        }
+        return Some(CanonicalGatewayOutcome {
+            status: schema::CanonicalStepStatus::Failed,
+            substatus: None,
+            canonical_error: Some("TERMINAL_DECLINE".to_owned()),
+        });
+    }
+    if let Some(error) = error {
+        return Some(CanonicalGatewayOutcome {
+            status: schema::CanonicalStepStatus::Failed,
+            substatus: None,
+            canonical_error: Some(error.to_ascii_uppercase()),
+        });
+    }
+    None
 }
 
 fn parse_money(value: &Value, name: &str) -> Result<Decimal, EngineError> {
@@ -1575,32 +1845,10 @@ mod tests {
     }
 
     #[test]
-    fn a_fake_rails_host_is_scoped_even_without_a_gateway_host_list() {
-        let clock = Arc::new(FixedClock::at(1_700_000_000_000));
-        let rng = Arc::new(CounterRng::new(1));
-        let executor = StepExecutor::new(Arc::new(NeverEgress), clock, rng).with_options(
-            StepExecutorOptions {
-                allow_insecure_http: true,
-                fake_rails_hosts: vec!["102.203.203.96".to_owned()],
-                ..StepExecutorOptions::default()
-            },
-        );
-        assert!(executor.is_fake_rails_host("102.203.203.96"));
-        assert!(!executor.is_fake_rails_host("api.example.ly"));
-    }
-
-    #[test]
     fn json_depth_is_bounded() {
         assert_eq!(json_depth(&json!(1)), 0);
         assert_eq!(json_depth(&json!({"a": {"b": 1}})), 2);
         assert_eq!(json_depth(&json!([[[1]]])), 3);
-    }
-
-    #[test]
-    fn uuid_shape_is_checked() {
-        assert!(is_uuid("0190a5c4-0000-7000-8000-000000000001"));
-        assert!(!is_uuid("not-a-uuid"));
-        assert!(!is_uuid(""));
     }
 
     fn futures_block<F: std::future::Future>(future: F) -> F::Output {

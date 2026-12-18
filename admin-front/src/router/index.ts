@@ -1,7 +1,7 @@
 import { routesRoles } from "@/layouts/sections";
 import { isSandboxPath, SANDBOX_ROUTE_ALIASES, sandboxMode, setSandboxMode } from "@/state/sandbox";
 import { resolveRouteRequirement } from "@/utils/routeAuthorities";
-import { hasOneOfAuthorities, isAuthenticated, setUserState, user, validateLiveSession } from "@/state/user";
+import { hasAllAuthorities, hasOneOfAuthorities, isAuthenticated, setUserState, user, validateLiveSession } from "@/state/user";
 import { showSnackBar } from "@/utils/snackBar";
 import { isSandboxEnabled } from "@/constants/env";
 import { createRouter, createWebHistory } from "vue-router";
@@ -762,7 +762,13 @@ router.beforeEach(async (to, from) => {
     // Public routes (Login/NotFound) have no matched requiresAuth record and are not gated here.
     const gated = to.matched.some((r) => r.meta?.requiresAuth);
     const requirement = resolveRouteRequirement(routeName);
-    if (gated && routeName && (!requirement.allowed || !hasOneOfAuthorities(requirement.authorities))) {
+    if (
+        gated &&
+        routeName &&
+        (!requirement.allowed ||
+            !hasOneOfAuthorities(requirement.authorities) ||
+            (requirement.allAuthorities?.length ? !hasAllAuthorities(requirement.allAuthorities) : false))
+    ) {
         showSnackBar({
             message: "you are not allowed to access this resource",
             type: "error",

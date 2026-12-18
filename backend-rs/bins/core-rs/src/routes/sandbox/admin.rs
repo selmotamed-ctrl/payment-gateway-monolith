@@ -695,7 +695,9 @@ async fn load_merchant_detail(state: &AppState, merchant_id: Uuid) -> Result<Val
 
     let payments = sqlx::query(
         "SELECT id, reference, status::text AS status, total_charged_amount,
-                net_merchant_amount, currency, created_at
+                net_merchant_amount, currency, created_at,
+                provider_source::text AS provider_source,
+                provider_environment::text AS provider_environment
            FROM payment_attempts WHERE merchant_id = $1
           ORDER BY created_at DESC, id DESC LIMIT 20",
     )
@@ -713,6 +715,8 @@ async fn load_merchant_detail(state: &AppState, merchant_id: Uuid) -> Result<Val
                 "totalChargedAmount": money(row.try_get("total_charged_amount").map_err(support::sqlx_error)?),
                 "netMerchantAmount": money(row.try_get("net_merchant_amount").map_err(support::sqlx_error)?),
                 "currency": row.try_get::<String, _>("currency").map_err(support::sqlx_error)?,
+                "providerSource": row.try_get::<Option<String>, _>("provider_source").map_err(support::sqlx_error)?,
+                "providerEnvironment": row.try_get::<Option<String>, _>("provider_environment").map_err(support::sqlx_error)?,
                 "createdAt": crate::routes::merchant::iso_timestamp(row.try_get("created_at").map_err(support::sqlx_error)?),
             }))
         })

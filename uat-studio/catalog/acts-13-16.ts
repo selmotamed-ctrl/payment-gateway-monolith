@@ -9,7 +9,7 @@ export const ACTS_13_16: StoryAct[] = [
       "Declarative bilingual reporting, 5-layer offline verification, A4 Paged.js vector output, institutional headers/footers, and merchant self-service reporting",
     chapterTag: "Chapter XIII · Dynamic Reporting",
     storyPrologue:
-      "Finance, Risk, and Merchants all need custom institutional reports without handing raw database SQL to humans or external AI assistants. In this act you run published reports from the Admin Catalog through the read-only PostgreSQL executor, author and 5-layer-verify AI-generated report specifications in Admin Report Studio, manage Central Bank of Libya (CBL) institutional headers/footers and migration queues, and verify tenant-isolated Merchant Studio output plus all 31 frozen report-transcript artefacts.",
+      "Finance, Risk, and Merchants all need custom institutional reports without handing raw database SQL to humans or external AI assistants. In this act you run published reports from the Admin Catalog through the read-only PostgreSQL executor, author and 5-layer-verify AI-generated report specifications in Admin Report Studio, manage Central Bank of Libya (CBL) institutional headers/footers and migration queues, and verify tenant-isolated Merchant Studio output plus all frozen report-transcript artefacts.",
     storyEpilogue:
       "You have verified the entire declarative reporting lifecycle across the Admin and Merchant portals: zero raw SQL, strict read-only database transactions, 5-layer safety checks with deterministic AI repair prompts, A4 vector pagination, multi-worksheet Excel exports, strict 6-model merchant isolation, and byte-exact frozen transcript snapshots.",
     personas: [
@@ -601,7 +601,7 @@ export const ACTS_13_16: StoryAct[] = [
         sceneTitle: "Scene 13.4 — Merchant Self-Service Reporting & Byte-Exact Transcript Snapshots",
         title: "Merchant Report Runner, Merchant Studio Isolation & 31 Frozen Transcript Checks",
         narrative:
-          "Switch to the Merchant Portal to run published merchant-facing reports, clone a template into Merchant Report Studio, prove that the backend strictly enforces the 6-model tenant allow-list and hourly quotas (30 verifications/hour and 60 executions/hour), check Merchant Report Branding with automatic fallback to platform CBL headers/footers, download the 3 merchant AI transcripts, and execute the automated 31-artefact frozen transcript gate.",
+          "Switch to the Merchant Portal to run published merchant-facing reports, clone a template into Merchant Report Studio, prove that the backend strictly enforces the 6-model tenant allow-list and hourly quotas (30 verifications/hour and 60 executions/hour), check Merchant Report Branding with automatic fallback to platform CBL headers/footers, download the 3 merchant AI transcripts, and execute the automated 24-artefact frozen transcript gate.",
         portal: "merchant-front",
         routePath: "/portal/reports",
         persona: "MERCHANT_ADMIN (report_engine:run + report_engine:author)",
@@ -637,7 +637,7 @@ export const ACTS_13_16: StoryAct[] = [
           {
             term: "Frozen Transcript Snapshot",
             meaning:
-              "31 committed golden Markdown and JSON files under `backend-rs/tests/golden-vectors/report-transcripts/` that lock down exact transcript formatting and must never be overwritten once released.",
+              "committed golden Markdown and JSON files under `backend-rs/tests/golden-vectors/report-transcripts/` that lock down exact transcript formatting and must never be overwritten once released.",
           },
         ],
         learning: {
@@ -649,7 +649,7 @@ export const ACTS_13_16: StoryAct[] = [
             "Only 6 models exist in the merchant catalog; referencing `gl_accounts`, `users`, `aml_cases`, or `audit_log` fails Layer 2 immediately without running SQL.",
             "Every merchant report query is unconditionally scoped to the signed-in merchant's ID.",
             "Per-merchant quotas enforce at most 30 verifications/hour and 60 executions/hour (returning HTTP 429 on breach).",
-            "`cargo test -p core-rs --test report_transcripts` verifies all 31 frozen transcript, catalog, and migration-prompt artefacts are byte-identical.",
+            "`cargo test -p core-rs --test report_transcripts` verifies all frozen transcript, catalog, and migration-prompt artefacts are byte-identical.",
           ],
           guideRefs: [
             "project-design/parts/01-core-back/12-report-engine-sdk.md",
@@ -745,7 +745,7 @@ export const ACTS_13_16: StoryAct[] = [
           {
             id: "act13-s04-c7",
             kind: "PARITY",
-            label: "Run the automated 31-artefact frozen transcript verification test",
+            label: "Run the automated 24-artefact frozen transcript verification test",
             detail:
               "Run the Rust integration test (or Data Lab action **Verify 31 Report & Chrome Transcript Artefacts**) to prove every released transcript and migration prompt is reproduced byte-for-byte.",
             howTo: [
@@ -756,7 +756,7 @@ export const ACTS_13_16: StoryAct[] = [
             command:
               "cd backend-rs && cargo test -p core-rs --test report_transcripts",
             expectedOutcome:
-              "The `report_transcripts` test suite exits 0, proving all 31 frozen transcript, schema catalog, and migration-prompt artefacts match byte-for-byte.",
+              "The `report_transcripts` test suite exits 0, proving all frozen transcript, schema catalog, and migration-prompt artefacts match byte-for-byte.",
           },
         ],
         apis: [
@@ -788,12 +788,12 @@ export const ACTS_13_16: StoryAct[] = [
     number: 14,
     title: "Infrastructure Operations — Backups, PITR Restore Drills, Object Storage Vault & Platform Monitor",
     subtitle:
-      "mTLS backup orchestration, 4-invariant scratch PITR restore drills, encrypted pgos1 object vault maintenance, all 14 autonomous platform checks, and the 5-layer synthetic seeder safety gate",
+      "mTLS backup orchestration, 4-invariant scratch PITR restore drills, plane-scoped encrypted pgos2 object vault maintenance, all 14 autonomous platform checks, and the 5-layer synthetic seeder safety gate",
     chapterTag: "Chapter XIV · Infrastructure & SRE",
     storyPrologue:
-      "A payment gateway is only as trustworthy as its disaster recovery, encrypted evidence vault, and autonomous self-monitoring. In this act you operate the mTLS backup daemon (`{{backupDaemon}}`) through full/delta backups, 4-invariant scratch PITR restore drills, and maker-checker backup policy updates; manage the encrypted `pgos1` object storage vault (`{{objectStorage}}`) across all 6 maintenance jobs and legal holds; validate all 14 autonomous Platform Monitor health checks auto-opening and auto-clearing operator cases; and verify the 5-layer production safety gate protecting the multi-year synthetic seeder.",
+      "A payment gateway is only as trustworthy as its disaster recovery, encrypted evidence vault, and autonomous self-monitoring. In this act you operate the mTLS backup daemon (`{{backupDaemon}}`) through full/delta backups, 4-invariant scratch PITR restore drills, and maker-checker backup policy updates; manage the plane-scoped encrypted `pgos2` object storage vault (`{{objectStorage}}`) across all 6 maintenance jobs and legal holds; validate all 14 autonomous Platform Monitor health checks auto-opening and auto-clearing operator cases; and verify the 5-layer production safety gate protecting the multi-year synthetic seeder.",
     storyEpilogue:
-      "You have verified end-to-end operational resilience: automated PITR restore drills with 0.0000 ledger drift, immutable encrypted `pgos1` object custody guarded by database triggers, autonomous 14-check incident detection and self-healing, and a fail-closed production kill-switch around synthetic test seeding.",
+      "You have verified end-to-end operational resilience: automated PITR restore drills with 0.0000 ledger drift, immutable plane-scoped encrypted `pgos2` object custody guarded by database triggers, autonomous 14-check incident detection and self-healing, and a fail-closed production kill-switch around synthetic test seeding.",
     personas: [
       "SECURITY_ADMIN (Backup & Storage Maker)",
       "APPROVAL_CHECKER (Backup Policy & Legal Hold Lift Checker)",
@@ -980,10 +980,10 @@ export const ACTS_13_16: StoryAct[] = [
       {
         id: "act14-s02",
         actId: "act-14",
-        sceneTitle: "Scene 14.2 — pgos1 Encrypted Vault, 6 Maintenance Jobs & Legal Holds",
-        title: "Shared Object & Asset Storage Vault — pgos1 Framing, 6 Maintenance Jobs & Legal Holds",
+        sceneTitle: "Scene 14.2 — pgos2 Plane-Scoped Vault, 6 Maintenance Jobs & Legal Holds",
+        title: "Object & Asset Storage Vault — pgos2 Plane Isolation & Framing, 6 Maintenance Jobs & Legal Holds",
         narrative:
-          "Operate the shared encrypted object storage vault (`{{objectStorage}}`) across all four tabs on `/system/object-storage`: verify mTLS cluster health and manually run all 6 maintenance jobs (`gc`, `sweep`, `scrub`, `reconcile-locks`, `rewrap`, `av-scan`), browse encrypted `pgos1` objects and their append-only lock ledgers, inspect the Quarantine & AV Queue, confirm the append-only Access Audit Trail, and test immediate Place Legal Hold versus two-person maker-checker Lift Legal Hold.",
+          "Operate the shared encrypted object storage vault (`{{objectStorage}}`) across all four tabs on `/system/object-storage`: verify mTLS cluster health and manually run all 6 maintenance jobs (`gc`, `sweep`, `scrub`, `reconcile-locks`, `rewrap`, `av-scan`), browse plane-scoped encrypted `pgos2` objects and their append-only lock ledgers, inspect the Quarantine & AV Queue, confirm the append-only Access Audit Trail, and test immediate Place Legal Hold versus two-person maker-checker Lift Legal Hold.",
         portal: "admin-front",
         routePath: "/system/object-storage",
         persona: "SECURITY_ADMIN (Maker) + APPROVAL_CHECKER (Legal Hold Lift Checker)",
@@ -996,9 +996,9 @@ export const ACTS_13_16: StoryAct[] = [
         ],
         glossary: [
           {
-            term: "Object Storage Vault (`pgos1`)",
+            term: "Object Storage Vault (`pgos2`)",
             meaning:
-              "A dedicated mTLS-only file vault (`{{objectStorage}}`) that stores KYB documents, bank statements, and report assets in encrypted 64 KiB AES-256-GCM chunks using the `pgos1` binary wire format.",
+              "A dedicated mTLS-only file vault (`{{objectStorage}}`) that stores KYB documents, bank statements, and report assets in encrypted 64 KiB AES-256-GCM chunks using the plane-bound `pgos2` wire format (legacy `pgos1` blobs are readable only on LIVE).",
           },
           {
             term: "DEK / KEK Envelope Encryption",
@@ -1025,9 +1025,9 @@ export const ACTS_13_16: StoryAct[] = [
           whyItExists:
             "Replaces risky database blobs and unencrypted local files with a single mTLS-protected, chunk-encrypted vault enforced by immutable PostgreSQL triggers so regulated evidence can never be silently deleted.",
           underTheHood:
-            "Every object is written in `pgos1` wire framing (`pgos1` magic header + 4-byte plaintext length + AES-256-GCM 64 KiB chunks + 16-byte authentication tags) with a per-object random DEK wrapped by an active KEK. PostgreSQL triggers prevent deleting rows, mutating cryptographic fields, shortening `retain_until`, or purging locked/held objects. The background maintenance worker automates all 6 housekeeping passes on schedule.",
+            "Every new object is written in `pgos2` plane-bound wire framing (`pgos2` magic + plane tag + 4-byte plaintext length + AES-256-GCM 64 KiB chunks + 16-byte authentication tags) with a per-object random DEK wrapped by a plane-derived active KEK; legacy `pgos1` blobs are readable only on LIVE. PostgreSQL triggers prevent deleting rows, mutating cryptographic fields, shortening `retain_until`, or purging locked/held objects. The background maintenance worker automates all 6 housekeeping passes on schedule.",
           keyInvariants: [
-            "`pgos1` wire framing encodes `plaintextLength` in the 4-byte prefix (verified by the frozen `pgos1` golden vector test suite).",
+            "`pgos2` plane-bound wire framing encodes `plaintextLength` in the 4-byte prefix and binds the execution plane in the envelope tag and chunk AAD; Rust `pg-objstore` tests cover cross-plane rejection while the frozen golden vectors retain the legacy `pgos1` format.",
             "PostgreSQL guard triggers forbid DELETE and retention shortening with zero bypass flags.",
             "Every authorized or denied object read attempt appends an immutable row to the Access Audit Trail (`storage_object_access_logs`).",
             "Placing a Legal Hold takes effect immediately; lifting a Legal Hold returns HTTP 202 (`STORAGE_LEGAL_HOLD`) and executes natively only after a second checker approves.",
@@ -1078,7 +1078,7 @@ export const ACTS_13_16: StoryAct[] = [
             kind: "ROUTE",
             label: "Browse encrypted objects, lock ledgers, and retention floors in Object Explorer",
             detail:
-              "Verify that Tab 2 displays encrypted `pgos1` metadata including SHA-256 checksum, chunk count, KEK version, active locks, and immutable retention floor.",
+              "Verify that Tab 2 displays encrypted `pgos2` metadata including SHA-256 checksum, chunk count, KEK version, active locks, and immutable retention floor.",
             howTo: [
               "Switch to **Tab 2: Object Explorer** on `/system/object-storage`.",
               "Filter by a namespace that has stored objects (for example `KYB_DOCUMENTS`, `RECONCILIATION_STATEMENTS`, or `REPORT_STUDIO`).",
@@ -1165,7 +1165,7 @@ export const ACTS_13_16: StoryAct[] = [
         dataActionIds: [],
         rustParity: {
           status: "EXACT",
-          note: "The Rust object storage daemon (`object-storage-daemon-rs` at `{{objectStorage}}`), `pgos1` encryption framing, all 6 maintenance jobs, immediate Place Legal Hold, and maker-checker `STORAGE_LEGAL_HOLD` lift execution are all natively implemented.",
+          note: "The Rust object storage daemon (`object-storage-daemon-rs` at `{{objectStorage}}`), `pgos2` plane-bound encryption framing, all 6 maintenance jobs, immediate Place Legal Hold, and maker-checker `STORAGE_LEGAL_HOLD` lift execution are all natively implemented.",
         },
       },
       {
@@ -1404,9 +1404,9 @@ export const ACTS_13_16: StoryAct[] = [
           whyItExists:
             "Produces 3.5–4 years of realistic Libyan payment-gateway history (Ramadan peaks, Eid troughs, Friday prayer windows, salary-day surges, disputes, AML holds, reconciliation sweeps, and encrypted Vault files) for realistic testing and benchmarking while guaranteeing the seeder can never run against production.",
           underTheHood:
-            "Before generating any data, the 5-layer safety gate validates test-server flags, allowed Fake Rails hosts, and a live 10-second handshake with Fake Rails. Nine chronological generators then build 56 in-memory collections (50 persisted in topological FK order across 78 edges), sync synthetic transactions to Fake Rails, upload encrypted KYB/statement blobs to the `pgos1` Vault, run a real-SQL post-seed audit checking 0.0000 drift, and record the completion marker in `platform_settings`.",
+            "Before generating any data, the 5-layer safety gate validates test-server flags, allowed Fake Rails hosts, and a live 10-second handshake with Fake Rails. Nine chronological generators then build 56 in-memory collections (50 persisted in topological FK order across 78 edges), sync synthetic transactions to Fake Rails, upload encrypted KYB/statement blobs to the plane-scoped `pgos2` Vault, run a real-SQL post-seed audit checking 0.0000 drift, and record the completion marker in `platform_settings`.",
           keyInvariants: [
-            "All 5 safety gate checks must pass: `IS_TEST_SERVER=true`, `FAKE_RAILS_ENABLED=true`, `FAKE_RAILS_ALLOW_IN_PRODUCTION=true` (when `NODE_ENV=production`), `FAKE_RAILS_ALLOWED_HOSTS` covering every gateway base URL, and a live seeder handshake.",
+            "All 5 safety gate checks must pass on a non-production testing server: `TESTING_SERVER=true` (`deployment.testing_server`, carrying a valid signed deploy attestation), `FAKE_RAILS_ENABLED=true`, `FAKE_RAILS_ALLOWED_HOSTS` covering every gateway base URL, a `DATABASE_URL` whose `system_execution_plane` row allows emulated providers (`allow_fake_rails=true`), and a live seeder handshake. Production refuses the testing-server designation; `IS_TEST_SERVER` and `FAKE_RAILS_ALLOW_IN_PRODUCTION` are deprecated/ignored.",
             "Dataset volumes scale deterministically by profile: COMPACT (65 merchants / 15k attempts), STANDARD (250 / 120k), and STRESS (1,200 / 500k).",
             "Post-seed audit proves 0 database or invariant violations and exact `0.0000` ledger drift across all 19 audited tables.",
             "Re-running with the same `SYNTHETIC_SEED_KEY` detects the `platform_settings` completion marker and skips cleanly without duplicating rows.",
@@ -1428,12 +1428,12 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that missing or misconfigured safety flags abort the seeder immediately with a typed error before writing a single database row.",
             howTo: [
-              "From your operator workstation / repo checkout (with `DATABASE_URL` pointed at `{{postgresHost}}:{{postgresPort}}`), run the synthetic seeder with `IS_TEST_SERVER=false` using the command below.",
+              "From your operator workstation / repo checkout (with `DATABASE_URL` pointed at `{{postgresHost}}:{{postgresPort}}`), run the synthetic seeder with `TESTING_SERVER=false` using the command below.",
               "Observe the immediate typed rejection (`SEEDER_BLOCKED_NOT_TEST_SERVER`) before any database writes occur.",
-              "Optionally repeat with `FAKE_RAILS_ENABLED=false` (expect `SEEDER_BLOCKED_FAKE_RAILS_DISABLED`) or run the safety-gate unit tests via `cargo test -p core-rs synthetic_seed`.",
+              "Optionally repeat with `FAKE_RAILS_ENABLED=false` (expect `SEEDER_BLOCKED_FAKE_RAILS_DISABLED`) or run the safety-gate unit tests via `cargo test -p core-rs synthetic_seed`; `IS_TEST_SERVER` and `FAKE_RAILS_ALLOW_IN_PRODUCTION` are deprecated/ignored (use `deployment.testing_server`/`TESTING_SERVER`).",
             ],
             command:
-              "cd backend-rs && IS_TEST_SERVER=false SYNTHETIC_SEED_PROFILE=COMPACT cargo run -p core-rs -- seed synthetic",
+              "cd backend-rs && TESTING_SERVER=false SYNTHETIC_SEED_PROFILE=COMPACT cargo run -p core-rs -- seed synthetic",
             expectedOutcome:
               "Each violated safety layer aborts immediately with its typed `SEEDER_BLOCKED_*` error code and writes zero rows to PostgreSQL.",
           },
@@ -1445,7 +1445,7 @@ export const ACTS_13_16: StoryAct[] = [
               "Execute the COMPACT profile (65 merchants, 8,500 payment links, 15,000 payment attempts over 3.5 years) via CLI or Data Lab.",
             howTo: [
               "From your operator workstation / repo checkout (with `DATABASE_URL` targeting your staging PostgreSQL at `{{postgresHost}}:{{postgresPort}}`, or by triggering **Run Multi-Year Synthetic Seeder (COMPACT)** in UAT Studio's Data Lab), run the COMPACT synthetic seeder command below.",
-              "Ensure Fake Rails gateways are seeded first if starting from a brand-new database.",
+              "Ensure Sandbox emulated providers are provisioned first if starting from a brand-new database (`core-rs seed sandbox-providers`, Sandbox database only) and run the seeder against an attested non-production testing server.",
               "Watch the progress log step through all 9 chronological generators (`01_adminAndStaff` through `09_operatorCases`), Fake Rails sync, and encrypted Vault uploads.",
             ],
             command:
@@ -1518,7 +1518,7 @@ export const ACTS_13_16: StoryAct[] = [
         workers: [],
         transcripts: [],
         safeguardCards: [],
-        dataActionIds: ["cli-seed-synthetic-compact", "cli-seed-fake-rails"],
+        dataActionIds: ["cli-seed-synthetic-compact", "cli-seed-sandbox-providers"],
         rustParity: {
           status: "EXACT",
           note: "`core-rs seed synthetic` natively runs all 5 safety-gate checks, all 9 chronological generators across 56 collections, Vault/Fake Rails/KYB/statement enrichment, and the real-SQL post-seed audit with 0.0000 drift.",
@@ -1531,10 +1531,10 @@ export const ACTS_13_16: StoryAct[] = [
     number: 15,
     title: "Mastery & Certification — Interactive Guide v2, Employee Academy, Merchant Guide & Offline Companion",
     subtitle:
-      "137 interactive articles, 5 exact-decimal browser simulators, 16 browser-graded labs, server-graded certification exams, public certificate verification, and offline Android companion parity",
+      "148 interactive articles, 5 exact-decimal browser simulators, 18 browser-graded labs, server-graded certification exams, public certificate verification, and offline Android companion parity",
     chapterTag: "Chapter XV · Knowledge & Certification",
     storyPrologue:
-      "Institutional payment operations break down when staff rely on tribal folklore instead of exact state machines, accounting equations, and compliance rules. In this act you explore the 14-book Admin Interactive Guide v2 and all 5 client-side decimal simulators, complete lessons, interactive labs, and a server-graded certification exam in the Employee Academy, verify and revoke certificates across the public verifier and Security Admin team console, and validate both the Merchant Developer Guide and the offline Android Companion bundle.",
+      "Institutional payment operations break down when staff rely on tribal folklore instead of exact state machines, accounting equations, and compliance rules. In this act you explore the 15-book Admin Interactive Guide v2 and all 5 client-side decimal simulators, complete lessons, interactive labs, and a server-graded certification exam in the Employee Academy, verify and revoke certificates across the public verifier and Security Admin team console, and validate both the Merchant Developer Guide and the offline Android Companion bundle.",
     storyEpilogue:
       "You have validated the entire training and certification ecosystem across the Admin, Merchant, and Checkout portals plus the offline Android Companion—including optimistic-concurrency progress syncing, zero official exam-bank leakage into offline bundles, and instant public certificate revocation.",
     personas: [
@@ -1551,7 +1551,7 @@ export const ACTS_13_16: StoryAct[] = [
         sceneTitle: "Scene 15.1 — Admin Interactive Guide v2 & All 5 Exact-Decimal Simulators",
         title: "Admin Interactive Guide v2 & All 5 Exact-Decimal Browser Simulators",
         narrative:
-          "Tour Admin Interactive Guide v2 across its 14 books, 137 articles with inline glossary popovers and read-state syncing, 154 searchable glossary terms, 32 operational playbooks, 25 safeguard cards (111 checklist items), 140 edge cases (categories A–I), and run hands-on scenarios inside all 5 browser-side `decimal.js` simulators.",
+          "Tour Admin Interactive Guide v2 across its 15 books, 148 articles with inline glossary popovers and read-state syncing, 173 searchable glossary terms, 36 operational playbooks, 27 safeguard cards (123 checklist items), 140 edge cases (categories A–I), and run hands-on scenarios inside all 5 browser-side `decimal.js` simulators.",
         portal: "admin-front",
         routePath: "/guide",
         persona: "STAFF_LEARNER (Any Authenticated Admin Staff)",
@@ -1565,7 +1565,7 @@ export const ACTS_13_16: StoryAct[] = [
           {
             term: "Interactive Guide v2",
             meaning:
-              "The versioned, searchable operational handbook embedded directly inside the Admin Portal (14 books, 137 articles, 154 glossary terms, 32 playbooks, 25 safeguard cards, and 140 edge cases).",
+              "The versioned, searchable operational handbook embedded directly inside the Admin Portal (15 books, 148 articles, 173 glossary terms, 36 playbooks, 27 safeguard cards, and 140 edge cases).",
           },
           {
             term: "Safeguard Card",
@@ -1592,9 +1592,9 @@ export const ACTS_13_16: StoryAct[] = [
           whyItExists:
             "Embeds canonical, versioned domain documentation, pre-action safeguard checklists, and interactive math/crypto/state-machine sandboxes right where operators work.",
           underTheHood:
-            "Compiled content JSON drives the entire 14-book corpus inside the Admin Portal. All 5 interactive tools on `/guide/tools` execute locally in the browser using `decimal.js` to mirror the exact transform, cryptographic signing, double-entry ledger, route-visibility, and payment-attempt state rules of `core-rs`.",
+            "Compiled content JSON drives the entire 15-book corpus inside the Admin Portal. All 5 interactive tools on `/guide/tools` execute locally in the browser using `decimal.js` to mirror the exact transform, cryptographic signing, double-entry ledger, route-visibility, and payment-attempt state rules of `core-rs`.",
           keyInvariants: [
-            "Compiled corpus counts match exactly: 14 books, 137 articles, 154 glossary terms, 32 playbooks, 25 safeguard cards (111 checks), and 140 edge cases.",
+            "Compiled corpus counts match exactly: 15 books, 148 articles, 173 glossary terms, 36 playbooks, 27 safeguard cards (123 checks), and 140 edge cases.",
             "Every money calculation in the Ledger and Transform simulators uses exact decimal math (`decimal.js`), never JavaScript floating-point numbers.",
             "Marking an article read syncs cleanly to backend user progress without blocking navigation.",
           ],
@@ -1610,7 +1610,7 @@ export const ACTS_13_16: StoryAct[] = [
           {
             id: "act15-s01-c1",
             kind: "ROUTE",
-            label: "Browse the 14 books and 137 articles with inline glossary popovers and read-sync",
+            label: "Browse the 15 books and 148 articles with inline glossary popovers and read-sync",
             detail:
               "Verify that the Interactive Guide home, book views, and article pages render cleanly, show inline glossary popovers, and persist read completion.",
             howTo: [
@@ -1620,49 +1620,49 @@ export const ACTS_13_16: StoryAct[] = [
               "Mark the article as read (or scroll to completion), refresh the page, and confirm the read checkmark persists.",
             ],
             expectedOutcome:
-              "All 14 books and sampled articles render cleanly with working inline glossary popovers and persisted read-state checkmarks.",
+              "All 15 books and sampled articles render cleanly with working inline glossary popovers and persisted read-state checkmarks.",
           },
           {
             id: "act15-s01-c2",
             kind: "ROUTE",
-            label: "Search and deep-link across all 154 glossary terms on /guide/glossary",
+            label: "Search and deep-link across all 173 glossary terms on /guide/glossary",
             detail:
-              "Verify instant filtering across the 154-term glossary and direct deep-linking to individual definitions.",
+              "Verify instant filtering across the 173-term glossary and direct deep-linking to individual definitions.",
             howTo: [
               "Navigate to `{{adminFront}}/guide/glossary` from the Guide navigation bar.",
-              "Confirm 154 glossary terms are indexed, then type a search keyword (such as `idempotency` or `maker`) and filter by category.",
+              "Confirm 173 glossary terms are indexed, then type a search keyword (such as `idempotency` or `maker`) and filter by category.",
               "Click a term's permalink (`/guide/glossary/:slug`) and reload that URL directly.",
             ],
             expectedOutcome:
-              "All 154 glossary terms filter instantaneously and direct `/guide/glossary/:slug` links scroll to and highlight the exact definition.",
+              "All 173 glossary terms filter instantaneously and direct `/guide/glossary/:slug` links scroll to and highlight the exact definition.",
           },
           {
             id: "act15-s01-c3",
             kind: "ROUTE",
-            label: "Inspect the 32 operational playbooks on /guide/playbook",
+            label: "Inspect the 36 operational playbooks on /guide/playbook",
             detail:
               "Verify that all 32 situation playbooks display decision steps, required staff permissions, and deep links to portal screens.",
             howTo: [
               "Navigate to `{{adminFront}}/guide/playbook`.",
-              "Confirm 32 operational playbooks are listed and open at least two (e.g., an incident or reconciliation playbook).",
+              "Confirm 36 operational playbooks are listed and open at least two (e.g., an incident or reconciliation playbook).",
               "Verify each playbook shows clear step-by-step actions, required authorities, and clickable portal route links.",
             ],
             expectedOutcome:
-              "All 32 operational playbooks render cleanly with actionable decision trees, required authority badges, and working links to portal pages.",
+              "All 36 operational playbooks render cleanly with actionable decision trees, required authority badges, and working links to portal pages.",
           },
           {
             id: "act15-s01-c4",
             kind: "ROUTE",
-            label: "Audit all 25 Safeguard Cards (111 checklist items) on /guide/cards",
+            label: "Audit all 27 Safeguard Cards (123 checklist items) on /guide/cards",
             detail:
               "Verify that all 25 pre-action safeguard cards render with their severity badges and individual checklist items.",
             howTo: [
               "Navigate to `{{adminFront}}/guide/cards`.",
-              "Confirm 25 safeguard cards are displayed (spanning from `sg-approve-request` through `sg-place-legal-hold`, totaling 111 checks).",
+              "Confirm 27 safeguard cards are displayed (spanning from `sg-approve-request` through `sg-place-legal-hold`, totaling 123 checks).",
               "Open two cards (such as `sg-trigger-backup` and `sg-place-legal-hold`) and inspect their severity badges and checklist copy.",
             ],
             expectedOutcome:
-              "All 25 safeguard cards and their 111 checklist items render cleanly with severity indicators and clear operational context.",
+              "All 27 safeguard cards and their 123 checklist items render cleanly with severity indicators and clear operational context.",
           },
           {
             id: "act15-s01-c5",
@@ -1726,7 +1726,7 @@ export const ACTS_13_16: StoryAct[] = [
         sceneTitle: "Scene 15.2 — Employee Academy: Lessons, 16 Labs & Server-Graded Exams",
         title: "Employee Academy — Tracks, Lessons, 16 Browser-Graded Labs & Server-Graded Exams",
         narrative:
-          "Work through the Employee Academy's 8 tracks, 11 modules, 51 lessons (102 knowledge checks), and 16 interactive browser-graded labs (92 tasks across 6 task kinds), verify optimistic concurrency (`baseRev`) on progress saves, complete a server-graded certification exam (checking eligibility, 3 integrity acknowledgements, countdown timer, 80% pass threshold, 0 critical questions missed, and 30-minute fail cooldown), and inspect the 11 guided live staging drills on `/academy/help`.",
+          "Work through the Employee Academy's 8 tracks, 12 modules, 58 lessons (116 knowledge checks), and 18 interactive browser-graded labs (104 tasks across 6 task kinds), verify optimistic concurrency (`baseRev`) on progress saves, complete a server-graded certification exam (checking eligibility, 3 integrity acknowledgements, countdown timer, 80% pass threshold, 0 critical questions missed, and 30-minute fail cooldown), and inspect the 13 guided live staging drills on `/academy/help`.",
         portal: "admin-front",
         routePath: "/academy",
         persona: "STAFF_LEARNER (Any Authenticated Admin Staff)",
@@ -1746,12 +1746,12 @@ export const ACTS_13_16: StoryAct[] = [
           {
             term: "Browser-Graded Interactive Lab",
             meaning:
-              "Hands-on exercises (16 labs, 92 tasks across 6 interactive formats) graded instantaneously in the browser against deterministic vectors (`lab-vectors.json`).",
+              "Hands-on exercises (18 labs, 104 tasks across 6 interactive formats) graded instantaneously in the browser against deterministic vectors (`lab-vectors.json`).",
           },
           {
             term: "Server-Graded Certification Exam",
             meaning:
-              "A timed assessment drawn from a server-only 224-question bank (44 marked critical). Answer keys never leave `core-rs`.",
+              "A timed assessment drawn from a server-only 242-question bank (49 marked critical). Answer keys never leave `core-rs`.",
           },
           {
             term: "Critical Question Zero-Miss Rule",
@@ -1768,11 +1768,11 @@ export const ACTS_13_16: StoryAct[] = [
           whyItExists:
             "Certifies operations, finance, compliance, and security staff before granting sensitive production permissions, guaranteeing critical safety rules are never misunderstood.",
           underTheHood:
-            "Learner progress syncs via `GET/PUT /api/v1/academy/progress` with optimistic locking (`baseRev` mismatch returns HTTP 409). Labs grade 92 tasks deterministically on the client against `lab-vectors.json`. Certification exams pull randomized questions from a server-only 224-question pool (`core-rs`), enforce a live server timer, grade strictly on the server (requiring >= 80% and 0 critical missed), impose a 30-minute cooldown on failure, and issue a signed certificate badge on pass.",
+            "Learner progress syncs via `GET/PUT /api/v1/academy/progress` with optimistic locking (`baseRev` mismatch returns HTTP 409). Labs grade 104 tasks deterministically on the client against `lab-vectors.json`. Certification exams pull randomized questions from a server-only 242-question pool (`core-rs`), enforce a live server timer, grade strictly on the server (requiring >= 80% and 0 critical missed), impose a 30-minute cooldown on failure, and issue a signed certificate badge on pass.",
           keyInvariants: [
-            "Catalog totals match exactly: 8 tracks, 11 modules, 51 lessons (102 checks), 16 labs (92 tasks across 6 kinds), 8 exams, and 11 live staging drills.",
+            "Catalog totals match exactly: 8 tracks, 12 modules, 58 lessons (116 checks), 18 labs (104 tasks across 6 kinds), 8 exams, and 13 live staging drills.",
             "`PUT /api/v1/academy/progress` rejects stale `baseRev` values with HTTP 409 so concurrent tabs cannot clobber each other.",
-            "The 224-question official exam bank and its answer keys never leave `core-rs`.",
+            "The 242-question official exam bank and its answer keys never leave `core-rs`.",
             "Passing requires score >= 80% AND `criticalMissed === 0`; any failure enforces a 30-minute retry cooldown.",
           ],
           guideRefs: [
@@ -1790,7 +1790,7 @@ export const ACTS_13_16: StoryAct[] = [
           {
             id: "act15-s02-c1",
             kind: "ROUTE",
-            label: "Navigate the 8 tracks, 11 modules, and 51 lessons with embedded checks",
+            label: "Navigate the 8 tracks, 12 modules, and 58 lessons with embedded checks",
             detail:
               "Verify that the full Academy curriculum hierarchy loads cleanly and updates completion percentages as you answer lesson checks.",
             howTo: [
@@ -1799,7 +1799,7 @@ export const ACTS_13_16: StoryAct[] = [
               "Answer the embedded knowledge checks at the bottom of the lesson and confirm the track completion percentage updates.",
             ],
             expectedOutcome:
-              "All 8 tracks, 11 modules, 51 lessons, and 102 embedded checks load cleanly with accurate live completion progress.",
+              "All 8 tracks, 12 modules, 58 lessons, and 116 embedded checks load cleanly with accurate live completion progress.",
           },
           {
             id: "act15-s02-c2",
@@ -1860,15 +1860,15 @@ export const ACTS_13_16: StoryAct[] = [
           {
             id: "act15-s02-c6",
             kind: "ROUTE",
-            label: "Inspect all 11 guided live staging drills on /academy/help",
+            label: "Inspect all 13 guided live staging drills on /academy/help",
             detail:
               "Verify that the Academy Help & Drills page renders all 11 hands-on staging practice drills.",
             howTo: [
               "Navigate to `{{adminFront}}/academy/help`.",
-              "Scroll through the catalog of 11 live staging drills and expand at least two drills.",
+              "Scroll through the catalog of 13 live staging drills and expand at least two drills.",
             ],
             expectedOutcome:
-              "All 11 live staging drills load cleanly with clear staging prerequisites, step-by-step instructions, and verification checklists.",
+              "All 13 live staging drills load cleanly with clear staging prerequisites, step-by-step instructions, and verification checklists.",
           },
         ],
         apis: [
@@ -2053,7 +2053,7 @@ export const ACTS_13_16: StoryAct[] = [
         sceneTitle: "Scene 15.4 — Merchant Guide, Developer API Studio & Offline Android Companion",
         title: "Merchant Guide, Developer API Studio & Offline Android Companion Parity",
         narrative:
-          "Tour the Merchant Portal Guide (First-5 onboarding checklist, 10 operations chapters M-01 through M-10, 5 developer chapters D-01 through D-05, exact-decimal Fee Calculator, 4-language API Code Generator for TypeScript/PHP/Python/cURL, and Standard Webhooks 6-check verification workbench), then run the Offline Android Companion content check and build suite proving snapshot SHA-256 parity and zero leakage of the 224-question official exam bank.",
+          "Tour the Merchant Portal Guide (First-5 onboarding checklist, 10 operations chapters M-01 through M-10, 5 developer chapters D-01 through D-05, exact-decimal Fee Calculator, 4-language API Code Generator for TypeScript/PHP/Python/cURL, and Standard Webhooks 6-check verification workbench), then run the Offline Android Companion content check and build suite proving snapshot SHA-256 parity and zero leakage of the 242-question official exam bank.",
         portal: "merchant-front",
         routePath: "/portal/guide",
         persona: "MERCHANT_DEVELOPER + Companion App Release Engineer",
@@ -2088,19 +2088,19 @@ export const ACTS_13_16: StoryAct[] = [
           {
             term: "Official Exam-Bank Isolation",
             meaning:
-              "A strict build-time security invariant ensuring the 224 official server-graded exam questions and answer keys are NEVER copied into the offline Android Companion bundle (only practice questions ship offline).",
+              "A strict build-time security invariant ensuring the 242 official server-graded exam questions and answer keys are NEVER copied into the offline Android Companion bundle (only practice questions ship offline).",
           },
         ],
         learning: {
           whyItExists:
             "Cuts merchant integration time with copy-pasteable 4-language SDK snippets, exact fee previews, and an interactive webhook signature debugger, while giving field staff an offline Android study companion that cannot leak official certification exam answers.",
           underTheHood:
-            "The Merchant Portal embeds chapters M-01..M-10 and D-01..D-05 alongside browser-side `decimal.js` fee calculation and Standard Webhooks verification tools. The `companion-app` workspace compiles a canonical offline snapshot checked by `bun run content:check`, stripping the 224-question official exam pool and signing updates with Ed25519.",
+            "The Merchant Portal embeds chapters M-01..M-10 and D-01..D-05 alongside browser-side `decimal.js` fee calculation and Standard Webhooks verification tools. The `companion-app` workspace compiles a canonical offline snapshot checked by `bun run content:check`, stripping the 242-question official exam pool and signing updates with Ed25519.",
           keyInvariants: [
             "The Merchant Fee Calculator computes exact LYD commission, VAT/split, and net settlement using `decimal.js` (zero floating-point drift).",
             "The 4-language Code Generator emits valid TypeScript, PHP, Python, and cURL requests matching live Merchant Edge contracts.",
             "The Standard Webhooks workbench validates all 6 security checks including timestamp skew, tampered payload rejection, and multi-key rotation.",
-            "`companion-app` `bun run content:check` proves canonical SHA-256 snapshot parity and ZERO presence of the 224-question official exam bank.",
+            "`companion-app` `bun run content:check` proves canonical SHA-256 snapshot parity and ZERO presence of the 242-question official exam bank.",
           ],
           guideRefs: [
             "/portal/guide",
@@ -2186,7 +2186,7 @@ export const ACTS_13_16: StoryAct[] = [
             kind: "PARITY",
             label: "Run the Offline Android Companion snapshot check, tests, and build",
             detail:
-              "Execute the `companion-app` verification gate to confirm canonical snapshot parity, zero leakage of the 224-question official exam bank, and a clean production build.",
+              "Execute the `companion-app` verification gate to confirm canonical snapshot parity, zero leakage of the 242-question official exam bank, and a clean production build.",
             howTo: [
               "From your operator workstation / repo checkout, open a terminal at the repository root (or run **Verify Companion App Snapshot & Zero Exam Leak** in Data Lab).",
               "Run the complete `companion-app` verification command below.",
@@ -2195,7 +2195,7 @@ export const ACTS_13_16: StoryAct[] = [
             command:
               "cd companion-app && bun run content:check && bun run typecheck && bun test && bun run build",
             expectedOutcome:
-              "All four commands exit 0, confirming SHA-256 canonical snapshot parity, ZERO official 224-question exam-bank files in the offline bundle, valid Ed25519 OTA verification, and a clean web/Android bundle build.",
+              "All four commands exit 0, confirming SHA-256 canonical snapshot parity, ZERO official 242-question exam-bank files in the offline bundle, valid Ed25519 OTA verification, and a clean web/Android bundle build.",
           },
         ],
         apis: [],
@@ -2231,9 +2231,9 @@ export const ACTS_13_16: StoryAct[] = [
         id: "act16-s01",
         actId: "act-16",
         sceneTitle: "Scene 16.1 — Automated Codegen, Route Policy & Golden Vector Gates",
-        title: "Automated Codegen, Route Policy, Migration Lint & 148 Golden Vector Gates",
+        title: "Automated Codegen, Route Policy, Migration Lint & 55 Frozen Golden Vector Manifest Entries",
         narrative:
-          "Run the full suite of deterministic release verification gates from your operator workstation / repo checkout (and verify route-policy and migration lint directly against the deployed binary on `{{serverHost}}`): live PostgreSQL 18 schema codegen check, route-policy coverage check, SQL migration linter, SHA-256 golden-vector manifest verification, byte-exact 31-artefact report transcript tests, Rust workspace formatting/clippy/tests, and canonical `project-design` documentation checks.",
+          "Run the full suite of deterministic release verification gates from your operator workstation / repo checkout (and verify route-policy and migration lint directly against the deployed binary on `{{serverHost}}`): live PostgreSQL 18 schema codegen check, route-policy coverage check, SQL migration linter, SHA-256 golden-vector manifest verification, byte-exact frozen report transcript tests, Rust workspace formatting/clippy/tests, and canonical `project-design` documentation checks.",
         portal: "cli-backend",
         routePath: "backend-rs/tools",
         persona: "PRINCIPAL_ENGINEER (Workstation CI / Deployed Server Audit)",
@@ -2273,14 +2273,14 @@ export const ACTS_13_16: StoryAct[] = [
         ],
         learning: {
           whyItExists:
-            "Catches silent drift from frozen contracts at build time—covering ledger shard routing, exact 4-decimal `HALF_UP` money rounding, `pgos1` AES-GCM framing, canonical JSON key ordering, and route-level authorization coverage.",
+            "Catches silent drift from frozen contracts at build time—covering ledger shard routing, exact 4-decimal `HALF_UP` money rounding, `pgos1` AES-GCM framing (plus Rust unit tests for plane-bound `pgos2` envelopes), canonical JSON key ordering, and route-level authorization coverage.",
           underTheHood:
             "CLI gates inside `core-rs` introspect live PostgreSQL 18 to validate generated types and verify every mounted ntex route against `bins/core-rs/routes-policy.json`. `backend-rs/tests/golden-vectors/MANIFEST.sha256` pins every frozen JSON/Markdown vector replayed by the Rust unit and integration test suites.",
           keyInvariants: [
             "Generated Rust models, quoted `sqlx` enums, metadata, and report catalogs match live PostgreSQL 18 introspection with zero diff.",
             "100% of mounted `core-rs` routes carry an explicit entry in `bins/core-rs/routes-policy.json`.",
             "Every file in `backend-rs/tests/golden-vectors/MANIFEST.sha256` verifies `OK`.",
-            "All 31 frozen report/chrome transcript and migration-prompt artefacts match byte-for-byte.",
+            "All frozen report/chrome transcript and migration-prompt artefacts match byte-for-byte.",
           ],
           guideRefs: [
             "backend-rs/README.md",
@@ -2337,9 +2337,9 @@ export const ACTS_13_16: StoryAct[] = [
           {
             id: "act16-s01-c4",
             kind: "PARITY",
-            label: "Run the 31-artefact byte-exact Report Transcript test gate",
+            label: "Run the 24-artefact byte-exact Report Transcript test gate",
             detail:
-              "Verify that all 31 frozen report transcripts, chrome transcripts, schema catalogs, and migration prompt fixtures reproduce byte-for-byte.",
+              "Verify that all frozen report transcripts, chrome transcripts, schema catalogs, and migration prompt fixtures reproduce byte-for-byte.",
             howTo: [
               "From your operator workstation / repo checkout (or via Data Lab **Verify 31 Report & Chrome Transcript Artefacts**), run the command below.",
               "Confirm every test passes with exit code 0.",
@@ -2347,7 +2347,7 @@ export const ACTS_13_16: StoryAct[] = [
             command:
               "cd backend-rs && cargo test -p core-rs --test report_transcripts",
             expectedOutcome:
-              "All 31 report/chrome transcript, catalog JSON, and migration-prompt tests pass byte-for-byte.",
+              "All 24 report/chrome transcript, catalog JSON, and migration-prompt tests pass byte-for-byte.",
           },
           {
             id: "act16-s01-c5",
@@ -2637,7 +2637,7 @@ export const ACTS_13_16: StoryAct[] = [
             "All 9 accepted behavioral notes (`DEV-019`, `DEV-037`, `DEV-046`, `DEV-047`, `DEV-049`, `DEV-050`, `DEV-053`, `DEV-063`, `DEV-076`) are reviewed with plain-English risk confirmation.",
             "Every governance approval subject executes atomically inside `pg-gov-exec` with maker ≠ checker; unknown subjects fail closed with HTTP 409 `NO_EXECUTABLE_SUBJECT`.",
             "AI Spec Importer and Regulatory Studio authoring are fully native; only `SERVER_PDF` returns HTTP 501 `SERVER_PDF_NOT_CONFIGURED`.",
-            "The exported UAT Studio Sign-Off Report captures verdicts across all 17 Acts, 70 steps, 489 sub-checks, 33 workers/timers, 26 transcripts, 25 safeguard cards, 27 Data Lab actions, 9 Evolution features, and 9 known bugs.",
+            "The exported UAT Studio Sign-Off Report captures verdicts across all 17 Acts, 70 steps, 489 sub-checks, 33 workers/timers, 26 transcripts, 27 safeguard cards, 27 Data Lab actions, 9 Evolution features, and 9 known bugs.",
           ],
           guideRefs: [
             "backend-rs/DEVIATIONS.md",
@@ -2669,7 +2669,7 @@ export const ACTS_13_16: StoryAct[] = [
               "Review four infrastructure and simulator operational notes and confirm they are acceptable for staged rollout.",
             howTo: [
               "In `backend-rs/DEVIATIONS.md` (or UAT Studio's **Deviations** tab), review these four notes:",
-              "**DEV-046 (Fake Rails chaos & transport):** Fake Rails supports real TCP socket resets (`SOCKET_RESET` closes the socket with no HTTP response), any IANA timezone, optional TLS/mTLS, HMAC control auth, and `RSA_SHA256` signing (using the `openssl` CLI).",
+              "**DEV-046 (Fake Rails chaos & transport):** Fake Rails supports real TCP socket resets (`SOCKET_RESET` closes the socket with no HTTP response), any IANA timezone, optional TLS/mTLS, HMAC control auth, and per-provider webhook signing from the manifests (`RSA_SHA256` for `evo_pay` using the `openssl` CLI; `HMAC_SHA256` for the other 19 families).",
               "**DEV-047 (Fake Rails Excel numeric cells):** Fake Rails statement `.xlsx` exports write amount and fee columns as real numeric Excel cells (with inline strings elsewhere), while CSV and JSON exports remain byte-exact.",
               "**DEV-049 (Backup engines & remote tiers):** Native PostgreSQL, WAL-G, and Barman engines plus S3 (SigV4) and SSH/rclone tiers are implemented; running live WAL-G/Barman against an external host remains a lab verification step.",
               "**DEV-050 (Continuous WAL & Vault copy):** WAL archive push, `wal-fetch`, partial WAL PITR restore, continuous `pg_receivewal` supervision, object-storage blob copy, KEK escrow, and drill decryption are implemented natively.",

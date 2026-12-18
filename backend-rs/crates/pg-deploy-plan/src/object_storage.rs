@@ -116,9 +116,9 @@ pub mod codes {
     pub const BIND_INVALID: &str = "PROVISION_OBJECT_STORAGE_BIND";
     /// The listener port is zero.
     pub const PORT_INVALID: &str = "PROVISION_OBJECT_STORAGE_PORT";
-    /// The KEK reference is missing (development) or not `secret:<name>`.
+    /// A per-plane KEK reference is missing (development) or not `secret:<name>`.
     pub const KEK_INVALID: &str = "PROVISION_OBJECT_STORAGE_KEK";
-    /// A `LoadCredential` file has no known source (CA, server leaf, key or KEK).
+    /// A `LoadCredential` file has no known source (CA, server leaf, key or CRL).
     pub const CREDENTIAL_UNMAPPED: &str = "PROVISION_OBJECT_STORAGE_CREDENTIAL";
     /// The PKI leaves must be issued before `apply`.
     pub const PKI_LEAF_REQUIRED: &str = "PROVISION_OBJECT_STORAGE_PKI";
@@ -142,9 +142,20 @@ pub enum CredentialSource {
     ServerKey,
     /// The signed CRL (`crl.pem`) from the internal PKI.
     Crl,
-    /// The KEK keyring, read from the secret store under [`kek_secret_name`].
-    KekSecret,
 }
+
+/// Credential file carrying the LIVE per-plane KEK keyring.
+pub const LIVE_KEK_FILE: &str = "object_storage_live_kek_keyring";
+/// Credential file carrying the SANDBOX per-plane KEK keyring.
+pub const SANDBOX_KEK_FILE: &str = "object_storage_sandbox_kek_keyring";
+/// Compatibility alias file for the legacy shared keyring (non-production only).
+pub const LEGACY_KEK_FILE: &str = "object_storage_kek_keyring";
+/// Default secret-store name of the LIVE plane keyring.
+pub const LIVE_KEK_SECRET: &str = "OBJECT_STORAGE_LIVE_KEK_KEYRING";
+/// Default secret-store name of the SANDBOX plane keyring.
+pub const SANDBOX_KEK_SECRET: &str = "OBJECT_STORAGE_SANDBOX_KEK_KEYRING";
+/// Per-plane mTLS client CNs and the operator/backup identity ACL.
+pub const CLIENT_PLANES: &str = "object-storage-live-client=LIVE;object-storage-sandbox-client=SANDBOX;object-storage-client=LIVE,SANDBOX;backup-client=LIVE,SANDBOX;backup-daemon=LIVE,SANDBOX";
 
 /// One `LoadCredential` file the install step must place on the daemon host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -157,15 +168,9 @@ pub struct CredentialPlacement {
     pub mode: u32,
     /// Where the executor reads the bytes.
     pub source: CredentialSource,
-    /// Secret-store name for [`CredentialSource::KekSecret`]; never a value.
+    /// Secret-store name for a secret-backed placement; never a value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret_name: Option<String>,
-}
-
-/// Secret-store name of the KEK keyring (`credential_secret_name` in `pgctl`).
-#[must_use]
-pub fn kek_secret_name() -> &'static str {
-    "OBJECT_STORAGE_KEK_KEYRING"
 }
 
 /// Map a `LoadCredential` file name to its source.
@@ -176,7 +181,6 @@ pub fn credential_source_for(file: &str) -> Option<CredentialSource> {
         "object-storage-daemon.crt" => Some(CredentialSource::ServerCert),
         "object-storage-daemon.key" => Some(CredentialSource::ServerKey),
         "crl.pem" => Some(CredentialSource::Crl),
-        "object_storage_kek_keyring" => Some(CredentialSource::KekSecret),
         _ => None,
     }
 }
@@ -239,12 +243,12 @@ pub struct ObjectStorageSettings {
     /// `METRICS_BIND` (`127.0.0.1:9615`) when the observability stack is deployed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metrics_bind: Option<String>,
-    /// Reference to the KEK keyring (`secret:<name>`), never the value.
-    ///
-    /// Not serialised: the plan JSON must not carry a `secret:` reference to a key name, and the
-    /// core fragment already reports the credential name.
+    /// Reference to the LIVE plane KEK keyring (`secret:<name>`), never the value.
     #[serde(skip)]
-    pub kek_reference: Option<String>,
+    pub live_kek_reference: Option<String>,
+    /// Reference to the SANDBOX plane KEK keyring (`secret:<name>`), never the value.
+    #[serde(skip)]
+    pub sandbox_kek_reference: Option<String>,
 }
 
 impl ObjectStorageSettings {
@@ -335,13 +339,30 @@ impl ObjectStorageSettings {
             active_kek_version: config.object_storage.active_kek_version,
             trash_retention_days: config.object_storage.trash_retention_days,
             gc_grace_hours: config.object_storage.gc_grace_hours,
-            // Sandbox is mandatory and shares the vault: a plane-wide orphan sweep would move
-            // the other plane's active blobs to trash (2026-11-15 incident), so it stays off.
-            orphan_sweep_enabled: false,
+            // The vault is physically plane-scoped (`<root>/live` and `<root>/sandbox`) and the
+            // daemon API is plane-prefixed, so the orphan sweep only lists the caller's plane.
+            orphan_sweep_enabled: true,
             client_sources,
             pki_dir: config.tls.pki_dir.clone(),
             metrics_bind: crate::metrics::metrics_bind_for(config, UNIT_NAME),
-            kek_reference: config.object_storage.kek.clone(),
+            // Production never falls back to the legacy shared `kek`: each plane must carry its
+            // own explicit reference (validation refuses a missing per-plane key).
+            live_kek_reference: if config.is_production() {
+                config.object_storage.live_kek.clone()
+            } else {
+                config
+                    .object_storage
+                    .live_kek_reference()
+                    .map(str::to_owned)
+            },
+            sandbox_kek_reference: if config.is_production() {
+                config.object_storage.sandbox_kek.clone()
+            } else {
+                config
+                    .object_storage
+                    .sandbox_kek_reference()
+                    .map(str::to_owned)
+            },
         }
     }
 
@@ -569,8 +590,8 @@ pub fn plan_object_storage(config: &PgctlConfig, mode: ProvisionMode) -> ObjectS
             .to_owned(),
     );
     plan.notes.push(
-        "the KEK keyring is a secret: object-storage.env only names the credential \
-         (OBJECT_STORAGE_KEK_CREDENTIAL) and the value is never written to the daemon host config"
+        "the vault daemon only stores/streams ciphertext and does not receive a KEK keyring; \
+         the per-plane keyrings are delivered directly to the matching core and to the backup daemon"
             .to_owned(),
     );
     plan.notes.push(
@@ -677,32 +698,49 @@ fn relevant_findings(
             ),
         ));
     }
-    match settings.kek_reference.as_deref() {
-        Some(reference)
-            if reference.starts_with("secret:") && reference.len() > "secret:".len() =>
-        {
-            let name = reference.trim_start_matches("secret:");
-            if !name.eq_ignore_ascii_case(kek_secret_name()) {
-                findings.push(ProvisionFinding::warning(
-                    codes::KEK_INVALID,
-                    "object_storage.kek",
-                    format!(
-                        "the credential is delivered under the fixed name {}; {name} is only a label",
-                        kek_secret_name()
-                    ),
-                ));
+    for (plane, path, reference, expected_secret) in [
+        (
+            "LIVE",
+            "object_storage.live_kek",
+            settings.live_kek_reference.as_deref(),
+            LIVE_KEK_SECRET,
+        ),
+        (
+            "SANDBOX",
+            "object_storage.sandbox_kek",
+            settings.sandbox_kek_reference.as_deref(),
+            SANDBOX_KEK_SECRET,
+        ),
+    ] {
+        match reference {
+            Some(reference)
+                if reference.starts_with("secret:") && reference.len() > "secret:".len() =>
+            {
+                let name = reference.trim_start_matches("secret:");
+                if !name.eq_ignore_ascii_case(expected_secret) {
+                    findings.push(ProvisionFinding::warning(
+                        codes::KEK_INVALID,
+                        path,
+                        format!(
+                            "the {plane} keyring is delivered from secret:{name}; the default is {} (the credential file name is fixed)",
+                            expected_secret
+                        ),
+                    ));
+                }
             }
+            Some(_) => findings.push(ProvisionFinding::error(
+                codes::KEK_INVALID,
+                path,
+                "must be a reference (secret:<name>): key material never belongs in pgctl.toml",
+            )),
+            None => findings.push(ProvisionFinding::warning(
+                codes::KEK_INVALID,
+                path,
+                format!(
+                    "no {plane} KEK reference: the {plane} core cannot seal objects; required in production"
+                ),
+            )),
         }
-        Some(_) => findings.push(ProvisionFinding::error(
-            codes::KEK_INVALID,
-            "object_storage.kek",
-            "must be a reference (secret:<name>): key material never belongs in pgctl.toml",
-        )),
-        None => findings.push(ProvisionFinding::warning(
-            codes::KEK_INVALID,
-            "object_storage.kek",
-            "no KEK reference: the core cannot seal objects; required in production",
-        )),
     }
     if settings.allowed_client_cns.is_empty() {
         findings.push(ProvisionFinding::error(
@@ -799,7 +837,7 @@ fn check_pki_reference(settings: &ObjectStorageSettings, findings: &mut Vec<Prov
         codes::PKI_LEAF_REQUIRED,
         "tls.pki_dir",
         format!(
-            "apply needs object-storage-daemon and object-storage-client leaves in {} (run `pgctl pki issue` first)",
+            "apply needs object-storage-daemon, object-storage-live-client, object-storage-sandbox-client and object-storage-client leaves in {} (run `pgctl pki issue` first)",
             settings.pki_dir
         ),
     ));
@@ -826,7 +864,7 @@ fn credential_placements(
             findings.push(ProvisionFinding::error(
                 codes::CREDENTIAL_UNMAPPED,
                 "services.object_storage",
-                format!("LoadCredential {file} has no known source (CA, server leaf, key or KEK)"),
+                format!("LoadCredential {file} has no known source (CA, server leaf, key or CRL)"),
             ));
             return None;
         };
@@ -835,10 +873,7 @@ fn credential_placements(
             path: credential.path.clone(),
             mode: 0o400,
             source,
-            secret_name: match source {
-                CredentialSource::KekSecret => Some(kek_secret_name().to_owned()),
-                _ => None,
-            },
+            secret_name: None,
         });
     }
     Some(placements)
@@ -900,6 +935,17 @@ pub fn env_pairs(settings: &ObjectStorageSettings) -> Vec<(String, String)> {
             }
             .to_owned(),
         ),
+        // One shared daemon serves physically isolated per-plane stores (`<root>/live` and
+        // `<root>/sandbox`). New pgos2 envelopes bind their plane in the AAD and derive an
+        // independent KEK via HKDF; the daemon enforces the client identity ACL per plane.
+        (
+            "OBJECT_STORAGE_PLANES".to_owned(),
+            "LIVE,SANDBOX".to_owned(),
+        ),
+        (
+            "OBJECT_STORAGE_CLIENT_PLANES".to_owned(),
+            CLIENT_PLANES.to_owned(),
+        ),
         // Core-side policy, echoed for operators; the daemon ignores these keys.
         (
             "OBJECT_STORAGE_ALLOW_INSECURE_HTTP".to_owned(),
@@ -910,7 +956,6 @@ pub fn env_pairs(settings: &ObjectStorageSettings) -> Vec<(String, String)> {
             }
             .to_owned(),
         ),
-        ("OBJECT_STORAGE_KEK_CREDENTIAL".to_owned(), "kek".to_owned()),
         (
             "OBJECT_STORAGE_ACTIVE_KEK_VERSION".to_owned(),
             settings.active_kek_version.to_string(),
@@ -1010,11 +1055,21 @@ pub fn render_core_env(settings: &ObjectStorageSettings) -> BTreeMap<String, Str
         }
         .to_owned(),
     );
-    if let Some(reference) = settings.kek_reference.as_deref() {
+    if let Some(reference) = settings.live_kek_reference.as_deref() {
+        let name = reference.strip_prefix("secret:").unwrap_or(LIVE_KEK_SECRET);
+        env.insert(
+            "OBJECT_STORAGE_LIVE_KEK_REFERENCE".to_owned(),
+            name.to_owned(),
+        );
+    }
+    if let Some(reference) = settings.sandbox_kek_reference.as_deref() {
         let name = reference
             .strip_prefix("secret:")
-            .unwrap_or("OBJECT_STORAGE_KEK_KEYRING");
-        env.insert("OBJECT_STORAGE_KEK_REFERENCE".to_owned(), name.to_owned());
+            .unwrap_or(SANDBOX_KEK_SECRET);
+        env.insert(
+            "OBJECT_STORAGE_SANDBOX_KEK_REFERENCE".to_owned(),
+            name.to_owned(),
+        );
     }
     // Every core gets the shared vault URL: a production core with no daemon URL now fails
     // closed (the Rust `createBlobStore` parity guard), so omitting it for a plaintext test vault
@@ -1039,11 +1094,39 @@ pub fn render_core_env(settings: &ObjectStorageSettings) -> BTreeMap<String, Str
         );
         env.insert(
             "OBJECT_STORAGE_TLS_CLIENT_CERT_PATH".to_owned(),
-            "shared/certs/object-storage-client.crt".to_owned(),
+            "shared/certs/object-storage-live-client.crt".to_owned(),
         );
         env.insert(
             "OBJECT_STORAGE_TLS_CLIENT_KEY_PATH".to_owned(),
-            "shared/certs/object-storage-client.key".to_owned(),
+            "shared/certs/object-storage-live-client.key".to_owned(),
+        );
+    }
+    env
+}
+
+/// Core environment fragment for one execution plane (`LIVE` or `SANDBOX`).
+///
+/// The client certificate paths differ per plane; the actual deployed core units deliver them as
+/// systemd `LoadCredential` secrets (only the matching plane leaf is placed on each core).
+#[must_use]
+pub fn render_core_env_for_plane(
+    settings: &ObjectStorageSettings,
+    plane: &str,
+) -> BTreeMap<String, String> {
+    let mut env = render_core_env(settings);
+    if settings.require_mtls {
+        let leaf = if plane.trim().eq_ignore_ascii_case("SANDBOX") {
+            "object-storage-sandbox-client"
+        } else {
+            "object-storage-live-client"
+        };
+        env.insert(
+            "OBJECT_STORAGE_TLS_CLIENT_CERT_PATH".to_owned(),
+            format!("shared/certs/{leaf}.crt"),
+        );
+        env.insert(
+            "OBJECT_STORAGE_TLS_CLIENT_KEY_PATH".to_owned(),
+            format!("shared/certs/{leaf}.key"),
         );
     }
     env
@@ -2006,9 +2089,8 @@ mod tests {
             "OBJECT_STORAGE_DAEMON_TLS_CA_PATH='/run/credentials/pg-object-storage-daemon.service/tls-ca'",
             "OBJECT_STORAGE_DAEMON_TLS_CERT_PATH='/run/credentials/pg-object-storage-daemon.service/tls-server-cert'",
             "OBJECT_STORAGE_DAEMON_TLS_KEY_PATH='/run/credentials/pg-object-storage-daemon.service/tls-server-key'",
-            "OBJECT_STORAGE_ALLOWED_CLIENT_CNS='object-storage-client,backup-client'",
+            "OBJECT_STORAGE_ALLOWED_CLIENT_CNS='object-storage-live-client,object-storage-sandbox-client,object-storage-client,backup-client,backup-daemon'",
             "OBJECT_STORAGE_REQUIRE_MTLS='true'",
-            "OBJECT_STORAGE_KEK_CREDENTIAL='kek'",
             "OBJECT_STORAGE_TRASH_RETENTION_DAYS='7'",
             "OBJECT_STORAGE_GC_GRACE_HOURS='24'",
         ] {
@@ -2027,6 +2109,8 @@ mod tests {
         let settings = ObjectStorageSettings::resolve(&config);
         let text = render_env_file(&settings).expect("env");
         assert!(text.contains("OBJECT_STORAGE_REQUIRE_MTLS='false'"));
+        assert!(text.contains("OBJECT_STORAGE_PLANES='LIVE,SANDBOX'"));
+        assert!(text.contains(&format!("OBJECT_STORAGE_CLIENT_PLANES='{}'", CLIENT_PLANES)));
         assert!(text.contains("OBJECT_STORAGE_DAEMON_TLS_CA_PATH=''"));
         assert!(text.contains("OBJECT_STORAGE_DAEMON_TLS_CERT_PATH=''"));
         assert!(text.contains("OBJECT_STORAGE_DAEMON_TLS_KEY_PATH=''"));
@@ -2060,7 +2144,7 @@ mod tests {
         assert!(unit.contains("ReadWritePaths=/var/lib/pg-object-storage"));
         assert!(unit.contains("ReadWritePaths=/var/lib/pg-object-storage/vault"));
         assert!(unit.contains("LoadCredential=tls-ca:"));
-        assert!(unit.contains("LoadCredential=kek:"));
+        assert!(!unit.contains("LoadCredential=kek:"));
         assert!(unit.contains("TimeoutStopSec=30"));
         assert!(!unit.contains('{'), "no placeholder may survive: {unit}");
         assert!(unit.ends_with('\n'));
@@ -2088,27 +2172,12 @@ mod tests {
         let ids: Vec<&str> = placements.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(
             ids,
-            vec![
-                "tls-ca",
-                "tls-server-cert",
-                "tls-server-key",
-                "tls-crl",
-                "kek"
-            ]
+            vec!["tls-ca", "tls-server-cert", "tls-server-key", "tls-crl"]
         );
         assert!(placements.iter().all(|p| p.mode == 0o400));
-        let kek = placements
-            .iter()
-            .find(|p| p.id == "kek")
-            .expect("kek placement");
-        assert_eq!(kek.source, CredentialSource::KekSecret);
-        assert_eq!(
-            kek.secret_name.as_deref(),
-            Some("OBJECT_STORAGE_KEK_KEYRING")
-        );
-        assert_eq!(
-            kek.path,
-            "/etc/pg/credentials/pg-object-storage-daemon/object_storage_kek_keyring"
+        assert!(
+            placements.iter().all(|p| !p.path.contains("kek_keyring")),
+            "the ciphertext-only vault daemon must not receive a KEK keyring"
         );
     }
 
@@ -2194,16 +2263,29 @@ mod tests {
         assert_eq!(
             env.get("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH")
                 .map(String::as_str),
-            Some("shared/certs/object-storage-client.crt")
+            Some("shared/certs/object-storage-live-client.crt")
         );
         assert_eq!(
-            env.get("OBJECT_STORAGE_KEK_REFERENCE").map(String::as_str),
+            env.get("OBJECT_STORAGE_LIVE_KEK_REFERENCE")
+                .map(String::as_str),
             Some("object_storage_kek_keyring")
+        );
+        assert_eq!(
+            env.get("OBJECT_STORAGE_SANDBOX_KEK_REFERENCE")
+                .map(String::as_str),
+            Some("object_storage_kek_keyring")
+        );
+        let sandbox_env = render_core_env_for_plane(&settings(), "SANDBOX");
+        assert_eq!(
+            sandbox_env
+                .get("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH")
+                .map(String::as_str),
+            Some("shared/certs/object-storage-sandbox-client.crt")
         );
         assert_eq!(
             env.get("OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED")
                 .map(String::as_str),
-            Some("false")
+            Some("true")
         );
         assert!(!env.values().any(|value| value.contains("secret:")));
     }
@@ -2303,18 +2385,50 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_disables_the_destructive_orphan_sweep() {
+    fn the_daemon_acl_maps_each_plane_client_cn_to_its_own_plane() {
+        let mut config = config();
+        config.object_storage.allowed_client_cns = vec![
+            "object-storage-live-client".to_owned(),
+            "object-storage-sandbox-client".to_owned(),
+            "object-storage-client".to_owned(),
+            "backup-client".to_owned(),
+            "backup-daemon".to_owned(),
+        ];
+        let settings = ObjectStorageSettings::resolve(&config);
+        let text = render_env_file(&settings).expect("env");
+        assert!(text.contains(
+            "OBJECT_STORAGE_ALLOWED_CLIENT_CNS='object-storage-live-client,object-storage-sandbox-client,object-storage-client,backup-client,backup-daemon'"
+        ));
+        let acl = env_pairs(&settings)
+            .into_iter()
+            .find(|(key, _)| key == "OBJECT_STORAGE_CLIENT_PLANES")
+            .map(|(_, value)| value)
+            .expect("client planes acl");
+        let entries: std::collections::BTreeMap<&str, &str> = acl
+            .split(';')
+            .filter_map(|entry| entry.split_once('='))
+            .collect();
+        assert_eq!(entries.get("object-storage-live-client"), Some(&"LIVE"));
+        assert_eq!(
+            entries.get("object-storage-sandbox-client"),
+            Some(&"SANDBOX")
+        );
+        assert_eq!(entries.get("object-storage-client"), Some(&"LIVE,SANDBOX"));
+        assert_eq!(entries.get("backup-client"), Some(&"LIVE,SANDBOX"));
+        assert_eq!(entries.get("backup-daemon"), Some(&"LIVE,SANDBOX"));
+    }
+
+    #[test]
+    fn plane_scoped_orphan_sweep_is_enabled_on_the_shared_vault() {
         let mut config = config();
         config.sandbox.enabled = true;
         let plan = plan_object_storage(&config, ProvisionMode::Update);
         let settings = plan.settings.as_ref().expect("settings");
-        assert!(!settings.orphan_sweep_enabled);
-        assert!(plan
-            .notes
-            .iter()
-            .any(|note| note.contains("orphan sweep is disabled")));
+        assert!(settings.orphan_sweep_enabled);
         let text = render_env_file(settings).expect("env");
-        assert!(text.contains("OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED='false'"));
+        assert!(text.contains("OBJECT_STORAGE_PLANES='LIVE,SANDBOX'"));
+        assert!(text.contains("OBJECT_STORAGE_CLIENT_PLANES='object-storage-live-client=LIVE;object-storage-sandbox-client=SANDBOX"));
+        assert!(text.contains("OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED='true'"));
     }
 
     #[test]

@@ -74,6 +74,21 @@ export const isCapturedStatus = (status: string | null | undefined): boolean => 
 
 export const parseAnomalies = (raw: string | null | undefined): Record<string, unknown> => safeJsonParse<Record<string, unknown>>(raw, {});
 
+/** Parses an anomaly monetary amount while preserving an explicit 0 (empty/invalid -> fallback). */
+export const parseAnomalyAmount = (raw: string | number | null | undefined, fallback = 0.15): number => {
+  const text = String(raw ?? "").trim();
+  if (!text) return fallback;
+  const parsed = Number(text);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(0, parsed);
+};
+
+export const parseAnomalyPercent = (raw: string | number | null | undefined): number => {
+  const parsed = Number(raw ?? 0);
+  if (!Number.isFinite(parsed)) return 0;
+  return Math.min(100, Math.max(0, parsed));
+};
+
 export const asNumber = (value: unknown, fallback = 0): number => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;

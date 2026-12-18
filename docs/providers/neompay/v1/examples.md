@@ -22,7 +22,7 @@ Every example is validated by the contract test and must stay consistent with it
     "reference": "REF-DEMO-001",
     "amount": "10.500",
     "currency": "LYD",
-    "wallet_id": "NEOM-WALLET-19-RICH",
+    "wallet_id": "NP-123456789012",
     "return_url": "https://merchant.example/return",
     "cancel_url": "https://merchant.example/cancel",
     "webhook_url": "https://merchant.example/webhooks/payments"

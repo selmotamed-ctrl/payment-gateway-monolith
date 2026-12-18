@@ -198,18 +198,18 @@ describe("Finalized Guide, Academy and UAT catalogue contracts", () => {
         expect(table).toContain("Some(&[])");
     });
 
-    test("UAT Studio is the 17-act / 70-step / 489-check / 138-route / 27-action / 9-Evolution catalogue", () => {
+    test("UAT Studio is the 17-act / 70-step / 489-check / 145-route / 27-action / 9-Evolution catalogue", () => {
         const summary = getCatalogSummary();
         expect(summary.totalActs).toBe(17);
         expect(summary.totalSteps).toBe(70);
         expect(summary.totalChecks).toBe(489);
-        expect(summary.totalRoutes).toBe(138);
+        expect(summary.totalRoutes).toBe(145);
         expect(summary.totalDataActions).toBe(27);
         expect(summary.totalEvolutionFeatures).toBe(9);
 
         expect(STORY_ACTS).toHaveLength(17);
         expect(ALL_STEPS).toHaveLength(70);
-        expect(PORTAL_ROUTE_COVERAGE).toHaveLength(138);
+        expect(PORTAL_ROUTE_COVERAGE).toHaveLength(145);
         expect(DATA_LAB_ACTIONS).toHaveLength(27);
         expect(EVOLUTION_COVERAGE).toHaveLength(9);
 

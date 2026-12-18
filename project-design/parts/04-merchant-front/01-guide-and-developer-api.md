@@ -4,7 +4,7 @@ title: Merchant Guide and Developer API
 status: partial
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - merchant-front/src/content/guide/merchantOperationsGuide.ts
   - merchant-front/src/content/guide/merchantDeveloperApiGuide.ts
@@ -232,3 +232,4 @@ The content test is a Bun test; Playwright needs the live stack.
 
 
 - 2026-12-17: Merchant operations guide (M-01/M-03/M-05/M-07/M-10 etc.) and developer API guide (D-01/D-02/D-04/D-05 etc.) updated for provider identity, Sandbox provider sources, provider point-of-view docs/contracts, runtime-config flags, synthetic/backup notes and webhook environment rules; content tests updated.
+- 2026-12-17 (audit closure): Merchant guide/developer API content rechecked against the final implementation (20-family Sandbox seed, Fake Rails PostgreSQL store, per-plane vault/backup schema 52, strict semantic sync, provider contracts/docs and `BLOCKED_EXTERNAL` external certification); portal webhook/event/token/signed-download and mirror guidance updated; merchant-front 23 content tests pass; provider docs remain English (OD-11) with Arabic portal chrome.

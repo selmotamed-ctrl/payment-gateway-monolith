@@ -1,17 +1,32 @@
-const TOKEN_KEY = "fake-rails-token";
 const USER_KEY = "fake-rails-user";
+const CSRF_KEY = "fake-rails-csrf";
+
+import type { ReadyResponse } from "@/types/api";
 
 export interface TesterUser {
   username: string;
   environment?: string;
   allowInProduction?: boolean;
   role?: string;
+  executionPlane?: string;
+  merchantScope?: string;
 }
 
-export const getToken = (): string => localStorage.getItem(TOKEN_KEY) ?? "";
-export const setToken = (token: string): void => localStorage.setItem(TOKEN_KEY, token);
+const storage = (): Storage | null => {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage : null;
+  } catch {
+    return null;
+  }
+};
+
+export const getCsrfToken = (): string => storage()?.getItem(CSRF_KEY) ?? "";
+export const setCsrfToken = (token: string): void => {
+  if (token) storage()?.setItem(CSRF_KEY, token);
+  else storage()?.removeItem(CSRF_KEY);
+};
 export const getUser = (): TesterUser | null => {
-  const raw = localStorage.getItem(USER_KEY);
+  const raw = storage()?.getItem(USER_KEY);
   if (!raw) return null;
   try {
     return JSON.parse(raw) as TesterUser;
@@ -19,12 +34,14 @@ export const getUser = (): TesterUser | null => {
     return null;
   }
 };
-export const setUser = (user: TesterUser): void => localStorage.setItem(USER_KEY, JSON.stringify(user));
+export const setUser = (user: TesterUser): void => storage()?.setItem(USER_KEY, JSON.stringify(user));
 export const clearSession = (): void => {
-  localStorage.removeItem(TOKEN_KEY);
-  localStorage.removeItem(USER_KEY);
+  storage()?.removeItem(USER_KEY);
+  storage()?.removeItem(CSRF_KEY);
+  // Drop the legacy bearer key if an older portal build wrote one.
+  storage()?.removeItem("fake-rails-token");
 };
-export const isAuthenticated = (): boolean => Boolean(getToken());
+export const isAuthenticated = (): boolean => Boolean(getUser() || getCsrfToken());
 
 export class ApiRequestError extends Error {
   readonly status: number;
@@ -79,22 +96,55 @@ export const withQuery = (path: string, query: Record<string, string | number | 
 
 const redirectToLogin = (): void => {
   if (typeof window === "undefined") return;
-  const path = window.location?.pathname ?? "";
+  const location = window.location;
+  const path = location?.pathname ?? "";
   if (path.startsWith("/hosted") || path === "/login") return;
-  window.location.assign("/login");
+  const target = `${path}${location?.search ?? ""}${location?.hash ?? ""}`;
+  window.location.assign(`/login?redirect=${encodeURIComponent(target)}`);
+};
+
+export const newIdempotencyKey = (): string => {
+  const cryptoApi = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (cryptoApi?.randomUUID) return cryptoApi.randomUUID();
+  const random = Math.random().toString(36).slice(2);
+  return `portal-${Date.now().toString(36)}-${random}`;
+};
+
+const MUTATION_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+export const buildPortalHeaders = (
+  method: string,
+  extra?: Record<string, string>,
+  includeIdempotency = true,
+  csrfToken = "",
+): Record<string, string> => {
+  // The portal session is an HttpOnly cookie (appended automatically by the browser); the
+  // bearer token is never stored or sent by the browser. Mutations prove CSRF with the
+  // double-submit header from the login / auth-me response.
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    ...(extra ?? {}),
+  };
+  if (MUTATION_METHODS.has(method.toUpperCase())) {
+    if (csrfToken && !Object.keys(headers).some((name) => name.toLowerCase() === "x-csrf-token")) {
+      headers["X-CSRF-Token"] = csrfToken;
+    }
+    if (includeIdempotency) {
+      const hasKey = Object.keys(headers).some((name) => name.toLowerCase() === "idempotency-key");
+      if (!hasKey) headers["Idempotency-Key"] = newIdempotencyKey();
+    }
+  }
+  return headers;
 };
 
 export const api = async <T = unknown>(path: string, options: ApiOptions = {}): Promise<T> => {
-  const token = getToken();
+  const method = options.method ?? "GET";
   let response: Response;
   try {
     response = await fetch(buildUrl(path, options.query), {
-      method: options.method ?? "GET",
-      headers: {
-        "content-type": "application/json",
-        ...(token ? { authorization: `Bearer ${token}` } : {}),
-        ...(options.headers ?? {}),
-      },
+      method,
+      headers: buildPortalHeaders(method, options.headers, true, getCsrfToken()),
+      credentials: "same-origin",
       ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
     });
   } catch (error) {
@@ -120,6 +170,26 @@ export const api = async <T = unknown>(path: string, options: ApiOptions = {}): 
   return (await response.text()) as unknown as T;
 };
 
+/**
+ * Revokes the current server-side session (jti) before clearing local state. Best effort:
+ * local credentials are always cleared even if the network call fails or the session is gone.
+ */
+export const logoutSession = async (): Promise<void> => {
+  try {
+    if (getUser() || getCsrfToken()) {
+      await api<{ ok?: boolean }>("/portal-api/auth/logout", {
+        method: "POST",
+        body: {},
+        skipAuthRedirect: true,
+      });
+    }
+  } catch {
+    /* logout is best effort; local state is always cleared below */
+  } finally {
+    clearSession();
+  }
+};
+
 /** Unauthenticated GET for health and other public diagnostic endpoints. */
 export const publicJson = async <T = unknown>(path: string): Promise<T> => {
   let response: Response;
@@ -136,21 +206,76 @@ export const publicJson = async <T = unknown>(path: string): Promise<T> => {
   return (await response.json()) as T;
 };
 
+export interface ReadinessProbe {
+  ok: boolean;
+  status: number;
+  ms: number;
+  data: ReadyResponse | null;
+  error?: ApiRequestError;
+}
+
+/**
+ * Probes `/ready` and keeps the 503 body so the portal can surface store, schema,
+ * worker loops and queue state for a degraded service instead of a generic error.
+ */
+export const probeReadiness = async (): Promise<ReadinessProbe> => {
+  const started = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const elapsed = (): number => Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - started);
+  let response: Response;
+  try {
+    response = await fetch("/ready", { headers: { accept: "application/json" }, cache: "no-store" });
+  } catch (error) {
+    return {
+      ok: false,
+      status: 0,
+      ms: elapsed(),
+      data: null,
+      error: new ApiRequestError(0, "NETWORK_ERROR", error instanceof Error ? error.message : "Network request failed"),
+    };
+  }
+  const payload = (await response.json().catch(() => null)) as ReadyResponse | null;
+  const ready = Boolean(payload && payload.ready === true);
+  const ok = response.ok && ready;
+  if (!payload) {
+    return {
+      ok: false,
+      status: response.status,
+      ms: elapsed(),
+      data: null,
+      error: new ApiRequestError(response.status || 503, "READINESS_UNAVAILABLE", response.statusText || "Readiness endpoint unavailable"),
+    };
+  }
+  return {
+    ok,
+    status: response.status,
+    ms: elapsed(),
+    data: payload,
+    ...(ok
+      ? {}
+      : {
+          error: new ApiRequestError(
+            response.status || 503,
+            "NOT_READY",
+            typeof payload.status === "string" && payload.status ? payload.status : "Service not ready",
+            payload,
+          ),
+        }),
+  };
+};
+
 /** Authenticated binary POST used by statement downloads. */
 export const requestBlob = async (
   path: string,
   body: unknown,
-  options: { method?: string } = {},
+  options: { method?: string; headers?: Record<string, string> } = {},
 ): Promise<{ blob: Blob; contentType: string; filename: string | null }> => {
-  const token = getToken();
+  const method = options.method ?? "POST";
   let response: Response;
   try {
     response = await fetch(path, {
-      method: options.method ?? "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(token ? { authorization: `Bearer ${token}` } : {}),
-      },
+      method,
+      headers: buildPortalHeaders(method, options.headers, true, getCsrfToken()),
+      credentials: "same-origin",
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
   } catch (error) {
@@ -206,8 +331,10 @@ export interface StatementGenerateResult {
   json?: {
     id: string;
     gatewayCode: string;
+    currency?: string;
     from: string;
     to: string;
+    rows?: number;
     lines: Array<Record<string, unknown>>;
   };
   blob?: Blob;
@@ -220,8 +347,10 @@ export const generateStatement = async (body: StatementGenerateRequest): Promise
     const json = await api<{
       id: string;
       gatewayCode: string;
+      currency?: string;
       from: string;
       to: string;
+      rows?: number;
       lines: Array<Record<string, unknown>>;
     }>("/portal-api/statements/generate", { method: "POST", body });
     return { kind: "json", json, filename: `${body.gatewayCode}-statement.json` };
@@ -232,6 +361,18 @@ export const generateStatement = async (body: StatementGenerateRequest): Promise
     blob,
     filename: filename ?? `${body.gatewayCode}-statement.${format}`,
   };
+};
+
+/** Downloads a stored statement by regenerating it server-side without creating a new row. */
+export const downloadStoredStatement = async (
+  id: string,
+  format = "csv",
+): Promise<{ blob: Blob; filename: string }> => {
+  const { blob, filename } = await requestBlob(
+    `/portal-api/statements/${encodeURIComponent(id)}/download`,
+    {},
+  );
+  return { blob, filename: filename ?? `statement-${id}.${format}` };
 };
 
 export const download = async (path: string, body: unknown, filename: string): Promise<void> => {
@@ -247,12 +388,25 @@ export const streamUrl = async (): Promise<string> => {
 
 export const HOSTED_ACTION_HEADER = "x-hosted-action-token";
 
+const currentPlaneQuery = (): Record<string, string | undefined> => {
+  if (typeof window === "undefined") return {};
+  const params = new URLSearchParams(window.location.search);
+  const plane = params.get("plane") ?? params.get("executionPlane") ?? params.get("execution_plane");
+  return { plane: plane && plane.trim() ? plane.trim() : undefined };
+};
+
 /** Loads a hosted session and posts one tester action with the session-bound action token. */
 export const postHostedAction = async <T = unknown>(reference: string, action: string): Promise<T> => {
-  const session = await api<{ action_token?: string }>(`/portal-api/hosted/session/${encodeURIComponent(reference)}`);
-  return api<T>(`/portal-api/hosted/session/${encodeURIComponent(reference)}/action`, {
-    method: "POST",
-    body: { action },
-    headers: session.action_token ? { [HOSTED_ACTION_HEADER]: session.action_token } : {},
-  });
+  const plane = currentPlaneQuery();
+  const session = await api<{ action_token?: string }>(
+    buildUrl(`/portal-api/hosted/session/${encodeURIComponent(reference)}`, plane),
+  );
+  return api<T>(
+    buildUrl(`/portal-api/hosted/session/${encodeURIComponent(reference)}/action`, plane),
+    {
+      method: "POST",
+      body: { action },
+      headers: session.action_token ? { [HOSTED_ACTION_HEADER]: session.action_token } : {},
+    },
+  );
 };

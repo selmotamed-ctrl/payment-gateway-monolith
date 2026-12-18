@@ -18,11 +18,17 @@ import {
 } from "@pg/ui";
 import PortalLayout from "@/layouts/portal";
 import LiveTransactionFeed from "@/components/LiveTransactionFeed";
-import { api, publicJson } from "@/utils/api";
+import { api, probeReadiness, type ReadinessProbe } from "@/utils/api";
 import { describeError } from "@/utils/errors";
 import { formatDateTime } from "@/utils/format";
 import { statusLabelKey } from "@/utils/labels";
-import type { HealthResponse, ProviderDescriptor, StatementRow, SummaryResponse, TransactionRow, WebhookDelivery } from "@/types/api";
+import {
+  formatLoopTick,
+  readinessDetail,
+  readinessLoopRows,
+  readinessStatus,
+} from "@/utils/readiness";
+import type { ProviderDescriptor, ReadyResponse, StatementRow, SummaryResponse, TransactionRow, WebhookDelivery } from "@/types/api";
 
 interface ReadinessCheck {
   key: string;
@@ -38,7 +44,8 @@ const DashboardPage = dc(() => {
   const providers = ref<ProviderDescriptor[]>([]);
   const deliveries = ref<WebhookDelivery[]>([]);
   const statements = ref<StatementRow[]>([]);
-  const health = ref<HealthResponse | null>(null);
+  const ready = ref<ReadyResponse | null>(null);
+  const readyProbe = ref<ReadinessProbe | null>(null);
   const accountsTotal = ref<number | null>(null);
   const plane = ref("");
   const storeMode = ref("");
@@ -61,16 +68,17 @@ const DashboardPage = dc(() => {
   const load = async () => {
     loading.value = true;
     error.value = "";
+    const readiness = await probeReadiness();
+    readyProbe.value = readiness;
+    ready.value = readiness.data;
     const results = await Promise.all([
-      timed(t("Service health"), () => publicJson<HealthResponse>("/health")),
       timed(t("Provider catalogue"), () => api<{ providers: ProviderDescriptor[]; plane: string; storeMode: string }>("/portal-api/providers")),
       timed(t("Transactions API"), () => api<SummaryResponse>("/portal-api/transactions/summary")),
       timed(t("Webhook queue"), () => api<{ deliveries: WebhookDelivery[] }>("/portal-api/webhooks")),
       timed(t("Accounts API"), () => api<{ accounts: unknown[]; total?: number }>("/portal-api/accounts?page=1&pageSize=1")),
       timed(t("Statements API"), () => api<{ statements: StatementRow[] }>("/portal-api/statements")),
     ]);
-    const [healthResult, providerResult, summaryResult, webhookResult, accountResult, statementResult] = results;
-    if (healthResult.ok && healthResult.value) health.value = healthResult.value;
+    const [providerResult, summaryResult, webhookResult, accountResult, statementResult] = results;
     if (providerResult.ok && providerResult.value) {
       providers.value = providerResult.value.providers ?? [];
       plane.value = providerResult.value.plane ?? "";
@@ -88,30 +96,38 @@ const DashboardPage = dc(() => {
         schemaVersion.value = "";
       }
     }
-    checks.value = results.map((result, index) => ({
-      key: `check-${index}`,
-      label: result.label,
-      ok: result.ok,
-      ms: result.ms,
-      detail: result.ok
-        ? index === 0 && healthResult.value
-          ? `${healthResult.value.service ?? "fake-rails-back"} · ${healthResult.value.status ?? "ok"}`
-          : index === 1
-            ? `${providerResult.value?.providers?.length ?? 0}`
-            : index === 2
-              ? `${summaryTotals().reduce((sum, row) => sum + Number(row.count), 0)}`
-              : index === 3
-                ? `${webhookResult.value?.deliveries?.length ?? 0}`
-                : index === 4
-                  ? `${accountResult.value?.total ?? 0}`
-                  : `${statementResult.value?.statements?.length ?? 0}`
-        : result.detail,
-    }));
+    const readinessCheck: ReadinessCheck = {
+      key: "readiness",
+      label: t("Service readiness"),
+      ok: readiness.ok,
+      ms: readiness.ms,
+      detail: readinessDetail(readiness),
+    };
+    checks.value = [
+      readinessCheck,
+      ...results.map((result, index) => ({
+        key: `check-${index + 1}`,
+        label: result.label,
+        ok: result.ok,
+        ms: result.ms,
+        detail: result.ok
+          ? index === 0
+            ? `${providerResult.value?.providers?.length ?? 0} ${t("providers")}`
+            : index === 1
+              ? `${summaryTotals().reduce((sum, row) => sum + Number(row.count), 0)} ${t("transactions")}`
+              : index === 2
+                ? `${webhookResult.value?.deliveries?.length ?? 0} ${t("deliveries")}`
+                : index === 3
+                  ? `${accountResult.value?.total ?? 0} ${t("accounts")}`
+                  : `${statementResult.value?.statements?.length ?? 0} ${t("statements")}`
+          : result.detail,
+      })),
+    ];
     if (!summaryResult.ok && !providerResult.ok) error.value = summaryResult.detail || t("Could not load dashboard data");
     loading.value = false;
   };
 
-  const summaryTotals = (): Array<{ status: string; count: number; amount: number }> => summary.value?.totals ?? [];
+  const summaryTotals = (): Array<{ status: string; count: number; amount: string }> => summary.value?.totals ?? [];
 
   const countFor = (statuses: string[]): number =>
     summaryTotals()
@@ -132,6 +148,8 @@ const DashboardPage = dc(() => {
 
   const okChecks = (): number => checks.value.filter((check) => check.ok).length;
   const overallOk = (): boolean => checks.value.length > 0 && checks.value.every((check) => check.ok);
+  const readinessText = (): string =>
+    readyProbe.value ? readinessDetail(readyProbe.value) : ready.value ? readinessDetail({ data: ready.value, status: 503 }) : "";
 
   const act = async (row: TransactionRow, action: string) => {
     acting.value = `${row.id}:${action}`;
@@ -178,6 +196,11 @@ const DashboardPage = dc(() => {
       />
       <div class="fr-page-section">
         {error.value ? <PgAlert tone="danger">{error.value}</PgAlert> : null}
+        {ready.value && !ready.value.ready ? (
+          <PgAlert tone="warning" title={t("Service not ready")} density="compact">
+            {readinessText()}
+          </PgAlert>
+        ) : null}
         <PgMetricStrip items={metrics()} loading={loading.value} ariaLabel={t("Tester console metrics")} />
         <PgRow>
           <PgCol cols={12} lg={7}>
@@ -318,16 +341,25 @@ const DashboardPage = dc(() => {
             <div class="fr-page-section">
               <PgCard title={t("Runtime & storage")}>
                 <PgDescriptionList
+                  columns={2}
                   items={[
-                    { label: t("Execution plane"), value: plane.value || "—", mono: true },
-                    { label: t("Store mode"), value: storeMode.value || "—", mono: true },
-                    { label: t("Schema version"), value: schemaVersion.value !== "" ? String(schemaVersion.value) : "—", mono: true },
-                    { label: t("Release"), value: health.value?.release || "—", mono: true },
-                    { label: t("Commit"), value: health.value?.commit || "—", mono: true },
+                    { label: t("Status"), value: readinessStatus(ready.value, readyProbe.value?.status), mono: true },
+                    { label: t("Ready"), value: ready.value ? (ready.value.ready ? t("Yes") : t("No")) : "—" },
+                    { label: t("Execution plane"), value: ready.value?.executionPlane || plane.value || "—", mono: true },
+                    { label: t("Store mode"), value: ready.value?.store?.mode || ready.value?.storeMode || storeMode.value || "—", mono: true },
+                    { label: t("Schema version"), value: String(ready.value?.store?.schemaVersion ?? ready.value?.schemaVersion ?? schemaVersion.value ?? "—"), mono: true },
+                    { label: t("Latest schema version"), value: String(ready.value?.store?.latestSchemaVersion ?? ready.value?.latestSchemaVersion ?? "—"), mono: true },
+                    { label: t("Provider auth required"), value: ready.value?.providerAuthRequired === true ? t("Yes") : ready.value?.providerAuthRequired === false ? t("No") : "—" },
+                    { label: t("Catalog"), value: [ready.value?.catalog?.engine, ready.value?.catalog?.migrationModel].filter(Boolean).join(" · ") || "—", mono: true },
                     { label: t("Accounts"), value: accountsTotal.value !== null ? String(accountsTotal.value) : "—" },
                     { label: t("Statements"), value: String(statements.value.length) },
-                    { label: t("Queued webhooks"), value: String(queuedDeliveries()) },
-                    { label: t("Failed webhooks"), value: String(failedDeliveries()) },
+                    { label: t("Queued webhooks"), value: String(ready.value?.queues?.webhooksQueued ?? queuedDeliveries()) },
+                    { label: t("Failed webhooks"), value: String(ready.value?.queues?.webhooksFailed ?? failedDeliveries()) },
+                    { label: t("Pending transactions"), value: String(ready.value?.queues?.pendingTransactions ?? "—") },
+                    ...readinessLoopRows(ready.value).map((row) => ({
+                      label: t(row.key),
+                      value: formatLoopTick(row),
+                    })),
                   ] as any}
                 />
               </PgCard>

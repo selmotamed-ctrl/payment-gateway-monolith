@@ -18,6 +18,7 @@ import {
   PgTextField,
   PgText,
   TableRowActions,
+  copyToClipboard,
   showToast,
   useLocale,
   type TableHeader,
@@ -27,6 +28,7 @@ import AppTable from "@/components/AppTable";
 import JsonBlock from "@/components/JsonBlock";
 import WebhookDialog from "@/components/WebhookDialog";
 import { api, withQuery } from "@/utils/api";
+import { describeDeliveryState } from "@/utils/deliveries";
 import { describeError } from "@/utils/errors";
 import {
   daysAgoIso,
@@ -117,6 +119,8 @@ const TransactionsPage = dc(() => {
   const actionBusy = ref("");
   const forcePhase = ref("SUBMIT");
   const forceMode = ref("TERMINAL_DECLINE_INSUFFICIENT_FUNDS");
+  const refundAmount = ref("");
+  let detailSeq = 0;
 
   const webhookOpen = ref(false);
   const webhookTransaction = ref<TransactionRow | null>(null);
@@ -171,15 +175,18 @@ const TransactionsPage = dc(() => {
   };
 
   const loadDetail = async (id: string) => {
+    const seq = ++detailSeq;
     detailLoading.value = true;
     detailError.value = "";
     try {
       const response = await api<TransactionDetail>(`/portal-api/transactions/${encodeURIComponent(id)}`);
+      if (seq !== detailSeq) return;
       detail.value = response;
     } catch (caught) {
+      if (seq !== detailSeq) return;
       detailError.value = describeError(caught, t);
     } finally {
-      detailLoading.value = false;
+      if (seq === detailSeq) detailLoading.value = false;
     }
   };
 
@@ -210,6 +217,7 @@ const TransactionsPage = dc(() => {
     helper.value = null;
     hostedError.value = "";
     detailError.value = "";
+    refundAmount.value = "";
     void loadDetail(row.id);
     if (tab === "hosted") {
       detail.value = { transaction: row, events: [], deliveries: [] };
@@ -232,6 +240,13 @@ const TransactionsPage = dc(() => {
   const runAction = async (action: string, extra: Record<string, unknown> = {}) => {
     const transaction = detail.value?.transaction;
     if (!transaction) return;
+    if (action === "REFUND" && refundAmount.value.trim()) {
+      const entered = refundAmount.value.trim();
+      if (!/^\d+(\.\d{1,4})?$/.test(entered) || Number(entered) <= 0) {
+        showToast({ tone: "danger", message: t("Enter a positive refund amount with at most 4 decimals") });
+        return;
+      }
+    }
     actionBusy.value = action;
     try {
       await api(`/portal-api/transactions/${encodeURIComponent(transaction.id)}/action`, {
@@ -239,6 +254,7 @@ const TransactionsPage = dc(() => {
         body: { action, ...extra },
       });
       showToast({ tone: "success", message: t("Transaction action applied") });
+      if (action === "REFUND") refundAmount.value = "";
       await loadDetail(transaction.id);
       await load();
     } catch (caught) {
@@ -287,8 +303,15 @@ const TransactionsPage = dc(() => {
   const sendNow = async (delivery: WebhookDelivery) => {
     actionBusy.value = delivery.id;
     try {
-      await api(`/portal-api/webhooks/${encodeURIComponent(delivery.id)}/send-now`, { method: "POST", body: {} });
-      showToast({ tone: "success", message: t("Delivery sent") });
+      const response = await api<{ delivery?: WebhookDelivery }>(
+        `/portal-api/webhooks/${encodeURIComponent(delivery.id)}/send-now`,
+        { method: "POST", body: {} },
+      );
+      const outcome = describeDeliveryState(response?.delivery ?? delivery);
+      showToast({
+        tone: outcome.tone,
+        message: outcome.detail ? `${t(outcome.key)}: ${outcome.detail}` : t(outcome.key),
+      });
       if (detail.value) await loadDetail(detail.value.transaction.id);
     } catch (caught) {
       showToast({ tone: "danger", message: describeError(caught, t) });
@@ -419,6 +442,20 @@ const TransactionsPage = dc(() => {
 
   const selected = (): TransactionRow | null => detail.value?.transaction ?? null;
   const openTransaction = (): boolean => isOpenStatus(detail.value?.transaction?.status);
+  const refundableTransaction = (): boolean => {
+    const status = String(detail.value?.transaction?.status ?? "").toUpperCase();
+    return ["PAID", "SUCCEEDED", "CAPTURED", "PARTIALLY_REFUNDED"].includes(status);
+  };
+  const fullyRefunded = (): boolean => String(detail.value?.transaction?.status ?? "").toUpperCase() === "REFUNDED";
+  const canSimulateAsync = (): boolean => Boolean(helper.value?.activeAttemptSecrets?.canSimulateMobilePushOrQrApproval);
+  const copyHostedLink = async (transaction: TransactionRow) => {
+    const link = `${window.location.origin}/hosted/redirect/${encodeURIComponent(transaction.id)}`;
+    const ok = await copyToClipboard(link);
+    showToast({
+      tone: ok ? "success" : "danger",
+      message: ok ? t("Hosted link copied") : t("Copy failed"),
+    });
+  };
 
   onMounted(() => {
     if (typeof route.query.gateway === "string") gatewayCode.value = route.query.gateway;
@@ -688,6 +725,12 @@ const TransactionsPage = dc(() => {
                         <PgButton variant="outlined" size="sm" loading={actionBusy.value === "APPROVE_LATE"} onClick={() => void runAction("APPROVE_LATE")}>
                           {t("Approve late")}
                         </PgButton>
+                        <PgButton variant="outlined" size="sm" prependIcon="mdi-check-circle-outline" loading={actionBusy.value === "CAPTURE"} onClick={() => void runAction("CAPTURE")}>
+                          {t("Capture")}
+                        </PgButton>
+                        <PgButton variant="outlined" size="sm" prependIcon="mdi-cancel" loading={actionBusy.value === "VOID"} onClick={() => void runAction("VOID")}>
+                          {t("Void")}
+                        </PgButton>
                         <PgButton variant="outlined-danger" size="sm" prependIcon="mdi-close-circle-outline" loading={actionBusy.value === "REJECT"} onClick={() => void runAction("REJECT")}>
                           {t("Reject")}
                         </PgButton>
@@ -695,6 +738,9 @@ const TransactionsPage = dc(() => {
                           {t("Cancel transaction")}
                         </PgButton>
                       </div>
+                      <PgAlert tone="info" density="compact">
+                        {t("Capture settles the held amount, Void releases the hold and marks the payment VOIDED, and Reject declines the payment.")}
+                      </PgAlert>
                       <PgDivider />
                       <div class="fr-field-grid fr-field-grid--tight">
                         <div class="pg-field-wrapper">
@@ -736,9 +782,50 @@ const TransactionsPage = dc(() => {
                         </div>
                       </div>
                     </div>
+                  ) : refundableTransaction() ? (
+                    <div class="fr-page-section">
+                      <PgAlert tone="info" density="compact">
+                        {t("This payment is captured or partially refunded. Refund the full remaining amount or enter a partial amount.")}
+                      </PgAlert>
+                      <div class="fr-field-grid fr-field-grid--tight">
+                        <div class="pg-field-wrapper">
+                          <label>{t("Refund amount")}</label>
+                          <PgTextField
+                            aria-label={t("Refund amount")}
+                            density="compact"
+                            variant="outlined"
+                            hideDetails
+                            clearable
+                            inputmode="decimal"
+                            placeholder={t("Leave empty for full remaining amount")}
+                            modelValue={refundAmount.value}
+                            onUpdate:modelValue={(value: string) => {
+                              refundAmount.value = value ?? "";
+                            }}
+                          />
+                        </div>
+                        <div class="pg-field-wrapper">
+                          <label>{t("Refund")}</label>
+                          <PgButton
+                            variant="outlined-warning"
+                            size="sm"
+                            prependIcon="mdi-restore"
+                            loading={actionBusy.value === "REFUND"}
+                            onClick={() => void runAction("REFUND", refundAmount.value.trim() ? { amount: refundAmount.value.trim() } : {})}
+                          >
+                            {t("Refund")}
+                          </PgButton>
+                        </div>
+                      </div>
+                      <PgText type="caption" muted>
+                        {`${t("Settled amount")}: ${detail.value.transaction.settled_amount_lyd ?? detail.value.transaction.normalized_amount_lyd} ${detail.value.transaction.currency}`}
+                      </PgText>
+                    </div>
                   ) : (
                     <PgAlert tone="info" density="compact">
-                      {`${t("Terminal state")}: ${statusText(detail.value.transaction.status)}. ${t("Only inquiry and webhook tests are available.")}`}
+                      {fullyRefunded()
+                        ? t("This transaction has been fully refunded; no further state actions are available.")
+                        : `${t("Terminal state")}: ${statusText(detail.value.transaction.status)}. ${t("Only inquiry and webhook tests are available.")}`}
                     </PgAlert>
                   )}
                 </PgCard>
@@ -905,12 +992,7 @@ const TransactionsPage = dc(() => {
                           size="sm"
                           variant="text"
                           prependIcon="mdi-content-copy"
-                          onClick={() => {
-                            void navigator.clipboard?.writeText(
-                              `${window.location.origin}/hosted/redirect/${encodeURIComponent(hostedSession.value!.transaction.id)}`,
-                            );
-                            showToast({ tone: "success", message: t("Hosted link copied") });
-                          }}
+                          onClick={() => void copyHostedLink(hostedSession.value!.transaction)}
                         >
                           {t("Copy hosted link")}
                         </PgButton>
@@ -954,25 +1036,51 @@ const TransactionsPage = dc(() => {
                         </div>
                       ) : null}
                       <div class="fr-pill-row">
-                        <PgButton size="sm" variant="primary" loading={actionBusy.value === "APPROVE_PUSH_OR_QR"} onClick={() => void simulate("APPROVE_PUSH_OR_QR")}>
+                        <PgButton
+                          size="sm"
+                          variant="primary"
+                          disabled={!canSimulateAsync() || Boolean(actionBusy.value)}
+                          loading={actionBusy.value === "APPROVE_PUSH_OR_QR"}
+                          onClick={() => void simulate("APPROVE_PUSH_OR_QR")}
+                        >
                           {t("Approve push or QR")}
                         </PgButton>
-                        <PgButton size="sm" variant="outlined-danger" loading={actionBusy.value === "DECLINE_PUSH_OR_QR"} onClick={() => void simulate("DECLINE_PUSH_OR_QR")}>
+                        <PgButton
+                          size="sm"
+                          variant="outlined-danger"
+                          disabled={!canSimulateAsync() || Boolean(actionBusy.value)}
+                          loading={actionBusy.value === "DECLINE_PUSH_OR_QR"}
+                          onClick={() => void simulate("DECLINE_PUSH_OR_QR")}
+                        >
                           {t("Decline push or QR")}
                         </PgButton>
-                        <PgButton size="sm" variant="outlined" loading={actionBusy.value === "APPROVE_WITH_VARIANCE"} onClick={() => void simulate("APPROVE_WITH_VARIANCE")}>
+                        <PgButton
+                          size="sm"
+                          variant="outlined"
+                          disabled={!canSimulateAsync() || Boolean(actionBusy.value)}
+                          loading={actionBusy.value === "APPROVE_WITH_VARIANCE"}
+                          onClick={() => void simulate("APPROVE_WITH_VARIANCE")}
+                        >
                           {t("Approve with variance")}
                         </PgButton>
-                        <PgButton size="sm" variant="outlined" loading={actionBusy.value === "FIRE_WEBHOOK_NOW"} onClick={() => void simulate("FIRE_WEBHOOK_NOW")}>
+                        <PgButton size="sm" variant="outlined" disabled={Boolean(actionBusy.value)} loading={actionBusy.value === "FIRE_WEBHOOK_NOW"} onClick={() => void simulate("FIRE_WEBHOOK_NOW")}>
                           {t("Fire webhook now")}
                         </PgButton>
-                        <PgButton size="sm" variant="outlined" loading={actionBusy.value === "REPLAY_DUPLICATE_WEBHOOK"} onClick={() => void simulate("REPLAY_DUPLICATE_WEBHOOK")}>
+                        <PgButton size="sm" variant="outlined" disabled={Boolean(actionBusy.value)} loading={actionBusy.value === "REPLAY_DUPLICATE_WEBHOOK"} onClick={() => void simulate("REPLAY_DUPLICATE_WEBHOOK")}>
                           {t("Replay duplicate webhook")}
                         </PgButton>
-                        <PgButton size="sm" variant="outlined-warning" loading={actionBusy.value === "FIRE_TAMPERED_WEBHOOK"} onClick={() => void simulate("FIRE_TAMPERED_WEBHOOK")}>
+                        <PgButton size="sm" variant="outlined-warning" disabled={Boolean(actionBusy.value)} loading={actionBusy.value === "FIRE_TAMPERED_WEBHOOK"} onClick={() => void simulate("FIRE_TAMPERED_WEBHOOK")}>
                           {t("Fire tampered webhook")}
                         </PgButton>
                       </div>
+                      {!canSimulateAsync() ? (
+                        <PgAlert tone="info" density="compact">
+                          {t("QR and push approval simulation is available only for open async collection modes; webhook-only actions remain available.")}
+                        </PgAlert>
+                      ) : null}
+                      <PgText type="caption" muted>
+                        {t("Fire webhook now only dispatches a webhook and does not change the transaction status or capture funds.")}
+                      </PgText>
                     </div>
                   ) : (
                     <PgText muted>{t("No active attempt secrets for this reference.")}</PgText>

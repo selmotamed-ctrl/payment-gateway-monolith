@@ -8,7 +8,7 @@
 //! | Outbox topic | Webhook event |
 //! | :--- | :--- |
 //! | `attempt.transitioned` (payload `event == "created"`) | `payment.initiated` |
-//! | `attempt.transitioned` (payload `event == "terminal"`) | `payment.succeeded` / `payment.failed` / `payment.expired` / `payment.refunded` |
+//! | `attempt.transitioned` (payload `event == "terminal"`) | `payment.succeeded` / `payment.failed` / `payment.expired` / `payment.refunded` (`PARTIALLY_REFUNDED` maps to `payment.refunded`; `DISPUTED` is reported through `dispute.opened`, not a payment event) |
 //! | `payment.authorized` / `payment.captured` / `payment.refunded` | the same name |
 //! | `link.created` / `link.cancelled` / `link.expired` | the same name |
 //! | `dispute.opened` / `dispute.closed` | the same name |
@@ -90,7 +90,12 @@ pub fn attempt_status_event(status: &str) -> Option<&'static str> {
         "SUCCEEDED" => Some("payment.succeeded"),
         "FAILED" => Some("payment.failed"),
         "EXPIRED" => Some("payment.expired"),
-        "REFUNDED" => Some("payment.refunded"),
+        // A partial refund moves captured money back to the payer and is a refunded payment event;
+        // a later full refund emits a second `payment.refunded` with the REFUNDED status.
+        "REFUNDED" | "PARTIALLY_REFUNDED" => Some("payment.refunded"),
+        // A dispute is communicated by `dispute.opened` / `dispute.closed` (merchant-level events),
+        // not by mislabelling the attempt as refunded or failed.
+        "DISPUTED" => None,
         _ => None,
     }
 }
@@ -628,6 +633,7 @@ mod tests {
             ("FAILED", "payment.failed"),
             ("EXPIRED", "payment.expired"),
             ("REFUNDED", "payment.refunded"),
+            ("PARTIALLY_REFUNDED", "payment.refunded"),
         ] {
             let payload = json!({"event": "terminal", "status": status});
             assert_eq!(
@@ -651,6 +657,15 @@ mod tests {
             "a terminal row is never a creation transition"
         );
         assert_eq!(webhook_event_type_of("outbox.created", &json!({})), None);
+        // Disputes have their own merchant-level events; a DISPUTED attempt transition is not
+        // translated into a fake payment.refunded/payment.failed webhook.
+        assert_eq!(
+            webhook_event_type_of(
+                "attempt.transitioned",
+                &json!({"event": "terminal", "status": "DISPUTED"})
+            ),
+            None
+        );
     }
 
     #[test]

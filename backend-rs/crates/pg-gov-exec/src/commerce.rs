@@ -566,6 +566,33 @@ async fn execute_merchant_lifecycle(
     .execute(&mut *connection)
     .await?;
 
+    if matches!(
+        kind,
+        "SUSPEND" | "SUSPEND_EMERGENCY" | "CLOSE" | "REINSTATE"
+    ) {
+        // Suspension/closure terminates every merchant user's interactive sessions and refresh
+        // families in the same transaction as the status change. Reinstatement does not remove
+        // the cutoff, so old tokens never revive after the merchant is active again.
+        sqlx::query(
+            "UPDATE users SET sessions_invalid_before = $2, updated_at = $3
+              WHERE merchant_id = $1::uuid
+                AND (sessions_invalid_before IS NULL OR sessions_invalid_before < $2)",
+        )
+        .bind(merchant_id)
+        .bind(now)
+        .bind(now.naive_utc())
+        .execute(&mut *connection)
+        .await?;
+        sqlx::query(
+            "UPDATE refresh_token_families SET revoked = TRUE, updated_at = $2
+              WHERE revoked = FALSE
+                AND user_id IN (SELECT id FROM users WHERE merchant_id = $1::uuid)",
+        )
+        .bind(merchant_id)
+        .bind(now.naive_utc())
+        .execute(&mut *connection)
+        .await?;
+    }
     if kind == "CLOSE" {
         // Closing ends the merchant's API access in the same transaction as the status change.
         sqlx::query(
@@ -1749,6 +1776,22 @@ async fn execute_user(
         builder.push_bind(user_id);
         builder.build().execute(&mut *connection).await?;
     }
+    // Any executed USER approval changes access/status/mfa/maker-checker: cut off existing
+    // access sessions at this instant and revoke every refresh family of the user so a new
+    // login is required under the new access state.
+    sqlx::query("UPDATE users SET sessions_invalid_before = $2 WHERE id = $1::uuid")
+        .bind(user_id)
+        .bind(input.now)
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query(
+        "UPDATE refresh_token_families SET revoked = TRUE, updated_at = $2
+          WHERE user_id = $1::uuid AND revoked = FALSE",
+    )
+    .bind(user_id)
+    .bind(input.now.naive_utc())
+    .execute(&mut *connection)
+    .await?;
     if has_rbac {
         crate::access_roles::materialize_user(connection, user_id, input.now).await?;
         let new_role_ids: Vec<String> = crate::access_roles::assigned_role_ids(connection, user_id)

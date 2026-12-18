@@ -10,7 +10,7 @@ import {
   useLocale,
 } from "@pg/ui";
 import HostedLayout from "@/layouts/hosted";
-import { api, HOSTED_ACTION_HEADER } from "@/utils/api";
+import { api, HOSTED_ACTION_HEADER, withQuery } from "@/utils/api";
 import { describeError } from "@/utils/errors";
 import { isSafeRedirectUrl } from "@/utils/security";
 
@@ -38,9 +38,19 @@ const HostedRedirectPage = dc(() => {
   const error = ref("");
   const busy = ref(false);
 
+  const hostedPlaneQuery = (): Record<string, string | undefined> => {
+    const plane = route.query.plane ?? route.query.executionPlane ?? route.query.execution_plane;
+    return { plane: typeof plane === "string" && plane.trim() ? plane.trim() : undefined };
+  };
+
   const load = async () => {
     try {
-      session.value = await api<HostedSession>(`/portal-api/hosted/session/${encodeURIComponent(String(route.params.sessionId))}`);
+      session.value = await api<HostedSession>(
+        withQuery(
+          `/portal-api/hosted/session/${encodeURIComponent(String(route.params.sessionId))}`,
+          hostedPlaneQuery(),
+        ),
+      );
     } catch (caught) {
       error.value = describeError(caught, t) || t("Session not found");
     }
@@ -51,7 +61,10 @@ const HostedRedirectPage = dc(() => {
     error.value = "";
     try {
       const result = await api<{ redirect_url: string }>(
-        `/portal-api/hosted/session/${encodeURIComponent(String(route.params.sessionId))}/action`,
+        withQuery(
+          `/portal-api/hosted/session/${encodeURIComponent(String(route.params.sessionId))}/action`,
+          hostedPlaneQuery(),
+        ),
         {
           method: "POST",
           body: { action },

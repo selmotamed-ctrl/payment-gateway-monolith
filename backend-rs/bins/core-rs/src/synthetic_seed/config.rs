@@ -7,7 +7,8 @@
 //! * the options are a value object ([`SyntheticSeedOptions`]) instead of reading `process.env`
 //!   inside the generators, so tests and the CLI build the same configuration;
 //! * [`SyntheticSeedOptions::from_env`] owns every variable name (`SYNTHETIC_*`, `FAKE_RAILS_*`,
-//!   `IS_TEST_SERVER`, `NODE_ENV`) and keeps the TypeScript precedence;
+//!   `TESTING_SERVER`, `DEPLOYMENT_ENV`, `EXECUTION_PLANE`, `NODE_ENV`) and keeps the shared
+//!   provider-policy semantics;
 //! * an unknown profile is a typed error, never a silent `STANDARD` (the 2026-11-04 fix).
 
 use std::collections::BTreeMap;
@@ -209,21 +210,41 @@ impl SyntheticSeedConfig {
 
 /// Environment values the safety gate reads. Explicit so a test (or the deploy CLI) can pass them
 /// without touching the process environment.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SafetyConfig {
-    pub is_test_server: bool,
+    /// Canonical non-production testing-server designation (`TESTING_SERVER`).
+    pub testing_server: bool,
     pub fake_rails_enabled: bool,
     pub fake_rails_public_base_url: Option<String>,
     pub node_env_production: bool,
-    pub fake_rails_allow_in_production: bool,
+    /// Deployment profile (`DEPLOYMENT_ENV` / `ENVIRONMENT`; inferred from `NODE_ENV` when absent).
+    pub deployment_environment: pg_provider_policy::DeploymentEnvironment,
+    /// Execution plane (`EXECUTION_PLANE`, default `LIVE`).
+    pub execution_plane: pg_provider_policy::ExecutionPlane,
     pub fake_rails_allowed_hosts: Vec<String>,
     pub fake_rails_seeder_token: Option<String>,
     /// Layer 5: perform the live `POST /portal-api/internal/seeder-handshake`.
     pub live_handshake: bool,
 }
 
+impl Default for SafetyConfig {
+    fn default() -> Self {
+        Self {
+            testing_server: false,
+            fake_rails_enabled: false,
+            fake_rails_public_base_url: None,
+            node_env_production: false,
+            deployment_environment: pg_provider_policy::DeploymentEnvironment::Development,
+            execution_plane: pg_provider_policy::ExecutionPlane::Live,
+            fake_rails_allowed_hosts: Vec::new(),
+            fake_rails_seeder_token: None,
+            live_handshake: false,
+        }
+    }
+}
+
 impl SafetyConfig {
-    /// Reads the TypeScript environment variables.
+    /// Reads the environment variables with the shared testing-server policy semantics.
     #[must_use]
     pub fn from_env() -> Self {
         Self::from_lookup(|key| std::env::var(key).ok())
@@ -239,13 +260,39 @@ impl SafetyConfig {
         F: Fn(&str) -> Option<String>,
     {
         let env = |key: &str| lookup(key).filter(|value| !value.is_empty());
+        let truthy = |value: Option<String>| {
+            matches!(
+                value.map(|raw| raw.trim().to_ascii_lowercase()).as_deref(),
+                Some("1" | "true" | "yes" | "on")
+            )
+        };
+        let node_env_production = env("NODE_ENV").as_deref() == Some("production");
+        let deployment_environment = env("DEPLOYMENT_ENV")
+            .or_else(|| env("ENVIRONMENT"))
+            .and_then(|raw| pg_provider_policy::DeploymentEnvironment::parse(&raw))
+            .unwrap_or(if node_env_production {
+                pg_provider_policy::DeploymentEnvironment::Production
+            } else {
+                pg_provider_policy::DeploymentEnvironment::Development
+            });
+        let execution_plane = env("EXECUTION_PLANE")
+            .and_then(|raw| pg_provider_policy::ExecutionPlane::parse(&raw))
+            .unwrap_or(pg_provider_policy::ExecutionPlane::Live);
+        let canonical = env("TESTING_SERVER").map(|value| truthy(Some(value)));
+        let legacy = truthy(env("IS_TEST_SERVER"));
+        // Canonical TESTING_SERVER wins when present. The legacy alias is only honoured outside
+        // production, and never unlocks production.
+        let testing_server = match canonical {
+            Some(value) => value,
+            None => legacy && !deployment_environment.is_production(),
+        };
         Self {
-            is_test_server: env("IS_TEST_SERVER").as_deref() == Some("true"),
-            fake_rails_enabled: env("FAKE_RAILS_ENABLED").as_deref() == Some("true"),
+            testing_server,
+            fake_rails_enabled: truthy(env("FAKE_RAILS_ENABLED")),
             fake_rails_public_base_url: env("FAKE_RAILS_PUBLIC_BASE_URL"),
-            node_env_production: env("NODE_ENV").as_deref() == Some("production"),
-            fake_rails_allow_in_production: env("FAKE_RAILS_ALLOW_IN_PRODUCTION").as_deref()
-                == Some("true"),
+            node_env_production,
+            deployment_environment,
+            execution_plane,
             fake_rails_allowed_hosts: env("FAKE_RAILS_ALLOWED_HOSTS")
                 .unwrap_or_default()
                 .split(',')
@@ -277,7 +324,7 @@ pub struct SyntheticSeedOptions {
     /// Store the derived sensitive columns as plain text instead of Vault ciphertext.
     ///
     /// Development/test only: the CLI refuses it when `NODE_ENV=production`, and the safety gate
-    /// still requires `IS_TEST_SERVER=true`. The TypeScript seeder has no such switch; it exists so
+    /// still requires `TESTING_SERVER=true` on a non-production deployment. The TypeScript seeder has no such switch; it exists so
     /// a lab run without a Vault key can still populate the ledger and exercise the audit.
     pub plaintext: bool,
     /// Delete the completed-run marker for `seed_key` before the skip check.

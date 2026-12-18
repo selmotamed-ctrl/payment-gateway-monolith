@@ -696,6 +696,14 @@ pub fn auto_approval_delays(db: &Db) -> ApiResult<HashMap<String, f64>> {
         .collect())
 }
 
+/// Returns a cached rail scenario without touching the database.
+#[must_use]
+pub fn peek_scenario_cached_in_plane(db: &Db, code: &str, plane: &str) -> Option<Arc<Scenario>> {
+    let canonical = canonical_rail_code(code);
+    let cache_key = scenario_cache_key(plane, &canonical);
+    db.cached_scenario(&cache_key)
+}
+
 /// Reads one rail scenario for a plane into the in-memory `Arc<Scenario>` cache.
 pub fn get_scenario_cached_in_plane(db: &Db, code: &str, plane: &str) -> ApiResult<Arc<Scenario>> {
     let canonical = canonical_rail_code(code);

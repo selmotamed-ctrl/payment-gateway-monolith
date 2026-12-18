@@ -1720,6 +1720,7 @@ async fn password_reset(state: &AppState, body: Option<Value>) -> Result<Value, 
         Utc::now(),
     )
     .await?;
+    state.auth.publish_user_context(user_id, Utc::now()).await;
     let actor = actor_for_user(user_id, "GATEWAY_ADMIN", None);
     audit_standalone(
         state,
@@ -1751,7 +1752,15 @@ fn logout_handler<'a>(
                 ),
             );
         };
-        match crate::auth::revoke_principal_session(&state.auth, principal, Utc::now()).await {
+        let token = crate::auth::bearer_token(request.headers());
+        match crate::auth::revoke_principal_session_with_token(
+            &state.auth,
+            principal,
+            token.as_deref(),
+            Utc::now(),
+        )
+        .await
+        {
             Ok(()) => json_response(ntex::http::StatusCode::OK, &json!({ "revoked": true })),
             Err(error) => http::error_response(request, error),
         }
@@ -1845,6 +1854,15 @@ async fn change_password(
     .execute(&mut *conn)
     .await
     .map_err(crate::routes::common::database_error)?;
+    sqlx::query(
+        "UPDATE refresh_token_families SET revoked = TRUE, updated_at = $2
+          WHERE user_id = $1 AND revoked = FALSE",
+    )
+    .bind(user.id)
+    .bind(now.naive_utc())
+    .execute(&mut *conn)
+    .await
+    .map_err(crate::routes::common::database_error)?;
     let _ = crate::routes::merchant::auth_writes::queue_password_changed_notice(
         &mut conn,
         &state.pools.main,
@@ -1854,6 +1872,7 @@ async fn change_password(
     )
     .await;
     drop(conn);
+    state.auth.publish_user_context(user.id, now).await;
 
     audit_standalone(
         state,
@@ -2634,9 +2653,16 @@ async fn apply_user_update(
     user: &AuthUser,
     body: &UserPatchBody,
 ) -> Result<(String, String), ApiError> {
+    let now = Utc::now();
+    let security_change = body.authorities_map.is_some()
+        || body.role.is_some()
+        || body.status.is_some()
+        || body.is_maker.is_some()
+        || body.is_checker.is_some()
+        || body.mfa_required.is_some();
     let mut builder: sqlx::QueryBuilder<sqlx::Postgres> =
         sqlx::QueryBuilder::new("UPDATE users SET updated_at = ");
-    builder.push_bind(Utc::now().naive_utc());
+    builder.push_bind(now.naive_utc());
     if let Some(authorities) = &body.authorities_map {
         builder.push(", authorities_map = ");
         builder.push_bind(json!(authorities));
@@ -2663,6 +2689,10 @@ async fn apply_user_update(
         builder.push(", mfa_required = ");
         builder.push_bind(mfa_required);
     }
+    if security_change {
+        builder.push(", sessions_invalid_before = ");
+        builder.push_bind(now);
+    }
     builder.push(" WHERE id = ");
     builder.push_bind(user.id);
     builder.push(" RETURNING status::text AS status, role::text AS role");
@@ -2671,6 +2701,19 @@ async fn apply_user_update(
         .fetch_one(&state.pools.main)
         .await
         .map_err(crate::routes::common::database_error)?;
+    if security_change {
+        sqlx::query(
+            "UPDATE refresh_token_families SET revoked = TRUE, updated_at = $2
+              WHERE user_id = $1 AND revoked = FALSE",
+        )
+        .bind(user.id)
+        .bind(now.naive_utc())
+        .execute(&state.pools.main)
+        .await
+        .map_err(crate::routes::common::database_error)?;
+        crate::security::mfa::invalidate_mfa_required(user.id);
+        state.auth.publish_user_context(user.id, now).await;
+    }
     Ok((
         row.try_get("status")
             .map_err(crate::routes::common::database_error)?,

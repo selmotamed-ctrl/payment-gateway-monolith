@@ -202,11 +202,20 @@ pub async fn materialize_user(
             "UPDATE users
                 SET authorities_map = $2::jsonb,
                     sessions_invalid_before = $3,
-                    updated_at = $3
+                    updated_at = $4
               WHERE id = $1::uuid",
         )
         .bind(user_id)
         .bind(json!(effective))
+        .bind(now)
+        .bind(now.naive_utc())
+        .execute(&mut *connection)
+        .await?;
+        sqlx::query(
+            "UPDATE refresh_token_families SET revoked = TRUE, updated_at = $2
+              WHERE user_id = $1::uuid AND revoked = FALSE",
+        )
+        .bind(user_id)
         .bind(now.naive_utc())
         .execute(&mut *connection)
         .await?;

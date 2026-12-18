@@ -1,6 +1,6 @@
 # Single-host test-server deployment (102.203.203.96)
 
-Status: deployment runbook last verified on 2026-12-09 (`v0.1.0-831dcebc`, then schema 48 / 73 migrations); documentation updated 2026-12-17 for the provider redesign (current tree: schema 51 / 80 migrations, mandatory Fake Rails + Sandbox, explicit provider classification and testing-server attestation). This is a **test** environment and is not production-safe.
+Status: deployment runbook last verified on 2026-12-09 (`v0.1.0-831dcebc`, then schema 48 / 73 migrations); documentation updated 2026-12-17 for the provider redesign (current tree: schema 53 / 82 migrations, mandatory Fake Rails + Sandbox, explicit provider classification and testing-server attestation, and object-vault execution-plane isolation). This is a **test** environment and is not production-safe.
 
 The stack is deployed by `pgctl up` from one `.env` document; the old PM2/`pg-local-stack`
 layout is retired. The current host runs every tier, including the parallel Sandbox plane.
@@ -14,16 +14,14 @@ layout is retired. The current host runs every tier, including the parallel Sand
 | Core (Live) | `pg-core-back` (`core-rs`, mTLS) | `102.203.203.96:4000` |
 | Core (Sandbox) | `pg-core-sandbox` (`core-rs`, mTLS, `EXECUTION_PLANE=SANDBOX`) | `102.203.203.96:4005` |
 | Edges | `pg-admin-back`, `pg-merchant-back`, `pg-checkout-back` | `:4101`, `:4102`, `:4103` |
-| Fake Rails | `pg-fake-rails-back` + tester portal (mandatory; provider auth/credentials, plane namespace) | `127.0.0.1:4104`, public `http://102.203.203.96:8444` (test-only HTTP; production requires HTTPS/TLS) |
+| Fake Rails | `pg-fake-rails-back` + tester portal (mandatory; dedicated PostgreSQL 18 database `payment_gateway_fake_rails`, role `gw_fake_rails`, provider auth/credentials, plane namespace) | `127.0.0.1:4104`, public `http://102.203.203.96:8444` (test-only HTTP; production requires HTTPS/TLS) |
 | Backup | `pg-backup-daemon` (pg-native, mTLS) | `:4090` |
-| Object vault | `pg-object-storage-daemon` (pgos1, mTLS, shared by Live/Sandbox) | `:4095` |
+| Object vault | `pg-object-storage-daemon` (mTLS; one daemon with physically separate `live` and `sandbox` stores, `pgos2` plane-bound envelopes) | `:4095` |
 | Portals | static SPA builds served by nginx | `https://admin-pg-dev.duckdns.org`, `https://merchant-pg-dev.duckdns.org`, `https://checkout-pg-dev.duckdns.org` |
 | UAT Studio | Bun server + SQLite + mail sink | `127.0.0.1:5299`, public `https://uat-pg-dev.duckdns.org` |
 | Mail sink | `scripts/local-mail-sink.py` | `127.0.0.1:1025` SMTP, `127.0.0.1:1080` inbox / UAT `/mail/` |
 
-The Live and Sandbox cores share the Fake Rails emulator (plane-namespaced rows in one SQLite store) and the encrypted object vault. The
-vault's destructive orphan sweep is disabled on both cores (`OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED=false`)
-because the two control planes have separate `storage_objects` tables.
+The Live and Sandbox cores share the Fake Rails emulator and the mTLS object-storage daemon, but each plane has a physically separate vault store (`<vault-root>/live` and `<vault-root>/sandbox`) addressed via `/v1/planes/{LIVE|SANDBOX}/...`. New blobs use `pgos2` with the plane bound in the AAD and a plane-derived KEK (HKDF-SHA256); backup manifests, escrows and restore drills are also per plane. Fake Rails keeps its own dedicated PostgreSQL 18 database and role (`payment_gateway_fake_rails` / `gw_fake_rails`, `FAKE_RAILS_STORE=postgres`) with provider authentication required, not an embedded SQLite file. The plane-scoped destructive orphan sweep is enabled on both cores (`OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED=true`), and the deploy renders `OBJECT_STORAGE_PLANES=LIVE,SANDBOX` and `OBJECT_STORAGE_CLIENT_PLANES` for the daemon; the backup daemon runs with `OBJECT_STORAGE_BACKUP_PLANES=LIVE,SANDBOX`.
 
 PostgreSQL is deliberately tuned for the 4 GiB host: `shared_buffers=1GB`,
 `effective_cache_size=3GB`, `work_mem=8MB`, `maintenance_work_mem=256MB`,
@@ -65,7 +63,15 @@ PG_WORK_MEM_MB=8
 
 `deploy/.pgctl-state/pg-testserver/` holds the generated secrets (`secrets.env`, `secrets.age`),
 the internal PKI, checkpoints and the compiled plan. Losing it invalidates the DB passwords,
-the object-storage KEK and the internal CA.
+the object-storage KEK and the internal CA. The Fake Rails store is configured with
+`FAKE_RAILS_STORE=postgres` (default), `FAKE_RAILS_DB_NAME=payment_gateway_fake_rails`,
+`FAKE_RAILS_DB_USER=gw_fake_rails`, its own database password secret, and
+`FAKE_RAILS_REQUIRE_PROVIDER_AUTH=true` plus provider API key/secret references; `pgctl` provisions
+the database/role, constructs `FAKE_RAILS_DATABASE_URL`, and delivers the credentials to the
+Fake Rails unit through systemd `LoadCredential`. Testing-server attestations bind the deployment
+name, environment and `TESTING_SERVER_CONFIG_FINGERPRINT`; rotation may overlap public keys via
+`TESTING_SERVER_ATTESTATION_PUBKEYS` and `TESTING_SERVER_ATTESTATION_KEY_IDS`, and core health
+re-checks expiry continuously.
 
 ## Fresh deploy
 
@@ -129,7 +135,7 @@ Rules and expectations:
 ## Sandbox plane
 
 - `payment_gateway_sandbox` is owned by `gw_core_user` and stamped
-  `system_execution_plane.plane = SANDBOX`; it carries the current migration history (80 migrations/schema 51 on the current tree; the live host was last deployed at schema 48/73) and the same reference catalog as Live, plus Sandbox provider classifications when `seed sandbox-providers` has run.
+  `system_execution_plane.plane = SANDBOX`; it carries the current migration history (82 migrations/schema 53 on the current tree; the live host was last deployed at schema 48/73) and the same reference catalog as Live, plus Sandbox provider classifications when `seed sandbox-providers` has run.
 - `pg-core-sandbox` runs on `:4005` with the KMS/object-vault and scoped Fake Rails control/seeder credentials; the Live core receives no Fake Rails environment/credentials. Fake Rails and the Sandbox core are mandatory services in the deploy plan (`MANDATORY_SERVICE_MISSING` refusal otherwise); `testing_server`/`allow_official_sandbox_on_live` and the Ed25519 attestation are non-production controls (production refuses them).
 - The admin, merchant and checkout edges receive
   `SANDBOX_CORE_BACK_URLS=https://102.203.203.96:4005`; the checkout edge routes `sbx_` links to
@@ -229,4 +235,4 @@ the status to `ACTIVE` in the access form, then approve the resulting request as
 - The Sandbox “sync from Live” UI is a reference-data synchronization path; the deploy keeps the
   sandbox catalog fresh, but operator-customised Live reference data is not automatically copied.
 
-- 2026-12-17 — runbook updated for mandatory Fake Rails/Sandbox, provider classification/testing-server policy, schema 51/80 migrations and the wired Sandbox provider seed stage (`pgctl up` and local launchers run `seed sandbox-providers` on the Sandbox database).
+- 2026-12-17 — runbook updated for mandatory Fake Rails/Sandbox, provider classification/testing-server policy, schema 53/82 migrations, the dedicated Fake Rails PostgreSQL store (`FAKE_RAILS_STORE=postgres`, `FAKE_RAILS_DB_*`, provider auth), attestation fingerprint/rotation fields, object-vault plane isolation (`pgos2`, `/root/{live,sandbox}`, per-plane backup manifests/escrows and KEKs) and the wired Sandbox provider seed stage (`pgctl up` and local launchers run `seed sandbox-providers` on the Sandbox database after Fake Rails is ready).

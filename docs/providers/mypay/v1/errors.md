@@ -61,6 +61,9 @@ Provider errors use a stable envelope with a machine-readable code, a human-read
 | `RATE_LIMITED` | 429 | Yes | RATE_LIMITED | TRANSIENT | Provider or emulator rate limit exceeded. |
 | `GATEWAY_FAULT` | 503 | Yes | GATEWAY_FAULT | GATEWAY_FAULT | Simulated upstream gateway fault/outage. |
 | `TIMEOUT` | 504 | Yes | GATEWAY_FAULT | GATEWAY_FAULT | Simulated upstream timeout/hang. |
+| `IDEMPOTENCY_IN_PROGRESS` | 409 | Yes | IDEMPOTENCY_IN_PROGRESS | IDEMPOTENCY | A request with this Idempotency-Key is still in progress; retry after it completes. |
+| `OTP_REQUIRED` | 400 | No | VALIDATION | VALIDATION | An OTP is required to confirm this OTP-pull or hybrid transaction. |
+| `INVALID_WINDOW` | 400 | No | VALIDATION | VALIDATION | Statement from/to window is malformed or from is after to. |
 
 ## Per-endpoint error maps
 
@@ -69,7 +72,7 @@ Provider errors use a stable envelope with a machine-readable code, a human-read
 | `credential_check` | `UNAUTHENTICATED`, `FORBIDDEN_CREDENTIAL`, `RATE_LIMITED`, `GATEWAY_FAULT`, `TIMEOUT` |
 | `token_endpoint` | `INVALID_REQUEST`, `UNAUTHENTICATED`, `RATE_LIMITED`, `GATEWAY_FAULT`, `TIMEOUT` |
 | `initiate` | `INVALID_REQUEST`, `AMOUNT_INVALID`, `UNSUPPORTED_CURRENCY`, `UNAUTHENTICATED`, `FORBIDDEN_CREDENTIAL`, `INSUFFICIENT_FUNDS`, `LIMIT_EXCEEDED`, `ACCOUNT_FROZEN`, `ACCOUNT_EXPIRED`, `ACCOUNT_BLOCKED`, `WEBHOOK_URL_NOT_ALLOWED`, `RATE_LIMITED`, `GATEWAY_FAULT`, `TIMEOUT` |
-| `submit` | `INVALID_REQUEST`, `UNAUTHENTICATED`, `UNKNOWN_REFERENCE`, `INVALID_OTP`, `WRONG_OTP`, `OTP_ATTEMPTS_EXCEEDED`, `INVALID_STATE`, `GATEWAY_FAULT`, `TIMEOUT` |
+| `submit` | `INVALID_REQUEST`, `UNAUTHENTICATED`, `UNKNOWN_REFERENCE`, `INVALID_OTP`, `WRONG_OTP`, `OTP_ATTEMPTS_EXCEEDED`, `INVALID_STATE`, `GATEWAY_FAULT`, `TIMEOUT`, `OTP_REQUIRED` |
 | `verify` | `INVALID_REQUEST`, `UNAUTHENTICATED`, `UNKNOWN_REFERENCE`, `RATE_LIMITED`, `GATEWAY_FAULT`, `TIMEOUT` |
 | `pre_initiate` | `INVALID_REQUEST`, `AMOUNT_INVALID`, `UNSUPPORTED_CURRENCY`, `UNAUTHENTICATED`, `RATE_LIMITED`, `GATEWAY_FAULT` |
 | `cancel` | `INVALID_REQUEST`, `UNAUTHENTICATED`, `UNKNOWN_REFERENCE`, `INVALID_STATE`, `GATEWAY_FAULT`, `TIMEOUT` |
@@ -77,6 +80,6 @@ Provider errors use a stable envelope with a machine-readable code, a human-read
 | `capture` | `INVALID_REQUEST`, `UNAUTHENTICATED`, `UNKNOWN_REFERENCE`, `INVALID_STATE`, `CAPTURE_EXCEEDS_AVAILABLE`, `CAPTURE_HOLD_NOT_ACTIVE`, `GATEWAY_FAULT` |
 | `refund` | `INVALID_REQUEST`, `UNAUTHENTICATED`, `UNKNOWN_REFERENCE`, `NOT_REFUNDABLE`, `INVALID_STATE`, `REFUND_EXCEEDS_CAPTURED_AMOUNT`, `GATEWAY_FAULT`, `TIMEOUT` |
 | `reversal` | `INVALID_REQUEST`, `UNAUTHENTICATED`, `UNKNOWN_REFERENCE`, `INVALID_STATE`, `GATEWAY_FAULT`, `TIMEOUT` |
-| `statement` | `INVALID_REQUEST`, `UNAUTHENTICATED`, `RATE_LIMITED`, `GATEWAY_FAULT` |
+| `statement` | `INVALID_REQUEST`, `UNAUTHENTICATED`, `RATE_LIMITED`, `GATEWAY_FAULT`, `INVALID_WINDOW` |
 
 Provider-specific wire errors are mapped to canonical errors in the lifecycle status rules (see [Lifecycle](lifecycle.md)). Retryable OTP errors never trip the route circuit breaker; terminal declines and gateway faults do.

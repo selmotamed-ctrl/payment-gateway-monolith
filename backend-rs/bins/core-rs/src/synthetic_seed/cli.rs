@@ -18,7 +18,7 @@
 //!
 //! # Safety
 //!
-//! `IS_TEST_SERVER`, `FAKE_RAILS_*` and `NODE_ENV` are **never** flags. A command line must not be
+//! `TESTING_SERVER`, `FAKE_RAILS_*`, `DEPLOYMENT_ENV` and `NODE_ENV` are **never** flags. A command line must not be
 //! able to declare a production host a test server, so the five-layer gate still reads the deploy
 //! environment only (see [`crate::synthetic_seed::safety`]). `--skip-fake-rails-sync` skips only
 //! layer 5 and the bulk sync; layers 1-4 stay mandatory.
@@ -466,7 +466,8 @@ mod tests {
 
     fn test_env(key: &str) -> Option<String> {
         match key {
-            "IS_TEST_SERVER" | "FAKE_RAILS_ENABLED" => Some("true".to_string()),
+            "TESTING_SERVER" | "FAKE_RAILS_ENABLED" => Some("true".to_string()),
+            "DEPLOYMENT_ENV" => Some("test".to_string()),
             "FAKE_RAILS_PUBLIC_BASE_URL" => Some("http://127.0.0.1:8444".to_string()),
             "FAKE_RAILS_ALLOWED_HOSTS" => Some("127.0.0.1".to_string()),
             "FAKE_RAILS_SEEDER_TOKEN" => Some("token".to_string()),
@@ -610,7 +611,7 @@ mod tests {
             .expect("options resolve");
         let error = assert_declared_test_server(&options.safety)
             .expect_err("an undeclared host must be refused");
-        assert!(error.to_string().contains("IS_TEST_SERVER"), "{error}");
+        assert!(error.to_string().contains("TESTING_SERVER"), "{error}");
 
         let safe = parse(&["harness", "synthetic"])
             .resolve_with(test_env)
@@ -655,7 +656,8 @@ mod tests {
 
     fn db_env(key: &str) -> Option<String> {
         match key {
-            "IS_TEST_SERVER" | "FAKE_RAILS_ENABLED" => Some("true".to_string()),
+            "TESTING_SERVER" | "FAKE_RAILS_ENABLED" => Some("true".to_string()),
+            "DEPLOYMENT_ENV" => Some("test".to_string()),
             "FAKE_RAILS_PUBLIC_BASE_URL" => Some("http://127.0.0.1:8444".to_string()),
             "FAKE_RAILS_ALLOWED_HOSTS" => Some("127.0.0.1".to_string()),
             "FAKE_RAILS_SEEDER_TOKEN" => Some("token".to_string()),
@@ -749,11 +751,11 @@ mod tests {
         assert!(!after.skipped);
 
         // The safety gate still refuses a target that is not declared a test server.
-        options.safety.is_test_server = false;
+        options.safety.testing_server = false;
         let blocked = runner::run(&pool, &options)
             .await
             .expect_err("undeclared target");
-        assert!(blocked.to_string().contains("IS_TEST_SERVER"), "{blocked}");
+        assert!(blocked.to_string().contains("TESTING_SERVER"), "{blocked}");
 
         pool.close().await;
     }

@@ -105,13 +105,6 @@ impl AppState {
             )
         })?;
         let allowlist = CidrAllowlist::parse(&config.allowed_cidrs);
-        if config.store_mode == "postgres" {
-            return Err(ApiError::new(
-                500,
-                "FAKE_RAILS_STORE_UNAVAILABLE",
-                "FAKE_RAILS_STORE=postgres is not supported by this embedded SQLite build; use sqlite (the committed PostgreSQL schema is migrations/postgres/0001_init.sql)",
-            ));
-        }
         let plane = crate::plane::normalize_plane(&config.execution_plane).ok_or_else(|| {
             ApiError::new(
                 500,
@@ -119,7 +112,25 @@ impl AppState {
                 "execution plane must be SANDBOX or LIVE",
             )
         })?;
-        let db = Db::open_with_zone_and_plane(&config.db_path, business_zone, plane)?;
+        let db = if config.store_mode == "postgres" {
+            if config.in_memory_tx {
+                return Err(ApiError::new(
+                    500,
+                    "CONFIG_ERROR",
+                    "FAKE_RAILS_IN_MEMORY_TX is not supported with the PostgreSQL store",
+                ));
+            }
+            let url = config.database_url.as_deref().ok_or_else(|| {
+                ApiError::new(
+                    500,
+                    "CONFIG_ERROR",
+                    "FAKE_RAILS_DATABASE_URL is required when FAKE_RAILS_STORE=postgres",
+                )
+            })?;
+            Db::open_postgres_with_zone_and_plane(url, business_zone, plane)?
+        } else {
+            Db::open_with_zone_and_plane(&config.db_path, business_zone, plane)?
+        };
         crate::chaos::ensure_default_scenarios_in_plane(&db, plane)?;
         crate::accounts::ensure_default_accounts_in_plane(&db, plane)?;
         crate::provider_auth::ensure_bootstrap_credential(&db, &config)?;

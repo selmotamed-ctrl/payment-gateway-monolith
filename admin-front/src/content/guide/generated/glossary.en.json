@@ -1893,7 +1893,7 @@
       "storage-object-lock",
       "legal-hold"
     ],
-    "short": "The dedicated mTLS service (`pg-object-storage-daemon`) that stores chunk-encrypted (`pgos1`) files shared across all core-rs nodes and backup-daemon-rs.",
+    "short": "The dedicated mTLS service (`pg-object-storage-daemon`) shared across core-rs nodes and backup-daemon-rs, with physically separate LIVE and SANDBOX stores and plane-bound `pgos2` encryption (legacy `pgos1` files are readable only on LIVE).",
     "ar": "خزنة تخزين الكائنات"
   },
   {
@@ -2093,7 +2093,7 @@
       "execution-plane",
       "provider-source"
     ],
-    "short": "A non-production deployment with a signed Ed25519 attestation that may integrate emulated providers on its Live plane (and official sandbox APIs only with `allow_official_sandbox_on_live`). Production cannot enable it.",
+    "short": "A non-production deployment with a deploy-signed Ed25519 attestation bound to its config fingerprint, expiry and key id (rotation can keep an overlap keyring). It may integrate emulated providers on its Live plane, and official sandbox APIs only with `allow_official_sandbox_on_live`. Production cannot enable it.",
     "ar": "خادم الاختبار"
   },
   {

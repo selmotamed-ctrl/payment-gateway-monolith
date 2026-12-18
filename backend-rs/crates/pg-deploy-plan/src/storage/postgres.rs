@@ -217,6 +217,15 @@ pub fn plan_postgres(
             extra_roles.push(settings.log.writer_role.clone());
         }
     }
+    if let (Some(database), Some(role)) = (
+        settings.postgres.fake_rails_database.as_ref(),
+        settings.postgres.fake_rails_role.as_deref(),
+    ) {
+        let _ = database;
+        if !role.trim().is_empty() && !extra_roles.iter().any(|r| r == role) {
+            extra_roles.push(role.to_owned());
+        }
+    }
 
     let primary_steps = primary_steps(
         settings,
@@ -286,6 +295,7 @@ fn app_sources(
     refs.extend(topology.core.iter());
     refs.extend(topology.pgbouncer.iter());
     refs.extend(topology.backup.iter());
+    refs.extend(topology.fake_rails.iter());
     if let Some(audit) = &topology.audit {
         refs.push(audit);
     }

@@ -3,14 +3,15 @@ id: core.ledger
 title: Double-Entry Ledger
 status: implemented
 confidence: high
-last_verified: 2026-12-02
-verified_against: final-audit-2026-12-02
+last_verified: 2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/crates/pg-domain-ledger/src/**
   - backend-rs/crates/pg-ledger/src/**
   - backend-rs/crates/pg-db/src/uow.rs
   - backend-rs/crates/pg-workers/src/platform_workers/ledger.rs
   - backend-rs/crates/pg-workers/src/checkpoint.rs
+  - backend-rs/bins/core-rs/src/worker_ports/scenario_poster.rs
   - backend-rs/bins/core-rs/src/routes/admin_ledger/**
   - backend-rs/bins/core-rs/src/routes/admin_writes/finance.rs
   - backend-rs/bins/core-rs/src/routes/checkout/service.rs
@@ -30,6 +31,8 @@ tests:
   - backend-rs/crates/pg-ledger/tests/live_pg.rs
   - backend-rs/crates/pg-flow-engine/tests/rails.rs
   - backend-rs/bins/core-rs/tests/admin_ledger.rs
+  - backend-rs/bins/core-rs/tests/worker_remediation.rs
+  - backend-rs/crates/pg-workers/tests/worker_remediation.rs
   - backend-rs/crates/pg-workers/tests/db_workers.rs
   - backend-rs/crates/pg-workers/tests/remaining_workers.rs
 gaps:
@@ -37,6 +40,7 @@ gaps:
   - Archived journal lines are not implemented; when they are, shard repair and the restore drill must use archive plus live by default (see `future.ledger-archive`).
   - An idempotent replay compares `payload_hash` and refuses a different template (`LEDGER_IDEMPOTENCY_PAYLOAD_MISMATCH`), but a caller that loses the original payload hash on a legacy row without one is treated as a plain replay.
   - `journal_entries` and `journal_lines` are never purged by retention; storage grows with history.
+  - Reconciliation settlement sweeps and fee-variance true-ups now post through the real `LedgerScenarioPoster` in the worker's transaction (shard/currency-aware, stable per-attempt/batch/economic-event references, per-attempt/batch advisory locks and durable `worker_cursors` posting state with ledger-derived fallback, incremental revised-fee deltas, sweepable/accrued context filtering, idempotent overlapping statement runs, atomic journal+outbox+audit). Sandbox clearing imports use the shared reconciliation worker path and Sandbox refunds use the provider flow transactionally; no live two-host restore/vault drill is recorded and external accounting certification remains out of scope.
 ---
 
 # Double-Entry Ledger
@@ -206,6 +210,10 @@ A shard is a projection of the immutable journal. A repair recomputes the projec
 
 `apply_shard_repair` takes `FOR UPDATE` on the shard (every line insert needs it first), re-plans under the lock, refuses when the plan hash changed (`SHARD_REPAIR_PLAN_CHANGED`), applies the change, appends `gl_shard_repairs`, audits `GL_SHARD_REPAIRED` and annotates the open per-shard case. Timeouts: `lock_timeout 10s`, `statement_timeout 120s`.
 
+### 3.6a Reconciliation ledger posting (2026-12-17)
+
+`core-rs/src/worker_ports/scenario_poster.rs` (`LedgerScenarioPoster`) replaces the no-op scenario poster: background reconciliation (`SETTLEMENT_SWEEP` and `FEE_VARIANCE_TRUE_UP`) posts through `pg_gov_exec::templates::build_ledger_template` and `pg_ledger::post_entry` on the worker's own transaction with `Decimal` amounts rounded half-away-from-zero to `NUMERIC(18,4)`, a posting context carrying gateway/environment/credential set/currency (so `GATEWAY_CLEARING`/`GATEWAY_FEE_ACCRUAL` resolve in the right scope), stable idempotency references (`settlement:<batch>:<gateway>:<env>:<credential>:<currency>`, `fee-variance:<attempt>:<run>`) and atomic journal-line/shard/daily-projection/outbox/system-audit writes. A replay returns the existing entry and writes no second audit/outbox row. Account resolution also fixes `owned_account` global-account matching so global accounts are never constrained by merchant/gateway dimensions.
+
 | | Automatic | Manual single user | Manual approved |
 | :--- | :--- | :--- | :--- |
 | PARITY, intact (RECOMPUTE) | yes, guarded | yes (`finance:write`, reason, preview hash) | yes |
@@ -328,7 +336,8 @@ Use `postScenario` for settlement sweeps, fee variance, suspense, AML and adjust
 - O(shards) invariant worker and on-demand verifier.
 - Inline daily-balance projection and rebuild command.
 - Database balanced-entry trigger, append-only guards and runtime roles.
-- Suspense, AML hold/release/void, adjustment, refund, chargeback, cash-out, settlement and fee-variance postings.
+- Suspense, AML hold/release/void, adjustment, refund, chargeback, cash-out, settlement and fee-variance postings; reconciliation sweeps/fee variances use the real transactional `LedgerScenarioPoster`.
+- Global-account (`owned_account`) resolution ignores merchant/gateway dimensions.
 
 ### Partial
 
@@ -353,10 +362,11 @@ Use `postScenario` for settlement sweeps, fee variance, suspense, AML and adjust
 - `crates/pg-ledger/tests/live_pg.rs` — posting, idempotency, shards, checkpoints, invariant and repair against PostgreSQL.
 - `crates/pg-flow-engine/tests/rails.rs` — confirmation/finalize/suspense/AML scenarios.
 - `bins/core-rs/tests/admin_ledger.rs` — finance/GL routes, checkpoints and repair endpoints.
-- `crates/pg-workers/tests/{db_workers,remaining_workers}.rs` — checkpoint/invariant/scaler workers and the retention guard.
+- `crates/pg-workers/tests/{db_workers,remaining_workers,worker_remediation}.rs` — checkpoint/invariant/scaler workers, reconciliation scenario poster, retention guard and worker remediation.
 - Golden/exhaustive template tests in `pg-domain-ledger` pin the 18 scenarios and the fee-bearer matrix.
+- `bins/core-rs/tests/worker_remediation.rs` / `pg-workers/tests/worker_remediation.rs` (2026-12-17) cover real settlement/fee-variance posting, idempotency and atomic audit/outbox in the worker transaction against PostgreSQL.
 
-Verified 2026-12-02: schema 48 with `journal_entry_balanced`, payload hash and append-only guards; full workspace suite 5,301 passed / 3 skipped / 0 failed.
+Verified 2026-12-17 campaign closure: `pg-ledger` lib + live DB tests and `worker_remediation` suites pass (including overlapping/revised statement-run and concurrent-worker idempotency tests); final fresh-PG18 + Redis workspace suite results are recorded in `project-design/TRACKER.md`. Historical baseline 2026-12-02: schema 48 with `journal_entry_balanced`, payload hash and append-only guards; full workspace suite 5,301 passed / 3 skipped / 0 failed.
 
 ## 9. Source references
 
@@ -387,3 +397,4 @@ Verified 2026-12-02: schema 48 with `journal_entry_balanced`, payload hash and a
 - 2026-11-03 — Initial canonical extraction.
 - 2026-12-02 — Rewritten for the Rust ledger: 18 scenarios, payload-hash idempotency, `journal_entry_balanced` deferred trigger, runtime roles, inline daily balances, per-shard checkpoint/repair workers and archive note. Resolved the stale "no database balance trigger" and "idempotent replay ignores the template" gaps.
 - 2026-12-06 — sharded the inline daily-balance projection by `shard_id` (migration `20261206150000_ledger_projection_shards_and_hot_indexes`) and added the summing `rm_ledger_daily_balances_summary` view. A single hot account no longer serialises every posting on one projection row; the benchmark showed ~63 ms → ~11 ms per projection call.
+- 2026-12-17 (audit remediation) — real transactional `LedgerScenarioPoster` wired for reconciliation settlement sweeps/fee variances (`worker_ports/scenario_poster.rs`), shard/currency posting context, stable idempotent references, atomic journal+outbox+audit; global/owned-account resolver fix. Schema 52 (81 migrations) adds object-storage plane isolation but does not alter ledger tables; residual settlement-worker scope in sandbox clearing import and archive/scale-down remain open.

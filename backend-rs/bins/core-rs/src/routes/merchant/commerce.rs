@@ -1279,12 +1279,24 @@ pub fn list_payments<'a>(
             .with("createdAt", "pa.created_at", ColumnKind::Timestamp)
             .with("terminalAt", "pa.terminal_at", ColumnKind::Timestamp)
             .with("merchant", "pa.merchant_id", ColumnKind::Uuid)
-            .with("applications", "pa.application_id", ColumnKind::Uuid);
+            .with("applications", "pa.application_id", ColumnKind::Uuid)
+            .with(
+                "providerSource",
+                "pa.provider_source::text",
+                ColumnKind::Text,
+            )
+            .with(
+                "providerEnvironment",
+                "pa.provider_environment::text",
+                ColumnKind::Text,
+            );
         let spec = ListSpec::default()
             .with_search(&["reference"])
             .with_in("status", "statusFilter")
             .with_equals("railId", "railId")
             .with_equals("applicationId", "applicationId")
+            .with_equals("providerSource", "providerSource")
+            .with_equals("providerEnvironment", "providerEnvironment")
             .with_equals("__merchant", "merchant")
             .with_in("__applications", "applications")
             .with_range(RangeFilter::new(

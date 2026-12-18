@@ -17,7 +17,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use tracing::{error, warn};
 use uuid::Uuid;
 
@@ -79,6 +79,9 @@ pub struct InboundOutcome {
     /// it (the row keeps its stored `verified` flag); the v2 queue only stores what the handler
     /// proves, never an unconditional `true`.
     pub signature_verified: Option<bool>,
+    /// The channel/attempt the v2 row belongs to (persisted in the v2 row evidence metadata).
+    pub channel_id: Option<Uuid>,
+    pub attempt_id: Option<Uuid>,
 }
 
 impl InboundOutcome {
@@ -88,6 +91,8 @@ impl InboundOutcome {
             processed: true,
             result: None,
             signature_verified: None,
+            channel_id: None,
+            attempt_id: None,
         }
     }
 
@@ -97,6 +102,8 @@ impl InboundOutcome {
             processed: false,
             result: None,
             signature_verified: None,
+            channel_id: None,
+            attempt_id: None,
         }
     }
 
@@ -107,6 +114,8 @@ impl InboundOutcome {
             processed: true,
             result,
             signature_verified: Some(true),
+            channel_id: None,
+            attempt_id: None,
         }
     }
 
@@ -117,7 +126,21 @@ impl InboundOutcome {
             processed: false,
             result,
             signature_verified: Some(false),
+            channel_id: None,
+            attempt_id: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_channel_id(mut self, channel_id: Uuid) -> Self {
+        self.channel_id = Some(channel_id);
+        self
+    }
+
+    #[must_use]
+    pub fn with_attempt_id(mut self, attempt_id: Option<Uuid>) -> Self {
+        self.attempt_id = attempt_id;
+        self
     }
 
     /// What `markProcessed` records: `PROCESSED`/`SKIPPED`, or the handler's own result.
@@ -136,6 +159,9 @@ impl InboundOutcome {
 pub struct InboundError {
     pub message: String,
     pub retryable: bool,
+    /// Whether the handler knows the signature was verified before a post-verification failure.
+    /// `None` preserves the value already stored on the v2 row (never overwritten with false).
+    pub signature_verified: Option<bool>,
 }
 
 impl InboundError {
@@ -144,6 +170,7 @@ impl InboundError {
         Self {
             message: message.into(),
             retryable: true,
+            signature_verified: None,
         }
     }
 
@@ -152,7 +179,15 @@ impl InboundError {
         Self {
             message: message.into(),
             retryable: false,
+            signature_verified: None,
         }
+    }
+
+    /// Records the verification fact the handler established before failing.
+    #[must_use]
+    pub fn with_signature_verified(mut self, verified: bool) -> Self {
+        self.signature_verified = Some(verified);
+        self
     }
 
     /// Builds the failure of a database error: transient SQLSTATEs are retryable, the rest are not.
@@ -164,6 +199,7 @@ impl InboundError {
         Self {
             message: error.to_string(),
             retryable,
+            signature_verified: None,
         }
     }
 }
@@ -178,7 +214,16 @@ pub trait InboundEventHandler: Send + Sync {
     }
 }
 
-#[derive(Debug, Clone)]
+/// Evaluates whether the partitioned `inbound_events_v2` queue is drained on this tick.
+///
+/// The binary injects an adapter over `feature_flags`; evaluating per tick (instead of freezing
+/// the startup value) lets an operator disable or enable the async queue without a restart.
+#[async_trait]
+pub trait V2DrainPolicy: Send + Sync {
+    async fn v2_enabled(&self, pool: &PgPool) -> bool;
+}
+
+#[derive(Clone)]
 pub struct InboxConfig {
     pub interval_ms: u64,
     pub batch_size: i64,
@@ -187,9 +232,28 @@ pub struct InboxConfig {
     pub worker_id: String,
     /// The `retry_policies`/`sla_policies` registry (`F2.3`). `None` keeps the lease-based retry.
     pub policy: Option<Arc<crate::policy_registry::PolicyRegistry>>,
-    /// Whether the partitioned `inbound_events_v2` queue is drained (`async_inbound_v2` feature
-    /// flag, evaluated by the binary). The v1 inbox is always drained.
+    /// Fallback drain decision for the partitioned `inbound_events_v2` queue when no dynamic
+    /// [`V2DrainPolicy`] is injected (tests and embedders).
     pub v2_enabled: bool,
+    /// Dynamic flag evaluator: checked on every tick so a flag change takes effect without a
+    /// process restart (the ingress route uses the same flag per request).
+    pub v2_drain_policy: Option<Arc<dyn V2DrainPolicy>>,
+}
+
+impl std::fmt::Debug for InboxConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("InboxConfig")
+            .field("interval_ms", &self.interval_ms)
+            .field("batch_size", &self.batch_size)
+            .field("claim_lease_seconds", &self.claim_lease_seconds)
+            .field("max_attempts", &self.max_attempts)
+            .field("worker_id", &self.worker_id)
+            .field("policy", &self.policy.is_some())
+            .field("v2_enabled", &self.v2_enabled)
+            .field("v2_drain_policy", &self.v2_drain_policy.is_some())
+            .finish()
+    }
 }
 
 impl InboxConfig {
@@ -215,6 +279,13 @@ impl InboxConfig {
         self.v2_enabled = enabled;
         self
     }
+
+    /// Installs the per-tick flag evaluator for the `inbound_events_v2` drain.
+    #[must_use]
+    pub fn with_v2_drain_policy(mut self, policy: Arc<dyn V2DrainPolicy>) -> Self {
+        self.v2_drain_policy = Some(policy);
+        self
+    }
 }
 
 impl Default for InboxConfig {
@@ -227,6 +298,7 @@ impl Default for InboxConfig {
             worker_id: default_worker_id(),
             policy: None,
             v2_enabled: true,
+            v2_drain_policy: None,
         }
     }
 }
@@ -296,9 +368,18 @@ UPDATE inbound_events_v2 e
 
 /// The finalize: only the owner of the claim may move the row, and `signature_verified` is the
 /// handler's own answer (`COALESCE($5, signature_verified)`), never an unconditional `true`.
+/// Verification result, channel and attempt are persisted as `_pg_evidence` in `headers_json`
+/// (reserved metadata keys are filtered by the handlers), so no result is discarded.
 pub const INBOUND_V2_MARK_PROCESSED_SQL: &str = "UPDATE inbound_events_v2 \
      SET status = 'PROCESSED', signature_verified = COALESCE($5, signature_verified), \
-         processed_at = $3::timestamptz, last_error = NULL, claimed_at = NULL, claimed_by = NULL \
+         processed_at = $3::timestamptz, last_error = NULL, claimed_at = NULL, claimed_by = NULL, \
+         headers_json = headers_json || jsonb_build_object('_pg_evidence', jsonb_build_object( \
+             'result', $6::text, \
+             'signatureVerified', COALESCE($5, signature_verified), \
+             'attemptId', $7::text, \
+             'channelId', $8::text, \
+             'recordedAt', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') \
+         )) \
      WHERE id = $1 AND created_at = $2 AND claimed_by = $4 AND status = 'PROCESSING'";
 
 /// The retry: back to `QUEUED` with the next-attempt gate in `claimed_at`.
@@ -306,26 +387,52 @@ pub const INBOUND_V2_MARK_RETRY_SQL: &str = "UPDATE inbound_events_v2 \
      SET status = 'QUEUED', claimed_at = $5::timestamptz, claimed_by = NULL, last_error = $3 \
      WHERE id = $1 AND created_at = $2 AND claimed_by = $4 AND status = 'PROCESSING'";
 
-/// The terminal failure: `processed_at` is set, the signature is recorded as NOT verified (a
-/// terminal rejection is a failed verification) and the row is never claimed again.
+/// The terminal failure: `processed_at` is set and the row is never claimed again. The
+/// `signature_verified` value is the handler's answer (`COALESCE($6, signature_verified)`), so a
+/// post-verification failure keeps `true` and a rejection records `false`; it is never wiped.
 pub const INBOUND_V2_MARK_FAILED_SQL: &str = "UPDATE inbound_events_v2 \
-     SET status = 'FAILED', processed_at = $3::timestamptz, signature_verified = false, \
-         last_error = $5, claimed_at = NULL, claimed_by = NULL \
+     SET status = 'FAILED', processed_at = $3::timestamptz, \
+         signature_verified = COALESCE($6, signature_verified), \
+         last_error = $5, claimed_at = NULL, claimed_by = NULL, \
+         headers_json = headers_json || jsonb_build_object('_pg_evidence', jsonb_build_object( \
+             'result', 'FAILED', \
+             'signatureVerified', COALESCE($6, signature_verified), \
+             'attemptId', $7::text, \
+             'channelId', $8::text, \
+             'error', substring($5::text for 1000), \
+             'recordedAt', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') \
+         )) \
      WHERE id = $1 AND created_at = $2 AND claimed_by = $4 AND status = 'PROCESSING'";
 
-/// Whether another row with the same `(gateway_code, dedupe_key)` already completed.
-///
-/// The writer's unique index is `(gateway_code, dedupe_key, created_at)` and `created_at` defaults
-/// to `now()`, so two retries of one callback are distinct rows; the worker therefore dedupes on the
-/// gateway's own key instead of relying on that index.
-pub const INBOUND_V2_ALREADY_PROCESSED_SQL: &str = "SELECT 1 FROM inbound_events_v2 \
-      WHERE gateway_code = $1 AND dedupe_key = $2 AND status = 'PROCESSED' \
-        AND NOT (id = $3 AND created_at = $4::timestamptz) \
-      LIMIT 1";
+/// Claim/steal a dedupe key row atomically (`SELECT ... FOR UPDATE` inside the caller's tx).
+pub const INBOUND_V2_DEDUPE_SELECT_SQL: &str = "SELECT event_id, claimed_by, \
+            (created_at > now() - ($3::bigint * interval '1 second')) AS lease_active \
+       FROM inbound_event_dedupe \
+      WHERE gateway_code = $1 AND dedupe_key = $2 \
+      FOR UPDATE";
 
-/// The non-partitioned dedupe registry this worker uses when a deployment has it (requested
-/// migration: `inbound_event_dedupe(gateway_code, dedupe_key) UNIQUE`). Absent today, so the
-/// worker also dedupes through [`INBOUND_V2_ALREADY_PROCESSED_SQL`].
+/// Insert a fresh dedupe claim; `ON CONFLICT DO NOTHING RETURNING 1` tells the caller it won.
+pub const INBOUND_V2_DEDUPE_CLAIM_SQL: &str = "INSERT INTO inbound_event_dedupe \
+        (gateway_code, dedupe_key, event_id, claimed_by, created_at) \
+     VALUES ($1, $2, $3, $4, now()) \
+     ON CONFLICT (gateway_code, dedupe_key) DO NOTHING \
+     RETURNING 1";
+
+/// Take over an expired claim (or a retry of the same event after its lease elapsed).
+pub const INBOUND_V2_DEDUPE_TAKEOVER_SQL: &str = "UPDATE inbound_event_dedupe \
+        SET event_id = $3, claimed_by = $4, created_at = now() \
+      WHERE gateway_code = $1 AND dedupe_key = $2";
+
+/// Mark the key completed (`claimed_by IS NULL`) in the same transaction as the v2 finalize.
+pub const INBOUND_V2_DEDUPE_COMPLETE_SQL: &str = "UPDATE inbound_event_dedupe \
+        SET claimed_by = NULL, event_id = $3, created_at = now() \
+      WHERE gateway_code = $1 AND dedupe_key = $2 AND event_id = $3 AND claimed_by = $4";
+
+/// Release a dedupe claim on a retryable failure so the next attempt is processed, not duplicate.
+pub const INBOUND_V2_DEDUPE_RELEASE_SQL: &str = "DELETE FROM inbound_event_dedupe \
+      WHERE gateway_code = $1 AND dedupe_key = $2 AND event_id = $3 AND claimed_by = $4";
+
+/// The non-partitioned dedupe registry: `(gateway_code, dedupe_key)` primary key.
 pub const INBOUND_V2_DEDUPE_TABLE: &str = "inbound_event_dedupe";
 
 /// `readAttemptCount` (`InboundInboxWorker.ts:130`): `RETRY(n):…` → n, anything else → 0.
@@ -375,6 +482,14 @@ pub fn failed_result(attempt: i32, message: &str) -> String {
 
 fn bounded(value: &str) -> String {
     value.chars().take(500).collect()
+}
+
+/// The result of claiming the v2 dedupe registry key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DedupeClaim {
+    Claimed,
+    Duplicate,
+    InFlight,
 }
 
 /// The worker. Singleton: the advisory-lock leader drains the inbox.
@@ -441,10 +556,19 @@ impl InboundInboxWorker {
         for event in events {
             self.process_event(&event).await;
         }
-        if self.config.v2_enabled {
+        if self.v2_drain_enabled().await {
             count = count.saturating_add(self.drain_v2_events_with(batch_size).await?);
         }
         Ok(count)
+    }
+
+    /// Whether `inbound_events_v2` should be drained on this tick. The injected policy is
+    /// evaluated per tick; without one the static configuration is used.
+    pub async fn v2_drain_enabled(&self) -> bool {
+        match &self.config.v2_drain_policy {
+            Some(policy) => policy.v2_enabled(&self.pool).await,
+            None => self.config.v2_enabled,
+        }
     }
 
     /// The v2 drain: claim with the durable lease, dedupe, process, then finalize only while this
@@ -500,12 +624,30 @@ impl InboundInboxWorker {
         }
     }
 
-    /// Dedupe + handler + finalize for one claimed v2 row.
-    async fn process_v2_event(&self, event: &InboundEventV2Row) -> Result<(), WorkerError> {
-        if self.v2_already_processed(event).await? {
-            self.mark_v2_processed(event, "DUPLICATE", Some(event.signature_verified))
-                .await?;
-            return Ok(());
+    /// Dedupe claim + handler + finalize for one claimed v2 row.
+    ///
+    /// The dedupe registry row is claimed with a lease (`claimed_by` + `created_at`) BEFORE the
+    /// handler runs; a retryable failure releases that claim so the retry is processed instead of
+    /// being mistaken for a duplicate, and a crash is recoverable once the lease elapses. A
+    /// completed row has `claimed_by IS NULL` and makes later deliveries `DUPLICATE`.
+    ///
+    /// Public so an operator/test harness can drive one already-claimed row directly; the normal
+    /// path is [`InboundInboxWorker::tick_once`].
+    pub async fn process_v2_event(&self, event: &InboundEventV2Row) -> Result<(), WorkerError> {
+        match self.claim_v2_dedupe(event).await? {
+            DedupeClaim::Duplicate => {
+                self.mark_v2_processed(event, "DUPLICATE", None, None, None, false)
+                    .await?;
+                return Ok(());
+            }
+            DedupeClaim::InFlight => {
+                let attempt = attempt_count(event.last_error.as_deref()).max(1);
+                let retry_at = now_tz() + chrono::Duration::seconds(5);
+                self.mark_v2_retry(event, attempt, "DUPLICATE_IN_PROGRESS", retry_at)
+                    .await?;
+                return Ok(());
+            }
+            DedupeClaim::Claimed => {}
         }
         match self.handler.handle_v2(event).await {
             Ok(outcome) => {
@@ -513,6 +655,9 @@ impl InboundInboxWorker {
                     event,
                     outcome.recorded_result(),
                     outcome.signature_verified,
+                    outcome.channel_id,
+                    outcome.attempt_id,
+                    true,
                 )
                 .await?;
                 Ok(())
@@ -527,7 +672,9 @@ impl InboundInboxWorker {
                         Ok(())
                     }
                     InboundDecision::Fail => {
-                        let finalized = self.mark_v2_failed(event, attempt, &err.message).await?;
+                        let finalized = self
+                            .mark_v2_failed(event, attempt, &err.message, err.signature_verified)
+                            .await?;
                         if finalized {
                             self.open_v2_failure_case(event, &err.message).await;
                         }
@@ -538,43 +685,68 @@ impl InboundInboxWorker {
         }
     }
 
-    /// Whether the gateway's own dedupe key already completed on another row.
-    async fn v2_already_processed(&self, event: &InboundEventV2Row) -> Result<bool, WorkerError> {
-        let duplicate: Option<i32> = sqlx::query_scalar(INBOUND_V2_ALREADY_PROCESSED_SQL)
-            .bind(&event.gateway_code)
-            .bind(&event.dedupe_key)
-            .bind(event.id)
-            .bind(event.created_at)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(inbox_error)?;
-        if duplicate.is_some() {
-            return Ok(true);
-        }
-        // The dedicated non-partitioned registry, once the requested migration exists.
-        let registry: Option<String> =
-            sqlx::query_scalar("SELECT to_regclass('public.inbound_event_dedupe')::text")
-                .fetch_optional(&self.pool)
+    /// Atomically claims the `(gateway_code, dedupe_key)` registry row.
+    async fn claim_v2_dedupe(&self, event: &InboundEventV2Row) -> Result<DedupeClaim, WorkerError> {
+        let lease_seconds = self.config.claim_lease_seconds.max(1);
+        for attempt in 0..2 {
+            let mut tx = self.pool.begin().await.map_err(inbox_error)?;
+            let existing = sqlx::query(INBOUND_V2_DEDUPE_SELECT_SQL)
+                .bind(&event.gateway_code)
+                .bind(&event.dedupe_key)
+                .bind(lease_seconds)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(inbox_error)?;
+            if let Some(row) = existing {
+                let event_id: i64 = row.try_get("event_id").map_err(inbox_error)?;
+                let claimed_by: Option<String> = row.try_get("claimed_by").map_err(inbox_error)?;
+                let lease_active: bool = row.try_get("lease_active").map_err(inbox_error)?;
+                if claimed_by.is_none() {
+                    // Completed: another delivery of this callback already succeeded.
+                    tx.rollback().await.map_err(inbox_error)?;
+                    return Ok(DedupeClaim::Duplicate);
+                }
+                if lease_active {
+                    tx.rollback().await.map_err(inbox_error)?;
+                    return Ok(DedupeClaim::InFlight);
+                }
+                // Expired lease: steal the claim for this event (also covers a retry of the same
+                // row after a crashed node left the lease behind).
+                sqlx::query(INBOUND_V2_DEDUPE_TAKEOVER_SQL)
+                    .bind(&event.gateway_code)
+                    .bind(&event.dedupe_key)
+                    .bind(event.id)
+                    .bind(&self.config.worker_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(inbox_error)?;
+                tx.commit().await.map_err(inbox_error)?;
+                let _ = event_id;
+                return Ok(DedupeClaim::Claimed);
+            }
+            let inserted = sqlx::query(INBOUND_V2_DEDUPE_CLAIM_SQL)
+                .bind(&event.gateway_code)
+                .bind(&event.dedupe_key)
+                .bind(event.id)
+                .bind(&self.config.worker_id)
+                .execute(&mut *tx)
                 .await
                 .map_err(inbox_error)?
-                .flatten();
-        if registry.is_none() {
-            return Ok(false);
+                .rows_affected();
+            if inserted == 1 {
+                tx.commit().await.map_err(inbox_error)?;
+                return Ok(DedupeClaim::Claimed);
+            }
+            tx.rollback().await.map_err(inbox_error)?;
+            if attempt == 1 {
+                return Err(WorkerError::Failed(
+                    "inbound inbox v2: concurrent dedupe claim could not be resolved".to_owned(),
+                ));
+            }
         }
-        let inserted = sqlx::query(
-            "INSERT INTO inbound_event_dedupe (gateway_code, dedupe_key, event_id, claimed_by)
-             VALUES ($1, $2, $3, $4)
-             ON CONFLICT (gateway_code, dedupe_key) DO NOTHING",
-        )
-        .bind(&event.gateway_code)
-        .bind(&event.dedupe_key)
-        .bind(event.id)
-        .bind(&self.config.worker_id)
-        .execute(&self.pool)
-        .await
-        .map_err(inbox_error)?
-        .rows_affected();
-        Ok(inserted == 0)
+        Err(WorkerError::Failed(
+            "inbound inbox v2: dedupe claim loop exhausted".to_owned(),
+        ))
     }
 
     /// The next attempt instant of a retry: the `gateway-inquiry` retry policy when loaded, the
@@ -605,32 +777,84 @@ impl InboundInboxWorker {
         now + chrono::Duration::milliseconds(i64::try_from(delay_ms).unwrap_or(120_000))
     }
 
+    fn v2_evidence_ids(
+        event: &InboundEventV2Row,
+        channel_id: Option<Uuid>,
+        attempt_id: Option<Uuid>,
+    ) -> (Option<String>, Option<String>) {
+        // The handler's own attribution wins; on a duplicate/retry row or a handler that does
+        // not repeat the metadata, fall back to the v2 envelope headers so the evidence row keeps
+        // the channel/attempt it was queued for.
+        let header_uuid = |key: &str| {
+            event
+                .headers_json
+                .get(key)
+                .and_then(Value::as_str)
+                .and_then(|value| Uuid::parse_str(value.trim()).ok())
+        };
+        let attempt = attempt_id.or_else(|| header_uuid("_pg_attempt_id"));
+        let channel = channel_id.or_else(|| header_uuid("_pg_channel_id"));
+        (
+            channel.map(|id| id.to_string()),
+            attempt.map(|id| id.to_string()),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn mark_v2_processed(
         &self,
         event: &InboundEventV2Row,
         result: &str,
         signature_verified: Option<bool>,
+        channel_id: Option<Uuid>,
+        attempt_id: Option<Uuid>,
+        complete_dedupe: bool,
     ) -> Result<bool, WorkerError> {
-        // The column is `text`, but the result text is diagnostic only; the processed marker is the
-        // state transition itself. Keep the parameter for call-site symmetry with retry/failure.
-        let _ = result;
+        let mut tx = self.pool.begin().await.map_err(inbox_error)?;
+        let result_text: String = result.chars().take(500).collect();
+        let (channel_text, attempt_text) = Self::v2_evidence_ids(event, channel_id, attempt_id);
         let updated = sqlx::query(INBOUND_V2_MARK_PROCESSED_SQL)
             .bind(event.id)
             .bind(event.created_at)
             .bind(now_tz())
             .bind(&self.config.worker_id)
             .bind(signature_verified)
-            .execute(&self.pool)
+            .bind(&result_text)
+            .bind(&attempt_text)
+            .bind(&channel_text)
+            .execute(&mut *tx)
             .await
             .map_err(inbox_error)?
             .rows_affected();
         if updated == 0 {
+            let _ = tx.rollback().await;
             warn!(
                 event_id = event.id,
                 "inbound inbox v2: claim was lost before the result was recorded"
             );
+            return Ok(false);
         }
-        Ok(updated > 0)
+        if complete_dedupe {
+            let completed = sqlx::query(INBOUND_V2_DEDUPE_COMPLETE_SQL)
+                .bind(&event.gateway_code)
+                .bind(&event.dedupe_key)
+                .bind(event.id)
+                .bind(&self.config.worker_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(inbox_error)?
+                .rows_affected();
+            if completed == 0 {
+                let _ = tx.rollback().await;
+                warn!(
+                    event_id = event.id,
+                    "inbound inbox v2: dedupe claim was lost before the result was recorded"
+                );
+                return Ok(false);
+            }
+        }
+        tx.commit().await.map_err(inbox_error)?;
+        Ok(true)
     }
 
     async fn mark_v2_retry(
@@ -640,23 +864,36 @@ impl InboundInboxWorker {
         message: &str,
         retry_at: DateTime<Utc>,
     ) -> Result<bool, WorkerError> {
+        let mut tx = self.pool.begin().await.map_err(inbox_error)?;
         let updated = sqlx::query(INBOUND_V2_MARK_RETRY_SQL)
             .bind(event.id)
             .bind(event.created_at)
             .bind(retry_result(attempt, message))
             .bind(&self.config.worker_id)
             .bind(retry_at)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(inbox_error)?
             .rows_affected();
         if updated == 0 {
+            let _ = tx.rollback().await;
             warn!(
                 event_id = event.id,
                 "inbound inbox v2: claim was lost before the retry was recorded"
             );
+            return Ok(false);
         }
-        Ok(updated > 0)
+        // Release the dedupe claim so the next attempt processes instead of being DUPLICATE.
+        sqlx::query(INBOUND_V2_DEDUPE_RELEASE_SQL)
+            .bind(&event.gateway_code)
+            .bind(&event.dedupe_key)
+            .bind(event.id)
+            .bind(&self.config.worker_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(inbox_error)?;
+        tx.commit().await.map_err(inbox_error)?;
+        Ok(true)
     }
 
     async fn mark_v2_failed(
@@ -664,18 +901,39 @@ impl InboundInboxWorker {
         event: &InboundEventV2Row,
         attempt: i32,
         message: &str,
+        signature_verified: Option<bool>,
     ) -> Result<bool, WorkerError> {
+        let mut tx = self.pool.begin().await.map_err(inbox_error)?;
+        let (channel_text, attempt_text) = Self::v2_evidence_ids(event, None, None);
         let updated = sqlx::query(INBOUND_V2_MARK_FAILED_SQL)
             .bind(event.id)
             .bind(event.created_at)
             .bind(now_tz())
             .bind(&self.config.worker_id)
             .bind(failed_result(attempt, message))
-            .execute(&self.pool)
+            .bind(signature_verified)
+            .bind(&attempt_text)
+            .bind(&channel_text)
+            .execute(&mut *tx)
             .await
             .map_err(inbox_error)?
             .rows_affected();
-        Ok(updated > 0)
+        if updated == 0 {
+            let _ = tx.rollback().await;
+            return Ok(false);
+        }
+        // Keep the key complete so a later duplicate delivery is acknowledged as DUPLICATE rather
+        // than opening a second failure case for the same callback.
+        sqlx::query(INBOUND_V2_DEDUPE_COMPLETE_SQL)
+            .bind(&event.gateway_code)
+            .bind(&event.dedupe_key)
+            .bind(event.id)
+            .bind(&self.config.worker_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(inbox_error)?;
+        tx.commit().await.map_err(inbox_error)?;
+        Ok(true)
     }
 
     /// A terminal v2 failure opens one P2 case, like the v1 path.
@@ -1020,6 +1278,8 @@ mod tests {
             processed: true,
             result: Some("DUPLICATE".to_owned()),
             signature_verified: Some(true),
+            channel_id: None,
+            attempt_id: None,
         };
         assert_eq!(custom.recorded_result(), "DUPLICATE");
         // The v1 handler does not report the signature; the v2 queue only stores a real answer.
@@ -1069,17 +1329,25 @@ mod tests {
         // The retry gate is the next-attempt instant, not a column that does not exist.
         assert!(INBOUND_V2_MARK_RETRY_SQL.contains("claimed_at = $5"));
         assert!(!INBOUND_V2_MARK_RETRY_SQL.contains("next_attempt_at"));
-        // The failure is terminal.
+        // The failure is terminal and preserves an already-verified signature.
         assert!(INBOUND_V2_MARK_FAILED_SQL.contains("status = 'FAILED'"));
         assert!(INBOUND_V2_MARK_FAILED_SQL.contains("processed_at = $3"));
+        assert!(INBOUND_V2_MARK_FAILED_SQL.contains("COALESCE($6, signature_verified)"));
+        // Evidence is persisted on the v2 row instead of being discarded/sent to a v1 table.
+        assert!(INBOUND_V2_MARK_PROCESSED_SQL.contains("'_pg_evidence'"));
+        assert!(INBOUND_V2_MARK_PROCESSED_SQL.contains("attemptId"));
+        assert!(INBOUND_V2_MARK_PROCESSED_SQL.contains("channelId"));
     }
 
     #[test]
-    fn the_dedupe_query_ignores_created_at_and_excludes_the_claim() {
-        assert!(INBOUND_V2_ALREADY_PROCESSED_SQL.contains("gateway_code = $1"));
-        assert!(INBOUND_V2_ALREADY_PROCESSED_SQL.contains("dedupe_key = $2"));
-        assert!(INBOUND_V2_ALREADY_PROCESSED_SQL.contains("status = 'PROCESSED'"));
-        assert!(INBOUND_V2_ALREADY_PROCESSED_SQL.contains("NOT (id = $3 AND created_at = $4"));
+    fn the_v2_dedupe_claim_is_leased_and_released_on_retry() {
+        assert!(INBOUND_V2_DEDUPE_SELECT_SQL.contains("FOR UPDATE"));
+        assert!(INBOUND_V2_DEDUPE_SELECT_SQL.contains("lease_active"));
+        assert!(INBOUND_V2_DEDUPE_CLAIM_SQL
+            .contains("ON CONFLICT (gateway_code, dedupe_key) DO NOTHING"));
+        assert!(INBOUND_V2_DEDUPE_TAKEOVER_SQL.contains("created_at = now()"));
+        assert!(INBOUND_V2_DEDUPE_COMPLETE_SQL.contains("claimed_by = NULL"));
+        assert!(INBOUND_V2_DEDUPE_RELEASE_SQL.starts_with("DELETE FROM inbound_event_dedupe"));
         assert_eq!(INBOUND_V2_DEDUPE_TABLE, "inbound_event_dedupe");
     }
 

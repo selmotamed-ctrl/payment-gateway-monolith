@@ -678,7 +678,7 @@ Live, outside a testing-server exception, accepts only the **official live** cla
 ### Fake Rails runs in every deployment, isolated to Sandbox
 **Fake Rails** is our standalone emulator service. It is mandatory infrastructure in development, test, staging and production, and it is reachable only from the Sandbox plane. In production the Sandbox plane still offers both emulated Fake Rails providers and official provider test APIs, while Live stays strictly on official production providers. Fake Rails never receives Live credentials or real customer data.
 
-A **testing server** is an explicit non-production deployment marked `deployment.testing_server` (`TESTING_SERVER`). It is protected by a signed Ed25519 attestation that the core verifies at boot. On an attested testing server's Live plane, the emulator can be integrated through the normal gateway integration path, and official provider sandbox APIs may be used only when the explicit `allow_official_sandbox_on_live` setting is on. Production refuses the testing-server designation with `TESTING_SERVER_PRODUCTION_FORBIDDEN`; there is no production bypass.
+A **testing server** is an explicit non-production deployment marked `deployment.testing_server` (`TESTING_SERVER`). `pgctl` signs an Ed25519 attestation for it over the deployment name, environment, configuration fingerprint (`TESTING_SERVER_CONFIG_FINGERPRINT`, derived from the resolved deployment document) and expiry, and delivers the core a signed assertion (`TESTING_SERVER_ATTESTATION`), its verifying key (`TESTING_SERVER_ATTESTATION_PUBKEY`) and optional rotation material (`TESTING_SERVER_ATTESTATION_PUBKEYS` plus `TESTING_SERVER_ATTESTATION_KEY_IDS`). The core verifies it at boot and re-checks expiry, fingerprint and key id on health checks; a missing, tampered, expired or rotated-away attestation fails closed (`TESTING_SERVER_ATTESTATION_INVALID`; health reports `providerPolicy.attestationValid=false`). On an attested testing server's Live plane, the emulator can be integrated through the normal gateway integration path, and official provider sandbox APIs may be used only when the explicit `ALLOW_OFFICIAL_SANDBOX_ON_LIVE` setting is on. Production refuses the testing-server designation with `TESTING_SERVER_PRODUCTION_FORBIDDEN`; there is no production bypass.
 
 ### On the screen: badge, provider badge and test mode
 Sandbox screens carry an amber `SANDBOX` badge or banner, and the checkout shows a test-mode notice when the server marks the payment as a test. Next to the execution plane, the provider badge names the provider class: **Emulated · Fake Rails**, **Official sandbox**, or **Official provider live**. A Sandbox payment on an official provider test API is still on the Sandbox plane, but it is not an emulator payment and does not get the Fake Rails test helper.
@@ -1168,7 +1168,7 @@ This section is about the day-to-day running of payments and of the platform its
 | **Cash-Outs** | merchant payouts | FINANCE | [[a:b08-07]] |
 | **Reconciliation** | match partner statements to our books | FINANCE | [[a:b08-06]] |
 | **Backups** | backup engine, WAL archive lag, storage targets, schedule, last backup and restore drill | SECURITY_ADMIN | [[a:b12-10]] |
-| **Object & Asset Storage** | shared vault health, objects, locks, quarantine, legal holds and access audit | SECURITY_ADMIN, COMPLIANCE | [[a:b12-13]] |
+| **Object & Asset Storage** | plane-scoped object vault health, objects, locks, quarantine, legal holds and access audit | SECURITY_ADMIN, COMPLIANCE | [[a:b12-13]] |
 | **Jobs & Outbox** | delivery health of background work: outbox, audit outbox, jobs, notifications | SECURITY_ADMIN | [[a:b03-14]] |
 | **Platform Settings** | versioned platform settings, export and restore | SECURITY_ADMIN, GATEWAY_ADMIN | [[a:b12-07]] |
 | **Checkout Help** | the help payers see at checkout | admins | [[a:b07-10]] |
@@ -3482,13 +3482,13 @@ Read the table by row. The deployment environment and the execution plane are sh
 | Attested testing server (never production) | Live | Emulated Fake Rails; Official sandbox only when `allow_official_sandbox_on_live` is on; Official provider live |
 | Any deployment (including testing server) | Sandbox | Emulated Fake Rails, Official sandbox (Official provider live is never allowed in Sandbox) |
 
-One pure crate, `pg-provider-policy`, holds this matrix. It is evaluated at gateway creation and update, at core boot against stored rows, on every outbound provider call, and when an inbound webhook is resolved. Schema version 51 adds the provider columns, immutability trigger, child-row plane checks and attempt snapshots that enforce the same rules in the database.
+One pure crate, `pg-provider-policy`, holds this matrix. It is evaluated at gateway creation and update, at core boot against stored rows, on every outbound provider call, and when an inbound webhook is resolved. Schema version 51 adds the provider columns, immutability trigger, child-row plane checks and attempt snapshots that enforce the same rules in the database; schema version 52 stamps every object-storage control row with its execution plane and enforces plane-bound vault access.
 
 ### Testing server: the only Live exception
 A **testing server** is a non-production deployment used to exercise the normal integration path against emulators and provider test APIs. It is a deployment property, not a provider environment.
 
 * Set `deployment.testing_server = true` (`TESTING_SERVER=true`). Production refuses it with `TESTING_SERVER_PRODUCTION_FORBIDDEN` before any key is generated.
-* The core also requires a signed Ed25519 attestation: `TESTING_SERVER_ATTESTATION` and `TESTING_SERVER_ATTESTATION_PUBKEY`. The signed payload is bound to the deployment name, deployment environment and expiry. A missing, tampered or expired attestation fails closed with `TESTING_SERVER_ATTESTATION_INVALID`.
+* `pgctl` signs an Ed25519 attestation binding the deployment name, environment, `TESTING_SERVER_CONFIG_FINGERPRINT` and expiry. The core receives `TESTING_SERVER_ATTESTATION` and `TESTING_SERVER_ATTESTATION_PUBKEY`; during key rotation it also receives `TESTING_SERVER_ATTESTATION_PUBKEYS` (overlap keyring) and an optional `TESTING_SERVER_ATTESTATION_KEY_IDS` allowlist. A missing, tampered, expired or fingerprint-mismatched attestation fails closed with `TESTING_SERVER_ATTESTATION_INVALID`, and the core's health check re-validates it continuously (`providerPolicy.attestationValid=false` degrades health if it expires).
 * On an attested testing server's Live plane, emulated integrations are allowed through the ordinary integration path. Official sandbox APIs on Live require the explicit `ALLOW_OFFICIAL_SANDBOX_ON_LIVE=true` setting. Official production integrations remain allowed.
 * `IS_TEST_SERVER` is a deprecated alias; new configurations use the canonical testing-server field.
 
@@ -5609,7 +5609,7 @@ The deployment tool creates an internal certificate authority and a certificate 
 * the **core** certificate (valid for the core's private address, the local address and an internal name),
 * a client certificate for **admin-edge** (`admin-back` CN), one for **merchant-edge** (`merchant-back` CN), and one for **checkout-edge** (`checkout-back` CN),
 * a **backup** client certificate and a **WAL-archive** client certificate (WAL ingest only),
-* an **object-storage** client certificate for the shared vault,
+* an **object-storage** client certificate for the plane-scoped object vault (the deployment ACL maps the client identity to its execution plane),
 * a **Fake Rails server** certificate for its HTTPS vhost, and the internal-TLS client certificate for the remote Fake Rails control API, because Fake Rails is deployed in every environment,
 * storage certificates issued by `pgctl pki` for PostgreSQL, PgBouncer and Redis (server certificates plus per-role client certificates such as `pg-client` and `redis-client`).
 
@@ -5720,9 +5720,9 @@ Both appear in Sandbox Studio with provider badges. Fake Rails test-account cont
 ### Fake Rails is mandatory in every deployment
 **Fake Rails** is our standalone Rust emulator service. It imitates payment companies with provider-shaped APIs, test accounts, chaos faults, webhooks and synthetic statements. It runs in development, test, staging and production, and it is reachable only from the Sandbox plane. Production Live never points at Fake Rails or an official sandbox API.
 
-* Fake Rails keeps its own state, namespaced by execution plane and merchant, separate from the core database. The current embedded build uses its own SQLite store; `FAKE_RAILS_STORE=postgres` is validated but refused at startup by the embedded build until the PostgreSQL repository is compiled in. That is the target for production multi-instance persistence, not a current capability.
-* In production, `FAKE_RAILS_REQUIRE_PROVIDER_AUTH=true` and a control token are mandatory, and all tester, JWT and seeder secrets must be strong and distinct. Provider credential issuance, rotation, plane namespaces and idempotency records are present; full provider authentication across every legacy `/rails/*` route remains an ongoing hardening item, so treat Fake Rails as an internal, network-isolated Sandbox service.
-* The historical `FAKE_RAILS_ALLOW_IN_PRODUCTION` switch no longer blocks or enables Fake Rails in production: the service is mandatory, and its safety comes from Sandbox isolation, production credential hardening and the provider policy, not from refusing to start.
+* Fake Rails keeps its own state, namespaced by execution plane and merchant, in its own dedicated PostgreSQL 18 database (`FAKE_RAILS_STORE=postgres`, default database `payment_gateway_fake_rails`, role `gw_fake_rails`), separate from Live and Sandbox. The service applies its versioned SQL schema at startup; embedded SQLite remains only for explicit single-process development and tests. `pgctl` provisions the database and role and delivers the database URL, tester credentials and provider API key/secret as systemd credentials.
+* Provider authentication is mandatory in deployed environments (`FAKE_RAILS_REQUIRE_PROVIDER_AUTH=true`) alongside the control token, and production requires strong, distinct tester, JWT, seeder, control, database and provider API key/secret references. Provider credentials are hashed at rest with key-id rotation and plane/merchant scoping; idempotency records and statements live in the dedicated PostgreSQL store. Treat Fake Rails as internal Sandbox infrastructure.
+* The historical `FAKE_RAILS_ALLOW_IN_PRODUCTION` switch is deprecated and ignored: the service is mandatory in every deployment, and its safety comes from Sandbox isolation, production credential hardening and the provider policy, not from refusing to start.
 
 ### Provider contracts and manuals
 Fake Rails emulated providers are described by 20 versioned manifests under `provider-contracts/<provider>/v1/manifest.json`. Generate and verify the provider manuals, OpenAPI 3.1 and AsyncAPI 3.0 documents with:
@@ -5735,14 +5735,14 @@ bun scripts/provider-contracts/build.ts --check
 The output lives under `docs/providers/<provider>/v1/` with `docs/providers/INDEX.md`. Do not edit `docs/providers/` by hand; change the manifest and regenerate.
 
 ### Testing servers
-A **testing server** is a non-production deployment used to exercise the normal integration path against the emulator and provider test APIs. It is marked with `deployment.testing_server` (`TESTING_SERVER=true`) and must present a valid signed Ed25519 attestation (`TESTING_SERVER_ATTESTATION` and `TESTING_SERVER_ATTESTATION_PUBKEY`) that the core verifies at boot. Production refuses the testing-server designation with `TESTING_SERVER_PRODUCTION_FORBIDDEN`.
+A **testing server** is a non-production deployment used to exercise the normal integration path against the emulator and provider test APIs. It is marked with `deployment.testing_server` (`TESTING_SERVER=true`) and must present a valid signed Ed25519 attestation (`TESTING_SERVER_ATTESTATION` plus `TESTING_SERVER_ATTESTATION_PUBKEY`, or a rotation keyring in `TESTING_SERVER_ATTESTATION_PUBKEYS` with optional `TESTING_SERVER_ATTESTATION_KEY_IDS`) bound to the configuration fingerprint `TESTING_SERVER_CONFIG_FINGERPRINT`, deployment name, environment and expiry. The core verifies it at boot and re-checks expiry/key binding on health scrapes; production refuses the testing-server designation with `TESTING_SERVER_PRODUCTION_FORBIDDEN`.
 
 On an attested testing server's Live plane, emulated integrations may be created through the ordinary integration path; official sandbox APIs on Live need `ALLOW_OFFICIAL_SANDBOX_ON_LIVE=true`; official production providers remain allowed. Everywhere else, non-production Live accepts only official production providers. See [[a:b06-18|Provider identity: sources, environments and the policy matrix]].
 
 ### Resets, backups and synthetic history
 A merchant reset or global Sandbox reset deletes Sandbox rows only; Live data is never touched. Seeded payment history is **synthetic** and is labelled as such: it is not proof that a provider test payment succeeded. Official sandbox payments should be verified through the configured provider.
 
-Logical backup targets cover the Live core, audit and optional Redis, not the Sandbox database or Fake Rails state. If Sandbox shares one physical PostgreSQL cluster with Live, a physical base backup can still contain the Sandbox database; Fake Rails keeps its own store. Treat Sandbox and Fake Rails as rebuildable test data, check the restore-drill report for exactly what was restored, and never restore Sandbox data over Live.
+Logical backup targets cover the Live core, audit database, Redis and the object vault's LIVE and SANDBOX plane stores independently (separate manifests and escrows); the dedicated Fake Rails PostgreSQL database is not a registered backup target. If Sandbox or Fake Rails share the same physical PostgreSQL cluster as Live, a physical base backup can still include those databases; treat Sandbox and Fake Rails as rebuildable test data, check the restore-drill report for exactly what was restored, and never restore Sandbox data over Live.
 
 ### Rules
 * Never point Live credentials at Fake Rails.
@@ -5768,7 +5768,7 @@ A **rollback** is a return to the previous release. Because old releases remain,
 A **backup** is a saved copy of the database that you can restore after a disaster. Before database changes, a compressed backup is saved. The rest of this section is about the **Backups** screen.
 * The screen shows the engine, the schedule, the latest backup, the full backup history and the latest restore drill.
 * `SECURITY_ADMIN` can start a backup or a drill and propose a policy change. A second person must approve the policy.
-* A drill restores into an isolated scratch database and checks the ledger invariants without touching production. When the shared object vault is configured it also checks the object-storage parity.
+* A drill restores into an isolated scratch database and checks the ledger invariants without touching production. When the object vault is configured it checks one object-storage manifest and escrow per configured plane (LIVE and SANDBOX).
 * Keep backups protected like production data.
 
 For more, read [[a:b12-09|Backups from zero]], [[a:b12-10|The Backups screen]] and [[a:b12-11|Operating backups safely]].
@@ -5954,7 +5954,7 @@ Most cards give the detail behind a tile. The last two show the schedule and the
 * Changing these needs two people. See [[a:b12-11|how to operate backups safely]].
 
 **Latest restore drill**
-* The result, the drill id, **Started**, **Target time**, **Replayed LSN**, **Duration**, **Journal lines** and the check badges (three ledger checks, plus object storage when the shared vault is configured).
+* The result, the drill id, **Started**, **Target time**, **Replayed LSN**, **Duration**, **Journal lines** and the check badges (three ledger checks, plus one plane-scoped object-storage check per configured vault plane).
 
 **Scheduled backups**
 * A table with **Backup ID**, **Target**, **Kind**, **Engine**, **Status**, **Started**, **Completed**, **Duration**, **Size** and **Error**.
@@ -5963,7 +5963,7 @@ Most cards give the detail behind a tile. The last two show the schedule and the
 A backup that has never been restored is only a wish. A drill proves recovery works, without touching production. It has four stages:
 1. The daemon restores the latest backup chain into an **isolated scratch cluster**. This is a temporary database server used only for the test. It runs on the loopback address (port 55432). Archiving is switched off in that cluster, so it can never write into the real archive.
 2. It replays the archived WAL up to a **target time** (default: now minus 5 minutes) and waits until recovery has finished.
-3. It runs the invariant checks below: three on the ledger and audit data, plus a fourth on the shared object vault when object storage is configured.
+3. It runs the invariant checks below: three on the ledger and audit data, plus plane-scoped object-vault parity and decryption checks (LIVE and SANDBOX) when object storage is configured.
 4. It signs the report with HMAC-SHA256 and **destroys the scratch cluster**, so no customer data is left behind.
 
 Drills run every week by default (Sunday 04:00 UTC) and on demand.
@@ -5976,7 +5976,7 @@ An invariant is something that must always be true. Read the table by row. Each 
 | **Double-entry zero drift** | In the restored database, total debits equal total credits (drift `0.0000`). | The restored ledger does not balance. Priority 1. |
 | **Sharded balance parity** | Every shard of every account adds up to its own journal lines, its checkpoint agrees with those lines, and the numbering of its postings has no gaps. | Some account balance disagrees with the journal. Priority 1. |
 | **Audit hash chain** | Every audit record is present, in an unbroken sequence with no gaps, and each record's fingerprint still matches the one before it. | An audit row was changed, damaged or removed. Priority 1. |
-| **Object storage parity** | The restored ACTIVE object set matches the backup manifest: no missing, extra or changed rows, and a bounded sample decrypts. | Stored evidence may be missing or unreadable. Priority 1. |
+| **Object storage parity** | For each configured plane, the restored ACTIVE object set matches that plane's backup manifest (`object-storage/<plane>/active-manifest.json`): no missing, extra or changed rows, and a bounded sample decrypts with that plane's escrow. | Stored evidence may be missing or unreadable. Priority 1. |
 
 ### What the drill result means for you
 Each badge reads `<check>: Passed`, `<check>: Failed` or `<check>: Pending`. **Any failed check is a priority-1 incident**. See [[s:s-restore-drill-failed|A restore drill failed]] for what to do.
@@ -6149,7 +6149,7 @@ These are the **seeded default switches**, not the server's authority. The serve
 | Document expiry notices | 30 and 7 days before |
 | Go-live gates | 12 |
 | Automatic sandbox scenarios | 15 (against the mock gateway) |
-| Database migrations / schema version | 80 migrations, schema version 51 |
+| Database migrations / schema version | 81 migrations, schema version 52 |
 | Database tables (current snapshot, including partitions) | 245 |
 | Context-help screens | 33 |
 | Edge cases catalogued | 140 |
@@ -6343,7 +6343,7 @@ Sandbox reference sync copies catalog and policy data from Live to Sandbox, neve
 A sandbox that has stale rails, currencies or policies teaches the wrong behaviour. Copying the whole Live database is unacceptable: it would put real merchants, balances and secrets into a test plane. Reference sync copies only the safe catalog and policy tables.
 
 ### What is safe to copy
-The safe list is closed: currencies, configuration definitions, worker controls, feature flags, retry policies, SLA policies, case types, AML policies, jurisdictions, business calendar, regulator profiles and gateways.
+The safe list is closed: currencies, configuration definitions, worker controls, feature flags, retry policies, SLA policies, case types, AML policies, jurisdictions, business calendar and regulator profiles. Gateway rows and provider configuration are excluded semantically and are never raw-copied.
 
 ### What must never be copied
 The forbidden list is absolute: users, merchants, wallets, GL accounts, journal entries and lines, payment attempts and their details, payment links, API tokens, refresh-token families, credential sets, audit logs and PII access logs.
@@ -6359,9 +6359,9 @@ The row copy runs from the deployment workstation with `pgctl sandbox sync`. Wit
 A table that is missing on either side, has drifting columns or has no primary key is skipped and reported. Forbidden tables are refused before any connection opens.
 
 ### Provider integrations are not copied
-The safe list contains the `gateways` table, not gateway versions, environments, auth rows, rails, routes or credentials. Because schema version 51 makes a gateway's provider source and environment immutable and checks them against the execution plane, copying a Live `OFFICIAL_PROVIDER`/`PRODUCTION` gateway row into the Sandbox database is refused with `PROVIDER_POLICY_VIOLATION`. The sync transaction rolls back.
+Although the raw-table planner lists `gateways`, semantic sync always excludes it: `pgctl sandbox sync --execute` reports `gateways` as skipped with its exclusion reason, and `POST /v1/admin/sandbox/sync` rejects a request for `gateways` with `SANDBOX_SYNC_SEMANTIC_EXCLUDED`. Gateway versions, environments, auth rows, rails, routes, channels and credentials are never copied; the runtime provider-policy triggers still reject forbidden classifications with `PROVIDER_POLICY_VIOLATION`.
 
-Provision emulated Sandbox integrations with `core-rs seed sandbox-providers` (Sandbox database only; the historical alias `seed fake-rails` refuses Live), and configure official sandbox integrations through the normal admin integration flow. A semantic provider-configuration bundle sync is a planned follow-up; do not rely on raw `gateways` copying to reproduce provider configuration.
+Provision emulated Sandbox integrations with `core-rs seed sandbox-providers` (Sandbox database only; the historical alias `seed fake-rails` refuses Live), and configure official sandbox integrations through the normal admin integration flow. Do not rely on raw copying to reproduce provider configuration.
 
 ### Cautions
 * **Feature flags and worker controls are merged from Live.** A flag that is on in Live becomes on in Sandbox. Review the evaluation before you test.
@@ -6370,7 +6370,7 @@ Provision emulated Sandbox integrations with `core-rs seed sandbox-providers` (S
 * **Know the backup boundary.** Sync is not a backup; Sandbox and Fake Rails remain rebuildable test data.
 
 ### A worked example
-A new rail is added in Live and the sandbox still shows the old catalog. The admin runs a dry run: the plan lists the policy tables and no forbidden table. They run `pgctl sandbox sync --execute` for the safe reference tables, then check that the sandbox provider integrations still point at their Sandbox configuration (emulated Fake Rails or official sandbox) and open Sandbox Studio to confirm the rail is visible. If a gateway row was skipped or refused because of provider policy, they run `core-rs seed sandbox-providers` or re-apply the provider configuration through the admin flow. The sync audit is attached to the test ticket.
+A new rail is added in Live and the sandbox still shows the old catalog. The admin runs a dry run: the plan lists the policy tables and no forbidden table. They run `pgctl sandbox sync --execute` for the safe reference tables, then check that the sandbox provider integrations still point at their Sandbox configuration (emulated Fake Rails or official sandbox) and open Sandbox Studio to confirm the rail is visible. Because gateway rows are always excluded from semantic sync, they run `core-rs seed sandbox-providers` for emulated integrations or re-apply official Sandbox provider configuration through the admin flow. The sync audit is attached to the test ticket.
 @@end
 
 @@article id=b14-06 book=14 order=6 title="API tokens v2: public IDs, HMAC secrets and least privilege" roles=GATEWAY_ADMIN,SECURITY_ADMIN,OPERATOR minutes=3 ui=AVAILABLE related=b05-07,b14-07,b11-04
@@ -6487,7 +6487,7 @@ CSV, JSON, MT940 and camt.053 are parsed on the server. XLSX is refused with `XL
 Parsing is not matching. Each line is compared with our attempts and gets a result: `MATCHED`, `AMOUNT_MISMATCH`, `MISSING_AT_GATEWAY`, `MISSING_LOCALLY` or `DUPLICATE`. Problem lines open cases as described in [[a:b08-06|Reconciliation]].
 
 ### Safety rules
-* Keep the original file. It is stored in the shared vault and is the evidence of what the partner sent.
+* Keep the original file. It is stored in the plane-scoped object vault and is the evidence of what the partner sent.
 * Never edit a statement file to make a line match. Fix the source or the booking, then re-upload.
 * A `MISSING_AT_GATEWAY` line is the most serious: we may have credited money the partner never sent.
 * If drift appears, the platform opens a P1 case but does not stop payouts; pause cash-outs deliberately. See [[a:b10-05|RB-04]].
@@ -7452,7 +7452,7 @@ The sandbox reference data is stale, or a provider integration was never provisi
 1. Open **Jobs & Outbox → Workers & Ops Health → Sandbox reference sync** and attach the sync audit.
 2. Run a **Dry run** and read the plan: the safe tables are listed and forbidden tables are refused.
 3. Run `pgctl sandbox sync --execute` from the deployment workstation; it merges rows by primary key and never truncates.
-4. For emulated providers run `core-rs seed sandbox-providers` against the Sandbox database (Sandbox only), or configure official provider sandbox integrations through the admin gateway flow. The raw sync does not copy gateway versions, credentials or endpoints, and a Live official-production gateway row is refused by the Sandbox provider-policy trigger.
+4. For emulated providers run `core-rs seed sandbox-providers` against the Sandbox database (Sandbox only), or configure official provider sandbox integrations through the admin gateway flow. The raw sync excludes `gateways` semantically and never copies gateway versions, credentials, channels or endpoints.
 5. Open **Sandbox Studio** and confirm the rail or policy appears with the expected provider badge (Emulated · Fake Rails or Official sandbox).
 ### What not to do
 Do not copy the Live database or a Live credential. Do not point a sandbox route at a real partner production API; the policy refuses it.
@@ -8711,7 +8711,8 @@ Every uploaded document, statement, report output and brand logo lives in the en
 ### Why files never live on core nodes or inside PostgreSQL
 In a multi-node deployment, several `core-rs` servers and a dedicated `backup-daemon-rs` server work together. If `core-1` saved a KYB PDF on its own disk, `core-2` and `backup-1` could not read it. Therefore:
 * The platform requires a shared **Object Storage Node** (`OBJECT_STORAGE_NODE`, running `pg-object-storage-daemon` over mTLS on port `4095`). A multi-node deployment refuses to start without it (`MULTI_NODE_SHARED_STORAGE_REQUIRED`). A single-host production process stays bootable but every storage-backed feature returns `503 STORAGE_UNAVAILABLE` rather than writing to local disk; configure the vault before using those features.
-* Every file is encrypted in 64 KiB `AES-256-GCM` chunks (`pgos1`) with its own 256-bit Data Encryption Key (DEK) wrapped by the Key Encryption Keyring (`OBJECT_STORAGE_KEK_KEYRING`).
+* The one vault daemon serves two physically separate stores: `<root>/live` for LIVE and `<root>/sandbox` for SANDBOX. Every request addresses `/v1/planes/{LIVE|SANDBOX}/...` and the daemon checks the client certificate identity against `OBJECT_STORAGE_CLIENT_PLANES` (the deployment maps the object-storage client identity to both planes).
+* Every new file is written as a `pgos2` envelope in 64 KiB `AES-256-GCM` chunks with its own 256-bit Data Encryption Key (DEK) wrapped by a plane-derived Key Encryption Key. The envelope carries the plane tag (`L` Live / `S` Sandbox) and binds the plane in the chunk AAD (`pgw-object-storage:pgos2:<plane>|objectId|index|final`) and wrap AAD (`pgw-object-storage:pgos2:<plane>:dek:<objectId>:v<N>`). The KEK is derived with HKDF-SHA256 from `OBJECT_STORAGE_KEK_KEYRING` (or an explicit `OBJECT_STORAGE_<PLANE>_KEK_KEYRING`). Legacy `pgos1` files remain readable only on the LIVE plane and never on SANDBOX.
 * PostgreSQL stores only the small control-plane ledger: `storage_objects`, `storage_object_locks` and `storage_object_access_logs`.
 
 ### Shared multi-record locks (`storage_object_locks`)
@@ -8740,7 +8741,7 @@ Use **Operations → Object & Asset Storage** (`/system/object-storage`) to insp
 During an investigation, dispute or audit, a Compliance or Security Admin can place a **Legal Hold** on any object with a mandatory written reason. While `legal_hold = true`, database trigger `storage_objects_guard_trg` and the maintenance worker refuse to purge the object even if all domain locks are released and `retain_until` has passed. Lifting a hold is a loosening action: the request goes to **Approvals** and a different authorized checker must approve it. Complete the [[c:sg-place-legal-hold|Place or lift a storage legal hold]] safeguard checklist directly inside the confirmation dialog before submitting.
 
 ### Zero-downtime KEK key rotation (Object Storage Maintenance Worker)
-`OBJECT_STORAGE_KEK_KEYRING` can hold several Key Encryption Key versions. The encryptor wraps new data with the **active** version named by `OBJECT_STORAGE_ACTIVE_KEK_VERSION`, not simply "the newest key added". Running the **KEK Rewrap** job unwraps each object's 32-byte DEK with the version that wrapped it and re-wraps it with the active version in `storage_objects`. The `.vN.enc` files on disk do not need to be rewritten, so rotation does not take the vault offline.
+`OBJECT_STORAGE_KEK_KEYRING` can hold several Key Encryption Key versions. The encryptor wraps new data with the **active** version named by `OBJECT_STORAGE_ACTIVE_KEK_VERSION`, not simply "the newest key added". Each execution plane derives its own KEK with HKDF-SHA256 from the raw keyring (domain `pgw-object-storage-plane-kek-v1`), so the same raw material never produces the same Live and Sandbox key. Running the **KEK Rewrap** job unwraps each object's 32-byte DEK with the version that wrapped it and re-wraps it with the active version in `storage_objects`. Existing ciphertext files on disk do not need to be rewritten, so rotation does not take the vault offline.
 @@end
 
 @@card id=sg-place-legal-hold title="Place or lift a storage legal hold" screen=SystemObjectStorage risk=HIGH irreversible=false
@@ -8760,7 +8761,7 @@ Freezes or unfreezes a stored object against garbage collection and purging.
 Request the lift with a correcting reason. A different authorized checker approves it, and the audit trail keeps both actions.
 @@end
 
-@@term slug=object-storage-vault term="Object Storage Vault" aliases="OBJECT_STORAGE_NODE;pg-object-storage-daemon" ar="خزنة تخزين الكائنات" related=storage-object-lock,legal-hold :: The dedicated mTLS service (`pg-object-storage-daemon`) that stores chunk-encrypted (`pgos1`) files shared across all core-rs nodes and backup-daemon-rs.
+@@term slug=object-storage-vault term="Object Storage Vault" aliases="OBJECT_STORAGE_NODE;pg-object-storage-daemon" ar="خزنة تخزين الكائنات" related=storage-object-lock,legal-hold :: The dedicated mTLS service (`pg-object-storage-daemon`) shared across core-rs nodes and backup-daemon-rs, with physically separate LIVE and SANDBOX stores and plane-bound `pgos2` encryption (legacy `pgos1` files are readable only on LIVE).
 
 @@term slug=storage-object-lock term="Storage Object Lock" aliases="storage_object_locks;holder lock" ar="قفل كائن التخزين" related=object-storage-vault,legal-hold :: An append-only reference in `storage_object_locks` binding a business record (such as `KYB_DOCUMENT` or `RAIL_LOGO`) to a `StorageObject` so it cannot be purged while in use.
 
@@ -8777,7 +8778,7 @@ Request the lift with a correcting reason. A different authorized checker approv
 @@term slug=provider-source term="Provider source" aliases="EMULATED_FAKE_RAILS;OFFICIAL_PROVIDER;provider source" ar="مصدر المزوّد" related=sandbox,fake-rails,provider-class :: Who supplies the upstream: `EMULATED_FAKE_RAILS` (our Fake Rails emulator) or `OFFICIAL_PROVIDER` (a commercial payment provider).
 @@term slug=provider-environment term="Provider environment" aliases="EMULATOR;provider test API;provider live API" ar="بيئة المزوّد" related=provider-source,provider-class :: Which upstream API is called: `EMULATOR`, `SANDBOX` (the provider's test API) or `PRODUCTION`. It is separate from the execution plane.
 @@term slug=execution-plane term="Execution plane" aliases="LIVE plane;SANDBOX plane;execution plane" ar="مستوى التنفيذ" related=sandbox,live :: The database and process boundary: `LIVE` for real money and `SANDBOX` for practice. Each plane has its own core service and database.
-@@term slug=testing-server term="Testing server" aliases="TESTING_SERVER;attested testing server" ar="خادم الاختبار" related=execution-plane,provider-source :: A non-production deployment with a signed Ed25519 attestation that may integrate emulated providers on its Live plane (and official sandbox APIs only with `allow_official_sandbox_on_live`). Production cannot enable it.
+@@term slug=testing-server term="Testing server" aliases="TESTING_SERVER;attested testing server" ar="خادم الاختبار" related=execution-plane,provider-source :: A non-production deployment with a deploy-signed Ed25519 attestation bound to its config fingerprint, expiry and key id (rotation can keep an overlap keyring). It may integrate emulated providers on its Live plane, and official sandbox APIs only with `allow_official_sandbox_on_live`. Production cannot enable it.
 @@term slug=provider-class term="Provider class" aliases="provider classification;policy matrix" ar="فئة المزوّد" related=provider-source,provider-environment :: A legal pair of provider source and provider environment: Emulated Fake Rails, Official sandbox or Official provider live. The deployment environment and execution plane decide which classes are allowed.
 @@term slug=official-sandbox term="Official provider sandbox" aliases="official sandbox;provider test API" ar="بيئة الاختبار الرسمية للمزوّد" related=provider-class,provider-environment :: A commercial provider's test API integrated with `OFFICIAL_PROVIDER`/`SANDBOX`. It runs in the Sandbox plane with its own endpoints and credentials and never uses Fake Rails.
 @@term slug=provider-contracts term="Provider contracts" aliases="provider manifests;docs/providers" ar="عقود المزوّدين" related=fake-rails,provider-source :: The versioned manifests under `provider-contracts/` and their generated manuals, OpenAPI 3.1 and AsyncAPI 3.0 under `docs/providers/`. Regenerate and check them with `bun scripts/provider-contracts/build.ts`.
@@ -8868,7 +8869,7 @@ Emulated Fake Rails (`EMULATED_FAKE_RAILS`/`EMULATOR`), Official sandbox (`OFFIC
 
 @@faq id=q-075 article=b01-08
 Q: What is a testing server?
-A non-production deployment marked `deployment.testing_server` (`TESTING_SERVER=true`) with a signed Ed25519 attestation verified by the core at boot. It may integrate emulated providers on its Live plane through the normal path; official sandbox APIs on Live require `ALLOW_OFFICIAL_SANDBOX_ON_LIVE=true`. Production refuses the designation with `TESTING_SERVER_PRODUCTION_FORBIDDEN`.
+A non-production deployment marked `deployment.testing_server` (`TESTING_SERVER=true`) with a deploy-signed Ed25519 attestation bound to `TESTING_SERVER_CONFIG_FINGERPRINT`, deployment name, environment and expiry; core re-verifies it at boot and on health checks (optional rotation keyring `TESTING_SERVER_ATTESTATION_PUBKEYS` / key-id allowlist `TESTING_SERVER_ATTESTATION_KEY_IDS`). It may integrate emulated providers on its Live plane through the normal path; official sandbox APIs on Live require `ALLOW_OFFICIAL_SANDBOX_ON_LIVE=true`. Production refuses the designation with `TESTING_SERVER_PRODUCTION_FORBIDDEN`.
 @@end
 
 <!-- CONTENT:END -->

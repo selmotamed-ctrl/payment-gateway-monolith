@@ -135,7 +135,7 @@ describe("UAT Studio Catalog Integrity (Zero Stones Unturned)", () => {
     expect(check!.command).toContain("/health");
   });
 
-  test("coverage matrices cover all 33 workers/loops, 26 transcripts/schemas, 25 safeguards, 9 bugs, 10 deviation/501 entries, 27 Data Lab actions, 138 portal routes, and 9 Evolution features", () => {
+  test("coverage matrices cover all 33 workers/loops, 26 transcripts/schemas, 25 safeguards, 9 bugs, 10 deviation/501 entries, 27 Data Lab actions, 145 portal routes, and 9 Evolution features", () => {
     const summary = getCatalogSummary();
     expect(summary.totalActs).toBe(17);
     expect(summary.totalSteps).toBe(70);
@@ -144,7 +144,7 @@ describe("UAT Studio Catalog Integrity (Zero Stones Unturned)", () => {
     expect(summary.totalWorkers).toBe(33);
     expect(summary.totalTranscripts).toBe(26);
     expect(summary.totalSafeguards).toBe(25);
-    expect(summary.totalRoutes).toBe(138);
+    expect(summary.totalRoutes).toBe(145);
     expect(summary.totalKnownBugs).toBe(9);
     expect(summary.totalRustDeviations).toBe(10);
     expect(summary.totalDataActions).toBe(27);
@@ -156,7 +156,7 @@ describe("UAT Studio Catalog Integrity (Zero Stones Unturned)", () => {
     expect(KNOWN_BUGS.length).toBe(9);
     expect(RUST_DEVIATIONS.length).toBe(10);
     expect(DATA_LAB_ACTIONS.length).toBe(27);
-    expect(PORTAL_ROUTE_COVERAGE.length).toBe(138);
+    expect(PORTAL_ROUTE_COVERAGE.length).toBe(145);
     expect(EVOLUTION_COVERAGE.length).toBe(9);
 
     for (const w of WORKER_COVERAGE) {
@@ -285,6 +285,7 @@ describe("Fake Rails + Sandbox redesign truth guards", () => {
     expect(text17).toMatch(/never truncat|never a truncate/i);
     expect(text17).toContain("seed sandbox-providers");
     expect(text17).toContain("PROVIDER_POLICY_VIOLATION");
+    expect(text17).toContain("SANDBOX_SYNC_SEMANTIC_EXCLUDED");
 
     const mirrorRoute = PORTAL_ROUTE_COVERAGE.find((route) => route.route === "/sandbox/mirror/*");
     expect(mirrorRoute?.screenName).toContain("35 Mirror Routes");

@@ -138,6 +138,7 @@ test("table and filter chrome are flat, inputs use a monochrome focus outline an
   expect(actionsCell.shadow).toBe("none");
   expect(parseFloat(actionsCell.border)).toBeGreaterThanOrEqual(2);
 
+  await page.getByRole("button", { name: /^Filters/ }).first().click();
   const filters = page.locator(".pg-table-filters").first();
   await expect(filters).toBeVisible();
   const filterFrame = await filters.evaluate((element) => {

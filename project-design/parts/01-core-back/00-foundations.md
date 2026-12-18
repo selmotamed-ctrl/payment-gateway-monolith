@@ -104,15 +104,15 @@ A path outside the mounted inventory returns the Express-compatible HTML 404 pag
 
 `routes::mounted_routes()` declares every route once with a `Policy` (method, path, channel, authentication, authorities, merchant-scope rule, body rule, origin). `core-rs routes export` writes `bins/core-rs/routes-policy.json`; `core-rs routes check` is the CI gate and fails on an unknown route, a missing mounted route, a duplicate or an empty origin.
 
-At verification time the registry mounts **653 routes**:
+At verification time the registry mounts **672 routes**:
 
 | Channel | Routes | Caller identity |
 | :--- | ---: | :--- |
-| `admin` | 437 | client certificate CN `admin-back` |
+| `admin` | 456 | client certificate CN `admin-back` |
 | `merchant` | 126 | client certificate CN `merchant-back` |
 | `sandbox` | 67 | `merchant-back` or `admin-back` (parallel Sandbox plane) |
-| `checkout` | 21 | client certificate CN `checkout-back` |
-| `internal` | 2 | `GET /health` and `GET /internal/auth/jwks.json` |
+| `checkout` | 20 | client certificate CN `checkout-back` |
+| `internal` | 3 | `GET /health`, `GET /internal/auth/jwks.json` and `POST /internal/auth/introspect` (mTLS CN allow-list) |
 
 The CN table (`pg_mtls::allowed_channel_cns`) matches whole path segments. `/internal/sandbox` accepts both edge identities; any unknown `/internal/*` path fails closed with an empty allow-list. `/health` accepts any valid client certificate but has no CN check. The CN strings keep the historical `*-back` names for certificate compatibility; the Rust binaries are `admin-edge`, `merchant-edge` and `checkout-edge`.
 
@@ -314,7 +314,7 @@ An optional readiness listener (`PGCTL_READINESS_PORT`) answers the release iden
 ### Implemented
 
 - ntex/Tokio server with the request pipeline, route registry and Express-compatible 404.
-- 653 mounted routes with a policy for each and a CI parity gate.
+- 672 mounted routes with a policy for each and a CI parity gate (schema 53, 82 migrations).
 - mTLS 1.3, CN channel binding, CRL-aware reloadable material.
 - Boot-time schema window [N−1, N] and execution-plane fence.
 - Session (HS256/Ed25519 v2), API token v1/v2, revocation, MFA and authority checks.
@@ -352,7 +352,7 @@ An optional readiness listener (`PGCTL_READINESS_PORT`) answers the release iden
 - `backend-rs/bins/core-rs/tests/migrate_pg.rs` covers the migrator the boot gate depends on.
 - The full workspace gate is `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace`, `cargo test --workspace --doc`, `core-rs migrate lint`, `core-rs routes check`, `sha256sum -c tests/golden-vectors/MANIFEST.sha256`.
 
-Verified 2026-12-02: 653 routes, 59 migrations, 5,301 tests passed / 3 skipped / 0 failed.
+Verified 2026-12-02: 653 routes, 59 migrations, 5,301 tests passed / 3 skipped / 0 failed. 2026-12-17 audit closure: 672 routes, schema 53 / 82 migrations, integrated fresh-PG18 + Redis workspace suite green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored), `migrate lint` 82/0, schema gates 544/0/0.
 
 ## 9. Source references
 

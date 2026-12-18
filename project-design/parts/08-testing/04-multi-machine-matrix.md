@@ -4,7 +4,7 @@ title: Multi-Machine Topology and Stress Matrix
 status: partial
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/bins/pgctl/src/lab
   - backend-rs/bins/pgctl/src/lab.rs
@@ -28,6 +28,7 @@ gaps:
   - Redis is provisioned as a single node; `pgctl lab` cannot derive Redis replication.
   - Chaos is limited to `core-restart`, `core-kill`, `redis-stop` and `pg-stop`; there is no network fault injection or replica-lag gate.
   - A topology is only as good as the deploy it runs; `pgctl lab run` performs a real deploy, and the KVM wrapper gates it behind `LAB_ALLOW_MATRIX_RUN=1` while destructive scenarios need `PGCTL_LAB_ALLOW_DESTRUCTIVE=1`.
+  - The 2026-12-17 audit-closure workspace and deploy suites pass on fresh PG18 + Redis (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored; deploy crates 121/289+3/7/546+4), but no live multi-machine lab run, Fake Rails PostgreSQL multi-instance failover or two-host per-plane vault/backup drill is recorded (`BLOCKED_EXTERNAL` for external provider certification).
 ---
 
 # Multi-Machine Topology and Stress Matrix

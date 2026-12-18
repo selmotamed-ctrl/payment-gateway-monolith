@@ -70,6 +70,8 @@ impl InboundEventHandler for StoredInboundHandler {
                 processed: true,
                 result: Some(result),
                 signature_verified: Some(true),
+                channel_id: Some(event.channel_id),
+                attempt_id: event.attempt_id,
             }),
             StoredInboundResult::Retryable(reason) => Err(InboundError::retryable(reason)),
             StoredInboundResult::Failed(reason) => Err(InboundError::terminal(reason)),
@@ -77,6 +79,12 @@ impl InboundEventHandler for StoredInboundHandler {
     }
 
     async fn handle_v2(&self, event: &InboundEventV2Row) -> Result<InboundOutcome, InboundError> {
+        let environment = event
+            .headers_json
+            .get("_pg_environment")
+            .and_then(|v| v.as_str())
+            .unwrap_or("LIVE")
+            .to_owned();
         let meta_channel_id = event
             .headers_json
             .get("_pg_channel_id")
@@ -85,15 +93,25 @@ impl InboundEventHandler for StoredInboundHandler {
         let channel_id = match meta_channel_id {
             Some(id) => id,
             None => {
+                // Resolve the channel inside the event's environment and execution plane; a
+                // gateway code alone is not enough when a gateway has both LIVE and SANDBOX
+                // channels (multi-gateway/multi-plane attribution, A14 F9/edge safety).
                 let row = sqlx::query(
                     "SELECT cc.id
                        FROM confirmation_channels cc
-                       JOIN gateways g ON g.id = cc.gateway_id
+                       JOIN gateway_versions gv ON gv.id = cc.gateway_version_id
+                       JOIN gateways g ON g.id = gv.gateway_id
+                       JOIN gateway_environments ge
+                         ON ge.gateway_version_id = cc.gateway_version_id
                       WHERE g.code = $1
-                      ORDER BY cc.created_at DESC
+                        AND ge.env::text = $2
+                        AND ge.enabled = true
+                        AND cc.execution_plane::text = $2
+                      ORDER BY cc.created_at DESC, cc.id DESC
                       LIMIT 1",
                 )
                 .bind(event.gateway_code.as_str())
+                .bind(&environment)
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(|e| InboundError::retryable(format!("channel lookup failed: {e}")))?
@@ -102,18 +120,17 @@ impl InboundEventHandler for StoredInboundHandler {
                     .map_err(|e| InboundError::terminal(format!("channel id read: {e}")))?
             }
         };
-        let environment = event
-            .headers_json
-            .get("_pg_environment")
-            .and_then(|v| v.as_str())
-            .unwrap_or("LIVE")
-            .to_owned();
         let source_ip = event
             .headers_json
             .get("_pg_source_ip")
             .and_then(|v| v.as_str())
             .unwrap_or("0.0.0.0")
             .to_owned();
+        let meta_attempt_id = event
+            .headers_json
+            .get("_pg_attempt_id")
+            .and_then(|v| v.as_str())
+            .and_then(|value| uuid::Uuid::parse_str(value).ok());
         let mut headers: BTreeMap<String, String> = event
             .headers_json
             .as_object()
@@ -129,9 +146,11 @@ impl InboundEventHandler for StoredInboundHandler {
                     .collect()
             })
             .unwrap_or_default();
-        // The evidence id of a queued event is the real partitioned row, not a random UUID: the
-        // verifier records it on `inbound_events` and an operator can trace it back to
-        // `inbound_events_v2` through the deterministic mapping below.
+        // The evidence anchor is the real partitioned row, not a random UUID. The result,
+        // signature verdict, channel and attempt are persisted on the v2 row itself by
+        // `InboundInboxWorker` (`_pg_evidence` in `headers_json`); the synthetic UUID below is
+        // only a correlation token in the headers for the verifier trace (route code should
+        // update `inbound_events_v2` directly for post-verify evidence).
         let evidence_id = v2_evidence_id(event.id);
         headers.insert(
             "x-pg-v2-event-id".to_owned(),
@@ -149,11 +168,15 @@ impl InboundEventHandler for StoredInboundHandler {
         match retry_stored_inbound(&self.checkout, &self.pool, &stored).await {
             StoredInboundResult::Processed(result) => {
                 // `retry_stored_inbound` only returns `Processed` after `verify_callback` accepted
-                // the signature and it recorded `verified = true`.
-                Ok(InboundOutcome::processed_verified(Some(result)))
+                // the signature; record the verified verdict, result, channel and attempt on the
+                // v2 row (inbox evidence metadata).
+                Ok(InboundOutcome::processed_verified(Some(result))
+                    .with_channel_id(channel_id)
+                    .with_attempt_id(meta_attempt_id))
             }
             StoredInboundResult::Retryable(reason) => {
-                // The handler did not reach a verified state; the queue keeps its stored flag.
+                // The handler did not establish a verified state; the queue keeps its stored flag
+                // (a post-verification retry must not be marked false).
                 Err(InboundError::retryable(reason))
             }
             StoredInboundResult::Failed(reason) => Err(InboundError::terminal(reason)),

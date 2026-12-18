@@ -86,6 +86,29 @@ pub struct SessionClaims {
     pub aud: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iss: Option<String>,
+    /// Execution plane that minted the session (`LIVE` / `SANDBOX`). Live refuses a token whose
+    /// plane is not LIVE even if a shared signing seed verifies; Sandbox tokens are minted with a
+    /// separate derived key as well (`P3-T02`, `AD-12`).
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "pln")]
+    pub plane: Option<String>,
+    /// Refresh-token family this access session belongs to, so logout revokes the family whose
+    /// refresh token was issued with the session (`E-SEC-02`).
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "fam")]
+    pub family_id: Option<String>,
+    /// Millisecond issue time (`iat` has one-second precision). Used for same-second session
+    /// cutoff comparisons and idle/liveness checks.
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "iatms")]
+    pub issued_at_ms: Option<i64>,
+    /// Authoritative `users.mfa_required` snapshot at issuance (mirror bootstrap; Live re-reads
+    /// the row on every request).
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "mfar")]
+    pub mfa_required: Option<bool>,
+    /// Snapshot of `users.is_maker` for the Sandbox mirror.
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "mkr")]
+    pub maker: Option<bool>,
+    /// Snapshot of `users.is_checker` for the Sandbox mirror.
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "chk")]
+    pub checker: Option<bool>,
 }
 
 impl SessionClaims {
@@ -105,7 +128,36 @@ impl SessionClaims {
             exp: None,
             aud: None,
             iss: None,
+            plane: None,
+            family_id: None,
+            issued_at_ms: None,
+            mfa_required: None,
+            maker: None,
+            checker: None,
         }
+    }
+
+    /// Bind the session to a refresh-token family (`fam`).
+    #[must_use]
+    pub fn with_family_id(mut self, family_id: impl Into<String>) -> Self {
+        self.family_id = Some(family_id.into());
+        self
+    }
+
+    /// Stamp the execution plane that minted this session (`pln`).
+    #[must_use]
+    pub fn with_plane(mut self, plane: impl Into<String>) -> Self {
+        self.plane = Some(plane.into());
+        self
+    }
+
+    /// Stamp the authoritative user flags mirrored from a Live session.
+    #[must_use]
+    pub fn with_user_flags(mut self, mfa_required: bool, maker: bool, checker: bool) -> Self {
+        self.mfa_required = Some(mfa_required);
+        self.maker = Some(maker);
+        self.checker = Some(checker);
+        self
     }
 
     /// Bind the session to a merchant (`merchantId`).
@@ -173,7 +225,9 @@ impl SessionClaims {
     /// `iat` as epoch milliseconds (the unit `sessionsInvalidBefore` is compared in).
     #[must_use]
     pub fn issued_at_millis(&self) -> Option<i128> {
-        self.iat.map(|iat| i128::from(iat) * 1000)
+        self.issued_at_ms
+            .map(i128::from)
+            .or_else(|| self.iat.map(|iat| i128::from(iat) * 1000))
     }
 
     /// A copy with the registered claims filled exactly the way
@@ -197,7 +251,11 @@ impl SessionClaims {
         payload.typ = SESSION_TOKEN_TYPE.to_owned();
         payload.iss = Some(SESSION_ISSUER.to_owned());
         payload.aud = Some(audience.as_str().to_owned());
+        let had_iat = payload.iat.is_some();
         let issued_at = payload.iat.unwrap_or_else(|| now.timestamp());
+        if !had_iat && payload.issued_at_ms.is_none() {
+            payload.issued_at_ms = Some(now.timestamp_millis());
+        }
         payload.iat = Some(issued_at);
         payload.exp = Some(payload.exp.unwrap_or(issued_at + SESSION_TTL_SECONDS));
         if payload.jti.as_deref().unwrap_or_default().is_empty() {
@@ -236,6 +294,14 @@ impl SessionClaims {
                 return Err(expected.channel().audience_error());
             }
         }
+        // A session without a server-issued identity or issue time cannot be revoked per token or
+        // compared with a security cutoff: refuse it instead of treating it as immortal.
+        if self.jti.as_deref().unwrap_or_default().trim().is_empty() {
+            return Err(AuthError::session_payload_invalid());
+        }
+        if self.iat.is_none() {
+            return Err(AuthError::session_payload_invalid());
+        }
         let exp = self.exp.ok_or_else(AuthError::session_invalid)?;
         if exp <= now.timestamp() {
             return Err(AuthError::session_invalid());
@@ -243,7 +309,7 @@ impl SessionClaims {
         if let (Some(issued_at), Some(invalid_before)) =
             (self.issued_at_millis(), sessions_invalid_before)
         {
-            if issued_at < i128::from(invalid_before.timestamp_millis()) {
+            if issued_at <= i128::from(invalid_before.timestamp_millis()) {
                 return Err(AuthError::session_revoked(
                     "The session was invalidated by a security action",
                 ));
@@ -756,9 +822,9 @@ mod tests {
     }
 
     #[test]
-    fn legacy_issued_at_field_is_not_read() {
-        // The payload carries `iat`; the TS-only `issuedAt` field must not be silently accepted as
-        // a substitute (it would bypass the revocation cutoff).
+    fn legacy_issued_at_field_is_not_read_and_missing_iat_is_refused() {
+        // `iat` is required (finding 10): the TS-only `issuedAt` field is never accepted as a
+        // substitute, and a token without `iat` fails closed instead of bypassing cutoffs.
         let claims: SessionClaims = serde_json::from_value(serde_json::json!({
             "sub": "staff-1",
             "typ": "session",
@@ -775,8 +841,54 @@ mod tests {
         }))
         .expect("claims");
         assert_eq!(claims.iat, None);
+        assert_eq!(
+            claims
+                .validate(None, at(1_764_288_001), None)
+                .expect_err("missing iat")
+                .code,
+            "SESSION_INVALID"
+        );
+        // A token carrying `iat` uses that value (not `issuedAt`) for the cutoff.
+        let claims: SessionClaims = serde_json::from_value(serde_json::json!({
+            "sub": "staff-1",
+            "typ": "session",
+            "role": "COMPLIANCE",
+            "merchantId": null,
+            "authorities": ["*"],
+            "appScopeIds": [],
+            "mfa": true,
+            "jti": "j",
+            "iat": 1_764_288_000,
+            "exp": 1_764_331_200,
+            "aud": "payment-gateway-admin",
+            "iss": "payment-gateway-core"
+        }))
+        .expect("claims");
         assert!(claims
-            .validate(None, at(1_764_288_001), Some(at_millis(1_764_300_000)))
+            .validate(None, at(1_764_288_001), Some(at_millis(1_764_288_000_001)))
+            .is_err());
+    }
+
+    #[test]
+    fn missing_jti_and_millisecond_cutoff_are_enforced() {
+        let mut claims = merchant_claims();
+        claims.jti = None;
+        assert_eq!(
+            claims
+                .validate(None, at(1_764_288_001), None)
+                .expect_err("missing jti")
+                .code,
+            "SESSION_INVALID"
+        );
+        let mut claims = merchant_claims();
+        claims.iat = Some(1_764_288_000);
+        claims.issued_at_ms = Some(1_764_288_000_900);
+        // Cutoff 1 ms after the millisecond issue time revokes; a cutoff 1 ms before does not.
+        assert!(claims
+            .validate(None, at(1_764_288_001), Some(at_millis(1_764_288_000_901)))
+            .is_err());
+        assert!(claims
+            .validate(None, at(1_764_288_001), Some(at_millis(1_764_288_000_899)))
             .is_ok());
     }
 }

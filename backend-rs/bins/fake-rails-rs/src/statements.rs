@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 
 use crate::chaos::Prng;
@@ -41,38 +42,138 @@ impl StatementLine {
     }
 }
 
-fn lines_for(
+fn normalize_window(from: Option<&str>, to: Option<&str>) -> ApiResult<(String, String)> {
+    let from = from.map_or_else(
+        || {
+            (chrono::Utc::now() - chrono::Duration::days(30))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        },
+        str::to_owned,
+    );
+    let to = to.map_or_else(
+        || chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        str::to_owned,
+    );
+    let from_instant = chrono::DateTime::parse_from_rfc3339(&from)
+        .map_err(|_| ApiError::new(400, "INVALID_WINDOW", "from must be an ISO instant"))?;
+    let to_instant = chrono::DateTime::parse_from_rfc3339(&to)
+        .map_err(|_| ApiError::new(400, "INVALID_WINDOW", "to must be an ISO instant"))?;
+    if from_instant > to_instant {
+        return Err(ApiError::new(
+            400,
+            "INVALID_WINDOW",
+            "from must be before to",
+        ));
+    }
+    Ok((from, to))
+}
+
+fn statement_statuses(gateway_code: &str) -> Vec<String> {
+    crate::contracts::provider(gateway_code)
+        .map(|contract| {
+            contract
+                .statement
+                .settled_statuses
+                .iter()
+                .map(|entry| (*entry).to_owned())
+                .collect::<Vec<_>>()
+        })
+        .filter(|entries| !entries.is_empty())
+        .unwrap_or_else(|| {
+            SETTLED_STATUSES
+                .iter()
+                .map(|entry| (*entry).to_owned())
+                .collect()
+        })
+}
+
+struct StatementRow {
+    id: String,
+    updated_at: String,
+    line: StatementLine,
+}
+
+fn query_statement_rows(
     db: &Db,
     gateway_code: &str,
     from: &str,
     to: &str,
-    statuses: &[&str],
     execution_plane: &str,
-) -> ApiResult<Vec<StatementLine>> {
+    cursor: Option<&(String, String)>,
+    limit: Option<i64>,
+) -> ApiResult<(Vec<StatementRow>, i64)> {
+    let statuses = statement_statuses(gateway_code);
+    let placeholders = std::iter::repeat_n("?", statuses.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut clauses = vec![
+        "execution_plane = ?".to_owned(),
+        "gateway_code = ?".to_owned(),
+        format!("status IN ({placeholders})"),
+        "COALESCE(updated_at, created_at) >= ?".to_owned(),
+        "COALESCE(updated_at, created_at) <= ?".to_owned(),
+    ];
+    let mut params = vec![text(execution_plane), text(gateway_code)];
+    for status in &statuses {
+        params.push(text(status.clone()));
+    }
+    params.push(text(from));
+    params.push(text(to));
+    if let Some((settled_at, row_id)) = cursor {
+        clauses.push(
+            "(COALESCE(updated_at, created_at) > ? OR (COALESCE(updated_at, created_at) = ? AND id > ?))"
+                .to_owned(),
+        );
+        params.push(text(settled_at.clone()));
+        params.push(text(settled_at.clone()));
+        params.push(text(row_id.clone()));
+    }
+    let where_clause = clauses.join(" AND ");
+    let total: i64 = db
+        .query_one_json(
+            &format!(
+                "SELECT COUNT(*) AS count FROM fake_transactions WHERE execution_plane = ? AND gateway_code = ? AND status IN ({placeholders}) AND COALESCE(updated_at, created_at) >= ? AND COALESCE(updated_at, created_at) <= ?"
+            ),
+            {
+                let mut total_params = vec![
+                    text(execution_plane),
+                    text(gateway_code),
+                ];
+                for status in &statuses {
+                    total_params.push(text(status.clone()));
+                }
+                total_params.push(text(from));
+                total_params.push(text(to));
+                total_params
+            },
+        )?
+        .and_then(|row| row.get("count").and_then(Value::as_i64))
+        .unwrap_or(0);
+    let fetch_limit = limit.map_or(1000, |value| value.clamp(1, 100_000));
+    let mut page_params = params;
+    page_params.push(crate::db::int(fetch_limit + 1));
     let rows = db.query_json(
-        "SELECT * FROM fake_transactions
-         WHERE execution_plane = ? AND gateway_code = ? AND created_at >= ? AND created_at <= ?
-         ORDER BY created_at ASC, id ASC",
-        vec![
-            text(execution_plane),
-            text(gateway_code),
-            text(from),
-            text(to),
-        ],
+        &format!(
+            "SELECT id, provider_reference, our_reference, normalized_amount_lyd, gateway_fee_lyd, currency, status, COALESCE(updated_at, created_at) AS settled_at
+             FROM fake_transactions WHERE {where_clause}
+             ORDER BY COALESCE(updated_at, created_at) ASC, id ASC LIMIT ?"
+        ),
+        page_params,
     )?;
-    Ok(rows
-        .iter()
-        .filter(|row| {
-            row.get("status")
-                .and_then(Value::as_str)
-                .is_some_and(|status| statuses.contains(&status))
-        })
+    let rows = rows
+        .into_iter()
         .map(|row| {
-            let normalized = row
-                .get("normalized_amount_lyd")
+            let settled_at = row
+                .get("settled_at")
                 .and_then(Value::as_str)
-                .unwrap_or("0.0000");
-            StatementLine {
+                .unwrap_or_default()
+                .to_owned();
+            let id = row
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let line = StatementLine {
                 provider_reference: row
                     .get("provider_reference")
                     .and_then(Value::as_str)
@@ -83,10 +184,13 @@ fn lines_for(
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
+                // The statement reports the gross settled amount captured for the attempt;
+                // refunds are represented by the line status (REFUNDED / PARTIALLY_REFUNDED)
+                // and the clearing ledger rather than replacing the amount with zero.
                 amount: row
-                    .get("settled_amount_lyd")
+                    .get("normalized_amount_lyd")
                     .and_then(Value::as_str)
-                    .unwrap_or(normalized)
+                    .unwrap_or("0.0000")
                     .to_owned(),
                 fee: row
                     .get("gateway_fee_lyd")
@@ -103,22 +207,84 @@ fn lines_for(
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
-                settled_at: row
-                    .get("updated_at")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
+                settled_at: settled_at.clone(),
+            };
+            StatementRow {
+                id,
+                updated_at: settled_at,
+                line,
             }
         })
-        .collect())
+        .collect::<Vec<_>>();
+    Ok((rows, total))
+}
+
+fn lines_for(
+    db: &Db,
+    gateway_code: &str,
+    from: &str,
+    to: &str,
+    _statuses: &[&str],
+    execution_plane: &str,
+) -> ApiResult<Vec<StatementLine>> {
+    let (rows, _) = query_statement_rows(
+        db,
+        gateway_code,
+        from,
+        to,
+        execution_plane,
+        None,
+        Some(100_000),
+    )?;
+    Ok(rows.into_iter().map(|row| row.line).collect())
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Anomalies {
+    /// Percentage of statement lines that get a synthetic fee variance (probability only, not
+    /// money). Bounded to 0..=100 by the portal parser.
     pub fee_variance_percent: f64,
+    /// Legacy boundary field: the portal normalises this value to exact 4-decimal half-up
+    /// micros before passing it (within `MAX_FEE_VARIANCE_AMOUNT`). Internally it is converted
+    /// from its shortest exact decimal form to integer micros; no monetary arithmetic uses f64.
     pub fee_variance_amount: f64,
     pub omit_one: bool,
     pub add_unrecorded: bool,
+}
+
+/// Converts the portal-normalised fee-variance value to exact integer micros using its exact
+/// decimal representation (never f64 arithmetic). Out-of-range/non-finite values add nothing.
+fn fee_variance_micros(value: f64) -> i64 {
+    if !value.is_finite() || value <= 0.0 || value > 1_000_000_000.0 {
+        return 0;
+    }
+    let text = format!("{value}");
+    crate::money::parse_scaled(&text, 4)
+        .and_then(|scaled| i64::try_from(scaled).ok())
+        .unwrap_or(0)
+}
+
+/// Exact internal representation of statement anomalies: fee variance is integer 4-decimal
+/// micros, never a float. The portal boundary normalises its input to 4 decimals and converts
+/// through `ExactAnomalies::from_anomalies`.
+#[derive(Debug, Clone, Default)]
+pub struct ExactAnomalies {
+    pub fee_variance_percent: f64,
+    pub fee_variance_micros: i64,
+    pub omit_one: bool,
+    pub add_unrecorded: bool,
+}
+
+impl ExactAnomalies {
+    #[must_use]
+    pub fn from_anomalies(anomalies: &Anomalies) -> Self {
+        Self {
+            fee_variance_percent: anomalies.fee_variance_percent,
+            fee_variance_micros: fee_variance_micros(anomalies.fee_variance_amount),
+            omit_one: anomalies.omit_one,
+            add_unrecorded: anomalies.add_unrecorded,
+        }
+    }
 }
 
 #[must_use]
@@ -127,20 +293,35 @@ pub fn apply_anomalies(
     anomalies: &Anomalies,
     seed: &str,
 ) -> Vec<StatementLine> {
+    apply_anomalies_exact(lines, &ExactAnomalies::from_anomalies(anomalies), seed)
+}
+
+#[must_use]
+pub fn apply_anomalies_exact(
+    lines: &[StatementLine],
+    anomalies: &ExactAnomalies,
+    seed: &str,
+) -> Vec<StatementLine> {
     let mut output = lines.to_vec();
     if anomalies.fee_variance_percent > 0.0 {
-        let mut prng = Prng::new(seed);
-        output = output
-            .into_iter()
-            .map(|mut line| {
-                if prng.chance(anomalies.fee_variance_percent) {
-                    let fee = crate::money::micros(&line.fee)
-                        + crate::money::micros(&anomalies.fee_variance_amount.to_string());
-                    line.fee = crate::money::lyd(fee);
-                }
-                line
-            })
-            .collect();
+        let variance_micros = anomalies.fee_variance_micros.max(0);
+        if variance_micros > 0 {
+            let mut prng = Prng::new(seed);
+            output = output
+                .into_iter()
+                .map(|mut line| {
+                    if prng.chance(anomalies.fee_variance_percent) {
+                        let base_micros = crate::money::parse_scaled(&line.fee, 4)
+                            .and_then(|scaled| i64::try_from(scaled).ok())
+                            .unwrap_or(0);
+                        if let Some(fee) = base_micros.checked_add(variance_micros) {
+                            line.fee = crate::money::lyd(fee);
+                        }
+                    }
+                    line
+                })
+                .collect();
+        }
     }
     if anomalies.omit_one && !output.is_empty() {
         output.pop();
@@ -211,7 +392,243 @@ pub fn to_csv(lines: &[StatementLine]) -> String {
     format!("{header}\n{body}\n")
 }
 
-/// Gateway-side `/statement` endpoint body (settled only) in CSV or JSON for one plane.
+/// One paginated/streamed provider statement page with content negotiation, keyset cursor,
+/// truncation metadata and checksum.
+#[derive(Debug, Clone)]
+pub struct GatewayStatementPage {
+    pub content_type: String,
+    pub body: Vec<u8>,
+    pub headers: Vec<(String, String)>,
+    pub format: String,
+    pub from: String,
+    pub to: String,
+    pub currency: String,
+    pub row_count: usize,
+    pub total_count: i64,
+    pub truncated: bool,
+    pub next_cursor: Option<String>,
+    pub checksum: String,
+    pub gateway_code: String,
+    pub execution_plane: String,
+}
+
+pub struct StatementRequestOptions<'a> {
+    pub gateway_code: &'a str,
+    pub execution_plane: &'a str,
+    pub from: Option<&'a str>,
+    pub to: Option<&'a str>,
+    pub format: Option<&'a str>,
+    pub accept: Option<&'a str>,
+    pub cursor: Option<&'a str>,
+    pub limit: Option<i64>,
+}
+
+fn encode_cursor(settled_at: &str, id: &str) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!("{settled_at}|{id}").as_bytes())
+}
+
+fn decode_cursor(cursor: &str) -> ApiResult<(String, String)> {
+    use base64::Engine as _;
+    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(cursor.trim().as_bytes())
+        .map_err(|_| ApiError::new(400, "INVALID_REQUEST", "Statement cursor is invalid"))?;
+    let text = String::from_utf8(decoded)
+        .map_err(|_| ApiError::new(400, "INVALID_REQUEST", "Statement cursor is invalid"))?;
+    let Some((settled_at, id)) = text.split_once('|') else {
+        return Err(ApiError::new(
+            400,
+            "INVALID_REQUEST",
+            "Statement cursor is invalid",
+        ));
+    };
+    if settled_at.is_empty() || id.is_empty() {
+        return Err(ApiError::new(
+            400,
+            "INVALID_REQUEST",
+            "Statement cursor is invalid",
+        ));
+    }
+    Ok((settled_at.to_owned(), id.to_owned()))
+}
+
+fn resolve_statement_format(
+    gateway_code: &str,
+    format: Option<&str>,
+    accept: Option<&str>,
+) -> ApiResult<String> {
+    let allowed: Vec<String> = crate::contracts::provider(gateway_code)
+        .map(|contract| {
+            contract
+                .statement
+                .formats
+                .iter()
+                .map(|entry| (*entry).to_owned())
+                .collect()
+        })
+        .filter(|entries: &Vec<String>| !entries.is_empty())
+        .unwrap_or_else(|| vec!["csv".to_owned(), "json".to_owned(), "xlsx".to_owned()]);
+    let chosen = match format.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => value.to_ascii_lowercase(),
+        None => {
+            let accept = accept.unwrap_or_default().to_ascii_lowercase();
+            if accept.contains("application/json") || accept.contains("+json") {
+                "json".to_owned()
+            } else if accept.contains("spreadsheetml")
+                || accept.contains("application/vnd.ms-excel")
+            {
+                "xlsx".to_owned()
+            } else {
+                "csv".to_owned()
+            }
+        }
+    };
+    if !allowed.iter().any(|entry| entry == &chosen) {
+        return Err(ApiError::new(
+            400,
+            "INVALID_REQUEST",
+            format!("format must be one of {}", allowed.join(", ")),
+        ));
+    }
+    Ok(chosen)
+}
+
+pub fn gateway_statement_page_in_plane(
+    db: &Db,
+    options: &StatementRequestOptions<'_>,
+) -> ApiResult<GatewayStatementPage> {
+    let (from, to) = normalize_window(options.from, options.to)?;
+    let format = resolve_statement_format(options.gateway_code, options.format, options.accept)?;
+    let cursor = options
+        .cursor
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(decode_cursor)
+        .transpose()?;
+    if let Some(limit) = options.limit {
+        if !(1..=100_000).contains(&limit) {
+            return Err(ApiError::new(
+                400,
+                "INVALID_REQUEST",
+                "limit must be between 1 and 100000",
+            ));
+        }
+    }
+    let default_page = crate::contracts::provider(options.gateway_code)
+        .map(|contract| contract.statement.page_size)
+        .filter(|value| *value > 0)
+        .unwrap_or(1000);
+    let effective_limit = options.limit.unwrap_or(default_page);
+    let (mut rows, total_count) = query_statement_rows(
+        db,
+        options.gateway_code,
+        &from,
+        &to,
+        options.execution_plane,
+        cursor.as_ref(),
+        Some(effective_limit),
+    )?;
+    let truncated = rows.len() as i64 > effective_limit;
+    if truncated {
+        rows.truncate(effective_limit as usize);
+    }
+    let next_cursor = if truncated {
+        rows.last()
+            .map(|row| encode_cursor(&row.updated_at, &row.id))
+    } else {
+        None
+    };
+    let lines: Vec<StatementLine> = rows.into_iter().map(|row| row.line).collect();
+    let currency = {
+        let first = lines
+            .first()
+            .map(|line| line.currency.clone())
+            .unwrap_or_else(|| "LYD".to_owned());
+        if lines.iter().any(|line| line.currency != first) {
+            "MIXED".to_owned()
+        } else {
+            first
+        }
+    };
+    let row_count = lines.len();
+    let (content_type, body, checksum) = match format.as_str() {
+        "json" => {
+            let lines_json = Value::Array(lines.iter().map(StatementLine::to_json).collect());
+            let canonical_lines = lines_json.to_string();
+            let checksum = crate::crypto::sha256_hex(canonical_lines.as_bytes());
+            let body = json!({
+                "gateway": options.gateway_code,
+                "gateway_code": options.gateway_code,
+                "window_start": from,
+                "window_end": to,
+                "from": from,
+                "to": to,
+                "currency": currency,
+                "execution_plane": options.execution_plane,
+                "row_count": row_count,
+                "rows": row_count,
+                "total_count": total_count,
+                "truncated": truncated,
+                "next_cursor": next_cursor,
+                "page_size": effective_limit,
+                "format": "json",
+                "checksum": checksum,
+                "checksum_sha256": checksum,
+                "lines": lines_json,
+            });
+            (
+                "application/json; charset=utf-8".to_owned(),
+                body.to_string().into_bytes(),
+                checksum,
+            )
+        }
+        "xlsx" => {
+            let body = statement_xlsx(options.gateway_code, &lines);
+            let checksum = crate::crypto::sha256_hex(&body);
+            (
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".to_owned(),
+                body,
+                checksum,
+            )
+        }
+        _ => {
+            let body = to_csv(&lines);
+            let checksum = crate::crypto::sha256_hex(body.as_bytes());
+            ("text/csv".to_owned(), body.into_bytes(), checksum)
+        }
+    };
+    let mut headers = vec![
+        ("x-statement-sha256".to_owned(), checksum.clone()),
+        ("x-statement-row-count".to_owned(), row_count.to_string()),
+        (
+            "x-statement-total-count".to_owned(),
+            total_count.to_string(),
+        ),
+        ("x-statement-truncated".to_owned(), truncated.to_string()),
+        ("x-statement-format".to_owned(), format.clone()),
+    ];
+    if let Some(cursor) = &next_cursor {
+        headers.push(("x-statement-next-cursor".to_owned(), cursor.clone()));
+    }
+    Ok(GatewayStatementPage {
+        content_type,
+        body,
+        headers,
+        format,
+        from,
+        to,
+        currency,
+        row_count,
+        total_count,
+        truncated,
+        next_cursor,
+        checksum,
+        gateway_code: options.gateway_code.to_owned(),
+        execution_plane: options.execution_plane.to_owned(),
+    })
+}
+
+/// Gateway-side `/statement` endpoint body in CSV, JSON or XLSX for one plane.
 pub fn gateway_statement_in_plane(
     db: &Db,
     gateway_code: &str,
@@ -220,47 +637,23 @@ pub fn gateway_statement_in_plane(
     format: &str,
     execution_plane: &str,
 ) -> ApiResult<(String, String)> {
-    let from = from.map_or_else(
-        || {
-            (chrono::Utc::now() - chrono::Duration::days(30))
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-        },
-        str::to_owned,
-    );
-    let to = to.map_or_else(
-        || chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        str::to_owned,
-    );
-    let lines = lines_for(
+    let page = gateway_statement_page_in_plane(
         db,
-        gateway_code,
-        &from,
-        &to,
-        &["PAID", "SUCCEEDED", "REFUNDED", "PARTIALLY_REFUNDED"],
-        execution_plane,
+        &StatementRequestOptions {
+            gateway_code,
+            execution_plane,
+            from,
+            to,
+            format: Some(format),
+            accept: None,
+            cursor: None,
+            limit: None,
+        },
     )?;
-    let currency = lines
-        .first()
-        .map(|line| line.currency.clone())
-        .unwrap_or_else(|| "LYD".to_owned());
-    let mixed = lines.iter().any(|line| line.currency != currency);
-    if format == "json" {
-        let body = json!({
-            "gateway": gateway_code,
-            "window_start": from,
-            "window_end": to,
-            "currency": if mixed { "MIXED".to_owned() } else { currency },
-            "execution_plane": execution_plane,
-            "row_count": lines.len(),
-            "truncated": false,
-            "lines": lines.iter().map(StatementLine::to_json).collect::<Vec<_>>(),
-        });
-        return Ok((
-            "application/json; charset=utf-8".to_owned(),
-            body.to_string(),
-        ));
-    }
-    Ok(("text/csv".to_owned(), to_csv(&lines)))
+    Ok((
+        page.content_type,
+        String::from_utf8_lossy(&page.body).into_owned(),
+    ))
 }
 
 pub fn gateway_statement(
@@ -295,28 +688,7 @@ pub fn generate_statement_in_plane(
     anomalies: &Anomalies,
     execution_plane: &str,
 ) -> ApiResult<GeneratedStatement> {
-    let from = from.map_or_else(
-        || {
-            (chrono::Utc::now() - chrono::Duration::days(30))
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-        },
-        str::to_owned,
-    );
-    let to = to.map_or_else(
-        || chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        str::to_owned,
-    );
-    let from_instant = chrono::DateTime::parse_from_rfc3339(&from)
-        .map_err(|_| ApiError::new(400, "INVALID_WINDOW", "from must be an ISO instant"))?;
-    let to_instant = chrono::DateTime::parse_from_rfc3339(&to)
-        .map_err(|_| ApiError::new(400, "INVALID_WINDOW", "to must be an ISO instant"))?;
-    if from_instant > to_instant {
-        return Err(ApiError::new(
-            400,
-            "INVALID_WINDOW",
-            "from must be before to",
-        ));
-    }
+    let (from, to) = normalize_window(from, to)?;
     let base = lines_for(
         db,
         gateway_code,
@@ -507,12 +879,12 @@ fn column_name(index: usize) -> String {
     name
 }
 
-/// A spreadsheet cell. Numbers are written as real numeric cells, exactly like the TS writer
-/// (`typeof value === "number" && Number.isFinite(value)`); everything else is an inline string.
+/// A spreadsheet cell. Numbers are written as real numeric cells carrying an exact decimal
+/// value (`<v>` text); everything else is an inline string. Money never passes through f64.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cell {
     Text(String),
-    Number(f64),
+    Number(Decimal),
 }
 
 impl From<String> for Cell {
@@ -527,25 +899,22 @@ impl From<&str> for Cell {
     }
 }
 
-/// JavaScript's `String(number)` for the magnitudes a money cell uses. Rust's `Display` differs
-/// from JavaScript only in exponent notation (`1e21` vs `1e+21`) and for `-0`, neither of which a
-/// settlement amount produces; the fallback keeps the output valid XML anyway.
-fn number_text(value: f64) -> String {
-    if value == 0.0 {
-        return "0".to_owned();
+/// Exact decimal text for a numeric cell. Trailing fractional zeros are normalized (`10.5000`
+/// -> `10.5`) without any binary floating-point conversion; zero (including negative zero) is `0`.
+fn number_text(value: &Decimal) -> String {
+    let normalized = value.normalize();
+    if normalized.is_zero() {
+        "0".to_owned()
+    } else {
+        normalized.to_string()
     }
-    format!("{value}")
 }
 
 fn cell_xml(reference: &str, cell: &Cell) -> String {
     match cell {
-        Cell::Number(value) if value.is_finite() => {
-            format!("<c r=\"{reference}\"><v>{}</v></c>", number_text(*value))
+        Cell::Number(value) => {
+            format!("<c r=\"{reference}\"><v>{}</v></c>", number_text(value))
         }
-        Cell::Number(value) => format!(
-            "<c r=\"{reference}\" t=\"inlineStr\"><is><t>{}</t></is></c>",
-            escape_xml(&value.to_string())
-        ),
         Cell::Text(text) => format!(
             "<c r=\"{reference}\" t=\"inlineStr\"><is><t>{}</t></is></c>",
             escape_xml(text)
@@ -618,12 +987,12 @@ pub fn build_xlsx_cells(sheet_name: &str, rows: &[Vec<Cell>]) -> Vec<u8> {
     zip(&entries)
 }
 
-/// Parses a money string the way JavaScript's `Number(value)` does for a settlement line. A
-/// non-numeric or non-finite value stays text, matching the TS writer's finite check.
+/// Parses a money string into an exact spreadsheet decimal cell. A non-numeric or out-of-range
+/// value stays text instead of emitting an approximate float value.
 fn money_cell(value: &str) -> Cell {
-    match value.trim().parse::<f64>() {
-        Ok(number) if number.is_finite() => Cell::Number(number),
-        _ => Cell::Text(value.to_owned()),
+    match value.trim().parse::<Decimal>() {
+        Ok(number) => Cell::Number(number),
+        Err(_) => Cell::Text(value.to_owned()),
     }
 }
 
@@ -744,7 +1113,6 @@ mod tests {
     fn statement_includes_more_than_1000_rows_without_silent_truncation() {
         let db = Db::memory().expect("db");
         db.transaction(|connection| {
-            let now = now_iso();
             for index in 0..1005 {
                 let row = Transaction {
                     id: uuid_v7(),
@@ -779,7 +1147,7 @@ mod tests {
                     webhook_url: None,
                     is_seeded_historical: 0,
                     created_at: "2026-02-01T00:00:00.000Z".to_owned(),
-                    updated_at: now.clone(),
+                    updated_at: "2026-02-01T00:00:00.000Z".to_owned(),
                 };
                 crate::db::insert_transaction_conn(connection, &row)?;
             }
@@ -884,6 +1252,60 @@ mod tests {
         broken[0].amount = "not-a-number".to_owned();
         let text = String::from_utf8_lossy(&statement_xlsx("edfali", &broken)).into_owned();
         assert!(text.contains("t=\"inlineStr\"><is><t>not-a-number</t></is></c>"));
+    }
+
+    #[test]
+    fn fee_variance_addition_and_xlsx_cells_are_exact_decimals() {
+        let base = vec![StatementLine {
+            provider_reference: "P".to_owned(),
+            our_reference: "O".to_owned(),
+            amount: "999999999.9999".to_owned(),
+            fee: "0.1000".to_owned(),
+            currency: "LYD".to_owned(),
+            status: "PAID".to_owned(),
+            settled_at: "2026-01-01T00:00:00.000Z".to_owned(),
+        }];
+        let with_variance = apply_anomalies(
+            &base,
+            &Anomalies {
+                fee_variance_percent: 100.0,
+                fee_variance_amount: 0.2,
+                omit_one: false,
+                add_unrecorded: false,
+            },
+            "seed",
+        );
+        assert_eq!(with_variance[0].fee, "0.3000");
+        let bytes = statement_xlsx("edfali", &base);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            text.contains("<c r=\"C2\"><v>999999999.9999</v></c>"),
+            "{text}"
+        );
+        assert!(text.contains("<c r=\"D2\"><v>0.1</v></c>"), "{text}");
+        // Unparseable / out-of-range money stays text rather than becoming a lossy float.
+        let mut overflow = base.clone();
+        overflow[0].amount = "9999999999999999999999999999999999999999.0000".to_owned();
+        let bytes = statement_xlsx("edfali", &overflow);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            text.contains(
+                "t=\"inlineStr\"><is><t>9999999999999999999999999999999999999999.0000</t></is></c>"
+            ),
+            "{text}"
+        );
+        // A non-finite f64 anomaly cannot inject a bogus amount.
+        let invalid = apply_anomalies(
+            &base,
+            &Anomalies {
+                fee_variance_percent: 100.0,
+                fee_variance_amount: f64::NAN,
+                omit_one: false,
+                add_unrecorded: false,
+            },
+            "seed",
+        );
+        assert_eq!(invalid[0].fee, "0.1000");
     }
 
     #[test]

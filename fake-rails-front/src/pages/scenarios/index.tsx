@@ -495,6 +495,7 @@ const ScenariosPage = dc(() => {
                       <div class="d-flex align-center ga-3">
                         <PgSlider
                           class="flex-grow-1"
+                          ariaLabel={t("Overall failure chance")}
                           modelValue={draft.value.overallFailureChancePercent}
                           min={0}
                           max={100}
@@ -504,6 +505,7 @@ const ScenariosPage = dc(() => {
                         />
                         <div style={{ width: "96px" }}>
                           <PgTextField
+                            aria-label={t("Overall failure chance")}
                             type="number"
                             density="compact"
                             variant="outlined"
@@ -517,7 +519,7 @@ const ScenariosPage = dc(() => {
                     <div class="fr-field-grid">
                       <div class="pg-field-wrapper">
                         <label>{t("Latency min (ms)")}</label>
-                        <PgTextField aria-label={t("Overall failure chance")}
+                        <PgTextField aria-label={t("Latency min (ms)")}
                           type="number"
                           density="compact"
                           variant="outlined"
@@ -644,6 +646,7 @@ const ScenariosPage = dc(() => {
                       <div class="d-flex align-center ga-3">
                         <PgSlider
                           class="flex-grow-1"
+                          ariaLabel={t("Corrupt signature chance")}
                           modelValue={draft.value.webhookBehavior.corruptSignatureChancePercent}
                           min={0}
                           max={100}

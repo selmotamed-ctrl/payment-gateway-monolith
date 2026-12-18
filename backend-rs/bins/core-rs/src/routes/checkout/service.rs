@@ -19,9 +19,14 @@ use pg_flow_engine::adapters::{
 };
 use pg_flow_engine::clock::{OsRng, SystemClock};
 use pg_flow_engine::engine::{RailEngine, RailEngineOptions};
+use pg_flow_engine::policy::OutboundPolicyOptions;
 use pg_flow_engine::ports::{Attempt, FlowStore, ReconciliationScheduler, ReportingEvaluator};
 use pg_flow_engine::step::{StepExecutor, StepExecutorOptions};
 use pg_http::ApiError;
+use pg_provider_policy::{
+    DeploymentEnvironment, ExecutionPlane as ProviderExecutionPlane, PolicyContext,
+    ProviderEnvironment, ProviderSource,
+};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -52,7 +57,12 @@ pub struct CheckoutPorts {
     pub clock: Arc<SystemClock>,
     pub rng: Arc<OsRng>,
     allow_insecure_http: bool,
-    fake_rails_hosts: Vec<String>,
+    /// Runtime provider-policy context (deployment × plane × attestation × opt-in).
+    policy_context: PolicyContext,
+    /// Scoped emulator (Fake Rails) host allowlist. Used only for EMULATED_FAKE_RAILS attempts.
+    emulator_hosts: Vec<String>,
+    /// Extra ports permitted only for emulated endpoints.
+    emulator_extra_ports: Vec<u16>,
 }
 
 impl std::fmt::Debug for CheckoutPorts {
@@ -60,7 +70,9 @@ impl std::fmt::Debug for CheckoutPorts {
         formatter
             .debug_struct("CheckoutPorts")
             .field("allow_insecure_http", &self.allow_insecure_http)
-            .field("fake_rails_hosts", &self.fake_rails_hosts.len())
+            .field("policy_context", &self.policy_context)
+            .field("emulator_hosts", &self.emulator_hosts.len())
+            .field("emulator_extra_ports", &self.emulator_extra_ports)
             .finish_non_exhaustive()
     }
 }
@@ -69,48 +81,57 @@ impl CheckoutPorts {
     /// Build the process-wide ports from the main pool and the deployment env.
     #[must_use]
     pub fn new(pool: PgPool) -> Arc<Self> {
-        let allow_insecure_http = std::env::var("FAKE_RAILS_ALLOW_INSECURE_HTTP")
-            .ok()
-            .is_some_and(|value| truthy(&value));
-        let allow_private_hosts = std::env::var("ALLOW_PRIVATE_OUTBOUND_HOSTS")
-            .ok()
-            .is_some_and(|value| truthy(&value));
-        let allow_any_host = std::env::var("ALLOW_EMPTY_OUTBOUND_HOST_ALLOWLIST")
-            .ok()
-            .is_some_and(|value| truthy(&value));
-        let fake_rails_hosts = std::env::var("FAKE_RAILS_ALLOWED_HOSTS")
-            .or_else(|_| std::env::var("ALLOW_FAKE_RAILS_HOSTS"))
-            .map(|value| {
-                value
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|entry| !entry.is_empty())
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut extra_ports = vec![4104, 8444, 4000, 4005];
-        for key in ["FAKE_RAILS_PUBLIC_BASE_URL", "FAKE_RAILS_CONTROL_URL"] {
-            if let Ok(raw) = std::env::var(key) {
+        let env = pg_config::Env::load_default().unwrap_or_else(|_| pg_config::Env::process());
+        let policy_context = policy_context_from_env(&env);
+        Self::build(pool, policy_context, &env)
+    }
+
+    fn build(pool: PgPool, policy_context: PolicyContext, env: &pg_config::Env) -> Arc<Self> {
+        let allow_insecure_http = env_truthy_env(env, "FAKE_RAILS_ALLOW_INSECURE_HTTP")
+            || env_truthy_env(env, "PROVIDER_EMULATOR_ALLOW_INSECURE_HTTP");
+        let allow_private_hosts = env_truthy_env(env, "ALLOW_PRIVATE_OUTBOUND_HOSTS");
+        let allow_any_host = env_truthy_env(env, "ALLOW_EMPTY_OUTBOUND_HOST_ALLOWLIST");
+        let emulator_hosts = emulator_hosts_from_env(env);
+        let mut emulator_extra_ports = vec![4104, 8444];
+        for key in [
+            "FAKE_RAILS_PUBLIC_BASE_URL",
+            "PROVIDER_EMULATOR_BASE_URL",
+            "FAKE_RAILS_CONTROL_URL",
+        ] {
+            if let Some(raw) = env.get_non_empty(key) {
                 if let Ok(parsed) = url::Url::parse(raw.trim()) {
                     if let Some(port) = parsed.port() {
-                        if !extra_ports.contains(&port) {
-                            extra_ports.push(port);
+                        if !emulator_extra_ports.contains(&port) {
+                            emulator_extra_ports.push(port);
                         }
                     }
                 }
             }
         }
+        if let Some(raw) = env.get_non_empty("PROVIDER_EMULATOR_ALLOWED_PORTS") {
+            for entry in raw.split(',') {
+                if let Ok(port) = entry.trim().parse::<u16>() {
+                    if port != 0 && !emulator_extra_ports.contains(&port) {
+                        emulator_extra_ports.push(port);
+                    }
+                }
+            }
+        }
+        let trust_roots_pem = emulator_trust_roots(env);
         let egress_config = EgressAdapterConfig {
             allow_insecure_http,
             allow_private_hosts,
-            extra_ports,
+            extra_ports: emulator_extra_ports.clone(),
             allow_any_host,
             trust_roots_pem: Vec::new(),
+            emulator_trust_roots_pem: trust_roots_pem,
             resolver: None,
             connect_timeout: Duration::from_millis(5_000),
             read_timeout: Duration::from_millis(30_000),
             total_timeout: Duration::from_millis(30_000),
+            policy_context: Some(policy_context),
+            emulator_hosts: emulator_hosts.clone(),
+            emulator_extra_ports: emulator_extra_ports.clone(),
         };
         let vault = Arc::new(PgVaultAdapter::from_process_env());
         let egress = Arc::new(PgEgressAdapter::new(
@@ -153,7 +174,9 @@ impl CheckoutPorts {
             vault,
             pool,
             allow_insecure_http,
-            fake_rails_hosts,
+            policy_context,
+            emulator_hosts,
+            emulator_extra_ports,
         })
     }
 
@@ -204,15 +227,14 @@ impl CheckoutPorts {
             tracing::error!(error = %error, "checkout egress binding failed");
             ApiError::server_error()
         })?;
-        let (provider_source, provider_environment) =
-            attempt_provider_identity(&self.pool, &attempt.id).await;
+        let identity = attempt_provider_identity(&self.pool, &attempt.id).await?;
+        let policy = self.outbound_policy(&identity);
         let bound = Arc::new(bound);
         let executor = StepExecutor::new(bound.clone(), self.clock.clone(), self.rng.clone())
             .with_options(StepExecutorOptions {
                 allowed_hosts: None,
                 allow_any_host: false,
                 allow_insecure_http: self.allow_insecure_http,
-                fake_rails_hosts: self.fake_rails_hosts.clone(),
                 literal_secrets: Vec::new(),
                 pan_field_names: vec![
                     "cardNumber".to_owned(),
@@ -226,10 +248,9 @@ impl CheckoutPorts {
                 default_timeout_ms: 30_000,
                 egress_policy: None,
                 resolver: None,
-                sandbox_plane_pinned: crate::routes::checkout::sandbox_plane_pinned(),
-                provider_source,
-                provider_environment,
-            });
+                ..StepExecutorOptions::default()
+            })
+            .with_outbound_policy(policy);
         Ok(RailEngine::new(RailEngineOptions {
             store: self.store.clone(),
             slots: self.slots.clone(),
@@ -252,31 +273,326 @@ impl CheckoutPorts {
             ],
         }))
     }
+
+    /// Builds the runtime outbound policy for one attempt from its verified provider identity.
+    #[must_use]
+    pub(crate) fn outbound_policy(
+        &self,
+        identity: &AttemptProviderIdentity,
+    ) -> OutboundPolicyOptions {
+        OutboundPolicyOptions {
+            policy_context: self.policy_context,
+            provider_source: Some(identity.provider_source.clone()),
+            provider_environment: Some(identity.provider_environment.clone()),
+            endpoint_class: None,
+            gateway_allowed_hosts: identity.gateway_allowed_hosts.clone(),
+            emulator_hosts: self.emulator_hosts.clone(),
+            emulator_extra_ports: self.emulator_extra_ports.clone(),
+            allow_insecure_http_emulator: self.allow_insecure_http,
+            official_extra_ports: Vec::new(),
+        }
+    }
+
+    /// The runtime provider-policy context of this process.
+    #[must_use]
+    pub(crate) fn policy_context(&self) -> PolicyContext {
+        self.policy_context
+    }
+
+    /// Builds `StepExecutorOptions` for a request whose attempt identity is already resolved.
+    #[must_use]
+    pub(crate) fn step_executor_options(&self) -> StepExecutorOptions {
+        StepExecutorOptions {
+            allowed_hosts: None,
+            allow_any_host: false,
+            allow_insecure_http: self.allow_insecure_http,
+            literal_secrets: Vec::new(),
+            pan_field_names: vec![
+                "cardNumber".to_owned(),
+                "pan".to_owned(),
+                "card_number".to_owned(),
+                "cvv".to_owned(),
+                "cvc".to_owned(),
+            ],
+            max_response_bytes: 2 * 1024 * 1024,
+            max_json_depth: 64,
+            default_timeout_ms: 30_000,
+            egress_policy: None,
+            resolver: None,
+            ..StepExecutorOptions::default()
+        }
+    }
 }
 
-/// Reads the provider classification snapshot of an attempt (the same fields persisted by the
-/// database trigger at attempt creation). The flow executor uses it to allow official provider
-/// sandbox APIs inside the Sandbox execution plane while keeping emulated providers pinned to
-/// the scoped Fake Rails endpoint allowlist.
+/// The attempt's persisted provider classification snapshot plus the pinned gateway
+/// environment host allowlist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AttemptProviderIdentity {
+    pub provider_source: String,
+    pub provider_environment: String,
+    pub gateway_allowed_hosts: Vec<String>,
+}
+
+/// Reads and validates the provider classification snapshot of an attempt.
+///
+/// Fails closed: a lookup error, a missing attempt row, a missing/unknown classification or a
+/// disagreement between the attempt snapshot, its gateway and its pinned route are errors. Live
+/// execution never falls back to a legacy unclassified policy.
 pub(crate) async fn attempt_provider_identity(
     pool: &PgPool,
     attempt_id: &str,
-) -> (Option<String>, Option<String>) {
-    let row: Result<Option<(String, String)>, _> = sqlx::query_as(
-        "SELECT provider_source::text, provider_environment::text \
-           FROM payment_attempts WHERE id::text = $1",
+) -> Result<AttemptProviderIdentity, ApiError> {
+    let row: Result<Option<AttemptIdentityRow>, sqlx::Error> = sqlx::query_as(
+        "SELECT a.provider_source::text AS attempt_source,
+                a.provider_environment::text AS attempt_environment,
+                g.provider_source::text AS gateway_source,
+                g.provider_environment::text AS gateway_environment,
+                rr.provider_source::text AS route_source,
+                rr.provider_environment::text AS route_environment,
+                COALESCE(
+                    (SELECT ge.allowed_hosts FROM gateway_environments ge
+                      WHERE ge.gateway_version_id = a.gateway_version_id AND ge.env = a.env),
+                    '[]'::jsonb
+                ) AS gateway_allowed_hosts
+           FROM payment_attempts a
+           JOIN gateway_versions gv ON gv.id = a.gateway_version_id
+           JOIN gateways g ON g.id = gv.gateway_id
+           JOIN rail_routes rr ON rr.id = a.route_id
+          WHERE a.id::text = $1",
     )
     .bind(attempt_id)
     .fetch_optional(pool)
     .await;
-    match row {
-        Ok(Some((source, environment))) => (Some(source), Some(environment)),
-        Ok(None) => (None, None),
+    let row = match row {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            return Err(ApiError::new(
+                500,
+                "PROVIDER_POLICY_UNRESOLVED",
+                "The payment attempt has no provider classification snapshot",
+            ))
+        }
         Err(error) => {
-            tracing::warn!(%error, "provider identity lookup for attempt failed; using legacy policy");
-            (None, None)
+            tracing::error!(%error, "provider identity lookup for attempt failed");
+            return Err(ApiError::new(
+                503,
+                "PROVIDER_IDENTITY_UNAVAILABLE",
+                "The provider classification of the attempt could not be read",
+            ));
+        }
+    };
+    validate_attempt_identity_row(row)
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct AttemptIdentityRow {
+    attempt_source: String,
+    attempt_environment: String,
+    gateway_source: String,
+    gateway_environment: String,
+    route_source: String,
+    route_environment: String,
+    gateway_allowed_hosts: Value,
+}
+
+fn validate_attempt_identity_row(
+    row: AttemptIdentityRow,
+) -> Result<AttemptProviderIdentity, ApiError> {
+    let attempt_source = normalized_classification(&row.attempt_source);
+    let attempt_environment = normalized_classification(&row.attempt_environment);
+    let gateway_source = normalized_classification(&row.gateway_source);
+    let gateway_environment = normalized_classification(&row.gateway_environment);
+    let route_source = normalized_classification(&row.route_source);
+    let route_environment = normalized_classification(&row.route_environment);
+    if attempt_source.is_empty()
+        || attempt_environment.is_empty()
+        || ProviderSource::parse(&attempt_source).is_none()
+        || ProviderEnvironment::parse(&attempt_environment).is_none()
+    {
+        return Err(ApiError::new(
+            500,
+            "PROVIDER_POLICY_UNRESOLVED",
+            "The payment attempt has no valid provider classification snapshot",
+        ));
+    }
+    if attempt_source != gateway_source
+        || attempt_environment != gateway_environment
+        || attempt_source != route_source
+        || attempt_environment != route_environment
+    {
+        return Err(ApiError::new(
+            409,
+            "PROVIDER_IDENTITY_MISMATCH",
+            "The payment attempt provider classification disagrees with its pinned gateway or route",
+        ));
+    }
+    let gateway_allowed_hosts = match row.gateway_allowed_hosts {
+        Value::Array(entries) => entries
+            .into_iter()
+            .filter_map(|entry| entry.as_str().map(str::to_owned))
+            .filter(|entry| !entry.trim().is_empty())
+            .collect(),
+        Value::Null => Vec::new(),
+        _ => {
+            return Err(ApiError::new(
+                500,
+                "PROVIDER_POLICY_UNRESOLVED",
+                "The pinned gateway environment host allowlist is malformed",
+            ))
+        }
+    };
+    Ok(AttemptProviderIdentity {
+        provider_source: attempt_source,
+        provider_environment: attempt_environment,
+        gateway_allowed_hosts,
+    })
+}
+
+fn normalized_classification(value: &str) -> String {
+    value.trim().to_ascii_uppercase()
+}
+
+/// Reconstructs the runtime policy context from the same environment keys `CoreConfig` reads.
+/// The Ed25519 testing-server attestation is verified here as well, so a forged `TESTING_SERVER`
+/// flag without a valid attestation stays false. Production never activates testing-server
+/// behaviour.
+pub(crate) fn policy_context_from_env(env: &pg_config::Env) -> PolicyContext {
+    let plane = env
+        .get_non_empty("EXECUTION_PLANE")
+        .and_then(|value| ProviderExecutionPlane::parse(&value))
+        .unwrap_or(ProviderExecutionPlane::Live);
+    let deployment_environment_name = env
+        .get_non_empty("DEPLOYMENT_ENV")
+        .or_else(|| env.get_non_empty("DEPLOYMENT_ENVIRONMENT"))
+        .or_else(|| env.get_non_empty("ENVIRONMENT"))
+        .unwrap_or_else(|| {
+            if env.get_non_empty("NODE_ENV").as_deref() == Some("production") {
+                "production".to_owned()
+            } else {
+                "development".to_owned()
+            }
+        });
+    let deployment_environment = DeploymentEnvironment::parse(&deployment_environment_name)
+        .unwrap_or(DeploymentEnvironment::Development);
+    let deployment_name = env
+        .get_non_empty("DEPLOYMENT_NAME")
+        .unwrap_or_else(|| "payment-gateway".to_owned());
+    let testing_server_requested = env_truthy_env(env, "TESTING_SERVER");
+    let testing_server_attested = if testing_server_requested
+        && !deployment_environment.is_production()
+    {
+        let raw = env.get_non_empty("TESTING_SERVER_ATTESTATION");
+        let pubkey = env.get_non_empty("TESTING_SERVER_ATTESTATION_PUBKEY");
+        let fingerprint = env.get_non_empty("TESTING_SERVER_CONFIG_FINGERPRINT");
+        let keyring_raw = env.get_non_empty("TESTING_SERVER_ATTESTATION_PUBKEYS");
+        let allowed_key_ids: Vec<String> = env
+            .get_non_empty("TESTING_SERVER_ATTESTATION_KEY_IDS")
+            .map(|raw| {
+                raw.split(',')
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let now = chrono::Utc::now().timestamp();
+        match (raw, fingerprint) {
+            (Some(raw), Some(fingerprint)) => {
+                let keyring = keyring_raw
+                    .as_deref()
+                    .map(pg_provider_policy::parse_attestation_keyring);
+                match (keyring, pubkey) {
+                    (Some(Ok(keys)), _) if !keys.is_empty() => {
+                        pg_provider_policy::verify_testing_server_attestation_keyring(
+                            &raw,
+                            &keys,
+                            &deployment_name,
+                            deployment_environment,
+                            Some(&fingerprint),
+                            &allowed_key_ids,
+                            now,
+                        )
+                        .is_ok()
+                    }
+                    (Some(Err(_)), _) => false,
+                    (_, Some(public_key)) => pg_provider_policy::decode_verifying_key(&public_key)
+                        .ok()
+                        .and_then(|verifying_key| {
+                            pg_provider_policy::verify_testing_server_attestation_bound(
+                                &raw,
+                                &verifying_key,
+                                &deployment_name,
+                                deployment_environment,
+                                Some(&fingerprint),
+                                &allowed_key_ids,
+                                now,
+                            )
+                            .ok()
+                        })
+                        .is_some(),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    } else {
+        false
+    };
+    let allow_official_sandbox_on_live = (env_truthy_env(env, "ALLOW_OFFICIAL_SANDBOX_ON_LIVE")
+        || env_truthy_env(env, "PROVIDER_ALLOW_OFFICIAL_SANDBOX_ON_LIVE"))
+        && testing_server_attested
+        && !deployment_environment.is_production();
+    PolicyContext {
+        deployment_environment,
+        testing_server_attested,
+        allow_official_sandbox_on_live,
+        execution_plane: plane,
+    }
+}
+
+fn env_truthy_env(env: &pg_config::Env, key: &str) -> bool {
+    env.get(key).is_some_and(|value| truthy(&value))
+}
+
+/// The scoped emulator (Fake Rails) host allowlist. Falls back to the legacy Fake Rails env for
+/// Sandbox cores; the deploy engine should render an explicit `PROVIDER_EMULATOR_ALLOWED_HOSTS`
+/// for an attested testing-server Live core.
+fn emulator_hosts_from_env(env: &pg_config::Env) -> Vec<String> {
+    for key in [
+        "PROVIDER_EMULATOR_ALLOWED_HOSTS",
+        "EMULATOR_ALLOWED_HOSTS",
+        "FAKE_RAILS_ALLOWED_HOSTS",
+    ] {
+        if let Some(raw) = env.get_non_empty(key) {
+            let hosts: Vec<String> = raw
+                .split(',')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if !hosts.is_empty() {
+                return hosts;
+            }
         }
     }
+    Vec::new()
+}
+
+/// Internal CA trust roots for emulated provider endpoints configured over HTTPS. Official
+/// provider calls keep the system trust store (trust roots are never disabled or bypassed).
+fn emulator_trust_roots(env: &pg_config::Env) -> Vec<String> {
+    for key in ["PROVIDER_EGRESS_CA_PATH", "FAKE_RAILS_CA_CERT_PATH"] {
+        if let Some(path) = env.get_non_empty(key) {
+            match std::fs::read_to_string(path.trim()) {
+                Ok(pem) if !pem.trim().is_empty() => return vec![pem],
+                Ok(_) => tracing::warn!(key, "configured egress CA file is empty"),
+                Err(error) => {
+                    tracing::warn!(key, %error, "configured egress CA file is unreadable")
+                }
+            }
+        }
+    }
+    Vec::new()
 }
 
 fn truthy(value: &str) -> bool {
@@ -339,4 +655,143 @@ pub(crate) async fn persist_attempt_details(
     .execute(pool)
     .await
     .map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(
+        attempt_source: &str,
+        attempt_environment: &str,
+        gateway_source: &str,
+        gateway_environment: &str,
+        route_source: &str,
+        route_environment: &str,
+        hosts: Value,
+    ) -> AttemptIdentityRow {
+        AttemptIdentityRow {
+            attempt_source: attempt_source.to_owned(),
+            attempt_environment: attempt_environment.to_owned(),
+            gateway_source: gateway_source.to_owned(),
+            gateway_environment: gateway_environment.to_owned(),
+            route_source: route_source.to_owned(),
+            route_environment: route_environment.to_owned(),
+            gateway_allowed_hosts: hosts,
+        }
+    }
+
+    #[test]
+    fn attempt_identity_requires_matching_attempt_gateway_and_route_snapshots() {
+        let identity = validate_attempt_identity_row(row(
+            "EMULATED_FAKE_RAILS",
+            "EMULATOR",
+            "EMULATED_FAKE_RAILS",
+            "EMULATOR",
+            "EMULATED_FAKE_RAILS",
+            "EMULATOR",
+            json!(["fake-rails.internal"]),
+        ))
+        .expect("consistent snapshot");
+        assert_eq!(identity.provider_source, "EMULATED_FAKE_RAILS");
+        assert_eq!(identity.provider_environment, "EMULATOR");
+        assert_eq!(identity.gateway_allowed_hosts, vec!["fake-rails.internal"]);
+
+        for mismatch in [
+            row(
+                "EMULATED_FAKE_RAILS",
+                "EMULATOR",
+                "OFFICIAL_PROVIDER",
+                "PRODUCTION",
+                "EMULATED_FAKE_RAILS",
+                "EMULATOR",
+                json!([]),
+            ),
+            row(
+                "EMULATED_FAKE_RAILS",
+                "EMULATOR",
+                "EMULATED_FAKE_RAILS",
+                "EMULATOR",
+                "OFFICIAL_PROVIDER",
+                "SANDBOX",
+                json!([]),
+            ),
+        ] {
+            let error = validate_attempt_identity_row(mismatch).expect_err("mismatch");
+            assert_eq!(error.code, "PROVIDER_IDENTITY_MISMATCH");
+            assert_eq!(error.status, 409);
+        }
+    }
+
+    #[test]
+    fn attempt_identity_fails_closed_on_missing_unknown_or_malformed_values() {
+        let missing = validate_attempt_identity_row(row(
+            "",
+            "EMULATOR",
+            "",
+            "EMULATOR",
+            "",
+            "EMULATOR",
+            json!([]),
+        ))
+        .expect_err("missing classification");
+        assert_eq!(missing.code, "PROVIDER_POLICY_UNRESOLVED");
+
+        let unknown = validate_attempt_identity_row(row(
+            "LEGACY_UNKNOWN",
+            "PRODUCTION",
+            "LEGACY_UNKNOWN",
+            "PRODUCTION",
+            "LEGACY_UNKNOWN",
+            "PRODUCTION",
+            json!([]),
+        ))
+        .expect_err("unknown classification");
+        assert_eq!(unknown.code, "PROVIDER_POLICY_UNRESOLVED");
+
+        let malformed_hosts = validate_attempt_identity_row(row(
+            "OFFICIAL_PROVIDER",
+            "SANDBOX",
+            "OFFICIAL_PROVIDER",
+            "SANDBOX",
+            "OFFICIAL_PROVIDER",
+            "SANDBOX",
+            json!({"not": "an array"}),
+        ))
+        .expect_err("malformed allowlist");
+        assert_eq!(malformed_hosts.code, "PROVIDER_POLICY_UNRESOLVED");
+    }
+
+    #[test]
+    fn policy_context_is_derived_from_the_verified_environment() {
+        let production = pg_config::Env::process()
+            .with_value("EXECUTION_PLANE", "LIVE")
+            .with_value("DEPLOYMENT_ENV", "production")
+            .with_value("TESTING_SERVER", "true")
+            .with_value("TESTING_SERVER_ATTESTATION", "{}")
+            .with_value("TESTING_SERVER_ATTESTATION_PUBKEY", "invalid")
+            .with_value("ALLOW_OFFICIAL_SANDBOX_ON_LIVE", "true");
+        // Even with forged/unknown attestation values, production never activates testing-server
+        // emulation or official sandbox on Live.
+        let context = policy_context_from_env(&production);
+        assert_eq!(
+            context.deployment_environment,
+            DeploymentEnvironment::Production
+        );
+        assert_eq!(context.execution_plane, ProviderExecutionPlane::Live);
+        assert!(!context.testing_server_attested);
+        assert!(!context.allow_official_sandbox_on_live);
+        assert!(!context.testing_server_active());
+
+        let test_env = pg_config::Env::process()
+            .with_value("EXECUTION_PLANE", "SANDBOX")
+            .with_value("DEPLOYMENT_ENV", "test")
+            .with_value("TESTING_SERVER", "false")
+            .with_value("ALLOW_OFFICIAL_SANDBOX_ON_LIVE", "true");
+        let context = policy_context_from_env(&test_env);
+        assert_eq!(context.deployment_environment, DeploymentEnvironment::Test);
+        assert_eq!(context.execution_plane, ProviderExecutionPlane::Sandbox);
+        assert!(!context.testing_server_attested);
+        assert!(!context.allow_official_sandbox_on_live);
+    }
 }

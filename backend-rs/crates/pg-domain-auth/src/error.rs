@@ -52,6 +52,8 @@ pub mod codes {
     pub const REFRESH_TOKEN_REVOKED: &str = "REFRESH_TOKEN_REVOKED";
     pub const REFRESH_TOKEN_REUSED: &str = "REFRESH_TOKEN_REUSED";
     pub const REFRESH_DISABLED: &str = "REFRESH_DISABLED";
+    pub const AUTH_STATE_UNAVAILABLE: &str = "AUTH_STATE_UNAVAILABLE";
+    pub const APPLICATION_NOT_ACTIVE: &str = "APPLICATION_NOT_ACTIVE";
 }
 
 /// The `{code,message,details?}` body the core error handler renders.
@@ -210,6 +212,29 @@ impl AuthError {
             codes::REFRESH_DISABLED,
             "Refresh tokens are not enabled on this deployment",
         )
+    }
+
+    /// `503 AUTH_STATE_UNAVAILABLE`: the shared revocation/activity state could not be read or
+    /// written. Authentication fails closed rather than treating a Redis/DB outage as "not
+    /// revoked".
+    #[must_use]
+    pub fn auth_state_unavailable() -> Self {
+        Self::new(
+            503,
+            codes::AUTH_STATE_UNAVAILABLE,
+            "Authentication state is temporarily unavailable",
+        )
+    }
+
+    /// `403 APPLICATION_NOT_ACTIVE`: the API token's application is suspended, revoked or gone.
+    #[must_use]
+    pub fn application_not_active(status: Option<&str>) -> Self {
+        Self::new(
+            403,
+            codes::APPLICATION_NOT_ACTIVE,
+            "The application for this API token is not active",
+        )
+        .with_details(serde_json::json!({ "status": status }))
     }
 
     /// `403 STAFF_PRINCIPAL_REQUIRED`.

@@ -28,6 +28,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod fake_rails_key;
 pub mod import_env;
 pub mod model;
 pub mod policy;
@@ -38,6 +39,12 @@ pub mod secrets_registry;
 pub mod storage_model;
 pub mod validate;
 
+pub use fake_rails_key::{
+    decode_fake_rails_webhook_rsa_key, encode_fake_rails_webhook_rsa_key,
+    generate_fake_rails_webhook_rsa_key_pem, validate_fake_rails_webhook_rsa_key_pem,
+    FAKE_RAILS_WEBHOOK_RSA_KEY_FILE, FAKE_RAILS_WEBHOOK_RSA_KEY_PATH_ENV,
+    FAKE_RAILS_WEBHOOK_RSA_KEY_REF_STEM, FAKE_RAILS_WEBHOOK_RSA_KEY_SECRET,
+};
 pub use import_env::{
     compile_env, generate_env_template, import_env, import_env_detailed, parse_env_file,
     parse_env_source, parse_node_list, CompiledEnv, EnvPreset, ImportOutcome, ParsedNode,
@@ -47,17 +54,18 @@ pub use model::{
     AdminEdge, AlertRuleConfig, AlertSeverity, Alertmanager, AuditDatabase, Backup,
     BackupCompression, BackupEngine, BackupRetention, BackupSchedule, BackupService, Communication,
     CoreService, Database, DatabaseMode, DatabaseTlsMode, DeployMode, Deployment, Edges,
-    Environment, FakeRailsService, GdriveAuthMode, GdriveBackupConfig, GoogleAuth, Grafana, Host,
-    ImplKind, KybScannerMode, LogDatabase, Minio, Network, NodeExporter, ObjectStorage,
-    ObjectStorageService, Observability, PgIoMethod, PgctlConfig, PostgresExporter, Prometheus,
-    PublicEdge, Redis, RedisExporter, Role, S3Mode, Sandbox, Secrets, Seed, SeedProfile, Services,
-    Sms, Smtp, SmtpSecurity, StateBackupConfig, Tls, TlsMode, Watch, ALERTMANAGER_PORT,
-    CONFIG_VERSION, CORE_METRICS_PORT, GRAFANA_PORT, NODE_EXPORTER_PORT, POSTGRES_EXPORTER_PORT,
-    PROMETHEUS_PORT, REDIS_EXPORTER_PORT,
+    Environment, FakeRailsService, FakeRailsStoreMode, GdriveAuthMode, GdriveBackupConfig,
+    GoogleAuth, Grafana, Host, ImplKind, KybScannerMode, LogDatabase, Minio, Network, NodeExporter,
+    ObjectStorage, ObjectStorageService, Observability, PgIoMethod, PgctlConfig, PostgresExporter,
+    Prometheus, PublicEdge, Redis, RedisExporter, Role, S3Mode, Sandbox, Secrets, Seed,
+    SeedProfile, Services, Sms, Smtp, SmtpSecurity, StateBackupConfig, Tls, TlsMode, Watch,
+    ALERTMANAGER_PORT, CONFIG_VERSION, CORE_METRICS_PORT, GRAFANA_PORT, NODE_EXPORTER_PORT,
+    POSTGRES_EXPORTER_PORT, PROMETHEUS_PORT, REDIS_EXPORTER_PORT,
 };
 pub use policy::{
-    allowed_provider_classes_for, core_provider_policy, policy_context, provider_environment,
-    validate_provider_policy, validate_testing_server_flag, CoreProviderPolicy,
+    allowed_provider_classes_for, config_fingerprint, core_provider_policy, policy_context,
+    provider_environment, validate_provider_policy, validate_testing_server_flag,
+    CoreProviderPolicy,
 };
 pub use ports::*;
 pub use problem::{codes, has_errors, ConfigProblem, Severity};

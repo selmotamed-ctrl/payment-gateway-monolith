@@ -761,6 +761,339 @@ fn fake_rails_effective_base(config: &PgctlConfig, core_host: &str) -> String {
     }
 }
 
+/// Run the mandatory Sandbox emulated-provider bootstrap against the Sandbox database from the
+/// Live core host. Called after Stage 11 has started Fake Rails and Stage 13 has installed the
+/// Nginx `/control/` proxy (needed for a remote Fake Rails host).
+#[allow(clippy::too_many_arguments)]
+fn run_sandbox_provider_seed(
+    config: &PgctlConfig,
+    plan: &Plan,
+    resources: &pg_deploy_plan::resources::ResourcePlan,
+    core_host: &Host,
+    remote_release_root: &str,
+    release_id: &str,
+    commit: &str,
+    secret_map: &BTreeMap<String, String>,
+    runner: &mut crate::ssh::RemoteRunner,
+    log_lines: &mut Vec<String>,
+    verbose: bool,
+) -> Result<(), String> {
+    let sandbox_svc = plan
+        .services
+        .iter()
+        .filter(|service| service.name.starts_with("pg-core-sandbox"))
+        .find(|service| service.host == core_host.name)
+        .or_else(|| {
+            plan.services
+                .iter()
+                .find(|service| service.name.starts_with("pg-core-sandbox"))
+        })
+        .ok_or_else(|| "Sandbox core service is not in the deployment plan".to_owned())?;
+    let lookup = |reference: Option<&String>| {
+        reference.and_then(|value| crate::db_urls::SecretLookup::value(secret_map, value))
+    };
+    let lookup_name =
+        |name: &str| crate::db_urls::SecretLookup::value(secret_map, &format!("secret:{name}"));
+    let mut env: Vec<(String, String)> = pg_deploy_plan::service_env::render_service_env_map(
+        config,
+        plan,
+        sandbox_svc,
+        resources,
+        pg_deploy_plan::service_env::EnvTargetMode::RemoteSystemd,
+        release_id,
+        commit,
+    )
+    .into_iter()
+    .filter(|(_, value)| !value.contains("%d/") && !value.contains('\n'))
+    .collect();
+    env.extend(crate::db_urls::migration_env(
+        config,
+        &core_host.name,
+        true,
+        secret_map,
+    )?);
+    if let Some(kms) = lookup(config.services.core.kms_master_key.as_ref()) {
+        env.push(("KMS_MASTER_KEY".to_owned(), kms));
+    }
+    if let Some(keys) = lookup(config.services.core.kms_keys_json.as_ref()) {
+        env.push(("KMS_KEYS_JSON".to_owned(), keys));
+    }
+    // A testing-server deployment must satisfy the same core config gate for this offline CLI.
+    if config.is_testing_server() && !config.is_production() {
+        for key in [
+            "TESTING_SERVER_ATTESTATION",
+            "TESTING_SERVER_ATTESTATION_PUBKEY",
+            "TESTING_SERVER_ATTESTATION_PUBKEYS",
+            "TESTING_SERVER_ATTESTATION_KEY_IDS",
+        ] {
+            if let Some(value) = lookup_name(key) {
+                env.push((key.to_owned(), value));
+            }
+        }
+    }
+    let fr = &config.services.fake_rails;
+    let fr_base = fake_rails_provider_base(config, &core_host.name);
+    env.retain(|(key, _)| {
+        !matches!(
+            key.as_str(),
+            "FAKE_RAILS_PUBLIC_BASE_URL"
+                | "FAKE_RAILS_BROWSER_BASE_URL"
+                | "FAKE_RAILS_CONTROL_TOKEN"
+                | "FAKE_RAILS_SEEDER_TOKEN"
+                | "FAKE_RAILS_PROVIDER_API_KEY"
+                | "FAKE_RAILS_PROVIDER_API_SECRET"
+                | "FAKE_RAILS_REQUIRE_PROVIDER_AUTH"
+                | "FAKE_RAILS_ALLOWED_HOSTS"
+        )
+    });
+    env.push(("FAKE_RAILS_PUBLIC_BASE_URL".to_owned(), fr_base.clone()));
+    env.push(("FAKE_RAILS_BROWSER_BASE_URL".to_owned(), fr_base));
+    env.push((
+        "SANDBOX_DB_NAME".to_owned(),
+        config.sandbox.db_name.trim().to_owned(),
+    ));
+    if let Some(token) = lookup(fr.control_token.as_ref()) {
+        env.push(("FAKE_RAILS_CONTROL_TOKEN".to_owned(), token));
+    }
+    if let Some(token) = lookup(fr.seeder_token.as_ref()) {
+        env.push(("FAKE_RAILS_SEEDER_TOKEN".to_owned(), token));
+    }
+    if let Some(key) = lookup(fr.provider_api_key.as_ref()) {
+        env.push(("FAKE_RAILS_PROVIDER_API_KEY".to_owned(), key));
+    }
+    if let Some(secret) = lookup(fr.provider_api_secret.as_ref()) {
+        env.push(("FAKE_RAILS_PROVIDER_API_SECRET".to_owned(), secret));
+    }
+    env.push((
+        "FAKE_RAILS_REQUIRE_PROVIDER_AUTH".to_owned(),
+        "true".to_owned(),
+    ));
+    let allowed_hosts = pg_deploy_plan::service_env::render_service_env_map(
+        config,
+        plan,
+        sandbox_svc,
+        resources,
+        pg_deploy_plan::service_env::EnvTargetMode::RemoteSystemd,
+        release_id,
+        commit,
+    )
+    .into_iter()
+    .find(|(key, _)| key == "FAKE_RAILS_ALLOWED_HOSTS")
+    .map(|(_, value)| value);
+    if let Some(hosts) = allowed_hosts {
+        env.push(("FAKE_RAILS_ALLOWED_HOSTS".to_owned(), hosts));
+    } else if !fr.allowed_hosts.is_empty() {
+        env.push((
+            "FAKE_RAILS_ALLOWED_HOSTS".to_owned(),
+            fr.allowed_hosts.join(","),
+        ));
+    }
+    let seed_control_dir = prepare_seed_fake_rails_control(config, core_host, &mut env, runner)?;
+    let bin = format!(
+        "{}/bin/core-rs",
+        shell_quote(remote_release_root.trim_end_matches('/'))
+    );
+    let stdin = crate::db_urls::stdin_env_block(&env)?;
+    let script = format!(
+        "set -eu
+         unset MTLS_CA_CERT_PATH MTLS_SERVER_CERT_PATH MTLS_SERVER_KEY_PATH MTLS_CRL_PATH          OBJECT_STORAGE_TLS_CA_PATH OBJECT_STORAGE_TLS_CLIENT_CERT_PATH OBJECT_STORAGE_TLS_CLIENT_KEY_PATH
+         {prelude}{bin} seed sandbox-providers
+",
+        prelude = crate::db_urls::STDIN_ENV_PRELUDE,
+    );
+    let out = runner.run_privileged_with_stdin(&script, Duration::from_secs(900), &stdin);
+    if let Some(dir) = &seed_control_dir {
+        let _ = runner.run_privileged(
+            &format!("rm -rf -- {}", shell_quote(dir)),
+            Duration::from_secs(15),
+        );
+    }
+    let out = out.map_err(|error| format!("seed sandbox-providers: {error}"))?;
+    if !out.success() {
+        let detail = String::from_utf8_lossy(&out.stderr);
+        let detail = detail.lines().rev().take(5).collect::<Vec<_>>();
+        return Err(format!(
+            "seed sandbox-providers failed on {} (status {}): {}",
+            core_host.name,
+            out.status,
+            detail.into_iter().rev().collect::<Vec<_>>().join(" | ")
+        ));
+    }
+    push_log!(
+        log_lines,
+        verbose,
+        "  seed sandbox-providers: ok".to_owned()
+    );
+    Ok(())
+}
+
+/// Fake Rails control URL the Sandbox provider seed uses when it runs from `core_host`.
+///
+/// `render_service_env_map("pg-core-sandbox")` describes the Sandbox core process, which may live
+/// on a different host than the Live core host running the migration/seed stage. The seed must
+/// use loopback only when Fake Rails is co-located on the seed execution host; otherwise it uses
+/// the internal-TLS `/control/` vhost of the remote Fake Rails host.
+fn fake_rails_seed_control_url(config: &PgctlConfig, core_host: &Host) -> String {
+    let fake = &config.services.fake_rails;
+    if let Some(remote) = remote_fake_rails_host(config, &core_host.name) {
+        let peer = remote.peer_address();
+        format!(
+            "https://{peer}:{}",
+            pg_deploy_plan::fake_rails_control_port(config)
+        )
+    } else {
+        format!("http://127.0.0.1:{}", fake.port)
+    }
+}
+
+/// Decide the seed execution host's Fake Rails control endpoint and, for a remote Fake Rails
+/// host, upload the short-lived internal-TLS client material the seed command needs. Returns the
+/// temporary directory to remove after the seed completes.
+fn prepare_seed_fake_rails_control(
+    config: &PgctlConfig,
+    core_host: &Host,
+    sandbox_env: &mut Vec<(String, String)>,
+    runner: &mut crate::ssh::RemoteRunner,
+) -> Result<Option<String>, String> {
+    sandbox_env.retain(|(key, _)| {
+        !matches!(
+            key.as_str(),
+            "FAKE_RAILS_CONTROL_URL"
+                | "FAKE_RAILS_CONTROL_CA_PATH"
+                | "FAKE_RAILS_CONTROL_CLIENT_CERT_PATH"
+                | "FAKE_RAILS_CONTROL_CLIENT_KEY_PATH"
+        )
+    });
+    let control_url = fake_rails_seed_control_url(config, core_host);
+    sandbox_env.push(("FAKE_RAILS_CONTROL_URL".to_owned(), control_url));
+    if remote_fake_rails_host(config, &core_host.name).is_none() {
+        return Ok(None);
+    }
+    let pki = crate::util::expand_tilde(Path::new(&config.tls.pki_dir));
+    let directory = format!("/run/pgctl-sandbox-seed-{}", std::process::id());
+    for (source_file, remote_file, env_key) in [
+        ("internal-ca.crt", "ca.crt", "FAKE_RAILS_CONTROL_CA_PATH"),
+        (
+            "fake-rails-client.crt",
+            "client.crt",
+            "FAKE_RAILS_CONTROL_CLIENT_CERT_PATH",
+        ),
+        (
+            "fake-rails-client.key",
+            "client.key",
+            "FAKE_RAILS_CONTROL_CLIENT_KEY_PATH",
+        ),
+    ] {
+        let source = pki.join(source_file);
+        let bytes = std::fs::read(&source).map_err(|error| {
+            format!(
+                "Sandbox provider seed needs internal PKI file {}: {error}",
+                source.display()
+            )
+        })?;
+        let remote_path = format!("{directory}/{remote_file}");
+        runner
+            .upload(&remote_path, 0o400, &bytes)
+            .map_err(|error| {
+                format!(
+                    "upload seed control credential on {}: {error}",
+                    core_host.name
+                )
+            })?;
+        sandbox_env.push((env_key.to_owned(), remote_path));
+    }
+    Ok(Some(directory))
+}
+
+/// Converge the owner-maintained `system_execution_plane` testing-server flags for one database.
+///
+/// The deploy must set these flags to the signed deployment policy on every migrate:
+/// - production / ordinary Live: `allow_fake_rails=false`, `allow_official_sandbox_on_live=false`;
+/// - attested non-production testing server Live: `allow_fake_rails=true` and
+///   `allow_official_sandbox_on_live` from the explicit policy flag;
+/// - Sandbox database: `plane='SANDBOX'` with both Live-only flags false.
+///
+/// The runtime app role is deliberately forbidden from changing the row, so the deploy runs this
+/// SQL as the local `postgres` superuser on the database host (managed clusters), idempotently.
+#[allow(clippy::too_many_arguments)]
+fn converge_execution_plane_policy(
+    config: &PgctlConfig,
+    core_host: &Host,
+    db_name: &str,
+    plane: &str,
+    allow_fake_rails: bool,
+    allow_official_sandbox_on_live: bool,
+    known_hosts: &mut KnownHosts,
+    secrets: Option<&crate::secrets::SecretMap>,
+    sudo_password_env: &str,
+    policy: KnownHostsPolicy,
+) -> Result<(), String> {
+    if !config.database.is_managed() {
+        // External databases remain operator-managed; the deploy cannot assume a local postgres
+        // superuser on an arbitrary SSH host. Verify/fail closed via the migration owner instead.
+        return Err(format!(
+            "cannot converge system_execution_plane policy on external database '{db_name}': managed PostgreSQL 18 is required for the owner-maintained plane flags"
+        ));
+    }
+    let db_host = config
+        .hosts
+        .iter()
+        .find(|host| {
+            host.has_role(Role::PgPrimary)
+                || host.has_role(Role::Db)
+                || host.has_role(Role::AuditDb)
+                || host.has_role(Role::LogDb)
+        })
+        .unwrap_or(core_host);
+    let port = config.database.port;
+    let db_ident = db_name.replace('"', "\"\"");
+    let plane = plane.to_ascii_uppercase();
+    if !matches!(plane.as_str(), "LIVE" | "SANDBOX") {
+        return Err(format!("invalid execution plane '{plane}'"));
+    }
+    let sql = format!(
+        "INSERT INTO system_execution_plane (id, plane, allow_fake_rails, allow_official_sandbox_on_live, updated_at)          VALUES (1, '{plane}', {fake}, {official}, now())          ON CONFLICT (id) DO UPDATE SET plane = EXCLUDED.plane,            allow_fake_rails = EXCLUDED.allow_fake_rails,            allow_official_sandbox_on_live = EXCLUDED.allow_official_sandbox_on_live,            updated_at = now();",
+        fake = if allow_fake_rails { "true" } else { "false" },
+        official = if allow_official_sandbox_on_live {
+            "true"
+        } else {
+            "false"
+        },
+    );
+    let script = format!(
+        "set -eu\n         su - postgres -c \"psql -v ON_ERROR_STOP=1 -p {port} -d \\\"{db_ident}\\\" -c {sql_q}\"\n",
+        sql_q = shell_quote(&format!(
+            "{}; SELECT count(*) FROM system_execution_plane WHERE id = 1 AND plane = '{}' AND allow_fake_rails = {} AND allow_official_sandbox_on_live = {};",
+            sql,
+            plane,
+            if allow_fake_rails { "true" } else { "false" },
+            if allow_official_sandbox_on_live {
+                "true"
+            } else {
+                "false"
+            }
+        ))
+    );
+    let mut runner = connect_host(db_host, known_hosts, secrets, sudo_password_env, policy)?;
+    let out = runner
+        .run_privileged(&script, Duration::from_secs(60))
+        .map_err(|error| {
+            format!(
+                "converge execution-plane flags on {}: {error}",
+                db_host.name
+            )
+        })?;
+    let _ = runner.close();
+    if !out.success() {
+        return Err(format!(
+            "converge execution-plane flags on {} ({db_name}) failed: {}",
+            db_host.name,
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(())
+}
+
 fn service_matches_only(only: &[String], svc_name: &str) -> bool {
     if only.is_empty() {
         return true;
@@ -976,7 +1309,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 exit: EXIT_PRECONDITION,
                 stdout: Vec::new(),
                 stderr: vec![err.to_string()],
-            }
+            };
         }
     };
     // Fast deploys keep one authenticated SSH session per host across preflight/upload/activation.
@@ -2718,14 +3051,8 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     } else {
         false
     };
-    if args.fast && fast_migrations_match && !args.with_seed {
-        push_log!(
-            log_lines,
-            cli.verbose,
-            "[12/16] migrations unchanged (fast skip; no backup, no seed)".to_owned()
-        );
-        let _ = mark_done(&mut cp, &cp_path, "migrate");
-    } else if want_tier(&args.only, &["core", "storage", "migrate"])
+    let fast_migrate_skip = args.fast && fast_migrations_match && !args.with_seed;
+    if want_tier(&args.only, &["core", "storage", "migrate"])
         && !should_skip(&cp, effective_resume, "migrate")
     {
         if let Some(core_host) = loaded
@@ -2990,12 +3317,15 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     .map_err(|err| err.to_string())
             };
 
-            let mut migrate =
-                format!("ln -sfn {release_q} /opt/pg/current\n{bin} migrate deploy\n");
-            if live_env.iter().any(|(key, _)| key == "AUDIT_DATABASE_URL") {
+            let mut migrate = if fast_migrate_skip {
+                format!("ln -sfn {release_q} /opt/pg/current\n")
+            } else {
+                format!("ln -sfn {release_q} /opt/pg/current\n{bin} migrate deploy\n")
+            };
+            if !fast_migrate_skip && live_env.iter().any(|(key, _)| key == "AUDIT_DATABASE_URL") {
                 migrate.push_str(&format!("{bin} migrate audit deploy\n"));
             }
-            if live_env.iter().any(|(key, _)| key == "LOG_DATABASE_URL") {
+            if !fast_migrate_skip && live_env.iter().any(|(key, _)| key == "LOG_DATABASE_URL") {
                 migrate.push_str(&format!("{bin} migrate log deploy\n"));
             }
             let out = match run_remote(&mut runner, &live_env, &migrate, Duration::from_secs(900)) {
@@ -3009,6 +3339,25 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     "core-rs migrate deploy failed on {}: {stderr}",
                     core_host.name
                 ));
+            }
+            // Converge the owner-maintained provider-policy flags on the Live database before
+            // any seeded/test-server provider rows or service starts rely on them.
+            let testing_server_live =
+                loaded.config.is_testing_server() && !loaded.config.is_production();
+            if let Err(error) = converge_execution_plane_policy(
+                &loaded.config,
+                core_host,
+                &loaded.config.database.name,
+                "LIVE",
+                testing_server_live,
+                testing_server_live && loaded.config.deployment.allow_official_sandbox_on_live,
+                &mut known_hosts,
+                Some(secrets_ref),
+                sudo_env_ref,
+                effective_policy,
+            ) {
+                let _ = runner.close();
+                return Report::failure(error);
             }
             let secret = |reference: Option<&String>| -> Option<String> {
                 reference.and_then(|value| crate::db_urls::SecretLookup::value(&secret_map, value))
@@ -3029,47 +3378,56 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     all
                 }
                 Err(err) => {
-                    return Report::failure(format!("sandbox migration environment: {err}"))
+                    return Report::failure(format!("sandbox migration environment: {err}"));
                 }
             };
             if let Some(kms) = secret(loaded.config.services.core.kms_master_key.as_ref()) {
                 sandbox_env.push(("KMS_MASTER_KEY".to_owned(), kms));
             }
-            let fr = &loaded.config.services.fake_rails;
-            let fr_base = fake_rails_provider_base(&loaded.config, &core_host.name);
-            sandbox_env.push(("FAKE_RAILS_PUBLIC_BASE_URL".to_owned(), fr_base));
-            if !fr.allowed_hosts.is_empty() {
-                sandbox_env.push((
-                    "FAKE_RAILS_ALLOWED_HOSTS".to_owned(),
-                    fr.allowed_hosts.join(","),
-                ));
+            if let Some(keys) = secret(loaded.config.services.core.kms_keys_json.as_ref()) {
+                sandbox_env.push(("KMS_KEYS_JSON".to_owned(), keys));
             }
-            if let Some(token) = secret(fr.seeder_token.as_ref()) {
-                sandbox_env.push(("FAKE_RAILS_SEEDER_TOKEN".to_owned(), token));
-            }
-            let sandbox_commands = if args.fast && !args.with_seed {
-                format!("{bin} migrate deploy\n")
-            } else if loaded.config.seed.fake_rails_blueprints {
-                format!("{bin} migrate deploy\n{bin} seed base\n{bin} seed sandbox-providers\n")
+            // Only migrate + base-seed the Sandbox database here. Fake Rails is installed and
+            // started in Stage 11 and its internal `/control` proxy in Stage 13, so the provider
+            // seed runs after Stage 13 (Stage 13a).
+            let sandbox_commands = if fast_migrate_skip {
+                String::new()
             } else {
                 format!("{bin} migrate deploy\n{bin} seed base\n")
             };
-            let out = match run_remote(
-                &mut runner,
-                &sandbox_env,
-                &sandbox_commands,
-                Duration::from_secs(900),
+            if !sandbox_commands.is_empty() {
+                let out = match run_remote(
+                    &mut runner,
+                    &sandbox_env,
+                    &sandbox_commands,
+                    Duration::from_secs(900),
+                ) {
+                    Ok(out) => out,
+                    Err(err) => return Report::failure(format!("sandbox migrate: {err}")),
+                };
+                if !out.success() {
+                    let _ = runner.close();
+                    return Report::failure(format!(
+                        "sandbox migrate/base-seed failed on {}: {}",
+                        core_host.name,
+                        String::from_utf8_lossy(&out.stderr)
+                    ));
+                }
+            }
+            if let Err(error) = converge_execution_plane_policy(
+                &loaded.config,
+                core_host,
+                &loaded.config.sandbox.db_name,
+                "SANDBOX",
+                false,
+                false,
+                &mut known_hosts,
+                Some(secrets_ref),
+                sudo_env_ref,
+                effective_policy,
             ) {
-                Ok(out) => out,
-                Err(err) => return Report::failure(format!("sandbox migrate: {err}")),
-            };
-            if !out.success() {
                 let _ = runner.close();
-                return Report::failure(format!(
-                    "sandbox migrate/seed failed on {}: {}",
-                    core_host.name,
-                    String::from_utf8_lossy(&out.stderr)
-                ));
+                return Report::failure(error);
             }
 
             // Stage 13 (co-located idempotent data bootstrapping on the primary core host).
@@ -3077,6 +3435,9 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             let mut seed_env = live_env.clone();
             if let Some(kms) = secret(loaded.config.services.core.kms_master_key.as_ref()) {
                 seed_env.push(("KMS_MASTER_KEY".to_owned(), kms));
+            }
+            if let Some(keys) = secret(loaded.config.services.core.kms_keys_json.as_ref()) {
+                seed_env.push(("KMS_KEYS_JSON".to_owned(), keys));
             }
             let mut bootstrap: Vec<(&str, String, bool)> = Vec::new();
             if (storage_mode_str == "fresh" || loaded.config.seed.run_base)
@@ -3103,9 +3464,13 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                         true,
                     ));
                 } else {
-                    push_log!(log_lines, cli.verbose, format!(
-                        "  admin bootstrap skipped: admin_bootstrap.password is not in the store ({email})"
-                    ));
+                    push_log!(
+                        log_lines,
+                        cli.verbose,
+                        format!(
+                            "  admin bootstrap skipped: admin_bootstrap.password is not in the store ({email})"
+                        )
+                    );
                 }
             }
             if boot.create_dev_users
@@ -3138,7 +3503,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     None => {
                         return Report::failure(
                             "admin_bootstrap.create_dev_users needs admin_bootstrap.dev_password in the secret store",
-                        )
+                        );
                     }
                 }
             }
@@ -3171,42 +3536,71 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 }
             }
             if loaded.config.sandbox.auto_sync_on_deploy {
-                if let (Ok(live_url), Ok(sandbox_url)) = (
-                    std::env::var("LIVE_DATABASE_URL").or_else(|_| std::env::var("DATABASE_URL")),
-                    std::env::var("SANDBOX_DATABASE_URL"),
-                ) {
-                    if !live_url.trim().is_empty() && !sandbox_url.trim().is_empty() {
-                        let plan = pg_config::plan_sandbox_sync(&[], false);
-                        if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                            .enable_all()
-                            .build()
-                        {
-                            match rt.block_on(crate::sandbox_sync::execute(
-                                &live_url,
-                                &sandbox_url,
-                                &plan,
-                            )) {
-                                Ok(sum) => {
-                                    let rows: u64 = sum.tables.iter().map(|t| t.rows).sum();
-                                    push_log!(
-                                        log_lines,
-                                        cli.verbose,
-                                        format!(
-                                            "  sandbox sync: merged {} rows across {} table(s)",
-                                            rows,
-                                            sum.tables.len()
-                                        )
-                                    );
-                                }
-                                Err(err) => {
-                                    push_log!(
-                                        log_lines,
-                                        cli.verbose,
-                                        format!("  sandbox sync skipped/warn: {err}")
-                                    )
-                                }
-                            }
+                // Auto sync is explicitly configured: any missing URL or failed sync is a fatal
+                // deploy error (never a silent warning). The owner migration URLs are already
+                // available from the two plane environments; environment overrides are accepted
+                // only when they parse as PostgreSQL URLs.
+                let from_env = |env: &[(String, String)],
+                                key: &str,
+                                env_key: &str|
+                 -> Result<String, String> {
+                    env.iter()
+                        .find(|(name, _)| name == key)
+                        .map(|(_, value)| value.clone())
+                        .filter(|value| value.starts_with("postgres://") || value.starts_with("postgresql://"))
+                        .or_else(|| {
+                            std::env::var(env_key)
+                                .ok()
+                                .filter(|value| value.starts_with("postgres://") || value.starts_with("postgresql://"))
+                        })
+                        .ok_or_else(|| format!("sandbox auto_sync_on_deploy: {key} is not a PostgreSQL URL (set {env_key})"))
+                };
+                let live_url = match from_env(&live_env, "DATABASE_URL", "LIVE_DATABASE_URL") {
+                    Ok(url) => url,
+                    Err(err) => {
+                        let _ = runner.close();
+                        return Report::failure(err);
+                    }
+                };
+                let sandbox_url =
+                    match from_env(&sandbox_env, "DATABASE_URL", "SANDBOX_DATABASE_URL") {
+                        Ok(url) => url,
+                        Err(err) => {
+                            let _ = runner.close();
+                            return Report::failure(err);
                         }
+                    };
+                let plan = pg_config::plan_sandbox_sync(&[], false);
+                let rt = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(err) => {
+                        let _ = runner.close();
+                        return Report::failure(format!(
+                            "sandbox auto_sync_on_deploy runtime: {err}"
+                        ));
+                    }
+                };
+                match rt.block_on(crate::sandbox_sync::execute(&live_url, &sandbox_url, &plan)) {
+                    Ok(sum) => {
+                        let rows: u64 = sum.tables.iter().map(|t| t.rows).sum();
+                        push_log!(
+                            log_lines,
+                            cli.verbose,
+                            format!(
+                                "  sandbox sync: merged {} rows across {} table(s)",
+                                rows,
+                                sum.tables.len()
+                            )
+                        );
+                    }
+                    Err(err) => {
+                        let _ = runner.close();
+                        return Report::failure(format!(
+                            "sandbox auto_sync_on_deploy failed: {err}"
+                        ));
                     }
                 }
             }
@@ -3381,7 +3775,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             {
                 Ok(map) => map.unwrap_or_default(),
                 Err(err) => {
-                    return Report::failure(format!("load secrets for synthetic seed: {err}"))
+                    return Report::failure(format!("load secrets for synthetic seed: {err}"));
                 }
             };
             let mut synth_env = match crate::db_urls::migration_env(
@@ -3427,21 +3821,37 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             {
                 synth_env.push(("KMS_MASTER_KEY".to_owned(), kms));
             }
-            // The synthetic seeder encrypts KYB/evidence rows through the shared object-storage
-            // SDK and therefore needs the KEK exactly like the core service. The service env map
-            // intentionally drops `%d/` credential paths, so resolve the secret explicitly.
-            if let Some(kek) = loaded
+            if let Some(keys) = loaded
                 .config
-                .object_storage
-                .kek
+                .services
+                .core
+                .kms_keys_json
                 .as_ref()
                 .and_then(|r| crate::db_urls::SecretLookup::value(&secret_map, r))
             {
+                synth_env.push(("KMS_KEYS_JSON".to_owned(), keys));
+            }
+            // The synthetic seeder encrypts KYB/evidence rows through the shared object-storage
+            // SDK and therefore needs the LIVE plane KEK exactly like the Live core. The service
+            // env map intentionally drops `%d/` credential paths, so resolve the secret
+            // explicitly. The seeder runs against the LIVE database; production validation has
+            // already refused a missing per-plane key.
+            let live_kek_reference = if loaded.config.is_production() {
+                loaded.config.object_storage.live_kek.as_deref()
+            } else {
+                loaded.config.object_storage.live_kek_reference()
+            };
+            if let Some(kek) =
+                live_kek_reference.and_then(|r| crate::db_urls::SecretLookup::value(&secret_map, r))
+            {
+                synth_env.push(("OBJECT_STORAGE_LIVE_KEK_KEYRING".to_owned(), kek.clone()));
+                // Direct route/worker readers use the legacy generic env name; it is populated
+                // with the LIVE plane key material only.
                 synth_env.push(("OBJECT_STORAGE_KEK_KEYRING".to_owned(), kek));
             }
             // The service env deliberately drops `%d/` credential paths; point the seeder at the
             // root-owned files `service install` placed for the core unit so it can reach the
-            // mTLS object-storage daemon exactly like the running service.
+            // mTLS object-storage daemon exactly like the running Live service.
             if loaded.config.services.object_storage.enabled
                 && !loaded.config.object_storage.allow_insecure_http
             {
@@ -3452,11 +3862,11 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 ));
                 synth_env.push((
                     "OBJECT_STORAGE_TLS_CLIENT_CERT_PATH".to_owned(),
-                    format!("{creds}/object-storage-client.crt"),
+                    format!("{creds}/object-storage-live-client.crt"),
                 ));
                 synth_env.push((
                     "OBJECT_STORAGE_TLS_CLIENT_KEY_PATH".to_owned(),
-                    format!("{creds}/object-storage-client.key"),
+                    format!("{creds}/object-storage-live-client.key"),
                 ));
             }
             {
@@ -3488,11 +3898,10 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                             "false".to_owned()
                         },
                     ));
-                    synth_env.push(("IS_TEST_SERVER".to_owned(), "true".to_owned()));
-                    synth_env.push((
-                        "FAKE_RAILS_ALLOW_IN_PRODUCTION".to_owned(),
-                        "true".to_owned(),
-                    ));
+                    if let Ok(fingerprint) = pg_deploy_config::config_fingerprint(&loaded.config) {
+                        synth_env
+                            .push(("TESTING_SERVER_CONFIG_FINGERPRINT".to_owned(), fingerprint));
+                    }
                 }
                 if let Some(token) = fr
                     .seeder_token
@@ -3632,6 +4041,68 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     stage_done!("nginx & public TLS");
 
     // -------------------------------------------------------------------------
+    // Stage 13a: Sandbox emulated provider bootstrap (after service install + Nginx)
+    // -------------------------------------------------------------------------
+    if (want_tier(&args.only, &["core", "storage", "migrate"]) || args.fast)
+        && !should_skip(&cp, effective_resume, "seed-sandbox-providers")
+    {
+        if let Some(core_host) =
+            loaded.config.hosts.iter().find(|host| {
+                host.roles.contains(&Role::Core) && host_selected(&args.nodes, &host.name)
+            })
+        {
+            let secret_map = match crate::secrets::load_secret_map_at(
+                effective_secrets_path
+                    .as_deref()
+                    .unwrap_or(loaded.state_root.join("secrets.env").as_path()),
+            ) {
+                Ok(map) => map,
+                Err(err) => {
+                    return Report::failure(format!("load secrets for sandbox seed: {err}"));
+                }
+            };
+            let mut runner = match connect_host(
+                core_host,
+                &mut known_hosts,
+                Some(secrets_ref),
+                sudo_env_ref,
+                effective_policy,
+            ) {
+                Ok(runner) => runner,
+                Err(err) => return Report::failure(err),
+            };
+            match run_sandbox_provider_seed(
+                &loaded.config,
+                &plan_data,
+                &resource_plan,
+                core_host,
+                &remote_release_root,
+                &release_id,
+                &commit,
+                &secret_map,
+                &mut runner,
+                &mut log_lines,
+                cli.verbose,
+            ) {
+                Ok(()) => {
+                    let _ = runner.close();
+                    let _ = mark_done(&mut cp, &cp_path, "seed-sandbox-providers");
+                }
+                Err(err) => {
+                    let _ = runner.close();
+                    return Report::failure(err);
+                }
+            }
+        }
+    }
+    push_log!(
+        log_lines,
+        cli.verbose,
+        "[13a/16] sandbox emulated provider integrations provisioned".to_owned()
+    );
+    stage_done!("sandbox provider seed");
+
+    // -------------------------------------------------------------------------
     // Stage 13b: UAT Studio + test mail sink + UAT tracks (non-production only)
     // -------------------------------------------------------------------------
     if crate::service_uat::enabled(&loaded.config)
@@ -3673,7 +4144,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                         None => {
                             return Report::failure(format!(
                                 "uat_studio.basic_auth_password: {reference} is not in the secret store"
-                            ))
+                            ));
                         }
                     }
                 }
@@ -3978,7 +4449,10 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                         ) {
                             Ok(hp) => by_host.entry(svc.host.clone()).or_default().push(hp),
                             Err(err) => {
-                                return Report::failure(format!("handoff plan {}: {err}", svc.name))
+                                return Report::failure(format!(
+                                    "handoff plan {}: {err}",
+                                    svc.name
+                                ));
                             }
                         }
                     } else if !pg_deploy_plan::systemd::is_provisioner_managed(&svc.name)
@@ -4104,94 +4578,114 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     // Stage 15: Cross-Host Health & mTLS Verification
     // -------------------------------------------------------------------------
     if !args.skip_verify {
+        let policy_problems =
+            pg_deploy_plan::verify::verification_policy_problems(&loaded.config, &plan_data);
+        if !policy_problems.is_empty() {
+            return Report {
+                exit: EXIT_PRECONDITION,
+                stdout: log_lines,
+                stderr: policy_problems,
+            };
+        }
         let mut checks: Vec<_> = verification_checks(&plan_data)
             .into_iter()
             .filter(|c| {
-                host_selected(&args.nodes, &c.host) && service_matches_only(&args.only, &c.service)
+                host_selected(&args.nodes, &c.host)
+                    && (service_matches_only(&args.only, &c.service)
+                        || (args.fast
+                            && pg_deploy_plan::verify::is_critical_verification_service(
+                                &c.service,
+                            )))
             })
             .collect();
         if args.fast {
-            // Fast smoke: only the services that were actually restarted, with a 10 s timeout.
-            checks.retain(|check| fast_restarted_services.contains(&check.service));
-        }
-        if args.fast && checks.is_empty() {
-            push_log!(
-                log_lines,
-                cli.verbose,
-                "[15/16] fast smoke: no service restarted, verification skipped".to_owned()
-            );
-        } else {
-            let verify_report = if args.fast {
-                match crate::commands_verify::verify_fleet_with_secrets_timeout(
-                    &loaded.config,
-                    &plan_data,
-                    &checks,
-                    &mut known_hosts,
-                    Some(&loaded.secrets),
-                    &args.sudo_password_env,
-                    false,
-                    Duration::from_secs(10),
-                ) {
-                    Ok(report) => report,
-                    Err(err) => return Report::failure(format!("verify stage: {err}")),
-                }
-            } else {
-                match crate::commands_verify::verify_fleet_with_secrets(
-                    &loaded.config,
-                    &plan_data,
-                    &checks,
-                    &mut known_hosts,
-                    Some(&loaded.secrets),
-                    &args.sudo_password_env,
-                    true,
-                ) {
-                    Ok(report) => report,
-                    Err(err) => return Report::failure(format!("verify stage: {err}")),
-                }
-            };
-            if cli.verbose {
-                for outcome in &verify_report.outcomes {
-                    eprintln!(
-                        "[verify] {} {}@{}: {}",
-                        if outcome.ok { "ok" } else { "FAIL" },
-                        outcome.name,
-                        outcome.host,
-                        outcome.detail
-                    );
-                }
-            }
-            if verify_report.failed > 0 {
-                let mut stderr = vec![format!(
-                    "verification failed ({}/{} passed, {} failed)",
-                    verify_report.passed, verify_report.total, verify_report.failed
-                )];
-                for outcome in verify_report.outcomes.iter().filter(|o| !o.ok) {
-                    stderr.push(format!(
-                        "  FAIL {}@{}: {}",
-                        outcome.name, outcome.host, outcome.detail
-                    ));
-                }
+            // Fast smoke always covers the mandatory isolation checks (Live core, Sandbox core,
+            // Fake Rails, primary database policy/seed rows) plus every service restarted in
+            // this run. It never becomes a skipped no-op when nothing restarted.
+            checks.retain(|check| {
+                fast_restarted_services.contains(&check.service)
+                    || pg_deploy_plan::verify::is_critical_verification_service(&check.service)
+            });
+            if checks.is_empty() {
                 return Report {
                     exit: EXIT_PRECONDITION,
                     stdout: log_lines,
-                    stderr,
+                    stderr: vec![
+                        "[FAST_SMOKE_PLAN_EMPTY] fast deploy produced no critical verification checks; refusing a green verification".to_owned(),
+                    ],
                 };
             }
-            push_log!(
-                log_lines,
-                cli.verbose,
-                format!(
-                    "[15/16] {} passed ({}/{} checks)",
-                    if args.fast {
-                        "fast smoke"
-                    } else {
-                        "fleet verify"
-                    },
-                    verify_report.passed,
-                    verify_report.total
-                )
-            );
         }
+        let verify_report = if args.fast {
+            match crate::commands_verify::verify_fleet_with_secrets_timeout(
+                &loaded.config,
+                &plan_data,
+                &checks,
+                &mut known_hosts,
+                Some(&loaded.secrets),
+                &args.sudo_password_env,
+                false,
+                Duration::from_secs(10),
+            ) {
+                Ok(report) => report,
+                Err(err) => return Report::failure(format!("verify stage: {err}")),
+            }
+        } else {
+            match crate::commands_verify::verify_fleet_with_secrets(
+                &loaded.config,
+                &plan_data,
+                &checks,
+                &mut known_hosts,
+                Some(&loaded.secrets),
+                &args.sudo_password_env,
+                true,
+            ) {
+                Ok(report) => report,
+                Err(err) => return Report::failure(format!("verify stage: {err}")),
+            }
+        };
+        if cli.verbose {
+            for outcome in &verify_report.outcomes {
+                eprintln!(
+                    "[verify] {} {}@{}: {}",
+                    if outcome.ok { "ok" } else { "FAIL" },
+                    outcome.name,
+                    outcome.host,
+                    outcome.detail
+                );
+            }
+        }
+        if verify_report.failed > 0 {
+            let mut stderr = vec![format!(
+                "verification failed ({}/{} passed, {} failed)",
+                verify_report.passed, verify_report.total, verify_report.failed
+            )];
+            for outcome in verify_report.outcomes.iter().filter(|o| !o.ok) {
+                stderr.push(format!(
+                    "  FAIL {}@{}: {}",
+                    outcome.name, outcome.host, outcome.detail
+                ));
+            }
+            return Report {
+                exit: EXIT_PRECONDITION,
+                stdout: log_lines,
+                stderr,
+            };
+        }
+        push_log!(
+            log_lines,
+            cli.verbose,
+            format!(
+                "[15/16] {} passed ({}/{} checks)",
+                if args.fast {
+                    "fast smoke"
+                } else {
+                    "fleet verify"
+                },
+                verify_report.passed,
+                verify_report.total
+            )
+        );
     } else {
         push_log!(
             log_lines,
@@ -4341,16 +4835,20 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     for (stage, seconds) in &stage_timings {
         push_log!(log_lines, cli.verbose, format!("  {seconds:>6}s  {stage}"));
     }
-    push_log!(log_lines, cli.verbose, format!(
-        "DONE: deployed {} ({}) across {} host(s) in {}s | admin=https://{} merchant=https://{} checkout=https://{}",
-        release_id,
-        mode_plan.fleet_mode.as_str(),
-        selected_hosts.len(),
-        started.elapsed().as_secs(),
-        admin_domain,
-        merchant_domain,
-        checkout_domain,
-    ));
+    push_log!(
+        log_lines,
+        cli.verbose,
+        format!(
+            "DONE: deployed {} ({}) across {} host(s) in {}s | admin=https://{} merchant=https://{} checkout=https://{}",
+            release_id,
+            mode_plan.fleet_mode.as_str(),
+            selected_hosts.len(),
+            started.elapsed().as_secs(),
+            admin_domain,
+            merchant_domain,
+            checkout_domain,
+        )
+    );
 
     Report::ok(log_lines)
 }
@@ -4948,7 +5446,8 @@ mod tests {
              LOG_DB_PASSWORD=J5!mN7@pL4kR8#sT2wE\n\
              REDIS_PASSWORD=K9#vF4$gH7jD3!aS6qP\n\
              KMS_MASTER_KEY=9f8e7d6c5b4a392817263544536271808a9bacbdcedfe0f1a2b3c4d5e6f70819\n\
-             OBJECT_STORAGE_KEK_KEYRING=v1:a4c9e2f71b83d6059e3f4a7c8b2d1e6f0a5c8b7d9e3f2a1c4b6d8e0f1a2c3b4d\n\
+             OBJECT_STORAGE_LIVE_KEK_KEYRING=v1:a4c9e2f71b83d6059e3f4a7c8b2d1e6f0a5c8b7d9e3f2a1c4b6d8e0f1a2c3b4d\n\
+             OBJECT_STORAGE_SANDBOX_KEK_KEYRING=v1:b5d8f3e82c94e716af405b8d9c3e2f170b6d9c8ea4f302bd5c7e9f1a2b3d4c5e\n\
              BACKUP_ENCRYPTION_KEY_HEX=7d3e9a1c5b8f2046e7d3c9a1b5f802461a9c3e7d5b2f8046c3e1a9d7f5b20486\n\
              DEPLOY_STATE_BACKUP_PASSPHRASE=strong-memorable-passphrase-1234\n\
              DEPLOY_STATE_GDRIVE_FOLDER_ID=1AbCdEfGhIjKlMnOpQrStUvWxYz012345\n\
@@ -4964,8 +5463,17 @@ mod tests {
              FAKE_RAILS_ADMIN_PASSWORD=T7!qZ2#vL9@wR4$xK8&mN3\n\
              FAKE_RAILS_JWT_SECRET=f3a8c2e19d7b6504a1e8c3f72b9d605e\n\
              FAKE_RAILS_SEEDER_TOKEN=7b3e9d1c6a4f80e25d9c2b7a1f603e84\n\
-             FAKE_RAILS_CONTROL_TOKEN=c4f8e2a9b7d1635f0a1c9e7d2b4865f3\n",
+             FAKE_RAILS_CONTROL_TOKEN=c4f8e2a9b7d1635f0a1c9e7d2b4865f3\n\
+             FAKE_RAILS_DB_PASSWORD=N6#vB2!qM9@xK4$pT7&wR3\n\
+             FAKE_RAILS_PROVIDER_API_KEY=fk_uat_8c2e4a7f1b9d6053e2a8c4f1b7d9e605\n\
+             FAKE_RAILS_PROVIDER_API_SECRET=S8!dF2@hJ5#kL9$mN4%pQ\n",
         );
+        let webhook_key = pg_deploy_config::encode_fake_rails_webhook_rsa_key(
+            &pg_deploy_config::generate_fake_rails_webhook_rsa_key_pem().expect("webhook key"),
+        );
+        prod_body.push_str(&format!(
+            "FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY={webhook_key}\n"
+        ));
         std::fs::write(&prod_env, prod_body).expect("write prod env");
         let prod_cli = Cli {
             json: false,
@@ -5169,7 +5677,8 @@ mod tests {
              LOG_DB_PASSWORD=J5!mN7@pL4kR8#sT2wE\n\
              REDIS_PASSWORD=K9#vF4$gH7jD3!aS6qP\n\
              KMS_MASTER_KEY=9f8e7d6c5b4a392817263544536271808a9bacbdcedfe0f1a2b3c4d5e6f70819\n\
-             OBJECT_STORAGE_KEK_KEYRING=v1:a4c9e2f71b83d6059e3f4a7c8b2d1e6f0a5c8b7d9e3f2a1c4b6d8e0f1a2c3b4d\n\
+             OBJECT_STORAGE_LIVE_KEK_KEYRING=v1:a4c9e2f71b83d6059e3f4a7c8b2d1e6f0a5c8b7d9e3f2a1c4b6d8e0f1a2c3b4d\n\
+             OBJECT_STORAGE_SANDBOX_KEK_KEYRING=v1:b5d8f3e82c94e716af405b8d9c3e2f170b6d9c8ea4f302bd5c7e9f1a2b3d4c5e\n\
              BACKUP_ENCRYPTION_KEY_HEX=7d3e9a1c5b8f2046e7d3c9a1b5f802461a9c3e7d5b2f8046c3e1a9d7f5b20486\n\
              DEPLOY_STATE_BACKUP_PASSPHRASE=strong-memorable-passphrase-1234\n\
              DEPLOY_STATE_GDRIVE_FOLDER_ID=1AbCdEfGhIjKlMnOpQrStUvWxYz012345\n\
@@ -5185,8 +5694,17 @@ mod tests {
              FAKE_RAILS_ADMIN_PASSWORD=T7!qZ2#vL9@wR4$xK8&mN3\n\
              FAKE_RAILS_JWT_SECRET=f3a8c2e19d7b6504a1e8c3f72b9d605e\n\
              FAKE_RAILS_SEEDER_TOKEN=7b3e9d1c6a4f80e25d9c2b7a1f603e84\n\
-             FAKE_RAILS_CONTROL_TOKEN=c4f8e2a9b7d1635f0a1c9e7d2b4865f3\n",
+             FAKE_RAILS_CONTROL_TOKEN=c4f8e2a9b7d1635f0a1c9e7d2b4865f3\n\
+             FAKE_RAILS_DB_PASSWORD=N6#vB2!qM9@xK4$pT7&wR3\n\
+             FAKE_RAILS_PROVIDER_API_KEY=fk_uat_8c2e4a7f1b9d6053e2a8c4f1b7d9e605\n\
+             FAKE_RAILS_PROVIDER_API_SECRET=S8!dF2@hJ5#kL9$mN4%pQ\n",
         );
+        let webhook_key = pg_deploy_config::encode_fake_rails_webhook_rsa_key(
+            &pg_deploy_config::generate_fake_rails_webhook_rsa_key_pem().expect("webhook key"),
+        );
+        body.push_str(&format!(
+            "FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY={webhook_key}\n"
+        ));
         std::fs::write(&env_path, body).expect("write prod env");
         let cli = Cli {
             json: false,
@@ -5311,7 +5829,8 @@ mod tests {
              LOG_DB_PASSWORD=J5!mN7@pL4kR8#sT2wE\n\
              REDIS_PASSWORD=K9#vF4$gH7jD3!aS6qP\n\
              KMS_MASTER_KEY=9f8e7d6c5b4a392817263544536271808a9bacbdcedfe0f1a2b3c4d5e6f70819\n\
-             OBJECT_STORAGE_KEK_KEYRING=v1:a4c9e2f71b83d6059e3f4a7c8b2d1e6f0a5c8b7d9e3f2a1c4b6d8e0f1a2c3b4d\n\
+             OBJECT_STORAGE_LIVE_KEK_KEYRING=v1:a4c9e2f71b83d6059e3f4a7c8b2d1e6f0a5c8b7d9e3f2a1c4b6d8e0f1a2c3b4d\n\
+             OBJECT_STORAGE_SANDBOX_KEK_KEYRING=v1:b5d8f3e82c94e716af405b8d9c3e2f170b6d9c8ea4f302bd5c7e9f1a2b3d4c5e\n\
              BACKUP_ENCRYPTION_KEY_HEX=7d3e9a1c5b8f2046e7d3c9a1b5f802461a9c3e7d5b2f8046c3e1a9d7f5b20486\n\
              DEPLOY_STATE_BACKUP_PASSPHRASE=strong-memorable-passphrase-1234\n\
              DEPLOY_STATE_GDRIVE_FOLDER_ID=1AbCdEfGhIjKlMnOpQrStUvWxYz012345\n\
@@ -5327,8 +5846,17 @@ mod tests {
              FAKE_RAILS_ADMIN_PASSWORD=T7!qZ2#vL9@wR4$xK8&mN3\n\
              FAKE_RAILS_JWT_SECRET=f3a8c2e19d7b6504a1e8c3f72b9d605e\n\
              FAKE_RAILS_SEEDER_TOKEN=7b3e9d1c6a4f80e25d9c2b7a1f603e84\n\
-             FAKE_RAILS_CONTROL_TOKEN=c4f8e2a9b7d1635f0a1c9e7d2b4865f3\n",
+             FAKE_RAILS_CONTROL_TOKEN=c4f8e2a9b7d1635f0a1c9e7d2b4865f3\n\
+             FAKE_RAILS_DB_PASSWORD=N6#vB2!qM9@xK4$pT7&wR3\n\
+             FAKE_RAILS_PROVIDER_API_KEY=fk_uat_8c2e4a7f1b9d6053e2a8c4f1b7d9e605\n\
+             FAKE_RAILS_PROVIDER_API_SECRET=S8!dF2@hJ5#kL9$mN4%pQ\n",
         );
+        let webhook_key = pg_deploy_config::encode_fake_rails_webhook_rsa_key(
+            &pg_deploy_config::generate_fake_rails_webhook_rsa_key_pem().expect("webhook key"),
+        );
+        body.push_str(&format!(
+            "FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY={webhook_key}\n"
+        ));
         std::fs::write(&env_path, body).expect("write env");
 
         let cli = Cli::try_parse_from(["pgctl", "--env", env_path.to_str().unwrap(), "version"])

@@ -18,8 +18,8 @@ Pick the layout that matches your environment before creating `.env`. **Co-locat
 1. **Never place PostgreSQL on a public edge host** in `DEPLOY_ENV=production` (`PROD_DB_ON_PUBLIC_EDGE` blocks it).
 2. **Keep backups and Object Storage off the primary DB host** (and configure S3 or off-site SSH mirroring).
 3. **Keep `admin` LAN-only by default**: bind `ADMIN_DOMAIN` only on private DNS/VPN and restrict `LAN_ALLOWED_CIDRS`. Publishing it is an explicit opt-in: `ADMIN_EXPOSE_PUBLIC=true` + `ADMIN_PUBLIC_HOST=<fqdn>` (and `ADMIN_NGINX_LAN_PORT=443` to share the public listener). Outside `DEPLOY_ENV=development|test` it is refused unless `ADMIN_ACKNOWLEDGE_PUBLIC_RISK=true` (`ADMIN_PUBLIC_EXPOSURE_UNACKNOWLEDGED`); every exposure is reported as `ADMIN_PUBLIC_EXPOSURE`. The vhost then has no LAN allowlist, so MFA, strong passwords and server-side maker-checker are the only barriers.
-4. **Never enable non-production tooling in production**: `UAT_STUDIO_ENABLED`, `LOCAL_MAIL_SINK_ENABLED`, `ADMIN_CREATE_DEV_USERS`, `TESTING_SERVER`, `ALLOW_OFFICIAL_SANDBOX_ON_LIVE` and `self_signed` public TLS are blocked in production. **Fake Rails and the Sandbox plane are mandatory in production too** — Fake Rails is accepted with hardening (HTTPS `FAKE_RAILS_PUBLIC_BASE_URL`, `FAKE_RAILS_SSL=true`, narrow `FAKE_RAILS_ALLOWED_CIDRS`, explicit strong `secret:` references for admin password/JWT/seeder/control token) and is never reachable/usable by the production Live plane.
-5. **Provider classification is explicit.** Every gateway is `EMULATED_FAKE_RAILS`/`EMULATOR` or `OFFICIAL_PROVIDER`/`SANDBOX|PRODUCTION`; production Live accepts only official production providers. An explicit non-production testing server (`TESTING_SERVER=true`) gets a deploy-signed Ed25519 attestation and may integrate emulators through the normal admin integration path; `ALLOW_OFFICIAL_SANDBOX_ON_LIVE` is off by default and refused outside an attested non-production testing server. `FAKE_RAILS_ALLOW_IN_PRODUCTION` is deprecated and ignored; `IS_TEST_SERVER` is a deprecated non-production alias of `TESTING_SERVER`.
+4. **Never enable non-production tooling in production**: `UAT_STUDIO_ENABLED`, `LOCAL_MAIL_SINK_ENABLED`, `ADMIN_CREATE_DEV_USERS`, `TESTING_SERVER`, `ALLOW_OFFICIAL_SANDBOX_ON_LIVE` and `self_signed` public TLS are blocked in production. **Fake Rails and the Sandbox plane are mandatory in production too** — Fake Rails uses its dedicated PostgreSQL 18 database (`FAKE_RAILS_STORE=postgres`, `FAKE_RAILS_DB_NAME`, `FAKE_RAILS_DB_USER`, explicit database password or `FAKE_RAILS_DATABASE_URL` secret) and provider authentication (`FAKE_RAILS_REQUIRE_PROVIDER_AUTH=true`, explicit provider API key/secret), with HTTPS `FAKE_RAILS_PUBLIC_BASE_URL`, `FAKE_RAILS_SSL=true`, narrow `FAKE_RAILS_ALLOWED_CIDRS` and explicit strong `secret:` references for admin password/JWT/seeder/control token. It is never reachable or usable by the production Live plane.
+5. **Provider classification is explicit.** Every gateway is `EMULATED_FAKE_RAILS`/`EMULATOR` or `OFFICIAL_PROVIDER`/`SANDBOX|PRODUCTION`; production Live accepts only official production providers. An explicit non-production testing server (`TESTING_SERVER=true`) gets a deploy-signed Ed25519 attestation bound to the deployment name, environment, `TESTING_SERVER_CONFIG_FINGERPRINT` and expiry (optional rotation keyring `TESTING_SERVER_ATTESTATION_PUBKEYS` and key-id allowlist `TESTING_SERVER_ATTESTATION_KEY_IDS`; core health re-checks validity) and may integrate emulators through the normal admin integration path. `ALLOW_OFFICIAL_SANDBOX_ON_LIVE` is off by default and refused outside an attested non-production testing server. `FAKE_RAILS_ALLOW_IN_PRODUCTION` is deprecated and ignored; `IS_TEST_SERVER` is a deprecated non-production alias of `TESTING_SERVER`.
 
 ---
 
@@ -95,6 +95,13 @@ FAKE_RAILS_SSL=true
 FAKE_RAILS_PUBLIC_BASE_URL=https://fakerails.staging.example.com:8444
 FAKE_RAILS_ALLOWED_CIDRS=10.10.0.0/24
 FAKE_RAILS_ALLOW_IN_PRODUCTION=false   # deprecated/ignored; production uses hardening + explicit secrets
+FAKE_RAILS_STORE=postgres              # dedicated PostgreSQL store (mandatory in production)
+FAKE_RAILS_DB_NAME=payment_gateway_fake_rails
+FAKE_RAILS_DB_USER=gw_fake_rails
+FAKE_RAILS_DB_PASSWORD=                # explicit secret ref in production
+FAKE_RAILS_REQUIRE_PROVIDER_AUTH=true  # mandatory
+FAKE_RAILS_PROVIDER_API_KEY=           # explicit secret ref in production
+FAKE_RAILS_PROVIDER_API_SECRET=        # explicit secret ref in production
 # Testing-server designation (non-production only; production refuses it).
 TESTING_SERVER=true                     # enables a deploy-signed Ed25519 attestation for Live emulator integrations
 ALLOW_OFFICIAL_SANDBOX_ON_LIVE=false    # official sandbox APIs on Live, only on an attested testing server
@@ -147,6 +154,10 @@ TESTING_SERVER=false                    # refused in production
 ALLOW_OFFICIAL_SANDBOX_ON_LIVE=false   # refused in production
 SANDBOX_ENABLED=true                    # mandatory
 FAKE_RAILS_ENABLED=true                 # mandatory
+FAKE_RAILS_STORE=postgres              # dedicated PostgreSQL store (SQLite refused in production)
+FAKE_RAILS_DB_NAME=payment_gateway_fake_rails
+FAKE_RAILS_DB_USER=gw_fake_rails
+FAKE_RAILS_REQUIRE_PROVIDER_AUTH=true  # mandatory
 FAKE_RAILS_SSL=true
 FAKE_RAILS_PUBLIC_BASE_URL=https://fakerails.example.com:8444
 FAKE_RAILS_ALLOWED_CIDRS=10.10.0.0/24   # /24 IPv4 or /64 IPv6 at most in production
@@ -218,6 +229,9 @@ ADMIN_BOOTSTRAP_EMAIL=admin@example.com
 KMS_MASTER_KEY=                               # 64-hex (32 bytes)
 FAKE_RAILS_ADMIN_PASSWORD=                    # explicit strong secret (or FAKE_RAILS_ADMIN_PASSWORD secret ref)
 FAKE_RAILS_JWT_SECRET=                        # explicit strong secret
+FAKE_RAILS_DB_PASSWORD=                       # dedicated Fake Rails DB password secret
+FAKE_RAILS_PROVIDER_API_KEY=                  # provider API auth key secret
+FAKE_RAILS_PROVIDER_API_SECRET=               # provider API auth secret
 FAKE_RAILS_SEEDER_TOKEN=                      # explicit strong secret
 FAKE_RAILS_CONTROL_TOKEN=                     # explicit strong secret (required in production)
 PG_DB_PASSWORD=                               # Strong owner password (migrations/seeds only)
@@ -275,7 +289,7 @@ pgctl up --env deploy/deploy.env --dry-run
 #### What Happens Automatically
 - **Auto Mode (`DEPLOY_MODE=auto`)**: Inspects `/var/lib/pgctl/deploy-state.json` and existing data on each machine to choose **`fresh`** (initial OS/PKI/DB/seed setup), **`update`** (pre-migrate backup trigger + forward migrations + config convergence + zero-downtime `SO_REUSEPORT` handoffs), **`scale-out`** (bootstrapping newly added nodes while updating peers), or **`repair`** (resuming interrupted stages).
 - **Portals**: every enabled admin/merchant/checkout/Fake Rails role gets its built SPA automatically; no `--with-portals` flag is required.
-- **Safe force-fresh**: A `fresh` deploy refuses to touch hosts that already contain data unless you pass `--force-fresh` (plus `--i-know-what-i-am-doing` in production). It then writes a verified `pg_dump` of the Live database to `/var/lib/pgctl/pre-wipe-backups/` and aborts if that dump cannot be written. It never deletes `/var/lib/pg-backup`. On a force-fresh, package/TLS/service-configuration convergence markers are preserved, so only data-bearing PostgreSQL/audit/log steps re-run.
+- **Safe force-fresh**: A `fresh` deploy refuses to touch hosts that already contain data unless you pass `--force-fresh` (plus `--i-know-what-i-am-doing` in production). It then writes verified custom-format `pg_dump` files for every existing database (Live, Sandbox, audit, log and the dedicated Fake Rails PostgreSQL database) plus a tar snapshot of the shared object vault to `/var/lib/pgctl/pre-wipe-backups/` and aborts if any dump or snapshot cannot be written. It never deletes `/var/lib/pg-backup`. On a force-fresh, package/TLS/service-configuration convergence markers are preserved, so only data-bearing PostgreSQL/audit/log steps re-run.
 - **Migration backup override**: an update refuses to migrate when the pre-migration backup cannot be verified. `--allow-migration-without-backup` logs the failure and continues; in production it also requires `--i-know-what-i-am-doing`.
 - **Content-addressed rollout**: release archives and portal bundles are reused when the host already has them. If the archive is absent but every deployed file matches the local manifest, `pgctl` adopts the tree and uploads only the small manifest/SBOM; uploads are chunked, resumable and SHA-verified.
 - **Live Watch & Auto-Rollback**: After verification passes, `pgctl up` monitors Prometheus `/metrics` when `WATCH_ENABLED=true`. If error rate, p95 latency, or worker errors breach SLOs and `WATCH_AUTO_ROLLBACK=true`, it automatically rolls back compute services to the previous release. `WATCH_ENABLED=false` skips the window (the deploy summary prints per-stage timings).
@@ -374,7 +388,7 @@ The deploy orchestrator runs `seed sandbox-providers` against the Sandbox `DATAB
 
 **Provider contracts / manuals:** 20 manifests under `provider-contracts/<provider>/v1/manifest.json` generate `docs/providers/**` (manuals + OpenAPI 3.1 + AsyncAPI 3.0), which the rebuilt Fake Rails tester portal bundles for browsing/download. Run `bun scripts/provider-contracts/build.ts --check` to validate manifests and detect drift; never hand-edit generated docs.
 
-**Known provider residuals:** Fake Rails still uses its embedded plane-namespaced SQLite store (`FAKE_RAILS_STORE=postgres` fails at startup); provider manifests are not loaded/generated by the runtime (the rebuilt Fake Rails tester portal serves the generated `docs/providers` manuals and has 11 unit tests plus mocked-API Playwright specs, with no live-stack portal journey yet); the object vault/KEK and backup policy are still shared/not plane-isolated; Guide/Academy/Companion/UAT and merchant guide content were updated for the provider model, while checkout help-center copy remains provider-agnostic.
+**Known provider residuals:** Fake Rails uses its dedicated PostgreSQL 18 store in deployed/local stacks (`FAKE_RAILS_STORE=postgres`; production refuses SQLite and embedded SQLite is kept only for explicit single-process development/tests), enforces generated manifest runtime contracts/auth, stores a persistent per-deployment RSA webhook key, and serves generated contracts/manuals/OpenAPI/AsyncAPI under `docs/providers`. The shared object-storage daemon keeps physically separate `live` and `sandbox` vault stores with plane-bound `pgos2` envelopes, distinct per-plane KEK keyrings and client certificate leaves (`object-storage-live-client`/`object-storage-sandbox-client`; production fails closed if the matching per-plane keyring is absent) and per-plane backup manifests/escrows (`OBJECT_STORAGE_PLANES=LIVE,SANDBOX`, `OBJECT_STORAGE_CLIENT_PLANES`, `OBJECT_STORAGE_BACKUP_PLANES=LIVE,SANDBOX`); legacy `pgos1` files are readable only on LIVE. The tracked `deploy/deploy.env.example` and local launcher examples include the Fake Rails database/provider/SSL, webhook RSA key, testing-server and plane-isolation keys. Remaining gaps: official-provider sandbox and attested testing-server Live external certification are `BLOCKED_EXTERNAL` (no external credentials/hosts); no live multi-host deployment, two-host vault restore drill or automated live-stack browser journey is recorded on the current tree; the dedicated Fake Rails database is not a registered backup target (treat Sandbox/Fake Rails as rebuildable emulator state); upgrading a pre-schema-52 single shared vault requires the documented maintenance move/rebuild (`docs/runbooks/object-storage-operations-and-dr.md` §9); Testing-server policy convergence requires managed PostgreSQL (external databases fail closed). The Sandbox provider seed runs after service install and Nginx convergence (or against a temporary local Fake Rails process in launchers) because credential issuance calls the Fake Rails control API.
 
 ## 6. Local Development & Port Reference
 

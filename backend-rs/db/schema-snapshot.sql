@@ -1838,9 +1838,6 @@ BEGIN
       USING ERRCODE = '23503';
   END IF;
 
-  -- Immutable identity, content-integrity and authorization/tenant context.
-  -- The KEK envelope fields and retention/GC/AV fields remain mutable only
-  -- through the controlled worker paths.
   IF NEW.id != OLD.id
      OR NEW.namespace != OLD.namespace
      OR NEW.storage_key != OLD.storage_key
@@ -1854,19 +1851,18 @@ BEGIN
      OR NEW.uploaded_by_actor_id != OLD.uploaded_by_actor_id
      OR NEW.required_authority != OLD.required_authority
      OR NEW.confidentiality_tier != OLD.confidentiality_tier
-     OR NEW.detected_mime_type != OLD.detected_mime_type THEN
-    RAISE EXCEPTION 'STORAGE_OBJECT_IMMUTABLE_FIELD: cannot mutate identity, authority or tenant context of object_id=%', OLD.id
+     OR NEW.detected_mime_type != OLD.detected_mime_type
+     OR NEW.execution_plane IS DISTINCT FROM OLD.execution_plane THEN
+    RAISE EXCEPTION 'STORAGE_OBJECT_IMMUTABLE_FIELD: cannot mutate identity, authority, tenant or plane context of object_id=%', OLD.id
       USING ERRCODE = '23514';
   END IF;
 
-  -- Monotonic retention_until (never shortened once set).
   IF OLD.retain_until IS NOT NULL AND (NEW.retain_until IS NULL OR NEW.retain_until < OLD.retain_until) THEN
     RAISE EXCEPTION 'STORAGE_OBJECT_RETENTION_SHORTEN_FORBIDDEN: cannot shorten retain_until from % to % on object_id=%',
       OLD.retain_until, NEW.retain_until, OLD.id
       USING ERRCODE = '23514';
   END IF;
 
-  -- No resurrection. The only legal status moves are the lifecycle edges.
   IF NEW.status IS DISTINCT FROM OLD.status THEN
     IF NOT (
       (OLD.status = 'STAGING' AND NEW.status IN ('QUARANTINE_PENDING_AV', 'QUARANTINE_REJECTED', 'ACTIVE', 'PURGED'))
@@ -1901,14 +1897,14 @@ BEGIN
         OLD.id, v_active_locks
         USING ERRCODE = '23503';
     END IF;
-    IF OLD.retain_until IS NOT NULL AND OLD.retain_until > NOW() THEN
+    IF OLD.execution_plane <> 'SANDBOX' AND OLD.retain_until IS NOT NULL AND OLD.retain_until > NOW() THEN
       RAISE EXCEPTION 'STORAGE_OBJECT_RETENTION_ACTIVE: cannot claim object_id=% before retain_until=%',
         OLD.id, OLD.retain_until
         USING ERRCODE = '23503';
     END IF;
   END IF;
 
-  IF NEW.status = 'PURGED' THEN
+  IF NEW.status = 'PURGED' AND OLD.status IS DISTINCT FROM 'PURGED' THEN
     IF NEW.legal_hold = TRUE OR OLD.legal_hold = TRUE THEN
       RAISE EXCEPTION 'STORAGE_OBJECT_LEGAL_HOLD_ACTIVE: cannot purge held object_id=%', OLD.id
         USING ERRCODE = '23503';
@@ -1922,12 +1918,13 @@ BEGIN
         OLD.id, v_active_locks
         USING ERRCODE = '23503';
     END IF;
-    IF OLD.retain_until IS NOT NULL AND OLD.retain_until > NOW() THEN
+    IF OLD.execution_plane <> 'SANDBOX' AND OLD.retain_until IS NOT NULL AND OLD.retain_until > NOW() THEN
       RAISE EXCEPTION 'STORAGE_OBJECT_RETENTION_ACTIVE: cannot purge object_id=% before retain_until=%',
         OLD.id, OLD.retain_until
         USING ERRCODE = '23503';
     END IF;
-    IF OLD.gc_claim_token IS NULL OR NEW.gc_claim_token IS NULL OR NEW.gc_claim_token <> OLD.gc_claim_token THEN
+    IF OLD.gc_claim_token IS NULL
+       OR (NEW.gc_claim_token IS NOT NULL AND NEW.gc_claim_token <> OLD.gc_claim_token) THEN
       RAISE EXCEPTION 'STORAGE_OBJECT_GC_CLAIM_REQUIRED: object_id=% must be claimed before it is purged', OLD.id
         USING ERRCODE = '23514';
     END IF;
@@ -2018,6 +2015,109 @@ BEGIN
         NULL; -- a concurrent caller installed the truncate guard first
     END;
   END LOOP;
+END;
+$$;
+
+--
+-- Name: guard_storage_access_log_plane(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.guard_storage_access_log_plane() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  v_plane VARCHAR(16);
+  v_object_plane VARCHAR(16);
+BEGIN
+  SELECT "plane" INTO v_plane FROM "system_execution_plane" WHERE "id" = 1;
+  IF v_plane IS NULL THEN
+    RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: system_execution_plane row is missing'
+      USING ERRCODE = 'P0001';
+  END IF;
+  SELECT "execution_plane" INTO v_object_plane FROM "storage_objects" WHERE "id" = NEW."object_id";
+  IF v_object_plane IS NULL THEN
+    RAISE EXCEPTION 'STORAGE_OBJECT_NOT_FOUND: storage_object_access_logs object_id=% does not exist', NEW."object_id"
+      USING ERRCODE = '23503';
+  END IF;
+  IF NEW."execution_plane" IS NULL OR btrim(NEW."execution_plane") = '' THEN
+    NEW."execution_plane" := v_object_plane;
+  END IF;
+  IF NEW."execution_plane" <> v_plane OR NEW."execution_plane" <> v_object_plane THEN
+    RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: storage_object_access_logs.execution_plane=% must equal database/object plane %/%',
+      NEW."execution_plane", v_plane, v_object_plane
+      USING ERRCODE = 'P0001';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+--
+-- Name: guard_storage_lock_plane(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.guard_storage_lock_plane() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  v_plane VARCHAR(16);
+  v_object_plane VARCHAR(16);
+BEGIN
+  SELECT "plane" INTO v_plane FROM "system_execution_plane" WHERE "id" = 1;
+  IF v_plane IS NULL THEN
+    RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: system_execution_plane row is missing'
+      USING ERRCODE = 'P0001';
+  END IF;
+  SELECT "execution_plane" INTO v_object_plane FROM "storage_objects" WHERE "id" = NEW."object_id";
+  IF v_object_plane IS NULL THEN
+    RAISE EXCEPTION 'STORAGE_OBJECT_NOT_FOUND: storage_object_locks object_id=% does not exist', NEW."object_id"
+      USING ERRCODE = '23503';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW."execution_plane" IS NULL OR btrim(NEW."execution_plane") = '' THEN
+      NEW."execution_plane" := v_object_plane;
+    END IF;
+    IF NEW."execution_plane" <> v_plane OR NEW."execution_plane" <> v_object_plane THEN
+      RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: storage_object_locks.execution_plane=% must equal database/object plane %/%',
+        NEW."execution_plane", v_plane, v_object_plane
+        USING ERRCODE = 'P0001';
+    END IF;
+  ELSIF NEW."execution_plane" IS DISTINCT FROM OLD."execution_plane" THEN
+    RAISE EXCEPTION 'STORAGE_LOCK_IMMUTABLE_IDENTITY: cannot change execution_plane of lock_id=%', OLD."id"
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+--
+-- Name: guard_storage_object_plane(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.guard_storage_object_plane() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  v_plane VARCHAR(16);
+BEGIN
+  SELECT "plane" INTO v_plane FROM "system_execution_plane" WHERE "id" = 1;
+  IF v_plane IS NULL THEN
+    RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: system_execution_plane row is missing'
+      USING ERRCODE = 'P0001';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW."execution_plane" IS NULL OR btrim(NEW."execution_plane") = '' THEN
+      NEW."execution_plane" := v_plane;
+    END IF;
+    IF NEW."execution_plane" <> v_plane THEN
+      RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: storage_objects.execution_plane=% must equal database plane %',
+        NEW."execution_plane", v_plane
+        USING ERRCODE = 'P0001';
+    END IF;
+  ELSIF NEW."execution_plane" IS DISTINCT FROM OLD."execution_plane" THEN
+    RAISE EXCEPTION 'STORAGE_OBJECT_IMMUTABLE_FIELD: cannot change execution_plane of object_id=%', OLD."id"
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
 END;
 $$;
 
@@ -3370,7 +3470,9 @@ CREATE TABLE public.crypto_profiles (
     template_string text,
     included_fields jsonb NOT NULL,
     excluded_fields jsonb NOT NULL,
-    output_encoding public."OutputEncoding" NOT NULL
+    output_encoding public."OutputEncoding" NOT NULL,
+    tolerance_seconds integer DEFAULT 300 NOT NULL,
+    CONSTRAINT crypto_profiles_tolerance_seconds_check CHECK (((tolerance_seconds >= 0) AND (tolerance_seconds <= 86400)))
 );
 
 --
@@ -7390,7 +7492,9 @@ CREATE TABLE public.storage_object_access_logs (
     ip_address character varying(64),
     request_id character varying(128),
     bytes_served bigint,
-    occurred_at timestamp(3) with time zone DEFAULT now() NOT NULL
+    occurred_at timestamp(3) with time zone DEFAULT now() NOT NULL,
+    execution_plane character varying(16) NOT NULL,
+    CONSTRAINT storage_object_access_logs_execution_plane_check CHECK (((execution_plane)::text = ANY ((ARRAY['LIVE'::character varying, 'SANDBOX'::character varying])::text[])))
 );
 
 --
@@ -7408,7 +7512,9 @@ CREATE TABLE public.storage_object_locks (
     acquired_at timestamp(3) with time zone DEFAULT now() NOT NULL,
     released_at timestamp(3) with time zone,
     released_by_actor_id character varying(128),
-    release_reason character varying(255)
+    release_reason character varying(255),
+    execution_plane character varying(16) NOT NULL,
+    CONSTRAINT storage_object_locks_execution_plane_check CHECK (((execution_plane)::text = ANY ((ARRAY['LIVE'::character varying, 'SANDBOX'::character varying])::text[])))
 );
 
 --
@@ -7455,9 +7561,11 @@ CREATE TABLE public.storage_objects (
     updated_at timestamp(3) with time zone DEFAULT now() NOT NULL,
     gc_claim_token uuid,
     gc_claimed_at timestamp(3) with time zone,
+    execution_plane character varying(16) NOT NULL,
     CONSTRAINT storage_objects_byte_size_check CHECK ((byte_size > 0)),
     CONSTRAINT storage_objects_chunk_count_check CHECK ((chunk_count >= 1)),
-    CONSTRAINT storage_objects_chunk_size_bytes_check CHECK ((chunk_size_bytes >= 4096))
+    CONSTRAINT storage_objects_chunk_size_bytes_check CHECK ((chunk_size_bytes >= 4096)),
+    CONSTRAINT storage_objects_execution_plane_check CHECK (((execution_plane)::text = ANY ((ARRAY['LIVE'::character varying, 'SANDBOX'::character varying])::text[])))
 );
 
 --
@@ -8111,13 +8219,13 @@ ALTER TABLE ONLY public.journal_lines ATTACH PARTITION public.journal_lines_defa
 -- Name: journal_lines_v2_2026_12; Type: TABLE ATTACH; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.journal_lines_v2 ATTACH PARTITION public.journal_lines_v2_2026_12 FOR VALUES FROM ('2026-12-01 02:00:00+02') TO ('2027-01-01 02:00:00+02');
+ALTER TABLE ONLY public.journal_lines_v2 ATTACH PARTITION public.journal_lines_v2_2026_12 FOR VALUES FROM ('2026-12-01 00:00:00+00') TO ('2027-01-01 00:00:00+00');
 
 --
 -- Name: journal_lines_v2_2027_01; Type: TABLE ATTACH; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.journal_lines_v2 ATTACH PARTITION public.journal_lines_v2_2027_01 FOR VALUES FROM ('2027-01-01 02:00:00+02') TO ('2027-02-01 02:00:00+02');
+ALTER TABLE ONLY public.journal_lines_v2 ATTACH PARTITION public.journal_lines_v2_2027_01 FOR VALUES FROM ('2027-01-01 00:00:00+00') TO ('2027-02-01 00:00:00+00');
 
 --
 -- Name: journal_lines_v2_default; Type: TABLE ATTACH; Schema: public; Owner: -
@@ -10974,6 +11082,12 @@ CREATE INDEX idx_storage_access_logs_allowed_time ON public.storage_object_acces
 CREATE INDEX idx_storage_access_logs_object_time ON public.storage_object_access_logs USING btree (object_id, occurred_at DESC);
 
 --
+-- Name: idx_storage_access_logs_plane_time; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_storage_access_logs_plane_time ON public.storage_object_access_logs USING btree (execution_plane, occurred_at DESC);
+
+--
 -- Name: idx_storage_object_locks_active; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -10984,6 +11098,12 @@ CREATE INDEX idx_storage_object_locks_active ON public.storage_object_locks USIN
 --
 
 CREATE INDEX idx_storage_object_locks_lookup ON public.storage_object_locks USING btree (holder_type, holder_id) WHERE (released_at IS NULL);
+
+--
+-- Name: idx_storage_object_locks_plane_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_storage_object_locks_plane_active ON public.storage_object_locks USING btree (execution_plane, object_id) WHERE (released_at IS NULL);
 
 --
 -- Name: idx_storage_objects_active_gc; Type: INDEX; Schema: public; Owner: -
@@ -11038,6 +11158,18 @@ CREATE INDEX idx_storage_objects_ns_merchant_status ON public.storage_objects US
 --
 
 CREATE INDEX idx_storage_objects_owner_created ON public.storage_objects USING btree (owner_merchant_id, created_at DESC);
+
+--
+-- Name: idx_storage_objects_plane_ns_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_storage_objects_plane_ns_status ON public.storage_objects USING btree (execution_plane, namespace, status);
+
+--
+-- Name: idx_storage_objects_plane_status_created; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_storage_objects_plane_status_created ON public.storage_objects USING btree (execution_plane, status, created_at);
 
 --
 -- Name: idx_storage_objects_scrub_queue; Type: INDEX; Schema: public; Owner: -
@@ -17830,6 +17962,24 @@ CREATE TRIGGER trg_provider_identity_payment_attempts BEFORE INSERT OR UPDATE ON
 --
 
 CREATE TRIGGER trg_regulatory_schema_definition_guard BEFORE UPDATE ON public.regulatory_report_schemas FOR EACH ROW EXECUTE FUNCTION public.regulatory_schema_definition_guard();
+
+--
+-- Name: storage_object_access_logs trg_storage_access_logs_plane_fence; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_storage_access_logs_plane_fence BEFORE INSERT ON public.storage_object_access_logs FOR EACH ROW EXECUTE FUNCTION public.guard_storage_access_log_plane();
+
+--
+-- Name: storage_object_locks trg_storage_object_locks_plane_fence; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_storage_object_locks_plane_fence BEFORE INSERT OR UPDATE ON public.storage_object_locks FOR EACH ROW EXECUTE FUNCTION public.guard_storage_lock_plane();
+
+--
+-- Name: storage_objects trg_storage_objects_plane_fence; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_storage_objects_plane_fence BEFORE INSERT OR UPDATE ON public.storage_objects FOR EACH ROW EXECUTE FUNCTION public.guard_storage_object_plane();
 
 --
 -- Name: academy_certificates academy_certificates_revoked_by_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

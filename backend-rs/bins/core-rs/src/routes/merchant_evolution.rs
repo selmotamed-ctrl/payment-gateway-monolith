@@ -54,6 +54,18 @@ pub fn routes() -> Vec<MountedRoute> {
         },
         MountedRoute {
             policy: Policy::new(
+                "POST",
+                "/internal/auth/introspect",
+                Channel::Internal,
+                Authn::None,
+                "evolution:introspect",
+            )
+            .body(BodyRule::Json { limit: 16 * 1024 }),
+            handler: Handler::Custom(post_introspect),
+            guard: PrincipalGuard::None,
+        },
+        MountedRoute {
+            policy: Policy::new(
                 "GET",
                 "/internal/merchant/events",
                 Channel::Merchant,
@@ -514,6 +526,64 @@ fn get_jwks<'a>(
         document.keys.retain(|key| !expired.contains(&key.kid));
 
         json_ok(&json!({ "keys": document.keys }))
+    })
+}
+
+/// `POST /internal/auth/introspect` (`P3-T02`): Live returns the authoritative session context
+/// for the Sandbox mirror. The route is mTLS-only (`pg-mtls` permits the core channel CN) and
+/// applies the same status/MFA/idle/merchant/revocation checks as a Live request.
+fn post_introspect<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    _principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        let bytes = match read_payload(payload, 16 * 1024).await {
+            Ok(bytes) => bytes,
+            Err(error) => return error_response(request, error),
+        };
+        let body = match parse_json_body(&bytes) {
+            Ok(body) => body,
+            Err(error) => return error_response(request, error),
+        };
+        let Some(map) = body.as_object() else {
+            return error_response(
+                request,
+                ApiError::new(400, "INVALID_BODY", "Invalid request data"),
+            );
+        };
+        if map.len() != 1 || !map.contains_key("token") {
+            return error_response(
+                request,
+                ApiError::new(400, "INVALID_BODY", "Invalid request data"),
+            );
+        }
+        let Some(token) = map
+            .get("token")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            return error_response(
+                request,
+                ApiError::new(400, "INVALID_BODY", "Invalid request data"),
+            );
+        };
+        match state.auth.introspect_token(token, Utc::now()).await {
+            Ok(response) => match serde_json::to_value(&response) {
+                Ok(value) => json_ok(&value),
+                Err(_) => error_response(
+                    request,
+                    ApiError::new(
+                        503,
+                        "AUTH_STATE_UNAVAILABLE",
+                        "Authentication state is temporarily unavailable",
+                    ),
+                ),
+            },
+            Err(error) => error_response(request, error),
+        }
     })
 }
 

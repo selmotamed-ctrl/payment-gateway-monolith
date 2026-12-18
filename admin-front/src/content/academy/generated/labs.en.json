@@ -4826,7 +4826,7 @@
             "id": "d",
             "label": "gateways",
             "correct": true,
-            "feedback": "On the safe-list planner; note that a Live official-production gateway row is refused by the Sandbox provider-policy trigger during merge."
+            "feedback": "On the raw safe-list planner, but pgctl sandbox sync and the admin sync route always exclude gateways semantically; provision Sandbox providers with seed sandbox-providers."
           },
           {
             "id": "e",

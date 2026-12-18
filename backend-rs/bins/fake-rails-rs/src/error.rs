@@ -70,8 +70,16 @@ impl std::fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
-impl From<rusqlite::Error> for ApiError {
-    fn from(error: rusqlite::Error) -> Self {
+impl From<crate::sql_compat::Error> for ApiError {
+    fn from(error: crate::sql_compat::Error) -> Self {
+        if error.is_connection_lost() {
+            tracing::error!(error = %error, "database connection lost");
+            return Self::new(
+                500,
+                "DB_CONNECTION_LOST",
+                "The database connection was lost; retry the request",
+            );
+        }
         tracing::error!(error = %error, "sqlite failure");
         Self::server_error()
     }

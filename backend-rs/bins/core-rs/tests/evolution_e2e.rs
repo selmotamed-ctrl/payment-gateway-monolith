@@ -445,12 +445,30 @@ async fn workers_money_critical_approval_flags_policies_and_sandbox_sync_work() 
     assert_eq!(bjson["plan"]["skipped_tables"], json!(["payments"]));
     assert_eq!(bjson["rowCounts"], json!({}));
 
-    let ok_sync = call_json(
+    let excluded_gateways = call_json(
         &state,
         "POST",
         "/internal/admin/sandbox/sync",
         &headers,
         Some(&json!({ "tables": ["gateways", "feature_flags"], "dryRun": true })),
+    )
+    .await;
+    assert_eq!(
+        excluded_gateways.status, 400,
+        "gateways are immutable provider classification data and must never be raw-copied: {}",
+        excluded_gateways.body
+    );
+    assert_eq!(
+        excluded_gateways.json()["code"],
+        json!("SANDBOX_SYNC_SEMANTIC_EXCLUDED")
+    );
+
+    let ok_sync = call_json(
+        &state,
+        "POST",
+        "/internal/admin/sandbox/sync",
+        &headers,
+        Some(&json!({ "tables": ["feature_flags"], "dryRun": true })),
     )
     .await;
     assert_eq!(ok_sync.status, 200, "sandbox dry run: {}", ok_sync.body);

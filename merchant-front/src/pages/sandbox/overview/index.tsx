@@ -77,7 +77,7 @@ const SandboxOverviewPage = dc(() => {
     const reset = async () => {
         const confirmed = await showConfirm({
             title: t("Reset my sandbox data?"),
-            message: t("This deletes your sandbox wallets, applications, links, payments and Fake Rails test accounts. Live data is never touched."),
+            message: t("This deletes your sandbox wallets, applications, links, payments and Fake Rails test accounts. Sandbox journal entries and GL history are retained; Live data is never touched."),
             submitButtonLabel: t("Reset"),
             type: "warning",
         });
@@ -119,6 +119,7 @@ const SandboxOverviewPage = dc(() => {
         { key: "amount", label: "Amount", Value: ({ row }) => <MoneyDisplay amount={row.amount} currency={row.currency} size="sm" /> },
         { key: "net", label: "Net", Value: ({ row }) => <MoneyDisplay amount={row.net} currency={row.currency} size="sm" colorSign /> },
         { key: "railCode", label: "Rail", value: (row) => row.railCode },
+        { key: "provider", label: "Provider", Value: ({ row }) => row.providerSource || row.providerEnvironment ? <PgProviderBadge providerSource={row.providerSource ?? undefined} providerEnvironment={row.providerEnvironment ?? undefined} executionPlane="SANDBOX" showEnvironment={true} showPlane={true} size="sm" /> : "—" },
         { key: "createdAt", label: "Created", value: (row) => row.createdAt },
     ];
     const auditHeaders: TableHeader<Audit>[] = [
@@ -188,26 +189,17 @@ const SandboxOverviewPage = dc(() => {
                         </SurfaceCard>
                         <SurfaceCard title={t("Provider inventory")} style={{ flex: "1 1 360px" }}>
                             <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                                <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-                                    <PgProviderBadge
-                                        providerSource="EMULATED_FAKE_RAILS"
-                                        providerEnvironment="EMULATOR"
-                                        executionPlane="SANDBOX"
-                                        showEnvironment={true}
-                                        showPlane={true}
-                                        size="sm"
-                                    />
-                                    <PgProviderBadge
-                                        providerSource="OFFICIAL_PROVIDER"
-                                        providerEnvironment="SANDBOX"
-                                        executionPlane="SANDBOX"
-                                        showEnvironment={true}
-                                        showPlane={true}
-                                        size="sm"
-                                    />
-                                </div>
+                                <DescriptionList
+                                    columns={2}
+                                    items={[
+                                        { label: t("Fake Rails"), value: overview.value?.fakeRails?.ok ? t("Reachable") : (overview.value?.fakeRails?.message ?? t("Unavailable")) },
+                                        { label: t("Fake Rails accounts"), value: String(overview.value?.fakeRails?.accounts ?? overview.value?.counts.fakeCustomerAccounts ?? 0) },
+                                        { label: t("Reference catalog"), value: overview.value?.reference?.ready ? t("Ready") : t("Incomplete") },
+                                        { label: t("Gateways"), value: String(overview.value?.reference?.gateways ?? 0) },
+                                    ]}
+                                />
                                 <p class="text-caption text-medium-emphasis" style={{ margin: 0 }}>
-                                    {t("Sandbox Studio supports both emulated Fake Rails providers and official provider test APIs. Fake Rails controls apply only to the emulated provider.")}
+                                    {t("Values above are reported by the Sandbox core. Fake Rails controls apply only to emulated providers; official sandbox provider tools are not shown here yet.")}
                                 </p>
                             </div>
                         </SurfaceCard>
@@ -216,8 +208,8 @@ const SandboxOverviewPage = dc(() => {
                                 <PgButton color="primary" prependIcon="mdi-play" loading={busy.value === "seed"} onClick={() => void seed()}>{t("Seed demo workspace")}</PgButton>
                                 <PgButton color="primary" variant="tonal" prependIcon="mdi-history" loading={busy.value === "history"} onClick={() => void seedHistory()}>{t("Seed 20 historical payments")}</PgButton>
                                 <PgButton color="error" variant="outlined" prependIcon="mdi-restore" loading={busy.value === "reset"} onClick={() => void reset()}>{t("Reset my sandbox data")}</PgButton>
-                                <PgButton variant="tonal" prependIcon="mdi-bank-outline" onClick={() => void router.push("/sandbox/accounts")}>{t("Fake Rails accounts")}</PgButton>
-                                <PgButton variant="tonal" prependIcon="mdi-wallet-outline" onClick={() => void router.push("/sandbox/wallets")}>{t("Wallets")}</PgButton>
+                                <PgButton variant="tonal" prependIcon="mdi-bank-outline" onClick={() => void router.push("/portal/sandbox/accounts")}>{t("Fake Rails accounts")}</PgButton>
+                                <PgButton variant="tonal" prependIcon="mdi-wallet-outline" onClick={() => void router.push("/portal/sandbox/wallets")}>{t("Wallets")}</PgButton>
                             </div>
                             <p class="text-caption text-medium-emphasis mt-3">
                                 {t("The seeder creates a funded LYD wallet, an application, a POS terminal, links and a pg_test_ API token. Reset removes only sandbox data.")}

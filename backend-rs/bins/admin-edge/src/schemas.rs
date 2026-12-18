@@ -1210,8 +1210,23 @@ pub fn gateway_ai_transcript() -> Schema {
         .build()
 }
 
+fn provider_source_schema() -> Schema {
+    enumeration(&["EMULATED_FAKE_RAILS", "OFFICIAL_PROVIDER"])
+}
+
+fn provider_environment_schema() -> Schema {
+    enumeration(&["EMULATOR", "SANDBOX", "PRODUCTION"])
+}
+
 pub fn gateway_spec_verify() -> Schema {
-    object().req("spec", any()).strict().build()
+    object()
+        .req("spec", any())
+        .opt("providerSource", provider_source_schema())
+        .opt("providerEnvironment", provider_environment_schema())
+        .opt("providerFamily", text(1, 64))
+        .opt("provenance", text(1, 64))
+        .strict()
+        .build()
 }
 
 pub fn gateway_spec_import() -> Schema {
@@ -1220,6 +1235,10 @@ pub fn gateway_spec_import() -> Schema {
         .opt("credentialsValues", record_of(64, text(0, 4096)))
         .opt("credentials_values", record_of(64, text(0, 4096)))
         .opt("mode", enumeration(&["CREATE_NEW", "NEW_VERSION"]))
+        .opt("providerSource", provider_source_schema())
+        .opt("providerEnvironment", provider_environment_schema())
+        .opt("providerFamily", text(1, 64))
+        .opt("provenance", text(1, 64))
         .opt(
             "checklist",
             array_sized(

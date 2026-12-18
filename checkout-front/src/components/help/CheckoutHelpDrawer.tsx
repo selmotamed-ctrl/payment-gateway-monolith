@@ -6,7 +6,7 @@ import {ThemedView} from "@pg/ui";
 import {DescriptionList, MetaPill, MonoRef, SlideOverDrawer} from "@pg/ui";
 import { showSnackBar } from "@/utils/snackBar";
 import type { AttemptStatus, PayLinkSummary, RailDescriptor } from "@/components/renderers/types";
-import { paySummaryProviderInput, paySummaryTestModeNotice, resolveTestMode } from "@/utils/sandboxCapability";
+import { paySummaryProviderInput, paySummaryTestModeNotice, railProviderInput, resolveTestMode, TEST_MODE_NOTICE_KEY } from "@/utils/sandboxCapability";
 
 export type CheckoutHelpDrawerProps = {
     open: boolean;
@@ -52,25 +52,26 @@ export const CheckoutHelpDrawer = dc(
 
         const guide = computed(() => props.selectedRail?.helpGuide ?? null);
         const providerInput = computed(() => {
+            // The selected rail's own server-issued provider identity wins; the summary-level
+            // provider is only a fallback when no rail is selected or the rail has no identity.
+            const rail = props.selectedRail as any;
+            const fromRail = railProviderInput(rail, props.summary);
             const fromSummary = paySummaryProviderInput(props.summary);
-            const rail = props.selectedRail;
-            const providerSource = fromSummary?.providerSource ?? rail?.providerSource;
-            const providerEnvironment = fromSummary?.providerEnvironment ?? rail?.providerEnvironment;
-            const executionPlane = fromSummary?.executionPlane ?? props.summary?.executionPlane ?? rail?.executionPlane;
-            if (!providerSource && !providerEnvironment && !executionPlane) {
-                return null;
-            }
-            return {
-                ...(fromSummary ?? {}),
-                providerSource,
-                providerEnvironment,
-                executionPlane,
-            };
+            const selected = fromRail ?? fromSummary;
+            if (!selected) return null;
+            return selected;
         });
         const testModeNotice = computed(() => {
             if (!resolveTestMode(props.summary, props.summary?.linkKey)) return null;
-            const explicit = paySummaryTestModeNotice(props.summary);
-            if (explicit) return explicit;
+            const explicitKey = paySummaryTestModeNotice(props.summary) ?? "";
+            if (explicitKey === TEST_MODE_NOTICE_KEY) {
+                return isArabic.value
+                    ? "وضع الاختبار — لن يتم خصم أموال حقيقية"
+                    : "Test mode — no real money will be charged";
+            }
+            if (explicitKey) {
+                return explicitKey;
+            }
             return isArabic.value
                 ? "هذه دفعة اختبار. لن يتم خصم أموال حقيقية."
                 : "This is a test payment. No real money will be charged.";

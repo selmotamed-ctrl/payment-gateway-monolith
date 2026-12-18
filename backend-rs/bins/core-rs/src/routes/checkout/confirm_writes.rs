@@ -2063,6 +2063,7 @@ async fn load_sandbox_link(
         }
     };
     super::assert_sandbox_link(state, &link)?;
+    super::assert_sandbox_helper_provider(state, &link).await?;
     Ok(link)
 }
 
@@ -2101,6 +2102,7 @@ async fn sandbox_simulate_inner(
     let action = parse_sandbox_simulate_body(body.as_ref())?;
     load_sandbox_link(state, &link_key).await?;
     let attempt = super::load_attempt(&state.pools.main, &link_key, &attempt_id).await?;
+    super::assert_emulated_attempt(&attempt)?;
     let reference = attempt
         .provider_reference
         .clone()
@@ -2148,6 +2150,17 @@ async fn sandbox_create_account_inner(
     ))?;
     let mut account = parse_sandbox_create_body(body.as_ref())?;
     let link = load_sandbox_link(state, &link_key).await?;
+    let rail_code = account
+        .get("railCode")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let gateway_code = account
+        .get("gatewayCode")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    super::assert_emulated_account_target(state, &link, &rail_code, gateway_code.as_deref())
+        .await?;
     account.insert(
         "merchantId".to_owned(),
         Value::String(link.merchant_id.to_string()),

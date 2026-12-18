@@ -13,8 +13,31 @@ use pg_provider_policy::{
     ExecutionPlane, PolicyContext, PolicyDenial, ProviderClass,
 };
 
-use crate::model::{Environment, PgctlConfig};
+use crate::model::{Environment, PgctlConfig, CONFIG_VERSION};
 use crate::problem::{codes, ConfigProblem};
+
+/// Canonical SHA-256 fingerprint of a deployment configuration.
+///
+/// The signed testing-server attestation binds this value (`config_fingerprint`) so a token
+/// issued for one deployment configuration cannot be replayed against another. The encoding is
+/// the serialized [`PgctlConfig`] with the explicit `config_version` marker; both deploy tooling
+/// and core verification must use this single function.
+pub fn config_fingerprint(config: &PgctlConfig) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let mut value = serde_json::to_value(config).map_err(|error| {
+        format!("cannot encode deployment configuration for the attestation fingerprint: {error}")
+    })?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "config_version".to_owned(),
+            serde_json::Value::from(CONFIG_VERSION),
+        );
+    }
+    let bytes = serde_json::to_vec(&value).map_err(|error| {
+        format!("cannot encode deployment configuration for the attestation fingerprint: {error}")
+    })?;
+    Ok(hex::encode(Sha256::digest(&bytes)))
+}
 
 /// Map the deploy model environment onto the shared provider-policy environment.
 #[must_use]

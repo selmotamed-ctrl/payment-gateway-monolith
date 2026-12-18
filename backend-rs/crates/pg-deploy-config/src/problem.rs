@@ -171,9 +171,19 @@ pub mod codes {
     pub const FAKE_RAILS_SECRET_REQUIRED: &str = "FAKE_RAILS_SECRET_REQUIRED";
     /// A resolved Fake Rails secret is a placeholder or has low entropy.
     pub const FAKE_RAILS_WEAK_SECRET: &str = "FAKE_RAILS_WEAK_SECRET";
+    /// The Fake Rails webhook RSA private key is not a valid PKCS#8 RSA-2048 PEM key.
+    pub const FAKE_RAILS_WEBHOOK_RSA_KEY_INVALID: &str = "FAKE_RAILS_WEBHOOK_RSA_KEY_INVALID";
     /// Deprecated `allow_in_production` flag: parsed for old documents but ignored.
     pub const FAKE_RAILS_ALLOW_IN_PRODUCTION_DEPRECATED: &str =
         "FAKE_RAILS_ALLOW_IN_PRODUCTION_DEPRECATED";
+    /// Fake Rails store mode must be `postgres` in deployed environments/production.
+    pub const FAKE_RAILS_STORE_INVALID: &str = "FAKE_RAILS_STORE_INVALID";
+    /// Fake Rails database name/user/pool placement is invalid or collides with another database.
+    pub const FAKE_RAILS_DB_CONFIG_INVALID: &str = "FAKE_RAILS_DB_CONFIG_INVALID";
+    /// Fake Rails provider authentication must remain required in every deployed environment.
+    pub const FAKE_RAILS_PROVIDER_AUTH_REQUIRED: &str = "FAKE_RAILS_PROVIDER_AUTH_REQUIRED";
+    /// Legacy `SEED_FAKE_RAILS_BLUEPRINTS` no longer controls Sandbox provider seeding.
+    pub const SEED_FAKE_RAILS_BLUEPRINTS_DEPRECATED: &str = "SEED_FAKE_RAILS_BLUEPRINTS_DEPRECATED";
     /// Fake Rails is deployed without a core-plane host (Live core or Sandbox host); its control
     /// API binds loopback and needs a core-plane consumer/proxy.
     pub const FAKE_RAILS_CONTROL_REQUIRES_CORE: &str = "FAKE_RAILS_CONTROL_REQUIRES_CORE";
@@ -193,6 +203,7 @@ pub mod codes {
     pub const OBJECT_STORAGE_ROOT_UNSAFE: &str = "OBJECT_STORAGE_ROOT_UNSAFE";
     pub const OBJECT_STORAGE_KEK_REQUIRED: &str = "OBJECT_STORAGE_KEK_REQUIRED";
     pub const OBJECT_STORAGE_KEK_MUST_BE_REFERENCE: &str = "OBJECT_STORAGE_KEK_MUST_BE_REFERENCE";
+    pub const OBJECT_STORAGE_KEK_SHARED: &str = "OBJECT_STORAGE_KEK_SHARED";
     pub const OBJECT_STORAGE_CLIENT_CN_REQUIRED: &str = "OBJECT_STORAGE_CLIENT_CN_REQUIRED";
     pub const MULTI_NODE_SHARED_STORAGE_REQUIRED: &str = "MULTI_NODE_SHARED_STORAGE_REQUIRED";
 

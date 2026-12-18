@@ -732,6 +732,109 @@ pub fn verify_testing_server_attestation(
     expected_environment: DeploymentEnvironment,
     now: i64,
 ) -> Result<TestingServerAttestationClaims, PolicyDenial> {
+    verify_testing_server_attestation_with_keys(
+        raw,
+        &[("".to_owned(), *verifying_key)],
+        expected_deployment_name,
+        expected_environment,
+        None,
+        &[],
+        now,
+    )
+}
+
+/// Verifies an attestation against one expected configuration fingerprint and an optional list
+/// of allowed signing `key_id`s. An empty `allowed_key_ids` accepts any key id signed by the
+/// supplied verifying key. Pass `expected_config_fingerprint = Some(hash)` whenever the caller can
+/// compute the deployment fingerprint: the signed claim must match it exactly.
+pub fn verify_testing_server_attestation_bound(
+    raw: &str,
+    verifying_key: &VerifyingKey,
+    expected_deployment_name: &str,
+    expected_environment: DeploymentEnvironment,
+    expected_config_fingerprint: Option<&str>,
+    allowed_key_ids: &[String],
+    now: i64,
+) -> Result<TestingServerAttestationClaims, PolicyDenial> {
+    verify_testing_server_attestation_with_keys(
+        raw,
+        &[("".to_owned(), *verifying_key)],
+        expected_deployment_name,
+        expected_environment,
+        expected_config_fingerprint,
+        allowed_key_ids,
+        now,
+    )
+}
+
+/// Parses a key-rotation overlap keyring delivered as a JSON object
+/// `{"<key_id>": "<hex-or-base64-ed25519-public-key>"}`. An empty document is an empty keyring.
+pub fn parse_attestation_keyring(raw: &str) -> Result<Vec<(String, VerifyingKey)>, PolicyDenial> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let map: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(trimmed).map_err(|error| {
+            PolicyDenial::new(
+                TESTING_SERVER_ATTESTATION_INVALID,
+                format!(
+                    "attestation keyring is not a JSON object of key_id -> public key: {error}"
+                ),
+            )
+        })?;
+    let mut keys = Vec::with_capacity(map.len());
+    for (key_id, encoded) in map {
+        if key_id.trim().is_empty() {
+            return Err(PolicyDenial::new(
+                TESTING_SERVER_ATTESTATION_INVALID,
+                "attestation keyring contains an empty key_id",
+            ));
+        }
+        let key = decode_verifying_key(&encoded)?;
+        keys.push((key_id, key));
+    }
+    Ok(keys)
+}
+
+/// Verifies an attestation against a keyring (current key plus rotation-overlap keys), an
+/// expected configuration fingerprint and an allowed `key_id` list. The envelope `key_id` must
+/// match a keyring entry and the entry must verify the signature.
+pub fn verify_testing_server_attestation_keyring(
+    raw: &str,
+    keyring: &[(String, VerifyingKey)],
+    expected_deployment_name: &str,
+    expected_environment: DeploymentEnvironment,
+    expected_config_fingerprint: Option<&str>,
+    allowed_key_ids: &[String],
+    now: i64,
+) -> Result<TestingServerAttestationClaims, PolicyDenial> {
+    if keyring.is_empty() {
+        return Err(PolicyDenial::new(
+            TESTING_SERVER_ATTESTATION_INVALID,
+            "testing-server attestation rejected: empty verification keyring",
+        ));
+    }
+    verify_testing_server_attestation_with_keys(
+        raw,
+        keyring,
+        expected_deployment_name,
+        expected_environment,
+        expected_config_fingerprint,
+        allowed_key_ids,
+        now,
+    )
+}
+
+fn verify_testing_server_attestation_with_keys(
+    raw: &str,
+    keys: &[(String, VerifyingKey)],
+    expected_deployment_name: &str,
+    expected_environment: DeploymentEnvironment,
+    expected_config_fingerprint: Option<&str>,
+    allowed_key_ids: &[String],
+    now: i64,
+) -> Result<TestingServerAttestationClaims, PolicyDenial> {
     let envelope = SignedTestingServerAttestation::from_json(raw)?;
     let invalid = |detail: &str| {
         PolicyDenial::new(
@@ -762,16 +865,53 @@ pub fn verify_testing_server_attestation(
     if envelope.payload.issued_at > now.saturating_add(300) {
         return Err(invalid("issued in the future"));
     }
+    if envelope.key_id.trim().is_empty() {
+        return Err(invalid("key_id is empty"));
+    }
+    if let Some(expected) = expected_config_fingerprint
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if envelope.payload.config_fingerprint != expected {
+            return Err(invalid("configuration fingerprint mismatch"));
+        }
+    }
+    if !allowed_key_ids.is_empty() && !allowed_key_ids.iter().any(|id| id == &envelope.key_id) {
+        return Err(invalid("key_id is not in the allowed key list"));
+    }
     let bytes = envelope.payload.canonical_bytes()?;
     let signature_bytes = BASE64
         .decode(envelope.signature.trim())
         .map_err(|_| invalid("signature is not base64"))?;
     let signature =
         Signature::from_slice(&signature_bytes).map_err(|_| invalid("signature length invalid"))?;
-    verifying_key
-        .verify(&bytes, &signature)
-        .map_err(|_| invalid("signature mismatch"))?;
-    Ok(envelope.payload)
+    let named = keys.iter().filter(|(id, _)| !id.is_empty()).count();
+    let candidates: Vec<&VerifyingKey> = if named == 0 {
+        keys.iter().map(|(_, key)| key).collect()
+    } else {
+        let matched: Vec<&VerifyingKey> = keys
+            .iter()
+            .filter(|(id, _)| id == &envelope.key_id)
+            .map(|(_, key)| key)
+            .collect();
+        if matched.is_empty() {
+            return Err(invalid("unknown key_id"));
+        }
+        matched
+    };
+    if candidates
+        .iter()
+        .any(|key| key.verify(&bytes, &signature).is_ok())
+    {
+        return Ok(envelope.payload);
+    }
+    Err(invalid("signature mismatch"))
+}
+
+/// True when a key id is included in the configured overlap allowlist, or the allowlist is empty.
+#[must_use]
+pub fn attestation_key_id_allowed(key_id: &str, allowed: &[String]) -> bool {
+    allowed.is_empty() || allowed.iter().any(|candidate| candidate == key_id)
 }
 
 #[cfg(test)]
@@ -1057,5 +1197,135 @@ mod tests {
             validate_testing_server_designation(DeploymentEnvironment::Production, true).is_err()
         );
         assert!(validate_testing_server_designation(DeploymentEnvironment::Test, true).is_ok());
+    }
+
+    #[test]
+    fn bound_verification_checks_fingerprint_key_id_allowlist_and_overlap_keyring() {
+        let signing_key = SigningKey::from_bytes(&[7_u8; 32]);
+        let old_key = SigningKey::from_bytes(&[8_u8; 32]);
+        let other_key = SigningKey::from_bytes(&[9_u8; 32]);
+        let claims = TestingServerAttestationClaims::new(
+            "dev-test-server",
+            DeploymentEnvironment::Test,
+            1_000,
+            2_000,
+            "fp-expected",
+        )
+        .expect("claims");
+        let signed =
+            sign_testing_server_attestation(&claims, &signing_key, "att-v1-current").expect("sign");
+        let raw = signed.to_json();
+        let verifying_key = signing_key.verifying_key();
+
+        // Matching fingerprint + allowed key id verifies.
+        verify_testing_server_attestation_bound(
+            &raw,
+            &verifying_key,
+            "dev-test-server",
+            DeploymentEnvironment::Test,
+            Some("fp-expected"),
+            &["att-v1-current".to_owned(), "att-v1-old".to_owned()],
+            1_500,
+        )
+        .expect("bound verification");
+
+        // Wrong fingerprint fails even with a valid signature.
+        let wrong_fp = verify_testing_server_attestation_bound(
+            &raw,
+            &verifying_key,
+            "dev-test-server",
+            DeploymentEnvironment::Test,
+            Some("fp-other"),
+            &[],
+            1_500,
+        )
+        .expect_err("fingerprint mismatch");
+        assert!(wrong_fp
+            .message
+            .contains("configuration fingerprint mismatch"));
+
+        // Unknown key id outside the allowlist fails.
+        let unknown = verify_testing_server_attestation_bound(
+            &raw,
+            &verifying_key,
+            "dev-test-server",
+            DeploymentEnvironment::Test,
+            Some("fp-expected"),
+            &["att-v1-other".to_owned()],
+            1_500,
+        )
+        .expect_err("key id not allowed");
+        assert!(unknown.message.contains("key_id"));
+
+        // Rotation overlap: the keyring accepts a token signed by a previous key that is still in
+        // the overlap window, and rejects an unknown key id or tampered payload.
+        let old_claims = TestingServerAttestationClaims::new(
+            "dev-test-server",
+            DeploymentEnvironment::Test,
+            900,
+            3_000,
+            "fp-expected",
+        )
+        .expect("old claims");
+        let old_signed =
+            sign_testing_server_attestation(&old_claims, &old_key, "att-v1-old").expect("old sign");
+        let keyring = vec![
+            ("att-v1-current".to_owned(), signing_key.verifying_key()),
+            ("att-v1-old".to_owned(), old_key.verifying_key()),
+        ];
+        let claims_old = verify_testing_server_attestation_keyring(
+            &old_signed.to_json(),
+            &keyring,
+            "dev-test-server",
+            DeploymentEnvironment::Test,
+            Some("fp-expected"),
+            &["att-v1-current".to_owned(), "att-v1-old".to_owned()],
+            1_500,
+        )
+        .expect("overlap key verifies");
+        assert_eq!(claims_old.issued_at, 900);
+        verify_testing_server_attestation_keyring(
+            &old_signed.to_json(),
+            &keyring,
+            "dev-test-server",
+            DeploymentEnvironment::Test,
+            Some("fp-expected"),
+            &["att-v1-current".to_owned(), "att-v1-old".to_owned()],
+            3_000,
+        )
+        .expect_err("expired overlap token");
+        let unknown_signed =
+            sign_testing_server_attestation(&claims, &other_key, "att-v1-unknown").expect("sign");
+        verify_testing_server_attestation_keyring(
+            &unknown_signed.to_json(),
+            &keyring,
+            "dev-test-server",
+            DeploymentEnvironment::Test,
+            Some("fp-expected"),
+            &[],
+            1_500,
+        )
+        .expect_err("unknown key id");
+        let tampered = raw.replace("fp-expected", "fp-expectedx");
+        verify_testing_server_attestation_keyring(
+            &tampered,
+            &keyring,
+            "dev-test-server",
+            DeploymentEnvironment::Test,
+            Some("fp-expected"),
+            &[],
+            1_500,
+        )
+        .expect_err("tampered payload");
+
+        let parsed = parse_attestation_keyring(&format!(
+            r#"{{"att-v1-current":"{}","att-v1-old":"{}"}}"#,
+            encode_verifying_key(&verifying_key),
+            encode_verifying_key(&old_key.verifying_key())
+        ))
+        .expect("keyring json");
+        assert_eq!(parsed.len(), 2);
+        assert!(parse_attestation_keyring("not-json").is_err());
+        assert!(parse_attestation_keyring("").expect("empty").is_empty());
     }
 }

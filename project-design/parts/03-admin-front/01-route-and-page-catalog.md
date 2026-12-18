@@ -4,17 +4,20 @@ title: Admin Route and Page Catalog
 status: implemented
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - admin-front/src/router/index.ts
   - admin-front/src/layouts/sections.tsx
   - admin-front/src/utils/routeAuthorities.ts
   - admin-front/src/pages/**
   - admin-front/src/pages/sandbox/**
+  - admin-front/src/state/providerPolicy/index.ts
   - admin-front/src/utils/providerIdentity.ts
-  - admin-front/src/components/gateway-wizard/StepEnvironments.tsx
-  - admin-front/src/components/gateway-wizard/StepIdentity.tsx
-  - packages/ui/src/data/PgProviderIdentity.tsx
+  - admin-front/src/pages/gateways/ai-import/index.tsx
+  - admin-front/src/pages/gateways/wizard/[id].tsx
+  - admin-front/src/components/gateway-wizard/**
+  - admin-front/src/pages/sandbox/**
+  - admin-front/src/router/index.ts
   - admin-front/src/pages/settings/platform/**
   - admin-front/src/pages/approvals/**
   - admin-front/src/pages/roles/**
@@ -46,13 +49,17 @@ tests:
   - tests/e2e/admin/application-tokens.spec.ts
   - tests/e2e/admin/platform-settings.spec.ts
   - tests/e2e/admin/table-row-context-menu.spec.ts
+  - tests/e2e/admin/application-tokens.spec.ts
+  - tests/e2e/admin/platform-settings.spec.ts
   - tests/e2e/exhaustive/exhaustive-admin-surface.spec.ts
   - tests/e2e/exhaustive/exhaustive-merchant-surface.spec.ts
   - tests/e2e/exhaustive/exhaustive-checkout-surface.spec.ts
 gaps:
-  - The admin route table is advisory and must stay aligned with the core authority names; a mismatch hides a page the server would allow (or shows one it denies).
-  - The Sandbox Live Mirror page routes are reachable by signed-in staff because the sandbox data is isolated; its API calls reuse normal Live route guards, schemas and authority checks on the Sandbox core, so a caller still needs the corresponding Live authority.
+  - The admin route table is advisory and must stay aligned with the core authority names; a mismatch hides a page the server would allow (or shows one it denies). The router and sections now support `allAuthorities` requirements (used for restricted Sandbox/credential operations) in addition to OR semantics.
+  - The Sandbox Live Mirror page routes are reachable by signed-in staff because the sandbox data is isolated; its API calls reuse normal Live route guards, schemas and authority checks on the Sandbox core, so a caller still needs the corresponding Live authority. The mirror navigation hides entries the user cannot open.
   - Merchant route guards are advisory; `merchant-edge`/`core-rs` remain authoritative.
+  - Gateway create/wizard/importer require explicit immutable provider classification filtered by plane, use real credential verification and lossless per-environment auth/flow/step saves; `GET /internal/admin/provider-policy` is reflected read-only in the admin state. Official-provider live browser journeys remain BLOCKED_EXTERNAL.
+  - Sandbox Studio uses `/portal/sandbox`/`/sandbox`-aware links and the server-gated inspector; copy updated for retained journal/GL history on Sandbox reset. No live multi-host/browser journey recorded.
 ---
 
 # Admin Route and Page Catalog
@@ -212,7 +219,7 @@ Every protected merchant route now has a `routesAuthorities` entry, including `S
 - **Add a merchant page:** route, section item, `routesAuthorities` entry and merchant `ROUTE_HELP` entry.
 - **Provider identity:** pages consuming gateways/credentials/routes/attempts render explicit provider fields via `PgProviderBadge`/`PgProviderSummaryCard`; do not infer source/environment from names or URLs.
 
-**Provider content (2026-12-17):** Guide/Academy content and context-map summaries for the Gateway/Sandbox screens were updated for provider identity, the two Sandbox provider sources and mandatory Fake Rails/Sandbox; the new Guide article `b06-18` documents the policy matrix. Contextual-help components reuse the updated map.
+**Provider content and audit remediation (2026-12-17):** Guide/Academy content and context-map summaries for the Gateway/Sandbox screens were updated for provider identity, the two Sandbox provider sources, mandatory Fake Rails/Sandbox and the policy matrix (`b06-18`). The admin gateway wizard/credential/route/transaction/Sandbox pages now use the provider-policy state (`admin-front/src/state/providerPolicy`), explicit plane-filtered classification, real credential verification, lossless per-environment auth/flow/channel saves and provider identity columns/filters; AI import maps classification failure to clear 400 messages. The shell's Sandbox Mirror section applies `canOpenRoute` with the route's all-of authorities, and Sandbox Studio/Router copy and links were corrected for `/portal/sandbox` routing. Contextual-help components reuse the updated map.
 - **Add a checkout page:** keep the router minimal; declare `/pay/status`-style fixed paths before dynamic segments.
 - **Test a route:** verify the hidden-navigation case and the direct-URL case; a hidden nav item is not a route gate.
 
@@ -257,6 +264,7 @@ Playwright needs a running preview stack with mocked APIs; the unit checks are p
 
 - 2026-12-10 — Fixed Roles & Authorities admin UI (`admin-front/src/pages/roles/{index,components/RoleWorkspace}.tsx`, `UserAccessFields.tsx`, `users/{index,[id]}.tsx`, `approvals/{approvalPresentation,AuthorityApprovalDiff}.tsx`): replaced unsupported `header.actions` on the Roles table with `@pg/ui` `TableRowActions` (Inspect, Edit role, Duplicate as template, Assigned users, Open approval, Archive/Unarchive reason modal, Delete confirmation), wired `PgAuthorityMatrix` selection/deny bindings, added full role editing tabs (Authorities & Details, Assigned Users, Audit & Approvals), Archive/Unarchive/Delete/Duplicate controls with pending-approval locks, directory filters (`status`, `isSystem`, `governanceTrack`), `?roleId=` cross-filtering into `AdminUsers`, `PgCheckbox` comparison toggle, direct-override reset button, EN/AR i18n registration, and guide screen context entries (`AdminRoles`, `AdminRoleCreate`, `AdminRoleDetail`).
 - 2026-12-17 — Provider identity columns/filters/badges in gateways/credentials/routes, provider-class create form and wizard per-environment auth/credential editing, Sandbox mirror gateway detail/wizard/migration aliases (35 mirror aliases, 109 admin route records); Guide/Academy content and context-map summaries updated.
+- 2026-12-17 (audit remediation) — Admin frontend fixes for provider-policy state, explicit/immutable plane-aware classification, real credential verification, lossless wizard auth/flow/channel/step params-outputs-transforms-assert saves, phase-aware dry-run/simulator, AI-importer explicit classification/plane filtering/stable error mapping, provider fields/filters on transaction/route/credential/Sandbox tables, shared `TableFilters` option translation, Sandbox mirror `allAuthorities` navigation gates and link fixes; EN/AR strings updated; admin 71 Vitest + build, root Vitest 681, targeted Playwright 34 pass. External live certification BLOCKED_EXTERNAL.
 - 2026-12-02 — Historical count: 108 admin route records (74 live + 34 mirror), 50 merchant routes, checkout `/pay/status` and certificate verification; Statements gated; 404 recovery fixed; Platform Settings tabs, Workers Ops, approvals withdraw and change password recorded.
 - 2026-11-27 — Admin route count/tables refreshed after the `@pg/ui` and detail-page fixes.
 - 2026-11-13 — Sandbox Studio and Live Mirror routes.

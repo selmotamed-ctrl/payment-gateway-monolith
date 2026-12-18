@@ -4,8 +4,8 @@
 
 - Models: **158**
 - Enums: **133**
-- Schema version: **51**
-- Migrations: **80**
+- Schema version: **53**
+- Migrations: **82**
 
 ## Models
 
@@ -386,3 +386,5 @@
 - `20261216090000_gateway_suspension_and_health`
 - `20261217090000_provider_identity_and_plane_policy`
 - `20261217091000_provider_identity_indexes`
+- `20261217120000_object_storage_plane_isolation`
+- `20261217130000_crypto_profile_tolerance_seconds`

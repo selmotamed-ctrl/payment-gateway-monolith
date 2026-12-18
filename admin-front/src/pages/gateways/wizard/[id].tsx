@@ -20,14 +20,17 @@ import {
     buildGatewayAuthPayload,
     buildRouteCreatePayload,
     credentialIsolationErrors,
+    defaultProviderClassForPlane,
     providerValidationMessageKey,
     routeEnvironmentForClassification,
+    routeEnvironmentForPlane,
     portalPlane,
     validateAdminProviderClassification,
     type AdminWizardAuth,
 } from "@/utils/providerIdentity";
+import { loadProviderPolicy, providerPolicy, providerPolicyOptions } from "@/state/providerPolicy";
 import { sandboxMode } from "@/state/sandbox";
-import { defaultAuth, emptyDraft, type WizardDraft } from "@/components/gateway-wizard/types";
+import { defaultAuth, emptyDraft, emptyEnvironment, type WizardDraft } from "@/components/gateway-wizard/types";
 import { StepBar } from "@/components/gateway-wizard/StepBar";
 import { StepIdentity } from "@/components/gateway-wizard/StepIdentity";
 import { StepEnvironments } from "@/components/gateway-wizard/StepEnvironments";
@@ -50,7 +53,7 @@ const STEPS = [
     { key: "simulator", title: "Simulator & Approval" },
 ];
 
-const mergeDraft = (base: WizardDraft, payload: any): WizardDraft => {
+const mergeDraft = (base: WizardDraft, payload: any, activeEnv: "SANDBOX" | "LIVE" = "LIVE"): WizardDraft => {
     const next: WizardDraft = { ...base };
     const source = payload?.draft ?? payload?.version ?? payload ?? {};
     if (source.identity) {
@@ -70,17 +73,12 @@ const mergeDraft = (base: WizardDraft, payload: any): WizardDraft => {
         };
     } else if (source.auth && typeof source.auth === "object") {
         const authEnv = String((source.auth as Record<string, unknown>).env ?? "").toUpperCase();
-        if (authEnv === "LIVE" || authEnv === "SANDBOX") {
-            next.authByEnv = {
-                ...(next.authByEnv ?? { SANDBOX: defaultAuth(), LIVE: defaultAuth() }),
-                [authEnv]: { ...base.authByEnv?.[authEnv as "LIVE" | "SANDBOX"], ...source.auth },
-            };
-        } else {
-            next.authByEnv = {
-                ...(next.authByEnv ?? { SANDBOX: defaultAuth(), LIVE: defaultAuth() }),
-                LIVE: { ...base.authByEnv?.LIVE, ...source.auth },
-            };
-        }
+        const targetEnv = authEnv === "LIVE" || authEnv === "SANDBOX" ? authEnv : activeEnv;
+        next.authByEnv = {
+            SANDBOX: { ...(base.authByEnv?.SANDBOX ?? defaultAuth()), ...(next.authByEnv?.SANDBOX ?? {}) },
+            LIVE: { ...(base.authByEnv?.LIVE ?? defaultAuth()), ...(next.authByEnv?.LIVE ?? {}) },
+            [targetEnv]: { ...(base.authByEnv?.[targetEnv] ?? defaultAuth()), ...(next.authByEnv?.[targetEnv] ?? {}), ...source.auth },
+        };
     }
     if (source.provider && typeof source.provider === "object") {
         next.provider = {
@@ -140,7 +138,8 @@ const GatewayWizardPage = dc(() => {
     const route = useRoute();
     const router = useRouter();
 
-    const draft = ref<WizardDraft>(emptyDraft());
+    const activeEnv = (): "SANDBOX" | "LIVE" => (sandboxMode.value ? "SANDBOX" : "LIVE");
+    const draft = ref<WizardDraft>(emptyDraft(activeEnv()));
     const step = ref(1);
     const loading = ref(true);
     const error = ref<string | null>(null);
@@ -168,6 +167,7 @@ const GatewayWizardPage = dc(() => {
         loading.value = true;
         error.value = null;
         try {
+            await loadProviderPolicy();
             const gatewayResponse = await api.get(urlsMap.gatewayDetail(gatewayId.value));
             const gatewayPayload = gatewayResponse.data?.data ?? gatewayResponse.data ?? {};
             const gateway = gatewayPayload.gateway ?? gatewayPayload;
@@ -203,9 +203,26 @@ const GatewayWizardPage = dc(() => {
 
             const response = await api.get(urlsMap.gatewayVersionDetail(versionId.value));
             const payload = response.data?.data ?? response.data ?? {};
-            const merged = mergeDraft(emptyDraft(), payload);
+            const envKey = activeEnv();
+            const plane = portalPlane(sandboxMode.value);
+            const merged = mergeDraft(emptyDraft(envKey), payload, envKey);
             merged.versionId = payload?.versionId ?? payload?.id ?? versionId.value;
             merged.id = gateway.id ?? gatewayId.value;
+            // Filter server projections to the current execution plane. The core only returns
+            // rows of its own plane, but legacy/dirty data or a mirrored read may include both.
+            const planeEnvironments = (merged.environments ?? []).filter(
+                (environment) => String(environment.env).toUpperCase() === envKey,
+            );
+            merged.environments = planeEnvironments.length > 0 ? planeEnvironments : [emptyEnvironment(envKey)];
+            merged.credentialSets = (merged.credentialSets ?? []).filter(
+                (credential) => String(credential.env).toUpperCase() === envKey || !credential.env,
+            );
+            merged.authByEnv = {
+                SANDBOX: { ...(merged.authByEnv?.SANDBOX ?? defaultAuth()) },
+                LIVE: { ...(merged.authByEnv?.LIVE ?? defaultAuth()) },
+                [envKey]: { ...defaultAuth(), ...(merged.authByEnv?.[envKey] ?? {}) },
+            } as WizardDraft["authByEnv"];
+            merged.auth = merged.authByEnv[envKey];
             if (gateway.code) {
                 merged.identity = {
                     ...merged.identity,
@@ -223,6 +240,11 @@ const GatewayWizardPage = dc(() => {
                         providerSource: (gateway.providerSource ?? gateway.provider_source ?? "") as WizardDraft["provider"]["providerSource"],
                         providerEnvironment: (gateway.providerEnvironment ?? gateway.provider_environment ?? "") as WizardDraft["provider"]["providerEnvironment"],
                     };
+                } else if (merged.provider.providerSource || merged.provider.providerEnvironment) {
+                    merged.provider = { ...merged.provider };
+                }
+                if (!merged.provider.providerSource && !merged.provider.providerEnvironment) {
+                    merged.provider = defaultProviderClassForPlane(plane) as WizardDraft["provider"];
                 }
             }
             draft.value = merged;
@@ -249,6 +271,7 @@ const GatewayWizardPage = dc(() => {
         const vid = draft.value.versionId ?? versionId.value;
         const gid = draft.value.id ?? gatewayId.value;
         const plane = portalPlane(sandboxMode.value);
+        const envKey: "SANDBOX" | "LIVE" = sandboxMode.value ? "SANDBOX" : "LIVE";
         const classification = {
             providerSource: draft.value.provider?.providerSource ?? "",
             providerEnvironment: draft.value.provider?.providerEnvironment ?? "",
@@ -259,6 +282,16 @@ const GatewayWizardPage = dc(() => {
         saveError.value = null;
         try {
             if (stepNumber === 1) {
+                if (classification.providerSource || classification.providerEnvironment) {
+                    const providerErrors = validateAdminProviderClassification(
+                        classification as any,
+                        plane,
+                        providerPolicyOptions.value,
+                    );
+                    if (providerErrors.length > 0) {
+                        throw new Error(t(providerValidationMessageKey(providerErrors[0]!)));
+                    }
+                }
                 await api.patch(urlsMap.gatewayDetail(gid), {
                     code: draft.value.identity.code,
                     name: draft.value.identity.name,
@@ -276,42 +309,39 @@ const GatewayWizardPage = dc(() => {
                 if (isolationErrors.length > 0) {
                     throw new Error(t(providerValidationMessageKey(isolationErrors[0]!)));
                 }
-                if (classification.providerSource || classification.providerEnvironment) {
-                    const invalid = classification.providerSource && classification.providerEnvironment
-                        ? validateAdminProviderClassification(classification as any, plane).length > 0
-                        : true;
-                    if (invalid) {
-                        throw new Error(t("This provider source and environment combination is not allowed"));
-                    }
+                if (!classification.providerSource || !classification.providerEnvironment) {
+                    throw new Error(t(providerValidationMessageKey("PROVIDER_SOURCE_REQUIRED")));
                 }
-                for (const environment of draft.value.environments) {
-                    await api.put(urlsMap.gatewayVersionEnvironments(vid), {
-                        environments: [
-                            {
-                                code: environment.env,
-                                env: environment.env,
-                                baseUrl: environment.baseUrl,
-                                allowedHosts: environment.allowedHosts,
-                                inboundIpAllowlist: environment.inboundIpAllowlist,
-                                active: environment.enabled,
-                                enabled: environment.enabled,
-                            },
-                        ],
-                        env: environment.env,
-                    });
+                const providerErrors = validateAdminProviderClassification(
+                    classification as any,
+                    plane,
+                    providerPolicyOptions.value,
+                );
+                if (providerErrors.length > 0) {
+                    throw new Error(t(providerValidationMessageKey(providerErrors[0]!)));
                 }
-                for (const env of ["SANDBOX", "LIVE"] as const) {
-                    const environment = draft.value.environments.find((entry) => entry.env === env);
-                    const auth = authFor(env) as AdminWizardAuth;
-                    const hasAuthValues = Boolean(
-                        auth.username || auth.keyRef || auth.tokenUrl || auth.clientIdRef || auth.clientSecretRef ||
-                        (auth.extraHeaders?.length ?? 0) > 0 || auth.method !== "API_KEY",
-                    );
-                    const configured = Boolean(environment && (environment.enabled || environment.baseUrl.trim() || hasAuthValues));
-                    if (!configured) continue;
-                    await api.put(urlsMap.gatewayVersionAuth(vid), buildGatewayAuthPayload(env, auth, classification));
-                }
+                const environment =
+                    draft.value.environments.find((entry) => entry.env === envKey) ?? emptyEnvironment(envKey);
+                await api.put(urlsMap.gatewayVersionEnvironments(vid), {
+                    environments: [
+                        {
+                            code: environment.env,
+                            env: envKey,
+                            baseUrl: environment.baseUrl,
+                            allowedHosts: environment.allowedHosts,
+                            inboundIpAllowlist: environment.inboundIpAllowlist,
+                            active: environment.enabled,
+                            enabled: environment.enabled,
+                        },
+                    ],
+                    env: envKey,
+                });
+                const auth = authFor(envKey) as AdminWizardAuth;
+                await api.put(urlsMap.gatewayVersionAuth(vid), buildGatewayAuthPayload(envKey, auth));
                 for (const credential of draft.value.credentialSets) {
+                    if (String(credential.env).toUpperCase() !== envKey) {
+                        throw new Error(t(providerValidationMessageKey("ROUTE_ENVIRONMENT_MISMATCH")));
+                    }
                     const secret = credential.secret || credential.secretRef;
                     if (!secret) continue;
                     const entries = [
@@ -325,18 +355,16 @@ const GatewayWizardPage = dc(() => {
                     if (credential.id) {
                         await api.put(urlsMap.credentialSetDetail(credential.id), { entries });
                     } else {
-                        const matchesProviderEnvironment =
-                            (credential.env === "LIVE" && classification.providerEnvironment === "PRODUCTION") ||
-                            (credential.env === "SANDBOX" && (classification.providerEnvironment === "EMULATOR" || classification.providerEnvironment === "SANDBOX"));
                         const payload = buildCredentialSetCreatePayload(
                             {
                                 gatewayCode: draft.value.identity.code,
-                                env: credential.env,
+                                env: envKey,
                                 ownerType: credential.ownerType,
                                 ownerMerchantId: credential.ownerMerchantId,
                                 externalMerchantId: credential.label || "PLATFORM",
                                 settlementTarget: credential.settlementTarget,
-                                ...(matchesProviderEnvironment ? classification : {}),
+                                providerSource: classification.providerSource,
+                                providerEnvironment: classification.providerEnvironment,
                             },
                             entries,
                         );
@@ -396,19 +424,23 @@ const GatewayWizardPage = dc(() => {
                     if (railId && !rail.routeId) {
                         const routePayload =
                             classification.providerSource && classification.providerEnvironment
-                                ? buildRouteCreatePayload({
-                                      railId,
-                                      gatewayId: gid,
-                                      environment: routeEnvironmentForClassification(classification as any, plane),
-                                      providerSource: classification.providerSource,
-                                      providerEnvironment: classification.providerEnvironment,
-                                      priority: 0,
-                                      credentialPolicy: "PLATFORM",
-                                  })
+                                ? buildRouteCreatePayload(
+                                      {
+                                          railId,
+                                          gatewayId: gid,
+                                          environment: routeEnvironmentForClassification(classification as any, plane),
+                                          providerSource: classification.providerSource,
+                                          providerEnvironment: classification.providerEnvironment,
+                                          priority: 0,
+                                          credentialPolicy: "PLATFORM",
+                                      },
+                                      plane,
+                                      providerPolicyOptions.value,
+                                  )
                                 : {
                                       railId,
                                       gatewayId: gid,
-                                      environment: "sandbox",
+                                      environment: routeEnvironmentForPlane(plane),
                                       priority: 0,
                                       credentialPolicy: "PLATFORM",
                                   };
@@ -463,7 +495,7 @@ const GatewayWizardPage = dc(() => {
             showSnackBar({ type: "success", message: t("Saved") });
             return true;
         } catch (e) {
-            saveError.value = e instanceof Error && !(e as any).isAxiosError ? e.message : extractApiErrorMessage(e);
+            saveError.value = e instanceof Error && !(e as any).isAxiosError ? t(e.message) : extractApiErrorMessage(e);
             showSnackBar({ type: "error", message: saveError.value });
             return false;
         } finally {

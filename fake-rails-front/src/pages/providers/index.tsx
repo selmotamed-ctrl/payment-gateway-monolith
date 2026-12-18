@@ -11,6 +11,7 @@ import {
   PgAutocomplete,
   PgText,
   PgMetricStrip,
+  showToast,
   useLocale,
 } from "@pg/ui";
 import PortalLayout from "@/layouts/portal";
@@ -89,11 +90,15 @@ const ProvidersPage = dc(() => {
     });
   });
 
+  const liveEndpointTotal = computed(() =>
+    liveProviders.value.reduce((total, provider) => total + (provider.endpoints?.length ?? 0), 0),
+  );
+
   const metrics = () => [
     { key: "providers", label: t("Provider contracts"), value: PROVIDER_DOCS.length, icon: "mdi-web" },
     { key: "modes", label: t("Collection modes"), value: allModes.value.length, icon: "mdi-form-select" },
     { key: "auth", label: t("Authentication profiles"), value: allAuth.value.length, icon: "mdi-key-outline" },
-    { key: "live", label: t("Registered live endpoints"), value: liveProviders.value.length, icon: "mdi-connection" },
+    { key: "live", label: t("Registered live endpoints"), value: liveEndpointTotal.value, icon: "mdi-connection" },
   ];
 
   const liveDescriptor = (provider: ProviderDocSummary): ProviderDescriptor | undefined =>
@@ -102,8 +107,8 @@ const ProvidersPage = dc(() => {
   const downloadOpenApi = async (provider: ProviderDocSummary) => {
     try {
       await downloadProviderDocFile(provider.code, "openapi.json", `${provider.code}-openapi.json`);
-    } catch {
-      /* handled by browser download failure */
+    } catch (caught) {
+      showToast({ tone: "danger", message: describeError(caught, t) });
     }
   };
 

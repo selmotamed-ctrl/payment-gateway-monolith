@@ -4,22 +4,26 @@ title: Standalone Story-Driven UAT Studio
 status: implemented
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - uat-studio/package.json
   - uat-studio/README.md
   - uat-studio/catalog
   - uat-studio/server
   - uat-studio/web
+  - uat-studio/test/catalog.test.ts
 design_sources:
   - project-design/parts/08-testing/00-strategy.md
   - project-design/parts/08-testing/01-suite-catalog.md
+  - design/13-sandbox/fake_rails_engine_and_sandbox_execution_plane_redesign_plan.md
+  - design/13-sandbox/fake_rails_and_sandbox_implementation_closure.md
   - design/14-rust-port/10_retiring_typescript_backend.md
 tests:
   - uat-studio/test/catalog.test.ts
   - uat-studio/test/server.test.ts
+  - tests/unit/ci-content-playwright-gates.test.ts
 gaps:
-  - The provider-redesign UAT truths (17 acts / 70 steps / 489 sub-checks, `seed sandbox-providers`, non-truncating `pgctl sandbox sync`, `PROVIDER_POLICY_VIOLATION`, provider-contracts/docs references) are pinned in-process by `uat-studio/test/catalog.test.ts`; no live-stack UAT run or provider-specific Playwright journey is recorded yet.
+  - The provider-redesign and audit-closure UAT truths (17 acts / 70 steps / 489 sub-checks / 145 portal routes; mandatory Fake Rails/Sandbox, 20-family `seed sandbox-providers` with Vault-sealed credentials, dedicated Fake Rails PostgreSQL store, semantic `pgctl sandbox sync` excluding immutable gateways, provider policy/identity/attestation, `PROVIDER_POLICY_VIOLATION`, schema 53, provider-contracts/docs references) are pinned in-process by `uat-studio/test/catalog.test.ts` (10 tests / 6,418 assertions pass); no live-stack UAT run or provider-specific Playwright journey is recorded yet.
   - Live PostgreSQL 18 scoped-reset execution and live stack probes need a running local/staging stack; the tests exercise the HTTP server, SQLite store, dry-run/confirmation guards, run comparator and catalog cross-references in process.
   - The server binds `127.0.0.1` by default and has no authentication; do not expose it beyond a trusted workstation or Codespace port.
   - The Data Lab PG resets are destructive by design and rely on the exact confirmation phrase and the `system_execution_plane` LIVE guard; they are not run in CI.
@@ -52,7 +56,7 @@ It is a walkthrough and evidence tool, not a production service. It does not rep
 | Interactive steps | **70** | Narrative, Before You Start prerequisites, plain-English glossary, learning brief, persona, route, APIs, workers, transcripts, safeguards, data actions and contract status |
 | Granular sub-checks | **489** | `UI_BUTTON`, `DIALOG`, `ROUTE`, `API`, `WORKER`, `TRANSCRIPT`, `INVARIANT`, `LINK`, `PARITY` — every check carries concrete numbered `howTo` steps and copyable CLI/mTLS commands where applicable |
 | Workers and background loops | **33** | `pg-workers` families, core in-process event/replica stores and Fake Rails loops |
-| Portal routes | **138** | admin-front, merchant-front, checkout-front, fake-rails-front and companion-app |
+| Portal routes | **145** | admin-front, merchant-front, checkout-front, fake-rails-front and companion-app |
 | Transcripts and schemas | **26** | Report/chrome transcripts, migration prompts, gateway AI spec transcripts and CBL baseline schemas |
 | Safeguard cards | **Twenty-five** | UI-wired and catalog-only cards distinguished |
 | Verified codebase bugs | **10** | `BUG-01`..`BUG-10`, flagged on their covering steps |
@@ -108,18 +112,19 @@ The CI `uat-studio` job runs `bun install --frozen-lockfile && bun test && bun r
 
 ### Implemented
 
-- Full 17-act curriculum with cross-linked coverage matrices.
+- Full 17-act / 70-step / 489-check / 145-route curriculum with cross-linked coverage matrices, including Fake Rails/Sandbox/provider redesign and schema 53 truths.
 - Persistent multi-tester progress, defects and action logs.
 - Dry-run/confirmation/append-only guards on 27 data actions.
 - Fifteen-service health probe with per-run URLs.
 - Run comparison, Markdown sign-off, JSON backup/restore and CSV export.
 - Evolution v2 coverage served and rendered.
-- Typecheck, tests and production bundle.
+- Typecheck, 10 tests / 6,418 assertions and production bundle pass (2026-12-17 audit closure).
 
 ### Partial
 
 - Live PG resets and live stack probes need a running stack; the automated tests run in-process.
 - The SPA has no Playwright suite.
+- No live-stack UAT execution / provider-specific browser journey is recorded; external official-provider/attested testing-server certification is `BLOCKED_EXTERNAL`.
 
 ### Deferred
 
@@ -148,3 +153,4 @@ The CI `uat-studio` job runs `bun install --frozen-lockfile && bun test && bun r
 - 2026-12-02: Act 17 / Evolution v2 added; counts corrected to 17 acts / 70 steps / 485 checks / 138 routes / 27 actions / 9 Evolution features; LOCAL/STAGING/RELEASE profiles; contract-status and coverage wording corrected.
 - 2026-12-08: Rewrote all 17 acts (70 steps, then 485 sub-checks; now 489 after the 2026-12-17 provider update) from scratch for newcomer engineers running against deployed environments configured via Run Settings; added `resolveRunText` live URL interpolation (`{{adminFront}}`, `{{adminApi}}`, `{{coreLive}}`, `{{serverHost}}`, etc.), `beforeYouStart`, `glossary`, `howTo`, and copyable `command` fields using dynamic `systemd` (`systemctl` / `LoadCredential` / `EnvironmentFile` / `journalctl`) discovery with zero hardcoded `.local/` or localhost assumptions, Dashboard 5-Minute Orientation, safe rich-text formatting, and automated zero-hardcoding + `bash -n` tests in `catalog.test.ts`.
 - 2026-12-17: Updated acts/checks for provider identity/policy, mandatory Fake Rails/Sandbox, testing-server attestation, `seed sandbox-providers`, provider contracts/docs, non-truncating `pgctl sandbox sync` and Sandbox mirror route validation; total 17 acts / 70 steps / 489 sub-checks; catalog tests updated.
+- 2026-12-17 (audit closure): Catalog reflects 20-family Sandbox provider seed with Vault-sealed credentials, dedicated Fake Rails PostgreSQL store, semantic sandbox sync exclusions, strict verification, per-plane vault/backup isolation and schema 53; portal-route coverage 145; `bun run typecheck`, `bun run build` and `bun test` (10 pass, 6,418 assertions) verified; no live-stack browser journey recorded.

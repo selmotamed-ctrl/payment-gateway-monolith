@@ -122,7 +122,7 @@ pub const EXPIRY_SELECT_SQL: &str =
 /// The conditional terminal write. `point_of_no_return` in flight is never expired.
 pub const EXPIRY_TERMINATE_SQL: &str = "UPDATE payment_attempts
    SET status = 'EXPIRED', terminal_at = $1, next_check_at = NULL, updated_at = now()
- WHERE id = $2::uuid AND terminal_at IS NULL AND status = $3
+ WHERE id = $2::uuid AND terminal_at IS NULL AND status = $3::\"AttemptStatus\"
    AND NOT (point_of_no_return = true AND status IN ('AUTHORIZING', 'VERIFYING'))";
 
 /// A non-terminal inquiry answer that refuses to overwrite a terminal attempt.
@@ -132,7 +132,7 @@ pub const EXPIRY_TERMINATE_WITH_STATUS_SQL: &str = "UPDATE payment_attempts
 
 pub const EXPIRY_HOLD_UNKNOWN_SQL: &str = "UPDATE payment_attempts
    SET status = 'UNKNOWN', next_check_at = COALESCE(next_check_at, $1), updated_at = now()
- WHERE id = $2::uuid AND terminal_at IS NULL AND status = $3";
+ WHERE id = $2::uuid AND terminal_at IS NULL AND status = $3::\"AttemptStatus\"";
 
 pub const EXPIRY_DEFER_SQL: &str = "UPDATE payment_attempts
    SET status = 'UNKNOWN', next_check_at = $1, updated_at = now()
@@ -317,11 +317,18 @@ impl ExpirySweeperWorker {
     }
 
     async fn hold_as_unknown(&self, attempt: &AttemptRow, now: NaiveDateTime) {
+        let mut tx = match self.pool.begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                error!(attempt_id = %attempt.id, %error, "expiry sweeper: cannot open the hold transaction");
+                return;
+            }
+        };
         let updated = match sqlx::query(EXPIRY_HOLD_UNKNOWN_SQL)
             .bind(now)
             .bind(attempt.id)
             .bind(&attempt.status)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
         {
             Ok(result) => result.rows_affected(),
@@ -345,22 +352,18 @@ impl ExpirySweeperWorker {
             serde_json::json!({ "status": attempt.status }),
             serde_json::json!({ "status": "UNKNOWN", "reason": "EXPIRED_PAST_POINT_OF_NO_RETURN" }),
         );
-        let mut tx = match self.pool.begin().await {
-            Ok(tx) => tx,
-            Err(error) => {
-                error!(attempt_id = %attempt.id, %error, "expiry sweeper: cannot audit the hold");
-                return;
-            }
-        };
         if let Err(error) = write_system_audit(&mut tx, &audit).await {
             error!(attempt_id = %attempt.id, %error, "expiry sweeper: cannot audit the hold");
             return;
         }
         if let Err(error) = tx.commit().await {
-            error!(attempt_id = %attempt.id, %error, "expiry sweeper: cannot commit the hold audit");
+            error!(attempt_id = %attempt.id, %error, "expiry sweeper: cannot commit the hold state and audit");
         }
     }
 
+    /// Applies one inquiry answer. A terminal transition, its detail writes, the
+    /// `attempt.transitioned` outbox event, the slot release and the audit row commit in ONE
+    /// transaction, so a crash never leaves a terminal attempt without its event or audit.
     async fn apply_inquiry_outcome(
         &self,
         attempt: &AttemptRow,
@@ -369,9 +372,22 @@ impl ExpirySweeperWorker {
     ) {
         let terminal =
             ["SUCCEEDED", "FAILED", "EXPIRED", "CANCELLED"].contains(&outcome.status.as_str());
+        let mut tx = match self.pool.begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                error!(attempt_id = %attempt.id, %error, "expiry sweeper: cannot open the inquiry transaction");
+                return;
+            }
+        };
         if terminal {
-            let transitioned = match self.terminate(attempt.id, &outcome.status, now).await {
-                Ok(value) => value,
+            let transitioned = match sqlx::query(EXPIRY_TERMINATE_WITH_STATUS_SQL)
+                .bind(&outcome.status)
+                .bind(now)
+                .bind(attempt.id)
+                .execute(&mut *tx)
+                .await
+            {
+                Ok(result) => result.rows_affected() > 0,
                 Err(error) => {
                     error!(attempt_id = %attempt.id, %error, "expiry sweeper: cannot terminate on the inquiry answer");
                     return;
@@ -381,21 +397,43 @@ impl ExpirySweeperWorker {
                 return;
             }
             if outcome.substatus.is_some() || outcome.canonical_error.is_some() {
-                let _ = self.update_details(attempt.id, outcome, false).await;
+                if let Err(error) = update_details_on(&mut tx, attempt.id, outcome, false).await {
+                    error!(attempt_id = %attempt.id, %error, "expiry sweeper: cannot update the terminal details");
+                    return;
+                }
             }
             if outcome.settled_amount.is_some() || outcome.provider_fee.is_some() {
-                let _ = self.update_details(attempt.id, outcome, true).await;
+                if let Err(error) = update_details_on(&mut tx, attempt.id, outcome, true).await {
+                    error!(attempt_id = %attempt.id, %error, "expiry sweeper: cannot update the settled amounts");
+                    return;
+                }
             }
-            let _ = self
-                .audit_terminal(attempt, &outcome.status, &outcome.substatus)
-                .await;
-        } else {
-            let _ = self
-                .update_open_attempt(attempt.id, outcome, attempt.substatus.as_deref())
-                .await;
-        }
-        if terminal && attempt.releases_slot_on(&outcome.status) {
-            self.release_slot(attempt).await;
+            let event = OutboxEnvelope::attempt_transitioned(crate::outbox::AttemptTransition {
+                attempt_id: attempt.id,
+                merchant_id: Some(attempt.merchant_id),
+                route_id: Some(attempt.route_id),
+                currency: &attempt.currency,
+                status: &outcome.status,
+                substatus: outcome.substatus.as_deref(),
+                total_charged_amount: &attempt.total_charged_amount.to_string(),
+                net_merchant_amount: &attempt.net_merchant_amount.to_string(),
+                occurred_at: now_tz(),
+            });
+            if let Err(error) = enqueue_outbox_event(&mut tx, &event, now_tz()).await {
+                error!(attempt_id = %attempt.id, %error, "expiry sweeper: cannot enqueue the terminal event");
+                return;
+            }
+            if attempt.releases_slot_on(&outcome.status) {
+                if let Err(error) = release_slot(&mut tx, attempt.link_id, -1).await {
+                    error!(attempt_id = %attempt.id, %error, "expiry sweeper: cannot release the link slot");
+                    return;
+                }
+            }
+        } else if let Err(error) =
+            update_open_attempt_on(&mut tx, attempt.id, outcome, attempt.substatus.as_deref()).await
+        {
+            error!(attempt_id = %attempt.id, %error, "expiry sweeper: cannot update the open attempt");
+            return;
         }
         let audit = SystemAudit::new(
             "ATTEMPT_EXPIRY_INQUIRY_RESOLVED",
@@ -407,71 +445,13 @@ impl ExpirySweeperWorker {
                 "substatus": outcome.substatus,
             }),
         );
-        let mut tx = match self.pool.begin().await {
-            Ok(tx) => tx,
-            Err(error) => {
-                error!(attempt_id = %attempt.id, %error, "expiry sweeper: cannot audit the inquiry resolution");
-                return;
-            }
-        };
-        if write_system_audit(&mut tx, &audit).await.is_ok() {
-            let _ = tx.commit().await;
+        if let Err(error) = write_system_audit(&mut tx, &audit).await {
+            error!(attempt_id = %attempt.id, %error, "expiry sweeper: cannot audit the inquiry resolution");
+            return;
         }
-    }
-
-    async fn update_details(
-        &self,
-        attempt_id: Uuid,
-        outcome: &InquiryOutcome,
-        amounts: bool,
-    ) -> Result<(), WorkerError> {
-        if amounts {
-            sqlx::query(
-                "UPDATE payment_attempts SET settled_amount = COALESCE($2, settled_amount),
-                        gateway_fee_amount = COALESCE($3, gateway_fee_amount), updated_at = now()
-                  WHERE id = $1::uuid",
-            )
-            .bind(attempt_id)
-            .bind(outcome.settled_amount)
-            .bind(outcome.provider_fee)
-            .execute(&self.pool)
-            .await
-            .map_err(expiry_error)?;
-        } else {
-            sqlx::query(
-                "UPDATE payment_attempts SET substatus = COALESCE($2, substatus),
-                        canonical_error = COALESCE($3, canonical_error), updated_at = now()
-                  WHERE id = $1::uuid",
-            )
-            .bind(attempt_id)
-            .bind(&outcome.substatus)
-            .bind(&outcome.canonical_error)
-            .execute(&self.pool)
-            .await
-            .map_err(expiry_error)?;
+        if let Err(error) = tx.commit().await {
+            error!(attempt_id = %attempt.id, %error, "expiry sweeper: cannot commit the inquiry resolution");
         }
-        Ok(())
-    }
-
-    async fn update_open_attempt(
-        &self,
-        attempt_id: Uuid,
-        outcome: &InquiryOutcome,
-        previous_substatus: Option<&str>,
-    ) -> Result<(), WorkerError> {
-        sqlx::query(
-            "UPDATE payment_attempts SET status = $1::\"AttemptStatus\", substatus = $2,
-                    canonical_error = COALESCE($3, canonical_error), updated_at = now()
-              WHERE id = $4::uuid AND terminal_at IS NULL",
-        )
-        .bind(&outcome.status)
-        .bind(outcome.substatus.as_deref().or(previous_substatus))
-        .bind(&outcome.canonical_error)
-        .bind(attempt_id)
-        .execute(&self.pool)
-        .await
-        .map_err(expiry_error)?;
-        Ok(())
     }
 
     async fn defer_attempt(&self, attempt: &AttemptRow, now: NaiveDateTime) {
@@ -487,24 +467,27 @@ impl ExpirySweeperWorker {
     }
 
     /// Returns false when the attempt was not expired (it changed since it was read).
+    ///
+    /// The status write, the `attempt.transitioned` outbox event, the slot release and the audit
+    /// row commit together (F12); a failure rolls everything back and the next tick retries.
     async fn expire_attempt(
         &self,
         attempt: &AttemptRow,
         now: NaiveDateTime,
     ) -> Result<bool, WorkerError> {
-        let result = sqlx::query(EXPIRY_TERMINATE_SQL)
+        let mut tx = self.pool.begin().await.map_err(expiry_error)?;
+        let updated = sqlx::query(EXPIRY_TERMINATE_SQL)
             .bind(now)
             .bind(attempt.id)
             .bind(&attempt.status)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
-            .map_err(expiry_error)?;
-        if result.rows_affected() == 0 {
+            .map_err(expiry_error)?
+            .rows_affected();
+        if updated == 0 {
+            tx.rollback().await.map_err(expiry_error)?;
             return Ok(false);
         }
-        // The expiry itself is committed. The outbox event and the audit row are best effort: an
-        // enqueue failure must never skip the slot release below (that would strand the payer's
-        // slot while the attempt is already EXPIRED).
         let event = OutboxEnvelope::attempt_transitioned(crate::outbox::AttemptTransition {
             attempt_id: attempt.id,
             merchant_id: Some(attempt.merchant_id),
@@ -516,10 +499,7 @@ impl ExpirySweeperWorker {
             net_merchant_amount: &attempt.net_merchant_amount.to_string(),
             occurred_at: now_tz(),
         });
-        if let Err(error) = self.enqueue_terminal(&event).await {
-            error!(attempt_id = %attempt.id, %error, "expiry sweeper: cannot enqueue the expiry event");
-        }
-        self.release_slot(attempt).await;
+        enqueue_outbox_event(&mut tx, &event, now_tz()).await?;
         let audit = SystemAudit::new(
             "ATTEMPT_EXPIRED",
             "PAYMENT_ATTEMPT",
@@ -530,83 +510,68 @@ impl ExpirySweeperWorker {
                 "graceExpiresAt": attempt.grace_expires_at.and_utc().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             }),
         );
-        if let Err(error) = self.audit_row(&audit).await {
-            error!(attempt_id = %attempt.id, %error, "expiry sweeper: cannot audit the expiry");
-        }
+        write_system_audit(&mut tx, &audit).await?;
+        release_slot(&mut tx, attempt.link_id, -1).await?;
+        tx.commit().await.map_err(expiry_error)?;
         Ok(true)
     }
+}
 
-    /// Enqueues one outbox event in its own transaction.
-    async fn enqueue_terminal(&self, event: &OutboxEnvelope) -> Result<(), WorkerError> {
-        let mut tx = self.pool.begin().await.map_err(expiry_error)?;
-        enqueue_outbox_event(&mut tx, event, now_tz()).await?;
-        tx.commit().await.map_err(expiry_error)
-    }
-
-    /// Writes one system audit row in its own transaction.
-    async fn audit_row(&self, audit: &SystemAudit) -> Result<(), WorkerError> {
-        let mut tx = self.pool.begin().await.map_err(expiry_error)?;
-        write_system_audit(&mut tx, audit).await?;
-        tx.commit().await.map_err(expiry_error)
-    }
-
-    async fn audit_terminal(
-        &self,
-        attempt: &AttemptRow,
-        status: &str,
-        substatus: &Option<String>,
-    ) -> Result<(), WorkerError> {
-        let mut tx = self.pool.begin().await.map_err(expiry_error)?;
-        enqueue_outbox_event(
-            &mut tx,
-            &OutboxEnvelope::attempt_transitioned(crate::outbox::AttemptTransition {
-                attempt_id: attempt.id,
-                merchant_id: Some(attempt.merchant_id),
-                route_id: Some(attempt.route_id),
-                currency: &attempt.currency,
-                status,
-                substatus: substatus.as_deref(),
-                total_charged_amount: &attempt.total_charged_amount.to_string(),
-                net_merchant_amount: &attempt.net_merchant_amount.to_string(),
-                occurred_at: now_tz(),
-            }),
-            now_tz(),
+/// Applies the closed-answer detail updates on the caller's transaction.
+async fn update_details_on(
+    conn: &mut PgConnection,
+    attempt_id: Uuid,
+    outcome: &InquiryOutcome,
+    amounts: bool,
+) -> Result<(), WorkerError> {
+    if amounts {
+        sqlx::query(
+            "UPDATE payment_attempts SET settled_amount = COALESCE($2, settled_amount),
+                    gateway_fee_amount = COALESCE($3, gateway_fee_amount), updated_at = now()
+              WHERE id = $1::uuid",
         )
-        .await?;
-        tx.commit().await.map_err(expiry_error)
+        .bind(attempt_id)
+        .bind(outcome.settled_amount)
+        .bind(outcome.provider_fee)
+        .execute(&mut *conn)
+        .await
+        .map_err(expiry_error)?;
+    } else {
+        sqlx::query(
+            "UPDATE payment_attempts SET substatus = COALESCE($2, substatus),
+                    canonical_error = COALESCE($3, canonical_error), updated_at = now()
+              WHERE id = $1::uuid",
+        )
+        .bind(attempt_id)
+        .bind(&outcome.substatus)
+        .bind(&outcome.canonical_error)
+        .execute(&mut *conn)
+        .await
+        .map_err(expiry_error)?;
     }
+    Ok(())
+}
 
-    async fn terminate(
-        &self,
-        attempt_id: Uuid,
-        status: &str,
-        now: NaiveDateTime,
-    ) -> Result<bool, WorkerError> {
-        let result = sqlx::query(EXPIRY_TERMINATE_WITH_STATUS_SQL)
-            .bind(status)
-            .bind(now)
-            .bind(attempt_id)
-            .execute(&self.pool)
-            .await
-            .map_err(expiry_error)?;
-        Ok(result.rows_affected() > 0)
-    }
-
-    async fn release_slot(&self, attempt: &AttemptRow) {
-        if let Err(error) = sqlx::query(EXPIRY_RELEASE_SLOT_SQL)
-            .bind(attempt.link_id)
-            .bind(-1_i32)
-            .execute(&self.pool)
-            .await
-        {
-            error!(
-                attempt_id = %attempt.id,
-                link_id = %attempt.link_id,
-                %error,
-                "expiry sweeper: unable to release the link slot"
-            );
-        }
-    }
+/// Writes a non-terminal inquiry answer on the caller's transaction.
+async fn update_open_attempt_on(
+    conn: &mut PgConnection,
+    attempt_id: Uuid,
+    outcome: &InquiryOutcome,
+    previous_substatus: Option<&str>,
+) -> Result<(), WorkerError> {
+    sqlx::query(
+        "UPDATE payment_attempts SET status = $1::\"AttemptStatus\", substatus = $2,
+                canonical_error = COALESCE($3, canonical_error), updated_at = now()
+          WHERE id = $4::uuid AND terminal_at IS NULL",
+    )
+    .bind(&outcome.status)
+    .bind(outcome.substatus.as_deref().or(previous_substatus))
+    .bind(&outcome.canonical_error)
+    .bind(attempt_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(expiry_error)?;
+    Ok(())
 }
 
 #[async_trait]

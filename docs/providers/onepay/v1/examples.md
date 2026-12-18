@@ -22,7 +22,7 @@ Every example is validated by the contract test and must stay consistent with it
     "reference": "REF-DEMO-001",
     "amount": "10.50",
     "currency": "LYD",
-    "card_number": "0915000001",
+    "card_number": "091500001",
     "customer_mobile": "0910000001",
     "subMode": "OTP_PULL",
     "return_url": "https://merchant.example/return",

@@ -181,6 +181,49 @@ pub fn runtime_credentials(
     secrets: &dyn SecretLookup,
 ) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
+    if service.starts_with("pg-fake-rails-back") {
+        let fr = &config.services.fake_rails;
+        if fr.store_mode != pg_deploy_config::FakeRailsStoreMode::Postgres {
+            return Ok(out);
+        }
+        if let Some(external) = fr
+            .database_url
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            let value = secrets.value(external).ok_or_else(|| {
+                format!("services.fake_rails.database_url: secret {external} is not in the store")
+            })?;
+            out.insert("FAKE_RAILS_DATABASE_URL".to_owned(), value);
+            return Ok(out);
+        }
+        let password = required(
+            secrets,
+            fr.database_password.as_ref(),
+            "services.fake_rails.database_password",
+        )?;
+        let host = fr
+            .database_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| db_host(config, host_name));
+        let port = fr.database_port.unwrap_or(config.database.port);
+        let query = ssl_query(config);
+        out.insert(
+            "FAKE_RAILS_DATABASE_URL".to_owned(),
+            url(
+                &fr.database_user,
+                &password,
+                &host,
+                port,
+                &fr.database_name,
+                &query,
+            ),
+        );
+        return Ok(out);
+    }
     if !service.starts_with("pg-core") {
         return Ok(out);
     }

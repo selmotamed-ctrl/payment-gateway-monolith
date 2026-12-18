@@ -4,12 +4,14 @@ title: Checkout Help Center
 status: partial
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - checkout-front/src/components/help/CheckoutHelpDrawer.tsx
   - checkout-front/src/components/help/PerRailInstructionsBanner.tsx
   - checkout-front/src/components/renderers/types.ts
   - checkout-front/src/pages/pay/[linkKey]/index.tsx
+  - checkout-front/src/constants/i18nCatalogue.ts
+  - checkout-front/src/utils/security/embedPolicy.ts
   - backend-rs/bins/core-rs/src/routes/checkout/pay.rs
   - backend-rs/bins/core-rs/src/seed/base.rs
   - backend-rs/bins/core-rs/src/seed/data/guides.json
@@ -22,10 +24,11 @@ tests:
   - backend-rs/bins/core-rs/src/routes/checkout/pay.rs
   - tests/e2e/checkout/pay.spec.ts
   - tests/unit/sandbox-provider-ui.test.ts
+  - tests/unit/ci-content-playwright-gates.test.ts
   - tests/e2e/checkout/a11y.spec.ts
   - tests/e2e/exhaustive/exhaustive-checkout-surface.spec.ts
 gaps:
-  - The help drawer now renders the provider classification badge and localized test-mode notice (from `providerIdentity`/`providerSource`/`executionPlane`/`testMode` on the summary or selected rail, with EN/AR fallback notice); the per-rail instructions banner remains provider-agnostic and no live browser journey against a real official-provider sandbox is recorded.
+  - The help drawer renders the provider classification badge and localized test-mode notice (from `providerIdentity`/`providerSource`/`executionPlane`/`testMode` on the summary or selected rail, with EN/AR fallback notice); the per-rail instructions banner remains provider-agnostic and live browser certification against a real official-provider sandbox is `BLOCKED_EXTERNAL` (controlled fixtures and mocked Playwright pass).
   - The admin Checkout Help page edits the platform support configuration only; there is no admin UI for per-rail `help_guide_json`.
   - Disabling support hides contact and FAQ, but the help drawer, state guidance, payment reference and per-rail banner remain.
   - There is no dedicated checkout help route/deep link; help is a drawer on the payer page.
@@ -200,9 +203,10 @@ Known risks: "per-rail instructions" wording implies an authoring capability tha
 ## 8. Verification and tests
 
 - `backend-rs/bins/core-rs/src/routes/checkout/pay.rs` includes unit tests for the support projection (platform hidden, merchant shown, channels, FAQ, disabled → null).
-- `tests/e2e/checkout/pay.spec.ts` renders the payer surface, verifies the Sandbox pay summary provider badge/test-mode notice and opens the help drawer to assert the provider badge and localized test-mode notice; `tests/unit/sandbox-provider-ui.test.ts` guards the drawer wiring and shared `dc` factory.
+- `tests/e2e/checkout/pay.spec.ts` renders the payer surface, verifies the Sandbox pay summary provider badge/test-mode notice and opens the help drawer to assert the provider badge and localized test-mode notice; `tests/unit/sandbox-provider-ui.test.ts` guards the drawer wiring and shared `dc` factory; `tests/unit/ci-content-playwright-gates.test.ts` pins the CI Playwright/content gates.
 - `tests/e2e/checkout/a11y.spec.ts` covers accessibility basics.
 - `tests/e2e/exhaustive/exhaustive-checkout-surface.spec.ts` covers the surface across viewports/locales/themes.
+- Audit-closure verification (2026-12-17): `pay.spec.ts` 6/6, checkout-front type-check/build pass, mocked Playwright admin+merchant+checkout 176 passed / 11 live skips.
 
 The backend test needs PostgreSQL only when run with the DB suites; the Playwright suites need the preview stack. There is no dedicated unit test for the full support-disable hide matrix.
 
@@ -231,4 +235,5 @@ The backend test needs PostgreSQL only when run with the DB suites; the Playwrig
 
 - 2026-12-02 — Historical: Rust projection/seed paths, 14 rail guides, versioned admin config, hide matrix.
 - 2026-12-17 — Provider identity/testing-mode badges and server-gated Sandbox inspector live on the payer page; the help drawer also renders provider identity and test-mode copy (EN/AR) with Playwright/unit coverage; banner configuration and guide shape unchanged.
+- 2026-12-17 (audit closure) — Help drawer provider/test-mode projection verified against per-rail server fields, checkout i18n/error/embed-policy fixes, Sandbox inspector per-rail/provider capability gating; external official-provider live certification remains BLOCKED_EXTERNAL.
 - 2026-11-03 — Initial canonical checkout help part.

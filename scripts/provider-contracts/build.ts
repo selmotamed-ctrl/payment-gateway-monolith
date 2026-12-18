@@ -1,15 +1,16 @@
 #!/usr/bin/env bun
 /**
- * Provider contract documentation generator.
+ * Provider contract documentation + runtime table generator.
  *
  * Usage:
- *   bun scripts/provider-contracts/build.ts          # validate manifests + write docs/providers/**
+ *   bun scripts/provider-contracts/build.ts          # validate manifests + write docs/providers/** + runtime tables
  *   bun scripts/provider-contracts/build.ts --check  # validate + fail if generated output drifts
  *
  * Source of truth: `provider-contracts/<provider>/<version>/manifest.json`
- * Outputs:         `docs/providers/INDEX.md` and `docs/providers/<provider>/<version>/*`
+ * Outputs:         `docs/providers/INDEX.md`, `docs/providers/<provider>/<version>/*` and
+ *                  `backend-rs/bins/fake-rails-rs/src/contracts_data.rs`
  *
- * This script does not edit the manifests and does not touch runtime code or database state.
+ * This script does not edit the manifests and does not touch database state.
  */
 import {
     existsSync,
@@ -23,19 +24,22 @@ import {
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { loadBlueprintCoverage, loadRuntimeDescriptors } from "./catalog";
 import { renderAll } from "./render";
+import { renderRuntimeContracts } from "./runtime";
 import type { ManifestFile, ProviderManifest } from "./types";
 import { validateManifest, validateManifestSet } from "./validate";
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
 const CONTRACTS_DIR = join(ROOT, "provider-contracts");
 const DOCS_ROOT = join(ROOT, "docs/providers");
+const RUNTIME_TABLE_PATH = "backend-rs/bins/fake-rails-rs/src/contracts_data.rs";
+const RUNTIME_TABLE_ABSOLUTE = join(ROOT, RUNTIME_TABLE_PATH);
 
 const args = process.argv.slice(2);
 if (args.includes("--help") || args.includes("-h")) {
     console.log(`Usage: bun scripts/provider-contracts/build.ts [--check]
 
-  (no flag)  validate provider-contracts manifests and write docs/providers/**
-  --check    validate manifests and fail when generated docs differ from disk
+  (no flag)  validate provider-contracts manifests and write docs/providers/** + runtime table
+  --check    validate manifests and fail when generated docs or runtime table differ from disk
   --help     show this help`);
     process.exit(0);
 }
@@ -104,6 +108,24 @@ function loadManifestFiles(): { files: ManifestFile[]; issues: string[] } {
     return { files, issues };
 }
 
+/**
+ * Formats generated Rust with the workspace toolchain's rustfmt so `cargo fmt --check` and
+ * `--check` stay byte-for-byte deterministic.
+ */
+function formatRuntimeContracts(source: string): string {
+    const result = Bun.spawnSync(["rustfmt", "--edition", "2021"], {
+        stdin: Buffer.from(source, "utf8"),
+        stdout: "pipe",
+        stderr: "pipe",
+    });
+    if (result.exitCode !== 0) {
+        throw new Error(
+            `provider-contracts: rustfmt failed: ${result.stderr?.toString() ?? ""}`,
+        );
+    }
+    return result.stdout.toString();
+}
+
 function walkFiles(directory: string): string[] {
     if (!existsSync(directory)) return [];
     const output: string[] = [];
@@ -129,6 +151,12 @@ function main(): void {
         }
         const expected = renderAll(files.map((entry) => entry.manifest));
         const expectedPaths = new Set(expected.keys());
+        const runtimeTable = formatRuntimeContracts(
+            renderRuntimeContracts(files.map((entry) => entry.manifest)),
+        );
+        const runtimeDrift =
+            !existsSync(RUNTIME_TABLE_ABSOLUTE) ||
+            readFileSync(RUNTIME_TABLE_ABSOLUTE, "utf8") !== runtimeTable;
 
         const existing = walkFiles(DOCS_ROOT).map(toRepoPath);
         const existingSet = new Set(existing);
@@ -149,11 +177,12 @@ function main(): void {
         }
 
         if (CHECK) {
-            if (missing.length > 0 || stale.length > 0 || unexpected.length > 0) {
-                console.error("[provider-contracts] generated documentation is out of date:");
+            if (missing.length > 0 || stale.length > 0 || unexpected.length > 0 || runtimeDrift) {
+                console.error("[provider-contracts] generated output is out of date:");
                 for (const path of missing) console.error(`  missing:    ${path}`);
                 for (const path of stale) console.error(`  stale:      ${path}`);
                 for (const path of unexpected) console.error(`  unexpected: ${path}`);
+                if (runtimeDrift) console.error(`  stale:      ${RUNTIME_TABLE_PATH}`);
                 console.error("Run: bun scripts/provider-contracts/build.ts");
                 process.exit(1);
             }
@@ -193,11 +222,15 @@ function main(): void {
         for (const directory of [...directories].sort((left, right) => right.length - left.length)) {
             if (readdirSync(directory).length === 0) rmdirSync(directory);
         }
+        if (runtimeDrift) {
+            mkdirSync(dirname(RUNTIME_TABLE_ABSOLUTE), { recursive: true });
+            writeFileSync(RUNTIME_TABLE_ABSOLUTE, runtimeTable, "utf8");
+        }
         console.log(
             `[provider-contracts] validated ${files.length} manifests against ${descriptors.length} runtime descriptor(s) (${source}) and ${blueprints.length} blueprint gateway(s).`,
         );
         console.log(
-            `[provider-contracts] wrote ${written} of ${expected.size} generated files under docs/providers/ (${removed} stale file(s) removed).`,
+            `[provider-contracts] wrote ${written} of ${expected.size} generated files under docs/providers/ (${removed} stale file(s) removed)${runtimeDrift ? ` and updated ${RUNTIME_TABLE_PATH}` : ""}.`,
         );
         return;
     }

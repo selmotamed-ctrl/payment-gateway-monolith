@@ -15,6 +15,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::blob_store::{BlobHealthReport, BlobListEntry, BlobStore, BucketTier, StorageError};
+use crate::plane::ExecutionPlane;
 
 /// The largest blob the daemon may return: the 1 GiB `BACKUP_ARTIFACTS` maximum plus the pgos1
 /// frame overhead.
@@ -89,6 +90,8 @@ pub struct RemoteMtlsBlobStore {
     base_url: String,
     client: Client,
     timeout_ms: u64,
+    /// The vault plane this client is allowed to address (`/v1/planes/{plane}/...`).
+    plane: ExecutionPlane,
 }
 
 #[derive(Debug, Deserialize)]
@@ -110,7 +113,7 @@ impl RemoteMtlsBlobStore {
     /// be `https://` with the three TLS paths, mirroring the `createBlobStore` production guard in
     /// `core-back/lib/objectStorageSdk/blobStore.ts`.
     pub fn new(base_url: &str, tls: RemoteTlsConfig) -> Result<Self, StorageError> {
-        Self::build(base_url, tls, false)
+        Self::build(base_url, tls, false, ExecutionPlane::from_env())
     }
 
     /// Explicit opt-in for a plaintext daemon on a non-loopback host (an isolated test deployment
@@ -119,13 +122,32 @@ impl RemoteMtlsBlobStore {
         base_url: &str,
         tls: RemoteTlsConfig,
     ) -> Result<Self, StorageError> {
-        Self::build(base_url, tls, true)
+        Self::build(base_url, tls, true, ExecutionPlane::from_env())
+    }
+
+    /// Connect a plane-scoped client. Every blob/list/trash request targets
+    /// `/v1/planes/{PLANE}/...`; the daemon's ACL must allow the client identity for that plane.
+    pub fn new_for_plane(
+        base_url: &str,
+        tls: RemoteTlsConfig,
+        plane: ExecutionPlane,
+    ) -> Result<Self, StorageError> {
+        Self::build(base_url, tls, false, plane)
+    }
+
+    pub fn new_for_plane_with_insecure_http(
+        base_url: &str,
+        tls: RemoteTlsConfig,
+        plane: ExecutionPlane,
+    ) -> Result<Self, StorageError> {
+        Self::build(base_url, tls, true, plane)
     }
 
     fn build(
         base_url: &str,
         tls: RemoteTlsConfig,
         allow_insecure_http: bool,
+        plane: ExecutionPlane,
     ) -> Result<Self, StorageError> {
         let parsed = reqwest::Url::parse(base_url).map_err(|error| {
             StorageError::Io(std::io::Error::new(
@@ -183,11 +205,23 @@ impl RemoteMtlsBlobStore {
             base_url: base_url.trim_end_matches('/').to_owned(),
             client,
             timeout_ms,
+            plane,
         })
     }
 
-    fn url(&self, suffix: &str) -> String {
-        format!("{}{}", self.base_url, suffix)
+    /// Plane-scoped data API URL (`/v1/planes/{PLANE}{suffix}` where suffix starts with `/blobs/...`).
+    fn plane_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/v1/planes/{}{}",
+            self.base_url,
+            self.plane.as_str(),
+            suffix
+        )
+    }
+
+    #[must_use]
+    pub fn plane(&self) -> ExecutionPlane {
+        self.plane
     }
 }
 
@@ -249,8 +283,8 @@ impl BlobStore for RemoteMtlsBlobStore {
         let sha = hex::encode(digest);
         let response = self
             .client
-            .put(self.url(&format!(
-                "/v1/blobs/{}/{}",
+            .put(self.plane_url(&format!(
+                "/blobs/{}/{}",
                 bucket.as_str(),
                 encode_path(&safe)
             )))
@@ -278,8 +312,8 @@ impl BlobStore for RemoteMtlsBlobStore {
         let safe = crate::blob_store::sanitize_rel_path(rel_path)?;
         let response = self
             .client
-            .get(self.url(&format!(
-                "/v1/blobs/{}/{}",
+            .get(self.plane_url(&format!(
+                "/blobs/{}/{}",
                 bucket.as_str(),
                 encode_path(&safe)
             )))
@@ -302,8 +336,8 @@ impl BlobStore for RemoteMtlsBlobStore {
         let safe = crate::blob_store::sanitize_rel_path(rel_path)?;
         let response = self
             .client
-            .head(self.url(&format!(
-                "/v1/blobs/{}/{}",
+            .head(self.plane_url(&format!(
+                "/blobs/{}/{}",
                 bucket.as_str(),
                 encode_path(&safe)
             )))
@@ -338,8 +372,8 @@ impl BlobStore for RemoteMtlsBlobStore {
         let safe = crate::blob_store::sanitize_rel_path(rel_path)?;
         let response = self
             .client
-            .post(self.url(&format!(
-                "/v1/trash/{}/{}",
+            .post(self.plane_url(&format!(
+                "/trash/{}/{}",
                 bucket.as_str(),
                 encode_path(&safe)
             )))
@@ -359,7 +393,7 @@ impl BlobStore for RemoteMtlsBlobStore {
     async fn purge_trash_older_than(&self, cutoff_date_iso: &str) -> Result<u64, StorageError> {
         let response = self
             .client
-            .post(self.url("/v1/purge-trash"))
+            .post(self.plane_url("/purge-trash"))
             .json(&serde_json::json!({ "cutoffDateIso": cutoff_date_iso }))
             .send()
             .await
@@ -381,7 +415,7 @@ impl BlobStore for RemoteMtlsBlobStore {
         bucket: BucketTier,
         prefix: &str,
     ) -> Result<Vec<BlobListEntry>, StorageError> {
-        let mut url = self.url(&format!("/v1/list/{}", bucket.as_str()));
+        let mut url = self.plane_url(&format!("/list/{}", bucket.as_str()));
         if !prefix.is_empty() {
             url.push_str("?prefix=");
             url.push_str(&encode_segment(prefix));
@@ -417,7 +451,7 @@ impl BlobStore for RemoteMtlsBlobStore {
         let result = async {
             let response = self
                 .client
-                .get(self.url("/v1/health"))
+                .get(self.plane_url("/health"))
                 .send()
                 .await
                 .map_err(|error| error.to_string())?;
@@ -469,6 +503,36 @@ impl RemoteMtlsBlobStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plane_clients_target_the_plane_prefixed_api() {
+        let tls = RemoteTlsConfig::default();
+        let live = RemoteMtlsBlobStore::new_for_plane(
+            "http://127.0.0.1:4095",
+            tls.clone(),
+            ExecutionPlane::Live,
+        )
+        .expect("live");
+        let sandbox = RemoteMtlsBlobStore::new_for_plane_with_insecure_http(
+            "http://127.0.0.1:4095",
+            tls,
+            ExecutionPlane::Sandbox,
+        )
+        .expect("sandbox");
+        assert_eq!(live.plane(), ExecutionPlane::Live);
+        assert_eq!(
+            live.plane_url("/blobs/HOT/a.bin"),
+            "http://127.0.0.1:4095/v1/planes/LIVE/blobs/HOT/a.bin"
+        );
+        assert_eq!(
+            sandbox.plane_url("/purge-trash"),
+            "http://127.0.0.1:4095/v1/planes/SANDBOX/purge-trash"
+        );
+        assert_eq!(
+            sandbox.plane_url("/health"),
+            "http://127.0.0.1:4095/v1/planes/SANDBOX/health"
+        );
+    }
 
     #[test]
     fn encodes_paths_without_losing_segments() {

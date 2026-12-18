@@ -261,14 +261,18 @@ const SandboxAccountsPage = dc(() => {
             </StateView>
             <SlideOverDrawer modelValue={drawerOpen.value} onUpdate:modelValue={(value: boolean) => (drawerOpen.value = value)} title={selected.value?.holder_name ?? t("Test account")} subtitle={selected.value?.identifier ?? ""}>
                 {selected.value ? <div class="d-flex flex-column ga-4">
-                    <PgProviderBadge
-                        providerSource={selected.value.providerSource ?? "EMULATED_FAKE_RAILS"}
-                        providerEnvironment={selected.value.providerEnvironment ?? "EMULATOR"}
-                        executionPlane={selected.value.executionPlane ?? "SANDBOX"}
-                        showEnvironment={true}
-                        showPlane={true}
-                        size="sm"
-                    />
+                    {selected.value.providerSource || selected.value.providerEnvironment ? (
+                        <PgProviderBadge
+                            providerSource={selected.value.providerSource}
+                            providerEnvironment={selected.value.providerEnvironment}
+                            executionPlane={selected.value.executionPlane ?? "SANDBOX"}
+                            showEnvironment={true}
+                            showPlane={true}
+                            size="sm"
+                        />
+                    ) : (
+                        <span class="text-caption text-medium-emphasis">—</span>
+                    )}
                     <DescriptionList columns={2} items={[
                         { label: t("Account ID"), value: <MonoRef value={selected.value.id} /> },
                         { label: t("Scope"), value: selected.value.merchant_id ? t("Merchant copy") : t("Shared preset · read-only") },

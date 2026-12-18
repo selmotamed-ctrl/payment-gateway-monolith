@@ -3,8 +3,8 @@ id: core.search
 title: Global Search
 status: partial
 confidence: high
-last_verified: 2026-12-12
-verified_against: v5-search-short-term-2026-12-12
+last_verified: 2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/crates/pg-search/src/**
   - backend-rs/bins/core-rs/src/routes/search.rs
@@ -28,6 +28,8 @@ gaps:
   - Several operator-relevant columns are absent from provider WHERE clauses (audit request id/client IP, attempt link key, merchant support fields).
   - The palette sends only query and limit; the All/Records/Pages/Guide tabs are client-side.
   - There is no deep-search concurrent-load benchmark; the 2026-12-12 V5 check measured single-client latency on a 520,000-attempt disposable database.
+  - Search results now carry provider identity metadata (provider source/environment/family/provenance) on payment attempts, gateways, routes and credential sets, and `providerFamily` is searchable for gateways/attempts; provider source/environment are displayed as subtitle/meta rather than a dedicated provider filter.
+  - Schema 53 / 82 migrations adds object-storage plane isolation (migration 81) and crypto-profile tolerance (migration 82); search queries/route inventory remain at 672 routes and targeted provider tests pass on scratch PostgreSQL; the integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored).
 ---
 
 # Global Search
@@ -168,6 +170,7 @@ Examples:
 - `approval` searches subject type/id and related references.
 - `gateway`, `credential_set`, `rail` and `route` search codes/names/operator, with nested rail/gateway names for routes.
 - `user` searches id, email, phone and phone variants.
+- `provider_source`/`provider_environment` are selected and shown in subtitles/meta for payment attempts, gateways, routes and credential sets (with `provider_family` searchable on gateways); a provider-identity filter is not yet a first-class search facet.
 - `audit_log` reads the core `audit_log` table through the main pool.
 
 ### 3.7 Core route and BFF
@@ -361,6 +364,7 @@ Relevant test files:
 - `backend-rs/bins/core-rs/src/routes/search/tests.rs` — DB-gated provider/authority/route tests (skips when PostgreSQL is unreachable) and the request-contract unit tests.
 - `tests/unit/global-search.test.ts` — client target registry, local commands, recent-query storage, highlighting, access filtering.
 - `tests/e2e/admin/global-search.spec.ts` — app-bar trigger vs drawer guide search, `Ctrl+K` on every route (including the guide), `Ctrl+Shift+K` for the guide palette, debounce, Enter-to-open, one-character behaviour, mocked API.
+- 2026-12-17 campaign (audit closure): provider identity metadata added to search results (provider-fact catalog extension); `core-rs` search route/provider tests, root unit tests (62 files / 681 pass) and mocked Playwright (admin+merchant+checkout 176 pass / 11 live skips) passed; integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored). No scale benchmark was rerun.
 
 Commands:
 
@@ -416,3 +420,7 @@ The `pg-search` suite is pure. The core route suite needs PostgreSQL 18 and skip
 - The `arabic_fts_search` flag is read once per search request (was once per provider, up to 21
   flag queries); the payment-attempt fallback uses a `MATERIALIZED` GIN CTE for rare terms and a
   per-merchant covering-index `LATERAL` for merchant names (see the provider section).
+
+## 2026-12-17 audit remediation
+
+Search providers for payment attempts, gateways, routes and credential sets now select and expose the provider identity columns (`provider_source`, `provider_environment`, `provider_family`, `provenance`) in result subtitles and `meta` (`providerSource`/`providerEnvironment`/`providerFamily`/`provenance`); gateway `provider_family` is part of the text predicates. This accompanies the Fake Rails/Sandbox redesign provider-identity rollout; legacy rows show no badge rather than a guessed class.

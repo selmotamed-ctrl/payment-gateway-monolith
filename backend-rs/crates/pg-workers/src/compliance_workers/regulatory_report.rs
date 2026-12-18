@@ -477,6 +477,7 @@ impl RegulatoryReportWorker {
         let value: Option<Value> = sqlx::query_scalar(
             "SELECT value_json FROM platform_settings
               WHERE key = 'calendar.holidays' AND scope = 'PLATFORM' AND effective_from <= now()
+                AND (effective_to IS NULL OR effective_to > now())
               ORDER BY version DESC LIMIT 1",
         )
         .fetch_optional(&self.pool)

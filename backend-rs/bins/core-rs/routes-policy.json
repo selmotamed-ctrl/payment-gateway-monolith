@@ -2237,6 +2237,23 @@
     "tsOrigin": "evolution:jwks"
   },
   {
+    "method": "POST",
+    "path": "/internal/auth/introspect",
+    "channel": "internal",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 16384
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:introspect"
+  },
+  {
     "method": "GET",
     "path": "/internal/merchant/events",
     "channel": "merchant",
@@ -4902,7 +4919,10 @@
     "path": "/internal/admin/approvals/:id/withdraw",
     "channel": "admin",
     "authn": "session",
-    "authorities": [],
+    "authorities": [
+      "approval:write",
+      "approval:check"
+    ],
     "merchantScope": "not_applicable",
     "mfa": "not_required",
     "makerChecker": null,
@@ -6939,6 +6959,25 @@
     },
     "audit": "none",
     "tsOrigin": "core-back/api/internal/academy.ts:192"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/provider-policy",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:read",
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "Fake Rails/Sandbox redesign: effective provider policy context"
   },
   {
     "method": "GET",

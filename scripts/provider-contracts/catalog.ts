@@ -2,196 +2,13 @@
  * Runtime descriptor + production blueprint readers used to prove manifest coverage.
  *
  * The Fake Rails descriptor catalogue lives in `fake-rails-rs/src/chaos.rs` (consumed by
- * `rails.rs`). The tooling extracts it when present and falls back to the committed 20-family
- * catalogue if the Rust source is being refactored. Either way a manifest is required for every
- * descriptor family.
+ * `rails.rs`). The tooling parses that runtime table fail-closed (missing or malformed entries
+ * throw) and requires a manifest for every descriptor family.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BlueprintGatewayCoverage, RuntimeDescriptor } from "./types";
 
-export const FALLBACK_DESCRIPTORS: RuntimeDescriptor[] = [
-    {
-        railCode: "edfali",
-        gatewayCode: "edfali",
-        name: "Edfali",
-        collectionModes: ["OTP_PULL"],
-        aliases: ["edfali"],
-        defaultOtp: "1234",
-        otpLength: 4,
-    },
-    {
-        railCode: "sadad",
-        gatewayCode: "sadad",
-        name: "Sadad",
-        collectionModes: ["OTP_PULL"],
-        aliases: ["sadad"],
-        defaultOtp: "123456",
-        otpLength: 6,
-    },
-    {
-        railCode: "mobicash",
-        gatewayCode: "mobicash",
-        name: "MobiCash",
-        collectionModes: ["OTP_PULL", "QR_DISPLAY"],
-        aliases: ["mobicash"],
-        defaultOtp: "123456",
-        otpLength: 6,
-    },
-    {
-        railCode: "moamalat",
-        gatewayCode: "moamalat",
-        name: "Moamalat NPG",
-        collectionModes: ["EMBEDDED", "REDIRECT"],
-        aliases: ["moamalat", "moamalat_card"],
-        defaultOtp: "123456",
-        otpLength: 6,
-    },
-    {
-        railCode: "ly_pay",
-        gatewayCode: "cbl_lypay",
-        name: "CBL LYPay",
-        collectionModes: ["QR_DISPLAY", "PUSH_APPROVAL"],
-        aliases: ["ly_pay", "lypay", "cbl_lypay"],
-        defaultOtp: "123456",
-        otpLength: 6,
-    },
-    {
-        railCode: "onepay",
-        gatewayCode: "onepay",
-        name: "OnePay",
-        collectionModes: ["QR_DISPLAY", "PAY_CODE", "OTP_PULL"],
-        aliases: ["onepay"],
-        defaultOtp: "123456",
-        otpLength: 6,
-    },
-    {
-        railCode: "tlync",
-        gatewayCode: "tlync",
-        name: "Tadawul T-LYNC",
-        collectionModes: ["REDIRECT"],
-        aliases: ["tlync"],
-        defaultOtp: "123456",
-        otpLength: 6,
-    },
-    {
-        railCode: "mypay",
-        gatewayCode: "mypay",
-        name: "MyPay",
-        collectionModes: ["REDIRECT"],
-        aliases: ["mypay"],
-        defaultOtp: "123456",
-        otpLength: 6,
-    },
-    {
-        railCode: "dpay",
-        gatewayCode: "dpay",
-        name: "DPay",
-        collectionModes: ["REDIRECT", "OTP_PULL", "EMBEDDED"],
-        aliases: ["dpay"],
-        defaultOtp: "123456",
-        otpLength: 6,
-    },
-    {
-        railCode: "plutu",
-        gatewayCode: "plutu",
-        name: "Plutu",
-        collectionModes: ["OTP_PULL", "REDIRECT"],
-        aliases: ["plutu"],
-        defaultOtp: "123456",
-        otpLength: 6,
-    },
-    {
-        railCode: "yussor_pay",
-        gatewayCode: "yussor",
-        name: "Yussor Pay",
-        collectionModes: ["HYBRID", "OTP_PULL", "QR_DISPLAY", "PAY_CODE"],
-        aliases: ["yussor_pay", "yussor"],
-        defaultOtp: "123456",
-        otpLength: 6,
-    },
-    {
-        railCode: "sahara_pay",
-        gatewayCode: "sahara",
-        name: "Sahara Pay",
-        collectionModes: ["HYBRID", "OTP_PULL", "QR_DISPLAY", "PAY_CODE"],
-        aliases: ["sahara_pay", "sahara"],
-        defaultOtp: "123456",
-        otpLength: 6,
-    },
-    {
-        railCode: "masrefy_pay",
-        gatewayCode: "masrefy",
-        name: "Masrefy Pay",
-        collectionModes: ["HYBRID", "OTP_PULL", "QR_DISPLAY", "PAY_CODE"],
-        aliases: ["masrefy_pay", "masrefy"],
-        defaultOtp: "123456",
-        otpLength: 6,
-    },
-    {
-        railCode: "hawelli",
-        gatewayCode: "hawelli",
-        name: "Hawelli",
-        collectionModes: ["PUSH_APPROVAL", "QR_DISPLAY", "OTP_PULL", "DEEP_LINK"],
-        aliases: ["hawelli"],
-        defaultOtp: "123456",
-        otpLength: 6,
-    },
-    {
-        railCode: "gpay_libya",
-        gatewayCode: "gpay_libya",
-        name: "GPay Libya",
-        collectionModes: ["PUSH_APPROVAL", "QR_DISPLAY", "OTP_PULL", "DEEP_LINK"],
-        aliases: ["gpay_libya", "gpay"],
-        defaultOtp: "123456",
-        otpLength: 6,
-    },
-    {
-        railCode: "numo_pay",
-        gatewayCode: "numo_pay",
-        name: "Numo Pay",
-        collectionModes: ["PUSH_APPROVAL", "QR_DISPLAY", "OTP_PULL", "DEEP_LINK"],
-        aliases: ["numo_pay", "numo"],
-        defaultOtp: "123456",
-        otpLength: 6,
-    },
-    {
-        railCode: "libyana",
-        gatewayCode: "libyana",
-        name: "Libyana",
-        collectionModes: ["PUSH_APPROVAL", "QR_DISPLAY", "OTP_PULL", "DEEP_LINK"],
-        aliases: ["libyana"],
-        defaultOtp: "123456",
-        otpLength: 6,
-    },
-    {
-        railCode: "mpgs",
-        gatewayCode: "mpgs",
-        name: "MPGS (Visa/Mastercard)",
-        collectionModes: ["EMBEDDED", "REDIRECT"],
-        aliases: ["mpgs"],
-        defaultOtp: "123456",
-        otpLength: 6,
-    },
-    {
-        railCode: "evopay",
-        gatewayCode: "evo_pay",
-        name: "Evo Pay",
-        collectionModes: ["QR_DISPLAY", "PUSH_APPROVAL"],
-        aliases: ["evopay", "evo_pay"],
-        defaultOtp: "123456",
-        otpLength: 6,
-    },
-    {
-        railCode: "neompay",
-        gatewayCode: "neompay",
-        name: "NeomPay",
-        collectionModes: ["HYBRID"],
-        aliases: ["neompay", "neompay_wallet"],
-        defaultOtp: "123456",
-        otpLength: 6,
-    },
-];
 
 const stringArray = (source: string, name: string): string[] => {
     const match = new RegExp(`${name}:\\s*&\\[([^\\]]*)\\]`).exec(source);
@@ -237,17 +54,21 @@ const extractBlocks = (source: string, opener: string, closer: string): string[]
  */
 export function loadRuntimeDescriptors(repoRoot: string): {
     descriptors: RuntimeDescriptor[];
-    source: "rust" | "fallback";
+    source: "rust";
 } {
     const path = join(repoRoot, "backend-rs/bins/fake-rails-rs/src/chaos.rs");
-    if (!existsSync(path)) return { descriptors: FALLBACK_DESCRIPTORS, source: "fallback" };
+    if (!existsSync(path)) {
+        throw new Error(`provider-contracts: runtime descriptor source missing at ${path}`);
+    }
     const source = readFileSync(path, "utf8");
     const staticStart = source.indexOf("pub static RAIL_DESCRIPTORS");
-    if (staticStart === -1) return { descriptors: FALLBACK_DESCRIPTORS, source: "fallback" };
+    if (staticStart === -1) {
+        throw new Error("provider-contracts: chaos.rs has no `pub static RAIL_DESCRIPTORS` table");
+    }
     const assignment = source.indexOf("=", staticStart);
     const arrayStart = source.indexOf("[", assignment);
     if (assignment === -1 || arrayStart === -1) {
-        return { descriptors: FALLBACK_DESCRIPTORS, source: "fallback" };
+        throw new Error("provider-contracts: RAIL_DESCRIPTORS table could not be parsed");
     }
     // Locate the matching closing bracket for the descriptor array.
     let depth = 0;
@@ -262,7 +83,9 @@ export function loadRuntimeDescriptors(repoRoot: string): {
             }
         }
     }
-    if (arrayEnd === -1) return { descriptors: FALLBACK_DESCRIPTORS, source: "fallback" };
+    if (arrayEnd === -1) {
+        throw new Error("provider-contracts: RAIL_DESCRIPTORS array is unterminated");
+    }
     const block = source.slice(arrayStart, arrayEnd + 1);
     const descriptors: RuntimeDescriptor[] = [];
     for (const entry of extractBlocks(block, "RailDescriptor", "}")) {
@@ -273,7 +96,9 @@ export function loadRuntimeDescriptors(repoRoot: string): {
         const otpLength = Number(/otp_length:\s*(\d+)/.exec(entry)?.[1] ?? 0);
         const collectionModes = stringArray(entry, "collection_modes");
         const aliases = stringArray(entry, "aliases");
-        if (!railCode || !gatewayCode || !name) continue;
+        if (!railCode || !gatewayCode || !name) {
+            throw new Error("provider-contracts: malformed RailDescriptor entry in chaos.rs");
+        }
         descriptors.push({
             railCode,
             gatewayCode,
@@ -285,7 +110,7 @@ export function loadRuntimeDescriptors(repoRoot: string): {
         });
     }
     if (descriptors.length === 0) {
-        return { descriptors: FALLBACK_DESCRIPTORS, source: "fallback" };
+        throw new Error("provider-contracts: RAIL_DESCRIPTORS is empty");
     }
     return { descriptors, source: "rust" };
 }

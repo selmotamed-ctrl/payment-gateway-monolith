@@ -721,8 +721,8 @@ fn mounted_routes_and_authorities_match_typescript() {
     let routes = super::routes();
     assert_eq!(
         routes.len(),
-        24,
-        "P4-T04 chunk mounts 23 GET routes + F3 gateway wire logs"
+        25,
+        "P4-T04 chunk mounts 23 GET routes + F3 gateway wire logs + provider policy"
     );
     for route in &routes {
         assert_eq!(route.policy.method, "GET");
@@ -733,6 +733,11 @@ fn mounted_routes_and_authorities_match_typescript() {
         assert!(matches!(route.handler, crate::routes::Handler::Custom(_)));
     }
     let expected = [
+        (
+            "/internal/admin/provider-policy",
+            vec!["gateway:read", "gateway:write"],
+            "Fake Rails/Sandbox redesign: effective provider policy context",
+        ),
         (
             "/internal/admin/gateways",
             vec!["gateway:read"],
@@ -1628,12 +1633,29 @@ async fn routes_list_detail_and_health_reads() {
     let direct: Vec<(String, i64)> = sqlx::query_as(
         "SELECT effective, count(*)::bigint FROM (
             SELECT CASE
-                WHEN health_override_state IS NOT NULL
-                     AND (health_override_expires_at IS NULL OR health_override_expires_at > now())
-                    THEN health_override_state::text
-                ELSE health_computed_state::text
+                WHEN COALESCE(g.status::text, 'LIVE') <> 'LIVE' THEN 'OPEN_BREAKER'
+                WHEN gw_eff = 'OPEN_BREAKER' OR r_eff = 'OPEN_BREAKER' THEN 'OPEN_BREAKER'
+                WHEN gw_eff = 'DEGRADED' OR r_eff = 'DEGRADED' THEN 'DEGRADED'
+                ELSE 'HEALTHY'
             END AS effective
-              FROM rail_routes
+              FROM rail_routes rr
+              LEFT JOIN gateways g ON g.id = rr.gateway_id
+              CROSS JOIN LATERAL (
+                SELECT CASE
+                    WHEN g.health_override_state IS NOT NULL
+                         AND (g.health_override_expires_at IS NULL OR g.health_override_expires_at > now())
+                        THEN g.health_override_state::text
+                    ELSE COALESCE(g.health_computed_state, g.health_state)::text
+                END AS gw_eff
+              ) gw
+              CROSS JOIN LATERAL (
+                SELECT CASE
+                    WHEN rr.health_override_state IS NOT NULL
+                         AND (rr.health_override_expires_at IS NULL OR rr.health_override_expires_at > now())
+                        THEN rr.health_override_state::text
+                    ELSE COALESCE(rr.health_computed_state, rr.health_state)::text
+                END AS r_eff
+              ) r
         ) rows GROUP BY effective",
     )
     .fetch_all(&state.pools.main)

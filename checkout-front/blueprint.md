@@ -136,7 +136,9 @@ On `SUCCEEDED` the phase becomes `RECEIPT`, the stream closes and the page shows
 
 ### 3.12 Sandbox inspector
 
-On an `sbx_` link the payer page renders `SandboxCheckoutInspector` only when the server grants the capability (`sandboxInspectorEnabled`/enabled inspector payload) and the provider is not `OFFICIAL_PROVIDER`; explicit server denials hide it even on `sbx_` links, and official-sandbox providers never receive emulator-specific tools. The summary now carries explicit `executionPlane`, `provider` (`providerSource`/`providerEnvironment`), `testMode` and `sandboxInspectorEnabled`; the page shows a `PgProviderBadge` and a localized test-mode notice from those fields (never inferred from names/URLs; legacy `env`/`sbx_` fallback only when capability fields are absent). `checkout-front/index.html` now loads `/runtime-config.js` before the app. The inspector still provides Fake Rails test-account picker/auto-fill, balances/holds/limits, PIN/CVV/expiry, freeze/drain/set-exact controls, live OTP/auto-confirm and push/QR approve/decline/variance/duplicate/tampered-webhook simulation; all new copy has EN/AR entries.
+On an `sbx_` link the payer page renders `SandboxCheckoutInspector` only when the server grants the capability (`sandboxInspectorEnabled`/enabled inspector payload) and the provider is not `OFFICIAL_PROVIDER`; explicit server denials hide it even on `sbx_` links, and official-sandbox providers never receive emulator-specific tools. The summary now carries explicit `executionPlane`, `provider` (`providerSource`/`providerEnvironment`), `testMode` and `sandboxInspectorEnabled` (per-rail provider fields on `visibleRails`); the page shows a `PgProviderBadge` and a localized test-mode notice from those fields (never inferred from names/URLs; legacy `env`/`sbx_` fallback only when capability fields are absent). `checkout-front/index.html` loads `/runtime-config.js` before the app. The inspector still provides Fake Rails test-account picker/auto-fill, balances/holds/limits, PIN/CVV/expiry, freeze/drain/set-exact controls, live OTP/auto-confirm and push/QR approve/decline/variance/duplicate/tampered-webhook simulation; an account creation must carry a real `gatewayCode`/plane-validated rail (not a fallback rail) and all new copy has EN/AR entries.
+
+The 2026-12-17 audit closure hardened edge pairing: `checkout-edge` relays inbound webhooks and status/return only on the appropriate plane, retries a `404 PAYMENT_ATTEMPT_NOT_FOUND` return against the Sandbox pool when the link is `sbx_`, and preserves provider/test-mode metadata in pay-summary DTOs. Core channel inbound binding validates the channel gateway/version/route/provider snapshot, credential-set ownership and IPv4/IPv6 allowlists; only server-verified channel evidence can move an attempt.
 
 ## 4. Contracts and invariants
 
@@ -185,14 +187,15 @@ Partial: `SUMMARY` is unused as a visible state; embedded providers not on the a
 
 ## 8. Verification and tests
 
-- `tests/e2e/checkout/pay.spec.ts` renders the payer surface, checks no horizontal overflow and asserts `#app` has no transform.
+- `tests/e2e/checkout/pay.spec.ts` renders the payer surface, checks no horizontal overflow and asserts `#app` has no transform; it also verifies Sandbox pay-summary provider badges/test-mode notice and the help drawer provider identity.
 - `tests/e2e/checkout/a11y.spec.ts` covers accessibility basics.
 - `tests/e2e/checkout/certificate-verify.spec.ts` covers the valid/expired/revoked/unknown certificate states.
+- `tests/e2e/checkout/payer-resilience.spec.ts` covers load/retry/resume and terminal-state handling.
 - `tests/e2e/exhaustive/exhaustive-checkout-surface.spec.ts` checks `/pay/test-key` across viewports/locales/themes.
-- `tests/unit/checkout-redirect.test.ts` covers allowlist/scheme/host matching; `frontend-security-checkout.test.ts` pins security rules.
-- `backend-rs/bins/checkout-edge/src/service.rs` and core checkout tests cover routing, status proxying and the return redirect.
+- `tests/unit/checkout-redirect.test.ts` covers allowlist/scheme/host matching; `frontend-security-checkout.test.ts` pins security/embed rules; `sandbox-provider-ui.test.ts` and `ci-content-playwright-gates.test.ts` pin provider-identity wiring and CI Playwright gates.
+- `backend-rs/bins/checkout-edge/src/service.rs`, `tests/core_internal_client.rs` and core checkout tests (`checkout/{service,inbound_writes}`) cover routing, plane-aware return/SSE, inbound correlation/credential/IP binding, policy/identity and status proxying.
 
-The Playwright suites need the preview stack; the unit/static tests do not.
+The Playwright suites need the preview stack; the unit/static tests do not. Audit-closure verification (2026-12-17): checkout-front type-check/build pass; mocked Playwright admin+merchant+checkout 176 passed / 11 live skips; root Vitest 62 files / 680 tests.
 
 ## 9. Source references
 
@@ -220,6 +223,7 @@ The Playwright suites need the preview stack; the unit/static tests do not.
 - 2026-11-03 — Initial canonical payer-flow part.
 
 - 2026-12-17: Runtime-config script, pay-summary provider/executionPlane/testMode/sandboxInspector capability fields, provider badge, localized test-mode notice and server-gated inspector (hidden for official providers/denials); EN/AR copy added; the help drawer also shows provider identity and test-mode notice (Playwright `pay.spec.ts`), while the per-rail banner stays provider-agnostic.
+- 2026-12-17 (audit closure): Per-rail provider identity/capability metadata projected from server; checkout-edge plane-aware return (`sbx_` 404 fallback to Sandbox) and inbound relay; provider badge/test-mode notice retained in drawer/banner; checkout inspector/hosted security and error surfaces fixed; external official-provider live certification remains BLOCKED_EXTERNAL.
 
 ## Checkout Help Center
 
@@ -390,9 +394,10 @@ Known risks: "per-rail instructions" wording implies an authoring capability tha
 ## 8. Verification and tests
 
 - `backend-rs/bins/core-rs/src/routes/checkout/pay.rs` includes unit tests for the support projection (platform hidden, merchant shown, channels, FAQ, disabled → null).
-- `tests/e2e/checkout/pay.spec.ts` renders the payer surface, verifies the Sandbox pay summary provider badge/test-mode notice and opens the help drawer to assert the provider badge and localized test-mode notice; `tests/unit/sandbox-provider-ui.test.ts` guards the drawer wiring and shared `dc` factory.
+- `tests/e2e/checkout/pay.spec.ts` renders the payer surface, verifies the Sandbox pay summary provider badge/test-mode notice and opens the help drawer to assert the provider badge and localized test-mode notice; `tests/unit/sandbox-provider-ui.test.ts` guards the drawer wiring and shared `dc` factory; `tests/unit/ci-content-playwright-gates.test.ts` pins the CI Playwright/content gates.
 - `tests/e2e/checkout/a11y.spec.ts` covers accessibility basics.
 - `tests/e2e/exhaustive/exhaustive-checkout-surface.spec.ts` covers the surface across viewports/locales/themes.
+- Audit-closure verification (2026-12-17): `pay.spec.ts` 6/6, checkout-front type-check/build pass, mocked Playwright admin+merchant+checkout 176 passed / 11 live skips.
 
 The backend test needs PostgreSQL only when run with the DB suites; the Playwright suites need the preview stack. There is no dedicated unit test for the full support-disable hide matrix.
 
@@ -421,4 +426,5 @@ The backend test needs PostgreSQL only when run with the DB suites; the Playwrig
 
 - 2026-12-02 — Historical: Rust projection/seed paths, 14 rail guides, versioned admin config, hide matrix.
 - 2026-12-17 — Provider identity/testing-mode badges and server-gated Sandbox inspector live on the payer page; the help drawer also renders provider identity and test-mode copy (EN/AR) with Playwright/unit coverage; banner configuration and guide shape unchanged.
+- 2026-12-17 (audit closure) — Help drawer provider/test-mode projection verified against per-rail server fields, checkout i18n/error/embed-policy fixes, Sandbox inspector per-rail/provider capability gating; external official-provider live certification remains BLOCKED_EXTERNAL.
 - 2026-11-03 — Initial canonical checkout help part.

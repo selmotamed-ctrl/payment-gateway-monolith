@@ -50,6 +50,21 @@ export type RailDescriptor = {
     executionPlane?: string | null;
     providerIdentity?: Record<string, unknown> | null;
     provider?: Record<string, unknown> | null;
+    providerFamily?: string | null;
+    badgeKey?: string | null;
+    sandboxInspectorEnabled?: boolean | null;
+    routes?: Array<{
+        routeId?: string;
+        providerSource?: string | null;
+        providerEnvironment?: string | null;
+        providerFamily?: string | null;
+        executionPlane?: string | null;
+        badgeKey?: string | null;
+        provider?: Record<string, unknown> | null;
+        sandboxInspectorEnabled?: boolean | null;
+        gatewayCode?: string | null;
+        [key: string]: unknown;
+    }>;
 };
 
 export type SupportPlatformContact = {
@@ -142,7 +157,7 @@ export type PayLinkSummary = {
     providerIdentity?: Record<string, unknown> | null;
     provider?: Record<string, unknown> | null;
     testMode?: boolean | null;
-    testModeNotice?: string | null;
+    testModeNotice?: string | { key?: string; [key: string]: unknown } | null;
     sandboxInspectorEnabled?: boolean | null;
     testHelperEnabled?: boolean | null;
     sandboxInspector?: SandboxInspectorPayload | null;

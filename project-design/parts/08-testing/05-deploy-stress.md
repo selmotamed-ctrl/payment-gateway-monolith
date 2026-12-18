@@ -4,7 +4,7 @@ title: Deploy Stress Harness
 status: partial
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/bins/pgctl/src/stress
   - backend-rs/bins/pgctl/src/stress.rs
@@ -25,6 +25,7 @@ gaps:
   - It exercises one machine over SSH; separate-machine firewalls, latency and independent failures are the job of `pgctl lab` (`testing.multi-machine-matrix`).
   - Single-node service restarts are not zero-downtime; the harness measures and bounds the outage, it does not remove it. Only multi-node tiers are zero-downtime.
   - The historical TypeScript measurements in §4 are reference only; no equivalent Rust numbers are recorded.
+  - The 2026-12-17 audit-closure deploy/provider-policy workspace and deploy-crate tests pass on fresh PG18 + Redis (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored; `pg-deploy-config` 121, `pg-deploy-plan` 289 + 3, `pg-provider-policy` 7, `pgctl` 546 + 4), but no live stress-harness run with the Fake Rails PostgreSQL store and 20-family Sandbox seed is recorded.
 ---
 
 # Deploy Stress Harness

@@ -52,7 +52,11 @@ const parseOrigin = (url: unknown): string | null => {
 
 export const isAllowedEmbedUrl = (url: unknown, allowlist: ReadonlySet<string>): boolean => {
     const origin = parseOrigin(url);
-    return origin !== null && (allowlist.has(origin) || isLoopbackHttpOrigin(origin));
+    if (origin === null) return false;
+    if (allowlist.has(origin)) return true;
+    // Loopback HTTP is a local-development convenience only; production builds must not accept
+    // it implicitly (a server-provided origin must be listed explicitly in the allowlist).
+    return isNonProductionBuild() && isLoopbackHttpOrigin(origin);
 };
 
 /** Normalises a server-supplied `allowed_origins` list to exact https origins (invalid entries dropped). */
@@ -95,10 +99,12 @@ export const planEmbedScripts = (
         }
         const integrity = hashes[index];
         const hasIntegrity = typeof integrity === "string" && SRI_PATTERN.test(integrity.trim());
-        // SRI is mandatory for external https scripts. The loopback Fake Rails
-        // emulator serves a dynamic script that cannot carry a stable hash.
+        // SRI is mandatory for external https scripts. A loopback Fake Rails emulator may serve
+        // a dynamic script without a stable hash only in a non-production build (or when the
+        // server explicitly allow-listed that exact origin).
         const loopback = isLoopbackHttpOrigin(parseOrigin(url) ?? "");
-        if (!hasIntegrity && !loopback) {
+        const loopbackExempt = loopback && (isNonProductionBuild() || allowlist.has(parseOrigin(url) ?? ""));
+        if (!hasIntegrity && !loopbackExempt) {
             return;
         }
         plan.push({ url: url as string, integrity: hasIntegrity ? (integrity as string).trim() : "" });
@@ -191,7 +197,8 @@ export const createBridgeHandler = (opts: {
         const originAllowed =
             sameWindow ||
             (typeof event.origin === "string" &&
-                (allowed.has(event.origin) || isLoopbackHttpOrigin(event.origin)));
+                (allowed.has(event.origin) ||
+                    (isNonProductionBuild() && isLoopbackHttpOrigin(event.origin))));
         if ((!allowed.size && !sameWindow) || !originAllowed) {
             return;
         }

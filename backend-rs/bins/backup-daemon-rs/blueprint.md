@@ -48,7 +48,7 @@ A pid lock (`<catalog>/daemon.lock`) refuses a second daemon on the same state d
 | `wal-g` | the primary's host (reads `PGDATA`, peer auth as `postgres`) | `wal-g`, S3 |
 | `barman` | a dedicated backup host | `barman`, `barman-cloud-*`, S3 |
 
-`audit_db` is a dedicated physical backup when the audit cluster is separate, and a logical dump plus a signed manifest when it shares the primary's cluster. `target=all` expands to `postgres_core`, `audit_db` (when configured) and `redis` (when `REDIS_URL` is set); a missing audit database is skipped for `all` and an error for an explicit request. The log database is deliberately excluded (ADR-0005). The Sandbox database and Fake Rails SQLite are not logical backup targets; a physical `pg_basebackup` of a shared primary cluster still captures the Sandbox database, so restore drills/restores must treat Sandbox data as rebuildable and never promote it into Live.
+`audit_db` is a dedicated physical backup when the audit cluster is separate, and a logical dump plus a signed manifest when it shares the primary's cluster. `target=all` expands to `postgres_core`, `audit_db` (when configured) and `redis` (when `REDIS_URL` is set); a missing audit database is skipped for `all` and an error for an explicit request. The log database is deliberately excluded (ADR-0005). The Sandbox database and Fake Rails PostgreSQL store are not logical backup targets; a physical `pg_basebackup` of a shared primary cluster still captures the Sandbox database, so restore drills/restores must treat Sandbox data as rebuildable and never promote it into Live. Object storage is backed up independently per plane (`OBJECT_STORAGE_BACKUP_PLANES`).
 
 **pg-native full backup.** `pg_basebackup --format=tar --wal-method=stream --checkpoint=fast --manifest-checksums=SHA256` — verified with `pg_verifybackup --format=tar --no-parse-wal` — then `tar -> zstd -> AES-256-GCM` into every configured tier. A cluster with non-default tablespaces is refused before any backup is produced; a backup containing anything beyond `base.tar`, `pg_wal.tar` and `backup_manifest` is refused. A logical `pg_dump --format=custom --compress=zstd:6` of the core and audit databases is stored with every full backup and checked with `pg_restore --list`. Redis is dumped with `redis-cli --rdb`.
 
@@ -121,10 +121,10 @@ The scheduler enqueues through the shared queue. The catalog keeps runs, drills 
 2. Makes the data directory startable: a physical backup holds `PGDATA` only and Debian-style clusters keep `postgresql.conf`/`pg_hba.conf` outside it, so a minimal config sized from `pg_controldata` is generated.
 3. Appends recovery settings and forces archiving off (`archive_mode=off`, `archive_command=''`, no slot/standby names, `ssl=off`). Without this a promoted scratch cluster pushed timeline-2 WAL into the production archive.
 4. Starts on loopback, waits for recovery and promotion (up to `BACKUP_RECOVERY_TIMEOUT_MS`), and prints the server log tail on failure.
-5. Runs three checks: double-entry zero drift, sharded balance parity and the audit hash chain. When object storage is configured it compares the full restored ACTIVE object set with `object-storage/active-manifest.json` (missing/extra/changed fail) and decrypts a bounded sample. Core queries run as the primary user; audit queries run as the audit user.
+5. Runs three checks: double-entry zero drift, sharded balance parity and the audit hash chain. When object storage is configured it compares each plane's full restored ACTIVE object set with `object-storage/<plane>/active-manifest.json` (v2 manifest; missing/extra/changed or cross-plane metadata fail) and decrypts a bounded sample with that plane's escrowed keyring. Core queries run as the primary user; audit queries run as the audit user.
 6. Signs the report with HMAC-SHA256 and destroys the scratch cluster.
 
-The audit chain accepts the trigger's canonical JSON form or the application's stable JSON; `seq_no` must be gap-free so a deleted row is detected. In a shared cluster a missing audit database is restored from the newest logical dump into the same scratch cluster. Object blobs come from `OBJECT_STORAGE_ROOT_DIR` when the vault is local, or over mTLS with the client certificate. The drill seals the KEK keyring (per version and the legacy `kek-escrow.enc`) and tries every tier and the matching escrow for each sampled row.
+The audit chain accepts the trigger's canonical JSON form or the application's stable JSON; `seq_no` must be gap-free so a deleted row is detected. In a shared cluster a missing audit database is restored from the newest logical dump into the same scratch cluster. Object blobs come from `OBJECT_STORAGE_ROOT_DIR/<plane>` when the vault is local, or over mTLS with the client certificate. The drill seals per-plane KEK keyrings (`object-storage/<plane>/kek-escrow*.enc`) and tries every tier and matching escrow for each sampled row; `backup-daemon-rs restore-objects --plane <PLANE> --target-dir <dir>` restores one plane's verified objects from the repository without touching the other plane. Pre-schema-52 shared-vault layouts are not read by this plane-scoped drill.
 
 ### 3.7 Deployment wiring
 
@@ -194,14 +194,15 @@ An immediate drill after a fresh backup may fall before the default “now − 5
 - Continuous WAL by `pg_receivewal` and mTLS upload, idempotent ingest, never-overwrite, quarantine.
 - Per-role mTLS, job queue with idempotency, restart recovery and the single-instance lock.
 - Catalog mirror and recovery; scheduler; archive/stream lag health.
-- Restore drill with ledger/audit checks, object-storage active-set parity, KEK escrow and decryption.
+- Restore drill with ledger/audit checks, per-plane object-storage active-set parity/v2 manifests, KEK escrow, `restore-objects` and decryption; per-plane Sandbox backup guard (`BACKUP_SANDBOX_PG_*`).
 - S3 credentials as `LoadCredential`; managed MinIO provisioning.
 - WAL-G/Barman modes retained with pinned versions and their config/env paths.
 
 ### Partial
 
 - Only the pg-native engine has a real two-host run; WAL-G and Barman are unexercised live, and neither has a rendered database-side archive configuration yet.
-- Object-storage parity plus a dedicated vault host has unit coverage, not a live two-host drill.
+- Per-plane object-storage parity/escrow/restore is unit/integration tested, not on a live two-host drill; deploy issues per-plane KEK keyrings/client certs (backup daemon receives both distinct plane secrets), and pre-schema-52 shared-vault repositories are not read by the plane-scoped drill.
+- Sandbox/Fake Rails databases are rebuildable rather than logical backup targets; the shared physical primary still contains the Sandbox database.
 - The lab harness is manual.
 
 ### Missing / deferred
@@ -226,7 +227,7 @@ cargo test -p pg-deploy-plan backup_daemon
 cargo test -p pgctl --lib provision
 ```
 
-The daemon suite covers the HTTP contract and roles, queue/idempotency, restart recovery, catalog mirror, crypto envelope, WAL names/ingest, retention, pg-native build/verify/restore command construction including `WAL_FETCH_BIN`, the drill checks, S3 store and object-storage parity. `live-pg18-pitr`-style live tests run against a throwaway PostgreSQL when the required binaries exist; the two-host lab is manual (`LAB_B_*`, `pgctl lab`).
+The daemon suite covers the HTTP contract and roles, queue/idempotency, restart recovery, catalog mirror, crypto envelope, WAL names/ingest, retention, pg-native build/verify/restore command construction including `WAL_FETCH_BIN`, the drill checks, S3 store and per-plane object-storage manifest/escrow/decrypt parity (`object_storage_manifest_test.rs` 5 pass; lib suite 135 pass; config 16, drill 20). `live-pg18-pitr`-style live tests run against a throwaway PostgreSQL when the required binaries exist; the two-host lab is manual (`LAB_B_*`, `pgctl lab`). Integrated audit-closure verification (2026-12-17): `backup-daemon-rs` tests pass, `backup-daemon-rs` built in release workspace, `pg-objstore` 35+1 and `object-storage-daemon-rs` 18; workspace green on fresh PostgreSQL 18 + Redis.
 
 ## 9. Source references
 
@@ -258,3 +259,4 @@ The daemon suite covers the HTTP contract and roles, queue/idempotency, restart 
   preallocation is capped at 8 MiB. Envelope/AAD/tag bytes are unchanged.
 
 - 2026-12-17 — Documentation clarified backup/reset semantics for mandatory Sandbox/Fake Rails; no daemon backup-target change.
+- 2026-12-17 (audit closure) — D-27 per-plane object-storage backup: per-plane repository prefixes/blobs, v2 manifests (`object-storage/<plane>/active-manifest.json`, `executionPlane`), plane-separated escrow keys, `restore-objects` CLI and per-plane restore drills rejecting cross-plane metadata/envelopes; migration 81 plane columns/claim recovery applied; per-plane backup config/Sandbox guard wired. Residual: shared deploy vault client-certificate identity, pre-schema-52 repository layout not readable by plane-scoped drill, live two-host vault/backup drill unrecorded.

@@ -202,6 +202,32 @@ pub trait AuthStateStore: Send + Sync {
     /// `clear()`: wipes the process copy; intentionally a no-op for a shared store (TS does the
     /// same so a test reset cannot flush production Redis).
     async fn clear(&self) -> Result<(), AuthStateError>;
+
+    /// Optional arbitrary small value (used for plane-neutral auth-context snapshots on the
+    /// shared auth store). Stores that only support counters/flags return `false` from
+    /// [`AuthStateStore::supports_values`].
+    async fn set_value(
+        &self,
+        _key: &str,
+        _value: &str,
+        _ttl_ms: u64,
+    ) -> Result<(), AuthStateError> {
+        Err(AuthStateError::new(
+            "value storage is not supported by this auth state store",
+        ))
+    }
+
+    /// Read a value written by [`AuthStateStore::set_value`]. `Ok(None)` means absent/expired.
+    async fn get_value(&self, _key: &str) -> Result<Option<String>, AuthStateError> {
+        Err(AuthStateError::new(
+            "value storage is not supported by this auth state store",
+        ))
+    }
+
+    /// Whether this store supports [`AuthStateStore::set_value`]/[`AuthStateStore::get_value`].
+    fn supports_values(&self) -> bool {
+        false
+    }
 }
 
 /// The clock of a [`MemoryAuthStateStore`], injectable for deterministic expiry tests.
@@ -312,6 +338,23 @@ pub trait RedisAuthCommands: Send + Sync {
     async fn pttl(&self, key: &str) -> Result<i64, AuthStateError>;
     /// `DEL <keys...>`.
     async fn del(&self, keys: &[String]) -> Result<(), AuthStateError>;
+    /// `SET <key> <value> PX <ttlMs>`.
+    async fn set_value(
+        &self,
+        _key: &str,
+        _value: &str,
+        _ttl_ms: u64,
+    ) -> Result<(), AuthStateError> {
+        Err(AuthStateError::new(
+            "value storage is not supported by this Redis command surface",
+        ))
+    }
+    /// `GET <key>`.
+    async fn get_value(&self, _key: &str) -> Result<Option<String>, AuthStateError> {
+        Err(AuthStateError::new(
+            "value storage is not supported by this Redis command surface",
+        ))
+    }
 }
 
 #[async_trait]
@@ -368,6 +411,29 @@ impl RedisAuthCommands for ConnectionManager {
             .map_err(|error| AuthStateError::new(error.to_string()))?;
         Ok(())
     }
+
+    async fn set_value(&self, key: &str, value: &str, ttl_ms: u64) -> Result<(), AuthStateError> {
+        let mut connection = self.clone();
+        let millis = i64::try_from(bounded_ttl_ms(ttl_ms)).unwrap_or(i64::MAX);
+        let _: () = redis::cmd("SET")
+            .arg(key)
+            .arg(value)
+            .arg("PX")
+            .arg(millis)
+            .query_async(&mut connection)
+            .await
+            .map_err(|error| AuthStateError::new(error.to_string()))?;
+        Ok(())
+    }
+
+    async fn get_value(&self, key: &str) -> Result<Option<String>, AuthStateError> {
+        let mut connection = self.clone();
+        redis::cmd("GET")
+            .arg(key)
+            .query_async(&mut connection)
+            .await
+            .map_err(|error| AuthStateError::new(error.to_string()))
+    }
 }
 
 /// The shared store (`RedisAuthStateStore` in `core-back/lib/auth/sharedState.ts`).
@@ -423,6 +489,18 @@ impl AuthStateStore for RedisAuthStateStore {
     async fn clear(&self) -> Result<(), AuthStateError> {
         // Intentionally a no-op: only the memory store is wiped by tests (TS does the same).
         Ok(())
+    }
+
+    async fn set_value(&self, key: &str, value: &str, ttl_ms: u64) -> Result<(), AuthStateError> {
+        self.commands.set_value(key, value, ttl_ms).await
+    }
+
+    async fn get_value(&self, key: &str) -> Result<Option<String>, AuthStateError> {
+        self.commands.get_value(key).await
+    }
+
+    fn supports_values(&self) -> bool {
+        true
     }
 }
 

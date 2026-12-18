@@ -133,6 +133,37 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
     ("FAKE_RAILS_ENABLED", "services.fake_rails.enabled"),
     ("FAKE_RAILS_BACK_PORT", "services.fake_rails.port"),
     ("FAKE_RAILS_NGINX_PORT", "services.fake_rails.nginx_port"),
+    ("FAKE_RAILS_STORE", "services.fake_rails.store_mode"),
+    ("FAKE_RAILS_DB_NAME", "services.fake_rails.database_name"),
+    ("FAKE_RAILS_DB_USER", "services.fake_rails.database_user"),
+    ("FAKE_RAILS_DB_HOST", "services.fake_rails.database_host"),
+    ("FAKE_RAILS_DB_PORT", "services.fake_rails.database_port"),
+    (
+        "FAKE_RAILS_DB_POOL_SIZE",
+        "services.fake_rails.database_pool_size",
+    ),
+    (
+        "FAKE_RAILS_REQUIRE_PROVIDER_AUTH",
+        "services.fake_rails.require_provider_auth",
+    ),
+    (
+        "FAKE_RAILS_SSL_CERT_PATH",
+        "services.fake_rails.ssl_cert_path",
+    ),
+    (
+        "FAKE_RAILS_SSL_KEY_PATH",
+        "services.fake_rails.ssl_key_path",
+    ),
+    ("FAKE_RAILS_DATABASE_URL", "secret:fake_rails_database_url"),
+    ("FAKE_RAILS_DB_PASSWORD", "secret:fake_rails_password"),
+    (
+        "FAKE_RAILS_PROVIDER_API_KEY",
+        "secret:fake_rails_provider_api_key",
+    ),
+    (
+        "FAKE_RAILS_PROVIDER_API_SECRET",
+        "secret:fake_rails_provider_api_secret",
+    ),
     (
         "FAKE_RAILS_ALLOW_IN_PRODUCTION",
         "services.fake_rails.allow_in_production",
@@ -546,6 +577,11 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
     ("PG_REPLICATION_PASSWORD", "database.replication_password"),
     ("REDIS_PASSWORD", "redis.password"),
     ("OBJECT_STORAGE_KEK_KEYRING", "object_storage.kek"),
+    ("OBJECT_STORAGE_LIVE_KEK_KEYRING", "object_storage.live_kek"),
+    (
+        "OBJECT_STORAGE_SANDBOX_KEK_KEYRING",
+        "object_storage.sandbox_kek",
+    ),
     (
         "BACKUP_ENCRYPTION_KEY_HEX",
         "secret:backup_encryption_key_hex",
@@ -561,6 +597,10 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
     (
         "FAKE_RAILS_CONTROL_TOKEN",
         "secret:fake_rails_control_token",
+    ),
+    (
+        "FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY",
+        "secret:fake_rails_webhook_rsa_private_key",
     ),
     ("SMTP_PASSWORD", "secret:smtp_password"),
     ("SMS_PASSWORD", "secret:sms_webhook_secret"),
@@ -773,6 +813,11 @@ pub fn import_env_detailed(env: &BTreeMap<String, String>) -> ImportOutcome {
 
     // Weak secrets are checked while the values still exist (they never enter the document).
     for key in raw_secret_keys(env) {
+        // The webhook RSA key is PEM/base64 material, not a passphrase; its PKCS#8 RSA-2048
+        // shape is validated in `validate_secrets` instead of the entropy heuristics.
+        if key.eq_ignore_ascii_case(crate::fake_rails_key::FAKE_RAILS_WEBHOOK_RSA_KEY_SECRET) {
+            continue;
+        }
         if let Some(value) = env.get(&key) {
             if value.trim().is_empty() {
                 continue;
@@ -1018,10 +1063,17 @@ pub fn is_secret_key(key: &str) -> bool {
         "BACKUP_PRIMARY_S3_ACCESS_KEY",
         "BACKUP_PRIMARY_S3_SECRET_KEY",
         "OBJECT_STORAGE_KEK_KEYRING",
+        "OBJECT_STORAGE_LIVE_KEK_KEYRING",
+        "OBJECT_STORAGE_SANDBOX_KEK_KEYRING",
         "FAKE_RAILS_ADMIN_PASSWORD",
         "FAKE_RAILS_JWT_SECRET",
         "FAKE_RAILS_SEEDER_TOKEN",
         "FAKE_RAILS_CONTROL_TOKEN",
+        "FAKE_RAILS_DATABASE_URL",
+        "FAKE_RAILS_DB_PASSWORD",
+        "FAKE_RAILS_PROVIDER_API_KEY",
+        "FAKE_RAILS_PROVIDER_API_SECRET",
+        "FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY",
         "SMTP_PASSWORD",
         "SMS_WEBHOOK_SECRET",
         "GOOGLE_CLIENT_SECRET",
@@ -2586,6 +2638,12 @@ fn import_object_storage(
     if let Some(value) = take_secret(reader, "OBJECT_STORAGE_KEK_KEYRING", extracted) {
         config.object_storage.kek = Some(value);
     }
+    if let Some(value) = take_secret(reader, "OBJECT_STORAGE_LIVE_KEK_KEYRING", extracted) {
+        config.object_storage.live_kek = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "OBJECT_STORAGE_SANDBOX_KEK_KEYRING", extracted) {
+        config.object_storage.sandbox_kek = Some(value);
+    }
     if let Some(value) = take_u32(reader, "OBJECT_STORAGE_ACTIVE_KEK_VERSION", problems) {
         config.object_storage.active_kek_version = value;
     }
@@ -2776,6 +2834,59 @@ fn import_services(
     }
     if let Some(value) = reader.raw("FAKE_RAILS_PRIVATE_IP") {
         config.services.fake_rails.private_ip = Some(value);
+    }
+    if let Some(value) = reader.raw("FAKE_RAILS_STORE") {
+        config.services.fake_rails.store_mode = match value.trim().to_ascii_lowercase().as_str() {
+            "postgres" | "postgresql" => crate::model::FakeRailsStoreMode::Postgres,
+            "sqlite" => crate::model::FakeRailsStoreMode::Sqlite,
+            other => {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_ENV_VALUE,
+                    "FAKE_RAILS_STORE",
+                    format!("'{other}' must be postgres or sqlite"),
+                ));
+                config.services.fake_rails.store_mode
+            }
+        };
+    }
+    if let Some(value) = reader.raw("FAKE_RAILS_DB_NAME") {
+        config.services.fake_rails.database_name = value;
+    }
+    if let Some(value) = reader.raw("FAKE_RAILS_DB_USER") {
+        config.services.fake_rails.database_user = value;
+    }
+    if let Some(value) = reader.raw("FAKE_RAILS_DB_HOST") {
+        config.services.fake_rails.database_host = Some(value);
+    }
+    if let Some(value) = take_port(reader, "FAKE_RAILS_DB_PORT", problems) {
+        config.services.fake_rails.database_port = Some(value);
+    }
+    if let Some(value) = take_u16(reader, "FAKE_RAILS_DB_POOL_SIZE", problems) {
+        config.services.fake_rails.database_pool_size = value;
+    }
+    if let Some(value) = take_bool(reader, "FAKE_RAILS_REQUIRE_PROVIDER_AUTH", problems) {
+        config.services.fake_rails.require_provider_auth = value;
+    }
+    if let Some(value) = reader.raw("FAKE_RAILS_SSL_CERT_PATH") {
+        config.services.fake_rails.ssl_cert_path = Some(value);
+    }
+    if let Some(value) = reader.raw("FAKE_RAILS_SSL_KEY_PATH") {
+        config.services.fake_rails.ssl_key_path = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "FAKE_RAILS_DATABASE_URL", extracted) {
+        config.services.fake_rails.database_url = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "FAKE_RAILS_DB_PASSWORD", extracted) {
+        config.services.fake_rails.database_password = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "FAKE_RAILS_PROVIDER_API_KEY", extracted) {
+        config.services.fake_rails.provider_api_key = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "FAKE_RAILS_PROVIDER_API_SECRET", extracted) {
+        config.services.fake_rails.provider_api_secret = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY", extracted) {
+        config.services.fake_rails.webhook_rsa_private_key = Some(value);
     }
     // The TypeScript services are retired (tags `ts-deploy-final` / `ts-backend-final`), so an
     // imported document always plans the Rust implementation. `impl = "ts"` remains parseable for
@@ -3657,6 +3768,7 @@ pub fn compile_env(env: &BTreeMap<String, String>) -> CompiledEnv {
     let mut config = outcome.config;
     let mut secrets = BTreeMap::new();
     let mut generated_secrets = Vec::new();
+    let mut generation_problems: Vec<ConfigProblem> = Vec::new();
 
     for (key, value) in env {
         let trimmed = value.trim();
@@ -3762,13 +3874,25 @@ pub fn compile_env(env: &BTreeMap<String, String>) -> CompiledEnv {
             );
         }
         if config.services.object_storage.enabled {
-            ensure(
-                &mut config.object_storage.kek,
-                "object_storage_kek_keyring",
-                || format!("v1:{}", csprng_hex(32)),
-                &mut secrets,
-                &mut generated_secrets,
-            );
+            // Per-plane KEK keyrings. The legacy shared `kek` is honoured only as an explicit
+            // non-production compatibility fallback; when it is present we never invent different
+            // per-plane keys that would make existing dev vaults undecryptable.
+            if config.object_storage.kek.is_none() {
+                ensure(
+                    &mut config.object_storage.live_kek,
+                    "object_storage_live_kek_keyring",
+                    || format!("v1:{}", csprng_hex(32)),
+                    &mut secrets,
+                    &mut generated_secrets,
+                );
+                ensure(
+                    &mut config.object_storage.sandbox_kek,
+                    "object_storage_sandbox_kek_keyring",
+                    || format!("v1:{}", csprng_hex(32)),
+                    &mut secrets,
+                    &mut generated_secrets,
+                );
+            }
         }
         if config.backup_active() {
             ensure(
@@ -3824,10 +3948,64 @@ pub fn compile_env(env: &BTreeMap<String, String>) -> CompiledEnv {
                 &mut secrets,
                 &mut generated_secrets,
             );
+            ensure(
+                &mut config.services.fake_rails.provider_api_key,
+                "fake_rails_provider_api_key",
+                || format!("frk_{}", &csprng_hex(16)[..24]),
+                &mut secrets,
+                &mut generated_secrets,
+            );
+            ensure(
+                &mut config.services.fake_rails.provider_api_secret,
+                "fake_rails_provider_api_secret",
+                || csprng_hex(24),
+                &mut secrets,
+                &mut generated_secrets,
+            );
+            if config.services.fake_rails.webhook_rsa_private_key.is_none() {
+                config.services.fake_rails.webhook_rsa_private_key = Some(format!(
+                    "secret:{}",
+                    crate::fake_rails_key::FAKE_RAILS_WEBHOOK_RSA_KEY_REF_STEM
+                ));
+            }
+            if let Some(ref_name) = config
+                .services
+                .fake_rails
+                .webhook_rsa_private_key
+                .as_deref()
+                .and_then(|reference| reference.strip_prefix("secret:"))
+            {
+                if !secrets.contains_key(ref_name) {
+                    match crate::fake_rails_key::generate_fake_rails_webhook_rsa_key_pem() {
+                        Ok(pem) => {
+                            secrets.insert(
+                                ref_name.to_owned(),
+                                crate::fake_rails_key::encode_fake_rails_webhook_rsa_key(&pem),
+                            );
+                            generated_secrets.push(ref_name.to_owned());
+                        }
+                        Err(error) => generation_problems.push(ConfigProblem::error(
+                            codes::FAKE_RAILS_WEBHOOK_RSA_KEY_INVALID,
+                            "services.fake_rails.webhook_rsa_private_key",
+                            format!("Fake Rails webhook RSA key auto-generation failed: {error}"),
+                        )),
+                    }
+                }
+            }
+            if config.services.fake_rails.store_mode == crate::model::FakeRailsStoreMode::Postgres {
+                ensure(
+                    &mut config.services.fake_rails.database_password,
+                    "fake_rails_password",
+                    || csprng_hex(24),
+                    &mut secrets,
+                    &mut generated_secrets,
+                );
+            }
         }
     }
 
     let mut problems = outcome.problems;
+    problems.extend(generation_problems);
     problems.extend(validate(&config));
     problems.extend(validate_secrets(&config, &secrets));
     problems.sort_by(|a, b| (a.code, &a.path, &a.message).cmp(&(b.code, &b.path, &b.message)));
@@ -3991,12 +4169,15 @@ FAKE_RAILS_ALLOWED_CIDRS=10.10.0.0/24
 # AUDIT_DB_PASSWORD=...
 # LOG_DB_PASSWORD=...
 # REDIS_PASSWORD=...
-# OBJECT_STORAGE_KEK_KEYRING=...
+# OBJECT_STORAGE_LIVE_KEK_KEYRING=...
+# OBJECT_STORAGE_SANDBOX_KEK_KEYRING=...
 # BACKUP_ENCRYPTION_KEY_HEX=...
 # FAKE_RAILS_ADMIN_PASSWORD=...
 # FAKE_RAILS_JWT_SECRET=...
 # FAKE_RAILS_SEEDER_TOKEN=...
 # FAKE_RAILS_CONTROL_TOKEN=...
+# Persistent RSA_SHA256 webhook signing key (PKCS#8 RSA-2048 PEM; base64:<PEM> or one-line PEM with \n escapes)
+# FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY=...
 
 # Mandatory Control-Host State Backup & Google Drive Mirror (non-bypassable in production)
 DEPLOY_STATE_BACKUP_ENABLED=true
@@ -4826,9 +5007,10 @@ EMPTY=
 
     #[test]
     fn a_database_url_is_parsed_but_never_stored() {
-        let outcome = import_env_detailed(&env(&[
-            ("DATABASE_URL", "postgresql://gw_core_user:s3cret@db.internal:5433/payment_gateway_prod?sslmode=require"),
-        ]));
+        let outcome = import_env_detailed(&env(&[(
+            "DATABASE_URL",
+            "postgresql://gw_core_user:s3cret@db.internal:5433/payment_gateway_prod?sslmode=require",
+        )]));
         let config = &outcome.config;
         assert_eq!(config.database.url.as_deref(), Some("secret:database_url"));
         assert_eq!(config.database.host.as_deref(), Some("db.internal"));
@@ -4969,6 +5151,124 @@ EMPTY=
         assert!(codes.contains(&codes::INVALID_ENV_VALUE));
         assert!(codes.contains(&codes::INVALID_NODE_LIST));
         assert!(outcome.problems.iter().all(|problem| problem.is_error()));
+    }
+
+    #[test]
+    fn fake_rails_store_database_and_provider_fields_import_and_autogenerate() {
+        let compiled = compile_env(&env(&[
+            ("DEPLOY_ENV", "development"),
+            ("DEPLOY_TARGET_HOST", "127.0.0.1"),
+            ("AUTO_GENERATE_MISSING_SECRETS", "true"),
+            ("FAKE_RAILS_ENABLED", "true"),
+            ("FAKE_RAILS_STORE", "postgres"),
+            ("FAKE_RAILS_DB_NAME", "custom_fake_rails"),
+            ("FAKE_RAILS_DB_USER", "custom_rails_role"),
+            ("FAKE_RAILS_DB_POOL_SIZE", "12"),
+            ("FAKE_RAILS_REQUIRE_PROVIDER_AUTH", "true"),
+        ]));
+        assert_eq!(
+            compiled.config.services.fake_rails.store_mode,
+            crate::model::FakeRailsStoreMode::Postgres
+        );
+        assert_eq!(
+            compiled.config.services.fake_rails.database_name,
+            "custom_fake_rails"
+        );
+        assert_eq!(
+            compiled.config.services.fake_rails.database_user,
+            "custom_rails_role"
+        );
+        assert_eq!(compiled.config.services.fake_rails.database_pool_size, 12);
+        assert!(compiled.config.services.fake_rails.require_provider_auth);
+        for generated in [
+            "fake_rails_password",
+            "fake_rails_provider_api_key",
+            "fake_rails_provider_api_secret",
+            "fake_rails_webhook_rsa_private_key",
+        ] {
+            assert!(
+                compiled
+                    .generated_secrets
+                    .iter()
+                    .any(|name| name == generated),
+                "missing auto-generated {generated}: {:?}",
+                compiled.generated_secrets
+            );
+            assert!(compiled.secrets.contains_key(generated), "{generated}");
+        }
+        assert_eq!(
+            compiled
+                .config
+                .services
+                .fake_rails
+                .webhook_rsa_private_key
+                .as_deref(),
+            Some("secret:fake_rails_webhook_rsa_private_key")
+        );
+        let generated_key = &compiled.secrets["fake_rails_webhook_rsa_private_key"];
+        assert!(generated_key.starts_with("base64:"));
+        assert!(!generated_key.contains('\n'));
+        let decoded =
+            crate::fake_rails_key::decode_fake_rails_webhook_rsa_key(generated_key).expect("pem");
+        assert!(decoded.starts_with("-----BEGIN PRIVATE KEY-----"));
+
+        let explicit = compile_env(&env(&[
+            ("DEPLOY_ENV", "development"),
+            ("DEPLOY_TARGET_HOST", "127.0.0.1"),
+            ("FAKE_RAILS_ENABLED", "true"),
+            ("FAKE_RAILS_DB_PASSWORD", "N6#vB2!qM9@xK4$pT7&wR3"),
+            (
+                "FAKE_RAILS_PROVIDER_API_KEY",
+                "fk_uat_8c2e4a7f1b9d6053e2a8c4f1b7d9e605",
+            ),
+            ("FAKE_RAILS_PROVIDER_API_SECRET", "S8!dF2@hJ5#kL9$mN4%pQ"),
+        ]));
+        assert_eq!(
+            explicit
+                .config
+                .services
+                .fake_rails
+                .database_password
+                .as_deref(),
+            Some("secret:fake_rails_db_password")
+        );
+        assert_eq!(
+            explicit
+                .config
+                .services
+                .fake_rails
+                .provider_api_key
+                .as_deref(),
+            Some("secret:fake_rails_provider_api_key")
+        );
+        assert_eq!(
+            explicit
+                .config
+                .services
+                .fake_rails
+                .provider_api_secret
+                .as_deref(),
+            Some("secret:fake_rails_provider_api_secret")
+        );
+        assert!(explicit.secrets.contains_key("fake_rails_db_password"));
+        assert!(explicit
+            .secrets
+            .contains_key("fake_rails_provider_api_secret"));
+
+        let sqlite = compile_env(&env(&[
+            ("DEPLOY_ENV", "development"),
+            ("DEPLOY_TARGET_HOST", "127.0.0.1"),
+            ("FAKE_RAILS_ENABLED", "true"),
+            ("FAKE_RAILS_STORE", "sqlite"),
+        ]));
+        assert_eq!(
+            sqlite.config.services.fake_rails.store_mode,
+            crate::model::FakeRailsStoreMode::Sqlite
+        );
+        assert!(!sqlite
+            .generated_secrets
+            .iter()
+            .any(|name| name == "fake_rails_password"));
     }
 
     #[test]

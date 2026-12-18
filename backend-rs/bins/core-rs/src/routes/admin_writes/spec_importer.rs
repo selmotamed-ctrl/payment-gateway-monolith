@@ -33,7 +33,7 @@ use pg_spec_importer::materializer::{
     materialize_spec, parse_import_request, ImportError, MaterializationStore, MaterializeInput,
     NewAuth, NewChannel, NewCredentialSet, NewCryptoProfile, NewEnvironment, NewErrorMap, NewFlow,
     NewGateway, NewGatewayVersion, NewRail, NewRailField, NewRailRoute, NewSetting, NewStatusRule,
-    SecretSealer, StoreError,
+    ProviderClassification, SecretSealer, StoreError,
 };
 use pg_spec_importer::simulator::{
     simulate_spec, CollisionChecker, CollisionResult, SimulateOptions,
@@ -157,8 +157,19 @@ async fn spec_verify_inner(
 ) -> Result<ntex::web::HttpResponse, ApiError> {
     let body = read_body_or_empty(request, payload).await?;
     let map = body_object(&body)?;
-    no_unknown(map, &["spec"], &[])?;
+    no_unknown(
+        map,
+        &[
+            "spec",
+            "providerSource",
+            "providerEnvironment",
+            "providerFamily",
+            "provenance",
+        ],
+        &[],
+    )?;
     let spec = require_spec(map)?;
+    let classification = parse_optional_classification(state, map, &spec)?;
     let checker = CoreCollision {
         pool: &state.pools.main,
     };
@@ -169,7 +180,19 @@ async fn spec_verify_inner(
         None => simulator_options(Some(&checker)),
     };
     let report = simulate_spec(&spec, &options).await;
-    let body = serde_json::to_value(&report).map_err(|_| ApiError::server_error())?;
+    let mut body = serde_json::to_value(&report).map_err(|_| ApiError::server_error())?;
+    if let Value::Object(object) = &mut body {
+        object.insert(
+            "classification".to_owned(),
+            classification
+                .map(|value| serde_json::to_value(value).unwrap_or(Value::Null))
+                .unwrap_or(Value::Null),
+        );
+        object.insert(
+            "executionPlane".to_owned(),
+            Value::String(state.config.execution_plane.as_str().to_owned()),
+        );
+    }
     Ok(common::json_ok(&body))
 }
 
@@ -191,11 +214,16 @@ async fn spec_import_inner(
             "credentials_values",
             "mode",
             "checklist",
+            "providerSource",
+            "providerEnvironment",
+            "providerFamily",
+            "provenance",
         ],
         &[],
     )?;
     validate_credentials_values(map)?;
     let spec = require_spec(map)?;
+    let classification = require_classification(state, map, &spec)?;
     if let Some(value) = map.get("mode") {
         let valid =
             matches!(value, Value::String(text) if text == "CREATE_NEW" || text == "NEW_VERSION");
@@ -221,12 +249,42 @@ async fn spec_import_inner(
         Some(checker) => simulator_options_static(checker),
         None => simulator_options(Some(&checker)),
     };
+    // The classification is immutable on an existing integration: importing a new version must
+    // keep the same source/environment/family.
+    if let Some(code) = spec
+        .get("gateway")
+        .and_then(|gateway| gateway.get("code"))
+        .and_then(Value::as_str)
+    {
+        let existing: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT provider_source::text, provider_environment::text, provider_family
+               FROM gateways WHERE code = $1",
+        )
+        .bind(code)
+        .fetch_optional(&state.pools.main)
+        .await
+        .map_err(db)?;
+        if let Some((source, environment, family)) = existing {
+            if source != classification.provider_source
+                || environment != classification.provider_environment
+                || family != classification.provider_family
+            {
+                return Err(ApiError::new(
+                    400,
+                    "PROVIDER_POLICY_VIOLATION",
+                    "Imported version classification must match the existing gateway integration",
+                ));
+            }
+        }
+    }
     let import = MaterializeInput {
         spec,
         credentials_values: parsed.credentials_values,
         mode,
         actor_id: actor.id,
         check_environment: None,
+        execution_plane: state.config.execution_plane.as_str().to_owned(),
+        classification: classification.clone(),
     };
     let sealer = VaultSealer;
 
@@ -273,12 +331,22 @@ async fn spec_import_inner(
             "gatewayVersionId": result.gateway_version_id.to_string(),
             "mode": mode.as_str(),
             "checklist": checklist,
+            "classification": {
+                "providerSource": classification.provider_source,
+                "providerEnvironment": classification.provider_environment,
+                "providerFamily": classification.provider_family,
+                "provenance": classification.provenance,
+            },
         }),
     )
     .await?;
 
     let mut response = serde_json::to_value(&result).map_err(|_| ApiError::server_error())?;
     if let Value::Object(ref mut fields) = response {
+        fields.insert(
+            "executionPlane".to_owned(),
+            Value::String(state.config.execution_plane.as_str().to_owned()),
+        );
         if let Some(credential_check) = credential_check {
             fields.insert("credentialCheck".to_owned(), credential_check);
         }
@@ -441,9 +509,12 @@ impl MaterializationStore for PgSpecStore<'_> {
         let id = new_id();
         sqlx::query(
             "INSERT INTO gateways (id, created_at, updated_at, code, name, operator, country,
-                                   aliases, kind, status, verification_state, risk_class)
+                                   aliases, kind, status, verification_state, risk_class,
+                                   provider_family, provider_source, provider_environment,
+                                   provenance, contract_version, contract_hash)
              VALUES ($1, now(), now(), $2, $3, $4, $5, $6, $7::\"GatewayKind\", 'DRAFT',
-                     $8::\"GatewayVerificationState\", $9::\"GatewayRiskClass\")",
+                     $8::\"GatewayVerificationState\", $9::\"GatewayRiskClass\",
+                     $10, $11::\"ProviderSource\", $12::\"ProviderEnvironment\", $13, $14, $15)",
         )
         .bind(id)
         .bind(&row.code)
@@ -454,6 +525,12 @@ impl MaterializationStore for PgSpecStore<'_> {
         .bind(&row.kind)
         .bind(&row.verification_state)
         .bind(risk_class(&row.risk_class))
+        .bind(&row.provider_family)
+        .bind(&row.provider_source)
+        .bind(&row.provider_environment)
+        .bind(&row.provenance)
+        .bind(row.contract_version.as_deref())
+        .bind(row.contract_hash.as_deref())
         .execute(&mut **self.tx)
         .await
         .map_err(store_error)?;
@@ -997,11 +1074,163 @@ fn map_import_error(error: ImportError) -> ApiError {
             format!("The gateway code '{code}' already exists; import it as a new version instead"),
         )
         .with_details(json!({ "gatewayId": gateway_id.to_string() })),
+        ImportError::EnvironmentMismatch { expected, found } => ApiError::new(
+            400,
+            "PROVIDER_ENVIRONMENT_MISMATCH",
+            format!(
+                "The spec declares no environment or auth row for execution plane '{expected}'"
+            ),
+        )
+        .with_details(json!({ "expectedPlane": expected, "declaredEnvironments": found })),
         ImportError::Store(error) => {
+            let message = error.message.to_ascii_uppercase();
+            if message.contains("SANDBOX_FENCE_VIOLATION")
+                || message.contains("PROVIDER_ENVIRONMENT_MISMATCH")
+            {
+                return ApiError::new(
+                    400,
+                    "PROVIDER_ENVIRONMENT_MISMATCH",
+                    "The imported provider rows do not match the execution plane",
+                );
+            }
+            if message.contains("CREDENTIAL_ENV_MISMATCH") {
+                return ApiError::new(
+                    400,
+                    "CREDENTIAL_ENV_MISMATCH",
+                    "The credential set environment does not match the execution plane",
+                );
+            }
+            if message.contains("PROVIDER_POLICY_VIOLATION")
+                || message.contains("PROVIDER_SOURCE_FORBIDDEN")
+            {
+                return ApiError::new(
+                    400,
+                    "PROVIDER_POLICY_VIOLATION",
+                    "Provider policy rejected the imported provider classification",
+                );
+            }
             tracing::error!(error = %error.message, "spec import store failure");
             ApiError::server_error()
         }
     }
+}
+
+fn spec_gateway_code(spec: &Value) -> Option<String> {
+    spec.get("gateway")
+        .and_then(|gateway| gateway.get("code"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+fn policy_context(state: &AppState) -> pg_provider_policy::PolicyContext {
+    pg_provider_policy::PolicyContext {
+        deployment_environment: state.config.deployment_environment,
+        testing_server_attested: state.config.testing_server_attested,
+        allow_official_sandbox_on_live: state.config.allow_official_sandbox_on_live,
+        execution_plane: match state.config.execution_plane {
+            pg_domain_auth::ExecutionPlane::Live => pg_provider_policy::ExecutionPlane::Live,
+            pg_domain_auth::ExecutionPlane::Sandbox => pg_provider_policy::ExecutionPlane::Sandbox,
+        },
+    }
+}
+
+fn classification_from_map(
+    state: &AppState,
+    map: &Map<String, Value>,
+    spec: &Value,
+) -> Result<Option<ProviderClassification>, ApiError> {
+    let source = map.get("providerSource").and_then(Value::as_str);
+    let environment = map.get("providerEnvironment").and_then(Value::as_str);
+    match (source, environment) {
+        (None, None) => Ok(None),
+        (Some(_), None) => Err(invalid_body(
+            &["providerEnvironment"],
+            "invalid_type",
+            "providerEnvironment is required when providerSource is supplied",
+        )),
+        (None, Some(_)) => Err(invalid_body(
+            &["providerSource"],
+            "invalid_type",
+            "providerSource is required when providerEnvironment is supplied",
+        )),
+        (Some(source), Some(environment)) => {
+            let parsed_source =
+                pg_provider_policy::ProviderSource::parse(source).ok_or_else(|| {
+                    invalid_body(
+                        &["providerSource"],
+                        "invalid_value",
+                        "Invalid option: expected EMULATED_FAKE_RAILS or OFFICIAL_PROVIDER",
+                    )
+                })?;
+            let parsed_environment = pg_provider_policy::ProviderEnvironment::parse(environment)
+                .ok_or_else(|| {
+                    invalid_body(
+                        &["providerEnvironment"],
+                        "invalid_value",
+                        "Invalid option: expected EMULATOR, SANDBOX or PRODUCTION",
+                    )
+                })?;
+            let context = policy_context(state);
+            pg_provider_policy::validate_provider_classification(
+                &context,
+                parsed_source,
+                parsed_environment,
+            )
+            .map_err(|denial| {
+                ApiError::new(400, denial.code, denial.message).with_details(json!([{
+                    "path": ["providerSource", "providerEnvironment"],
+                    "message": "Provider classification is forbidden for this deployment and execution plane"
+                }]))
+            })?;
+            let family = map
+                .get("providerFamily")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .or_else(|| spec_gateway_code(spec))
+                .unwrap_or_default();
+            if family.is_empty() || family.chars().count() > 64 {
+                return Err(invalid_body(
+                    &["providerFamily"],
+                    "invalid_string",
+                    "providerFamily must be 1-64 characters",
+                ));
+            }
+            Ok(Some(ProviderClassification {
+                provider_source: parsed_source.as_str().to_owned(),
+                provider_environment: parsed_environment.as_str().to_owned(),
+                provider_family: family,
+                provenance: "PROVIDER_IMPORT".to_owned(),
+            }))
+        }
+    }
+}
+
+fn parse_optional_classification(
+    state: &AppState,
+    map: &Map<String, Value>,
+    spec: &Value,
+) -> Result<Option<ProviderClassification>, ApiError> {
+    classification_from_map(state, map, spec)
+}
+
+fn require_classification(
+    state: &AppState,
+    map: &Map<String, Value>,
+    spec: &Value,
+) -> Result<ProviderClassification, ApiError> {
+    classification_from_map(state, map, spec)?.ok_or_else(|| {
+        ApiError::new(
+            400,
+            "PROVIDER_POLICY_VIOLATION",
+            "Import requires an explicit providerSource and providerEnvironment classification",
+        )
+        .with_details(json!([{
+            "path": ["providerSource"],
+            "message": "providerSource and providerEnvironment are required"
+        }]))
+    })
 }
 
 fn invalid_body(path: &[&str], code: &str, message: impl Into<String>) -> ApiError {

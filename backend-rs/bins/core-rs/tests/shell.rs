@@ -810,7 +810,7 @@ async fn api_token_double_check_happy_path_and_failures() {
     let pairs = auth_header(&fixture.raw);
     let response = call(&state, "GET", "/internal/admin/auth/me", &as_pairs(&pairs)).await;
     assert_eq!(response.status, 403);
-    assert_eq!(response.json()["code"], "STAFF_PRINCIPAL_REQUIRED");
+    assert_eq!(response.json()["code"], "API_TOKEN_SCOPE_VIOLATION");
     delete_token(&state, fixture.token_id).await;
 }
 
@@ -861,7 +861,7 @@ async fn session_revocation_uses_redis_then_the_table() {
         .execute(&state.pools.main)
         .await
         .expect("revocation row");
-    assert!(store.is_revoked(Some(&jti), now).await);
+    assert!(store.is_revoked(Some(&jti), now).await.expect("revoked"));
     let warmed: i64 = redis::cmd("PTTL")
         .arg(&key)
         .query_async(&mut commands)
@@ -880,7 +880,10 @@ async fn session_revocation_uses_redis_then_the_table() {
         .query_async(&mut commands)
         .await
         .expect("del");
-    assert!(!store.is_revoked(Some(&jti), now).await);
+    assert!(!store
+        .is_revoked(Some(&jti), now)
+        .await
+        .expect("not revoked"));
 
     // Redis-only flag (evicted-row case): revoked without touching the table.
     let _: () = redis::cmd("SET")
@@ -891,7 +894,7 @@ async fn session_revocation_uses_redis_then_the_table() {
         .query_async(&mut commands)
         .await
         .expect("set flag");
-    assert!(store.is_revoked(Some(&jti), now).await);
+    assert!(store.is_revoked(Some(&jti), now).await.expect("revoked"));
 
     // `revoke()` writes both copies.
     let other = format!("integration-{}", Uuid::new_v4());
@@ -899,7 +902,7 @@ async fn session_revocation_uses_redis_then_the_table() {
         .revoke(&other, now.timestamp() + 3_600, now)
         .await
         .expect("revoke");
-    assert!(store.is_revoked(Some(&other), now).await);
+    assert!(store.is_revoked(Some(&other), now).await.expect("revoked"));
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM session_revocations WHERE jti = $1")
         .bind(&other)
         .fetch_one(&state.pools.main)
@@ -915,7 +918,7 @@ async fn session_revocation_uses_redis_then_the_table() {
     assert!(ttl > 0);
 
     // An empty `jti` is never revoked (`isSessionRevoked(null)`).
-    assert!(!store.is_revoked(None, now).await);
+    assert!(!store.is_revoked(None, now).await.expect("none"));
 
     // Cleanup.
     for jti in [&jti, &other] {
@@ -1018,6 +1021,203 @@ async fn admin_gateway_create_enforces_provider_policy_over_http() {
 
     sqlx::query("DELETE FROM gateways WHERE id = $1")
         .bind(Uuid::parse_str(&gateway_id).expect("uuid"))
+        .execute(&state.pools.main)
+        .await
+        .expect("delete gateway");
+    delete_user(&state, actor).await;
+}
+
+#[tokio::test]
+async fn gateway_crypto_profiles_persist_tolerance_seconds_over_http() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let actor = insert_user(
+        &state,
+        "ACTIVE",
+        serde_json::json!(["gateway:write", "security:write", "gateway:read"]),
+    )
+    .await;
+    let now = Utc::now();
+    let mut claims = SessionClaims::new(actor.to_string(), "COMPLIANCE")
+        .with_authorities(["gateway:write", "security:write", "gateway:read"])
+        .with_channel(Channel::Admin)
+        .expect("admin channel");
+    claims.jti = Some(Uuid::new_v4().to_string());
+    claims.iat = Some(now.timestamp());
+    claims.exp = Some(now.timestamp() + pg_domain_auth::SESSION_TTL_SECONDS);
+    let token = sign_session_at(&claims, MASTER_KEY, now).expect("sign");
+    let header = format!("Bearer {token}");
+    let auth: Vec<(&str, &str)> = vec![("authorization", header.as_str())];
+    let suffix = &Uuid::new_v4().simple().to_string()[..8];
+    let gateway_id = Uuid::now_v7();
+    let version_id = Uuid::now_v7();
+    let content_hash = format!("{suffix:0>64}");
+    sqlx::query(
+        "INSERT INTO gateways (id, code, name, operator, country, aliases, kind,
+                               provider_family, provider_source, provider_environment, provenance)
+         VALUES ($1, $2, $2, 'Tolerance Test', 'LY', '[]'::jsonb, 'DIRECT',
+                 'test', 'OFFICIAL_PROVIDER', 'PRODUCTION', 'SEED')",
+    )
+    .bind(gateway_id)
+    .bind(format!("tolerance-{suffix}"))
+    .execute(&state.pools.main)
+    .await
+    .expect("insert gateway");
+    sqlx::query(
+        "INSERT INTO gateway_versions (id, gateway_id, version_number, snapshot_ciphertext,
+                                       content_hash, state, created_by)
+         VALUES ($1, $2, 1, 'sealed', $4, 'DRAFT', $3)",
+    )
+    .bind(version_id)
+    .bind(gateway_id)
+    .bind(actor)
+    .bind(&content_hash)
+    .execute(&state.pools.main)
+    .await
+    .expect("insert gateway version");
+
+    let path = format!("/internal/admin/gateway-versions/{version_id}/crypto-profiles");
+    let detail_path = format!("/internal/admin/gateway-versions/{version_id}");
+    let put = call_json(
+        &state,
+        "PUT",
+        &path,
+        &auth,
+        &serde_json::json!({
+            "profiles": [
+                {
+                    "name": "hmac",
+                    "purpose": "OUTBOUND_SIGN",
+                    "algorithm": "HMAC_SHA256",
+                    "canonicalizationMode": "SORTED_KEY_VALUE_AMP",
+                    "includedFields": ["amount"],
+                    "toleranceSeconds": 420
+                },
+                {
+                    "name": "defaulted",
+                    "purpose": "INBOUND_VERIFY",
+                    "algorithm": "SHA256",
+                    "canonicalizationMode": "RAW_BODY"
+                }
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(put.status, 200, "{}", put.body);
+
+    let detail = call(&state, "GET", &detail_path, &auth).await;
+    assert_eq!(detail.status, 200, "{}", detail.body);
+    let detail_json = detail.json();
+    let profiles = detail_json["cryptoProfiles"]
+        .as_array()
+        .expect("crypto profiles");
+    let hmac = profiles
+        .iter()
+        .find(|profile| profile["name"] == "hmac")
+        .expect("hmac profile");
+    assert_eq!(hmac["toleranceSeconds"], serde_json::json!(420));
+    let hmac_id = hmac["id"].as_str().expect("hmac id").to_owned();
+    let defaulted = profiles
+        .iter()
+        .find(|profile| profile["name"] == "defaulted")
+        .expect("defaulted profile");
+    assert_eq!(defaulted["toleranceSeconds"], serde_json::json!(300));
+    let defaulted_id = defaulted["id"].as_str().expect("defaulted id").to_owned();
+
+    // Out-of-range values are rejected before anything is written.
+    let invalid = call_json(
+        &state,
+        "PUT",
+        &path,
+        &auth,
+        &serde_json::json!({
+            "profiles": [
+                {
+                    "id": hmac_id,
+                    "name": "hmac",
+                    "purpose": "OUTBOUND_SIGN",
+                    "algorithm": "HMAC_SHA256",
+                    "canonicalizationMode": "SORTED_KEY_VALUE_AMP",
+                    "includedFields": ["amount"],
+                    "toleranceSeconds": 86401
+                }
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(invalid.status, 400, "{}", invalid.body);
+    let unchanged = call(&state, "GET", &detail_path, &auth).await;
+    assert_eq!(
+        unchanged.json()["cryptoProfiles"]
+            .as_array()
+            .expect("profiles")
+            .iter()
+            .find(|profile| profile["name"] == "hmac")
+            .expect("hmac profile")["toleranceSeconds"],
+        serde_json::json!(420)
+    );
+
+    let updated = call_json(
+        &state,
+        "PUT",
+        &path,
+        &auth,
+        &serde_json::json!({
+            "profiles": [
+                {
+                    "id": hmac_id,
+                    "name": "hmac",
+                    "purpose": "OUTBOUND_SIGN",
+                    "algorithm": "HMAC_SHA256",
+                    "canonicalizationMode": "SORTED_KEY_VALUE_AMP",
+                    "includedFields": ["amount"],
+                    "toleranceSeconds": 600
+                },
+                {
+                    "id": defaulted_id,
+                    "name": "defaulted",
+                    "purpose": "INBOUND_VERIFY",
+                    "algorithm": "SHA256",
+                    "canonicalizationMode": "RAW_BODY",
+                    "tolerance_seconds": 15
+                }
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(updated.status, 200, "{}", updated.body);
+    let after = call(&state, "GET", &detail_path, &auth).await;
+    assert_eq!(after.status, 200, "{}", after.body);
+    let after_json = after.json();
+    let after_profiles = after_json["cryptoProfiles"].as_array().expect("profiles");
+    assert_eq!(
+        after_profiles
+            .iter()
+            .find(|profile| profile["name"] == "hmac")
+            .expect("hmac")["toleranceSeconds"],
+        serde_json::json!(600)
+    );
+    assert_eq!(
+        after_profiles
+            .iter()
+            .find(|profile| profile["name"] == "defaulted")
+            .expect("defaulted")["toleranceSeconds"],
+        serde_json::json!(15)
+    );
+
+    sqlx::query("DELETE FROM crypto_profiles WHERE gateway_version_id = $1")
+        .bind(version_id)
+        .execute(&state.pools.main)
+        .await
+        .expect("delete profiles");
+    sqlx::query("DELETE FROM gateway_versions WHERE id = $1")
+        .bind(version_id)
+        .execute(&state.pools.main)
+        .await
+        .expect("delete version");
+    sqlx::query("DELETE FROM gateways WHERE id = $1")
+        .bind(gateway_id)
         .execute(&state.pools.main)
         .await
         .expect("delete gateway");

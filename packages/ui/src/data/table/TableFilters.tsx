@@ -244,7 +244,10 @@ const SelectControl = dc(
                     { title: t(props.filter.falseLabel ?? "No"), value: "false", tone: "error" },
                 ];
             }
-            return props.filter.options ?? [];
+            return (props.filter.options ?? []).map((option) => ({
+                ...option,
+                title: t(String(option.title ?? option.value ?? "")),
+            }));
         });
         return () => (
             <PgAutocomplete

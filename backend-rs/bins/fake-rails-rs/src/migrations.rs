@@ -1,24 +1,40 @@
-//! Versioned SQLite migration runner (ordered before dependent indexes) and the committed
-//! PostgreSQL schema artifact for the standalone store target.
+//! Versioned SQLite migration runner (development/test store) and the committed PostgreSQL 18
+//! schema migrations for the dedicated production runtime store.
 //!
 //! SQLite databases created by the stateless v1 emulator or the v3 store are upgraded in place;
-//! a database advertising a schema version newer than this binary refuses to open.
+//! a database advertising a schema version newer than this binary refuses to open. SQLite is a
+//! development/test store only; production runs `FAKE_RAILS_STORE=postgres`.
 
 #![forbid(unsafe_code)]
 
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::params;
+use crate::sql_compat::{Connection, OptionalExtension};
 
 use crate::db::{now_iso, text};
 use crate::error::{ApiError, ApiResult};
 
 /// Latest SQLite schema version known to this binary.
-pub const LATEST_SQLITE_VERSION: i64 = 6;
+pub const LATEST_SQLITE_VERSION: i64 = 7;
+/// Latest PostgreSQL schema version known to this binary.
+pub const LATEST_POSTGRES_VERSION: i64 = 2;
 /// Backward-compatible alias used by readiness/health reporting.
 pub const SCHEMA_VERSION: i64 = LATEST_SQLITE_VERSION;
 
-/// Committed PostgreSQL schema (reference artifact for the postgres store mode; the embedded
-/// runtime currently refuses `FAKE_RAILS_STORE=postgres` before serving traffic).
+/// Latest schema version for the selected store mode.
+#[must_use]
+pub fn latest_schema_version(store_mode: &str) -> i64 {
+    if store_mode == "postgres" {
+        LATEST_POSTGRES_VERSION
+    } else {
+        LATEST_SQLITE_VERSION
+    }
+}
+
+/// Committed PostgreSQL base schema (v1) used by the dedicated PostgreSQL runtime store.
 pub const POSTGRES_INIT_SQL: &str = include_str!("../migrations/postgres/0001_init.sql");
+/// Forward PostgreSQL migration v2: revocable portal sessions and durable login lockout.
+pub const POSTGRES_PORTAL_SESSIONS_SQL: &str =
+    include_str!("../migrations/postgres/0002_portal_sessions.sql");
 
 const MIGRATION_0001_TABLES: &str = include_str!("../migrations/sqlite/0001_core_tables.sql");
 const MIGRATION_0002_INDEXES: &str = include_str!("../migrations/sqlite/0002_indexes.sql");
@@ -78,6 +94,35 @@ const MIGRATION_0005_PLANE_CURRENCY: &str =
     include_str!("../migrations/sqlite/0005_plane_namespace_and_currency.sql");
 const MIGRATION_0006_IDEMPOTENCY: &str =
     include_str!("../migrations/sqlite/0006_idempotency_keys.sql");
+
+/// SQLite v7: revocable tester portal sessions (JWT jti -> session row, CSRF token, optional
+/// plane/merchant scope) and durable login attempt buckets used for account/IP lockout.
+const MIGRATION_0007_PORTAL_SESSIONS: &str = "\
+CREATE TABLE IF NOT EXISTS fake_portal_sessions (
+  jti TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  role TEXT NOT NULL,
+  execution_plane_scope TEXT,
+  merchant_scope TEXT,
+  csrf_token TEXT NOT NULL,
+  legacy_admin INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  revoked_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_fake_portal_sessions_username
+  ON fake_portal_sessions(username);
+CREATE INDEX IF NOT EXISTS idx_fake_portal_sessions_expires
+  ON fake_portal_sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS fake_portal_login_attempts (
+  id TEXT PRIMARY KEY,
+  bucket TEXT NOT NULL,
+  attempted_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_fake_portal_login_attempts_bucket
+  ON fake_portal_login_attempts(bucket, attempted_at);
+";
 
 const MIGRATION_0005_COLUMNS: &[(&str, &str, &str)] = &[
     (
@@ -158,12 +203,23 @@ const MIGRATION_0005_COLUMNS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// Returns the highest applied SQLite schema version, or 0 when no version row exists.
+/// Returns the highest applied schema version, or 0 when no version row exists.
 pub fn schema_version(connection: &Connection) -> ApiResult<i64> {
+    if connection.is_postgres() {
+        let version: Option<i64> = match connection.query_row(
+            "SELECT MAX(version) FROM fake_schema_version",
+            crate::params![],
+            |row| row.get(0),
+        ) {
+            Ok(value) => value,
+            Err(_) => return Ok(0),
+        };
+        return Ok(version.unwrap_or(0));
+    }
     let exists: Option<String> = connection
         .query_row(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'fake_schema_version'",
-            [],
+            crate::params![],
             |row| row.get(0),
         )
         .optional()?;
@@ -171,9 +227,11 @@ pub fn schema_version(connection: &Connection) -> ApiResult<i64> {
         return Ok(0);
     }
     let version: Option<i64> = connection
-        .query_row("SELECT MAX(version) FROM fake_schema_version", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT MAX(version) FROM fake_schema_version",
+            crate::params![],
+            |row| row.get(0),
+        )
         .optional()?
         .flatten();
     Ok(version.unwrap_or(0))
@@ -181,14 +239,85 @@ pub fn schema_version(connection: &Connection) -> ApiResult<i64> {
 
 /// Opens a connection's migration history description for `/ready` and diagnostics.
 #[must_use]
-pub fn support_report() -> serde_json::Value {
+pub fn support_report(store_mode: &str) -> serde_json::Value {
     serde_json::json!({
-        "engine": "sqlite",
-        "latestSchemaVersion": LATEST_SQLITE_VERSION,
+        "engine": if store_mode == "postgres" { "postgres" } else { "sqlite" },
+        "latestSchemaVersion": latest_schema_version(store_mode),
         "migrationModel": "versioned-forward-only",
         "postgresSchemaCommitted": true,
         "postgresSchemaBytes": POSTGRES_INIT_SQL.len(),
     })
+}
+
+/// Applies the versioned PostgreSQL schema migration(s) transactionally under a schema advisory
+/// lock. A newer schema version is refused rather than silently downgraded.
+pub fn apply_postgres_migrations(connection: &Connection) -> ApiResult<()> {
+    connection.execute_batch("BEGIN IMMEDIATE")?;
+    let result = (|| -> ApiResult<()> {
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS fake_schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)",
+        )?;
+        let current: Option<i64> = connection
+            .query_row(
+                "SELECT MAX(version) FROM fake_schema_version",
+                crate::params![],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        let current = current.unwrap_or(0);
+        if current > LATEST_POSTGRES_VERSION {
+            return Err(ApiError::new(
+                500,
+                "DB_SCHEMA_UNSUPPORTED",
+                format!(
+                    "Fake Rails database schema version {current} is newer than this binary supports ({LATEST_POSTGRES_VERSION})"
+                ),
+            ));
+        }
+        if current < 1 {
+            connection
+                .execute_batch(POSTGRES_INIT_SQL)
+                .map_err(|error| migration_error(1, error))?;
+        }
+        if current <= 1 {
+            connection
+                .execute(
+                    "INSERT INTO fake_schema_version (version, applied_at) VALUES (?, ?) ON CONFLICT (version) DO NOTHING",
+                    params![1_i64, now_iso()],
+                )
+                .map_err(|error| migration_error(1, error))?;
+        }
+        if current < 2 {
+            connection
+                .execute_batch(POSTGRES_PORTAL_SESSIONS_SQL)
+                .map_err(|error| migration_error(2, error))?;
+            connection
+                .execute(
+                    "INSERT INTO fake_schema_version (version, applied_at) VALUES (?, ?) ON CONFLICT (version) DO NOTHING",
+                    params![2_i64, now_iso()],
+                )
+                .map_err(|error| migration_error(2, error))?;
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            if let Err(error) = connection.execute_batch("COMMIT") {
+                let _ = connection.execute_batch("ROLLBACK");
+                return Err(ApiError::new(
+                    500,
+                    "DB_MIGRATION_FAILED",
+                    format!("could not commit PostgreSQL schema migration: {error}"),
+                ));
+            }
+            Ok(())
+        }
+        Err(error) => {
+            let _ = connection.execute_batch("ROLLBACK");
+            Err(error)
+        }
+    }
 }
 
 /// Applies every migration newer than the database's recorded `fake_schema_version`.
@@ -259,6 +388,9 @@ fn apply_one(connection: &Connection, version: i64) -> ApiResult<()> {
         6 => connection
             .execute_batch(MIGRATION_0006_IDEMPOTENCY)
             .map_err(|error| migration_error(version, error))?,
+        7 => connection
+            .execute_batch(MIGRATION_0007_PORTAL_SESSIONS)
+            .map_err(|error| migration_error(version, error))?,
         other => {
             return Err(ApiError::new(
                 500,
@@ -287,7 +419,7 @@ fn ensure_columns(
                 .prepare(&format!("PRAGMA table_info({table})"))
                 .map_err(|error| migration_error(version, error))?;
             let mut rows = statement
-                .query([])
+                .query(crate::params![])
                 .map_err(|error| migration_error(version, error))?;
             let mut found = false;
             while let Some(row) = rows
@@ -315,7 +447,7 @@ fn ensure_columns(
     Ok(())
 }
 
-fn migration_error(version: i64, error: rusqlite::Error) -> ApiError {
+fn migration_error(version: i64, error: crate::sql_compat::Error) -> ApiError {
     ApiError::new(
         500,
         "DB_MIGRATION_FAILED",
@@ -340,15 +472,16 @@ pub fn mark_version(connection: &Connection, version: i64) -> ApiResult<()> {
 pub fn readiness_store_json(store_mode: &str, schema_version: i64) -> serde_json::Value {
     serde_json::json!({
         "mode": store_mode,
+        "engine": if store_mode == "postgres" { "postgres" } else { "sqlite" },
         "schemaVersion": schema_version,
-        "latestSchemaVersion": LATEST_SQLITE_VERSION,
-        "supported": store_mode == "sqlite",
+        "latestSchemaVersion": latest_schema_version(store_mode),
+        "supported": matches!(store_mode, "sqlite" | "postgres"),
         "checkedAt": now_iso(),
     })
 }
 
 #[allow(dead_code)]
-fn _text(value: &str) -> rusqlite::types::Value {
+fn _text(value: &str) -> crate::sql_compat::SqlValue {
     text(value)
 }
 
@@ -356,7 +489,7 @@ fn _text(value: &str) -> rusqlite::types::Value {
 mod tests {
     use super::*;
     use crate::db::Db;
-    use rusqlite::Connection;
+    use crate::sql_compat::Connection;
 
     fn temp_path(label: &str) -> String {
         std::env::temp_dir()
@@ -398,6 +531,17 @@ mod tests {
             .optional()
             .expect("query");
         assert_eq!(idem.as_deref(), Some("fake_idempotency_keys"));
+        for table in ["fake_portal_sessions", "fake_portal_login_attempts"] {
+            let found: Option<String> = connection
+                .query_row(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+                    crate::params![table],
+                    |r| r.get(0),
+                )
+                .optional()
+                .expect("query");
+            assert_eq!(found.as_deref(), Some(table));
+        }
         // Running again is a no-op.
         apply_sqlite_migrations(&mut connection).expect("idempotent");
         assert_eq!(
@@ -585,5 +729,21 @@ mod tests {
         assert!(POSTGRES_INIT_SQL
             .contains("UNIQUE (scope, endpoint, idempotency_key, execution_plane)"));
         let _ = temp_path("unused");
+    }
+
+    #[test]
+    fn postgres_portal_session_migration_is_committed_and_versioned() {
+        assert_eq!(LATEST_POSTGRES_VERSION, 2);
+        assert!(POSTGRES_PORTAL_SESSIONS_SQL
+            .contains("CREATE TABLE IF NOT EXISTS fake_portal_sessions"));
+        assert!(POSTGRES_PORTAL_SESSIONS_SQL
+            .contains("CREATE TABLE IF NOT EXISTS fake_portal_login_attempts"));
+        assert!(POSTGRES_PORTAL_SESSIONS_SQL.contains("csrf_token"));
+        assert!(POSTGRES_PORTAL_SESSIONS_SQL.contains("revoked_at"));
+        assert!(POSTGRES_PORTAL_SESSIONS_SQL.contains("expires_at"));
+        let report = support_report("postgres");
+        assert_eq!(report["latestSchemaVersion"], 2);
+        assert_eq!(latest_schema_version("postgres"), 2);
+        assert_eq!(latest_schema_version("sqlite"), LATEST_SQLITE_VERSION);
     }
 }

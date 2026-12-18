@@ -538,7 +538,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
           {
             term: "Reference-Table Allowlist",
             meaning:
-              "A compiled-in list of non-sensitive catalog tables (`currencies`, `config_definitions`, `worker_controls`, `feature_flags`, `retry_policies`, `sla_policies`, `case_types`, `aml_policies`, `jurisdictions`, `business_calendar`, `regulator_profiles`, `gateways`) permitted for sandbox sync. Personal data (PII), credentials, tokens, audit logs, and ledger tables are permanently forbidden. `gateways` is allowed by the planner, but schema-51 provider-policy triggers refuse merging a Live official-production gateway row into the Sandbox plane with `PROVIDER_POLICY_VIOLATION`, rolling the transaction back; provider versions, environments, auth, routes and credentials are not copied.",
+              "A compiled-in list of non-sensitive catalog tables (`currencies`, `config_definitions`, `worker_controls`, `feature_flags`, `retry_policies`, `sla_policies`, `case_types`, `aml_policies`, `jurisdictions`, `business_calendar`, `regulator_profiles`) permitted for sandbox sync, with `gateways` and provider configuration semantically excluded. Personal data (PII), credentials, tokens, audit logs, and ledger tables are permanently forbidden. Provider versions, environments, auth, routes and credentials are not copied by a database sync; provision Sandbox integrations through `core-rs seed sandbox-providers` or the normal admin provider flow.",
           },
           {
             term: "Dry-Run Plan",
@@ -555,14 +555,15 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "PII, user credentials, API tokens, payments, journal/ledger, and audit tables are never permitted in the sync allowlist and are refused before copying.",
             "Dry-run is always the default; database writes require the explicit `--execute` flag.",
             "Every executed sync commits its merged rows, the `sandbox_sync_audits` history record and the revision bump atomically; it never truncates a table.",
-            "Provider versions, environments, auth, routes and credentials are never copied; use `core-rs seed sandbox-providers` for emulated Sandbox providers and the normal admin integration flow for official sandbox providers. A semantic provider-configuration bundle sync is a planned follow-up.",
+            "Provider versions, environments, auth, routes and credentials are never copied by the raw database sync (`gateways` is semantically excluded); use `core-rs seed sandbox-providers` for emulated Sandbox providers and the normal admin integration flow for official sandbox providers.",
             "The tool inspects `system_execution_plane` on both connections and refuses to sync into a `LIVE` database or sync a database onto itself.",
+            "Gateway rows are excluded from semantic sync; the runtime provider-policy triggers remain active and reject any forbidden provider class with `PROVIDER_POLICY_VIOLATION`.",
           ],
           guideRefs: [...EVOLUTION_DESIGN_REFS, "/guide/book/evolution"],
           academyRefs: ["academy/evolution/sandbox-sync"],
           watchOutFor: [
             "Never point `--sandbox-url` at a production or LIVE database. Even though the plane-marker guard will abort the write, always double-check your connection URLs before passing `--execute`.",
-            "Do not expect gateway versions, credentials or provider configuration to sync. The allowlist includes only the raw `gateways` table, and provider-policy triggers reject Live official-production classes in Sandbox; provision Sandbox provider integrations separately.",
+            "Do not expect gateway versions, credentials or provider configuration to sync. `gateways` is excluded from semantic sync (and `POST /v1/admin/sandbox/sync` rejects `gateways` with `SANDBOX_SYNC_SEMANTIC_EXCLUDED`); provision Sandbox provider integrations separately.",
             "If you run the CLI without setting `LIVE_DATABASE_URL` and `SANDBOX_DATABASE_URL`, `--execute` will tell you which URL argument or environment variable is missing.",
           ],
         },
@@ -613,7 +614,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
               "Run the copy-pasteable command below and wait for the merge summary.",
               "Review the per-table merged row counts and updated `blueprint_revision`.",
             ],
-            "Command exits 0, merges reference rows into SANDBOX using upsert (`ON CONFLICT DO UPDATE`, never truncating), commits the revision bump and audit, and leaves the LIVE database completely untouched. If a copied table includes Live gateway rows whose provider class is forbidden in Sandbox, the provider-policy trigger refuses the merge with `PROVIDER_POLICY_VIOLATION` and the whole transaction rolls back; use `core-rs seed sandbox-providers` for emulated provider integrations.",
+            "Command exits 0, merges non-gateway reference rows into SANDBOX using upsert (`ON CONFLICT DO UPDATE`, never truncating), excludes `gateways` semantically, commits the revision bump and audit, and leaves the LIVE database completely untouched. Use `core-rs seed sandbox-providers` for emulated provider integrations.",
             "pgctl sandbox sync --execute",
           ),
           check(

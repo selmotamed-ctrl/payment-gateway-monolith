@@ -2,7 +2,7 @@ import { dc } from "@/utils/dc";
 import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useLocale } from "@/utils/vael-compat";
-import {PgButton, PgStack} from "@pg/ui";
+import {PgButton, PgProviderBadge, PgStack} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {ThemedView} from "@pg/ui";
@@ -264,6 +264,26 @@ const TransactionsPage = dc(() => {
                     <ThemedText style={{ fontSize: "10.5px", opacity: 0.55 }}>{row.gateway.code}</ThemedText>
                 </ThemedView>
             ),
+        },
+        {
+            key: "provider",
+            label: "Provider",
+            sortable: false,
+            Value: ({ row }: { row: TransactionRow }) => {
+                const source = row.providerSource ?? row.gateway?.providerSource ?? "";
+                const environment = row.providerEnvironment ?? row.gateway?.providerEnvironment ?? "";
+                if (!source && !environment) return <ThemedText style={{ fontSize: "11px", opacity: 0.55 }}>—</ThemedText>;
+                return (
+                    <PgProviderBadge
+                        providerSource={source}
+                        providerEnvironment={environment}
+                        executionPlane="LIVE"
+                        showEnvironment={true}
+                        showPlane={true}
+                        size="sm"
+                    />
+                );
+            },
         },
         {
             key: "providerReference",

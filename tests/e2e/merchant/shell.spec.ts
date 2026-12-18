@@ -3,6 +3,13 @@ import { MERCHANT_KEY, geometry, merchantSession, mockApi, noHorizontalOverflow,
 
 test.describe("merchant shell", () => {
   test.beforeEach(async ({ page }) => {
+    await page.route("**/runtime-config.js", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/javascript",
+        body: "window.__PG_RUNTIME_CONFIG__ = { sandboxEnabled: true };",
+      }),
+    );
     await seedSession(page, MERCHANT_KEY, merchantSession);
     await mockApi(page);
   });
@@ -90,7 +97,15 @@ test.describe("merchant shell", () => {
     await page.goto("/portal/sandbox/mirror/cashouts");
     await expect(page.locator(".pg-page")).toBeVisible();
     expect(paths.some((path) => path.startsWith("/api/v1/merchant/sandbox/"))).toBe(true);
-    expect(paths.filter((path) => path.match(/^\/api\/v1\/merchant\/(?!sandbox\/)/))).toEqual([]);
+    // The protected-layout mount validates the stored session once against Live; every
+    // sandbox mirror data request must still stay on the sandbox path.
+    expect(
+      paths.filter(
+        (path) =>
+          path.match(/^\/api\/v1\/merchant\/(?!sandbox\/)/) &&
+          path !== "/api/v1/merchant/onboarding/join-request",
+      ),
+    ).toEqual([]);
   });
 
   test("the drawer navigation scrolls when its content exceeds the viewport", async ({ page }) => {

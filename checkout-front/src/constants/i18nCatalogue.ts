@@ -744,4 +744,5 @@ export const appCatalogue: Record<string, [string, string]> = {
     "Held": ["Held", "المحجوز"],
     "Daily": ["Daily", "اليومي"],
     "Select a rail first": ["Select a rail first", "اختر قناة أولاً"],
+    "Provider": ["Provider", "المزوّد"],
 };

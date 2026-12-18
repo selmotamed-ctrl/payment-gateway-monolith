@@ -244,7 +244,18 @@ pub fn critical_data_key_names(config: &PgctlConfig) -> Vec<&'static str> {
         }
     }
     if config.object_storage_active() {
-        keys.push("OBJECT_STORAGE_KEK_KEYRING");
+        if config.object_storage.live_kek.is_some() {
+            keys.push("OBJECT_STORAGE_LIVE_KEK_KEYRING");
+        }
+        if config.object_storage.sandbox_kek.is_some() {
+            keys.push("OBJECT_STORAGE_SANDBOX_KEK_KEYRING");
+        }
+        if config.object_storage.kek.is_some()
+            || (config.object_storage.live_kek.is_none()
+                && config.object_storage.sandbox_kek.is_none())
+        {
+            keys.push("OBJECT_STORAGE_KEK_KEYRING");
+        }
     }
     if config.backup_active() {
         keys.push("BACKUP_ENCRYPTION_KEY_HEX");

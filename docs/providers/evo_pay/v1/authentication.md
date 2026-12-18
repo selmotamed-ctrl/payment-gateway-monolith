@@ -35,7 +35,8 @@ The provider API authenticates every request before any state mutation. Missing,
   "outputEncoding": "BASE64",
   "signatureHeader": "X-Signature",
   "secretEncoding": "PEM",
-  "canonicalTemplate": "JSON_CANONICAL of request body"
+  "canonicalTemplate": "JSON_CANONICAL of request body",
+  "timestampToleranceSeconds": 300
 }
 ```
 

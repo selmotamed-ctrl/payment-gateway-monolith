@@ -60,24 +60,6 @@ export const paymentFilters = (applications: Array<{ id: string; name: string }>
 export const accountFilters = (): TableFilter[] => [
     { key: "railCode", label: "Rail", type: "text", placeholder: "e.g. sadad" },
     { key: "gatewayCode", label: "Gateway", type: "text", placeholder: "e.g. fake-rails" },
-    {
-        key: "providerSource",
-        label: "Provider source",
-        type: "data-autocomplete",
-        options: [
-            { title: "Emulated · Fake Rails", value: "EMULATED_FAKE_RAILS", tone: "warning" },
-            { title: "Official provider", value: "OFFICIAL_PROVIDER", tone: "info" },
-        ],
-    },
-    {
-        key: "providerEnvironment",
-        label: "Provider environment",
-        type: "data-autocomplete",
-        options: [
-            { title: "Emulator", value: "EMULATOR", tone: "warning" },
-            { title: "Provider test API", value: "SANDBOX", tone: "info" },
-        ],
-    },
     { key: "scope", label: "Scope", type: "data-autocomplete", options: options(ACCOUNT_SCOPE) },
     { key: "status", label: "Status", type: "data-autocomplete", options: options(ACCOUNT_STATUS) },
     { key: "instrumentType", label: "Type", type: "data-autocomplete", options: options(ACCOUNT_TYPE) },

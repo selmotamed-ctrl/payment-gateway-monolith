@@ -327,14 +327,10 @@ pub async fn authorize(
         }
     };
     if let Some(principal) = &principal {
-        // TS refuses an API token on every non-`/external/` merchant route with this precise
-        // code, before any authority check. Enforce it centrally so a handler that only checks
-        // authorities cannot turn the answer into AUTHORITY_REQUIRED.
-        if rejects_api_token_on_merchant_session(
-            route.policy.authn,
-            route.policy.channel,
-            principal.kind,
-        ) {
+        // Any `Authn::Session` route is session-only: an API token (even a v2 token or one
+        // presented to the Sandbox channel) is refused centrally before any authority check so a
+        // handler cannot turn it into AUTHORITY_REQUIRED or admit it through a missing guard.
+        if rejects_api_token_on_session(route.policy.authn, principal.kind) {
             return Err(ApiError::new(
                 403,
                 "API_TOKEN_SCOPE_VIOLATION",
@@ -351,6 +347,14 @@ pub async fn authorize(
                     .require_merchant()
                     .map_err(crate::auth::api_error)?;
             }
+        }
+        // Channel/audience pinning: an admin session cannot call merchant routes, a checkout
+        // session cannot call staff/merchant/Sandbox routes, and Sandbox routes accept only admin
+        // and merchant sessions.
+        if principal.kind == pg_domain_auth::PrincipalKind::Session
+            && !session_channel_allowed(route.policy.channel, principal.session_channel)
+        {
+            return Err(channel_audience_error(route.policy.channel));
         }
         // S-SEC-02: a merchant-shaped principal must carry its merchant binding even when the
         // handler does not pass a resource id.
@@ -451,17 +455,62 @@ pub const COMMITTED_POLICY: &str = include_str!("../../routes-policy.json");
 /// Header name used by the shell (kept next to the route table so it cannot drift).
 pub const X_REQUEST_ID: &str = REQUEST_ID_HEADER;
 
-/// `/external/*` is the only merchant surface an API token may call; every portal route is
-/// session-only and answers `403 API_TOKEN_SCOPE_VIOLATION` when presented with one.
+/// Every `Authn::Session` route is interactive-session-only: API tokens only reach
+/// `Authn::ApiToken`/`Authn::SessionOrApiToken` surfaces (the `/external/*` merchant API), and any
+/// token presented to a session route answers `403 API_TOKEN_SCOPE_VIOLATION`.
+#[must_use]
+fn rejects_api_token_on_session(authn: Authn, kind: pg_domain_auth::PrincipalKind) -> bool {
+    authn == Authn::Session && kind == pg_domain_auth::PrincipalKind::ApiToken
+}
+
+/// Backwards-compatible test helper retained for route-module guard tests; every session route
+/// rejects API tokens regardless of channel.
+#[cfg(test)]
 #[must_use]
 fn rejects_api_token_on_merchant_session(
     authn: Authn,
-    channel: Channel,
+    _channel: Channel,
     kind: pg_domain_auth::PrincipalKind,
 ) -> bool {
-    authn == Authn::Session
-        && channel == Channel::Merchant
-        && kind == pg_domain_auth::PrincipalKind::ApiToken
+    rejects_api_token_on_session(authn, kind)
+}
+
+/// The stable audience refusal for a policy channel.
+fn channel_audience_error(channel: Channel) -> ApiError {
+    let auth_error = match channel {
+        Channel::Admin => pg_domain_auth::Channel::Admin.audience_error(),
+        Channel::Merchant => pg_domain_auth::Channel::Merchant.audience_error(),
+        Channel::Checkout => pg_domain_auth::Channel::Checkout.audience_error(),
+        Channel::Sandbox => pg_domain_auth::Channel::Sandbox.audience_error(),
+        Channel::Internal | Channel::Public => pg_domain_auth::AuthError::session_audience_invalid(
+            "The session token was not issued for this channel",
+        ),
+    };
+    crate::auth::api_error(auth_error)
+}
+
+/// Channel pinning for session principals.
+///
+/// - admin routes require an admin-channel session;
+/// - merchant routes require a merchant-channel session;
+/// - checkout routes require a checkout-channel session;
+/// - sandbox control routes accept admin or merchant sessions (and never checkout/API tokens);
+/// - internal/public policy metadata does not pin a session channel.
+#[must_use]
+fn session_channel_allowed(
+    route_channel: Channel,
+    session_channel: Option<pg_domain_auth::Channel>,
+) -> bool {
+    match route_channel {
+        Channel::Admin => session_channel == Some(pg_domain_auth::Channel::Admin),
+        Channel::Merchant => session_channel == Some(pg_domain_auth::Channel::Merchant),
+        Channel::Checkout => session_channel == Some(pg_domain_auth::Channel::Checkout),
+        Channel::Sandbox => matches!(
+            session_channel,
+            Some(pg_domain_auth::Channel::Admin | pg_domain_auth::Channel::Merchant)
+        ),
+        Channel::Internal | Channel::Public => true,
+    }
 }
 
 #[cfg(test)]
@@ -557,32 +606,79 @@ mod tests {
     }
 
     #[test]
-    fn an_api_token_is_rejected_on_a_merchant_session_route_before_authorities() {
+    fn an_api_token_is_rejected_on_every_session_route_before_authorities() {
         use pg_domain_auth::PrincipalKind;
 
-        assert!(rejects_api_token_on_merchant_session(
-            Authn::Session,
+        for channel in [
+            Channel::Admin,
             Channel::Merchant,
-            PrincipalKind::ApiToken
-        ));
+            Channel::Sandbox,
+            Channel::Checkout,
+        ] {
+            assert!(
+                rejects_api_token_on_session(Authn::Session, PrincipalKind::ApiToken),
+                "{channel:?} must refuse API tokens on session routes"
+            );
+        }
         // `/external/*` uses SessionOrApiToken and stays reachable.
-        assert!(!rejects_api_token_on_merchant_session(
+        assert!(!rejects_api_token_on_session(
             Authn::SessionOrApiToken,
-            Channel::Merchant,
             PrincipalKind::ApiToken
         ));
-        // A human merchant session is unaffected.
-        assert!(!rejects_api_token_on_merchant_session(
+        assert!(!rejects_api_token_on_session(
+            Authn::ApiToken,
+            PrincipalKind::ApiToken
+        ));
+        // A human session is unaffected.
+        assert!(!rejects_api_token_on_session(
             Authn::Session,
-            Channel::Merchant,
             PrincipalKind::Session
         ));
-        // Staff/checkout channels are not merchant token surfaces.
-        assert!(!rejects_api_token_on_merchant_session(
-            Authn::Session,
+    }
+
+    #[test]
+    fn session_channel_is_pinned_to_the_route_channel_and_sandbox_accepts_admin_or_merchant() {
+        use pg_domain_auth::Channel as SessionChannel;
+        assert!(session_channel_allowed(
             Channel::Admin,
-            PrincipalKind::ApiToken
+            Some(SessionChannel::Admin)
         ));
+        assert!(!session_channel_allowed(
+            Channel::Admin,
+            Some(SessionChannel::Merchant)
+        ));
+        assert!(session_channel_allowed(
+            Channel::Merchant,
+            Some(SessionChannel::Merchant)
+        ));
+        assert!(!session_channel_allowed(
+            Channel::Merchant,
+            Some(SessionChannel::Admin)
+        ));
+        assert!(session_channel_allowed(
+            Channel::Sandbox,
+            Some(SessionChannel::Admin)
+        ));
+        assert!(session_channel_allowed(
+            Channel::Sandbox,
+            Some(SessionChannel::Merchant)
+        ));
+        assert!(!session_channel_allowed(
+            Channel::Sandbox,
+            Some(SessionChannel::Checkout)
+        ));
+        assert!(session_channel_allowed(
+            Channel::Checkout,
+            Some(SessionChannel::Checkout)
+        ));
+        assert!(!session_channel_allowed(
+            Channel::Checkout,
+            Some(SessionChannel::Admin)
+        ));
+        // A legacy/session-shaped principal without a channel is refused on pinned routes.
+        assert!(!session_channel_allowed(Channel::Admin, None));
+        assert!(!session_channel_allowed(Channel::Merchant, None));
+        assert!(!session_channel_allowed(Channel::Sandbox, None));
     }
 
     #[test]

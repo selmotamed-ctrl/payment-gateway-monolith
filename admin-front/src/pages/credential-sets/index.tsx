@@ -9,7 +9,9 @@ import {PageHeader} from "@pg/ui";
 import {ThemedText} from "@pg/ui";
 import {StateView} from "@pg/ui";
 import {StatusBadge, formatHumanStatus} from "@pg/ui";
-import { providerIdentityInputFrom } from "@/utils/providerIdentity";
+import { providerIdentityInputFrom, defaultProviderClassForPlane, portalPlane, formatProviderClassValue, parseProviderClassValue } from "@/utils/providerIdentity";
+import { sandboxMode } from "@/state/sandbox";
+import { effectiveProviderClassOptions, loadProviderPolicy, providerPolicyOptions } from "@/state/providerPolicy";
 import {MonoRef} from "@pg/ui";
 import {SlideOverDrawer} from "@pg/ui";
 import {DescriptionList} from "@pg/ui";
@@ -129,7 +131,7 @@ const CredentialSetsPage = dc(() => {
     let detailSeq = 0;
 
     // ---- reference data for the create form
-    const gatewayItems = ref<OptionItem[]>([]);
+    const gatewayItems = ref<Array<OptionItem & { providerSource?: string | null; providerEnvironment?: string | null }>>([]);
     const merchantItems = ref<OptionItem[]>([]);
 
     // ---- create
@@ -211,12 +213,28 @@ const CredentialSetsPage = dc(() => {
         }
     };
 
+    const plane = computed(() => portalPlane(sandboxMode.value) as "SANDBOX" | "LIVE");
+    const planeEnv = computed<"SANDBOX" | "LIVE">(() => (plane.value === "SANDBOX" ? "SANDBOX" : "LIVE"));
+    const providerClassItems = computed(() =>
+        effectiveProviderClassOptions(plane.value).map((entry) => ({
+            title: `${t(entry.sourceLabelKey)} · ${t(entry.environmentLabelKey)}`,
+            value: `${entry.source}|${entry.environment}`,
+        })),
+    );
+
     const loadGateways = async () => {
         if (gatewayItems.value.length > 0) return;
         try {
             const response = await api.get(urlsMap.gatewaysList, { params: { pageSize: 100 } });
-            const payload = (response.data?.data ?? response.data ?? {}) as { gateways?: { code: string; name: string }[] };
-            gatewayItems.value = (payload.gateways ?? []).map((gateway) => ({ title: `${gateway.name} (${gateway.code})`, value: gateway.code }));
+            const payload = (response.data?.data ?? response.data ?? {}) as {
+                gateways?: { code: string; name: string; providerSource?: string | null; providerEnvironment?: string | null }[];
+            };
+            gatewayItems.value = (payload.gateways ?? []).map((gateway) => ({
+                title: `${gateway.name} (${gateway.code})`,
+                value: gateway.code,
+                providerSource: gateway.providerSource ?? null,
+                providerEnvironment: gateway.providerEnvironment ?? null,
+            }));
         } catch {
             gatewayItems.value = [];
         }
@@ -232,6 +250,7 @@ const CredentialSetsPage = dc(() => {
 
     onMounted(() => {
         void searchMerchants("");
+        void loadProviderPolicy();
     });
 
     // ---- table
@@ -243,7 +262,13 @@ const CredentialSetsPage = dc(() => {
 
     // ---- create
     const openCreate = () => {
-        createDraft.value = emptyCreateDraft();
+        const defaults = defaultProviderClassForPlane(plane.value);
+        createDraft.value = {
+            ...emptyCreateDraft(),
+            env: planeEnv.value,
+            providerSource: defaults.providerSource,
+            providerEnvironment: defaults.providerEnvironment,
+        };
         createEntries.value = [newEntry({ key: "apiKey", type: "HEADER", isSecret: true })];
         createShowErrors.value = false;
         createError.value = "";
@@ -701,12 +726,19 @@ const CredentialSetsPage = dc(() => {
                         itemTitle="title"
                         itemValue="value"
                         modelValue={createDraft.value.gatewayCode}
-                        onUpdate:modelValue={(value: string) => (createDraft.value.gatewayCode = value ?? "")}
+                        onUpdate:modelValue={(value: string) => {
+                            createDraft.value.gatewayCode = value ?? "";
+                            const gateway = gatewayItems.value.find((entry) => entry.value === createDraft.value.gatewayCode);
+                            if (gateway?.providerSource && gateway?.providerEnvironment) {
+                                createDraft.value.providerSource = gateway.providerSource;
+                                createDraft.value.providerEnvironment = gateway.providerEnvironment;
+                            }
+                        }}
                     />
                 </FormField>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "12px" }}>
-                    <FormField label={t("Environment")} required>
-                        <PgAutocomplete items={ENV_ITEMS} modelValue={createDraft.value.env} onUpdate:modelValue={(value: string | null) => void (createDraft.value.env = value ?? "SANDBOX")} />
+                    <FormField label={t("Environment")} required hint={t("Credential sets are scoped to the current execution plane.")}>
+                        <PgAutocomplete items={[planeEnv.value]} modelValue={planeEnv.value} onUpdate:modelValue={() => undefined} />
                     </FormField>
                     <FormField label={t("Owner")} required>
                         <PgAutocomplete
@@ -726,27 +758,18 @@ const CredentialSetsPage = dc(() => {
                             onUpdate:modelValue={(value: string | null) => void (createDraft.value.settlementTarget = value ?? "PLATFORM_CLEARING")}
                         />
                     </FormField>
-                    <FormField label={t("Provider source")} error={createDraftError("PROVIDER_CLASS_ILLEGAL_PAIR")}>
+                    <FormField label={t("Provider class")} error={createDraftError("PROVIDER_CLASS_ILLEGAL_PAIR")}>
                         <PgAutocomplete
-                            items={[
-                                { title: t("Emulated · Fake Rails"), value: "EMULATED_FAKE_RAILS" },
-                                { title: t("Official provider"), value: "OFFICIAL_PROVIDER" },
-                            ]}
-                            modelValue={createDraft.value.providerSource || null}
-                            onUpdate:modelValue={(value: string | null) => void (createDraft.value.providerSource = value ?? "")}
-                            clearable
-                        />
-                    </FormField>
-                    <FormField label={t("Provider environment")} error={createDraftError("PROVIDER_CLASS_ILLEGAL_PAIR")}>
-                        <PgAutocomplete
-                            items={[
-                                { title: t("Emulator"), value: "EMULATOR" },
-                                { title: t("Provider test API"), value: "SANDBOX" },
-                                { title: t("Provider live API"), value: "PRODUCTION" },
-                            ]}
-                            modelValue={createDraft.value.providerEnvironment || null}
-                            onUpdate:modelValue={(value: string | null) => void (createDraft.value.providerEnvironment = value ?? "")}
-                            clearable
+                            items={providerClassItems.value}
+                            modelValue={formatProviderClassValue({
+                                providerSource: createDraft.value.providerSource,
+                                providerEnvironment: createDraft.value.providerEnvironment,
+                            })}
+                            onUpdate:modelValue={(value: string) => {
+                                const parsed = parseProviderClassValue(value);
+                                createDraft.value.providerSource = parsed.providerSource;
+                                createDraft.value.providerEnvironment = parsed.providerEnvironment;
+                            }}
                         />
                     </FormField>
                 </div>

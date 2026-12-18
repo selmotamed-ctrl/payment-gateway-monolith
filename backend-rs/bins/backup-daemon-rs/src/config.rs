@@ -161,6 +161,78 @@ pub struct Config {
     pub object_storage_active_kek_version: u32,
     pub object_storage_verify_parity: bool,
     pub object_storage_drill_sample: u32,
+    /// Planes whose objects are backed up, escrowed and drilled (`OBJECT_STORAGE_BACKUP_PLANES`,
+    /// default `LIVE`; automatically `LIVE,SANDBOX` when Sandbox vault/DB env is present).
+    pub object_storage_backup_planes: Vec<String>,
+    /// Optional explicit SANDBOX vault overrides. When unset, the shared vault daemon/root and
+    /// TLS material are reused with the `/v1/planes/SANDBOX/...` namespace and `<root>/sandbox`.
+    pub object_storage_sandbox_daemon_url: Option<String>,
+    pub object_storage_sandbox_allow_insecure_http: Option<bool>,
+    pub object_storage_sandbox_tls_ca_path: Option<String>,
+    pub object_storage_sandbox_tls_client_cert_path: Option<String>,
+    pub object_storage_sandbox_tls_client_key_path: Option<String>,
+    pub object_storage_sandbox_root_dir: Option<String>,
+    pub object_storage_sandbox_kek_keyring: String,
+    pub object_storage_sandbox_active_kek_version: u32,
+    /// Sandbox control-plane PostgreSQL database (needed to manifest/verify SANDBOX objects).
+    pub sandbox_pg_db_name: Option<String>,
+    pub sandbox_pg_host: Option<String>,
+    pub sandbox_pg_port: Option<u16>,
+    pub sandbox_pg_user: Option<String>,
+    pub sandbox_pg_password: String,
+}
+
+/// Resolved object-storage configuration for one execution plane.
+#[derive(Clone)]
+pub struct ObjectStoragePlaneConfig {
+    pub plane: String,
+    pub daemon_url: Option<String>,
+    pub allow_insecure_http: bool,
+    pub tls_ca_path: Option<String>,
+    pub tls_client_cert_path: Option<String>,
+    pub tls_client_key_path: Option<String>,
+    pub root_dir: Option<String>,
+    pub kek_keyring: String,
+    pub active_kek_version: u32,
+    pub pg_db_name: String,
+    pub pg_endpoint: PgEndpoint,
+}
+
+impl fmt::Debug for ObjectStoragePlaneConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Never print KEK keyring material or the PostgreSQL password through Debug/logging.
+        formatter
+            .debug_struct("ObjectStoragePlaneConfig")
+            .field("plane", &self.plane)
+            .field("daemon_url", &self.daemon_url)
+            .field("allow_insecure_http", &self.allow_insecure_http)
+            .field("tls_ca_path", &self.tls_ca_path)
+            .field("tls_client_cert_path", &self.tls_client_cert_path)
+            .field("tls_client_key_path", &self.tls_client_key_path)
+            .field("root_dir", &self.root_dir)
+            .field(
+                "kek_keyring",
+                &if self.kek_keyring.is_empty() {
+                    "<unset>"
+                } else {
+                    "<redacted>"
+                },
+            )
+            .field("active_kek_version", &self.active_kek_version)
+            .field("pg_db_name", &self.pg_db_name)
+            .field("pg_host", &self.pg_endpoint.host)
+            .field("pg_port", &self.pg_endpoint.port)
+            .field("pg_user", &self.pg_endpoint.user)
+            .field(
+                "pg_password",
+                &if self.pg_endpoint.password.is_empty() {
+                    "<unset>"
+                } else {
+                    "<redacted>"
+                },
+            )
+            .finish()
+    }
 }
 
 impl fmt::Debug for Config {
@@ -387,26 +459,45 @@ impl Config {
             ));
         }
 
-        let object_storage_daemon_url = reader.optional("OBJECT_STORAGE_DAEMON_URL");
+        let object_storage_daemon_url = reader
+            .optional("OBJECT_STORAGE_LIVE_DAEMON_URL")
+            .or_else(|| reader.optional("OBJECT_STORAGE_DAEMON_URL"));
         if let Some(url) = &object_storage_daemon_url {
             if !looks_like_url(url) {
                 errors.push(ConfigError::new(
-                    "OBJECT_STORAGE_DAEMON_URL",
+                    "OBJECT_STORAGE_LIVE_DAEMON_URL",
                     "must be a URL",
                 ));
             }
         }
-        let object_storage_kek_keyring = reader.string("OBJECT_STORAGE_KEK_KEYRING", "");
+        let production_env = reader
+            .optional("NODE_ENV")
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("production"));
+        let object_storage_live_kek_keyring = reader.optional("OBJECT_STORAGE_LIVE_KEK_KEYRING");
+        let legacy_shared_kek_keyring = reader.string("OBJECT_STORAGE_KEK_KEYRING", "");
+        let object_storage_kek_keyring = match object_storage_live_kek_keyring {
+            Some(value) => value,
+            // The legacy shared fallback is honoured only outside production; production must
+            // supply the explicit per-plane keyring.
+            None if production_env => String::new(),
+            None => legacy_shared_kek_keyring,
+        };
         if object_storage_daemon_url.is_some() && object_storage_kek_keyring.trim().is_empty() {
             errors.push(ConfigError::new(
-                "OBJECT_STORAGE_KEK_KEYRING",
-                "is required when OBJECT_STORAGE_DAEMON_URL is set (restore drills decrypt sampled objects)",
+                "OBJECT_STORAGE_LIVE_KEK_KEYRING",
+                if production_env {
+                    "is required in production when the LIVE vault daemon URL is set (restore drills decrypt sampled objects); the shared OBJECT_STORAGE_KEK_KEYRING fallback is disabled"
+                } else {
+                    "is required when the LIVE vault daemon URL is set (restore drills decrypt sampled objects)"
+                },
             ));
         }
-        let object_storage_tls_client_cert_path =
-            reader.optional("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH");
-        let object_storage_tls_client_key_path =
-            reader.optional("OBJECT_STORAGE_TLS_CLIENT_KEY_PATH");
+        let object_storage_tls_client_cert_path = reader
+            .optional("OBJECT_STORAGE_LIVE_TLS_CLIENT_CERT_PATH")
+            .or_else(|| reader.optional("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH"));
+        let object_storage_tls_client_key_path = reader
+            .optional("OBJECT_STORAGE_LIVE_TLS_CLIENT_KEY_PATH")
+            .or_else(|| reader.optional("OBJECT_STORAGE_TLS_CLIENT_KEY_PATH"));
         if object_storage_tls_client_cert_path.is_some()
             != object_storage_tls_client_key_path.is_some()
         {
@@ -415,6 +506,182 @@ impl Config {
                 "OBJECT_STORAGE_TLS_CLIENT_CERT_PATH and OBJECT_STORAGE_TLS_CLIENT_KEY_PATH must be provided together",
             ));
         }
+        let mut object_storage_live_active_kek_version = 1_u32;
+        if let Some(raw) = reader
+            .optional("OBJECT_STORAGE_LIVE_ACTIVE_KEK_VERSION")
+            .or_else(|| reader.optional("OBJECT_STORAGE_ACTIVE_KEK_VERSION"))
+        {
+            match raw.trim().parse::<u32>() {
+                Ok(value) if value >= 1 => object_storage_live_active_kek_version = value,
+                _ => errors.push(ConfigError::new(
+                    "OBJECT_STORAGE_LIVE_ACTIVE_KEK_VERSION",
+                    "must be a positive integer",
+                )),
+            }
+        }
+        let object_storage_live_allow_insecure_http = if reader
+            .raw("OBJECT_STORAGE_LIVE_ALLOW_INSECURE_HTTP")
+            .is_some()
+        {
+            guarded!(
+                false,
+                reader.boolean("OBJECT_STORAGE_LIVE_ALLOW_INSECURE_HTTP", false)
+            )
+        } else {
+            guarded!(
+                false,
+                reader.boolean("OBJECT_STORAGE_ALLOW_INSECURE_HTTP", false)
+            )
+        };
+        let object_storage_tls_ca_path = reader
+            .optional("OBJECT_STORAGE_LIVE_TLS_CA_PATH")
+            .or_else(|| reader.optional("OBJECT_STORAGE_TLS_CA_PATH"));
+        let object_storage_root_dir = reader
+            .optional("OBJECT_STORAGE_LIVE_ROOT_DIR")
+            .or_else(|| reader.optional("OBJECT_STORAGE_ROOT_DIR"));
+        let object_storage_sandbox_daemon_url =
+            reader.optional("OBJECT_STORAGE_SANDBOX_DAEMON_URL");
+        if let Some(url) = &object_storage_sandbox_daemon_url {
+            if !looks_like_url(url) {
+                errors.push(ConfigError::new(
+                    "OBJECT_STORAGE_SANDBOX_DAEMON_URL",
+                    "must be a URL",
+                ));
+            }
+        }
+        let object_storage_sandbox_tls_ca_path =
+            reader.optional("OBJECT_STORAGE_SANDBOX_TLS_CA_PATH");
+        let object_storage_sandbox_tls_client_cert_path =
+            reader.optional("OBJECT_STORAGE_SANDBOX_TLS_CLIENT_CERT_PATH");
+        let object_storage_sandbox_tls_client_key_path =
+            reader.optional("OBJECT_STORAGE_SANDBOX_TLS_CLIENT_KEY_PATH");
+        if object_storage_sandbox_tls_client_cert_path.is_some()
+            != object_storage_sandbox_tls_client_key_path.is_some()
+        {
+            errors.push(ConfigError::new(
+                "OBJECT_STORAGE_SANDBOX_TLS_CLIENT_CERT_PATH",
+                "OBJECT_STORAGE_SANDBOX_TLS_CLIENT_CERT_PATH and OBJECT_STORAGE_SANDBOX_TLS_CLIENT_KEY_PATH must be provided together",
+            ));
+        }
+        let object_storage_sandbox_root_dir = reader.optional("OBJECT_STORAGE_SANDBOX_ROOT_DIR");
+        let object_storage_sandbox_allow_insecure_http = if reader
+            .raw("OBJECT_STORAGE_SANDBOX_ALLOW_INSECURE_HTTP")
+            .is_some()
+        {
+            Some(guarded!(
+                false,
+                reader.boolean("OBJECT_STORAGE_SANDBOX_ALLOW_INSECURE_HTTP", false)
+            ))
+        } else {
+            None
+        };
+        let mut object_storage_sandbox_kek_keyring =
+            reader.string("OBJECT_STORAGE_SANDBOX_KEK_KEYRING", "");
+        let object_storage_sandbox_active_kek_version =
+            match reader.optional("OBJECT_STORAGE_SANDBOX_ACTIVE_KEK_VERSION") {
+                Some(raw) => match raw.trim().parse::<u32>() {
+                    Ok(value) if value >= 1 => value,
+                    _ => {
+                        errors.push(ConfigError::new(
+                            "OBJECT_STORAGE_SANDBOX_ACTIVE_KEK_VERSION",
+                            "must be a positive integer",
+                        ));
+                        1
+                    }
+                },
+                None => object_storage_live_active_kek_version,
+            };
+        let sandbox_vault_env_present = object_storage_sandbox_daemon_url.is_some()
+            || reader.optional("OBJECT_STORAGE_SANDBOX_ROOT_DIR").is_some()
+            || reader
+                .optional("OBJECT_STORAGE_SANDBOX_KEK_KEYRING")
+                .is_some()
+            || reader.optional("SANDBOX_DB_NAME").is_some()
+            || reader.optional("BACKUP_SANDBOX_PG_DB_NAME").is_some()
+            || reader.optional("OBJECT_STORAGE_BACKUP_PLANES").is_some()
+            || reader.optional("BACKUP_OBJECT_STORAGE_PLANES").is_some();
+        let backup_planes_raw = reader
+            .optional("OBJECT_STORAGE_BACKUP_PLANES")
+            .or_else(|| reader.optional("BACKUP_OBJECT_STORAGE_PLANES"))
+            .unwrap_or_else(|| {
+                if sandbox_vault_env_present {
+                    "LIVE,SANDBOX".to_owned()
+                } else {
+                    "LIVE".to_owned()
+                }
+            });
+        let mut object_storage_backup_planes: Vec<String> = Vec::new();
+        for entry in backup_planes_raw
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+        {
+            let plane = entry.to_ascii_uppercase();
+            if plane != "LIVE" && plane != "SANDBOX" {
+                errors.push(ConfigError::new(
+                    "OBJECT_STORAGE_BACKUP_PLANES",
+                    "must be a comma-separated list of LIVE and/or SANDBOX",
+                ));
+            } else if !object_storage_backup_planes.contains(&plane) {
+                object_storage_backup_planes.push(plane);
+            }
+        }
+        if object_storage_backup_planes.is_empty() {
+            errors.push(ConfigError::new(
+                "OBJECT_STORAGE_BACKUP_PLANES",
+                "must name at least one execution plane",
+            ));
+        }
+        let sandbox_pg_db_name = reader
+            .optional("BACKUP_SANDBOX_PG_DB_NAME")
+            .or_else(|| reader.optional("SANDBOX_DB_NAME"));
+        let sandbox_pg_host = reader.optional("BACKUP_SANDBOX_PG_HOST");
+        let mut sandbox_pg_port: Option<u16> = None;
+        if let Some(raw) = reader.optional("BACKUP_SANDBOX_PG_PORT") {
+            match raw.trim().parse::<u16>() {
+                Ok(port) if port > 0 => sandbox_pg_port = Some(port),
+                _ => errors.push(ConfigError::new(
+                    "BACKUP_SANDBOX_PG_PORT",
+                    "must be an unsigned 16-bit port",
+                )),
+            }
+        }
+        if object_storage_backup_planes
+            .iter()
+            .any(|plane| plane == "SANDBOX")
+        {
+            if sandbox_pg_db_name.is_none() {
+                errors.push(ConfigError::new(
+                    "BACKUP_SANDBOX_PG_DB_NAME",
+                    "is required when SANDBOX is in OBJECT_STORAGE_BACKUP_PLANES (or set SANDBOX_DB_NAME)",
+                ));
+            }
+            if object_storage_sandbox_kek_keyring.trim().is_empty() {
+                if production_env {
+                    errors.push(ConfigError::new(
+                        "OBJECT_STORAGE_SANDBOX_KEK_KEYRING",
+                        "is required in production when SANDBOX object storage backup is enabled",
+                    ));
+                } else {
+                    // Local/dev usability only: domain-separated HKDF from the shared keyring.
+                    // Deployed configurations always deliver a distinct SANDBOX keyring file.
+                    object_storage_sandbox_kek_keyring = object_storage_kek_keyring.clone();
+                }
+            } else if production_env
+                && !object_storage_kek_keyring.trim().is_empty()
+                && object_storage_sandbox_kek_keyring.trim() == object_storage_kek_keyring.trim()
+            {
+                errors.push(ConfigError::new(
+                    "OBJECT_STORAGE_SANDBOX_KEK_KEYRING",
+                    "must be distinct from OBJECT_STORAGE_LIVE_KEK_KEYRING in production; both execution planes must never share KEK material",
+                ));
+            }
+        }
+        let sandbox_pg_password = reader
+            .string("BACKUP_SANDBOX_PG_PASSWORD", "")
+            .trim()
+            .to_owned();
+        let sandbox_pg_user = reader.optional("BACKUP_SANDBOX_PG_USER");
 
         let primary_s3_bucket_value = primary_s3_bucket.clone().unwrap_or_default();
         let local_repo_default = if engine_mode == "pg-native" {
@@ -554,19 +821,13 @@ impl Config {
                 reader.u64("REDIS_BGSAVE_STUCK_SECONDS", 60, 5, 3_600)
             ),
             object_storage_daemon_url,
-            object_storage_allow_insecure_http: guarded!(
-                false,
-                reader.boolean("OBJECT_STORAGE_ALLOW_INSECURE_HTTP", false)
-            ),
-            object_storage_tls_ca_path: reader.optional("OBJECT_STORAGE_TLS_CA_PATH"),
+            object_storage_allow_insecure_http: object_storage_live_allow_insecure_http,
+            object_storage_tls_ca_path,
             object_storage_tls_client_cert_path,
             object_storage_tls_client_key_path,
-            object_storage_root_dir: reader.optional("OBJECT_STORAGE_ROOT_DIR"),
+            object_storage_root_dir,
             object_storage_kek_keyring,
-            object_storage_active_kek_version: guarded!(
-                1,
-                reader.u32("OBJECT_STORAGE_ACTIVE_KEK_VERSION", 1, 1)
-            ),
+            object_storage_active_kek_version: object_storage_live_active_kek_version,
             object_storage_verify_parity: guarded!(
                 true,
                 reader.boolean("OBJECT_STORAGE_VERIFY_PARITY", true)
@@ -575,6 +836,20 @@ impl Config {
                 10,
                 reader.u32("OBJECT_STORAGE_DRILL_SAMPLE", 10, 0)
             ),
+            object_storage_backup_planes,
+            object_storage_sandbox_daemon_url,
+            object_storage_sandbox_allow_insecure_http,
+            object_storage_sandbox_tls_ca_path,
+            object_storage_sandbox_tls_client_cert_path,
+            object_storage_sandbox_tls_client_key_path,
+            object_storage_sandbox_root_dir,
+            object_storage_sandbox_kek_keyring,
+            object_storage_sandbox_active_kek_version,
+            sandbox_pg_db_name,
+            sandbox_pg_host,
+            sandbox_pg_port,
+            sandbox_pg_user,
+            sandbox_pg_password,
             engine_mode,
         };
 
@@ -614,11 +889,104 @@ impl Config {
             self.pg_audit_password.as_str(),
             self.pg_replication_password.as_str(),
             self.object_storage_kek_keyring.as_str(),
+            self.object_storage_sandbox_kek_keyring.as_str(),
+            self.sandbox_pg_password.as_str(),
         ]
         .into_iter()
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
         .collect()
+    }
+
+    /// The configured backup execution planes as uppercase `LIVE` / `SANDBOX` values.
+    #[must_use]
+    pub fn backup_planes(&self) -> Vec<&'static str> {
+        self.object_storage_backup_planes
+            .iter()
+            .filter_map(|plane| match plane.trim().to_ascii_uppercase().as_str() {
+                "LIVE" => Some("LIVE"),
+                "SANDBOX" => Some("SANDBOX"),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Resolve the vault/database configuration for one execution plane.
+    pub fn object_storage_plane(&self, plane: &str) -> Result<ObjectStoragePlaneConfig, String> {
+        match plane.trim().to_ascii_uppercase().as_str() {
+            "LIVE" => Ok(ObjectStoragePlaneConfig {
+                plane: "LIVE".to_owned(),
+                daemon_url: self.object_storage_daemon_url.clone(),
+                allow_insecure_http: self.object_storage_allow_insecure_http,
+                tls_ca_path: self.object_storage_tls_ca_path.clone(),
+                tls_client_cert_path: self.object_storage_tls_client_cert_path.clone(),
+                tls_client_key_path: self.object_storage_tls_client_key_path.clone(),
+                root_dir: self.object_storage_root_dir.clone(),
+                kek_keyring: self.object_storage_kek_keyring.clone(),
+                active_kek_version: self.object_storage_active_kek_version,
+                pg_db_name: self.pg_primary_db_name.clone(),
+                pg_endpoint: PgEndpoint {
+                    host: self.pg_primary_host.clone(),
+                    port: self.pg_primary_port,
+                    user: self.pg_primary_user.clone(),
+                    password: self.pg_primary_password.clone(),
+                },
+            }),
+            "SANDBOX" => {
+                let db_name = self.sandbox_pg_db_name.clone().ok_or_else(|| {
+                    "BACKUP_SANDBOX_PG_DB_NAME (or SANDBOX_DB_NAME) is required for the SANDBOX plane"
+                        .to_owned()
+                })?;
+                Ok(ObjectStoragePlaneConfig {
+                    plane: "SANDBOX".to_owned(),
+                    daemon_url: self
+                        .object_storage_sandbox_daemon_url
+                        .clone()
+                        .or_else(|| self.object_storage_daemon_url.clone()),
+                    allow_insecure_http: self
+                        .object_storage_sandbox_allow_insecure_http
+                        .unwrap_or(self.object_storage_allow_insecure_http),
+                    tls_ca_path: self
+                        .object_storage_sandbox_tls_ca_path
+                        .clone()
+                        .or_else(|| self.object_storage_tls_ca_path.clone()),
+                    tls_client_cert_path: self
+                        .object_storage_sandbox_tls_client_cert_path
+                        .clone()
+                        .or_else(|| self.object_storage_tls_client_cert_path.clone()),
+                    tls_client_key_path: self
+                        .object_storage_sandbox_tls_client_key_path
+                        .clone()
+                        .or_else(|| self.object_storage_tls_client_key_path.clone()),
+                    root_dir: self
+                        .object_storage_sandbox_root_dir
+                        .clone()
+                        .or_else(|| self.object_storage_root_dir.clone()),
+                    kek_keyring: self.object_storage_sandbox_kek_keyring.clone(),
+                    active_kek_version: self.object_storage_sandbox_active_kek_version,
+                    pg_db_name: db_name,
+                    pg_endpoint: PgEndpoint {
+                        host: self
+                            .sandbox_pg_host
+                            .clone()
+                            .unwrap_or_else(|| self.pg_primary_host.clone()),
+                        port: self.sandbox_pg_port.unwrap_or(self.pg_primary_port),
+                        user: self
+                            .sandbox_pg_user
+                            .clone()
+                            .unwrap_or_else(|| self.pg_primary_user.clone()),
+                        password: if self.sandbox_pg_password.is_empty() {
+                            self.pg_primary_password.clone()
+                        } else {
+                            self.sandbox_pg_password.clone()
+                        },
+                    },
+                })
+            }
+            other => Err(format!(
+                "unknown execution plane '{other}'; expected LIVE or SANDBOX"
+            )),
+        }
     }
 
     #[must_use]
@@ -670,10 +1038,16 @@ pub fn parse_csv(value: &str) -> Vec<String> {
         .collect()
 }
 
-/// True when the daemon is wired to the shared object-storage vault.
+/// True when the daemon is wired to at least one configured object-storage vault plane.
 #[must_use]
 pub fn object_storage_backup_configured(config: &Config) -> bool {
-    config.object_storage_daemon_url.is_some() || config.object_storage_root_dir.is_some()
+    config.backup_planes().into_iter().any(|plane| {
+        config
+            .object_storage_plane(plane)
+            .is_ok_and(|plane_config| {
+                plane_config.daemon_url.is_some() || plane_config.root_dir.is_some()
+            })
+    })
 }
 
 /// A dedicated audit cluster has its own data directory or its own host.
@@ -1016,6 +1390,138 @@ mod tests {
         let endpoint = audit_endpoint(&shared);
         assert_eq!(endpoint.password, "audit-secret");
         assert_eq!(endpoint.host, "10.0.0.21");
+    }
+
+    #[test]
+    fn object_storage_backup_planes_default_validate_and_resolve_per_plane() {
+        let config = Config::from_env(&base_env()).expect("config");
+        assert_eq!(config.backup_planes(), vec!["LIVE"]);
+        assert!(!object_storage_backup_configured(&config));
+        assert_eq!(
+            config
+                .object_storage_plane("LIVE")
+                .expect("live plane")
+                .pg_db_name,
+            "payment_gateway_prod"
+        );
+        assert!(config.object_storage_plane("NOPE").is_err());
+
+        let live_env = base_env()
+            .with_value("OBJECT_STORAGE_DAEMON_URL", "http://127.0.0.1:4095")
+            .with_value(
+                "OBJECT_STORAGE_KEK_KEYRING",
+                format!("v1:{}", "11".repeat(32)),
+            );
+        let live = Config::from_env(&live_env).expect("live config");
+        assert_eq!(live.backup_planes(), vec!["LIVE"]);
+        assert!(object_storage_backup_configured(&live));
+        assert_eq!(
+            live.object_storage_plane("LIVE")
+                .expect("live")
+                .daemon_url
+                .as_deref(),
+            Some("http://127.0.0.1:4095")
+        );
+
+        // Sandbox vault/db env switches the default backup plane list to both planes.
+        let both_env = live_env
+            .clone()
+            .with_value("OBJECT_STORAGE_SANDBOX_DAEMON_URL", "http://127.0.0.1:4095")
+            .with_value(
+                "OBJECT_STORAGE_SANDBOX_KEK_KEYRING",
+                format!("v1:{}", "22".repeat(32)),
+            )
+            .with_value("BACKUP_SANDBOX_PG_DB_NAME", "payment_gateway_sandbox");
+        let both = Config::from_env(&both_env).expect("both config");
+        assert_eq!(both.backup_planes(), vec!["LIVE", "SANDBOX"]);
+        let sandbox = both.object_storage_plane("SANDBOX").expect("sandbox plane");
+        assert_eq!(sandbox.pg_db_name, "payment_gateway_sandbox");
+        assert_eq!(sandbox.active_kek_version, 1);
+        assert_ne!(
+            sandbox.kek_keyring,
+            both.object_storage_plane("LIVE").expect("live").kek_keyring
+        );
+
+        // An explicit list keeps single-plane behaviour even when Sandbox env is present.
+        let live_only =
+            Config::from_env(&both_env.with_value("OBJECT_STORAGE_BACKUP_PLANES", "LIVE"))
+                .expect("live-only config");
+        assert_eq!(live_only.backup_planes(), vec!["LIVE"]);
+
+        // Naming SANDBOX requires the Sandbox DB name; invalid plane names fail validation.
+        let missing_db = Config::from_env(
+            &live_env
+                .clone()
+                .with_value("OBJECT_STORAGE_BACKUP_PLANES", "LIVE,SANDBOX")
+                .with_value(
+                    "OBJECT_STORAGE_SANDBOX_KEK_KEYRING",
+                    format!("v1:{}", "22".repeat(32)),
+                ),
+        )
+        .expect_err("sandbox db required");
+        assert!(missing_db.to_string().contains("BACKUP_SANDBOX_PG_DB_NAME"));
+        let invalid = Config::from_env(
+            &live_env
+                .clone()
+                .with_value("OBJECT_STORAGE_BACKUP_PLANES", "LIVE,MARS"),
+        )
+        .expect_err("invalid plane");
+        assert!(invalid.to_string().contains("OBJECT_STORAGE_BACKUP_PLANES"));
+
+        // Production refuses a SANDBOX backup that would reuse the shared keyring.
+        let production_missing = Config::from_env(
+            &live_env
+                .clone()
+                .with_value("NODE_ENV", "production")
+                .with_value("OBJECT_STORAGE_SANDBOX_DAEMON_URL", "http://127.0.0.1:4095")
+                .with_value("BACKUP_SANDBOX_PG_DB_NAME", "payment_gateway_sandbox"),
+        )
+        .expect_err("sandbox keyring required in production");
+        assert!(production_missing
+            .to_string()
+            .contains("OBJECT_STORAGE_SANDBOX_KEK_KEYRING"));
+    }
+
+    #[test]
+    fn production_requires_explicit_plane_keyring_and_debug_redacts_secrets() {
+        let shared = format!("v1:{}", "11".repeat(32));
+        let err = Config::from_env(
+            &base_env()
+                .with_value("NODE_ENV", "production")
+                .with_value("OBJECT_STORAGE_DAEMON_URL", "https://127.0.0.1:4095")
+                .with_value("OBJECT_STORAGE_KEK_KEYRING", &shared),
+        )
+        .expect_err("production must refuse the legacy shared keyring");
+        assert!(err.to_string().contains("OBJECT_STORAGE_LIVE_KEK_KEYRING"));
+
+        let live = format!("v1:{}", "33".repeat(32));
+        let sandbox = format!("v1:{}", "44".repeat(32));
+        let cfg = Config::from_env(
+            &base_env()
+                .with_value("OBJECT_STORAGE_DAEMON_URL", "https://127.0.0.1:4095")
+                .with_value("OBJECT_STORAGE_LIVE_KEK_KEYRING", &live)
+                .with_value(
+                    "OBJECT_STORAGE_SANDBOX_DAEMON_URL",
+                    "https://127.0.0.1:4095",
+                )
+                .with_value("OBJECT_STORAGE_SANDBOX_KEK_KEYRING", &sandbox)
+                .with_value("BACKUP_SANDBOX_PG_DB_NAME", "payment_gateway_sandbox"),
+        )
+        .expect("distinct plane keyrings");
+        let plane = cfg.object_storage_plane("LIVE").expect("live plane");
+        let rendered = format!("{plane:?}");
+        assert!(rendered.contains("<redacted>"), "{rendered}");
+        assert!(
+            !rendered.contains(&live),
+            "KEK leaked through Debug: {rendered}"
+        );
+        if !plane.pg_endpoint.password.is_empty() {
+            assert!(
+                !rendered.contains(&plane.pg_endpoint.password),
+                "PG password leaked: {rendered}"
+            );
+        }
+        assert!(!rendered.contains("33"), "{rendered}");
     }
 
     #[test]

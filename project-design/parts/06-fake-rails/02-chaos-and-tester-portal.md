@@ -4,14 +4,22 @@ title: Fake Rails Chaos Engine and Tester Portal
 status: partial
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/bins/fake-rails-rs/src/chaos.rs
   - backend-rs/bins/fake-rails-rs/src/portal.rs
   - backend-rs/bins/fake-rails-rs/src/webhook.rs
   - backend-rs/bins/fake-rails-rs/src/provider_auth.rs
   - backend-rs/bins/fake-rails-rs/src/plane.rs
+  - backend-rs/bins/fake-rails-rs/src/http.rs
+  - backend-rs/bins/fake-rails-rs/src/contracts.rs
   - fake-rails-front/src/**
+  - fake-rails-front/src/utils/**
+  - fake-rails-front/src/utils/deliveries.ts
+  - fake-rails-front/src/utils/readiness.ts
+  - fake-rails-front/src/utils/markdown.ts
+  - fake-rails-front/src/utils/format.ts
+  - fake-rails-front/src/utils/labels.ts
   - packages/ui/src/**
 design_sources:
   - design/13-sandbox/fake_rails_engine_and_sandbox_execution_plane_redesign_plan.md
@@ -23,17 +31,19 @@ tests:
   - backend-rs/bins/fake-rails-rs/src/provider_auth.rs
   - backend-rs/bins/fake-rails-rs/src/plane.rs
   - backend-rs/bins/fake-rails-rs/tests/http.rs
+  - backend-rs/bins/fake-rails-rs/tests/provider_conformance.rs
   - fake-rails-front/tests/**
   - tests/unit/sandbox-provider-ui.test.ts
+  - tests/unit/ci-content-playwright-gates.test.ts
   - tests/e2e/exhaustive/exhaustive-fake-rails-portal.spec.ts
   - tests/e2e/exhaustive/exhaustive-fake-rails-surface.spec.ts
 gaps:
-  - `fake-rails-front` has been rebuilt on `@pg/ui` with provider docs, credentials/personas, accounts/clearing, scenarios, webhooks, statements, diagnostics, help and EN/AR + theme controls; it has `bun run test:unit` (11 catalogue/helper tests), mocked-API Playwright specs (`exhaustive-fake-rails-portal.spec.ts` plus the login-geometry surface spec) and a local live-backend browser smoke (loopback `fake-rails-rs` + built portal) that verified login, dashboard (20 providers), providers list/detail docs, accounts, transactions, diagnostics (8/8 checks), scenarios, statements, webhooks and help with no page errors; it found and fixed the stale local `dc` copy (now re-exporting the shared `@pg/ui` factory, guarded by `tests/unit/sandbox-provider-ui.test.ts`). No automated live-stack portal journey is recorded yet.
-  - Provider-docs assets are baked into `dist` at build time from `docs/providers`/`provider-contracts`; the backend `/control/providers/...` and `/portal-api/providers/...` OpenAPI/AsyncAPI/docs views are descriptor-derived and can lag the generated files.
-  - The SSE hub has no replay cursor/resume and no multi-instance fan-out; a reconnect loses events while disconnected.
-  - The webhook dispatcher does not consult a transaction's pinned `WEBHOOK` failure fate (webhook anomalies are controlled separately).
-  - Statement generation remains download-only; no automated server-side delivery into core reconciliation.
-  - Multi-instance concurrent behavior is unverified; the store is one embedded SQLite file (HTTP idempotency is now persisted and covered by backend tests).
+  - `fake-rails-front` is rebuilt on `@pg/ui` with provider docs, credentials/personas, accounts/clearing, scenarios, webhooks, statements, diagnostics, help and EN/AR + theme controls; it has 26 unit tests (`fake-rails-front/tests`), mocked-API Playwright specs (`exhaustive-fake-rails-portal.spec.ts` 28 pass plus the login-geometry surface spec) and a local live-backend browser smoke (loopback `fake-rails-rs` + built portal) covering login, dashboard (20 providers), provider detail docs, accounts, transactions, diagnostics 8/8, statements, webhooks and help. The tester portal uses persistent revocable sessions, HttpOnly cookie support plus bearer compatibility, CSRF double-submit on cookie mutations, logout, durable DB-backed login lockout and optional multi-user admin/tester roles with plane/merchant-scope checks; residual: no automated live-stack portal journey, session pruning and full row-level merchant filtering remain open.
+  - Provider-docs assets are bundled into `dist` at build time from `docs/providers`/`provider-contracts`; runtime `/control/providers/...` and `/portal-api/providers/...` OpenAPI/AsyncAPI 3.0/docs views are rendered from the generated descriptor data. Station scenarios reset from the default preset with audit rows; clearing settlement is scoped/accumulated with `byCurrency` totals.
+  - The SSE hub has no persisted replay cursor/resume and no multi-instance fan-out; a reconnect can lose events while disconnected.
+  - The webhook dispatcher does not consult a transaction's pinned `WEBHOOK` failure fate (webhook anomalies are controlled separately); outbound signing uses manifest profiles but delivery claims are process-local rather than a cross-instance lease.
+  - Statement generation remains download-only (filtered server-side by merchant/currency/window/amount); no automated server-side delivery into core reconciliation.
+  - Multi-instance PostgreSQL concurrency is covered by real-PG tests (bounded writer/read pools, row locks, atomic duplicate confirmation and clearing rollback), and the reference-host load harness reaches 709 req/s / p99 85 ms at concurrency 32 plus 563 req/s / p99 109 ms over a 60 s soak with 0 errors; one process/database still serves both plane namespaces. Optional XLSX statement parsing remains unavailable by decision.
 ---
 
 # Fake Rails Chaos Engine and Tester Portal
@@ -60,8 +70,10 @@ execution plane (`get_scenario_in_plane`, `list_scenarios_in_plane`, `save_scena
 
 The idle auto-approval loop retains the earlier CPU fix: it returns without touching
 `fake_transactions` when no rail configures an async approval delay, scans only unseeded pending
-rows via the partial index, and uses a status-guarded `PAID` update. It still emits no metric/log
-line for approvals/failures.
+rows via the partial index, and uses a status-guarded conditional `PAID` update with hold
+capture validated inside the transaction (a failed capture leaves the row pending). Webhook
+dispatch is invoked only after the transition commits. It still emits no metric/log line for
+approvals/failures, and a multi-instance auto-approval/webhook soak is not recorded.
 
 ### 2.2 Portal/control API changes
 
@@ -72,28 +84,58 @@ it. New surfaces:
 - `GET /control/credentials?provider=` (plane-scoped list; never returns secret hashes) and
   `POST /control/credentials`, `POST /control/credentials/:id/rotate`, `POST
   /control/credentials/:id/revoke` (see `provider_auth.rs`; plaintext returned only on issue/
-  rotate).
-- `GET /control/providers` (descriptor list plus `providerAuthRequired`/credential state).
-- Plane-scoped portal audit and statement lists; `GET /portal-api/accounts` etc. filter by plane.
-- Hosted action tokens are now single-use: `jti` is recorded and consumed with an expiry check
-  (`consume_hosted_action_token`), so replaying a hosted action token returns an error.
+  rotate; expiry/status projected).
+- `GET /control/providers` (descriptor list plus `providerAuthRequired`/credential state),
+  descriptor-derived OpenAPI/AsyncAPI 3.0/docs views and `/portal-api/providers` equivalents.
+- Plane-scoped portal audit and statement lists with server-side merchant/currency/window/amount
+  filtering across JSON/CSV/XLSX and stored downloads; scenario presets reset from the default
+  cookie/manifest with audit rows.
+- Hosted action tokens: `?plane` is forwarded, the transaction/token is validated before consume,
+  and hosted action tokens are single-use (`jti` recorded, expiry checked and consumed via
+  `consume_hosted_action_token`), so replaying a hosted action token returns an error.
 - Stored request/response bodies are field-aware redacted on read (`redact.rs`) and headers remain
-  redacted; secrets do not leak through the portal transcript.
+  redacted; secrets do not leak through the portal transcript. Diagnostics use `/ready` (503 body
+  handling) rather than only `/health`; the portal session uses persistent revocable cookie/CSRF sessions with optional multi-user roles and logout.
 
 The control plane still requires `x-fake-rails-control-token` (or signature) when configured, and
-production requires it; the tester portal keeps its JWT.
+production requires it.
 
 ### 2.3 Webhooks and statements
 
 Outbound webhook delivery keeps retry/backoff, duplicates, delay, out-of-order and corrupt-
 signature behavior, with plane-scoped rows and allow-listed targets validated at creation and
-send time (no redirects). Statement generation/CSV now filter by plane, include
-`PARTIALLY_REFUNDED`, escape RFC 4180 fields and neutralise spreadsheet formula prefixes;
-statement rows still default to LYD. Replay/send-now are exposed on the portal `/transactions` and `/webhooks` pages and through the portal API.
+send time (no redirects). Signing profiles/algorithms/headers/RSA (`evo_pay`)/path tokens are
+generated from the 20 provider manifests; claim-before-send and `sent_at` only on SENT apply, and
+replay/send-now are exposed on the portal `/transactions` and `/webhooks` pages. Statement
+generation/CSV filter by plane/merchant/currency/window/amount, include `PARTIALLY_REFUNDED`,
+include `byCurrency` totals, escape RFC 4180 fields and neutralise spreadsheet formula prefixes;
+XLSX output negotiation works while the reference XLSX statement parser remains unavailable.
+Clearing settlement is scoped and accumulated with no mixed-currency overwrite; credential
+rotation/expiry/HMAC projections and audit rows are exposed.
 
 ### 2.4 Tester portal (`fake-rails-front`)
 
-The SPA has been rebuilt on `@pg/ui` (Vapor/TSX) with EN/AR i18n (`src/constants/i18nCatalogue.ts`, RTL) and light/dark theme controls. Routes: `/dashboard` (readiness checks + live feed + pending actions), `/providers` and `/providers/:code` (generated provider contracts from `docs/providers`/`provider-contracts` including README/auth/endpoints/lifecycle/webhooks/errors/testing/reconciliation/examples/changelog, OpenAPI/AsyncAPI downloads and live provider descriptor/endpoints), `/merchants` (provider credentials issue/rotate/revoke and provider test personas loaded from manifests), `/transactions` (filters, detail/wire inspector, hosted session/helper preview, manual actions and webhook replay/send-now), `/accounts` (accounts/holds/movements/clearing pools and preset restore), `/scenarios` (per-rail scenario/preset editing and audit), `/webhooks` (delivery inspection, replay/tamper, send-now and composer), `/statements` (generate/download with anomalies), `/diagnostics` (health/readiness checks), `/help` (glossary and quick guide), plus hosted redirect/widget pages. Provider docs are bundled from the repository `docs/providers` and `provider-contracts` via a Vite virtual module/middleware. The tester JWT remains in localStorage (`fake-rails-token`). Residual: the rebuilt pages and EN/AR catalogue are covered by unit tests (`fake-rails-front/tests/*.test.ts`, 11 tests), mocked-API Playwright journeys (`tests/e2e/exhaustive/exhaustive-fake-rails-portal.spec.ts`) and a local live-backend browser smoke (all primary routes including providers/detail with 20 providers and 8/8 diagnostics), but no automated live-stack portal journey is recorded yet. The portal now imports the shared `@pg/ui` `dc` factory; its former local copy dropped router injection on `rerender: true` provider detail (`useRoute()` undefined) and was fixed.
+The SPA is rebuilt on `@pg/ui` (Vapor/TSX) with EN/AR i18n (`src/constants/i18nCatalogue.ts`, RTL)
+and light/dark theme controls. Routes: `/dashboard` (readiness checks + live feed + pending
+actions with status/currency/plane), `/providers` and `/providers/:code` (generated provider
+contracts from `docs/providers`/`provider-contracts` including README/auth/endpoints/lifecycle/
+webhooks/errors/testing/reconciliation/examples/changelog, OpenAPI/AsyncAPI downloads and live
+provider descriptor/endpoints), `/merchants` (provider credentials issue/rotate/revoke and provider
+test personas loaded from manifests), `/transactions` (filters, detail/wire inspector, hosted
+session/helper preview, manual actions, refund/void/capture controls with amount validation and
+webhook replay/send-now), `/accounts` (accounts/holds/movements/clearing pools, currency totals
+and preset restore), `/scenarios` (per-rail scenario/preset editing and audit), `/webhooks`
+(delivery inspection, replay/tamper, send-now and composer), `/statements` (server-filtered
+generate/download with anomalies), `/diagnostics` (health/readiness checks), `/help` (glossary and
+quick guide), plus hosted redirect/widget pages. Widget origins come from runtime configuration,
+never a hardcoded localhost build constant; provider docs are bundled from `docs/providers` via a
+Vite virtual module/middleware. The portal imports the shared `@pg/ui` `dc` factory (its former
+local copy dropped router injection on `rerender: true` provider detail and is guarded by
+`tests/unit/sandbox-provider-ui.test.ts`). Verification: 26 unit tests, mocked-API Playwright
+(`exhaustive-fake-rails-portal.spec.ts` 28 pass + surface geometry) and a local live-backend
+browser smoke covering all primary routes (20 providers, docs, accounts, transactions,
+diagnostics 8/8, scenarios, statements, webhooks, help) with zero page errors. Residual: the
+tester session uses revocable cookie/CSRF persistence with legacy bearer compatibility, and no automated live-stack portal journey is recorded yet.
 
 ## 3. Contracts and invariants
 
@@ -107,13 +149,17 @@ The SPA has been rebuilt on `@pg/ui` (Vapor/TSX) with EN/AR i18n (`src/constants
 ## 4. Verification
 
 Unit tests in `chaos.rs`, `portal.rs`, `provider_auth.rs`, `plane.rs`, `redact.rs`, `statements.rs`
-and `webhook.rs`; HTTP tests in `tests/http.rs`; `fake-rails-front` unit tests in
-`fake-rails-front/tests/{catalogue,helpers}.test.ts` (11 tests); mocked-API Playwright specs in
-`tests/e2e/exhaustive/exhaustive-fake-rails-surface.spec.ts` (login geometry) and
-`tests/e2e/exhaustive/exhaustive-fake-rails-portal.spec.ts` (dashboard, providers/docs,
+and `webhook.rs`; HTTP tests in `tests/http.rs` (46 pass); `tests/provider_conformance.rs` (11
+pass), `tests/postgres.rs` (12 real-PG pass) and `tests/portal_postgres.rs` (1 pass) in `fake-rails-rs`; `fake-rails-front` unit tests
+in `fake-rails-front/tests` (26 pass across 3 files including `session-auth.test.ts`); mocked-API Playwright specs
+in `tests/e2e/exhaustive/exhaustive-fake-rails-surface.spec.ts` (login geometry) and
+`tests/e2e/exhaustive/exhaustive-fake-rails-portal.spec.ts` (28 pass: dashboard, providers/docs,
 accounts, scenarios, webhooks, statements, diagnostics/help and EN/AR); a local live-backend
 browser smoke against loopback `fake-rails-rs` verified the built portal's primary routes with
-zero page errors after the `dc` fix.
+zero page errors after the `dc` fix. Integrated audit-closure workspace tests (2026-12-17):
+`cargo test --workspace` green on fresh PostgreSQL 18 + Redis; fake-rails-front type-check and
+build pass; root Vitest 62 files / 681 tests; mocked Playwright admin+merchant+checkout 176
+passed / 11 live skips.
 
 - 2026-12-17: plane-scoped scenarios/portal, provider credential/provider portal/doc endpoints,
   single-use hosted action token, statement CSV/formula hardening, body redaction and persisted
@@ -122,5 +168,12 @@ zero page errors after the `dc` fix.
 - 2026-12-17 (follow-up): local live-backend browser smoke passed all primary portal routes and
   exposed the stale local `dc` copy; `fake-rails-front/src/utils/dc.ts` re-exports `@pg/ui` and
   `tests/unit/sandbox-provider-ui.test.ts` guards every portal's shared factory import.
+- 2026-12-17 (audit closure): portal statement merchant/currency/window/amount filtering and
+  stored download parity, scenario default reset + audit rows, clearing settle scoping/
+  accumulation/byCurrency, credential HMAC/expiry/audit projections, diagnostics `/ready`,
+  webhook/live-feed and pending-action status/currency/plane fixes, `?plane` hosted forwarding
+  and validate-before-consume, widget origin runtime config; 26 unit tests, mocked Playwright 28
+  pass and local live-backend smoke clean; revocable cookie/CSRF session/durable lockout/multi-user roles added; residual live-stack browser
+  journey pending.
 - 2026-12-05: idle auto-approval CPU burn fix.
 - 2026-11-13/14: accounts/holds/clearing/statements and Sandbox Studio controls.

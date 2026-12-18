@@ -4,7 +4,7 @@ title: GitHub Codespaces and One-Command Local Launcher
 status: partial
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - .devcontainer/devcontainer.json
   - .devcontainer/docker-compose.yml
@@ -18,6 +18,9 @@ code:
   - backend-rs/bins/pgctl/src/pki/commands.rs
   - backend-rs/bins/core-rs/src/migrate
   - backend-rs/bins/core-rs/src/seed
+  - backend-rs/bins/core-rs/src/seed/sandbox_providers.rs
+  - backend-rs/bins/core-rs/src/seed/data/emulator/**
+  - backend-rs/bins/fake-rails-rs/migrations/postgres/0001_init.sql
   - backend-rs/bins/core-rs/src/cli/admin.rs
   - backend-rs/pgctl.dev.toml.example
   - .github/workflows/ci.yml
@@ -30,10 +33,12 @@ tests:
   - backend-rs/bins/core-rs/tests/**
   - .github/workflows/ci.yml
   - tests/unit/codespaces-workflow.test.ts
+  - tests/unit/sandbox-provider-seed-wiring.test.ts
+  - tests/unit/ci-content-playwright-gates.test.ts
 gaps:
-  - Both launchers now create/migrate the Sandbox database, seed `seed base` on both planes and run `seed sandbox-providers` against the Sandbox database only; the previously documented `PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE` and `x-pg-environment` shortcuts are removed.
+  - Both launchers create/migrate the Sandbox database and the dedicated Fake Rails PostgreSQL 18 database, configure KMS/attestation/Fake Rails provider credentials, seed `seed base` on both planes and run `seed sandbox-providers` (20 emulator families, independent control-API-issued credentials sealed in the Vault) against the Sandbox database only; retired `PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE`/`x-pg-environment` shortcuts are removed and a Live attested testing server needs real non-production scope.
   - "The dev container (image build, compose services, port forwarding) is statically validated in CI; it has not been exercised inside a real GitHub Codespace by the authors of this part (TRACKER GAP-079)."
-  - "Only the OTP-pull rails (Edfali, Sadad) were verified end to end through the launcher; the other seeded rails may still have contract drift (TRACKER GAP-080)."
+  - "The 20 provider families are seeded into Sandbox by `seed sandbox-providers`, but only the Edfali/Sadad OTP-pull rails have a recorded end-to-end local smoke payment; other rails' full business journeys and a live-stack browser run are unrecorded (GAP-080/live certification BLOCKED_EXTERNAL)."
   - "The launcher supervises plain child processes through `pgctl local up`; it is not a production process manager and does not restart a crashed service."
   - "The default `merchant-demo` profile does not start the object-storage vault; object-storage operations there fail closed. The `full` profile starts it when the document enables it (TRACKER GAP-083 narrowed)."
   - "Docker is required for the devcontainer; the launcher itself only needs PostgreSQL 18, Rust, Bun and OpenSSL."
@@ -117,15 +122,15 @@ The launcher delegates supervision to `pgctl local up` (`commands_local.rs`):
 
 ### 3.4 Sandbox plane
 
-Fake Rails defaults an unlabelled transaction to `env: "SANDBOX"`, and the engine's trusted-success check requires the response environment to equal the attempt's. The core sends `x-pg-environment` (the attempt's `LIVE`/`SANDBOX`) on every Fake-Rails-targeted request, and the emulator echoes it in success and inquiry bodies, so a Live attempt in the local stack can settle too.
+Fake Rails runs on its dedicated PostgreSQL 18 database created/migrated by the launcher (`fake-rails-rs db migrate`) with provider-auth/control/KMS/attestation configuration; the emulator and Sandbox core keep separate credentials/pools. Fake Rails still plane-qualifies rows (`env`/`x-pg-environment`); the core sends the attempt plane on every Fake-Rails-targeted request and the emulator echoes it in success/inquiry bodies, so a Live attempt on an attested testing server would settle while production Live refuses emulated providers.
 
-The `merchant-demo` and `full` profiles start a second `core-rs` (`EXECUTION_PLANE=SANDBOX`, port 4005) on `<DB_NAME>_sandbox`, migrated with `?options=-c app.execution_plane=SANDBOX` (otherwise the plane stamp says LIVE), and give the edges `SANDBOX_CORE_BACK_URL`. The Live core runs with the removed development-only plane escape (the fence is now unconditional; the local Live core receives no Fake Rails environment, and emulated providers live in Sandbox) and `OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED=false` unconditionally: a `merchant-demo` run has no vault, and when `full` starts one, a plane-local sweep must never touch a vault another plane may use. The demo normally exercises the Sandbox plane (`sbx_*` links).
+The `merchant-demo` and `full` profiles start a second `core-rs` (`EXECUTION_PLANE=SANDBOX`, port 4005) on `<DB_NAME>_sandbox`, migrated with `?options=-c app.execution_plane=SANDBOX` (otherwise the plane stamp says LIVE), and give the edges `SANDBOX_CORE_BACK_URL`. The Live core runs with the removed development-only plane escape (the fence is unconditional; the local Live core receives no Fake Rails environment, and emulated providers live in Sandbox). `OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED` stays true only for the plane-scoped vault when `full`/object-storage is enabled; a plane-scoped sweep never touches another plane's namespace and Sandbox admin vault-maintenance routes are refused.
 
 ### 3.5 Fake Rails wiring
 
-- The Sandbox core reaches the emulator at `http://127.0.0.1:4104` (seeded Sandbox gateway base URL); the payer's browser uses the forwarded Fake Rails *portal* origin (`FAKE_RAILS_BROWSER_BASE_URL`), because hosted redirect pages live in the portal.
-- `core-rs seed sandbox-providers` (alias `seed fake-rails`) creates the Sandbox provider blueprints and demo credential manifest on the Sandbox database only; values derive from the seeder token. The emulator now supports provider authentication when required; mutual-TLS gateway demo credential sets stay empty. Both launchers now target the Sandbox database for this step.
-- `FAKE_RAILS_CONTROL_TOKEN` is generated and shared by the Sandbox core and `fake-rails-rs` (the control plane requires it in production mode).
+- The Sandbox core reaches the emulator at `http://127.0.0.1:4104`; the payer's browser uses the forwarded Fake Rails *portal* origin (`FAKE_RAILS_BROWSER_BASE_URL`), because hosted redirect pages live in the portal.
+- `core-rs seed sandbox-providers` (alias `seed fake-rails`) provisions the 20 emulator provider families in the Sandbox database only: gateways/flows/routes/channels with explicit `EMULATED_FAKE_RAILS`/`EMULATOR` classification, base URLs/widgets pointed at Fake Rails, independent provider credentials issued through the Fake Rails control API, verified and sealed in the Vault. `seed base` seeds reference data without blueprints/credential sets. Both launchers target the Sandbox database for this step; KMS/attestation material is supplied to the seeder.
+- `FAKE_RAILS_CONTROL_TOKEN` and provider credentials are generated/shared by the Sandbox core and `fake-rails-rs` (the control plane requires a token in production mode).
 
 ## 4. Contracts and invariants
 
@@ -206,7 +211,7 @@ bash -n scripts/codespaces-start.sh scripts/deploy-localhost.sh .devcontainer/po
 ./scripts/codespaces-start.sh smoke
 ```
 
-CI parses the devcontainer/compose files, boots the `core` profile detached, proves mTLS in both directions, checks the second start reuses the base seed and keeps core healthy, and stops the stack. `tests/unit/codespaces-workflow.test.ts` pins the CI contract (detached boot, both mTLS probes, seed-marker check, `if: always()` stop) and the launcher's `--detach`/supervisor-stop implementation. The launcher itself is covered by those checks and by `pgctl local` unit tests (profile parsing, env rendering, pid/binary matching, stop order).
+CI parses the devcontainer/compose files, boots the `core` profile detached, proves mTLS in both directions, checks the second start reuses the base seed and keeps core healthy, and stops the stack. `tests/unit/codespaces-workflow.test.ts` pins the CI contract (detached boot, both mTLS probes, seed-marker check, `if: always()` stop) and the launcher's `--detach`/supervisor-stop implementation. `tests/unit/sandbox-provider-seed-wiring.test.ts` and `tests/unit/ci-content-playwright-gates.test.ts` pin the Sandbox-only provider seed/Fake Rails database wiring in both launchers and CI content/Playwright gates. The launcher itself is covered by those checks and by `pgctl local` unit tests (profile parsing, env rendering, pid/binary matching, stop order). Integrated audit-closure verification (2026-12-17): root Vitest 62 files / 680 tests, `pgctl` 544, `pg-deploy-config` 118, `pg-deploy-plan` 284; workspace green; no live Codespace/live-stack browser run recorded.
 
 ## 9. Source references
 
@@ -235,3 +240,4 @@ CI parses the devcontainer/compose files, boots the `core` profile detached, pro
 - 2026-12-05: added `--detach` and fixed the CI `codespaces` job. `pgctl local up` supervises in the foreground, so the job's bare `start core` blocked until the 30-minute job timeout and the mTLS/idempotence steps never ran. `--detach` starts the supervisor with `nohup`, waits for core's mTLS health endpoint, and `stop` terminates the supervisor before `pgctl local down`; the CI job now proves mTLS in both directions and checks the base seed marker before and after the second start.
 
 - 2026-12-17 — Documentation updated for mandatory Fake Rails/Sandbox and provider policy; local launcher seeding/plane wiring identified as needing an update.
+- 2026-12-17 (audit closure) — Launchers create/migrate the dedicated Fake Rails PostgreSQL 18 database, configure KMS/attestation/provider credentials and seed all 20 emulator families via Sandbox-only `seed sandbox-providers`; Live plane fence unconditional; plane-scoped vault sweep/Sandbox maintenance refusal; launcher wiring pinned by `sandbox-provider-seed-wiring` and `ci-content-playwright-gates` tests; no live Codespace/multi-host/attested deploy recorded (`BLOCKED_EXTERNAL`).

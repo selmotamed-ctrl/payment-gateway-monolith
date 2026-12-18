@@ -4,16 +4,19 @@ title: Core Engine
 status: implemented
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/crates/pg-domain-flow/src/**
   - backend-rs/crates/pg-flow-engine/src/**
   - backend-rs/crates/pg-egress/src/**
+  - backend-rs/crates/pg-flow-engine/src/policy.rs
   - backend-rs/crates/pg-flow-engine/src/step.rs
   - backend-rs/crates/pg-provider-policy/src/lib.rs
   - backend-rs/bins/core-rs/src/routes/checkout/service.rs
   - backend-rs/bins/core-rs/src/routes/checkout/inbound_writes.rs
+  - backend-rs/bins/core-rs/src/routes/admin_writes/spec_importer.rs
   - backend-rs/crates/pg-spec-importer/src/**
+  - backend-rs/crates/pg-guard/src/pipeline.rs
   - backend-rs/crates/pg-crypto/src/**
   - backend-rs/bins/core-rs/src/routes/checkout/**
   - backend-rs/bins/core-rs/src/mock_gateway.rs
@@ -26,21 +29,27 @@ design_sources:
   - design/90-archive/superseded-architecture/Dynamic-Payment-Gateway-Management-Design-v2.md#5-the-flow-engine
   - design/08-ai-onboarding/smart_ai_rail_and_voucher_onboarding_plan.md
 tests:
+  - backend-rs/crates/pg-flow-engine/tests/egress_policy.rs
+  - backend-rs/crates/pg-flow-engine/tests/gateway_contract.rs
   - backend-rs/crates/pg-flow-engine/tests/rails.rs
   - backend-rs/crates/pg-flow-engine/tests/step_executor.rs
   - backend-rs/crates/pg-flow-engine/tests/adapters_db.rs
   - backend-rs/crates/pg-flow-engine/tests/adapters_egress.rs
   - backend-rs/crates/pg-flow-engine/tests/spec_materialize.rs
   - backend-rs/crates/pg-flow-engine/tests/golden_transforms.rs
+  - backend-rs/crates/pg-guard/tests/resolver_parity.rs
   - backend-rs/bins/core-rs/tests/evolution_e2e.rs
+  - backend-rs/bins/core-rs/tests/worker_remediation.rs
+  - backend-rs/bins/core-rs/tests/shell.rs
 gaps:
-  - The flow executor now supports both Sandbox provider sources (`EMULATED_FAKE_RAILS` pinned to scoped Fake Rails hosts and `OFFICIAL_PROVIDER`/`SANDBOX` using the normal HTTPS/host allowlist) based on the attempt snapshot, but there is no recorded live official-provider-sandbox E2E or exhaustive matrix test across all flow phases.
-  - Provider contract manifests are documented/generated but not consumed by the flow engine or Fake Rails runtime; no manifest-driven conformance layer.
-  - The in-process mock gateway and its six endpoints exist, but a production `NATIVE_ADAPTER` registration path is not wired; the live engine always drives declarative HTTP flows.
-  - Trusted success requires an `environment` fact; a declarative sync response that does not map it stays `UNKNOWN`.
+  - The flow executor supports both Sandbox provider sources (`EMULATED_FAKE_RAILS` pinned to scoped Fake Rails hosts via `evaluate_outbound_target` and `OFFICIAL_PROVIDER`/`SANDBOX` using the normal HTTPS/host allowlist) with fail-closed attempt provider identity, but live official-provider-sandbox E2E and attested testing-server Live certification remain BLOCKED_EXTERNAL (controlled fixtures and config/HTTP policy negative tests pass).
+  - Provider contracts are manifest-derived in the Fake Rails runtime (`scripts/provider-contracts/runtime.ts` -> embedded Rust tables), but the core flow engine/seed still consume blueprint JSON/flow rows rather than loading provider manifests directly; the spec importer requires explicit classification and plane filtering. Seeded Sandbox webhook profiles resolve `CREDENTIAL.*` refs against Fake Rails-issued per-credential webhook secrets/RSA public keys, with signed timestamp headers aligned to the manifest.
+  - The in-process mock gateway and its endpoints exist; a production `NATIVE_ADAPTER` path is not wired; the live engine always drives declarative HTTP flows. The simulator `INITIATE` outcome now maps to `AWAITING_CUSTOMER`; run-suite remains an offline mock rather than a live provider call.
+  - Trusted success requires an `environment` fact; a declarative sync response that does not map it stays `UNKNOWN`. Required outputs/path references with a null value are rejected rather than treated as present.
   - Without a `CREDENTIAL_CHECK` flow, the credential probe is a base-URL/auth-recipe check, not a payment-capability proof.
-  - A partial refund is verified by the governance finalizer, which closes the attempt to `REFUNDED` when the executed refunds reach the settled/charged amount; the engine itself compares one refund with the charged amount.
-  - The pure route resolver orders by weight; the full checkout resolver implements `EFFECTIVE_COST`, `STRICT_PRIORITY` and `WEIGHTED`.
+  - A partial refund is verified by the governance finalizer, which closes the attempt to `REFUNDED` when the executed refunds reach the settled/charged amount; the engine itself compares one refund with the charged amount. Refund requests now send the state/amount/adjustment-derived idempotency suffix.
+  - `crypto_profiles.tolerance_seconds` is persisted (schema 53, default 300 s); canonical gateway status interpretation treats Moamalat `ActionCode 09` as verifying and an unmatched 2xx `MOVES_MONEY` step as `UNKNOWN`.
+  - Inbound async v2 is gated by the runtime-evaluated `async_inbound_v2` feature flag; the caller `x-pg-ack-mode` header cannot override a disabled flag.
 ---
 
 # Core Engine
@@ -195,13 +204,20 @@ HTTP behaviour:
 
 The production compute registry has three operations: `MOAMALAT_LIGHTBOX_PAYLOAD`, `NEOMPAY_QR_PAYLOAD`, `LOCAL_SETTLEMENT_RECONCILE`. A missing operation is `UNKNOWN_COMPUTE_OPERATION`. A `RENDER` returns one of five client actions: `SHOW_OTP_FORM`, `HTTP_REDIRECT`, `RENDER_EMBEDDED`, `SHOW_QR_OR_CODE`, `SHOW_PUSH_OR_TRANSFER`.
 
+### 3.6a Audit remediation: egress policy, status contracts, inbound binding (2026-12-17)
+
+- **Egress policy.** `pg-flow-engine/src/policy.rs` resolves every outbound step's destination through `pg_provider_policy::evaluate_outbound_target` using the attempt's pinned provider snapshot and execution plane. The previous Fake Rails URL-substring/host heuristics and injected `x-pg-environment`/credential headers were removed. A missing/unknown attempt provider identity (`None`) fails closed on the Sandbox/Live policy path rather than falling back to legacy behavior; emulated providers are pinned to the scoped Fake Rails allowlist, official sandbox providers to normal HTTPS/public egress, and every outbound credential/path is host-pinned.
+- **Inbound correlation.** `checkout/inbound_writes.rs` resolves callbacks only inside the channel's gateway/pinned version/route/provider-classification binding, verifies the attempt's provider snapshot matches the gateway (when both exist), checks the attempt's pinned credential set belongs to the channel gateway/environment, resolves references against `reference`/`provider_reference`/`network_reference`/`gateway_reference` newest-first, and rejects unknown or ambiguous correlation. Channel allowlists evaluate both IPv4 and IPv6 client addresses.
+- **Gateway response contracts.** Canonical provider status mapping now reads provider-specific fields (Moamalat `ActionCode 09` is `VERIFYING`, not terminal failure); an unmatched 2xx on a `MOVES_MONEY` step with no mapping becomes `UNKNOWN`; a required output/path whose resolved value is null is rejected (not treated as present); refund requests include the pinned amount, adjustment/state-derived idempotency key and `adjustmentId`; `pg-guard` resolver parity tests pin the visible-route/provider policy decisions.
+- **Spec importer and simulator.** The admin AI importer and `pg-spec-importer` require explicit provider source/environment classification (or apply the legal plane context before materialisation), enforce plane filtering and classification immutability, map policy rejections to stable 400 error envelopes, and update golden fixture transcripts/vectors. The offline flow simulator reports `AWAITING_CUSTOMER` for INITIATE and uses the mock gateway (documented as offline).
+
 ### 3.7 Outbound auth, egress and SSRF
 
 `ApiConsumerAuth` has ten methods: `NONE`, `API_KEY` (header/query/body), `PERMANENT_TOKEN`, `TOKEN_ENDPOINT`, `REFRESH_TOKEN`, `USERNAME_PASSWORD`, `BASIC`, `REQUEST_SIGNATURE` (HMAC-SHA256/512), `OAUTH2_CLIENT_CREDENTIALS`, `MUTUAL_TLS`.
 
 The PostgreSQL egress adapter resolves the pinned `gateway_auth`/`gateway_environments` row. `gateway_auth.env` is `TEXT`, so it compares as `a.env = $2::text`; `gateway_environments.env` is the `GatewayEnvironmentType` enum, so it must be cast with `e.env = $2::text::"GatewayEnvironmentType"`. Casting the auth side to the enum made every live inquiry fail with `operator does not exist: text = "GatewayEnvironmentType"` (found on the 102.203.203.96 test deployment and fixed 2026-12-03).
 
-A Fake Rails target gets a narrow, explicit relaxation: the executor treats a host as Fake Rails only when it appears in both the gateway version's host list (when one exists; `allowed_hosts: None` defers to the egress adapter) and the resolved `fake_rails_hosts` set (`ALLOW_FAKE_RAILS_HOSTS` + `FAKE_RAILS_ALLOWED_HOSTS`). Only that scoped target may use plain HTTP (`FAKE_RAILS_ALLOW_INSECURE_HTTP`) and a private address; every other host keeps the full HTTPS/public-address/allowlist policy. A test deployment whose gateway version has no host list previously misclassified its HTTP Fake Rails host as a live endpoint and refused every initiate/confirm with `INSECURE_URL_BLOCKED` (fixed 2026-12-06).
+A Fake Rails target is resolved through `pg-provider-policy` and the attempt's provider snapshot (not URL/host guesses). Only an integration classified `EMULATED_FAKE_RAILS`/`EMULATOR` uses the scoped Fake Rails relaxation (`ALLOW_FAKE_RAILS_HOSTS`, exact host in both `FAKE_RAILS_ALLOWED_HOSTS` and the version's `allowed_hosts`), which is the only case allowed plain HTTP (`FAKE_RAILS_ALLOW_INSECURE_HTTP`) and a private address. `OFFICIAL_PROVIDER`/`SANDBOX` integrations use normal HTTPS/public egress and target Fake Rails is rejected (`PROVIDER_POLICY_VIOLATION`); official production providers are forbidden on Sandbox. The executor compares `gateway_auth.env` as `TEXT` (`a.env = $2::text`) and the environment enum with an explicit enum cast (`e.env = $2::text::"GatewayEnvironmentType"`); a wrong cast previously made every live inquiry fail with `operator does not exist: text = "GatewayEnvironmentType"` (fixed 2026-12-03).
 
 `pg-egress` enforces one validated destination per call:
 
@@ -254,8 +270,8 @@ Routes are ranked by `EFFECTIVE_COST` (default; effective cost then priority), `
 `pg-spec-importer` implements four verification layers:
 
 1. **Schema/version:** `IntegrationSpec` decoder for spec `1.0` and `1.1` (spec 1.1 adds `trusted_success_statuses`, `client_action_mapping`, `ack_mode`), with diagnostics that keep the path/code/message an external AI can fix.
-2. **Semantic/security guard:** closed vocabularies, URL templates, credential references, unsafe combinations, mobile/inquiry requirements, channel verification strength and PAN handling.
-3. **Offline simulation:** the real step executor runs the spec's `test_vectors` against synthetic secrets and an in-memory transport; no gateway is contacted.
+2. **Semantic/security guard:** closed vocabularies, URL templates, credential references, unsafe combinations, mobile/inquiry requirements, channel verification strength and PAN handling; explicit provider classification is required and filtered by execution plane (incompatible rows fail with stable 400 policy codes rather than 500s).
+3. **Offline simulation:** the real step executor runs the spec's `test_vectors` against synthetic secrets and an in-memory transport; no gateway is contacted. INITIATE maps to `AWAITING_CUSTOMER`; run-suite remains offline.
 4. **Collision check:** gateway/rail code and version count.
 
 `build_repair_prompt` turns the diagnostics into an AI repair prompt; `build_transcript_kit` emits the Markdown/schema kit with the closed vocabularies. `materialize_spec` re-runs verification in core (double-check rule) and in one transaction creates/reuses the gateway, a `DRAFT` `GatewayVersion` with a SHA-256 snapshot, environments, auth, settings, crypto profiles, rails/fields, flows/steps/parameters/outputs, status rules, error maps, confirmation channels, a route and an optional credential set. It encrypts supplied secrets and never marks the version live.
@@ -368,20 +384,22 @@ An attempt uses its pinned version, route, credential set and commission profile
 - Single-transaction finalize seam, slot commit/SUSPENSE and AML-held escrow.
 - Trusted-success facts, retryable OTP, conflicting signals, UNKNOWN resolution and inquiry.
 - Six step types, all parameter places/sources/output stores, idempotency and crypto signatures.
-- Ten auth methods, token refresh, SSRF/DNS pinning, redirect/size/XML limits.
+- Ten auth methods, token refresh, SSRF/DNS pinning, redirect/size/XML limits, egress policy evaluation through `pg-provider-policy` with fail-closed attempt provider identity.
 - 39 transforms and 3 compute operations with monetary-store validation.
 - Vault v1/v2, canonicalisation/signing and redaction.
 - Full visible-rails formula, all three routing strategies, daily caps, maintenance windows and canary health.
-- Four-layer spec importer, transcript/repair prompt, DRAFT materialisation.
+- Four-layer spec importer with explicit provider classification/plane filtering, transcript/repair prompt, DRAFT materialisation and offline simulator.
 - Twelve go-live gates, credential checks and the 15-scenario mock.
-- Sandbox-plane provider policy: emulated Fake Rails pinning, official-provider sandbox HTTPS path, and rejection of production/Fake Rails mismatches.
+- Sandbox-plane provider policy: emulated Fake Rails pinning through `evaluate_outbound_target`, official-provider sandbox HTTPS path, fail-closed identity and rejection of production/Fake Rails mismatches; inbound correlation/credential-binding and IPv4/IPv6 allowlists; canonical gateway status interpretation and required-output null rejection.
 
 ### Partial
 
-- **Native adapters.** The mock adapter and types exist; production does not register one.
+- **Native adapters.** The mock adapter and types exist; production does not register one; simulator/run-suite are offline.
 - **Credential probe.** A base-URL/auth-recipe probe when the version has no `CREDENTIAL_CHECK` flow proves connectivity/auth, not payment capability.
 - **Refund totality.** The engine prices one refund; the governance finalizer closes cumulative partial refunds.
 - **Environment fact.** A sync flow must explicitly map `environment`.
+- **Tolerance persistence.** `crypto_profiles.tolerance_seconds` is persisted on the profile (migration 82, schema 53, default 300 s, range 0–86400) and returned/forwarded through the admin API/wizard contract.
+- **External certification.** Official-provider sandbox and attested testing-server Live E2E are BLOCKED_EXTERNAL (no external credentials/hosts); controlled fixtures and HTTP/config policy tests pass.
 
 ### Missing / deferred
 
@@ -397,15 +415,18 @@ An attempt uses its pinned version, route, credential set and commission profile
 
 ## 8. Verification and tests
 
+- `crates/pg-flow-engine/tests/egress_policy.rs` (11) / `gateway_contract.rs` (12) — provider policy matrix, destination evaluation and gateway status/contract cases.
+- `crates/pg-guard/tests/resolver_parity.rs` — visible-route/resolver policy parity against PostgreSQL.
 - `crates/pg-flow-engine/tests/rails.rs` — state transitions, gates, finalize, visible routes and engine scenarios.
 - `step_executor.rs` — step types, HTTP/compute/render, retry boundaries, idempotency, assertions, branches.
 - `adapters_egress.rs` / `adapters_db.rs` — egress/auth/SSRF and the PostgreSQL adapters.
 - `golden_transforms.rs` / `transforms.rs` — 39 operations and monetary-store rejection.
-- `spec_materialize.rs` — four layers, repair prompt and atomic DRAFT materialisation.
+- `spec_materialize.rs` — four layers, explicit classification, repair prompt and atomic DRAFT materialisation.
 - `bins/core-rs/tests/evolution_e2e.rs` — capture/settlement/cancel and Evolution surfaces.
+- `bins/core-rs/src/routes/checkout/{service,inbound_writes}.rs` tests — inbound correlation/binding/allowlist and provider identity.
 - `crates/pg-gov-exec/src/gateway.rs` tests pin the twelve gate ids and failure reasons.
 
-Verified 2026-12-02: full workspace suite 5,301 passed / 3 skipped / 0 failed; sandbox payment journeys in the live-shadow harness.
+Verified 2026-12-17 campaign closure: `pg-flow-engine` lib/tests and `pg-guard` (114 lib + resolver_parity), `egress_policy`, `gateway_contract` and core checkout 127 lib tests pass; integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored). Historical baseline 2026-12-02: 5,301 passed / 3 skipped / 0 failed.
 
 ## 9. Source references
 
@@ -435,6 +456,7 @@ Verified 2026-12-02: full workspace suite 5,301 passed / 3 skipped / 0 failed; s
 
 - 2026-11-03: Initial canonical core engine part written against the TypeScript tree.
 - 2026-12-17: Provider snapshot-aware Sandbox flow execution: emulated Fake Rails pinning alongside official provider sandbox APIs, explicit environment/source validation, Fake Rails-target refusal and policy error codes.
+- 2026-12-17 (audit remediation): `pg-flow-engine/src/policy.rs` calls `evaluate_outbound_target` for every outbound step (URL/host heuristics and injected x-pg headers removed, fail-closed attempt provider identity); inbound correlation scoped to channel gateway/version/route/provider snapshot + credential-set binding + IPv4/IPv6 allowlists; canonical gateway status (Moamalat ActionCode 09 verifying, unmatched 2xx money step UNKNOWN), required-output/path null rejection, refund amount/adjustmentId/idempotency suffix; spec importer explicit classification/plane filtering/stable 400s and golden updates; simulator INITIATE -> AWAITING_CUSTOMER; `pg-guard` resolver parity. Residuals: external live official-sandbox/attested certification BLOCKED_EXTERNAL; no live multi-host deploy or automated live-stack browser journey recorded.
 - 2026-12-02: Rewritten for the Rust crates: ten phases including capture/settlement-fetch/cancel, compare-and-set transitions, one-transaction finalize seam, pg-egress SSRF/token model, 39 transforms, full visible-rails formula, spec importer v1.0/1.1, twelve gates and sandbox pinning. Resolved the stale "no CAPTURE/CANCEL executor" claims.
 - 2026-12-03: fixed the egress adapter's environment comparison; `gateway_auth.env` is `TEXT` and must not be cast to the `GatewayEnvironmentType` enum, while `gateway_environments.env` must. A live seeded poll inquiry had failed with `operator does not exist: text = "GatewayEnvironmentType"`.
 - 2026-12-06: scoped Fake Rails recognition when a gateway version has no host list (`allowed_hosts: None`), so an HTTP Fake Rails test endpoint is not refused as an insecure live URL. The AML `STRUCTURING` window query's amount-band predicate was also corrected: `QueryBuilder::separated(" OR ")` produced `... >= OR $n OR ...` (a PostgreSQL syntax error on every payment with structuring rules), now one parenthesized band predicate per operand; guard server errors also log SQLSTATE/constraint and the checkout route logs the refusal.

@@ -47,7 +47,30 @@ if [[ "${NODE_ENV:-}" == "production" && "${LOCAL_TARGET:-}" != "1" ]]; then
 fi
 
 step() { printf '\n\033[1;36m== %s ==\033[0m\n' "$1"; }
+SEED_FAKE_RAILS_PID=""
+cleanup_seed_fake_rails() {
+  if [[ -n "${SEED_FAKE_RAILS_PID:-}" ]]; then
+    local pid="$SEED_FAKE_RAILS_PID"
+    SEED_FAKE_RAILS_PID=""
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    local _i
+    for _i in $(seq 1 40); do
+      curl -fsS --max-time 1 "http://127.0.0.1:${FAKE_RAILS_BACK_PORT:-4104}/health" >/dev/null 2>&1 || break
+      sleep 0.25
+    done
+  fi
+}
+trap cleanup_seed_fake_rails EXIT
 command -v openssl >/dev/null 2>&1 || { echo "openssl is required to generate local secrets" >&2; exit 1; }
+FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH="${FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH:-$LOCAL/fake-rails-data/webhook-rsa-private-key.pem}"
+export FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH
+if [[ ! -s "$FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH" ]]; then
+  install -d -m 0700 "$(dirname "$FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH")"
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
+    -out "$FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH"
+  chmod 600 "$FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH"
+fi
 command -v cargo >/dev/null 2>&1 || { echo "cargo is required to build/run backend-rs" >&2; exit 1; }
 command -v bun >/dev/null 2>&1 || { echo "bun is required to build/serve portals" >&2; exit 1; }
 
@@ -64,14 +87,20 @@ ensure_secret() {
     local value
     if [[ "$name" == "DEV_PASSWORD" || "$name" == "FAKE_RAILS_ADMIN_PASSWORD" ]]; then value="$(gen_password)"
     elif [[ "$name" == "OBJECT_STORAGE_KEK_KEYRING" ]]; then value="v1:$(openssl rand -hex 32)"
+    elif [[ "$name" == "KMS_KEYS_JSON" ]]; then value="{\"credential-set\":\"$(openssl rand -base64 32 | tr -d '\n')\"}"
+    elif [[ "$name" == "FAKE_RAILS_PROVIDER_API_KEY" ]]; then value="frk_$(gen_secret | cut -c1-24)"
     else value="$(gen_secret)"; fi
     printf -v "$name" '%s' "$value"
-    printf '%s=%q\n' "$name" "$value" >> "$SECRETS_FILE"
+    if [[ "$name" == "KMS_KEYS_JSON" ]]; then
+      printf "%s='%s'\n" "$name" "$value" >> "$SECRETS_FILE"
+    else
+      printf '%s=%q\n' "$name" "$value" >> "$SECRETS_FILE"
+    fi
     chmod 600 "$SECRETS_FILE"
   fi
 }
 touch "$SECRETS_FILE"; chmod 600 "$SECRETS_FILE"
-for s in KMS_MASTER_KEY OBJECT_STORAGE_KEK_KEYRING DEV_PASSWORD FAKE_RAILS_ADMIN_PASSWORD FAKE_RAILS_JWT_SECRET FAKE_RAILS_SEEDER_TOKEN FAKE_RAILS_CONTROL_TOKEN; do
+for s in KMS_MASTER_KEY KMS_KEYS_JSON OBJECT_STORAGE_KEK_KEYRING DEV_PASSWORD FAKE_RAILS_ADMIN_PASSWORD FAKE_RAILS_JWT_SECRET FAKE_RAILS_SEEDER_TOKEN FAKE_RAILS_CONTROL_TOKEN FAKE_RAILS_DB_PASSWORD FAKE_RAILS_PROVIDER_API_KEY FAKE_RAILS_PROVIDER_API_SECRET; do
   ensure_secret "$s"
 done
 
@@ -80,6 +109,8 @@ DB_PORT="${DB_PORT:-5432}"
 DB_USER="${DB_USER:-postgres}"
 DB_NAME="${DB_NAME:-payment_gateway_monolith}"
 SANDBOX_DB_NAME="${SANDBOX_DB_NAME:-${DB_NAME}_sandbox}"
+FAKE_RAILS_DB_NAME="${FAKE_RAILS_DB_NAME:-payment_gateway_fake_rails}"
+FAKE_RAILS_DB_USER="${FAKE_RAILS_DB_USER:-gw_fake_rails}"
 if [[ -z "${DATABASE_URL:-}" ]]; then
   if [[ -n "${DB_PASSWORD:-}" ]]; then
     DATABASE_URL="postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}"
@@ -134,17 +165,87 @@ if command -v psql >/dev/null 2>&1; then
     -tAc "SELECT 1 FROM pg_database WHERE datname = '$SANDBOX_DB_NAME'" | grep -q 1 \
     || PGPASSWORD="${DB_PASSWORD:-}" psql --host="$DB_HOST" --port="$DB_PORT" --username="$DB_USER" --dbname=postgres \
       -c "CREATE DATABASE \"$SANDBOX_DB_NAME\"" >/dev/null
+  # Dedicated Fake Rails PostgreSQL store: own login role + database (never Live/Sandbox).
+  PGPASSWORD="${DB_PASSWORD:-}" psql --host="$DB_HOST" --port="$DB_PORT" --username="$DB_USER" --dbname=postgres \
+    -tAc "SELECT 1 FROM pg_roles WHERE rolname = '$FAKE_RAILS_DB_USER'" | grep -q 1 \
+    || PGPASSWORD="${DB_PASSWORD:-}" psql --host="$DB_HOST" --port="$DB_PORT" --username="$DB_USER" --dbname=postgres \
+      -v ON_ERROR_STOP=1 -c "CREATE ROLE \"$FAKE_RAILS_DB_USER\" LOGIN PASSWORD '$FAKE_RAILS_DB_PASSWORD'" >/dev/null
+  PGPASSWORD="${DB_PASSWORD:-}" psql --host="$DB_HOST" --port="$DB_PORT" --username="$DB_USER" --dbname=postgres \
+    -v ON_ERROR_STOP=1 -c "ALTER ROLE \"$FAKE_RAILS_DB_USER\" WITH LOGIN PASSWORD '$FAKE_RAILS_DB_PASSWORD'" >/dev/null
+  PGPASSWORD="${DB_PASSWORD:-}" psql --host="$DB_HOST" --port="$DB_PORT" --username="$DB_USER" --dbname=postgres \
+    -tAc "SELECT 1 FROM pg_database WHERE datname = '$FAKE_RAILS_DB_NAME'" | grep -q 1 \
+    || PGPASSWORD="${DB_PASSWORD:-}" psql --host="$DB_HOST" --port="$DB_PORT" --username="$DB_USER" --dbname=postgres \
+      -c "CREATE DATABASE \"$FAKE_RAILS_DB_NAME\" OWNER \"$FAKE_RAILS_DB_USER\"" >/dev/null
 fi
 "$CORE_BIN" migrate deploy
 DATABASE_URL="$SANDBOX_MIGRATE_URL" "$CORE_BIN" migrate deploy
+FAKE_RAILS_DATABASE_URL="postgresql://${FAKE_RAILS_DB_USER}:${FAKE_RAILS_DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${FAKE_RAILS_DB_NAME}"
+if [[ -x "$BIN_DIR/fake-rails-rs" ]]; then
+  NODE_ENV=production FAKE_RAILS_ENABLED=true FAKE_RAILS_STORE=postgres \
+    FAKE_RAILS_DATABASE_URL="$FAKE_RAILS_DATABASE_URL" FAKE_RAILS_EXECUTION_PLANE=SANDBOX \
+    FAKE_RAILS_REQUIRE_PROVIDER_AUTH=true \
+    FAKE_RAILS_PUBLIC_BASE_URL="http://127.0.0.1:5104" \
+    FAKE_RAILS_ADMIN_USER="tester_admin" \
+    FAKE_RAILS_ADMIN_PASSWORD="$FAKE_RAILS_ADMIN_PASSWORD" \
+    FAKE_RAILS_JWT_SECRET="$FAKE_RAILS_JWT_SECRET" \
+    FAKE_RAILS_SEEDER_TOKEN="$FAKE_RAILS_SEEDER_TOKEN" \
+    FAKE_RAILS_CONTROL_TOKEN="$FAKE_RAILS_CONTROL_TOKEN" \
+    FAKE_RAILS_PROVIDER_API_KEY="$FAKE_RAILS_PROVIDER_API_KEY" \
+    FAKE_RAILS_PROVIDER_API_SECRET="$FAKE_RAILS_PROVIDER_API_SECRET" \
+    FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH="$FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH" \
+    "$BIN_DIR/fake-rails-rs" db migrate >/dev/null
+fi
 if [[ "$RESEED" = "1" || ! -f "$SEED_MARKER" ]]; then
-  KMS_MASTER_KEY="$KMS_MASTER_KEY" "$CORE_BIN" seed base
-  MTLS_REQUIRED=false DATABASE_URL="$SANDBOX_DATABASE_URL" KMS_MASTER_KEY="$KMS_MASTER_KEY" "$CORE_BIN" seed base
-  DEV_MERCHANT_UNSCOPED=true "$CORE_BIN" admin dev-users --password "$DEV_PASSWORD"
-  MTLS_REQUIRED=false DATABASE_URL="$SANDBOX_DATABASE_URL" EXECUTION_PLANE=SANDBOX \
-    KMS_MASTER_KEY="$KMS_MASTER_KEY" FAKE_RAILS_SEEDER_TOKEN="$FAKE_RAILS_SEEDER_TOKEN" \
-    FAKE_RAILS_PUBLIC_BASE_URL="http://127.0.0.1:4104" FAKE_RAILS_ALLOWED_HOSTS="127.0.0.1,localhost" \
-    "$CORE_BIN" seed sandbox-providers
+  KMS_MASTER_KEY="$KMS_MASTER_KEY" KMS_KEYS_JSON="$KMS_KEYS_JSON" "$CORE_BIN" seed base
+  MTLS_REQUIRED=false DATABASE_URL="$SANDBOX_DATABASE_URL" KMS_MASTER_KEY="$KMS_MASTER_KEY" KMS_KEYS_JSON="$KMS_KEYS_JSON" "$CORE_BIN" seed base
+  DEV_MERCHANT_UNSCOPED=true KMS_KEYS_JSON="$KMS_KEYS_JSON" "$CORE_BIN" admin dev-users --password "$DEV_PASSWORD"
+  if ! curl -fsS --max-time 2 "http://127.0.0.1:${FAKE_RAILS_BACK_PORT:-4104}/health" >/dev/null 2>&1; then
+    (
+      NODE_ENV=production HOST=127.0.0.1 PORT="${FAKE_RAILS_BACK_PORT:-4104}" \
+        FAKE_RAILS_ENABLED=true FAKE_RAILS_STORE=postgres \
+        FAKE_RAILS_DATABASE_URL="$FAKE_RAILS_DATABASE_URL" FAKE_RAILS_EXECUTION_PLANE=SANDBOX \
+        FAKE_RAILS_REQUIRE_PROVIDER_AUTH=true \
+        FAKE_RAILS_PUBLIC_BASE_URL="http://127.0.0.1:5104" \
+        FAKE_RAILS_DATA_DIR="$LOCAL/fake-rails-data" \
+        FAKE_RAILS_ADMIN_USER="tester_admin" \
+        FAKE_RAILS_ADMIN_PASSWORD="$FAKE_RAILS_ADMIN_PASSWORD" \
+        FAKE_RAILS_JWT_SECRET="$FAKE_RAILS_JWT_SECRET" \
+        FAKE_RAILS_SEEDER_TOKEN="$FAKE_RAILS_SEEDER_TOKEN" \
+        FAKE_RAILS_CONTROL_TOKEN="$FAKE_RAILS_CONTROL_TOKEN" \
+        FAKE_RAILS_PROVIDER_API_KEY="$FAKE_RAILS_PROVIDER_API_KEY" \
+        FAKE_RAILS_PROVIDER_API_SECRET="$FAKE_RAILS_PROVIDER_API_SECRET" \
+        FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH="$FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH" \
+        FAKE_RAILS_ALLOWED_HOSTS="127.0.0.1,localhost" \
+        "$BIN_DIR/fake-rails-rs" serve >>"$LOGS/fake-rails-seed.log" 2>&1 &
+      echo $! > "$PIDS/fake-rails-seed.pid"
+    )
+    SEED_FAKE_RAILS_PID="$(cat "$PIDS/fake-rails-seed.pid")"
+    for _seed_i in $(seq 1 120); do
+      curl -fsS --max-time 2 "http://127.0.0.1:${FAKE_RAILS_BACK_PORT:-4104}/health" >/dev/null 2>&1 && break
+      if ! kill -0 "$SEED_FAKE_RAILS_PID" 2>/dev/null; then
+        tail -n 50 "$LOGS/fake-rails-seed.log" >&2 || true
+        echo "temporary Fake Rails failed to start for Sandbox provider seeding" >&2
+        exit 1
+      fi
+      sleep 0.25
+    done
+    curl -fsS --max-time 2 "http://127.0.0.1:${FAKE_RAILS_BACK_PORT:-4104}/health" >/dev/null 2>&1 \
+      || { echo "temporary Fake Rails did not become healthy" >&2; exit 1; }
+  fi
+  if ! MTLS_REQUIRED=false DATABASE_URL="$SANDBOX_DATABASE_URL" EXECUTION_PLANE=SANDBOX \
+    SANDBOX_DB_NAME="$SANDBOX_DB_NAME" KMS_MASTER_KEY="$KMS_MASTER_KEY" KMS_KEYS_JSON="$KMS_KEYS_JSON" \
+    FAKE_RAILS_CONTROL_URL="http://127.0.0.1:${FAKE_RAILS_BACK_PORT:-4104}" \
+    FAKE_RAILS_CONTROL_TOKEN="$FAKE_RAILS_CONTROL_TOKEN" \
+    FAKE_RAILS_SEEDER_TOKEN="$FAKE_RAILS_SEEDER_TOKEN" \
+    FAKE_RAILS_PUBLIC_BASE_URL="http://127.0.0.1:5104" FAKE_RAILS_BROWSER_BASE_URL="http://127.0.0.1:5104" \
+    FAKE_RAILS_PROVIDER_API_KEY="$FAKE_RAILS_PROVIDER_API_KEY" FAKE_RAILS_PROVIDER_API_SECRET="$FAKE_RAILS_PROVIDER_API_SECRET" \
+    FAKE_RAILS_ALLOWED_HOSTS="127.0.0.1,localhost" \
+    "$CORE_BIN" seed sandbox-providers; then
+    cleanup_seed_fake_rails
+    echo "seed sandbox-providers failed" >&2
+    exit 1
+  fi
+  cleanup_seed_fake_rails
   touch "$SEED_MARKER"
 else
   echo "seed marker present ($SEED_MARKER); pass --reseed to reseed"
@@ -220,4 +321,6 @@ echo "Fake Rails portal http://127.0.0.1:5104  (user tester_admin; secrets in $S
 echo "Backend profile   $([[ "$FAST" = "1" ]] && echo fast-deploy || echo release)"
 # Critical: `pgctl local up` resolves service binaries from PGCTL_LOCAL_BIN_DIR before
 # target/release, so a fast run must point it at target/fast-deploy.
-exec env PGCTL_SECRETS_FILE="$SECRETS_FILE" PGCTL_LOCAL_BIN_DIR="$BIN_DIR" "$PGCTL_BIN" local up --profile full --config "$PGCTL_TOML"
+exec env PGCTL_SECRETS_FILE="$SECRETS_FILE" PGCTL_LOCAL_BIN_DIR="$BIN_DIR" \
+  FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH="$FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH" \
+  "$PGCTL_BIN" local up --profile full --config "$PGCTL_TOML"

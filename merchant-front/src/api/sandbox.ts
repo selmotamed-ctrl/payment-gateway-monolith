@@ -141,6 +141,9 @@ export interface SandboxPaymentDetail {
         createdAt: string;
         terminalAt?: string | null;
         providerReference?: string | null;
+        providerSource?: string | null;
+        providerEnvironment?: string | null;
+        providerIdentity?: Record<string, unknown> | null;
     };
     link?: { id: string; key: string; title?: string | null; wallet?: { id: string; name: string | null; currency: string; status: string }; application?: { id: string; name: string; status: string } } | null;
     application?: { id: string; name: string; status: string } | null;
@@ -168,13 +171,13 @@ export interface SandboxPaymentDetail {
 export interface SandboxStudioOverview {
     merchantId: string;
     merchantName: string;
-    fakeRails: { ok: boolean; accounts?: number };
+    fakeRails: { ok: boolean; accounts?: number; message?: string };
     reference: { rails: number; gateways: number; routes: number; commissionProfiles: number; ready: boolean };
     counts: { wallets: number; applications: number; links: number; payments: number; pendingCashouts: number; disputes: number; activeTestTokens: number; fakeCustomerAccounts: number };
     money: Record<string, string>;
     statusCounts: Record<string, number>;
     wallets: Array<{ id: string; name: string | null; currency: string; status: string; availableBalance: string; checkpointBalance: string }>;
-    recentPayments: Array<{ id: string; reference: string; status: string; currency: string; amount: string; net: string; railCode: string; linkKey: string; createdAt: string }>;
+    recentPayments: Array<{ id: string; reference: string; status: string; currency: string; amount: string; net: string; railCode: string; linkKey: string; createdAt: string; providerSource?: string | null; providerEnvironment?: string | null }>;
     syncAudits: Array<{ id: string; syncType: string; createdAt: string; actorRole: string | null; summaryJson: unknown }>;
 }
 

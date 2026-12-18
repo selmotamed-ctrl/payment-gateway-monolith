@@ -697,6 +697,15 @@ impl RailEngine {
         }
 
         let mut state = self.read_context(attempt).await?;
+        // Refund/Void inputs (`amount`, `adjustmentId`) become part of the phase state so
+        // blueprints can read `STATE.amount` / `STATE.adjustmentId` (and templates
+        // `{{state.amount}}` / `{{state.adjustmentId}}`), instead of only being merged into
+        // customer fields. Other phases keep customer input out of the sealed state.
+        if matches!(phase, FlowPhase::Refund | FlowPhase::Void) {
+            for (key, value) in form_data {
+                state.insert(key.clone(), value.clone());
+            }
+        }
         let mut public_outputs = attempt.public_outputs.clone();
         let credentials = self
             .credentials
@@ -2716,8 +2725,8 @@ mod tests {
             Ok(EgressResponse {
                 status: 200,
                 headers: std::collections::BTreeMap::new(),
-                raw_text: "{}".to_owned(),
-                data: json!({}),
+                raw_text: "{\"status\":\"PAID\"}".to_owned(),
+                data: json!({"status": "PAID"}),
                 url: request.url,
             })
         }

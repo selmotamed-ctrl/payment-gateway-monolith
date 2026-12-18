@@ -473,10 +473,18 @@ pub fn gc_eligible_after_release(
     }
 }
 
-/// Orphan sweeping is unsafe when two control-plane databases share one vault.
+/// Whether the vault orphan sweep may run.
+///
+/// The vault is physically partitioned per execution plane (`<root>/live`, `<root>/sandbox` and
+/// `/v1/planes/{PLANE}/...`), so listing the vault only enumerates this process's own plane. The
+/// explicit `OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED` switch remains the operational guard; the
+/// former global SANDBOX veto was a workaround for an unscoped shared root and is no longer
+/// needed. `execution_plane` is retained for logging/compatibility and must be a valid plane.
 #[must_use]
 pub fn orphan_sweep_allowed(orphan_sweep_enabled: bool, execution_plane: &str) -> bool {
-    orphan_sweep_enabled && execution_plane != "SANDBOX"
+    let _plane = crate::plane::ExecutionPlane::parse(execution_plane)
+        .unwrap_or(crate::plane::ExecutionPlane::Live);
+    orphan_sweep_enabled
 }
 
 #[cfg(test)]
@@ -611,9 +619,11 @@ mod tests {
     }
 
     #[test]
-    fn orphan_sweep_is_plane_aware() {
+    fn orphan_sweep_is_config_guarded_and_plane_scoped_by_the_store() {
         assert!(orphan_sweep_allowed(true, "LIVE"));
-        assert!(!orphan_sweep_allowed(true, "SANDBOX"));
+        // The vault store is plane-scoped, so a SANDBOX sweep only ever sees SANDBOX blobs.
+        assert!(orphan_sweep_allowed(true, "SANDBOX"));
         assert!(!orphan_sweep_allowed(false, "LIVE"));
+        assert!(!orphan_sweep_allowed(false, "SANDBOX"));
     }
 }

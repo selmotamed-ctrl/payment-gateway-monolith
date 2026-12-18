@@ -6,14 +6,15 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{HashMap, HashSet};
+use std::any::Any;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, RwLock};
 
+use crate::sql_compat::types::Value as SqlValue;
+use crate::sql_compat::{params_from_iter, Connection, OpenFlags};
 use chrono::{SecondsFormat, Utc};
-use rusqlite::types::Value as SqlValue;
-use rusqlite::{params_from_iter, Connection, OpenFlags};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -37,6 +38,32 @@ pub fn uuid_v7() -> String {
 }
 
 const READ_POOL_SIZE: usize = 4;
+const MAX_READ_POOL_SIZE: usize = 32;
+
+/// Bounded PostgreSQL read-connection pool size (`FAKE_RAILS_PG_READ_POOL_SIZE`, 1..=32).
+#[must_use]
+pub fn pg_read_pool_size() -> usize {
+    std::env::var("FAKE_RAILS_PG_READ_POOL_SIZE")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .map(|value| value.clamp(1, MAX_READ_POOL_SIZE))
+        .unwrap_or(READ_POOL_SIZE)
+}
+
+const DEFAULT_PG_WRITERS: usize = 8;
+const MAX_PG_WRITERS: usize = 16;
+
+/// Bounded PostgreSQL writer pool size (`FAKE_RAILS_PG_WRITER_CONNECTIONS`, 1..=16). Defaults
+/// to 8 concurrent writer connections plus the synchronous control-plane connection and the
+/// read pool.
+#[must_use]
+pub fn pg_writer_pool_size() -> usize {
+    std::env::var("FAKE_RAILS_PG_WRITER_CONNECTIONS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .map(|value| value.clamp(1, MAX_PG_WRITERS))
+        .unwrap_or(DEFAULT_PG_WRITERS)
+}
 
 fn env_is_truthy(key: &str) -> bool {
     std::env::var(key).ok().is_some_and(|value| {
@@ -45,82 +72,396 @@ fn env_is_truthy(key: &str) -> bool {
     })
 }
 
-type WriteCallback = Box<dyn FnOnce(ApiResult<&mut Connection>) -> bool + Send>;
+type BoxedWriteResult = ApiResult<Box<dyn Any + Send>>;
+type BoxedReply = tokio::sync::oneshot::Sender<BoxedWriteResult>;
 
 struct WriteJob {
-    run: WriteCallback,
+    run: Box<dyn FnOnce(&mut Connection) -> BoxedWriteResult + Send>,
+    reply: BoxedReply,
+    /// A closure that is exactly one SQL statement may run in autocommit mode on a PostgreSQL
+    /// writer-pool connection (no explicit BEGIN/COMMIT round trips).
+    autocommit_single_statement: bool,
+}
+
+#[derive(Clone)]
+enum WriterDispatch {
+    /// Single writer thread (SQLite or PostgreSQL with one configured writer connection).
+    Single(Arc<Mutex<mpsc::Sender<WriteJob>>>),
+    /// Bounded PostgreSQL writer pool: N worker threads, each owning its own connection and
+    /// grouping queued jobs into one savepoint-isolated transaction (`FAKE_RAILS_PG_WRITER_BATCH_MAX`).
+    /// Row locks in accounts/idempotency paths preserve correctness.
+    PgPool(Arc<PgWriterPool>),
+}
+
+struct PgWriterQueue {
+    state: Mutex<PgWriterQueueState>,
+    available: Condvar,
+    max_batch: usize,
+}
+
+struct PgWriterQueueState {
+    jobs: VecDeque<WriteJob>,
+    closed: bool,
+}
+
+struct PgWriterPool {
+    queue: Arc<PgWriterQueue>,
+}
+
+impl PgWriterPool {
+    fn start(url: &str, connections: usize) -> ApiResult<Self> {
+        let queue = Arc::new(PgWriterQueue {
+            state: Mutex::new(PgWriterQueueState {
+                jobs: VecDeque::new(),
+                closed: false,
+            }),
+            available: Condvar::new(),
+            max_batch: pg_writer_batch_max(),
+        });
+        let mut opened = Vec::with_capacity(connections);
+        for _ in 0..connections {
+            let connection = Connection::open_postgres(url).map_err(|error| {
+                ApiError::new(
+                    500,
+                    "DB_WRITER_OPEN_FAILED",
+                    format!("could not open Fake Rails PostgreSQL writer connection: {error}"),
+                )
+            })?;
+            opened.push(connection);
+        }
+        for connection in opened {
+            let worker_queue = queue.clone();
+            if let Err(error) = std::thread::Builder::new()
+                .name("fake-rails-pg-writer".to_owned())
+                .spawn(move || pg_writer_worker(connection, worker_queue))
+            {
+                if let Ok(mut state) = queue.state.lock() {
+                    state.closed = true;
+                    queue.available.notify_all();
+                }
+                return Err(ApiError::new(
+                    500,
+                    "DB_WRITER_SPAWN_FAILED",
+                    format!("could not spawn Fake Rails PostgreSQL writer thread: {error}"),
+                ));
+            }
+        }
+        Ok(Self { queue })
+    }
+
+    fn enqueue(&self, job: WriteJob) -> ApiResult<()> {
+        let mut state = self.queue.state.lock().map_err(|_| {
+            ApiError::new(
+                500,
+                "DB_WRITER_LOCK_POISONED",
+                "The database writer queue lock is poisoned",
+            )
+        })?;
+        if state.closed {
+            return Err(ApiError::new(
+                500,
+                "DB_WRITER_STOPPED",
+                "The database writer pool has stopped",
+            ));
+        }
+        state.jobs.push_back(job);
+        self.queue.available.notify_one();
+        Ok(())
+    }
+}
+
+impl Drop for PgWriterPool {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.queue.state.lock() {
+            state.closed = true;
+            self.queue.available.notify_all();
+        }
+    }
+}
+
+const DEFAULT_PG_WRITER_BATCH_MAX: usize = 16;
+const MAX_PG_WRITER_BATCH: usize = 128;
+
+/// Maximum jobs coalesced into one PostgreSQL writer transaction
+/// (`FAKE_RAILS_PG_WRITER_BATCH_MAX`, 1..=128). Grouping jobs amortises the commit WAL flush
+/// and the single hot clearing-pool aggregate row across all jobs in the batch.
+#[must_use]
+pub fn pg_writer_batch_max() -> usize {
+    std::env::var("FAKE_RAILS_PG_WRITER_BATCH_MAX")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .map(|value| value.clamp(1, MAX_PG_WRITER_BATCH))
+        .unwrap_or(DEFAULT_PG_WRITER_BATCH_MAX)
+}
+
+fn next_pg_writer_batch(queue: &PgWriterQueue) -> Option<Vec<WriteJob>> {
+    let mut state = queue.state.lock().ok()?;
+    loop {
+        if let Some(job) = state.jobs.pop_front() {
+            let max_batch = queue.max_batch.max(1);
+            let mut jobs = Vec::with_capacity(max_batch);
+            jobs.push(job);
+            while jobs.len() < max_batch {
+                match state.jobs.pop_front() {
+                    Some(job) => jobs.push(job),
+                    None => break,
+                }
+            }
+            return Some(jobs);
+        }
+        if state.closed {
+            return None;
+        }
+        state = queue.available.wait(state).ok()?;
+    }
+}
+
+fn pg_writer_worker(mut connection: Connection, queue: Arc<PgWriterQueue>) {
+    while let Some(jobs) = next_pg_writer_batch(&queue) {
+        run_writer_batch(&mut connection, jobs, "BEGIN");
+    }
+}
+
+fn writer_error(error: &crate::sql_compat::Error, code: &str, context: &str) -> ApiError {
+    if error.is_connection_lost() {
+        ApiError::new(500, "DB_CONNECTION_LOST", format!("{context}: {error}"))
+    } else {
+        ApiError::new(500, code, format!("{context}: {error}"))
+    }
+}
+
+fn rollback_best_effort(conn: &mut Connection) {
+    if let Err(error) = conn.execute_batch("ROLLBACK") {
+        tracing::error!(error = %error, "database writer ROLLBACK failed");
+    }
+}
+
+fn run_writer_batch(conn: &mut Connection, mut jobs: Vec<WriteJob>, begin_sql: &str) {
+    if jobs.is_empty() {
+        return;
+    }
+    if begin_sql == "BEGIN" && jobs.len() == 1 && jobs[0].autocommit_single_statement {
+        let Some(job) = jobs.pop() else { return };
+        let result =
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (job.run)(conn))) {
+                Ok(result) => result,
+                Err(_) => {
+                    rollback_best_effort(conn);
+                    Err(ApiError::new(
+                        500,
+                        "DB_JOB_PANIC",
+                        "database write job panicked; connection reset",
+                    ))
+                }
+            };
+        let _ = job.reply.send(result);
+        return;
+    }
+    if let Err(err) = conn.execute_batch(begin_sql) {
+        tracing::error!(error = %err, "database writer BEGIN failed");
+        rollback_best_effort(conn);
+        let error = writer_error(
+            &err,
+            "DB_BEGIN_FAILED",
+            "failed to begin database write transaction",
+        );
+        for job in jobs {
+            let _ = job.reply.send(Err(error.clone()));
+        }
+        return;
+    }
+    if jobs.len() == 1 {
+        // Single-job transaction: run, commit or roll back as one unit. Panics are caught so
+        // the writer thread and pooled connection stay usable.
+        let Some(job) = jobs.pop() else { return };
+        let result =
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (job.run)(conn))) {
+                Ok(result) => result,
+                Err(_) => Err(ApiError::new(
+                    500,
+                    "DB_JOB_PANIC",
+                    "database write job panicked; transaction rolled back",
+                )),
+            };
+        match result {
+            Ok(value) => match conn.execute_batch("COMMIT") {
+                Ok(()) => {
+                    let _ = job.reply.send(Ok(value));
+                }
+                Err(err) => {
+                    tracing::error!(error = %err, "database writer COMMIT failed");
+                    rollback_best_effort(conn);
+                    let _ = job.reply.send(Err(writer_error(
+                        &err,
+                        "DB_COMMIT_FAILED",
+                        "database writer COMMIT failed",
+                    )));
+                }
+            },
+            Err(error) => {
+                rollback_best_effort(conn);
+                let _ = job.reply.send(Err(error));
+            }
+        }
+        return;
+    }
+    // Multi-job batch: one transaction, one savepoint per job. Savepoints are chained
+    // (`RELEASE; SAVEPOINT`) in a single round trip between successful jobs and the final
+    // savepoint is left for COMMIT to discard. If the connection or a savepoint is lost,
+    // every job in the batch fails (no partial COMMIT is ever sent to the caller), then the
+    // whole transaction is rolled back.
+    let mut completed: Vec<(BoxedReply, BoxedWriteResult)> = Vec::with_capacity(jobs.len());
+    let total_jobs = jobs.len();
+    let mut tx_ok = true;
+    let mut abort_error: Option<ApiError> = None;
+    let mut savepoint_pending = true;
+    for (position, job) in jobs.into_iter().enumerate() {
+        let has_more = position + 1 < total_jobs;
+        let WriteJob { run, reply, .. } = job;
+        if !tx_ok {
+            let error = abort_error.clone().unwrap_or_else(|| {
+                ApiError::new(
+                    500,
+                    "DB_TRANSACTION_ABORTED",
+                    "database transaction was aborted before completion",
+                )
+            });
+            let _ = reply.send(Err(error));
+            continue;
+        }
+        let deferred_checkpoint = conn.deferred_checkpoint();
+        if savepoint_pending {
+            if let Err(err) = conn.execute_batch("SAVEPOINT batch_job") {
+                tracing::error!(error = %err, "database writer SAVEPOINT failed");
+                abort_error = Some(writer_error(
+                    &err,
+                    "DB_SAVEPOINT_FAILED",
+                    "database writer SAVEPOINT failed",
+                ));
+                tx_ok = false;
+                let _ = reply.send(Err(abort_error.clone().expect("abort error set")));
+                continue;
+            }
+            savepoint_pending = false;
+        }
+        let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(conn))) {
+            Ok(result) => result,
+            Err(_) => Err(ApiError::new(
+                500,
+                "DB_JOB_PANIC",
+                "database write job panicked; savepoint rolled back",
+            )),
+        };
+        match &result {
+            Ok(_) => {
+                if has_more {
+                    if let Err(err) =
+                        conn.execute_batch("RELEASE SAVEPOINT batch_job; SAVEPOINT batch_job")
+                    {
+                        tracing::error!(
+                            error = %err,
+                            "database writer savepoint rotation failed"
+                        );
+                        abort_error = Some(writer_error(
+                            &err,
+                            "DB_SAVEPOINT_FAILED",
+                            "database writer savepoint rotation failed",
+                        ));
+                        tx_ok = false;
+                    }
+                }
+            }
+            Err(error) => {
+                conn.truncate_deferred(deferred_checkpoint);
+                if error.code == "DB_CONNECTION_LOST" {
+                    tx_ok = false;
+                    abort_error = Some(error.clone());
+                }
+                if let Err(err) = conn
+                    .execute_batch("ROLLBACK TO SAVEPOINT batch_job; RELEASE SAVEPOINT batch_job")
+                {
+                    tracing::error!(error = %err, "database writer savepoint rollback failed");
+                    if tx_ok {
+                        tx_ok = false;
+                        abort_error = Some(writer_error(
+                            &err,
+                            "DB_SAVEPOINT_FAILED",
+                            "database writer savepoint rollback failed",
+                        ));
+                    }
+                }
+                savepoint_pending = true;
+            }
+        }
+        completed.push((reply, result));
+    }
+    if tx_ok {
+        match conn.execute_batch("COMMIT") {
+            Ok(()) => {
+                for (reply, result) in completed {
+                    let _ = reply.send(result);
+                }
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "database writer group COMMIT failed");
+                rollback_best_effort(conn);
+                let error = writer_error(
+                    &err,
+                    "DB_COMMIT_FAILED",
+                    "database writer group COMMIT failed",
+                );
+                for (reply, _) in completed {
+                    let _ = reply.send(Err(error.clone()));
+                }
+            }
+        }
+    } else {
+        rollback_best_effort(conn);
+        let error = abort_error.unwrap_or_else(|| {
+            ApiError::new(
+                500,
+                "DB_TRANSACTION_ABORTED",
+                "database transaction was aborted before COMMIT",
+            )
+        });
+        for (reply, _) in completed {
+            let _ = reply.send(Err(error.clone()));
+        }
+    }
 }
 
 fn run_writer_loop(connection: Arc<Mutex<Connection>>, rx: mpsc::Receiver<WriteJob>) {
     const MAX_BATCH: usize = 128;
     while let Ok(first) = rx.recv() {
-        let mut batch = Vec::with_capacity(16);
-        batch.push(first);
-        while batch.len() < MAX_BATCH {
+        let mut jobs = Vec::with_capacity(16);
+        jobs.push(first);
+        while jobs.len() < MAX_BATCH {
             match rx.try_recv() {
-                Ok(job) => batch.push(job),
+                Ok(job) => jobs.push(job),
                 Err(_) => break,
             }
         }
-        let Ok(mut conn) = connection.lock() else {
-            for job in batch {
-                let _ = (job.run)(Err(ApiError::new(
-                    500,
-                    "DB_LOCK_POISONED",
-                    "The database lock is poisoned",
-                )));
+        let mut conn = match connection.lock() {
+            Ok(conn) => conn,
+            Err(_) => {
+                for job in jobs {
+                    let _ = job.reply.send(Err(ApiError::new(
+                        500,
+                        "DB_LOCK_POISONED",
+                        "The database lock is poisoned",
+                    )));
+                }
+                continue;
             }
-            continue;
         };
-        if let Err(err) = conn.execute_batch("BEGIN IMMEDIATE") {
-            let msg = err.to_string();
-            for job in batch {
-                let _ = (job.run)(Err(ApiError::new(
-                    500,
-                    "DB_BEGIN_FAILED",
-                    format!("failed to begin SQLite write transaction: {msg}"),
-                )));
-            }
-            continue;
-        }
-        if batch.len() == 1 {
-            if let Some(job) = batch.pop() {
-                let ok = (job.run)(Ok(&mut conn));
-                if ok {
-                    if let Err(err) = conn.execute_batch("COMMIT") {
-                        tracing::error!(error = %err, "sqlite writer COMMIT failed");
-                        let _ = conn.execute_batch("ROLLBACK");
-                    }
-                } else {
-                    let _ = conn.execute_batch("ROLLBACK");
-                }
-            }
-        } else {
-            for job in batch {
-                let sp_ok = conn.execute_batch("SAVEPOINT batch_job").is_ok();
-                let ok = (job.run)(Ok(&mut conn));
-                if sp_ok {
-                    if ok {
-                        let _ = conn.execute_batch("RELEASE SAVEPOINT batch_job");
-                    } else {
-                        let _ = conn.execute_batch(
-                            "ROLLBACK TO SAVEPOINT batch_job; RELEASE SAVEPOINT batch_job",
-                        );
-                    }
-                }
-            }
-            if let Err(err) = conn.execute_batch("COMMIT") {
-                tracing::error!(error = %err, "sqlite group-commit COMMIT failed");
-                let _ = conn.execute_batch("ROLLBACK");
-            }
-        }
+        run_writer_batch(&mut conn, jobs, "BEGIN IMMEDIATE");
     }
 }
 
 #[derive(Clone)]
 pub struct Db {
     connection: Arc<Mutex<Connection>>,
-    writer_tx: Arc<Mutex<mpsc::Sender<WriteJob>>>,
+    writer: WriterDispatch,
     read_pool: Arc<Vec<Mutex<Connection>>>,
     read_cursor: Arc<AtomicUsize>,
     /// The configured business calendar. The emulator has a single store per process, so the
@@ -134,6 +475,8 @@ pub struct Db {
     default_accounts_seeded: Arc<RwLock<HashSet<String>>>,
     /// Guards `ensure_merchant_presets` per (plane, merchant_id).
     seeded_merchants: Arc<RwLock<HashSet<String>>>,
+    /// True when the store is a PostgreSQL backend.
+    postgres: bool,
 }
 
 impl std::fmt::Debug for Db {
@@ -245,7 +588,7 @@ impl Db {
             })?;
         let mut db = Self {
             connection,
-            writer_tx: Arc::new(Mutex::new(writer_tx)),
+            writer: WriterDispatch::Single(Arc::new(Mutex::new(writer_tx))),
             read_pool: Arc::new(Vec::new()),
             read_cursor: Arc::new(AtomicUsize::new(0)),
             business_zone,
@@ -253,6 +596,7 @@ impl Db {
             scenario_cache: Arc::new(RwLock::new(HashMap::new())),
             default_accounts_seeded: Arc::new(RwLock::new(HashSet::new())),
             seeded_merchants: Arc::new(RwLock::new(HashSet::new())),
+            postgres: false,
         };
         if path != ":memory:" {
             let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -285,6 +629,64 @@ impl Db {
         Self::open(":memory:")
     }
 
+    /// Opens (and migrates) a PostgreSQL 18 store using the dedicated Fake Rails database URL.
+    pub fn open_postgres_with_zone_and_plane(
+        database_url: &str,
+        business_zone: BusinessZone,
+        default_plane: &str,
+    ) -> ApiResult<Self> {
+        let default_plane = default_plane.trim().to_ascii_uppercase();
+        if !matches!(default_plane.as_str(), "SANDBOX" | "LIVE") {
+            return Err(ApiError::new(
+                500,
+                "CONFIG_ERROR",
+                "execution plane must be SANDBOX or LIVE",
+            ));
+        }
+        let connection = Connection::open_postgres(database_url).map_err(|error| {
+            ApiError::new(
+                500,
+                "DB_OPEN_FAILED",
+                format!("could not open the Fake Rails PostgreSQL database: {error}"),
+            )
+        })?;
+        crate::migrations::apply_postgres_migrations(&connection)?;
+        let connection = Arc::new(Mutex::new(connection));
+        let writer_pool = PgWriterPool::start(database_url, pg_writer_pool_size())?;
+        let read_pool_size = pg_read_pool_size();
+        let mut readers = Vec::with_capacity(read_pool_size);
+        for _ in 0..read_pool_size {
+            let reader = Connection::open_postgres(database_url).map_err(|error| {
+                ApiError::new(
+                    500,
+                    "DB_READ_OPEN_FAILED",
+                    format!("could not open Fake Rails PostgreSQL read connection: {error}"),
+                )
+            })?;
+            // Read-pool sessions are read-only; a write statement can never leak through
+            // `read_async` into an autocommit connection.
+            reader.execute_batch("SET default_transaction_read_only = on")?;
+            readers.push(Mutex::new(reader));
+        }
+        Ok(Self {
+            connection,
+            writer: WriterDispatch::PgPool(Arc::new(writer_pool)),
+            read_pool: Arc::new(readers),
+            read_cursor: Arc::new(AtomicUsize::new(0)),
+            business_zone,
+            default_plane,
+            scenario_cache: Arc::new(RwLock::new(HashMap::new())),
+            default_accounts_seeded: Arc::new(RwLock::new(HashSet::new())),
+            seeded_merchants: Arc::new(RwLock::new(HashSet::new())),
+            postgres: true,
+        })
+    }
+
+    #[must_use]
+    pub fn is_postgres(&self) -> bool {
+        self.postgres
+    }
+
     /// The business calendar this store was opened with.
     #[must_use]
     pub fn business_zone(&self) -> BusinessZone {
@@ -314,7 +716,19 @@ impl Db {
             .connection
             .lock()
             .map_err(|_| ApiError::new(500, "DB_LOCK_POISONED", "The database lock is poisoned"))?;
-        f(&mut guard)
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut guard))) {
+            Ok(result) => result,
+            Err(_) => {
+                // A panicking closure must not poison the shared connection mutex or leave an
+                // open transaction behind.
+                let _ = guard.execute_batch("ROLLBACK");
+                Err(ApiError::new(
+                    500,
+                    "DB_JOB_PANIC",
+                    "database operation panicked; changes rolled back",
+                ))
+            }
+        }
     }
 
     /// Runs a read-only closure on a round-robin connection from `read_pool`, falling back to
@@ -331,7 +745,14 @@ impl Db {
                 "The read database lock is poisoned",
             )
         })?;
-        f(&mut guard)
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut guard))) {
+            Ok(result) => result,
+            Err(_) => Err(ApiError::new(
+                500,
+                "DB_JOB_PANIC",
+                "database read operation panicked",
+            )),
+        }
     }
 
     pub(crate) fn cached_scenario(&self, canonical_code: &str) -> Option<Arc<Scenario>> {
@@ -404,30 +825,30 @@ impl Db {
     }
 
     pub fn query_json(&self, sql: &str, params: Vec<SqlValue>) -> ApiResult<Vec<Value>> {
-        self.with(|connection| {
+        self.with_read(|connection| {
             let mut statement = connection.prepare_cached(sql)?;
             let mut rows = statement.query(params_from_iter(params))?;
             let mut output = Vec::new();
             while let Some(row) = rows.next()? {
-                output.push(row_to_json(row)?);
+                output.push(row_to_json(&row)?);
             }
             Ok(output)
         })
     }
 
     pub fn query_one_json(&self, sql: &str, params: Vec<SqlValue>) -> ApiResult<Option<Value>> {
-        self.with(|connection| {
+        self.with_read(|connection| {
             let mut statement = connection.prepare_cached(sql)?;
             let mut rows = statement.query(params_from_iter(params))?;
             match rows.next()? {
-                Some(row) => Ok(Some(row_to_json(row)?)),
+                Some(row) => Ok(Some(row_to_json(&row)?)),
                 None => Ok(None),
             }
         })
     }
 
     pub fn count(&self, sql: &str, params: Vec<SqlValue>) -> ApiResult<i64> {
-        self.with(|connection| {
+        self.with_read(|connection| {
             let mut statement = connection.prepare_cached(sql)?;
             let value: i64 = statement.query_row(params_from_iter(params), |row| row.get(0))?;
             Ok(value)
@@ -435,64 +856,92 @@ impl Db {
     }
 
     pub fn transaction<T>(&self, f: impl FnOnce(&mut Connection) -> ApiResult<T>) -> ApiResult<T> {
-        self.with(|connection| {
-            connection.execute_batch("BEGIN IMMEDIATE")?;
-            match f(connection) {
-                Ok(value) => {
-                    connection.execute_batch("COMMIT")?;
-                    Ok(value)
-                }
+        let mut connection: MutexGuard<'_, Connection> = self
+            .connection
+            .lock()
+            .map_err(|_| ApiError::new(500, "DB_LOCK_POISONED", "The database lock is poisoned"))?;
+        if let Err(error) = connection.execute_batch("BEGIN IMMEDIATE") {
+            rollback_best_effort(&mut connection);
+            return Err(writer_error(
+                &error,
+                "DB_BEGIN_FAILED",
+                "failed to begin database transaction",
+            ));
+        }
+        let result =
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut connection))) {
+                Ok(result) => result,
+                Err(_) => Err(ApiError::new(
+                    500,
+                    "DB_JOB_PANIC",
+                    "database transaction closure panicked; changes rolled back",
+                )),
+            };
+        match result {
+            Ok(value) => match connection.execute_batch("COMMIT") {
+                Ok(()) => Ok(value),
                 Err(error) => {
-                    let _ = connection.execute_batch("ROLLBACK");
-                    Err(error)
+                    rollback_best_effort(&mut connection);
+                    Err(writer_error(
+                        &error,
+                        "DB_COMMIT_FAILED",
+                        "database transaction COMMIT failed",
+                    ))
                 }
+            },
+            Err(error) => {
+                rollback_best_effort(&mut connection);
+                Err(error)
             }
-        })
+        }
     }
 
-    async fn enqueue_write<T, F>(&self, f: F) -> ApiResult<T>
+    async fn enqueue_write<T, F>(&self, f: F, autocommit_single_statement: bool) -> ApiResult<T>
     where
         F: FnOnce(&mut Connection) -> ApiResult<T> + Send + 'static,
         T: Send + 'static,
     {
         let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
         let job = WriteJob {
-            run: Box::new(move |conn_res| match conn_res {
-                Ok(conn) => {
-                    let res = f(conn);
-                    let ok = res.is_ok();
-                    let _ = resp_tx.send(res);
-                    ok
-                }
-                Err(err) => {
-                    let _ = resp_tx.send(Err(err));
-                    false
-                }
-            }),
+            run: Box::new(move |conn| f(conn).map(|value| Box::new(value) as Box<dyn Any + Send>)),
+            reply: resp_tx,
+            autocommit_single_statement,
         };
-        {
-            let sender = self.writer_tx.lock().map_err(|_| {
-                ApiError::new(
-                    500,
-                    "DB_WRITER_LOCK_POISONED",
-                    "The database writer channel lock is poisoned",
-                )
-            })?;
-            sender.send(job).map_err(|_| {
-                ApiError::new(
-                    500,
-                    "DB_WRITER_STOPPED",
-                    "The database writer thread has stopped",
-                )
-            })?;
+        match &self.writer {
+            WriterDispatch::Single(sender) => {
+                let sender = sender.lock().map_err(|_| {
+                    ApiError::new(
+                        500,
+                        "DB_WRITER_LOCK_POISONED",
+                        "The database writer channel lock is poisoned",
+                    )
+                })?;
+                sender.send(job).map_err(|_| {
+                    ApiError::new(
+                        500,
+                        "DB_WRITER_STOPPED",
+                        "The database writer thread has stopped",
+                    )
+                })?;
+            }
+            WriterDispatch::PgPool(pool) => {
+                pool.enqueue(job)?;
+            }
         }
-        resp_rx.await.map_err(|_| {
+        let boxed = resp_rx.await.map_err(|_| {
             ApiError::new(
                 500,
                 "DB_WRITER_DROPPED",
                 "database writer dropped response before completing job",
             )
-        })?
+        })??;
+        boxed.downcast::<T>().map(|value| *value).map_err(|_| {
+            ApiError::new(
+                500,
+                "DB_WRITER_BAD_RESULT",
+                "database writer returned an unexpected result type",
+            )
+        })
     }
 
     /// Runs a database write closure on the dedicated single-writer background thread (coalesced
@@ -502,7 +951,7 @@ impl Db {
         F: FnOnce(&mut Connection) -> ApiResult<T> + Send + 'static,
         T: Send + 'static,
     {
-        self.enqueue_write(f).await
+        self.enqueue_write(f, false).await
     }
 
     /// Runs a `BEGIN IMMEDIATE` transaction on the dedicated single-writer background thread
@@ -512,7 +961,7 @@ impl Db {
         F: FnOnce(&mut Connection) -> ApiResult<T> + Send + 'static,
         T: Send + 'static,
     {
-        self.enqueue_write(f).await
+        self.enqueue_write(f, false).await
     }
 
     /// Runs a blocking read-only database closure on Tokio's blocking thread pool using
@@ -534,11 +983,23 @@ impl Db {
             })?
     }
 
-    pub async fn execute_async(&self, sql: String, params: Vec<SqlValue>) -> ApiResult<usize> {
-        self.with_async(move |connection| {
+    pub async fn count_async(&self, sql: String, params: Vec<SqlValue>) -> ApiResult<i64> {
+        self.read_async(move |connection| {
             let mut statement = connection.prepare_cached(&sql)?;
-            Ok(statement.execute(params_from_iter(params))?)
+            let value: i64 = statement.query_row(params_from_iter(params), |row| row.get(0))?;
+            Ok(value)
         })
+        .await
+    }
+
+    pub async fn execute_async(&self, sql: String, params: Vec<SqlValue>) -> ApiResult<usize> {
+        self.enqueue_write(
+            move |connection| {
+                let mut statement = connection.prepare_cached(&sql)?;
+                Ok(statement.execute(params_from_iter(params))?)
+            },
+            true,
+        )
         .await
     }
 
@@ -552,7 +1013,7 @@ impl Db {
             let mut rows = statement.query(params_from_iter(params))?;
             let mut output = Vec::new();
             while let Some(row) = rows.next()? {
-                output.push(row_to_json(row)?);
+                output.push(row_to_json(&row)?);
             }
             Ok(output)
         })
@@ -568,7 +1029,7 @@ impl Db {
             let mut statement = connection.prepare_cached(&sql)?;
             let mut rows = statement.query(params_from_iter(params))?;
             match rows.next()? {
-                Some(row) => Ok(Some(row_to_json(row)?)),
+                Some(row) => Ok(Some(row_to_json(&row)?)),
                 None => Ok(None),
             }
         })
@@ -576,8 +1037,8 @@ impl Db {
     }
 }
 
-fn row_to_json(row: &rusqlite::Row<'_>) -> ApiResult<Value> {
-    let names = row.as_ref().column_names();
+fn row_to_json(row: &crate::sql_compat::Row<'_>) -> ApiResult<Value> {
+    let names = row.column_names();
     let mut object = Map::new();
     for (index, name) in names.enumerate() {
         let value = row.get::<_, SqlValue>(index)?;
@@ -591,6 +1052,7 @@ pub fn sql_to_json(value: SqlValue) -> Value {
     match value {
         SqlValue::Null => Value::Null,
         SqlValue::Integer(number) => Value::from(number),
+        SqlValue::Decimal(number) => Value::String(number.to_string()),
         SqlValue::Real(number) => Value::from(number),
         SqlValue::Text(text) => Value::String(text),
         SqlValue::Blob(bytes) => Value::String(String::from_utf8_lossy(&bytes).into_owned()),
@@ -663,7 +1125,7 @@ pub struct Transaction {
 }
 
 impl Transaction {
-    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+    fn from_row(row: &crate::sql_compat::Row<'_>) -> crate::sql_compat::Result<Self> {
         Ok(Self {
             id: row.get("id")?,
             gateway_code: row.get("gateway_code")?,
@@ -708,7 +1170,7 @@ pub fn insert_transaction(db: &Db, row: &Transaction) -> ApiResult<()> {
 
 /// Inserts a transaction on an explicit connection (used inside a caller-owned transaction).
 pub fn insert_transaction_conn(
-    connection: &rusqlite::Connection,
+    connection: &crate::sql_compat::Connection,
     row: &Transaction,
 ) -> ApiResult<()> {
     let mut statement = connection.prepare_cached(
@@ -721,7 +1183,7 @@ pub fn insert_transaction_conn(
             return_url, cancel_url, webhook_url, is_seeded_historical, created_at, updated_at
          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )?;
-    statement.execute(rusqlite::params![
+    statement.execute(crate::params![
         row.id,
         row.gateway_code,
         row.rail_code,
@@ -767,7 +1229,7 @@ fn find_transaction_conn(
     let mut statement = connection.prepare_cached(sql)?;
     let mut rows = statement.query(params_from_iter(params))?;
     match rows.next()? {
-        Some(row) => Ok(Some(Transaction::from_row(row)?)),
+        Some(row) => Ok(Some(Transaction::from_row(&row)?)),
         None => Ok(None),
     }
 }
@@ -781,30 +1243,73 @@ pub fn find_transaction_by_reference_conn(
     gateway_code: &str,
     reference: &str,
 ) -> ApiResult<Option<Transaction>> {
-    if let Some(tx) = find_transaction_conn(
-        connection,
-        "SELECT * FROM fake_transactions
-         WHERE gateway_code = ? AND our_reference = ?
-         ORDER BY created_at DESC LIMIT 1",
-        vec![text(gateway_code), text(reference)],
-    )? {
-        return Ok(Some(tx));
-    }
-    if let Some(tx) = find_transaction_conn(
-        connection,
-        "SELECT * FROM fake_transactions
-         WHERE gateway_code = ? AND provider_reference = ?
-         LIMIT 1",
-        vec![text(gateway_code), text(reference)],
-    )? {
-        return Ok(Some(tx));
-    }
+    // One index-friendly query (BitmapOr over the reference indexes) instead of up to three
+    // sequential lookups; priority preserves our_reference > provider_reference > network_reference.
     find_transaction_conn(
         connection,
         "SELECT * FROM fake_transactions
-         WHERE gateway_code = ? AND network_reference = ?
-         ORDER BY created_at DESC LIMIT 1",
-        vec![text(gateway_code), text(reference)],
+         WHERE gateway_code = ?
+           AND (our_reference = ? OR provider_reference = ? OR network_reference = ?)
+         ORDER BY CASE
+             WHEN our_reference = ? THEN 0
+             WHEN provider_reference = ? THEN 1
+             ELSE 2
+           END,
+           created_at DESC
+         LIMIT 1",
+        vec![
+            text(gateway_code),
+            text(reference),
+            text(reference),
+            text(reference),
+            text(reference),
+            text(reference),
+        ],
+    )
+}
+
+fn reference_advisory_key(gateway_code: &str, execution_plane: &str, reference: &str) -> i64 {
+    // Stable FNV-1a key for a per-reference transaction advisory lock; kept away from the
+    // single-writer key (919001).
+    let mut hash = 14_695_981_039_346_656_037u64;
+    for part in [gateway_code, execution_plane, reference] {
+        for byte in part.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(1_099_511_628_211);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(1_099_511_628_211);
+    }
+    ((hash & 0x3fff_ffff_ffff_ffff) as i64).max(1_000_001)
+}
+
+fn find_transaction_by_reference_in_plane_query(
+    connection: &Connection,
+    gateway_code: &str,
+    reference: &str,
+    execution_plane: &str,
+) -> ApiResult<Option<Transaction>> {
+    find_transaction_conn(
+        connection,
+        "SELECT * FROM fake_transactions
+         WHERE gateway_code = ? AND execution_plane = ?
+           AND (our_reference = ? OR provider_reference = ? OR network_reference = ?)
+         ORDER BY CASE
+             WHEN our_reference = ? THEN 0
+             WHEN provider_reference = ? THEN 1
+             ELSE 2
+           END,
+           created_at DESC
+         LIMIT 1",
+        vec![
+            text(gateway_code),
+            text(execution_plane),
+            text(reference),
+            text(reference),
+            text(reference),
+            text(reference),
+            text(reference),
+        ],
     )
 }
 
@@ -814,30 +1319,29 @@ pub fn find_transaction_by_reference_in_plane_conn(
     reference: &str,
     execution_plane: &str,
 ) -> ApiResult<Option<Transaction>> {
-    if let Some(tx) = find_transaction_conn(
+    let existing = find_transaction_by_reference_in_plane_query(
         connection,
-        "SELECT * FROM fake_transactions
-         WHERE gateway_code = ? AND execution_plane = ? AND our_reference = ?
-         ORDER BY created_at DESC LIMIT 1",
-        vec![text(gateway_code), text(execution_plane), text(reference)],
-    )? {
-        return Ok(Some(tx));
+        gateway_code,
+        reference,
+        execution_plane,
+    )?;
+    if existing.is_some() || !connection.is_postgres_transaction_active() {
+        return Ok(existing);
     }
-    if let Some(tx) = find_transaction_conn(
+    // A new reference is being initiated inside a PostgreSQL write transaction. Serialize
+    // concurrent first-time initiations for the same reference with a transaction-scoped
+    // advisory lock, then re-check after the winner commits.
+    let key = reference_advisory_key(gateway_code, execution_plane, reference);
+    connection.query_row(
+        "SELECT count(*)::int8 FROM (SELECT pg_advisory_xact_lock(?)) locked",
+        crate::params![key],
+        |_| Ok(()),
+    )?;
+    find_transaction_by_reference_in_plane_query(
         connection,
-        "SELECT * FROM fake_transactions
-         WHERE gateway_code = ? AND execution_plane = ? AND provider_reference = ?
-         LIMIT 1",
-        vec![text(gateway_code), text(execution_plane), text(reference)],
-    )? {
-        return Ok(Some(tx));
-    }
-    find_transaction_conn(
-        connection,
-        "SELECT * FROM fake_transactions
-         WHERE gateway_code = ? AND execution_plane = ? AND network_reference = ?
-         ORDER BY created_at DESC LIMIT 1",
-        vec![text(gateway_code), text(execution_plane), text(reference)],
+        gateway_code,
+        reference,
+        execution_plane,
     )
 }
 
@@ -1026,7 +1530,7 @@ fn step_event_plane(connection: &Connection, transaction_id: Option<&str>) -> Ap
     let plane: Option<String> = connection
         .query_row(
             "SELECT execution_plane FROM fake_transactions WHERE id = ?",
-            rusqlite::params![transaction_id],
+            crate::params![transaction_id],
             |row| row.get(0),
         )
         .ok();
@@ -1043,18 +1547,19 @@ pub fn insert_step_event_new_conn(
         .unwrap_or_else(|| event.request_headers_json.to_owned());
     let request_body_raw = crate::redact::redact_body(event.request_body_raw);
     let response_body_raw = event.response_body_raw.map(crate::redact::redact_body);
-    let plane =
-        step_event_plane(connection, event.transaction_id).unwrap_or_else(|_| "SANDBOX".to_owned());
+    let transaction_id_value = event.transaction_id.map_or(SqlValue::Null, text);
+    // Derive the plane in the INSERT itself (single round trip); a missing transaction falls
+    // back to SANDBOX exactly like the former lookup helper.
     let mut statement = connection.prepare_cached(
         "INSERT OR REPLACE INTO fake_step_events (
             id, transaction_id, execution_plane, gateway_code, phase, method, path, request_headers_json,
             request_body_raw, response_status, response_body_raw, injected_fault, duration_ms, created_at
-         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+         ) VALUES (?, ?, COALESCE((SELECT execution_plane FROM fake_transactions WHERE id = ?), 'SANDBOX'), ?,?,?,?,?,?,?,?,?,?,?)",
     )?;
     statement.execute(params_from_iter(vec![
         text(id.clone()),
-        event.transaction_id.map_or(SqlValue::Null, text),
-        text(plane),
+        transaction_id_value.clone(),
+        transaction_id_value,
         text(event.gateway_code),
         text(event.phase),
         text(event.method),
@@ -1076,7 +1581,7 @@ pub fn insert_step_event(db: &Db, event: &NewStepEvent<'_>) -> ApiResult<String>
 
 /// Inserts a seeded historical event on an explicit connection.
 pub fn insert_step_event_conn(
-    connection: &rusqlite::Connection,
+    connection: &crate::sql_compat::Connection,
     event: &SeedStepEvent,
 ) -> ApiResult<()> {
     // S-SEC-10: seeded history goes through the same header/body redaction as live events.
@@ -1094,7 +1599,7 @@ pub fn insert_step_event_conn(
             id, transaction_id, execution_plane, gateway_code, phase, method, path, request_headers_json,
             request_body_raw, response_status, response_body_raw, injected_fault, duration_ms, created_at
          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        rusqlite::params![
+        crate::params![
             event.id,
             event.transaction_id,
             plane,
@@ -1161,7 +1666,7 @@ pub fn list_transactions(db: &Db, filters: &TransactionFilters) -> ApiResult<(Ve
     }
     if let Some(value) = &filters.reference {
         clauses.push(
-            "(our_reference LIKE ? OR provider_reference LIKE ? OR network_reference LIKE ?)",
+            "(LOWER(our_reference) LIKE LOWER(?) OR LOWER(provider_reference) LIKE LOWER(?) OR LOWER(network_reference) LIKE LOWER(?))",
         );
         let term = format!("%{value}%");
         params.push(text(term.clone()));
@@ -1204,10 +1709,17 @@ pub fn list_step_events_optional(db: &Db, transaction_id: &str) -> ApiResult<Opt
 }
 
 pub fn table_exists(db: &Db, table: &str) -> ApiResult<bool> {
-    let row = db.query_one_json(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
-        vec![text(table)],
-    )?;
+    let row = if db.is_postgres() {
+        db.query_one_json(
+            "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?",
+            vec![text(table)],
+        )?
+    } else {
+        db.query_one_json(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+            vec![text(table)],
+        )?
+    };
     Ok(row.is_some())
 }
 
@@ -1403,7 +1915,9 @@ mod tests {
             Value::String("READ-POOL-1".to_owned())
         );
         let query_only: i64 = db
-            .read_async(|conn| Ok(conn.query_row("PRAGMA query_only", [], |r| r.get(0))?))
+            .read_async(|conn| {
+                Ok(conn.query_row("PRAGMA query_only", crate::params![], |r| r.get(0))?)
+            })
             .await
             .expect("pragma");
         assert_eq!(query_only, 1);

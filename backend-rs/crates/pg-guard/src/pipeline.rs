@@ -732,15 +732,23 @@ async fn guard_in_tx(
     let Some(merchant) = merchant else {
         return Err(GuardError::merchant_not_found());
     };
+    let risk_tier = RiskTier::parse(&merchant.risk_tier).unwrap_or(RiskTier::Standard);
     // Stage 6: the pinned route (or the resolved one for a caller that has no route yet).
-    let route = resolve_route(conn, input, merchant.id).await?;
+    let route = resolve_route(
+        conn,
+        input,
+        merchant.id,
+        link.amount,
+        &merchant.risk_tier,
+        &input.link_key,
+        now,
+    )
+    .await?;
     // Stage 7: the amounts the caller resolved from the commission profile and the cost model.
     let amounts = ResolvedAmounts::resolve(link.amount, input.amounts.as_ref())?;
     let currency = link.currency.clone();
     // Stage 8: the settlement target.
     let settlement_target = resolve_settlement_target_for(conn, input).await?;
-
-    let risk_tier = RiskTier::parse(&merchant.risk_tier).unwrap_or(RiskTier::Standard);
 
     // Stage 9: the merchant posture (status, then the receivable ceiling).
     let posture = merchant_posture(conn, &merchant, settlement_target, &currency).await?;
@@ -1407,6 +1415,10 @@ async fn resolve_route(
     conn: &mut PgConnection,
     input: &GuardInput,
     merchant_id: Uuid,
+    amount: Decimal,
+    risk_tier: &str,
+    canary_key: &str,
+    now: NaiveDateTime,
 ) -> Result<ResolvedRoute, GuardError> {
     let request_mode = input.mode.as_deref();
     if let Some(pinned) = input.pinned_route.as_ref() {
@@ -1427,13 +1439,19 @@ async fn resolve_route(
     let requested = request_mode
         .filter(|mode| !mode.is_empty())
         .unwrap_or("OTP_PULL");
-    let resolved = resolve_route_for_rail(
+    let resolved = resolve_route_for_rail_with(
         conn,
-        &input.rail_code,
-        &input.env,
-        merchant_id,
-        input.application_id,
-        requested,
+        &RouteResolutionRequest {
+            rail_code: &input.rail_code,
+            env: &input.env,
+            merchant_id,
+            application_id: input.application_id,
+            requested_mode: requested,
+            amount: Some(amount),
+            risk_tier: Some(risk_tier),
+            canary_key,
+            now: DateTime::<Utc>::from_naive_utc_and_offset(now, Utc),
+        },
     )
     .await?;
     Ok(ResolvedRoute::from_pinned(&resolved, request_mode))
@@ -3011,6 +3029,30 @@ pub(crate) async fn write_audit(
 ///
 /// The checkout initiate route resolves the visible rails first and passes a [`PinnedRoute`]; this
 /// function exists for a caller that only has the rail code (POS intake, the sandbox console).
+/// The inputs of the fallback route resolver (same filters as the visible-rails resolver).
+pub struct RouteResolutionRequest<'a> {
+    pub rail_code: &'a str,
+    pub env: &'a str,
+    pub merchant_id: Uuid,
+    pub application_id: Uuid,
+    pub requested_mode: &'a str,
+    /// Requested amount; `None` skips amount limits/daily caps (legacy helper callers).
+    pub amount: Option<Decimal>,
+    /// Merchant risk tier; `None` loads it from the merchant row.
+    pub risk_tier: Option<&'a str>,
+    pub canary_key: &'a str,
+    pub now: DateTime<Utc>,
+}
+
+/// The route of the request: the pinned one, or the first eligible one of the rail code.
+///
+/// Parity port of the checkout visible-rails resolver (`visible_rails.rs`): effective
+/// gateway/route health (including canary routing), credential policy and verified credential
+/// selection, commission profile hierarchy with effective windows, amount limits, daily caps,
+/// maintenance windows, scope filters and effective-cost/priority/weight ranking.
+///
+/// The legacy helper without a requested amount/risk tier delegates here. Callers that have the
+/// link amount should use [`resolve_route_for_rail_with`].
 pub async fn resolve_route_for_rail(
     conn: &mut PgConnection,
     rail_code: &str,
@@ -3019,103 +3061,670 @@ pub async fn resolve_route_for_rail(
     application_id: Uuid,
     requested_mode: &str,
 ) -> Result<PinnedRoute, GuardError> {
-    let env_value = environment_value(env)?;
-    let row = sqlx::query(
-        "SELECT r.id AS rail_id, \
-                r.collection_mode::text AS collection_mode, \
-                cand.route_id, \
-                cand.gateway_id, \
-                cand.credential_set_id, \
-                cand.settlement_target, \
-                cand.gateway_version_id, \
-                cand.commission_profile_id \
-           FROM rails r \
-           LEFT JOIN LATERAL ( \
-               SELECT rr.id AS route_id, \
-                      rr.gateway_id AS gateway_id, \
-                      cs.id AS credential_set_id, \
-                      cs.settlement_target::text AS settlement_target, \
-                      g.active_version_id AS gateway_version_id, \
-                      cp.id AS commission_profile_id \
-                 FROM rail_routes rr \
-                 JOIN gateways g ON g.id = rr.gateway_id AND g.active_version_id IS NOT NULL \
-                 CROSS JOIN LATERAL ( \
-                     SELECT cs.id, cs.settlement_target \
-                       FROM credential_sets cs \
-                      WHERE cs.gateway_id = rr.gateway_id \
-                        AND cs.env = $2::\"GatewayEnvironmentType\" \
-                        AND cs.status = 'VERIFIED' \
-                      ORDER BY cs.owner_type ASC \
-                      LIMIT 1 \
-                 ) cs \
-                 CROSS JOIN LATERAL ( \
-                     SELECT cp.id \
-                       FROM commission_profiles cp \
-                      WHERE cp.rail_code = $1 \
-                        AND ((cp.merchant_id = $3 AND cp.application_id = $4) \
-                          OR (cp.merchant_id = $3 AND cp.application_id IS NULL) \
-                          OR (cp.merchant_id IS NULL AND cp.application_id IS NULL)) \
-                      ORDER BY cp.version DESC \
-                      LIMIT 1 \
-                 ) cp \
-                WHERE rr.rail_id = r.id \
-                  AND rr.status = 'ACTIVE' \
-                  AND g.status = 'LIVE' \
-                  AND (CASE WHEN g.health_override_state IS NOT NULL \
-                             AND (g.health_override_expires_at IS NULL \
-                                  OR g.health_override_expires_at > (now() AT TIME ZONE 'UTC')) \
-                            THEN g.health_override_state ELSE COALESCE(g.health_computed_state, g.health_state) END) = 'HEALTHY' \
-                  AND (CASE WHEN rr.health_override_state IS NOT NULL \
-                             AND (rr.health_override_expires_at IS NULL \
-                                  OR rr.health_override_expires_at > (now() AT TIME ZONE 'UTC')) \
-                            THEN rr.health_override_state ELSE COALESCE(rr.health_computed_state, rr.health_state) END) = 'HEALTHY' \
-                ORDER BY rr.priority DESC, rr.id ASC \
-                LIMIT 1 \
-           ) cand ON true \
-          WHERE r.code = $1 \
-          LIMIT 1",
+    resolve_route_for_rail_with(
+        conn,
+        &RouteResolutionRequest {
+            rail_code,
+            env,
+            merchant_id,
+            application_id,
+            requested_mode,
+            amount: None,
+            risk_tier: None,
+            canary_key: "",
+            now: Utc::now(),
+        },
     )
-    .bind(rail_code)
-    .bind(env_value)
-    .bind(merchant_id)
-    .bind(application_id)
+    .await
+}
+
+#[derive(Debug, Clone)]
+struct RouteCandidateRow {
+    route_id: Uuid,
+    gateway_id: Uuid,
+    active_version_id: Option<Uuid>,
+    credential_policy: String,
+    priority: i32,
+    routing_strategy: String,
+    weight: i32,
+    cost_model: Value,
+    min_amount: Decimal,
+    max_amount: Option<Decimal>,
+    daily_cap_amount: Option<Decimal>,
+    status: String,
+    route_health: String,
+    route_gateway_health: String,
+    maintenance_windows: Option<Value>,
+    scope: Value,
+}
+
+#[derive(Debug, Clone)]
+struct CredentialCandidate {
+    id: Uuid,
+    gateway_id: Uuid,
+    owner_type: String,
+    owner_merchant_id: Option<Uuid>,
+    settlement_target: String,
+}
+
+#[derive(Debug, Clone)]
+struct RankedCandidate {
+    row: RouteCandidateRow,
+    credential: CredentialCandidate,
+    effective_cost: Decimal,
+    degraded: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct GuardRoutingPolicy {
+    enabled: bool,
+    canary_percent: Decimal,
+    canary_max_amount: Option<Decimal>,
+}
+
+impl Default for GuardRoutingPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            canary_percent: Decimal::from(5),
+            canary_max_amount: None,
+        }
+    }
+}
+
+/// Fallback route resolution with the full link/route context (parity with visible rails).
+pub async fn resolve_route_for_rail_with(
+    conn: &mut PgConnection,
+    request: &RouteResolutionRequest<'_>,
+) -> Result<PinnedRoute, GuardError> {
+    let env_value = environment_value(request.env)?;
+    let now_naive = request.now.naive_utc();
+
+    let rail: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, collection_mode::text AS collection_mode FROM rails WHERE code = $1 LIMIT 1",
+    )
+    .bind(request.rail_code)
     .fetch_optional(&mut *conn)
     .await
     .map_err(GuardError::from)?;
-
-    let Some(row) = row else {
+    let Some((rail_id, collection_mode)) = rail else {
         return Err(GuardError::rail_not_found());
     };
-    let rail_id: Uuid = row.try_get("rail_id").map_err(GuardError::from)?;
-    let collection_mode: String = row.try_get("collection_mode").map_err(GuardError::from)?;
-    let route_id: Option<Uuid> = row.try_get("route_id").map_err(GuardError::from)?;
-    let Some(route_id) = route_id else {
+
+    let risk_tier = match request.risk_tier {
+        Some(value) => value.to_owned(),
+        None => {
+            let stored: Option<String> =
+                sqlx::query_scalar("SELECT risk_tier::text FROM merchants WHERE id = $1")
+                    .bind(request.merchant_id)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(GuardError::from)?;
+            stored.unwrap_or_else(|| "STANDARD".to_owned())
+        }
+    };
+
+    // Commission profile resolution: application+merchant, merchant, platform, default; each
+    // newest effective_from, restricted to currently effective rows.
+    let commission_profile_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT cp.id
+           FROM commission_profiles cp
+          WHERE cp.effective_from <= $4
+            AND (cp.effective_to IS NULL OR cp.effective_to > $4)
+            AND (
+              (cp.rail_code = $1 AND cp.merchant_id = $2 AND cp.application_id = $3)
+              OR (cp.rail_code = $1 AND cp.merchant_id = $2 AND cp.application_id IS NULL)
+              OR (cp.rail_code = $1 AND cp.merchant_id IS NULL AND cp.application_id IS NULL)
+              OR (cp.rail_code = 'default' AND cp.merchant_id IS NULL AND cp.application_id IS NULL)
+            )
+          ORDER BY CASE
+                     WHEN cp.rail_code = $1 AND cp.merchant_id = $2 AND cp.application_id = $3 THEN 0
+                     WHEN cp.rail_code = $1 AND cp.merchant_id = $2 AND cp.application_id IS NULL THEN 1
+                     WHEN cp.rail_code = $1 AND cp.merchant_id IS NULL AND cp.application_id IS NULL THEN 2
+                     ELSE 3
+                   END ASC,
+                   cp.effective_from DESC,
+                   cp.created_at ASC,
+                   cp.id ASC
+          LIMIT 1",
+    )
+    .bind(request.rail_code)
+    .bind(request.merchant_id)
+    .bind(request.application_id)
+    .bind(now_naive)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(GuardError::from)?;
+    let Some(commission_profile_id) = commission_profile_id else {
         return Err(GuardError::no_eligible_route());
     };
-    let gateway_id: Uuid = row.try_get("gateway_id").map_err(GuardError::from)?;
-    let credential_set_id: Uuid = row.try_get("credential_set_id").map_err(GuardError::from)?;
-    let settlement_target: String = row.try_get("settlement_target").map_err(GuardError::from)?;
-    let gateway_version_id: Uuid = row
-        .try_get("gateway_version_id")
+
+    // Routing policy (canary subset).
+    let policy_value: Option<Value> = sqlx::query_scalar(
+        "SELECT value_json FROM platform_settings
+          WHERE key = 'route_health.policy' AND scope = 'PLATFORM'
+          ORDER BY version DESC LIMIT 1",
+    )
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(GuardError::from)?;
+    let routing_policy = parse_guard_routing_policy(policy_value.as_ref());
+
+    let route_rows = sqlx::query(
+        "SELECT rr.id AS route_id,
+                rr.gateway_id,
+                g.active_version_id,
+                rr.credential_policy::text AS credential_policy,
+                rr.priority,
+                rr.routing_strategy::text AS routing_strategy,
+                rr.weight,
+                rr.cost_model,
+                rr.min_amount,
+                rr.max_amount,
+                rr.daily_cap_amount,
+                rr.status::text AS status,
+                rr.health_state::text AS route_health_state,
+                rr.health_computed_state::text AS route_health_computed_state,
+                rr.health_override_state::text AS route_health_override_state,
+                rr.health_override_expires_at AS route_health_override_expires_at,
+                rr.maintenance_windows,
+                rr.scope,
+                g.status::text AS gateway_status,
+                g.health_state::text AS gateway_health_state,
+                g.health_computed_state::text AS gateway_health_computed_state,
+                g.health_override_state::text AS gateway_health_override_state,
+                g.health_override_expires_at AS gateway_health_override_expires_at
+           FROM rail_routes rr
+           JOIN gateways g ON g.id = rr.gateway_id
+          WHERE rr.rail_id = $1
+          ORDER BY rr.id ASC",
+    )
+    .bind(rail_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(GuardError::from)?;
+
+    let credential_rows = sqlx::query(
+        "SELECT id, gateway_id, env::text AS env, owner_type::text AS owner_type,
+                owner_merchant_id, settlement_target::text AS settlement_target
+           FROM credential_sets
+          WHERE status = 'VERIFIED' AND env = $1::\"GatewayEnvironmentType\"
+          ORDER BY created_at ASC, id ASC",
+    )
+    .bind(env_value)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(GuardError::from)?;
+    let credentials: Vec<CredentialCandidate> = credential_rows
+        .into_iter()
+        .filter(|row| {
+            row.try_get::<String, _>("env")
+                .map(|env| env.eq_ignore_ascii_case(env_value))
+                .unwrap_or(false)
+        })
+        .map(|row| {
+            Ok(CredentialCandidate {
+                id: row.try_get("id").map_err(GuardError::from)?,
+                gateway_id: row.try_get("gateway_id").map_err(GuardError::from)?,
+                owner_type: row.try_get("owner_type").map_err(GuardError::from)?,
+                owner_merchant_id: row.try_get("owner_merchant_id").map_err(GuardError::from)?,
+                settlement_target: row.try_get("settlement_target").map_err(GuardError::from)?,
+            })
+        })
+        .collect::<Result<Vec<_>, GuardError>>()?;
+
+    let mut candidates_rows: Vec<RouteCandidateRow> = Vec::new();
+    for row in route_rows {
+        let route_id: Uuid = row.try_get("route_id").map_err(GuardError::from)?;
+        let gateway_id: Uuid = row.try_get("gateway_id").map_err(GuardError::from)?;
+        let gateway_status: String = row.try_get("gateway_status").map_err(GuardError::from)?;
+        if gateway_status != "LIVE" {
+            continue;
+        }
+        let status: String = row.try_get("status").map_err(GuardError::from)?;
+        if status != "ACTIVE" {
+            continue;
+        }
+        let route_override_state: Option<String> = row
+            .try_get("route_health_override_state")
+            .map_err(GuardError::from)?;
+        let route_override_expires: Option<NaiveDateTime> = row
+            .try_get("route_health_override_expires_at")
+            .map_err(GuardError::from)?;
+        let route_health = effective_health_value(
+            route_override_state,
+            route_override_expires,
+            row.try_get::<Option<String>, _>("route_health_computed_state")
+                .map_err(GuardError::from)?,
+            row.try_get::<String, _>("route_health_state")
+                .map_err(GuardError::from)?,
+            now_naive,
+        );
+        let gateway_health = effective_health_value(
+            row.try_get::<Option<String>, _>("gateway_health_override_state")
+                .map_err(GuardError::from)?,
+            row.try_get::<Option<NaiveDateTime>, _>("gateway_health_override_expires_at")
+                .map_err(GuardError::from)?,
+            row.try_get::<Option<String>, _>("gateway_health_computed_state")
+                .map_err(GuardError::from)?,
+            row.try_get::<String, _>("gateway_health_state")
+                .map_err(GuardError::from)?,
+            now_naive,
+        );
+        candidates_rows.push(RouteCandidateRow {
+            route_id,
+            gateway_id,
+            active_version_id: row.try_get("active_version_id").map_err(GuardError::from)?,
+            credential_policy: row.try_get("credential_policy").map_err(GuardError::from)?,
+            priority: row.try_get("priority").map_err(GuardError::from)?,
+            routing_strategy: row.try_get("routing_strategy").map_err(GuardError::from)?,
+            weight: row.try_get("weight").map_err(GuardError::from)?,
+            cost_model: row.try_get("cost_model").map_err(GuardError::from)?,
+            min_amount: row.try_get("min_amount").map_err(GuardError::from)?,
+            max_amount: row.try_get("max_amount").map_err(GuardError::from)?,
+            daily_cap_amount: row.try_get("daily_cap_amount").map_err(GuardError::from)?,
+            status,
+            route_health,
+            route_gateway_health: gateway_health,
+            maintenance_windows: row
+                .try_get("maintenance_windows")
+                .map_err(GuardError::from)?,
+            scope: row.try_get("scope").map_err(GuardError::from)?,
+        });
+    }
+
+    // Daily processed amounts only when an amount is provided and a candidate has a cap.
+    let needs_daily = request.amount.is_some()
+        && candidates_rows
+            .iter()
+            .any(|row| row.daily_cap_amount.is_some());
+    let mut daily_processed = HashMap::new();
+    if needs_daily {
+        let timezone: String = sqlx::query_scalar(
+            "SELECT COALESCE(NULLIF(trim(gateway_timezone), ''), 'Africa/Tripoli')
+               FROM gateway_settings ORDER BY created_at ASC LIMIT 1",
+        )
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(GuardError::from)?
+        .unwrap_or_else(|| "Africa/Tripoli".to_owned());
+        let rows = sqlx::query(
+            "SELECT route_id, SUM(total_charged_amount) AS processed_amount
+               FROM payment_attempts
+              WHERE status = 'SUCCEEDED'
+                AND route_id IS NOT NULL
+                AND COALESCE(terminal_at, created_at)
+                    >= ((date_trunc('day', $1::timestamptz AT TIME ZONE $2) AT TIME ZONE $2)
+                        AT TIME ZONE 'UTC')
+                AND COALESCE(terminal_at, created_at)
+                    < (((date_trunc('day', $1::timestamptz AT TIME ZONE $2) + interval '1 day')
+                        AT TIME ZONE $2) AT TIME ZONE 'UTC')
+              GROUP BY route_id",
+        )
+        .bind(request.now)
+        .bind(&timezone)
+        .fetch_all(&mut *conn)
+        .await
         .map_err(GuardError::from)?;
-    let commission_profile_id: Uuid = row
-        .try_get("commission_profile_id")
-        .map_err(GuardError::from)?;
+        for row in rows {
+            let route_id: Uuid = row.try_get("route_id").map_err(GuardError::from)?;
+            let amount: Option<Decimal> =
+                row.try_get("processed_amount").map_err(GuardError::from)?;
+            daily_processed.insert(route_id, amount.unwrap_or_default());
+        }
+    }
+
+    let routing_degraded_allowed = |route_id: Uuid, degraded: bool| -> bool {
+        if !degraded {
+            return true;
+        }
+        let percent = if routing_policy.enabled {
+            routing_policy.canary_percent
+        } else {
+            Decimal::ZERO
+        };
+        if !canary_selected_guard(route_id, request.canary_key, percent) {
+            return false;
+        }
+        if let (Some(max), Some(amount)) = (routing_policy.canary_max_amount, request.amount) {
+            if amount > max {
+                return false;
+            }
+        }
+        true
+    };
+
+    let mut ranked: Vec<RankedCandidate> = Vec::new();
+    for row in candidates_rows {
+        if row.active_version_id.is_none() {
+            continue;
+        }
+        if row.status != "ACTIVE" {
+            continue;
+        }
+        if row.route_gateway_health == "OPEN_BREAKER" || row.route_health == "OPEN_BREAKER" {
+            continue;
+        }
+        let degraded = row.route_gateway_health == "DEGRADED" || row.route_health == "DEGRADED";
+        let health = if degraded {
+            "DEGRADED"
+        } else {
+            row.route_health.as_str()
+        };
+        if health != "HEALTHY" && health != "DEGRADED" {
+            continue;
+        }
+        if !routing_degraded_allowed(row.route_id, degraded) {
+            continue;
+        }
+        if let Some(amount) = request.amount {
+            if amount < row.min_amount {
+                continue;
+            }
+            if row.max_amount.is_some_and(|max| amount > max) {
+                continue;
+            }
+            if let Some(cap) = row.daily_cap_amount {
+                let processed = daily_processed
+                    .get(&row.route_id)
+                    .copied()
+                    .unwrap_or_default();
+                if processed + amount > cap {
+                    continue;
+                }
+            }
+        }
+        if maintenance_window_active_guard(row.maintenance_windows.as_ref(), request.now) {
+            continue;
+        }
+        if !in_scope_guard(
+            &row.scope,
+            request.merchant_id,
+            request.application_id,
+            &risk_tier,
+        ) {
+            continue;
+        }
+        let Some(credential) =
+            resolve_credential_candidate(&credentials, &row, request.merchant_id, env_value)
+        else {
+            continue;
+        };
+        let effective_cost =
+            effective_route_cost(&row.cost_model, request.amount.unwrap_or_default());
+        ranked.push(RankedCandidate {
+            row,
+            credential,
+            effective_cost,
+            degraded,
+        });
+    }
+
+    if ranked.is_empty() {
+        return Err(GuardError::no_eligible_route());
+    }
+
+    // Same comparator as the visible-rails resolver: the routing strategy of the LEFT route
+    // decides the pair ordering.
+    ranked.sort_by(|left, right| {
+        let mut order = match left.row.routing_strategy.as_str() {
+            "STRICT_PRIORITY" => right.row.priority.cmp(&left.row.priority),
+            "WEIGHTED" => right.row.weight.cmp(&left.row.weight),
+            _ => left
+                .effective_cost
+                .cmp(&right.effective_cost)
+                .then_with(|| right.row.priority.cmp(&left.row.priority)),
+        };
+        if order.is_eq() {
+            order = left.row.gateway_id.cmp(&right.row.gateway_id);
+        }
+        if order.is_eq() {
+            order = left.credential.id.cmp(&right.credential.id);
+        }
+        if order.is_eq() {
+            order = left.row.route_id.cmp(&right.row.route_id);
+        }
+        order
+    });
+    // Degraded canary candidates are placed at the front, mirroring the visible resolver.
+    let (degraded, healthy): (Vec<_>, Vec<_>) =
+        ranked.into_iter().partition(|entry| entry.degraded);
+    let mut ordered = degraded;
+    ordered.extend(healthy);
+    let best = ordered
+        .into_iter()
+        .next()
+        .ok_or_else(GuardError::no_eligible_route)?;
 
     Ok(PinnedRoute {
         rail_id,
-        route_id,
-        credential_set_id,
-        gateway_version_id,
+        route_id: best.row.route_id,
+        credential_set_id: best.credential.id,
+        gateway_version_id: best
+            .row
+            .active_version_id
+            .ok_or_else(GuardError::no_eligible_route)?,
         commission_profile_id,
-        settlement_target,
-        gateway_id,
+        settlement_target: best.credential.settlement_target.clone(),
+        gateway_id: best.row.gateway_id,
         mode: if collection_mode.is_empty() {
-            Some(requested_mode.to_owned()).filter(|mode| !mode.is_empty())
+            Some(request.requested_mode.to_owned()).filter(|mode| !mode.is_empty())
         } else {
             Some(collection_mode)
         },
     })
+}
+
+fn effective_health_value(
+    override_state: Option<String>,
+    override_expires: Option<NaiveDateTime>,
+    computed_state: Option<String>,
+    base_state: String,
+    now: NaiveDateTime,
+) -> String {
+    if let Some(override_state) = override_state {
+        let active = override_expires.is_none_or(|expires| expires > now);
+        if active {
+            return override_state;
+        }
+    }
+    computed_state.unwrap_or(base_state)
+}
+
+fn parse_guard_routing_policy(value: Option<&Value>) -> GuardRoutingPolicy {
+    let defaults = GuardRoutingPolicy::default();
+    let Some(Value::Object(map)) = value else {
+        return defaults;
+    };
+    let enabled = map
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(defaults.enabled);
+    let canary_percent = map
+        .get("canaryPercent")
+        .and_then(guard_json_decimal)
+        .map(|percent| percent.clamp(Decimal::ZERO, Decimal::from(100)))
+        .unwrap_or(defaults.canary_percent);
+    let canary_max_amount = map
+        .get("canaryMaxAmount")
+        .and_then(guard_json_decimal)
+        .filter(|amount| amount > &Decimal::ZERO);
+    GuardRoutingPolicy {
+        enabled,
+        canary_percent,
+        canary_max_amount,
+    }
+}
+
+fn guard_json_decimal(value: &Value) -> Option<Decimal> {
+    match value {
+        Value::String(text) => Decimal::from_str_exact(text.trim()).ok(),
+        Value::Number(number) => Decimal::from_str_exact(&number.to_string()).ok(),
+        _ => None,
+    }
+}
+
+fn canary_selected_guard(route_id: Uuid, canary_key: &str, percent: Decimal) -> bool {
+    if canary_key.is_empty() || percent <= Decimal::ZERO {
+        return false;
+    }
+    if percent >= Decimal::from(100) {
+        return true;
+    }
+    let text = format!("{route_id}:{canary_key}");
+    let mut hash: u32 = 2_166_136_261;
+    for unit in text.encode_utf16() {
+        hash ^= u32::from(unit);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    Decimal::from(hash % 100) < percent
+}
+
+fn maintenance_window_active_guard(value: Option<&Value>, now: DateTime<Utc>) -> bool {
+    let Some(Value::Array(windows)) = value else {
+        return false;
+    };
+    let instant = now.timestamp_millis();
+    windows.iter().any(|window| {
+        let Some(object) = window.as_object() else {
+            return false;
+        };
+        let start = object
+            .get("start")
+            .and_then(Value::as_str)
+            .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+            .map(|instant| instant.timestamp_millis());
+        let end = object
+            .get("end")
+            .and_then(Value::as_str)
+            .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+            .map(|instant| instant.timestamp_millis());
+        match (start, end) {
+            (Some(start), Some(end)) => instant >= start && instant < end,
+            _ => false,
+        }
+    })
+}
+
+fn in_scope_guard(scope: &Value, merchant_id: Uuid, application_id: Uuid, risk_tier: &str) -> bool {
+    let Some(object) = scope.as_object() else {
+        return true;
+    };
+    let list = |snake: &str, camel: &str| -> Option<Vec<String>> {
+        object
+            .get(snake)
+            .or_else(|| object.get(camel))
+            .and_then(Value::as_array)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|entry| match entry {
+                        Value::String(text) => text.clone(),
+                        other => other.to_string(),
+                    })
+                    .collect()
+            })
+    };
+    if let Some(merchants) = list("merchant_ids", "merchantIds") {
+        if !merchants.iter().any(|id| id == &merchant_id.to_string()) {
+            return false;
+        }
+    }
+    if let Some(applications) = list("application_ids", "applicationIds") {
+        if !applications
+            .iter()
+            .any(|id| id == &application_id.to_string())
+        {
+            return false;
+        }
+    }
+    if let Some(tiers) = list("risk_tiers", "riskTiers") {
+        if !tiers.iter().any(|tier| tier == risk_tier) {
+            return false;
+        }
+    }
+    if let Some(channels) = list("channels", "channels") {
+        if !channels.iter().any(|channel| channel == "WEB") {
+            return false;
+        }
+    }
+    true
+}
+
+fn resolve_credential_candidate(
+    credentials: &[CredentialCandidate],
+    route: &RouteCandidateRow,
+    merchant_id: Uuid,
+    env: &str,
+) -> Option<CredentialCandidate> {
+    let _ = env;
+    let matching: Vec<&CredentialCandidate> = credentials
+        .iter()
+        .filter(|set| {
+            if set.gateway_id != route.gateway_id {
+                return false;
+            }
+            match route.credential_policy.as_str() {
+                "PLATFORM" => set.owner_type == "PLATFORM",
+                "MERCHANT_REQUIRED" => {
+                    set.owner_type == "MERCHANT" && set.owner_merchant_id == Some(merchant_id)
+                }
+                _ => {
+                    set.owner_type == "PLATFORM"
+                        || (set.owner_type == "MERCHANT"
+                            && set.owner_merchant_id == Some(merchant_id))
+                }
+            }
+        })
+        .collect();
+    matching
+        .iter()
+        .find(|set| set.owner_type == "PLATFORM")
+        .map(|set| (*set).clone())
+        .or_else(|| matching.first().map(|set| (*set).clone()))
+}
+
+fn effective_route_cost(model: &Value, amount: Decimal) -> Decimal {
+    let Some(model) = model.as_object() else {
+        return Decimal::ZERO;
+    };
+    let hundred = Decimal::from(100);
+    let mut cost = Decimal::ZERO;
+    if let Some(flat) = model.get("flat").and_then(guard_json_decimal) {
+        cost += flat;
+    }
+    if let Some(percent) = model.get("percent").and_then(guard_json_decimal) {
+        cost += amount * percent / hundred;
+    }
+    if matches!(
+        model.get("calc_type").and_then(Value::as_str),
+        Some("TIERED" | "HYBRID")
+    ) {
+        if let Some(Value::Array(tiers)) = model.get("tiers") {
+            for tier in tiers {
+                let Some(tier) = tier.as_object() else {
+                    continue;
+                };
+                let up_to = tier.get("up_to").and_then(guard_json_decimal);
+                if up_to.is_none_or(|limit| amount <= limit) {
+                    if let Some(flat) = tier.get("flat").and_then(guard_json_decimal) {
+                        cost += flat;
+                    }
+                    if let Some(percent) = tier.get("percent").and_then(guard_json_decimal) {
+                        cost += amount * percent / hundred;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(min) = model.get("min").and_then(guard_json_decimal) {
+        cost = cost.max(min);
+    }
+    if let Some(max) = model.get("max").and_then(guard_json_decimal) {
+        cost = cost.min(max);
+    }
+    cost
 }
 
 #[cfg(test)]

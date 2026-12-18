@@ -369,6 +369,19 @@ pub fn allowed_channel_cns(path: &str) -> Option<&'static [&'static str]> {
         Some(&["merchant-back"])
     } else if is_channel_path(path, "/internal/checkout") {
         Some(&["checkout-back"])
+    } else if path == "/internal/auth/jwks.json" {
+        // Session JWKS discovery is read-only public key material: every edge channel and the
+        // sibling core may fetch it over mTLS, while an unauthenticated/unknown client cannot.
+        Some(&[
+            "admin-back",
+            "merchant-back",
+            "checkout-back",
+            "core-back",
+            "core-back.internal",
+        ])
+    } else if path == "/internal/auth/introspect" {
+        // Only the (Sandbox) core introspects Live sessions over the internal service channel.
+        Some(&["core-back", "core-back.internal"])
     } else if path.starts_with("/internal/") {
         // Fail closed: a future `/internal/*` route that nobody added to the table is denied
         // rather than silently reachable by any CA-signed client certificate.

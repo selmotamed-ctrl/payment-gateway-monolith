@@ -4,7 +4,7 @@ title: Testing Strategy
 status: partial
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/Cargo.toml
   - backend-rs/.config/nextest.toml
@@ -33,8 +33,8 @@ tests:
   - uat-studio/test
   - companion-app/tests
 gaps:
-  - The 2026-12-17 provider redesign added `pg-provider-policy` exhaustive tests, core config/plane-fence/sandbox-mirror/seed/migration tests, deploy policy/attestation tests, provider-contract generator tests (`tests/unit/provider-contracts.test.ts`), provider UI tests (`packages/ui/test/provider-identity.test.tsx`, `tests/unit/sandbox-provider-ui.test.ts`, `admin-front/src/pages/__tests__/providerIdentity.test.ts`) and provable migration contract updates; a full workspace/DB test run was NOT performed for the documentation change and live/multi-host/attested-testing-server matrices remain unrecorded.
-  - Fake Rails runtime has inline provider-auth/idempotency/lifecycle/plane/migration/redaction unit tests and expanded `tests/http.rs` (including idempotency replay/conflict and `/providers` auth) but no manifest-driven HTTP conformance suite across all 20 providers; the rebuilt `fake-rails-front` pages have 11 unit tests and mocked-API Playwright specs, but no live-stack portal journey; Playwright has no live provider/Sandbox provider-source journey.
+  - The 2026-12-17 audit closure ran the integrated workspace suite on fresh PostgreSQL 18 + Redis: `cargo fmt --all --check`, workspace clippy `-D warnings`, `cargo test --workspace --no-fail-fast -- --test-threads=1` exit 0 (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored), including Fake Rails PostgreSQL 12 tests, all-20-manifest conformance 11, egress/gateway-contract/worker-remediation/seed DB tests, and deploy/provider-policy suites; no live multi-host deploy, attended external testing-server/official-provider sandbox certification (`BLOCKED_EXTERNAL`) or automated live-stack browser journey is recorded.
+  - Fake Rails runtime has dedicated PostgreSQL store tests (12 real-PG + 1 portal/session PG), bounded writer/read pools/row locks, atomic auto-approval/webhook leases and generated manifest contract tables with all-20-manifest HTTP conformance (11); the rebuilt `fake-rails-front` has 26 unit tests across 3 files, 28 mocked Playwright pass and a local live-backend smoke with revocable cookie/CSRF sessions/multi-user roles, but no automated live-stack portal journey; Playwright has no live provider/Sandbox provider-source journey. Fake Rails load harness: 709 req/s / p99 85 ms at concurrency 32, 60 s soak 563 req/s / p99 109 ms, 0 errors/invariant failures.
   - The exhaustive runner (and CI) does not fail on skipped Playwright/live suites; only the Rust DB layers have an explicit `REQUIRE_DB_TESTS=1` guard.
   - Playwright suites still intercept every API with `tests/e2e/fixtures.ts`; they prove rendering, navigation and geometry, not permissions, persistence or payment state.
   - No Playwright journey covers the F1–F5 admin/merchant/checkout write flows end to end; the new coverage is Rust HTTP tests, live-shadow and UAT.
@@ -82,19 +82,20 @@ The rules that still apply:
 | `companion-app/tests` | Vitest | Offline Guide/Academy content, renderer, search, simulators, signed updates |
 | `uat-studio/test` | Bun | Story catalog integrity and the standalone UAT server |
 
-### 3.2 Executed volume (historical baseline 2026-12-02; provider redesign not re-baselined)
+### 3.2 Executed volume (audit-closure integrated run 2026-12-17)
 
 | Layer | Executed evidence |
 | :--- | :--- |
-| Rust workspace | **5,301 passed / 3 skipped / 0 failed** on a fresh PostgreSQL 18.6 + Redis, plus `cargo test --workspace --doc` |
-| Root Vitest (`tests/unit`) | **570 tests** in 48 files (finalization run) |
-| `@pg/ui` | **437 tests** in 26 files |
+| Rust workspace | Fresh PostgreSQL 18.7 + Redis `cargo test --workspace --no-fail-fast -- --test-threads=1` exit 0 (**181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored**); `cargo fmt --all --check`, clippy `-D warnings`; includes Fake Rails PostgreSQL 12 tests, provider conformance 11, deploy crates 121/289+3/7/546+4 |
+| Root Vitest (`tests/unit`) | **681 tests in 62 files** |
+| `@pg/ui` | **459 tests** in 29 files |
 | Companion | **72 passed** in 8 files |
-| UAT Studio | **7 passed** (2,777 assertions) |
-| Playwright | 46 specs across admin/merchant/checkout/exhaustive; mocked APIs unless `E2E_LIVE=1` |
+| UAT Studio | **10 passed / 6,418 assertions** (17 acts/70 steps/489 checks/145 routes) |
+| Portals | admin 71+3 unit, merchant 23 content, fake-rails 26 unit, checkout type-check/build |
+| Playwright | Mocked admin+merchant+checkout 176 passed / 11 live skips; fake-rails exhaustive 28 pass; 46 specs across admin/merchant/checkout/exhaustive |
 | Golden/frozen artefacts | 55 entries in `MANIFEST.sha256`, including 18 report-transcript files and the route/env/schema inventories |
 
-The Rust suite includes the live-database families (`pg-db`, `pg-ledger`, `pg-workers`, `core-rs` migration/seed/admin/evolution tests) when the CI service containers are present. `backend-rs/.config/nextest.toml` serialises the heavy DB families (`remaining_workers`, `db_workers`, `audit_shipper`, the 1,000-concurrent-confirm test) so the suite is deterministic on one shared test database.
+The Rust suite includes the live-database families (`pg-db`, `pg-ledger`, `pg-workers`, `core-rs` migration/seed/worker/evolution tests, `fake-rails-rs` PostgreSQL tests) when the CI service containers are present. `backend-rs/.config/nextest.toml` serialises the heavy DB families (`remaining_workers`, `db_workers`, `audit_shipper`, the 1,000-concurrent-confirm test) so the suite is deterministic on one shared test database. Historical 2026-12-02 counts (5,301 Rust tests / 570 root Vitest / 437 `@pg/ui` / 7 UAT) are superseded by this run.
 
 ### 3.3 Gate progression
 

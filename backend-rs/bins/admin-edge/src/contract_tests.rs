@@ -711,6 +711,22 @@ fn every_mapper_only_emits_core_keys_and_required_fields() {
 }
 
 #[test]
+fn crypto_profiles_forward_tolerance_seconds() {
+    let mapped = to_core_gateway_version_crypto_profiles(&json!({
+        "cryptoProfiles":[
+            {"code":"sign","encoding":"HEX","algorithm":"HMAC_SHA256","secretRef":"key","fields":["amount"],"toleranceSeconds":600},
+            {"code":"verify","purpose":"INBOUND_VERIFY","tolerance_seconds":45},
+            {"code":"default","algorithm":"SHA256"}
+        ]
+    }))
+    .expect("map");
+    let profiles = mapped["profiles"].as_array().expect("profiles");
+    assert_eq!(profiles[0]["toleranceSeconds"], json!(600));
+    assert_eq!(profiles[1]["toleranceSeconds"], json!(45));
+    assert!(profiles[2].get("toleranceSeconds").is_none());
+}
+
+#[test]
 fn unsupported_public_decisions_keep_the_ts_error() {
     let error =
         to_core_join_request_decide(&json!({"decision":"REQUEST_INFO"})).expect_err("error");

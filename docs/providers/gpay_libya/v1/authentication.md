@@ -38,7 +38,8 @@ The provider API authenticates every request before any state mutation. Missing,
   "secretEncoding": "UTF8",
   "signatureHeader": "X-Signature",
   "timestampHeader": "X-Timestamp",
-  "canonicalTemplate": "sorted key=value pairs joined by '&'"
+  "canonicalTemplate": "sorted key=value pairs joined by '&'",
+  "timestampToleranceSeconds": 300
 }
 ```
 

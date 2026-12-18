@@ -110,11 +110,11 @@ const SandboxPaymentsPage = dc(() => {
             label: "Actions",
             Value: ({ row }) => (
                 <TableRowActions
-                    primaryAction={{ label: t("Open"), icon: "mdi-text-search", onClick: () => void router.push(`/sandbox/payments/${row.id}`) }}
+                    primaryAction={{ label: t("Open"), icon: "mdi-text-search", onClick: () => void router.push(`/portal/sandbox/payments/${row.id}`) }}
                     items={[
                         { key: "dispute", label: t("Simulate dispute"), icon: "mdi-scale-balance", hidden: row.status !== "SUCCEEDED", onClick: () => void simulateDispute(row) },
-                        { key: "link", label: t("Open payment link"), icon: "mdi-link-variant", onClick: () => void router.push(`/sandbox/links/${row.linkId}`) },
-                        { key: "wallet", label: t("Open wallet"), icon: "mdi-wallet-outline", onClick: () => void router.push(`/sandbox/wallets/${row.walletId}`) },
+                        { key: "link", label: t("Open payment link"), icon: "mdi-link-variant", onClick: () => void router.push(`/portal/sandbox/links/${row.linkId}`) },
+                        { key: "wallet", label: t("Open wallet"), icon: "mdi-wallet-outline", onClick: () => void router.push(`/portal/sandbox/wallets/${row.walletId}`) },
                         { key: "copy", label: t("Copy reference"), icon: "mdi-content-copy", onClick: () => { void navigator.clipboard?.writeText(row.reference); showSnackBar({ type: "success", message: t("Copied") }); } },
                     ]}
                 />

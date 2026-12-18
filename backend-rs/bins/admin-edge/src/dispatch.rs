@@ -568,6 +568,20 @@ async fn route_request(
         if let Err(error) = require_session(authorization.as_deref()) {
             return error_response(&error);
         }
+        if relative == "/sandbox/mirror" || relative.starts_with("/sandbox/mirror/") {
+            let mirror_path = relative.trim_start_matches("/sandbox");
+            return sandbox_mirror_dispatch(
+                &state,
+                request_id,
+                &method,
+                mirror_path,
+                client_ip,
+                authorization.as_deref(),
+                req,
+                payload,
+            )
+            .await;
+        }
         let sandbox_path = relative.trim_start_matches("/sandbox");
         return sandbox_proxy(
             &state,
@@ -601,6 +615,7 @@ async fn route_request(
                 authorization.as_deref(),
                 req,
                 payload,
+                Plane::Live,
             )
             .await;
         }
@@ -842,6 +857,7 @@ async fn route_request(
                 client_ip,
                 authorization.as_deref(),
                 &req,
+                Plane::Live,
             )
             .await
         }
@@ -853,6 +869,7 @@ async fn route_request(
                 client_ip,
                 authorization.as_deref(),
                 &req,
+                Plane::Live,
             )
             .await
         }
@@ -867,6 +884,7 @@ async fn route_request(
                 authorization.as_deref(),
                 &req,
                 mode,
+                Plane::Live,
             )
             .await
         }
@@ -1176,19 +1194,9 @@ fn cookie_decision(
 }
 
 fn is_cookie_exempt(relative: &str) -> bool {
-    const SUFFIXES: &[&str] = &[
-        "/login",
-        "/mfa",
-        "/mfa/resend",
-        "/mfa/verify",
-        "/accept-invitation",
-        "/register",
-        "/verify-identity",
-        "/google",
-    ];
-    SUFFIXES.iter().any(|suffix| {
-        relative == *suffix || relative.ends_with(&format!("/{}", suffix.trim_start_matches('/')))
-    })
+    // Exact service-relative auth paths only; a generic suffix check admitted arbitrary
+    // `/anything/login`-shaped protected routes into the cookie-exempt auth bucket.
+    pg_edge::is_auth_exempt_path(relative)
 }
 
 fn read_session_cookie(req: &HttpRequest) -> Option<String> {
@@ -1608,6 +1616,7 @@ async fn forward_raw(
     authorization: Option<&str>,
     req: &HttpRequest,
     mode: RawMode,
+    plane: Plane,
 ) -> HttpResponse {
     let Some(method) = CoreMethod::parse(route.method) else {
         return error_response(&ApiError::new(
@@ -1636,7 +1645,7 @@ async fn forward_raw(
             &[],
             None,
             state.config.request_timeout_ms,
-            Plane::Live,
+            plane,
         )
         .await
     {
@@ -1829,6 +1838,7 @@ async fn approval_bulk_reject(
     client_ip: &str,
     authorization: Option<&str>,
     req: &HttpRequest,
+    plane: Plane,
 ) -> HttpResponse {
     let approval_ids: Vec<String> = body
         .get("approvalIds")
@@ -1870,7 +1880,7 @@ async fn approval_bulk_reject(
                 &[],
                 None,
                 state.config.request_timeout_ms,
-                Plane::Live,
+                plane,
             )
             .await;
         match result {
@@ -1922,6 +1932,7 @@ async fn users_bulk_patch(
     client_ip: &str,
     authorization: Option<&str>,
     req: &HttpRequest,
+    plane: Plane,
 ) -> HttpResponse {
     let parts = match crate::contract::to_core_user_updates(body) {
         Ok(parts) => parts,
@@ -1949,7 +1960,7 @@ async fn users_bulk_patch(
                 &[],
                 None,
                 state.config.request_timeout_ms,
-                Plane::Live,
+                plane,
             )
             .await;
         match result {
@@ -1983,6 +1994,7 @@ async fn upload_request(
     authorization: Option<&str>,
     req: HttpRequest,
     payload: Payload,
+    plane: Plane,
 ) -> HttpResponse {
     if let Some(response) = admin_limiter(state, limiter_ip) {
         return response;
@@ -2117,7 +2129,7 @@ async fn upload_request(
                     &headers,
                     Some("application/octet-stream"),
                     state.config.request_timeout_ms,
-                    Plane::Live,
+                    plane,
                 )
                 .await
                 .map(|response| (response, true))
@@ -2163,7 +2175,7 @@ async fn upload_request(
                     &headers,
                     Some("application/octet-stream"),
                     state.config.reconciliation_timeout_ms,
-                    Plane::Live,
+                    plane,
                 )
                 .await
                 .map(|response| (response, false))
@@ -2221,7 +2233,7 @@ async fn upload_request(
                     &headers,
                     Some("application/octet-stream"),
                     state.config.reconciliation_timeout_ms,
-                    Plane::Live,
+                    plane,
                 )
                 .await
                 .map(|response| (response, false))
@@ -2278,7 +2290,7 @@ async fn upload_request(
                     &headers,
                     Some("application/octet-stream"),
                     state.config.reconciliation_timeout_ms,
-                    Plane::Live,
+                    plane,
                 )
                 .await
                 .map(|response| (response, false))
@@ -2315,7 +2327,7 @@ async fn upload_request(
                     &headers,
                     Some("application/octet-stream"),
                     state.config.request_timeout_ms,
-                    Plane::Live,
+                    plane,
                 )
                 .await
                 .map(|response| (response, false))
@@ -2496,6 +2508,220 @@ async fn sandbox_mirror_forward(
         client_ip,
         authorization,
         req,
+        route.capture_session,
+        Plane::Sandbox,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn sandbox_mirror_dispatch(
+    state: &AppState,
+    request_id: &str,
+    method: &str,
+    path: &str,
+    client_ip: &str,
+    authorization: Option<&str>,
+    req: HttpRequest,
+    payload: Payload,
+) -> HttpResponse {
+    let suffix = path.strip_prefix("/mirror").unwrap_or(path);
+    let mirror_path = if suffix.is_empty() { "/" } else { suffix };
+    let lookup_method = if method == "HEAD" { "GET" } else { method };
+    if let Some((route, params)) = state.match_route(lookup_method, mirror_path) {
+        return sandbox_mirror_route(
+            state,
+            request_id,
+            route,
+            params,
+            lookup_method,
+            method,
+            mirror_path,
+            client_ip,
+            authorization,
+            req,
+            payload,
+        )
+        .await;
+    }
+    if let Some((spec, params)) = state.match_upload(method, mirror_path) {
+        let limiter_ip = crate::limits::ip_key(client_ip);
+        return upload_request(
+            state,
+            spec,
+            params,
+            request_id,
+            client_ip,
+            &limiter_ip,
+            authorization,
+            req,
+            payload,
+            Plane::Sandbox,
+        )
+        .await;
+    }
+    error_response(&not_found(method, &format!("/sandbox/mirror{mirror_path}")))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn sandbox_mirror_route(
+    state: &AppState,
+    request_id: &str,
+    route: &Route,
+    params: Map<String, Value>,
+    lookup_method: &str,
+    method: &str,
+    mirror_path: &str,
+    client_ip: &str,
+    authorization: Option<&str>,
+    req: HttpRequest,
+    payload: Payload,
+) -> HttpResponse {
+    if let Err(error) = require_session(authorization) {
+        return error_response(&error);
+    }
+    if let Guard::Authorities {
+        read,
+        write,
+        read_paths,
+    } = route.guard
+    {
+        let required = if is_read_method(method, mirror_path, read_paths) {
+            read
+        } else {
+            write
+        };
+        if let Err(error) =
+            require_authorities(required, authorization, &state.config.authority_hints)
+        {
+            return error_response(&error);
+        }
+    }
+    let params = match route
+        .params
+        .as_ref()
+        .map(|schema| parse_or_throw(schema, &Value::Object(params)))
+        .transpose()
+    {
+        Ok(Some(params)) => params.as_object().cloned().unwrap_or_default(),
+        Ok(None) => Map::new(),
+        Err(error) => return error_response(&error),
+    };
+    let query = match parse_query(req.query_string()) {
+        Ok(query) => query,
+        Err(error) => return error_response(&error),
+    };
+    let query = match route
+        .query
+        .as_ref()
+        .map(|schema| parse_or_throw(schema, &Value::Object(query)))
+        .transpose()
+    {
+        Ok(Some(query)) => query,
+        Ok(None) => Value::Object(Map::new()),
+        Err(error) => return error_response(&error),
+    };
+    match route.kind {
+        Kind::Raw(mode) => {
+            return forward_raw(
+                state,
+                request_id,
+                route,
+                &params,
+                &query,
+                client_ip,
+                authorization,
+                &req,
+                mode,
+                Plane::Sandbox,
+            )
+            .await
+        }
+        Kind::Local(Local::Logout) => {
+            return error_response(&not_found(method, &format!("/sandbox/mirror{mirror_path}")))
+        }
+        Kind::Local(local) => {
+            let limit = state.config.json_limit_for(req.path());
+            let mut message = match read_json_body(payload, &req, limit).await {
+                Ok(body) => body,
+                Err(error) => return error_response(&error),
+            };
+            if let Some(schema) = &route.body {
+                match parse_or_throw(schema, &message) {
+                    Ok(parsed) => message = parsed,
+                    Err(error) => return error_response(&error),
+                }
+            }
+            if let Some(map) = route.map {
+                match map(&message) {
+                    Ok(mapped) => message = mapped,
+                    Err(error) => return error_response(&error),
+                }
+            }
+            return match local {
+                Local::ApprovalBulkReject => {
+                    approval_bulk_reject(
+                        state,
+                        request_id,
+                        &message,
+                        client_ip,
+                        authorization,
+                        &req,
+                        Plane::Sandbox,
+                    )
+                    .await
+                }
+                Local::UserBulkPatch => {
+                    users_bulk_patch(
+                        state,
+                        request_id,
+                        &message,
+                        client_ip,
+                        authorization,
+                        &req,
+                        Plane::Sandbox,
+                    )
+                    .await
+                }
+                Local::Logout => {
+                    error_response(&not_found(method, &format!("/sandbox/mirror{mirror_path}")))
+                }
+            };
+        }
+        Kind::Forward => {}
+    }
+    let limit = state.config.json_limit_for(req.path());
+    let mut message = if matches!(method, "GET" | "HEAD") {
+        Value::Object(Map::new())
+    } else {
+        match read_json_body(payload, &req, limit).await {
+            Ok(body) => body,
+            Err(error) => return error_response(&error),
+        }
+    };
+    if let Some(schema) = &route.body {
+        match parse_or_throw(schema, &message) {
+            Ok(parsed) => message = parsed,
+            Err(error) => return error_response(&error),
+        }
+    }
+    if let Some(map) = route.map {
+        match map(&message) {
+            Ok(mapped) => message = mapped,
+            Err(error) => return error_response(&error),
+        }
+    }
+    let _ = lookup_method;
+    forward_on_plane(
+        state,
+        request_id,
+        route,
+        &params,
+        &query,
+        &message,
+        client_ip,
+        authorization,
+        &req,
         route.capture_session,
         Plane::Sandbox,
     )

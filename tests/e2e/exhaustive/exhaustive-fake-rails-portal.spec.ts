@@ -287,7 +287,7 @@ const seedSession = async (page: Page, locale: "en" | "ar" = "en"): Promise<void
   await page.addInitScript(
     ([localeCode]) => {
       window.localStorage.setItem("locale-name", localeCode);
-      window.localStorage.setItem("fake-rails-token", "test-token");
+      window.localStorage.setItem("fake-rails-csrf", "test-csrf");
       window.localStorage.setItem(
         "fake-rails-user",
         JSON.stringify({ username: "tester_admin", environment: "SANDBOX", allowInProduction: false }),
@@ -297,13 +297,74 @@ const seedSession = async (page: Page, locale: "en" | "ar" = "en"): Promise<void
   );
 };
 
-const installMocks = async (page: Page, calls: CapturedCall[]): Promise<void> => {
+const installMocks = async (
+  page: Page,
+  calls: CapturedCall[],
+  options: {
+    readyStatus?: number;
+    readyPayload?: Record<string, unknown>;
+    sendNowDelivery?: Record<string, unknown>;
+  } = {},
+): Promise<void> => {
   let scenarios = Object.fromEntries(RAILS.map((rail) => [rail.railCode, makeScenario(rail.railCode, rail.gatewayCode)]));
+  const auditByRail: Record<string, Array<Record<string, unknown>>> = {};
+  const pushAudit = (rail: string, action: string, payload: Record<string, unknown>) => {
+    const rows = auditByRail[rail] ?? (auditByRail[rail] = []);
+    rows.unshift({
+      id: `audit-${rows.length + 1}`,
+      execution_plane: "SANDBOX",
+      actor: "tester_admin",
+      action,
+      target: rail,
+      payload_json: JSON.stringify(payload),
+      created_at: new Date(Date.UTC(2026, 11, 17, 9, 10, rows.length)).toISOString(),
+    });
+  };
   const json = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
 
-  await page.route("**/health", (route) =>
-    json(route, { status: "ok", service: "fake-rails-back", release: "v-test", commit: "abc123" }),
+  const defaultReady = {
+    status: "ready",
+    ready: true,
+    service: "fake-rails-back",
+    executionPlane: "SANDBOX",
+    providerAuthRequired: false,
+    store: {
+      mode: "sqlite",
+      engine: "sqlite",
+      schemaVersion: 7,
+      latestSchemaVersion: 7,
+      supported: true,
+      checkedAt: "2026-12-17T09:00:00.000Z",
+    },
+    storeMode: "sqlite",
+    schemaVersion: 7,
+    latestSchemaVersion: 7,
+    catalog: {
+      engine: "sqlite",
+      latestSchemaVersion: 7,
+      migrationModel: "versioned-forward-only",
+      postgresSchemaCommitted: true,
+      postgresSchemaBytes: 1234,
+    },
+    loops: {
+      autoApproval: { enabled: true, ticks: 42, lastRunAtMs: 1797507600000 },
+      holdSweep: { enabled: true, ticks: 17, lastRunAtMs: 1797507600000 },
+    },
+    queues: {
+      webhooksQueued: 1,
+      webhooksFailed: 0,
+      idempotencyInProgress: 0,
+      idempotencyCompleted: 3,
+      pendingTransactions: 1,
+    },
+    metrics: { railRequests: 5, socketResets: 0, sseClients: 1 },
+    maintenance: { idempotencyPurge: "opportunistic" },
+    at: "2026-12-17T09:00:00.000Z",
+  };
+
+  await page.route("**/ready", (route) =>
+    json(route, options.readyPayload ?? defaultReady, options.readyStatus ?? 200),
   );
 
   await page.route("**/portal-api/**", async (route) => {
@@ -329,19 +390,43 @@ const installMocks = async (page: Page, calls: CapturedCall[]): Promise<void> =>
         return json(route, { code: "INVALID_CREDENTIALS", message: "Invalid username or password" }, 401);
       }
       return json(route, {
-        token: "test-token",
+        csrfToken: "test-csrf",
         user: { username: credentials.username ?? "tester_admin", environment: "SANDBOX", allowInProduction: false },
       });
     }
     if (path === "/auth/me") {
-      return json(route, { user: { username: "tester_admin", role: "FAKE_RAILS_TESTER", environment: "SANDBOX" } });
+      return json(route, {
+        user: { username: "tester_admin", role: "FAKE_RAILS_TESTER", environment: "SANDBOX" },
+        csrfToken: "test-csrf",
+      });
     }
 
     // Providers
     if (path === "/providers" && method === "GET") {
       return json(route, { providers: PROVIDERS, plane: "SANDBOX", storeMode: "sqlite" });
     }
-    if (path.startsWith("/providers/") && method === "GET") {
+    if (/^\/providers\/[^/]+\/docs$/.test(path) && method === "GET") {
+      return route.fulfill({
+        status: 200,
+        contentType: "text/markdown; charset=utf-8",
+        body: "# Runtime Edfali contract\n\n- `POST /providers/edfali/v1/verify` — initiate\n- `GET /providers/edfali/v1/credential/check` — credential_check (generic lifecycle operation)\n",
+      });
+    }
+    if (/^\/providers\/[^/]+\/openapi\.json$/.test(path) && method === "GET") {
+      return json(route, {
+        openapi: "3.1.0",
+        info: { title: "Fake Rails — Edfali", version: "v1" },
+        paths: { "/providers/edfali/v1/verify": { post: { operationId: "initiate" } } },
+      });
+    }
+    if (/^\/providers\/[^/]+\/asyncapi\.json$/.test(path) && method === "GET") {
+      return json(route, {
+        asyncapi: "3.0.0",
+        info: { title: "Fake Rails — Edfali webhooks", version: "v1" },
+        channels: { "payment.paid": { address: "payment.paid" } },
+      });
+    }
+    if (path.startsWith("/providers/") && method === "GET" && !/^\/providers\/[^/]+\/(docs|openapi\.json|asyncapi\.json)$/.test(path)) {
       const code = decodeURIComponent(path.split("/")[2] ?? "");
       const provider = PROVIDERS.find((item) => item.gatewayCode === code || item.railCode === code);
       if (!provider) return json(route, { code: "UNKNOWN_PROVIDER", message: "Unknown provider" }, 404);
@@ -446,7 +531,10 @@ const installMocks = async (page: Page, calls: CapturedCall[]): Promise<void> =>
       const deliveries = txFilter && txFilter !== TX_ONE.id ? [] : [DELIVERY];
       return json(route, { deliveries });
     }
-    if (/^\/webhooks\/[^/]+\/(replay|send-now|fire|dispute)$/.test(path) && method === "POST") {
+    if (/^\/webhooks\/[^/]+\/send-now$/.test(path) && method === "POST") {
+      return json(route, { delivery: options.sendNowDelivery ?? { ...DELIVERY, id: path.split("/")[2], state: "SENT" } });
+    }
+    if (/^\/webhooks\/[^/]+\/(replay|fire|dispute)$/.test(path) && method === "POST") {
       return json(route, { ok: true, delivery: DELIVERY, deliveries: [DELIVERY] }, path.endsWith("/fire") || path.endsWith("/dispute") ? 202 : 200);
     }
 
@@ -537,7 +625,7 @@ const installMocks = async (page: Page, calls: CapturedCall[]): Promise<void> =>
       return json(route, { ok: true, updated: 1 });
     }
     if (path === "/clearing/settle" && method === "POST") {
-      return json(route, { ok: true, settled: 1 });
+      return json(route, { ok: true, settled: 1, scope: body });
     }
 
     // Credentials
@@ -577,48 +665,49 @@ const installMocks = async (page: Page, calls: CapturedCall[]): Promise<void> =>
       return json(route, { credential: { ...CREDENTIALS[0], status: "REVOKED" } });
     }
 
-    // Scenarios
+    // Scenarios (real audit rows are written by the mock on every mutation)
     if (path === "/scenarios" && method === "GET") {
       return json(route, { rails: RAILS, scenarios: Object.values(scenarios) });
     }
     if (path === "/scenarios/reset" && method === "POST") {
       scenarios = Object.fromEntries(RAILS.map((rail) => [rail.railCode, makeScenario(rail.railCode, rail.gatewayCode)]));
+      for (const rail of RAILS) pushAudit(rail.railCode, "SCENARIO_RESET", { source: "reset_all" });
       return json(route, { scenarios: Object.values(scenarios) });
     }
     if (/^\/scenarios\/global\/[^/]+$/.test(path) && method === "POST") {
       const preset = decodeURIComponent(path.split("/").pop() ?? "");
       for (const rail of RAILS) {
-        scenarios[rail.railCode] = { ...scenarios[rail.railCode], overallFailureChancePercent: preset === "flaky" ? 25 : 0 };
+        scenarios[rail.railCode] = {
+          ...makeScenario(rail.railCode, rail.gatewayCode),
+          overallFailureChancePercent: preset === "flaky" ? 25 : 0,
+          enabled: preset !== "outage",
+        };
+        pushAudit(rail.railCode, "SCENARIO_PRESET_APPLIED", { source: "global", preset });
       }
       return json(route, { scenarios: Object.values(scenarios) });
     }
     if (/^\/scenarios\/preset\/[^/]+\/[^/]+$/.test(path) && method === "POST") {
       const parts = path.split("/");
       const railCode = decodeURIComponent(parts[3] ?? "");
+      const preset = decodeURIComponent(parts[4] ?? "");
       const current = scenarios[railCode] ?? makeScenario(railCode, railCode);
-      scenarios[railCode] = { ...current, overallFailureChancePercent: 25 };
+      scenarios[railCode] = {
+        ...current,
+        overallFailureChancePercent: preset === "healthy" || preset === "clean" ? 0 : 25,
+        enabled: preset !== "outage",
+      };
+      pushAudit(railCode, "SCENARIO_PRESET_APPLIED", { source: "rail", preset });
       return json(route, { scenario: scenarios[railCode] });
     }
     if (/^\/scenarios\/[^/]+\/audit$/.test(path) && method === "GET") {
       const rail = decodeURIComponent(path.split("/")[2] ?? "");
-      return json(route, {
-        audit: [
-          {
-            id: "audit-1",
-            execution_plane: "SANDBOX",
-            actor: "tester_admin",
-            action: "SCENARIO_UPDATED",
-            target: rail,
-            payload_json: '{"overallFailureChancePercent":35}',
-            created_at: "2026-12-17T09:10:00.000Z",
-          },
-        ],
-      });
+      return json(route, { audit: auditByRail[rail] ?? [] });
     }
     if (/^\/scenarios\/[^/]+$/.test(path) && method === "PUT") {
       const railCode = decodeURIComponent(path.split("/")[2] ?? "");
       const merged = { ...scenarios[railCode], ...(body as object), railCode, gatewayCode: scenarios[railCode]?.gatewayCode ?? railCode };
       scenarios[railCode] = merged as any;
+      pushAudit(railCode, "SCENARIO_UPDATED", body as Record<string, unknown>);
       return json(route, { scenario: merged });
     }
 
@@ -626,25 +715,47 @@ const installMocks = async (page: Page, calls: CapturedCall[]): Promise<void> =>
     if (path === "/statements" && method === "GET") {
       return json(route, { statements: STATEMENTS });
     }
+    if (/^\/statements\/[^/]+\/download$/.test(path) && method === "POST") {
+      const id = path.split("/")[2] ?? "";
+      const row = STATEMENTS.find((item) => item.id === id);
+      return route.fulfill({
+        status: 200,
+        contentType: "text/csv",
+        headers: { "content-disposition": `attachment; filename="${row?.gateway_code ?? "cbl_lypay"}-statement.csv"` },
+        body: "provider_reference,our_reference,amount,fee,currency,status,settled_at\nPRV-TEST-0002,PAY-TEST-0002,50.0000,0.5000,LYD,PAID,2026-12-17T09:05:00.000Z\n",
+      });
+    }
     if (path === "/statements/generate" && method === "POST") {
       const requestBody = (body ?? {}) as any;
       if (requestBody.format === "json") {
+        const lines = [
+          {
+            provider_reference: "PRV-TEST-0002",
+            our_reference: "PAY-TEST-0002",
+            amount: "50.0000",
+            fee: "0.5000",
+            currency: "LYD",
+            status: "PAID",
+            settled_at: "2026-12-17T09:05:00.000Z",
+          },
+          {
+            provider_reference: "PRV-TEST-0009",
+            our_reference: "PAY-TEST-0009",
+            amount: "15.0000",
+            fee: "0.1500",
+            currency: "USD",
+            status: "PAID",
+            settled_at: "2026-12-17T09:06:00.000Z",
+          },
+        ].filter((line) => !requestBody.currency || line.currency === String(requestBody.currency).toUpperCase());
         return json(route, {
           id: "stmt-new-json",
           gatewayCode: requestBody.gatewayCode,
+          currency: requestBody.currency ?? "LYD",
           from: requestBody.from,
           to: requestBody.to,
-          lines: [
-            {
-              provider_reference: "PRV-TEST-0002",
-              our_reference: "PAY-TEST-0002",
-              amount: "50.0000",
-              fee: "0.5000",
-              currency: "LYD",
-              status: "PAID",
-              settled_at: "2026-12-17T09:05:00.000Z",
-            },
-          ],
+          rows: lines.length,
+          lines,
         });
       }
       return route.fulfill({
@@ -655,8 +766,8 @@ const installMocks = async (page: Page, calls: CapturedCall[]): Promise<void> =>
       });
     }
 
-    // Unknown endpoint fallback (keeps the page resilient in mocked runs).
-    return json(route, { ok: true });
+    // Explicitly reject unmocked portal routes instead of masking failures with `{ok:true}`.
+    return json(route, { code: "UNMOCKED_PORTAL_ROUTE", message: `Unmocked portal route ${method} ${path}` }, 404);
   });
 };
 
@@ -689,7 +800,7 @@ test.describe("Fake Rails standalone tester portal", () => {
     await expect(page).toHaveURL(/\/dashboard$/);
     await expect(page.getByRole("heading", { name: "Dashboard & readiness" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Readiness checks" })).toBeVisible();
-    await expect(page.getByText("Service health").first()).toBeVisible();
+    await expect(page.getByText("Service readiness").first()).toBeVisible();
     await expect(page.getByText("PAY-TEST-0001").first()).toBeVisible();
     await expect(page.getByRole("link", { name: "Providers & docs" }).first()).toBeVisible();
     await expect(page.getByRole("link", { name: "Merchants & credentials" }).first()).toBeVisible();
@@ -739,11 +850,12 @@ test.describe("Fake Rails standalone tester portal", () => {
     await page.getByRole("button", { name: "Download OpenAPI" }).click();
     expect((await openApiDownload).suggestedFilename()).toBe("edfali-openapi.json");
 
-    // Structured endpoint catalogue from the manifest.
+    // Structured endpoint catalogue from the manifest and runtime endpoint catalogue.
     await page.locator('[data-pg-tab="endpoints"]').click();
     await expect(page.getByRole("heading", { name: "Endpoint catalogue", level: 2 }).first()).toBeVisible();
     await expect(page.getByText("/verify").first()).toBeVisible();
     await expect(page.getByText("/credential/check").first()).toBeVisible();
+    await expect(page.getByText("Runtime endpoint catalogue")).toBeVisible();
 
     // Structured auth/lifecycle/webhook tabs render manifest sections and markdown.
     await page.locator('[data-pg-tab="authentication"]').click();
@@ -755,10 +867,15 @@ test.describe("Fake Rails standalone tester portal", () => {
     await expect(page.getByText("Webhook contract")).toBeVisible();
     await expect(page.getByText("Signature header").first()).toBeVisible();
 
-    // OpenAPI JSON viewer from the generated documents.
+    // OpenAPI JSON viewer from the runtime provider endpoint.
     await page.locator('[data-pg-tab="openapi"]').click();
     await expect(page.getByText(/"openapi": "3\.1\.0"/).first()).toBeVisible({ timeout: 10_000 });
     await expect(page.getByRole("button", { name: "Download" }).first()).toBeVisible();
+    await expect.poll(() =>
+      calls.some((call) => call.method === "GET" && call.path === "/providers/edfali/openapi.json"),
+    ).toBe(true);
+    await expect(page.getByText("Runtime contract manual")).toBeVisible();
+    await expect(page.getByText("Runtime Edfali contract")).toBeVisible();
     await assertNoHorizontalOverflow(page);
   });
 
@@ -1046,8 +1163,10 @@ test.describe("Fake Rails standalone tester portal", () => {
     await page.goto("/diagnostics");
     await expect(page.getByRole("heading", { name: "Diagnostics & health" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Readiness checks" })).toBeVisible();
-    await expect(page.getByText("fake-rails-back · ok").first()).toBeVisible();
-    await expect(page.getByText("v-test").first()).toBeVisible();
+    await expect(page.getByText("fake-rails-back · ready · sqlite · schema 7/7").first()).toBeVisible();
+    await expect(page.getByText("Auto-approval loop").first()).toBeVisible();
+    await expect(page.getByText("42 ticks", { exact: false }).first()).toBeVisible();
+    await expect(page.getByText("Idempotency completed").first()).toBeVisible();
     await assertNoHorizontalOverflow(page);
 
     await page.getByRole("link", { name: "Help & glossary" }).first().click();
@@ -1061,5 +1180,236 @@ test.describe("Fake Rails standalone tester portal", () => {
     await expect(page.getByRole("heading", { name: "المساعدة والمصطلحات" })).toBeVisible();
     await expect(page.getByText("مستوى التنفيذ").first()).toBeVisible();
     await assertNoHorizontalOverflow(page);
+  });
+
+  test("captured refund, open capture/void and gated async helper actions", async ({ page }) => {
+    const calls: CapturedCall[] = [];
+    await seedSession(page, "en");
+    await installMocks(page, calls);
+    await page.goto("/transactions");
+    await expect(page.getByRole("heading", { name: "Transactions", exact: true })).toBeVisible();
+
+    // Captured (PAID) transaction shows a refund form and no open-state capture/void buttons.
+    await page
+      .locator("tr.table-data-row")
+      .filter({ hasText: "PAY-TEST-0002" })
+      .getByText("Paid")
+      .click();
+    await expect(page.getByRole("heading", { name: "PAY-TEST-0002" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Capture", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Void", exact: true })).toHaveCount(0);
+    await page.getByRole("textbox", { name: "Refund amount" }).fill("12.5");
+    await page.getByRole("button", { name: "Refund", exact: true }).click();
+    await expect.poll(() =>
+      calls.some(
+        (call) =>
+          call.method === "POST" &&
+          call.path === `/transactions/${TX_TWO.id}/action` &&
+          (call.body as any)?.action === "REFUND" &&
+          (call.body as any)?.amount === "12.5",
+      ),
+    ).toBe(true);
+    await page.getByRole("button", { name: "Close" }).first().click();
+
+    // Open transaction exposes Capture and Void.
+    await page
+      .locator("tr.table-data-row")
+      .filter({ hasText: "PAY-TEST-0001" })
+      .getByText("Awaiting action")
+      .click();
+    await expect(page.getByRole("heading", { name: "PAY-TEST-0001" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Capture", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Void", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Void", exact: true }).click();
+    await expect.poll(() =>
+      calls.some(
+        (call) =>
+          call.method === "POST" &&
+          call.path === `/transactions/${TX_ONE.id}/action` &&
+          (call.body as any)?.action === "VOID",
+      ),
+    ).toBe(true);
+    await page.getByRole("button", { name: "Capture", exact: true }).click();
+    await expect.poll(() =>
+      calls.some(
+        (call) =>
+          call.method === "POST" &&
+          call.path === `/transactions/${TX_ONE.id}/action` &&
+          (call.body as any)?.action === "CAPTURE",
+      ),
+    ).toBe(true);
+
+    // Hosted helper: sync/OTP attempt cannot simulate QR/push approval but can fire a pure webhook.
+    await page.locator('[data-pg-tab="hosted"]').click();
+    await expect(page.getByText("QR and push approval simulation is available only for open async collection modes; webhook-only actions remain available.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Approve push or QR" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Decline push or QR" })).toBeDisabled();
+    await page.getByRole("button", { name: "Fire webhook now" }).click();
+    await expect.poll(() =>
+      calls.some(
+        (call) =>
+          call.method === "POST" &&
+          call.path === "/checkout-helper/PAY-TEST-0001/simulate-action" &&
+          (call.body as any)?.action === "FIRE_WEBHOOK_NOW",
+      ),
+    ).toBe(true);
+  });
+
+  test("statements send merchant/currency filters, preserve zero variance and download stored rows", async ({ page }) => {
+    const calls: CapturedCall[] = [];
+    await seedSession(page, "en");
+    await installMocks(page, calls);
+    await page.goto("/statements");
+    await expect(page.getByRole("heading", { name: "Statements", exact: true })).toBeVisible();
+    await page.getByRole("combobox", { name: "Provider / gateway code" }).click();
+    await page.getByRole("option", { name: "CBL LYPay · cbl_lypay" }).click();
+    await page.getByRole("combobox", { name: "Format" }).click();
+    await page.getByRole("option", { name: "JSON", exact: true }).click();
+    await page.getByRole("textbox", { name: "Merchant ID (optional)" }).fill("22222222-2222-4222-8222-222222222222");
+    await page.getByRole("spinbutton", { name: "Fee variance amount" }).fill("0");
+    const jsonDownload = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Generate & preview JSON" }).click();
+    await expect(page.getByText("Statement JSON preview")).toBeVisible();
+    await expect(page.getByText("PRV-TEST-0002").first()).toBeVisible();
+    await jsonDownload;
+    const generateCall = calls.find((call) => call.method === "POST" && call.path === "/statements/generate");
+    expect(generateCall?.body).toMatchObject({
+      gatewayCode: "cbl_lypay",
+      format: "json",
+      merchantId: "22222222-2222-4222-8222-222222222222",
+      currency: "LYD",
+      anomalies: { feeVarianceAmount: 0 },
+    });
+    expect((generateCall?.body as any)?.anomalies?.feeVarianceAmount).toBe(0);
+    await page.getByRole("button", { name: "Close" }).first().click();
+
+    const generateCountBefore = calls.filter((call) => call.path === "/statements/generate").length;
+    const storedDownload = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Download again" }).first().click();
+    const download = await storedDownload;
+    expect(download.suggestedFilename()).toBe("cbl_lypay-statement.csv");
+    await expect.poll(() => calls.some((call) => call.method === "POST" && call.path === "/statements/stmt-1/download")).toBe(true);
+    expect(calls.filter((call) => call.path === "/statements/generate").length).toBe(generateCountBefore);
+  });
+
+  test("scenario audit starts empty and grows from real mutations", async ({ page }) => {
+    const calls: CapturedCall[] = [];
+    await seedSession(page, "en");
+    await installMocks(page, calls);
+    await page.goto("/scenarios");
+    await expect(page.getByRole("heading", { name: "Scenarios & chaos" })).toBeVisible();
+    await page.getByRole("button", { name: "Edit scenario" }).first().click();
+    await page.locator('[data-pg-tab="audit"]').click();
+    await expect(page.getByText("No audit entries for this rail yet.")).toBeVisible();
+    await page.locator('[data-pg-tab="editor"]').click();
+    await page.getByRole("button", { name: "Save scenario" }).click();
+    await expect.poll(() => calls.some((call) => call.method === "PUT" && call.path === "/scenarios/edfali")).toBe(true);
+    await page.locator('[data-pg-tab="audit"]').click();
+    await expect(page.getByText("SCENARIO_UPDATED").first()).toBeVisible();
+    await expect(page.getByText("tester_admin").first()).toBeVisible();
+    await page.getByRole("button", { name: "Close" }).first().click();
+    await page.getByRole("button", { name: "Flaky" }).first().click();
+    await expect.poll(() => calls.some((call) => call.method === "POST" && call.path === "/scenarios/global/flaky")).toBe(true);
+    const auditFetches = calls.filter((call) => call.path.endsWith("/audit")).length;
+    expect(auditFetches).toBeGreaterThanOrEqual(2);
+  });
+
+  test("send-now reports real FAILED delivery state, hosted plane query is forwarded and widget failure is surfaced", async ({ page }) => {
+    const calls: CapturedCall[] = [];
+    await seedSession(page, "en");
+    await installMocks(page, calls, {
+      sendNowDelivery: { ...DELIVERY, id: "deliv-1", state: "FAILED", error: "connection refused", response_status: 502 },
+    });
+    await page.goto("/webhooks");
+    await expect(page.getByRole("heading", { name: "Webhooks" })).toBeVisible();
+    await page.locator('button[aria-label="Row actions"]').first().click();
+    await page.getByRole("menuitem", { name: "Send now" }).click();
+    await expect(page.getByText("Delivery failed: connection refused")).toBeVisible();
+    await expect.poll(() => calls.some((call) => call.method === "POST" && call.path === "/webhooks/deliv-1/send-now")).toBe(true);
+
+    // Hosted redirect keeps the execution plane query parameter on session and action calls.
+    await page.route("https://shop.example/**", (route) =>
+      route.fulfill({ status: 200, contentType: "text/html", body: "<html><body>returned</body></html>" }),
+    );
+    await page.goto(`/hosted/redirect/${TX_ONE.id}?plane=LIVE`);
+    await expect(page.getByRole("button", { name: "Approve and redirect" })).toBeVisible();
+    const redirectNavigation = page.waitForURL("https://shop.example/**");
+    await page.getByRole("button", { name: "Approve and redirect" }).click();
+    await redirectNavigation;
+    await expect.poll(() =>
+      calls.some(
+        (call) =>
+          call.method === "POST" &&
+          call.path === `/hosted/session/${TX_ONE.id}/action` &&
+          call.search.includes("plane=LIVE"),
+      ),
+    ).toBe(true);
+    const sessionCall = calls.find((call) => call.method === "GET" && call.path === `/hosted/session/${TX_ONE.id}`);
+    expect(sessionCall?.search).toContain("plane=LIVE");
+
+    // Widget: failed server approval surfaces an error and never emits PAID; explicit spoof still emits.
+    await page.addInitScript(() => {
+      (window as any).__FAKE_RAILS_CONFIG__ = {
+        checkoutOrigin: window.location.origin,
+        checkoutOriginAllowlist: [window.location.origin],
+      };
+      (window as any).__postedMessages = [];
+      window.addEventListener("message", (event) => {
+        (window as any).__postedMessages.push({ data: event.data, origin: event.origin });
+      });
+    });
+    await page.route("**/portal-api/hosted/session/*/action", (route) =>
+      route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ code: "SERVER_ERROR", message: "simulated failure" }) }),
+    );
+    await page.goto("/hosted/widget-frame?MerchantReference=PAY-TEST-0001&AmountTrxn=25.00&rail=moamalat");
+    await expect(page.getByText("Moamalat Lightbox")).toBeVisible();
+    await page.getByRole("button", { name: "Complete card payment" }).click();
+    await expect(page.getByText("The Fake Rails service returned an internal error.")).toBeVisible();
+    expect(await page.evaluate(() => (window as any).__postedMessages.length)).toBe(0);
+    await page.locator('button[aria-label="Row actions"]').click();
+    await page.getByRole("menuitem", { name: "Spoof browser callback without server payment" }).click();
+    await expect.poll(() => page.evaluate(() => (window as any).__postedMessages.length)).toBe(1);
+    expect(await page.evaluate(() => (window as any).__postedMessages[0].data.type)).toBe("fake-rails:complete");
+  });
+
+  test("diagnostics surfaces 503 /ready bodies with store, schema, queues and loops", async ({ page }) => {
+    const calls: CapturedCall[] = [];
+    await seedSession(page, "en");
+    await installMocks(page, calls, {
+      readyStatus: 503,
+      readyPayload: {
+        status: "not_ready",
+        ready: false,
+        service: "fake-rails-back",
+        executionPlane: "SANDBOX",
+        providerAuthRequired: true,
+        store: { mode: "postgres", engine: "postgres", schemaVersion: 5, latestSchemaVersion: 7, supported: true },
+        storeMode: "postgres",
+        schemaVersion: 5,
+        latestSchemaVersion: 7,
+        catalog: { engine: "postgres", latestSchemaVersion: 7, migrationModel: "versioned-forward-only" },
+        loops: {
+          autoApproval: { enabled: true, ticks: 7, lastRunAtMs: 1797507600000 },
+          holdSweep: { enabled: false, ticks: 2, lastRunAtMs: 0 },
+        },
+        queues: {
+          webhooksQueued: 4,
+          webhooksFailed: 2,
+          idempotencyInProgress: 1,
+          idempotencyCompleted: 0,
+          pendingTransactions: 3,
+        },
+        metrics: { railRequests: 9, socketResets: 1, sseClients: 0 },
+        at: "2026-12-17T09:00:00.000Z",
+      },
+    });
+    await page.goto("/diagnostics");
+    await expect(page.getByRole("heading", { name: "Diagnostics & health" })).toBeVisible();
+    await expect(page.getByText("Service not ready")).toBeVisible();
+    await expect(page.getByText("fake-rails-back · not_ready · postgres · schema 5/7 · HTTP 503").first()).toBeVisible();
+    await expect(page.getByText("Idempotency in progress").first()).toBeVisible();
+    await expect(page.getByText("Auto-approval loop").first()).toBeVisible();
+    expect(calls.some((call) => call.path === "/health")).toBe(false);
   });
 });

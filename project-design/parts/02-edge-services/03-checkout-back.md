@@ -4,7 +4,7 @@ title: Checkout Edge BFF
 status: partial
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/bins/checkout-edge/src/**
   - backend-rs/crates/pg-edge/src/**
@@ -19,12 +19,13 @@ tests:
   - backend-rs/bins/checkout-edge/src/routes.rs
   - backend-rs/bins/checkout-edge/src/validation.rs
 gaps:
-  - Provider-identity/test-mode fields are projected from the pay summary; official provider sandbox integrations do not receive Fake Rails emulator tools (server-gated). No live E2E for an official sandbox provider checkout is recorded.
+  - Provider-identity/test-mode fields are projected from the pay summary from per-rail provider metadata and the server-gated inspector; official provider sandbox integrations do not receive Fake Rails emulator tools. No live E2E for an official sandbox provider checkout is recorded (BLOCKED_EXTERNAL).
   - Established SSE streams are not resumed at the edge; checkout forwards `Last-Event-ID` into the core ring buffer but a broken connection must reconnect.
-  - Inbound webhooks are still acknowledged after core verification by default; the `202 Accepted` fast path is gated by the inbound v2 feature flags and worker.
-  - The return handler trusts core's redirected reference only for display and never verifies the attempt itself.
+  - Inbound webhooks are acknowledged after core verification by default; the `202 Accepted` fast path is gated by the evaluated `async_inbound_v2` feature flag and worker; a caller `x-pg-ack-mode: async` header does not bypass a disabled flag.
+  - The return handler trusts core's redirected reference only for display and never verifies the attempt itself; it tries Live first and falls back to Sandbox only on a `404 PAYMENT_ATTEMPT_NOT_FOUND` when a Sandbox pool is configured (never sends a Sandbox return to Live unconditionally).
   - The edge exposes no authenticated operational route; all pay/return/inbound routes are anonymous by design.
-  - The capture route is a checkout-channel core route; the staff settlement-fetch inquiry now lives on the admin channel (`/internal/admin/checkout/...`) and the payer edge never exposes it.
+  - The capture route is a checkout-channel core route; the staff settlement-fetch inquiry lives on the admin channel (`/internal/admin/checkout/...`) and the payer edge never exposes it.
+  - Edge rate limiters remain per-process; Stream handshake retry covers establishment only.
 ---
 
 # Checkout Edge BFF
@@ -112,11 +113,11 @@ returnHint -> returnHint
 - Limiter keys: a coarse per-address ceiling (`INBOUND_RATE_LIMIT_MAX * 5`) and a per-channel key `client|channel-digest`, where the digest covers gateway/environment/token.
 - Public error vocabulary: `400/415/422 → INBOUND_REJECTED`, `401/403/404/410 → INBOUND_NOT_FOUND`, `409 → INBOUND_CONFLICT`, `413/429 → PAYLOAD_TOO_LARGE`/`RATE_LIMITED`, everything else `INBOUND_UNAVAILABLE`.
 
-The edge preserves the raw bytes (after content-encoding inflation) and only sends allowlisted headers plus identity headers. Core stores/verifies the event, resolves the channel and attempt, performs synchronous signature/replay/IP verification and returns the channel ack. When the `async_inbound_v2` feature flag is enabled (or the caller sends `x-pg-ack-mode: async`), core queues the raw bytes in `inbound_events_v2` and answers `202`; the edge relays that status.
+The edge preserves the raw bytes (after content-encoding inflation) and only sends allowlisted headers plus identity headers. Core stores/verifies the event, resolves the channel and attempt, performs synchronous signature/replay/IP verification and returns the channel ack. When the evaluated `async_inbound_v2` feature flag is enabled, core queues the raw bytes in `inbound_events_v2` and answers `202`; the edge relays that status. A caller `x-pg-ack-mode: async` header cannot override a disabled flag.
 
 ### 3.5 Return, certificate and SSE
 
-- `GET|POST /api/v1/return/:attemptToken`: validates the token, calls core (`GET` with the single-valued query, or `POST {hint:"browser_return"}`), then `302` to `CHECKOUT_FRONT_BASE_URL + CHECKOUT_FRONT_STATUS_PATH` with `attempt_token` and an optional `reference`. The redirect base/path come only from configuration.
+- `GET|POST /api/v1/return/:attemptToken`: validates the token, calls core (`GET` with the single-valued query, or `POST {hint:"browser_return"}`), then `302` to `CHECKOUT_FRONT_BASE_URL + CHECKOUT_FRONT_STATUS_PATH` with `attempt_token` and an optional `reference`. The redirect base/path come only from configuration. The edge tries the Live pool first; only a `404 PAYMENT_ATTEMPT_NOT_FOUND` from core with a configured Sandbox pool retries the same call on `Plane::Sandbox`, so a Sandbox attempt return no longer 404s while no Sandbox token is ever accepted by Live.
 - `GET /api/v1/verify/certificate/:publicId`: rate-limited by the payer budget with a separate `certificate` bucket, calls core's checkout certificate route, returns `cache-control: no-store` and only the public projection.
 - `GET /api/v1/pay/:linkKey/logs/:attemptId/status`: opens the core SSE stream with a 10-minute deadline; acquires a per-IP slot (`MAX_STREAMS_PER_IP`, default 5); forwards an inbound `Last-Event-ID`; relays `text/event-stream`, `no-cache, no-transform`, `keep-alive` and `x-accel-buffering: no`. Core's `SseRingBuffer` replays up to 15 minutes / 256 frames for the attempt. An upstream 4xx/5xx handshake is buffered (bounded) and mapped to the normal error envelope.
 
@@ -194,7 +195,7 @@ cargo clippy -p checkout-edge --all-targets -- -D warnings
 
 ### Partial
 
-- Inbound webhooks are verified synchronously by default; the `202 Accepted` fast path requires the `async_inbound_v2` feature flag (or `x-pg-ack-mode: async`) and the v2 drain worker.
+- Inbound webhooks are verified synchronously by default; the `202 Accepted` fast path requires the evaluated `async_inbound_v2` feature flag and the v2 drain worker; the caller `x-pg-ack-mode: async` header cannot override a disabled flag.
 - SSE replay exists in core; a broken edge stream still requires a client reconnect.
 - The edge's stream handshake retry covers establishment only.
 
@@ -267,4 +268,4 @@ The suites use a deterministic fake core and need no PostgreSQL/Redis; `scripts/
 - A retryable 502-504 `Live` body is capped at `max_response_bytes`; a core node or upstream
   returning an endless chunked body can no longer grow the edge without bound before failover.
 
-- 2026-12-17: Pay-summary provider/plane/test-mode/sandboxInspector capability fields, server-gated inspector, and channel execution-plane enforcement relayed from core (edge route table unchanged in count).
+- 2026-12-17: Pay-summary provider/plane/test-mode/sandboxInspector capability fields (per-rail provider identity), server-gated inspector, and channel execution-plane enforcement relayed from core (edge route table unchanged in count); return handler falls back from Live to Sandbox only on `404 PAYMENT_ATTEMPT_NOT_FOUND` when a Sandbox pool exists; HS256/EdDSA session shape via shared `pg-edge`; per-process edge limiter remains (the inbound `x-pg-ack-mode` header no longer bypasses the flag).

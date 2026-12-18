@@ -18,19 +18,43 @@ describe("Sandbox provider seed wiring", () => {
     expect(orchestrate).not.toMatch(/bootstrap\.push\(\(\s*"seed (?:sandbox-providers|fake-rails)"/);
   });
 
-  test("codespaces launcher creates/migrates Sandbox and seeds providers there", () => {
+  test("codespaces launcher creates/migrates Sandbox, provisions the Fake Rails PostgreSQL store and seeds providers there", () => {
     expect(codespaces).toContain("seed sandbox-providers");
     expect(codespaces).toContain('DATABASE_URL="$SANDBOX_DATABASE_URL"');
     expect(codespaces).toContain("EXECUTION_PLANE=SANDBOX");
     expect(codespaces).not.toMatch(/seed fake-rails/);
+    expect(codespaces).toContain('FAKE_RAILS_DB_NAME="${FAKE_RAILS_DB_NAME:-payment_gateway_fake_rails}"');
+    expect(codespaces).toContain("CREATE ROLE");
+    expect(codespaces).toContain("$FAKE_RAILS_DB_USER");
+    expect(codespaces).toContain("FAKE_RAILS_STORE=postgres");
+    expect(codespaces).toContain("FAKE_RAILS_DATABASE_URL");
+    expect(codespaces).toContain("FAKE_RAILS_REQUIRE_PROVIDER_AUTH=true");
+    expect(codespaces).toContain("FAKE_RAILS_PROVIDER_API_KEY");
+    expect(codespaces).toContain("FAKE_RAILS_PROVIDER_API_SECRET");
+    expect(codespaces).toContain('"$FAKE_RAILS_BIN" db migrate');
+    expect(codespaces).toContain("temporary Fake Rails");
+    expect(codespaces).toContain('FAKE_RAILS_CONTROL_URL="http://127.0.0.1:$FAKE_RAILS_BACK_PORT"');
+    expect(codespaces).toContain('FAKE_RAILS_CONTROL_TOKEN="$FAKE_RAILS_CONTROL_TOKEN"');
+    expect(codespaces).toContain("cleanup_seed_fake_rails");
   });
 
-  test("local launcher creates/migrates Sandbox, seeds providers there and keeps the Live seed clean", () => {
+  test("local launcher creates/migrates Sandbox and the Fake Rails PostgreSQL store, seeds providers there and keeps the Live seed clean", () => {
     expect(localhost).toContain("SANDBOX_DB_NAME");
     expect(localhost).toContain("SANDBOX_MIGRATE_URL");
     expect(localhost).toContain("seed sandbox-providers");
     expect(localhost).toContain('EXECUTION_PLANE=SANDBOX');
     expect(localhost).not.toMatch(/seed fake-rails/);
     expect(localhost).toMatch(/DATABASE_URL="\$SANDBOX_MIGRATE_URL" "\$CORE_BIN" migrate deploy/);
+    expect(localhost).toContain('FAKE_RAILS_DB_NAME="${FAKE_RAILS_DB_NAME:-payment_gateway_fake_rails}"');
+    expect(localhost).toContain("CREATE ROLE");
+    expect(localhost).toContain("$FAKE_RAILS_DB_USER");
+    expect(localhost).toContain("FAKE_RAILS_STORE=postgres");
+    expect(localhost).toContain("FAKE_RAILS_DATABASE_URL");
+    expect(localhost).toContain("FAKE_RAILS_REQUIRE_PROVIDER_AUTH=true");
+    expect(localhost).toContain("FAKE_RAILS_PROVIDER_API_KEY");
+    expect(localhost).toContain('"$BIN_DIR/fake-rails-rs" db migrate');
+    expect(localhost).toContain("temporary Fake Rails");
+    expect(localhost).toContain('FAKE_RAILS_CONTROL_TOKEN="$FAKE_RAILS_CONTROL_TOKEN"');
+    expect(localhost).toContain("cleanup_seed_fake_rails");
   });
 });

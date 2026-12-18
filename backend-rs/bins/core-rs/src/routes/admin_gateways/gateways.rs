@@ -315,6 +315,60 @@ async fn route_health_for(
     Ok(grouped)
 }
 
+fn provider_credential_state(statuses: &[String]) -> Value {
+    if statuses
+        .iter()
+        .any(|status| matches!(status.as_str(), "FAILING" | "REVOKED" | "EXPIRED"))
+    {
+        return Value::String("FAILING".to_owned());
+    }
+    if statuses.iter().any(|status| status == "VERIFIED") {
+        return Value::String("VERIFIED".to_owned());
+    }
+    if !statuses.is_empty() {
+        return Value::String("UNTESTED".to_owned());
+    }
+    Value::Null
+}
+
+async fn credential_states_for(
+    state: &AppState,
+    ids: &[Uuid],
+) -> Result<BTreeMap<String, Vec<String>>, ApiError> {
+    let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if ids.is_empty() {
+        return Ok(grouped);
+    }
+    let rows = sqlx::query(
+        "SELECT gateway_id, status::text AS status FROM credential_sets WHERE gateway_id = ANY($1)",
+    )
+    .bind(ids)
+    .fetch_all(&state.pools.main)
+    .await
+    .map_err(common::database_error)?;
+    for row in &rows {
+        let gateway_id = col_uuid(row, "gateway_id")?;
+        let status = col_text(row, "status")?;
+        grouped.entry(gateway_id).or_default().push(status);
+    }
+    Ok(grouped)
+}
+
+fn provider_runtime_fields(
+    map: &mut Map<String, Value>,
+    plane: &str,
+    credential_state: Value,
+    readiness: &str,
+) {
+    map.insert("executionPlane".to_owned(), Value::String(plane.to_owned()));
+    map.insert("credentialState".to_owned(), credential_state);
+    map.insert("readiness".to_owned(), Value::String(readiness.to_owned()));
+    if !map.contains_key("provenanceDetail") {
+        let detail = map.get("contractVersion").cloned().unwrap_or(Value::Null);
+        map.insert("provenanceDetail".to_owned(), detail);
+    }
+}
+
 get_json!(list, gateway_list);
 async fn gateway_list(state: &AppState, request: &HttpRequest) -> Result<Value, ApiError> {
     let built = build_page(request, &gateway_spec(), &gateway_columns())?;
@@ -337,6 +391,7 @@ async fn gateway_list(state: &AppState, request: &HttpRequest) -> Result<Value, 
         .collect();
     let mut versions = versions_for(state, &ids).await?;
     let health = route_health_for(state, &ids).await?;
+    let credential_states = credential_states_for(state, &ids).await?;
 
     let mut items = Vec::with_capacity(rows.len());
     for row in &rows {
@@ -404,6 +459,32 @@ async fn gateway_list(state: &AppState, request: &HttpRequest) -> Result<Value, 
                 ("degraded", Value::from(degraded)),
                 ("openBreaker", Value::from(open_breaker)),
             ]),
+        );
+        let statuses = credential_states.get(&id).cloned().unwrap_or_default();
+        let credential_state = provider_credential_state(&statuses);
+        let gateway_status = map
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("DRAFT")
+            .to_owned();
+        let gateway_health = map
+            .get("health")
+            .and_then(|health| health.get("effectiveState"))
+            .and_then(Value::as_str)
+            .unwrap_or("HEALTHY");
+        let readiness = if gateway_status == "LIVE"
+            && gateway_health != "OPEN_BREAKER"
+            && credential_state.as_str() != Some("FAILING")
+        {
+            "READY"
+        } else {
+            "NOT_READY"
+        };
+        provider_runtime_fields(
+            &mut map,
+            state.config.execution_plane.as_str(),
+            credential_state,
+            readiness,
         );
         items.push(Value::Object(map));
     }
@@ -536,7 +617,8 @@ async fn gateway_detail(state: &AppState, request: &HttpRequest) -> Result<Value
                 c.owner_merchant_id, c.external_merchant_id, c.settlement_target::text AS settlement_target,
                 c.status::text AS status, c.last_verified_at, c.expires_at, g.code AS gateway_code,
                 g.provider_source::text AS provider_source,
-                g.provider_environment::text AS provider_environment
+                g.provider_environment::text AS provider_environment,
+                g.contract_version
            FROM credential_sets c
            JOIN gateways g ON g.id = c.gateway_id
           WHERE c.gateway_id = $1
@@ -584,10 +666,17 @@ async fn gateway_detail(state: &AppState, request: &HttpRequest) -> Result<Value
 
     let mut credential_items = Vec::with_capacity(credential_rows.len());
     for credential in &credential_rows {
-        credential_items.push(super::credentials::credential_set_view(
+        let mut view = super::credentials::credential_set_view(
             credential,
             Some(&col_text(credential, "gateway_code")?),
-        )?);
+        )?;
+        if let Some(map) = view.as_object_mut() {
+            map.insert(
+                "executionPlane".to_owned(),
+                Value::String(state.config.execution_plane.as_str().to_owned()),
+            );
+        }
+        credential_items.push(view);
     }
 
     let status_events_rows = sqlx::query(
@@ -694,6 +783,27 @@ async fn gateway_detail(state: &AppState, request: &HttpRequest) -> Result<Value
     .await
     .map_err(common::database_error)?;
     let mut gateway = gateway_scalars(&row)?;
+    let statuses: Vec<String> = credential_rows
+        .iter()
+        .filter_map(|credential| credential.try_get::<String, _>("status").ok())
+        .collect();
+    let credential_state = provider_credential_state(&statuses);
+    let gateway_status = gateway
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("DRAFT")
+        .to_owned();
+    let readiness = if gateway_status == "LIVE" && credential_state.as_str() != Some("FAILING") {
+        "READY"
+    } else {
+        "NOT_READY"
+    };
+    provider_runtime_fields(
+        &mut gateway,
+        state.config.execution_plane.as_str(),
+        credential_state,
+        readiness,
+    );
     gateway.insert("versions".to_owned(), Value::Array(version_items));
     gateway.insert("credentialSets".to_owned(), Value::Array(credential_items));
     gateway.insert("statusEvents".to_owned(), Value::Array(status_events));

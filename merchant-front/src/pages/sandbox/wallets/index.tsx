@@ -158,7 +158,7 @@ const SandboxWalletsPage = dc(() => {
             label: "Actions",
             Value: ({ row }) => (
                 <TableRowActions
-                    primaryAction={{ label: t("Open"), icon: "mdi-open-in-new", onClick: () => void router.push(`/sandbox/wallets/${row.id}`) }}
+                    primaryAction={{ label: t("Open"), icon: "mdi-open-in-new", onClick: () => void router.push(`/portal/sandbox/wallets/${row.id}`) }}
                     items={[
                         { key: "credit", label: t("Credit 1,000 LYD"), icon: "mdi-plus", onClick: () => openAction(row, "CREDIT") },
                         { key: "debit", label: t("Debit 1,000 LYD"), icon: "mdi-minus", onClick: () => openAction(row, "DEBIT") },

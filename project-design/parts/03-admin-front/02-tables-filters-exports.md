@@ -102,7 +102,7 @@ It does not own column business meaning or the backend list endpoints. Merchant 
 | `AuditLogs` | `auditLogs` | Actor, action, entity, date. |
 | `Users` | `users` | Role, status, search. |
 | `Rails` | `rails` | Gateway, collection mode, status. |
-| `GatewayRoutes` | `routes` | Gateway, rail, environment, health, provider source/environment. |
+| `GatewayRoutes` | `routes` | Gateway, rail, credential policy, health, status, minimum amount, provider source/environment (the legacy gateway `environment` filter is retired; execution plane comes from the row). |
 | `Merchants` | `merchants` | Widest filter set (status, risk, KYB, dates, text). |
 | `JoinRequests` | `joinRequests` | Status, channel, SLA, dates. |
 | `KybReview` | `kybDocuments` | Document type/status/AV/subject, expiry. |
@@ -117,8 +117,10 @@ It does not own column business meaning or the backend list endpoints. Merchant 
 | `OperatorCases` | `cases` | Status, priority, type, assignee, SLA, dates. |
 | `GatewayInquiries` | `schedules` | Gateway, route, state, next run. |
 | `Reconciliation` | `sources` | Storage key `pg.admin.reconciliation.sources`. |
+| `Transactions` | `transactions` | Status, rail, gateway, merchant, application, provider source/environment, currency, amount, date (shared `ledgerOps` filter list). |
+| `CredentialSets` | `credentialSets` | Gateway code, environment, owner, provider source/environment, status, created date (registry and `ledgerOps.credentialSetFilters` share the extended list). |
 
-Attempts/route-health/credential/token tables also expose provider source/environment fields and filters. The attempt drawer deep-links `/disputes?attemptId=…&merchantId=…`; the page starts on All, keeps that scope across Open/Resolved/All, and clears the route scope when filters are cleared.
+Attempts, transactions, route-health, credential-set and token tables also expose provider source/environment fields and filters; the global transaction search can deep-link into the provider-aware Transactions and Disputes filters. The attempt drawer deep-links `/disputes?attemptId=…&merchantId=…`; the page starts on All, keeps that scope across Open/Resolved/All, and clears the route scope when filters are cleared.
 
 ### 3.5 Session persistence and server mode
 
@@ -205,7 +207,7 @@ Known risks: large result sets page only within the first 200 rows in DataTable 
 - `packages/ui/test/table-page-swap.test.tsx` pins stable row keys across pagination.
 - `tests/e2e/admin/table-and-padding-geometry.spec.ts` checks compact rows, action discipline, filter padding and expanded filters.
 - `tests/e2e/admin/table-row-context-menu.spec.ts` checks right-click, sticky geometry, one menu at a time, keyboard, native exclusions, RTL and phone viewport.
-- `tests/e2e/admin/{ui-polish,jobs-outbox}.spec.ts` cover the flat chrome, checklist geometry and the `MonitorTable` prop contract.
+- `tests/e2e/admin/{ui-polish,jobs-outbox}.spec.ts` cover the flat chrome, checklist geometry, expanded filter toolbar and the `MonitorTable` prop contract.
 - `tests/unit/{report-ui-styles,system-finalization}.test.ts` pin styling and contract strings.
 
 The geometry Playwright suites require the preview stack; the package/unit checks do not.
@@ -237,4 +239,4 @@ The geometry Playwright suites require the preview stack; the package/unit check
 - 2026-11-07 — Row context menu and sticky action column.
 - 2026-11-03 — Initial canonical table/export part.
 
-- 2026-12-17: Provider identity columns and filters added to gateways, routes, credential sets, attempts and route-health table registries; Arabic filter/column labels added.
+- 2026-12-17: Provider identity columns and filters added to gateways, routes, credential sets, transactions, attempts and route-health table registries; Arabic filter/column labels added; filter toolbar collapses by default and expands on the Filters trigger; option titles are localized; credential-set filter list consolidated in `ledgerOps.credentialSetFilters`; legacy route `environment` filter removed in favour of explicit provider classification.

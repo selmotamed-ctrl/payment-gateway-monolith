@@ -113,7 +113,8 @@ export const StepSimulator = dc(
                     throw new Error("form data must be a valid JSON object");
                 }
                 const response = await api.post(urlsMap.gatewayVersionDryRun(props.model.versionId ?? ""), {
-                    scenario: phase.value,
+                    phase: phase.value,
+                    scenario: "HAPPY_PATH",
                     checklist: DRY_RUN_CHECKS.filter((check) => dryRunChecklist.value[check.key]).map((check) => check.key),
                     payload: {
                         ...parsedForm,
@@ -185,7 +186,10 @@ export const StepSimulator = dc(
         return () => (
             <SurfaceCard title={t("Simulator & Approval")}>
                 <SurfaceCardText style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
-                    <WizardSection title={t("Dry Run")}>
+                    <WizardSection title={t("Dry Run (Offline simulator)")}>
+                        <PgAlert tone="info" density="compact">
+                            {t("Offline flow simulator: it executes the flow against the built-in mock gateway and never calls or verifies a provider credential. Use Credential Check on the Environments step for a real credential verification.")}
+                        </PgAlert>
                         <div style={gridStyle}>
                             <FormField label={t("Phase")}>
                                 <PgAutocomplete
@@ -236,7 +240,7 @@ export const StepSimulator = dc(
                         />
                         <div>
                             <PgButton color="primary" loading={dryRunning.value} disabled={!dryRunChecklistComplete.value} onClick={() => void runDryRun()}>
-                                {t("Dry Run")}
+                                {t("Run offline simulator")}
                             </PgButton>
                         </div>
                         {dryRunError.value && (
@@ -278,6 +282,9 @@ export const StepSimulator = dc(
                             ),
                         }}
                     >
+                        <PgAlert tone="info" density="compact">
+                            {t("The contract test suite runs the built-in scenarios against the offline mock gateway. It does not call or verify a provider credential; use Credential Check on the Environments step for a real credential verification.")}
+                        </PgAlert>
                         <FormChecklist
                             checks={SUITE_CHECKS.map((check) => ({ key: check.key, label: check.label }))}
                             modelValue={suiteChecklist.value}

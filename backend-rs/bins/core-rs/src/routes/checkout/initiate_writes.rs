@@ -78,10 +78,6 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
-use std::sync::{OnceLock, RwLock};
-use std::time::{Duration as StdDuration, Instant};
-
 use chrono::{Duration, NaiveDateTime, Utc};
 use ntex::http::header::CONTENT_TYPE;
 use ntex::http::StatusCode;
@@ -304,7 +300,12 @@ async fn initiate_inner(
         .get(&gateway_version_id)
         .copied();
     if env == "LIVE" {
-        assert_live_route_not_pinned_to_sandbox(&state.pools.main, gateway_version_id).await?;
+        assert_live_route_not_pinned_to_sandbox(
+            &state.pools.main,
+            state.checkout.policy_context(),
+            gateway_version_id,
+        )
+        .await?;
     }
     let collection_mode = visible_rail.rail.collection_mode.clone().ok_or_else(|| {
         ApiError::new(
@@ -1916,102 +1917,49 @@ async fn flushed_lsn(pool: &PgPool) -> Option<String> {
 
 // ---- rail fields ---------------------------------------------------------------------------
 
-const LIVE_ROUTE_SANDBOX_CACHE_TTL: StdDuration = StdDuration::from_secs(5);
-
-struct LiveRouteSandboxCache {
-    allow_fake_rails: Option<(bool, Instant)>,
-    pinned_to_sandbox: HashMap<Uuid, (bool, Instant)>,
-}
-
-fn live_route_sandbox_cache() -> &'static RwLock<LiveRouteSandboxCache> {
-    static CACHE: OnceLock<RwLock<LiveRouteSandboxCache>> = OnceLock::new();
-    CACHE.get_or_init(|| {
-        RwLock::new(LiveRouteSandboxCache {
-            allow_fake_rails: None,
-            pinned_to_sandbox: HashMap::new(),
-        })
-    })
-}
-
+/// Enforces the provider policy matrix for a Live checkout route using the gateway's persisted
+/// provider classification. Replaces the legacy URL-substring heuristic: an emulated or
+/// official-sandbox classification on a non-testing Live deployment is refused before any attempt
+/// or network call. Missing/invalid classification fails closed.
 async fn assert_live_route_not_pinned_to_sandbox(
     pool: &PgPool,
+    policy_context: pg_provider_policy::PolicyContext,
     gateway_version_id: Uuid,
 ) -> Result<(), ApiError> {
-    let cached_allow = {
-        let guard = live_route_sandbox_cache()
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .allow_fake_rails
-            .filter(|(_, fetched_at)| fetched_at.elapsed() < LIVE_ROUTE_SANDBOX_CACHE_TTL)
-            .map(|(allow, _)| allow)
-    };
-    let allow_fake_rails = match cached_allow {
-        Some(allow) => allow,
-        None => {
-            let allow: bool =
-                sqlx::query_scalar("SELECT allow_fake_rails FROM system_execution_plane LIMIT 1")
-                    .fetch_optional(pool)
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or(false);
-            let mut guard = live_route_sandbox_cache()
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.allow_fake_rails = Some((allow, Instant::now()));
-            allow
-        }
-    };
-    if allow_fake_rails {
-        return Ok(());
-    }
-
-    let cached_pinned = {
-        let guard = live_route_sandbox_cache()
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .pinned_to_sandbox
-            .get(&gateway_version_id)
-            .filter(|(_, fetched_at)| fetched_at.elapsed() < LIVE_ROUTE_SANDBOX_CACHE_TTL)
-            .map(|&(pinned, _)| pinned)
-    };
-    let points_to_fake_rails = match cached_pinned {
-        Some(pinned) => pinned,
-        None => {
-            let base_urls: Option<Value> = sqlx::query_scalar(
-                "SELECT base_urls FROM gateway_environments WHERE gateway_version_id = $1 AND env = 'LIVE' LIMIT 1",
-            )
-            .bind(gateway_version_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten();
-            let pinned = match base_urls {
-                Some(Value::Object(map)) => map.values().filter_map(Value::as_str).any(|url| {
-                    let lower = url.to_ascii_lowercase();
-                    lower.contains("fake-rails") || lower.contains("fakerails")
-                }),
-                _ => false,
-            };
-            let mut guard = live_route_sandbox_cache()
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard
-                .pinned_to_sandbox
-                .insert(gateway_version_id, (pinned, Instant::now()));
-            pinned
-        }
-    };
-    if points_to_fake_rails {
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT g.provider_source::text, g.provider_environment::text
+           FROM gateway_versions gv
+           JOIN gateways g ON g.id = gv.gateway_id
+          WHERE gv.id = $1",
+    )
+    .bind(gateway_version_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| ApiError::server_error())?;
+    let Some((source_text, environment_text)) = row else {
         return Err(ApiError::new(
             409,
-            "SANDBOX_ROUTE_ON_LIVE_FORBIDDEN",
-            "Sandbox Fake Rails targets cannot process live checkout traffic",
+            "PROVIDER_POLICY_UNRESOLVED",
+            "The Live checkout route has no gateway provider classification",
         ));
-    }
-    Ok(())
+    };
+    let source = pg_provider_policy::ProviderSource::parse(&source_text).ok_or_else(|| {
+        ApiError::new(
+            409,
+            "PROVIDER_POLICY_UNRESOLVED",
+            "The Live checkout route has an unknown provider source classification",
+        )
+    })?;
+    let environment = pg_provider_policy::ProviderEnvironment::parse(&environment_text)
+        .ok_or_else(|| {
+            ApiError::new(
+                409,
+                "PROVIDER_POLICY_UNRESOLVED",
+                "The Live checkout route has an unknown provider environment classification",
+            )
+        })?;
+    pg_provider_policy::validate_provider_classification(&policy_context, source, environment)
+        .map_err(|denial| ApiError::new(409, "SANDBOX_ROUTE_ON_LIVE_FORBIDDEN", denial.message))
 }
 
 /// `validateRailFields(railFields, body.formData)` — delegated to the guard crate using cached metadata.

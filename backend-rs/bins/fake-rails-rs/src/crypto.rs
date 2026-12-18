@@ -70,6 +70,7 @@ pub enum SecretEncoding {
     Utf8,
     Hex,
     Base64,
+    Pem,
 }
 
 impl SecretEncoding {
@@ -79,6 +80,7 @@ impl SecretEncoding {
             "UTF8" => Some(Self::Utf8),
             "HEX" => Some(Self::Hex),
             "BASE64" => Some(Self::Base64),
+            "PEM" => Some(Self::Pem),
             _ => None,
         }
     }
@@ -152,9 +154,11 @@ fn json_string(value: &Value) -> String {
 
 fn pairs(payload: &Value) -> Vec<(String, String)> {
     match payload {
+        // Null fields are signed as empty values, matching core `pg-crypto` canonicalisation
+        // (`canonicalValue(null) === ""`). Dropping them would make SORTED_KEY_VALUE_AMP
+        // signatures disagree whenever a payload contains a nullable field.
         Value::Object(object) => object
             .iter()
-            .filter(|(_, value)| !value.is_null())
             .map(|(key, value)| (key.clone(), json_string(value)))
             .collect(),
         other => vec![("value".to_owned(), json_string(other))],
@@ -163,16 +167,20 @@ fn pairs(payload: &Value) -> Vec<(String, String)> {
 
 fn sorted_pairs(payload: &Value) -> Vec<(String, String)> {
     let mut entries = pairs(payload);
-    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    entries.sort_by(|left, right| js_utf16_cmp(&left.0, &right.0));
     entries
+}
+
+fn js_utf16_cmp(left: &str, right: &str) -> std::cmp::Ordering {
+    left.encode_utf16().cmp(right.encode_utf16())
 }
 
 fn sort_keys(value: &Value) -> Value {
     match value {
         Value::Object(object) => {
-            let mut sorted = Map::new();
             let mut keys: Vec<&String> = object.keys().collect();
-            keys.sort();
+            keys.sort_by(|left, right| js_utf16_cmp(left, right));
+            let mut sorted = Map::new();
             for key in keys {
                 sorted.insert(key.clone(), sort_keys(&object[key]));
             }
@@ -312,6 +320,7 @@ fn secret_bytes(secret: &str, encoding: SecretEncoding) -> ApiResult<Vec<u8>> {
                 "the secret is not valid base64",
             )
         }),
+        SecretEncoding::Pem => Ok(secret.as_bytes().to_vec()),
     }
 }
 
@@ -719,6 +728,20 @@ mod tests {
                 &CanonicalizeOptions::default()
             ),
             "a=1&b=2"
+        );
+        // Null fields are signed as empty strings, matching core `pg-crypto` canonicalisation.
+        assert_eq!(
+            canonicalize(
+                CanonicalizationMode::SortedKeyValueAmp,
+                &json!({"b": null, "a": "1"}),
+                &CanonicalizeOptions::default()
+            ),
+            "a=1&b="
+        );
+        let recipe = SigningRecipe::hmac_sha256_sorted("Jefe");
+        assert_eq!(
+            sign(&recipe, &json!({"b": null, "a": "1"}), None, None).expect("sign"),
+            "0b5ef76221db97741374fdafdf2bc95cb7e6d5a629ade937d95b1a502c594695"
         );
     }
 

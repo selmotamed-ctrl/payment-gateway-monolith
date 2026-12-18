@@ -19,7 +19,16 @@ export interface TransactionRow {
     railId: string;
     rail: { id: string; code: string; nameEn: string };
     gatewayId: string;
-    gateway: { id: string; code: string; name: string };
+    gateway: {
+        id: string;
+        code: string;
+        name: string;
+        providerFamily?: string | null;
+        providerSource?: string | null;
+        providerEnvironment?: string | null;
+    };
+    providerSource?: string | null;
+    providerEnvironment?: string | null;
     reference: string;
     gatewayReference: string | null;
     providerReference: string | null;
@@ -75,6 +84,8 @@ export interface AttemptDetail {
     attempt: {
         id: string;
         reference: string;
+        providerSource?: string | null;
+        providerEnvironment?: string | null;
         createdAt: string;
         updatedAt: string;
         terminalAt: string | null;

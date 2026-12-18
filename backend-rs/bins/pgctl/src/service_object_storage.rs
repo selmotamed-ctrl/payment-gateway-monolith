@@ -548,11 +548,6 @@ fn credential_source_label(placement: &CredentialPlacement) -> String {
         pg_deploy_plan::object_storage::CredentialSource::ServerCert => "server leaf".to_owned(),
         pg_deploy_plan::object_storage::CredentialSource::ServerKey => "server key".to_owned(),
         pg_deploy_plan::object_storage::CredentialSource::Crl => "signed CRL".to_owned(),
-        pg_deploy_plan::object_storage::CredentialSource::KekSecret => placement
-            .secret_name
-            .as_deref()
-            .map(|name| format!("secret {name}"))
-            .unwrap_or_else(|| "secret".to_owned()),
     }
 }
 
@@ -1009,15 +1004,15 @@ mod tests {
         assert!(!first.changed.is_empty());
         assert!(first.skipped.is_empty());
         assert_eq!(actuator.markers.len(), first.changed.len());
-        // The KEK and the server key are uploaded, never printed and never in the plan JSON.
-        let kek = plan
+        // The server key is uploaded root-only, never printed and never in the plan JSON.
+        let credential = plan
             .credentials
             .iter()
-            .find(|placement| placement.id == "kek")
-            .expect("kek placement");
-        assert!(actuator.files.contains_key(&kek.path));
-        assert_eq!(actuator.files[&kek.path].0, 0o400);
-        assert!(!plan.to_json_pretty().contains("fixture-kek"));
+            .find(|placement| placement.id == "tls-server-key")
+            .expect("server key placement");
+        assert!(actuator.files.contains_key(&credential.path));
+        assert_eq!(actuator.files[&credential.path].0, 0o400);
+        assert!(!plan.to_json_pretty().contains("BEGIN PRIVATE KEY"));
 
         let probes = plan
             .host
@@ -1062,14 +1057,14 @@ mod tests {
         let mut actuator = FakeHost::default();
         execute(&plan, &credentials, &mut actuator).expect("first apply");
         let mut rotated = credentials.clone();
-        let kek = plan
+        let credential = plan
             .credentials
             .iter()
-            .find(|placement| placement.id == "kek")
-            .expect("kek placement")
+            .find(|placement| placement.id == "tls-server-cert")
+            .expect("server cert placement")
             .clone();
         for candidate in &mut rotated {
-            if candidate.path == kek.path {
+            if candidate.path == credential.path {
                 candidate.data = b"rotated".to_vec();
             }
         }
@@ -1079,7 +1074,7 @@ mod tests {
             second.changed.contains(&SERVICE_STEP_ID.to_owned()),
             "{second:?}"
         );
-        assert_eq!(actuator.files[&kek.path].1, b"rotated".to_vec());
+        assert_eq!(actuator.files[&credential.path].1, b"rotated".to_vec());
         // A third run with the same material is a no-op again.
         let third = execute(&plan, &rotated, &mut actuator).expect("third apply");
         assert!(third.changed.is_empty(), "{third:?}");
@@ -1320,7 +1315,7 @@ mod tests {
         assert!(text.contains("apply-daemon"));
         assert!(text.contains("dry run"));
         assert!(text.contains("credential"));
-        assert!(text.contains("secret OBJECT_STORAGE_KEK_KEYRING"));
+        assert!(text.contains("internal CA"));
         assert!(!text.contains("fixture"));
     }
 

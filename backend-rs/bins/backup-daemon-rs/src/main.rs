@@ -70,6 +70,14 @@ enum Command {
         file: String,
         dest: PathBuf,
     },
+    /// Restore one execution plane's encrypted vault objects from the backup repository into a
+    /// target directory (verifies the plane manifest, escrow and every blob first).
+    RestoreObjects {
+        #[arg(long)]
+        plane: String,
+        #[arg(long)]
+        target_dir: PathBuf,
+    },
 }
 
 #[ntex::main(name = "backup-daemon-rs", signals = true)]
@@ -90,7 +98,27 @@ async fn main() -> std::io::Result<()> {
         } => drill(latest, target_time.as_deref()).await,
         Command::Catalog => catalog().await,
         Command::WalFetch { target, file, dest } => wal_fetch(&target, &file, &dest).await,
+        Command::RestoreObjects { plane, target_dir } => restore_objects(&plane, &target_dir).await,
     }
+}
+
+async fn restore_objects(plane: &str, target_dir: &Path) -> std::io::Result<()> {
+    let config = Config::load_default().map_err(io_err)?;
+    let runner: Arc<dyn CommandRunner> = Arc::new(SpawnCommandRunner::new(
+        false,
+        Some(config.command_timeout_ms),
+    ));
+    let repository = artifacts::build_repository(&config, Arc::clone(&runner)).map_err(io_err)?;
+    let result = backup_daemon::object_storage::restore_object_storage_plane(
+        &repository,
+        plane,
+        target_dir,
+        &config.encryption_key_hex,
+    )
+    .await
+    .map_err(io_err)?;
+    println!("{}", serde_json::to_string(&result).unwrap_or_default());
+    Ok(())
 }
 
 fn io_err(error: impl std::fmt::Display) -> std::io::Error {

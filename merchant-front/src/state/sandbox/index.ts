@@ -38,7 +38,17 @@ export const sandboxMirrorPath = (url: string): string => {
 export const sandboxMirrorAbsolute = (url: string): string => {
     const raw = String(url ?? "");
     if (!sandboxMode.value) return raw;
+    // Idempotent: Sandbox-minted URLs and already-mirrored paths are returned unchanged.
+    if (/\/v1\/merchant\/sandbox\//.test(raw)) return raw;
     return raw.replace(/\/v1\/merchant\//, "/v1/merchant/sandbox/mirror/");
+};
+
+/** Absolute portal path for a native Sandbox Studio screen (`/portal/sandbox/...`). */
+export const sandboxPortalPath = (path: string): string => {
+    const trimmed = String(path ?? "").replace(/^\/+/, "");
+    if (trimmed.startsWith("portal/sandbox")) return `/${trimmed}`;
+    if (trimmed.startsWith("sandbox")) return `/portal/${trimmed}`;
+    return `/portal/sandbox/${trimmed}`;
 };
 
 

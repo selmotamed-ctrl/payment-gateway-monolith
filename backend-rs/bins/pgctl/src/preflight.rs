@@ -708,9 +708,24 @@ fn check_required_secrets(loaded: &LoadedDeployment, findings: &mut Vec<Prefligh
     check_ref(&c.log_database.password, "log_database.password", findings);
     check_ref(&c.redis.password, "redis.password", findings);
     check_ref(&c.object_storage.kek, "object_storage.kek", findings);
+    check_ref(
+        &c.object_storage.live_kek,
+        "object_storage.live_kek",
+        findings,
+    );
+    check_ref(
+        &c.object_storage.sandbox_kek,
+        "object_storage.sandbox_kek",
+        findings,
+    );
     check_ref(&c.backup.access_key, "backup.access_key", findings);
     check_ref(&c.backup.secret_key, "backup.secret_key", findings);
     check_ref(&c.backup.encryption_key, "backup.encryption_key", findings);
+    check_ref(
+        &c.services.fake_rails.webhook_rsa_private_key,
+        "services.fake_rails.webhook_rsa_private_key",
+        findings,
+    );
 }
 
 fn collect_host_ports(config: &PgctlConfig) -> BTreeMap<String, Vec<u16>> {

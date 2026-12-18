@@ -4,7 +4,7 @@ title: Checkout Payer Flow
 status: partial
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - checkout-front/src/router/index.ts
   - checkout-front/src/layouts/checkout.tsx
@@ -22,8 +22,12 @@ code:
   - checkout-front/src/components/rail-cards/index.tsx
   - checkout-front/src/components/renderers/types.ts
   - checkout-front/src/utils/**
+  - checkout-front/src/utils/sandboxCapability.ts
+  - checkout-front/src/utils/security/embedPolicy.ts
+  - checkout-front/src/constants/i18nCatalogue.ts
   - checkout-front/src/constants/urlsMap/index.ts
   - backend-rs/bins/checkout-edge/src/**
+  - backend-rs/bins/checkout-edge/src/service.rs
   - backend-rs/bins/core-rs/src/routes/checkout/**
 design_sources:
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md
@@ -33,14 +37,19 @@ tests:
   - tests/e2e/checkout/pay.spec.ts
   - tests/e2e/checkout/a11y.spec.ts
   - tests/e2e/checkout/certificate-verify.spec.ts
+  - tests/e2e/checkout/payer-resilience.spec.ts
   - tests/e2e/exhaustive/exhaustive-checkout-surface.spec.ts
   - tests/unit/checkout-redirect.test.ts
   - tests/unit/frontend-security-checkout.test.ts
+  - tests/unit/sandbox-provider-ui.test.ts
+  - tests/unit/ci-content-playwright-gates.test.ts
   - backend-rs/bins/core-rs/tests/**
+  - backend-rs/bins/core-rs/src/routes/checkout/**
   - backend-rs/bins/checkout-edge/src/service.rs
 gaps:
-  - The checkout payer flow consumes `executionPlane`/provider/test-mode/sandbox-capability fields and renders provider badges/test notice, but has no recorded live browser journey against a real official provider sandbox integration; `testModeNotice` comes from the server only when supplied (default localized notice otherwise).
-  - The help drawer now renders the provider classification badge and localized test-mode notice from the same summary fields; the per-rail instructions banner remains provider-agnostic.
+  - The checkout payer flow consumes server-projected `executionPlane`/per-rail provider/test-mode/sandbox-capability fields and renders provider badges/test notices; per-rail provider identity and capability come from the pay summary/selected rail (never inferred from names/URLs). Live browser certification against a real official-provider sandbox integration remains `BLOCKED_EXTERNAL` (no external credentials/hosts); controlled fixtures, Playwright and config/HTTP policy tests pass.
+  - The help drawer renders the provider classification badge and localized test-mode notice from the same summary/rail fields; the per-rail instructions banner remains provider-agnostic.
+  - Checkout-edge return handling falls back from the Live pool to the Sandbox pool only on `404 PAYMENT_ATTEMPT_NOT_FOUND` when a Sandbox pool exists; inbound webhook acknowledgements use async v2 only while the evaluated `async_inbound_v2` feature flag is enabled (the caller `x-pg-ack-mode: async` header cannot override a disabled flag).
   - The `SUMMARY` phase is declared but never rendered as a distinct state; a successful load goes directly to `FORM`.
   - Embedded scripts require SRI for external https providers; the loopback Fake Rails emulator is exempt because its script is dynamic.
   - The page has no dedicated home route; `/` redirects to the 404 page.
@@ -176,7 +185,9 @@ On `SUCCEEDED` the phase becomes `RECEIPT`, the stream closes and the page shows
 
 ### 3.12 Sandbox inspector
 
-On an `sbx_` link the payer page renders `SandboxCheckoutInspector` only when the server grants the capability (`sandboxInspectorEnabled`/enabled inspector payload) and the provider is not `OFFICIAL_PROVIDER`; explicit server denials hide it even on `sbx_` links, and official-sandbox providers never receive emulator-specific tools. The summary now carries explicit `executionPlane`, `provider` (`providerSource`/`providerEnvironment`), `testMode` and `sandboxInspectorEnabled`; the page shows a `PgProviderBadge` and a localized test-mode notice from those fields (never inferred from names/URLs; legacy `env`/`sbx_` fallback only when capability fields are absent). `checkout-front/index.html` now loads `/runtime-config.js` before the app. The inspector still provides Fake Rails test-account picker/auto-fill, balances/holds/limits, PIN/CVV/expiry, freeze/drain/set-exact controls, live OTP/auto-confirm and push/QR approve/decline/variance/duplicate/tampered-webhook simulation; all new copy has EN/AR entries.
+On an `sbx_` link the payer page renders `SandboxCheckoutInspector` only when the server grants the capability (`sandboxInspectorEnabled`/enabled inspector payload) and the provider is not `OFFICIAL_PROVIDER`; explicit server denials hide it even on `sbx_` links, and official-sandbox providers never receive emulator-specific tools. The summary now carries explicit `executionPlane`, `provider` (`providerSource`/`providerEnvironment`), `testMode` and `sandboxInspectorEnabled` (per-rail provider fields on `visibleRails`); the page shows a `PgProviderBadge` and a localized test-mode notice from those fields (never inferred from names/URLs; legacy `env`/`sbx_` fallback only when capability fields are absent). `checkout-front/index.html` loads `/runtime-config.js` before the app. The inspector still provides Fake Rails test-account picker/auto-fill, balances/holds/limits, PIN/CVV/expiry, freeze/drain/set-exact controls, live OTP/auto-confirm and push/QR approve/decline/variance/duplicate/tampered-webhook simulation; an account creation must carry a real `gatewayCode`/plane-validated rail (not a fallback rail) and all new copy has EN/AR entries.
+
+The 2026-12-17 audit closure hardened edge pairing: `checkout-edge` relays inbound webhooks and status/return only on the appropriate plane, retries a `404 PAYMENT_ATTEMPT_NOT_FOUND` return against the Sandbox pool when the link is `sbx_`, and preserves provider/test-mode metadata in pay-summary DTOs. Core channel inbound binding validates the channel gateway/version/route/provider snapshot, credential-set ownership and IPv4/IPv6 allowlists; only server-verified channel evidence can move an attempt.
 
 ## 4. Contracts and invariants
 
@@ -225,14 +236,15 @@ Partial: `SUMMARY` is unused as a visible state; embedded providers not on the a
 
 ## 8. Verification and tests
 
-- `tests/e2e/checkout/pay.spec.ts` renders the payer surface, checks no horizontal overflow and asserts `#app` has no transform.
+- `tests/e2e/checkout/pay.spec.ts` renders the payer surface, checks no horizontal overflow and asserts `#app` has no transform; it also verifies Sandbox pay-summary provider badges/test-mode notice and the help drawer provider identity.
 - `tests/e2e/checkout/a11y.spec.ts` covers accessibility basics.
 - `tests/e2e/checkout/certificate-verify.spec.ts` covers the valid/expired/revoked/unknown certificate states.
+- `tests/e2e/checkout/payer-resilience.spec.ts` covers load/retry/resume and terminal-state handling.
 - `tests/e2e/exhaustive/exhaustive-checkout-surface.spec.ts` checks `/pay/test-key` across viewports/locales/themes.
-- `tests/unit/checkout-redirect.test.ts` covers allowlist/scheme/host matching; `frontend-security-checkout.test.ts` pins security rules.
-- `backend-rs/bins/checkout-edge/src/service.rs` and core checkout tests cover routing, status proxying and the return redirect.
+- `tests/unit/checkout-redirect.test.ts` covers allowlist/scheme/host matching; `frontend-security-checkout.test.ts` pins security/embed rules; `sandbox-provider-ui.test.ts` and `ci-content-playwright-gates.test.ts` pin provider-identity wiring and CI Playwright gates.
+- `backend-rs/bins/checkout-edge/src/service.rs`, `tests/core_internal_client.rs` and core checkout tests (`checkout/{service,inbound_writes}`) cover routing, plane-aware return/SSE, inbound correlation/credential/IP binding, policy/identity and status proxying.
 
-The Playwright suites need the preview stack; the unit/static tests do not.
+The Playwright suites need the preview stack; the unit/static tests do not. Audit-closure verification (2026-12-17): checkout-front type-check/build pass; mocked Playwright admin+merchant+checkout 176 passed / 11 live skips; root Vitest 62 files / 680 tests.
 
 ## 9. Source references
 
@@ -260,3 +272,4 @@ The Playwright suites need the preview stack; the unit/static tests do not.
 - 2026-11-03 — Initial canonical payer-flow part.
 
 - 2026-12-17: Runtime-config script, pay-summary provider/executionPlane/testMode/sandboxInspector capability fields, provider badge, localized test-mode notice and server-gated inspector (hidden for official providers/denials); EN/AR copy added; the help drawer also shows provider identity and test-mode notice (Playwright `pay.spec.ts`), while the per-rail banner stays provider-agnostic.
+- 2026-12-17 (audit closure): Per-rail provider identity/capability metadata projected from server; checkout-edge plane-aware return (`sbx_` 404 fallback to Sandbox) and inbound relay; provider badge/test-mode notice retained in drawer/banner; checkout inspector/hosted security and error surfaces fixed; external official-provider live certification remains BLOCKED_EXTERNAL.

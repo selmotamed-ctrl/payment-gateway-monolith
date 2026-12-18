@@ -49,8 +49,8 @@ describe("admin provider classification helpers", () => {
         });
         expect(parseProviderClassValue("")).toEqual({ providerSource: "", providerEnvironment: "" });
         expect(defaultProviderClassForPlane("SANDBOX")).toEqual({
-            providerSource: "OFFICIAL_PROVIDER",
-            providerEnvironment: "SANDBOX",
+            providerSource: "EMULATED_FAKE_RAILS",
+            providerEnvironment: "EMULATOR",
         });
         expect(defaultProviderClassForPlane("LIVE")).toEqual({
             providerSource: "OFFICIAL_PROVIDER",
@@ -107,8 +107,8 @@ describe("admin provider classification helpers", () => {
             kind: "DIRECT",
             country: "LY",
             riskClass: "NORMAL",
-            providerSource: "OFFICIAL_PROVIDER",
-            providerEnvironment: "SANDBOX",
+            providerSource: "EMULATED_FAKE_RAILS",
+            providerEnvironment: "EMULATOR",
         });
         expect(() =>
             buildGatewayCreatePayload(
@@ -164,10 +164,10 @@ describe("admin gateway auth and credential payloads", () => {
         extraHeaders: [{ key: "X-Key", value: "v" }],
     };
 
-    it("persists the configured provider environment and classification", () => {
+    it("keeps provider classification off the per-environment auth document", () => {
         const sandbox = buildGatewayAuthPayload("SANDBOX", auth, {
-            providerSource: "OFFICIAL_PROVIDER",
-            providerEnvironment: "SANDBOX",
+            providerSource: "EMULATED_FAKE_RAILS",
+            providerEnvironment: "EMULATOR",
         });
         const live = buildGatewayAuthPayload("LIVE", auth, {
             providerSource: "OFFICIAL_PROVIDER",
@@ -175,9 +175,10 @@ describe("admin gateway auth and credential payloads", () => {
         });
         expect(sandbox.env).toBe("SANDBOX");
         expect(live.env).toBe("LIVE");
-        expect(sandbox.providerEnvironment).toBe("SANDBOX");
-        expect(live.providerEnvironment).toBe("PRODUCTION");
+        expect(sandbox).not.toHaveProperty("providerEnvironment");
+        expect(live).not.toHaveProperty("providerEnvironment");
         expect((sandbox.settings as Record<string, unknown>).keyRef).toBe("secret_ref");
+        expect((sandbox.settings as Record<string, unknown>).extraHeaders).toEqual([{ key: "X-Key", value: "v" }]);
     });
 
     it("rejects a LIVE secret reused in the SANDBOX environment", () => {
@@ -242,6 +243,12 @@ describe("admin route provider helpers", () => {
                 "SANDBOX",
             ),
         ).toBe("sandbox");
+        expect(
+            routeEnvironmentForClassification(
+                { providerSource: "OFFICIAL_PROVIDER", providerEnvironment: "SANDBOX" },
+                "LIVE",
+            ),
+        ).toBe("live");
     });
 
     it("rejects route classifications that contradict the environment or gateway", () => {
@@ -253,12 +260,23 @@ describe("admin route provider helpers", () => {
             }),
         ).toContain("PROVIDER_CLASS_FORBIDDEN_ON_PLANE");
         expect(
+            validateRouteProviderSelection(
+                {
+                    environment: "live",
+                    providerSource: "EMULATED_FAKE_RAILS",
+                    providerEnvironment: "EMULATOR",
+                },
+                "LIVE",
+                { testingServer: true },
+            ),
+        ).toEqual([]);
+        expect(
             validateRouteProviderSelection({
                 environment: "sandbox",
                 providerSource: "OFFICIAL_PROVIDER",
                 providerEnvironment: "PRODUCTION",
             }),
-        ).toContain("ROUTE_ENVIRONMENT_MISMATCH");
+        ).toContain("PROVIDER_CLASS_FORBIDDEN_ON_PLANE");
         expect(
             validateRouteProviderSelection({
                 environment: "sandbox",

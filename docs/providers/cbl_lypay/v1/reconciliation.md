@@ -11,8 +11,8 @@
 | Settled statuses | `PAID`, `SUCCEEDED`, `REFUNDED`, `PARTIALLY_REFUNDED` |
 | Default currency | `LYD` |
 | CSV contract | RFC 4180 quoting/escaping with CSV formula-injection guard; deterministic header order. |
-| Pagination / truncation | {"strategy":"complete statement streamed/keyset-paged by settled_at,id","pageSize":1000,"truncationMetadata":"returned when a page/export is truncated; complete statement endpoint must not silently cap at 1000 lines","cursorParam":"cursor","maxRowLimit":"unbounded for full export; bounded pages for UI"} |
-| Stored artifact | {"stored":true,"checksum":"sha256","fetchEndpoint":"/statement","contentType":{"csv":"text/csv","json":"application/json","xlsx":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}} |
+| Pagination / truncation | {"strategy":"complete statement streamed/keyset-paged by settled_at,id","pageSize":1000,"truncationMetadata":"returned when a page/export is truncated; complete statement endpoint must not silently cap at 1000 lines","cursorParam":"cursor","maxRowLimit":"unbounded for full export; bounded pages for UI","limitParam":"limit","nextCursorField":"next_cursor","truncatedField":"truncated"} |
+| Stored artifact | {"stored":false,"checksum":"sha256 (JSON checksum_sha256 + response header X-Statement-SHA256)","fetchEndpoint":"/statement","notes":"Gateway statements are generated on demand from persisted ledger transactions; portal-generated statements persist metadata in fake_statements. Storing full statement bodies requires a schema migration.","contentType":{"csv":"text/csv","json":"application/json","xlsx":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}} |
 
 ### Query parameters
 

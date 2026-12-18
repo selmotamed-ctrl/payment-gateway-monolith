@@ -54,6 +54,25 @@ export const transactionFilters: TableFilter[] = [
     { key: "gatewayId", label: "Gateway", type: "api-autocomplete", load: gateways },
     { key: "merchantId", label: "Merchant", type: "api-autocomplete", load: merchants },
     { key: "applicationId", label: "Application", type: "api-autocomplete", load: applications },
+    {
+        key: "providerSource",
+        label: "Provider source",
+        type: "data-autocomplete",
+        options: [
+            { title: "Emulated · Fake Rails", value: "EMULATED_FAKE_RAILS", tone: "warning" },
+            { title: "Official provider", value: "OFFICIAL_PROVIDER", tone: "info" },
+        ],
+    },
+    {
+        key: "providerEnvironment",
+        label: "Provider environment",
+        type: "data-autocomplete",
+        options: [
+            { title: "Emulator", value: "EMULATOR", tone: "warning" },
+            { title: "Provider test API", value: "SANDBOX", tone: "info" },
+            { title: "Provider live API", value: "PRODUCTION", tone: "success" },
+        ],
+    },
     { key: "currency", label: "Currency", type: "text", placeholder: "LYD" },
     { key: "amount", label: "Amount", type: "number-range" },
     { key: "date", label: "Created", type: "date", queryFrom: "from", queryTo: "to" },
@@ -118,12 +137,6 @@ export const ledgerOpsTables: Record<string, TableServerConfig> = {
         url: urlsMap.financeJournalEntries,
         listKey: "journalEntries",
         filters: journalEntryFilters,
-        defaultSort: { key: "createdAt", direction: "desc" },
-    },
-    CredentialSets: {
-        url: urlsMap.credentialSetsList,
-        listKey: "credentialSets",
-        filters: credentialSetFilters,
         defaultSort: { key: "createdAt", direction: "desc" },
     },
     // The jobs-outbox page has four tables; the registry entry is the background jobs one.

@@ -14,6 +14,7 @@ use std::time::Duration;
 use pg_config::{ConfigError, Env};
 use pg_db::{verify_session_safety_error, DatabaseConfig, PoolTuning};
 use pg_domain_auth::{ExecutionPlane, SessionSigningSettings};
+use pg_provider_policy::TestingServerAttestationClaims;
 
 /// Default `PORT` (`core-back/lib/env/index.ts:46`).
 pub const DEFAULT_PORT: u16 = 4000;
@@ -34,6 +35,27 @@ pub struct MtlsPaths {
     pub server_key: PathBuf,
     /// `MTLS_CRL_PATH` (comma-separated PEM/DER CRLs). Empty keeps TS-parity behaviour (no CRL).
     pub crl_paths: Vec<PathBuf>,
+}
+
+/// Signed testing-server attestation material kept for runtime re-verification (health check).
+#[derive(Debug, Clone)]
+pub struct TestingServerAttestationState {
+    /// Raw signed envelope JSON (`TESTING_SERVER_ATTESTATION`).
+    pub raw: String,
+    /// Single verifying public key (`TESTING_SERVER_ATTESTATION_PUBKEY`).
+    pub pubkey: String,
+    /// Optional rotation-overlap keyring JSON (`TESTING_SERVER_ATTESTATION_PUBKEYS`).
+    pub keyring_json: Option<String>,
+    /// Optional key-id allowlist (`TESTING_SERVER_ATTESTATION_KEY_IDS`).
+    pub allowed_key_ids: Vec<String>,
+    /// Expected deployment configuration fingerprint (`TESTING_SERVER_CONFIG_FINGERPRINT`).
+    pub expected_fingerprint: String,
+    /// Signing key id recorded in the envelope.
+    pub key_id: String,
+    /// Issued-at timestamp (Unix seconds).
+    pub issued_at: i64,
+    /// Expiry timestamp (Unix seconds).
+    pub expires_at: i64,
 }
 
 /// Everything the P3 shell reads from the environment.
@@ -60,6 +82,8 @@ pub struct CoreConfig {
     pub deployment_name: String,
     /// True only after a valid non-production Ed25519 testing-server attestation was verified.
     pub testing_server_attested: bool,
+    /// Verified attestation material retained for runtime expiry/signature re-checks.
+    pub testing_server_attestation: Option<TestingServerAttestationState>,
     /// Testing-server Live policy opt-in for official provider sandbox APIs.
     pub allow_official_sandbox_on_live: bool,
     pub redis_url: Option<String>,
@@ -96,6 +120,13 @@ impl std::fmt::Debug for CoreConfig {
             .field("deployment_environment", &self.deployment_environment)
             .field("deployment_name", &self.deployment_name)
             .field("testing_server_attested", &self.testing_server_attested)
+            .field(
+                "testing_server_attestation",
+                &self
+                    .testing_server_attestation
+                    .as_ref()
+                    .map(|state| &state.key_id),
+            )
             .field(
                 "allow_official_sandbox_on_live",
                 &self.allow_official_sandbox_on_live,
@@ -156,7 +187,7 @@ impl CoreConfig {
                 return Err(ConfigError::new(
                     "MTLS_CA_CERT_PATH",
                     "MTLS_CA_CERT_PATH, MTLS_SERVER_CERT_PATH and MTLS_SERVER_KEY_PATH must be set together",
-                ))
+                ));
             }
         };
         if mtls_required && mtls.is_none() {
@@ -181,7 +212,7 @@ impl CoreConfig {
                     return Err(ConfigError::new(
                         "EXECUTION_PLANE",
                         "EXECUTION_PLANE must be LIVE or SANDBOX",
-                    ))
+                    ));
                 }
             };
         let deployment_environment_name = env
@@ -207,6 +238,7 @@ impl CoreConfig {
             .get_non_empty("DEPLOYMENT_NAME")
             .unwrap_or_else(|| "payment-gateway".to_owned());
         let testing_server_requested = env.bool("TESTING_SERVER", false)?;
+        let mut testing_server_attestation: Option<TestingServerAttestationState> = None;
         let testing_server_attested = if testing_server_requested {
             if deployment_environment.is_production() {
                 return Err(ConfigError::new(
@@ -230,18 +262,46 @@ impl CoreConfig {
                         "TESTING_SERVER_ATTESTATION_PUBKEY is required when TESTING_SERVER=true",
                     )
                 })?;
-            let verifying_key =
-                pg_provider_policy::decode_verifying_key(&pubkey).map_err(|error| {
-                    ConfigError::new("TESTING_SERVER_ATTESTATION_PUBKEY", error.message)
+            let expected_fingerprint = env
+                .get_non_empty("TESTING_SERVER_CONFIG_FINGERPRINT")
+                .ok_or_else(|| {
+                    ConfigError::new(
+                        "TESTING_SERVER_CONFIG_FINGERPRINT",
+                        "TESTING_SERVER_CONFIG_FINGERPRINT is required when TESTING_SERVER=true (the deploy renders the signed deployment fingerprint)",
+                    )
                 })?;
-            pg_provider_policy::verify_testing_server_attestation(
+            let keyring_json = env.get_non_empty("TESTING_SERVER_ATTESTATION_PUBKEYS");
+            let allowed_key_ids: Vec<String> = env
+                .get_non_empty("TESTING_SERVER_ATTESTATION_KEY_IDS")
+                .map(|raw| {
+                    raw.split(',')
+                        .map(|id| id.trim().to_owned())
+                        .filter(|id| !id.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let now = chrono::Utc::now().timestamp();
+            let claims = verify_attestation_material(
                 &raw,
-                &verifying_key,
+                &pubkey,
+                keyring_json.as_deref(),
+                &expected_fingerprint,
+                &allowed_key_ids,
                 &deployment_name,
                 deployment_environment,
-                chrono::Utc::now().timestamp(),
+                now,
             )
-            .map_err(|error| ConfigError::new("TESTING_SERVER_ATTESTATION", error.message))?;
+            .map_err(|error| ConfigError::new("TESTING_SERVER_ATTESTATION", error))?;
+            testing_server_attestation = Some(TestingServerAttestationState {
+                raw,
+                pubkey,
+                keyring_json,
+                allowed_key_ids,
+                expected_fingerprint,
+                key_id: claims.key_id.clone(),
+                issued_at: claims.claims.issued_at,
+                expires_at: claims.claims.expires_at,
+            });
             true
         } else {
             false
@@ -362,6 +422,7 @@ impl CoreConfig {
             deployment_environment,
             deployment_name,
             testing_server_attested,
+            testing_server_attestation,
             allow_official_sandbox_on_live,
             redis_url,
             redis_tls,
@@ -406,6 +467,37 @@ impl CoreConfig {
         Ok(config)
     }
 
+    /// Re-verify the retained testing-server attestation at `now` (Unix seconds).
+    ///
+    /// Boot verification alone is not enough for a long-running process: the attestation has an
+    /// expiry and the rotation overlap keyring can change. The health check calls this on every
+    /// scrape and reports the process degraded when it fails.
+    pub fn recheck_testing_server_attestation(
+        &self,
+        now: i64,
+    ) -> Result<Option<TestingServerAttestationClaims>, String> {
+        let Some(state) = &self.testing_server_attestation else {
+            if self.testing_server_attested {
+                return Err("testing-server attestation state is missing".to_owned());
+            }
+            return Ok(None);
+        };
+        if !self.testing_server_attested {
+            return Err("testing-server attestation state is not active".to_owned());
+        }
+        let verified = verify_attestation_material(
+            &state.raw,
+            &state.pubkey,
+            state.keyring_json.as_deref(),
+            &state.expected_fingerprint,
+            &state.allowed_key_ids,
+            &self.deployment_name,
+            self.deployment_environment,
+            now,
+        )?;
+        Ok(Some(verified.claims))
+    }
+
     /// The release label the TS health payload reports (`process.env.APP_RELEASE ?? null`).
     #[must_use]
     pub fn release_or_null(&self) -> serde_json::Value {
@@ -441,6 +533,7 @@ impl CoreConfig {
             deployment_environment: pg_provider_policy::DeploymentEnvironment::Development,
             deployment_name: "core-rs-tests".to_owned(),
             testing_server_attested: false,
+            testing_server_attestation: None,
             allow_official_sandbox_on_live: false,
             redis_url: None,
             redis_tls: None,
@@ -557,6 +650,70 @@ pub fn assert_background_job_queue_drainable(
     Ok(())
 }
 
+struct VerifiedAttestation {
+    key_id: String,
+    claims: TestingServerAttestationClaims,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_attestation_material(
+    raw: &str,
+    pubkey: &str,
+    keyring_json: Option<&str>,
+    expected_fingerprint: &str,
+    allowed_key_ids: &[String],
+    deployment_name: &str,
+    deployment_environment: pg_provider_policy::DeploymentEnvironment,
+    now: i64,
+) -> Result<VerifiedAttestation, String> {
+    let envelope = pg_provider_policy::SignedTestingServerAttestation::from_json(raw)
+        .map_err(|error| error.message)?;
+    let key_id = envelope.key_id.clone();
+    let claims = if let Some(keyring_raw) = keyring_json {
+        let keys = pg_provider_policy::parse_attestation_keyring(keyring_raw)
+            .map_err(|error| error.message)?;
+        if keys.is_empty() {
+            let verifying_key =
+                pg_provider_policy::decode_verifying_key(pubkey).map_err(|error| error.message)?;
+            pg_provider_policy::verify_testing_server_attestation_bound(
+                raw,
+                &verifying_key,
+                deployment_name,
+                deployment_environment,
+                Some(expected_fingerprint),
+                allowed_key_ids,
+                now,
+            )
+            .map_err(|error| error.message)?
+        } else {
+            pg_provider_policy::verify_testing_server_attestation_keyring(
+                raw,
+                &keys,
+                deployment_name,
+                deployment_environment,
+                Some(expected_fingerprint),
+                allowed_key_ids,
+                now,
+            )
+            .map_err(|error| error.message)?
+        }
+    } else {
+        let verifying_key =
+            pg_provider_policy::decode_verifying_key(pubkey).map_err(|error| error.message)?;
+        pg_provider_policy::verify_testing_server_attestation_bound(
+            raw,
+            &verifying_key,
+            deployment_name,
+            deployment_environment,
+            Some(expected_fingerprint),
+            allowed_key_ids,
+            now,
+        )
+        .map_err(|error| error.message)?
+    };
+    Ok(VerifiedAttestation { key_id, claims })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -609,11 +766,96 @@ mod tests {
             .with_value("DEPLOYMENT_ENV", "test")
             .with_value("DEPLOYMENT_NAME", "dev-test-server")
             .with_value("TESTING_SERVER", "true")
+            .with_value("TESTING_SERVER_CONFIG_FINGERPRINT", "fingerprint-1")
             .with_value("TESTING_SERVER_ATTESTATION", signed.to_json())
             .with_value("TESTING_SERVER_ATTESTATION_PUBKEY", &pubkey);
         let config = CoreConfig::from_env(&env).expect("attested testing server");
         assert!(config.testing_server_attested);
         assert!(!config.allow_official_sandbox_on_live);
+        assert!(config
+            .recheck_testing_server_attestation(now)
+            .expect("recheck")
+            .is_some());
+        assert_eq!(
+            config
+                .testing_server_attestation
+                .as_ref()
+                .map(|s| s.key_id.as_str()),
+            Some("key-1")
+        );
+        // Expired attestation fails the runtime re-check (health marks the process degraded).
+        assert!(config
+            .recheck_testing_server_attestation(now + 7_200)
+            .is_err());
+
+        // Fingerprint mismatch is refused at boot.
+        let wrong_fp = env
+            .clone()
+            .with_value("TESTING_SERVER_CONFIG_FINGERPRINT", "fingerprint-other");
+        let error = CoreConfig::from_env(&wrong_fp).expect_err("fingerprint mismatch");
+        assert_eq!(error.key, "TESTING_SERVER_ATTESTATION");
+        assert!(error.message.contains("fingerprint"));
+
+        // Missing expected fingerprint is refused at boot.
+        let no_fp = env
+            .clone()
+            .with_value("TESTING_SERVER_CONFIG_FINGERPRINT", "");
+        let error = CoreConfig::from_env(&no_fp).expect_err("fingerprint required");
+        assert_eq!(error.key, "TESTING_SERVER_CONFIG_FINGERPRINT");
+
+        // Unknown / disallowed key id is refused.
+        let bad_kid = env
+            .clone()
+            .with_value("TESTING_SERVER_ATTESTATION_KEY_IDS", "key-other");
+        let error = CoreConfig::from_env(&bad_kid).expect_err("key id not allowed");
+        assert_eq!(error.key, "TESTING_SERVER_ATTESTATION");
+        assert!(error.message.contains("key_id"));
+        let good_kid = env
+            .clone()
+            .with_value("TESTING_SERVER_ATTESTATION_KEY_IDS", "key-1,key-old");
+        assert!(CoreConfig::from_env(&good_kid).is_ok());
+
+        // Rotation-overlap keyring accepts a token signed by the previous key.
+        let old_key = decode_signing_key(&"0c".repeat(32)).expect("old key");
+        let old_claims = TestingServerAttestationClaims::new(
+            "dev-test-server",
+            DeploymentEnvironment::Test,
+            now - 30,
+            now + 3600,
+            "fingerprint-1",
+        )
+        .expect("old claims");
+        let old_signed =
+            sign_testing_server_attestation(&old_claims, &old_key, "key-old").expect("old signed");
+        let keyring = format!(
+            r#"{{"key-1":"{}","key-old":"{}"}}"#,
+            pubkey,
+            encode_verifying_key(&old_key.verifying_key())
+        );
+        let overlap = env
+            .clone()
+            .with_value("TESTING_SERVER_ATTESTATION", old_signed.to_json())
+            .with_value("TESTING_SERVER_ATTESTATION_PUBKEYS", keyring.clone())
+            .with_value("TESTING_SERVER_ATTESTATION_KEY_IDS", "key-1,key-old");
+        let overlap_config = CoreConfig::from_env(&overlap).expect("overlap key verifies");
+        assert!(overlap_config
+            .recheck_testing_server_attestation(now)
+            .expect("overlap recheck")
+            .is_some());
+        assert!(overlap_config
+            .recheck_testing_server_attestation(now + 7_200)
+            .is_err());
+        // A key id absent from the keyring is rejected.
+        let unknown = decode_signing_key(&"0d".repeat(32)).expect("unknown key");
+        let unknown_signed =
+            sign_testing_server_attestation(&old_claims, &unknown, "key-unknown").expect("sign");
+        let unknown_env = env
+            .clone()
+            .with_value("TESTING_SERVER_ATTESTATION", unknown_signed.to_json())
+            .with_value("TESTING_SERVER_ATTESTATION_PUBKEYS", keyring)
+            .with_value("TESTING_SERVER_ATTESTATION_KEY_IDS", "key-1,key-old");
+        let error = CoreConfig::from_env(&unknown_env).expect_err("unknown keyring key");
+        assert_eq!(error.key, "TESTING_SERVER_ATTESTATION");
 
         let with_official = env
             .clone()

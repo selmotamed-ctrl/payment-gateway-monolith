@@ -76,6 +76,9 @@ const TRANSACTIONS_COLUMNS: &[&str] = &[
     "g.id AS gateway_id",
     "g.code AS gateway_code",
     "g.name AS gateway_name",
+    "g.provider_family AS provider_family",
+    "pa.provider_source::text AS provider_source",
+    "pa.provider_environment::text AS provider_environment",
     "gs.supports_status_check AS supports_status_check",
     "pl.id AS link_id",
     "pl.key AS link_key",
@@ -108,6 +111,16 @@ fn transactions_columns() -> ColumnMap {
         .with("networkReference", "pa.network_reference", ColumnKind::Text)
         .with("gatewayReference", "pa.gateway_reference", ColumnKind::Text)
         .with(
+            "providerSource",
+            "pa.provider_source::text",
+            ColumnKind::Text,
+        )
+        .with(
+            "providerEnvironment",
+            "pa.provider_environment::text",
+            ColumnKind::Text,
+        )
+        .with(
             "totalChargedAmount",
             "pa.total_charged_amount",
             ColumnKind::Decimal,
@@ -131,6 +144,8 @@ fn transactions_spec(support: bool) -> ListSpec {
         .with_in("env", "envFilter")
         .with_in("applicationId", "applicationId")
         .with_in("railId", "railId")
+        .with_equals("providerSource", "providerSource")
+        .with_equals("providerEnvironment", "providerEnvironment")
         .with_date(DateFilter::new("createdAt", "createdAt"))
         .with_date(
             DateFilter::new("terminalAt", "terminalAt").with_keys("terminalFrom", "terminalTo"),
@@ -213,6 +228,7 @@ fn transaction_row(row: &PgRow, flags: &common::Flags) -> Result<Value, ApiError
             "id": common::uuid_text(row, "gateway_id")?,
             "code": common::text(row, "gateway_code")?,
             "name": common::text(row, "gateway_name")?,
+            "providerFamily": common::opt_text(row, "provider_family")?,
         })
     } else {
         Value::Null
@@ -236,6 +252,9 @@ fn transaction_row(row: &PgRow, flags: &common::Flags) -> Result<Value, ApiError
         "status": status,
         "substatus": common::opt_text(row, "substatus")?,
         "env": common::text(row, "env")?,
+        "providerSource": common::opt_text(row, "provider_source")?,
+        "providerEnvironment": common::opt_text(row, "provider_environment")?,
+        "providerFamily": common::opt_text(row, "provider_family")?,
         "mode": common::text(row, "mode")?,
         "subMode": common::opt_text(row, "sub_mode")?,
         "currency": common::text(row, "currency")?,

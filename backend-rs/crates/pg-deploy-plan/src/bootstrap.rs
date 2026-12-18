@@ -4,7 +4,7 @@
 
 #![forbid(unsafe_code)]
 
-use pg_deploy_config::{Host, PgctlConfig, Role};
+use pg_deploy_config::{FakeRailsStoreMode, Host, PgctlConfig, Role};
 use serde::{Deserialize, Serialize};
 
 use crate::storage::render::shell_quote;
@@ -187,16 +187,38 @@ pub fn write_remote_state_script(state: &RemoteDeployState) -> Result<String, St
     ))
 }
 
+/// Data-bearing PostgreSQL databases a fresh deploy resets (Live, Sandbox, audit, log and the
+/// dedicated Fake Rails PostgreSQL store). Stable order, deduplicated, empties omitted.
+#[must_use]
+pub fn pre_wipe_database_names(config: &PgctlConfig) -> Vec<String> {
+    let mut names = vec![
+        config.database.name.trim().to_owned(),
+        config.sandbox.db_name.trim().to_owned(),
+    ];
+    if !config.audit_database.name.trim().is_empty() {
+        names.push(config.audit_database.name.trim().to_owned());
+    }
+    if !config.log_database.name.trim().is_empty() {
+        names.push(config.log_database.name.trim().to_owned());
+    }
+    if config.services.fake_rails.enabled
+        && !config.services.fake_rails.database_name.trim().is_empty()
+    {
+        names.push(config.services.fake_rails.database_name.trim().to_owned());
+    }
+    let mut deduped: Vec<String> = Vec::new();
+    for name in names {
+        if !name.is_empty() && !deduped.iter().any(|existing| existing == &name) {
+            deduped.push(name);
+        }
+    }
+    deduped
+}
+
 /// Probe existing PG databases/rows, Redis keys, and Object Storage files without mutating anything.
 #[must_use]
 pub fn fresh_emptiness_probe_script(config: &PgctlConfig) -> String {
-    let mut db_names = vec![config.database.name.clone(), config.sandbox.db_name.clone()];
-    if !config.audit_database.name.trim().is_empty() {
-        db_names.push(config.audit_database.name.clone());
-    }
-    if !config.log_database.name.trim().is_empty() {
-        db_names.push(config.log_database.name.clone());
-    }
+    let db_names = pre_wipe_database_names(config);
     let sql_list = db_names
         .iter()
         .map(|d| format!("'{}'", d.replace('\'', "''")))
@@ -272,13 +294,7 @@ pub fn parse_fresh_emptiness_probe(host: &str, stdout: &str) -> FreshEmptinessRe
 /// Safety pre-wipe backup + clean reset script for `--force-fresh` (never touches backup repos).
 #[must_use]
 pub fn pre_wipe_backup_and_reset_script(config: &PgctlConfig, host: &Host, epoch: u64) -> String {
-    let mut dbs = vec![config.database.name.clone(), config.sandbox.db_name.clone()];
-    if !config.audit_database.name.trim().is_empty() {
-        dbs.push(config.audit_database.name.clone());
-    }
-    if !config.log_database.name.trim().is_empty() {
-        dbs.push(config.log_database.name.clone());
-    }
+    let dbs = pre_wipe_database_names(config);
 
     let mut script = format!(
         "set -e\ninstall -d -m 0700 {}\n\
@@ -368,14 +384,16 @@ pub fn pre_wipe_backup_and_reset_script(config: &PgctlConfig, host: &Host, epoch
             archive = shell_quote(&vault_archive),
         ));
     }
-    if host.has_role(Role::FakeRails) {
-        // The emulator keeps its accounts, hosted sessions and clearing state in a local SQLite
-        // database. `fresh` must start from an empty emulator (the TS engine did the same); the
-        // directory is recreated service-owned by `pgctl service install`.
-        let fr_archive = format!("{PRE_WIPE_BACKUP_DIR}/pre-wipe-fake-rails-{epoch}.tgz");
+    if host.has_role(Role::FakeRails)
+        && config.services.fake_rails.store_mode == FakeRailsStoreMode::Sqlite
+    {
+        // Explicit, non-deployed SQLite mode only (the primary Fake Rails store is the dedicated
+        // PostgreSQL database above, dumped/dropped with the other databases). Scope the cleanup
+        // to the embedded SQLite artifacts under the service directory.
+        let fr_archive = format!("{PRE_WIPE_BACKUP_DIR}/pre-wipe-fake-rails-sqlite-{epoch}.tgz");
         script.push_str(&format!(
             "if [ -d /var/lib/pg-fake-rails ]; then\n\
-               tar -C /var/lib/pg-fake-rails -czf {archive} . 2>/dev/null || {{ echo 'pre-wipe Fake Rails snapshot failed; refusing to clear the emulator state' >&2; exit 1; }}\n\
+               tar -C /var/lib/pg-fake-rails -czf {archive} . 2>/dev/null || {{ echo 'pre-wipe legacy Fake Rails SQLite snapshot failed; refusing to clear the emulator state' >&2; exit 1; }}\n\
              fi\n\
              rm -rf /var/lib/pg-fake-rails 2>/dev/null || true\n",
             archive = shell_quote(&fr_archive),
@@ -481,6 +499,17 @@ mod tests {
         assert!(reset.contains("pre-wipe-payment_gateway_prod-1700000000.dump"));
         assert!(reset.contains("pre-wipe-pg_audit_db-1700000000.dump"));
         assert!(reset.contains("pre-wipe-pg_logs_db-1700000000.dump"));
+        assert!(
+            reset.contains("pre-wipe-payment_gateway_fake_rails-1700000000.dump"),
+            "the dedicated Fake Rails PostgreSQL store must be dumped before a force-fresh wipe: {reset}"
+        );
+        assert!(
+            reset.contains("datname = 'payment_gateway_fake_rails'"),
+            "the dedicated Fake Rails PostgreSQL store must be in the pre-wipe check/drop SQL: {reset}"
+        );
+        assert!(
+            reset.contains("DROP DATABASE IF EXISTS \"payment_gateway_fake_rails\" WITH (FORCE);")
+        );
         assert!(reset.contains("pre-wipe-vault-1700000000.tgz"));
         assert!(!reset.contains("'''"));
         assert!(reset.contains("WITH (FORCE);"));
@@ -495,6 +524,48 @@ mod tests {
         assert!(!reset.contains("node-*/"));
         assert!(reset.contains("rm -rf $markers/audit-log"));
         assert!(!reset.contains("rm -rf /var/lib/pgctl/state/provision"));
+    }
+
+    #[test]
+    fn pre_wipe_includes_the_dedicated_fake_rails_database_and_is_idempotent() {
+        let mut cfg = PgctlConfig::new(Environment::Staging);
+        cfg.hosts.push(Host {
+            name: "app-1".to_owned(),
+            address: "10.0.0.10".to_owned(),
+            private_ip: "10.0.0.10".to_owned(),
+            roles: vec![Role::PgPrimary, Role::AuditDb, Role::LogDb, Role::FakeRails],
+            ..Host::default()
+        });
+        cfg.services.fake_rails.enabled = true;
+        cfg.services.fake_rails.store_mode = FakeRailsStoreMode::Postgres;
+        cfg.services.fake_rails.database_name = "payment_gateway_fake_rails".to_owned();
+        let names = pre_wipe_database_names(&cfg);
+        assert!(
+            names
+                .iter()
+                .any(|name| name == "payment_gateway_fake_rails"),
+            "{names:?}"
+        );
+        let first = pre_wipe_backup_and_reset_script(&cfg, &cfg.hosts[0], 1_700_000_000);
+        let second = pre_wipe_backup_and_reset_script(&cfg, &cfg.hosts[0], 1_700_000_000);
+        assert_eq!(
+            first, second,
+            "pre-wipe script rendering must be deterministic/idempotent"
+        );
+        assert_eq!(
+            first
+                .matches("DROP DATABASE IF EXISTS \"payment_gateway_fake_rails\"")
+                .count(),
+            1
+        );
+        let probe = fresh_emptiness_probe_script(&cfg);
+        assert!(probe.contains("'payment_gateway_fake_rails'"), "{probe}");
+
+        // SQLite mode keeps only scoped legacy cleanup and does not claim SQLite is the primary store.
+        cfg.services.fake_rails.store_mode = FakeRailsStoreMode::Sqlite;
+        let sqlite = pre_wipe_backup_and_reset_script(&cfg, &cfg.hosts[0], 1_700_000_000);
+        assert!(sqlite.contains("pre-wipe-fake-rails-sqlite-1700000000.tgz"));
+        assert!(!sqlite.contains("primary store is SQLite"));
     }
 
     #[test]

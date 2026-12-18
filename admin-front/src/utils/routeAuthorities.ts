@@ -66,10 +66,10 @@ export const routesAuthorities: Record<string, string[]> = {
     ReportsNeedsMigration: ["reports.studio", "reports.draft", "report_engine:author", "report:review", "report:approve", "security:read", "security:write"],
     ReportsChromeNeedsMigration: ["reports.studio", "report_engine:author", "report:approve", "security:read", "security:write"],
     ReportsMerchantReports: ["report:review", "report:approve", "security:read", "security:write"],
-    SandboxOverview: ["sandbox.read", "sandbox.write"],
-    SandboxMerchants: ["sandbox.read", "sandbox.write"],
-    SandboxMerchantDetail: ["sandbox.read", "sandbox.write"],
-    SandboxFakeRails: ["sandbox.read", "sandbox.write", "sandbox.secrets"],
+    SandboxOverview: ["sandbox.read"],
+    SandboxMerchants: ["sandbox.read"],
+    SandboxMerchantDetail: ["sandbox.read"],
+    SandboxFakeRails: ["sandbox.read"],
 };
 
 /** Authenticated routes that intentionally need login only (content has its own role checks). */
@@ -96,41 +96,6 @@ export const PUBLIC_FOR_AUTHENTICATED: readonly string[] = [
     "AdminAcademyCertificate",
     "AdminAcademyTeam",
     "AdminAcademyHelp",
-    "SandboxMirrorDashboard",
-    "SandboxMirrorMerchants",
-    "SandboxMirrorMerchantDetail",
-    "SandboxMirrorWallets",
-    "SandboxMirrorWalletDetail",
-    "SandboxMirrorApplications",
-    "SandboxMirrorTransactions",
-    "SandboxMirrorApprovals",
-    "SandboxMirrorAuditLog",
-    "SandboxMirrorOperatorCases",
-    "SandboxMirrorOperatorCaseDetail",
-    "SandboxMirrorDisputes",
-    "SandboxMirrorAdjustments",
-    "SandboxMirrorCashOuts",
-    "SandboxMirrorReconciliation",
-    "SandboxMirrorPricing",
-    "SandboxMirrorProfitability",
-    "SandboxMirrorLiquidity",
-    "SandboxMirrorJournalEntries",
-    "SandboxMirrorInvariant",
-    "SandboxMirrorCredentialSets",
-    "SandboxMirrorGateways",
-    "SandboxMirrorGatewayDetail",
-    "SandboxMirrorGatewayWizard",
-    "SandboxMirrorRails",
-    "SandboxMirrorGatewayRoutes",
-    "SandboxMirrorReportsCatalog",
-    "SandboxMirrorReportsStudio",
-    "SandboxMirrorReportsChrome",
-    "SandboxMirrorReportsNeedsMigration",
-    "SandboxMirrorReportsChromeNeedsMigration",
-    "SandboxMirrorReportsMerchantReports",
-    "SandboxMirrorPlatformSettings",
-    "SandboxMirrorJobsOutbox",
-    "SandboxMirrorObjectStorage",
 ];
 
 /** Raw backend (colon) authority -> equivalent portal (dotted) keys. Mirrors the server projection. */
@@ -177,10 +142,68 @@ export const normalizeAuthorities = (list: readonly string[]): string[] => {
     return [...out];
 };
 
-export type RouteRequirement = { allowed: boolean; authorities: string[] };
+export type RouteRequirement = { allowed: boolean; authorities: string[]; allAuthorities?: string[] };
+
+/// Mirror route -> underlying Live page route. A mirror page requires the underlying page's
+/// authority (so existing role guards stay identical in Sandbox) plus `sandbox:read`.
+export const SANDBOX_MIRROR_UNDERLYING: Record<string, string> = {
+    SandboxMirrorDashboard: "Dashboard",
+    SandboxMirrorMerchants: "Merchants",
+    SandboxMirrorMerchantDetail: "MerchantDetail",
+    SandboxMirrorWallets: "Wallets",
+    SandboxMirrorWalletDetail: "WalletDetail",
+    SandboxMirrorApplications: "Applications",
+    SandboxMirrorTransactions: "Transactions",
+    SandboxMirrorApprovals: "Approvals",
+    SandboxMirrorAuditLog: "AuditLog",
+    SandboxMirrorOperatorCases: "OperatorCases",
+    SandboxMirrorOperatorCaseDetail: "OperatorCaseDetail",
+    SandboxMirrorDisputes: "Disputes",
+    SandboxMirrorAdjustments: "Adjustments",
+    SandboxMirrorCashOuts: "CashOuts",
+    SandboxMirrorReconciliation: "Reconciliation",
+    SandboxMirrorPricing: "PricingControls",
+    SandboxMirrorProfitability: "Profitability",
+    SandboxMirrorLiquidity: "Liquidity",
+    SandboxMirrorJournalEntries: "JournalEntries",
+    SandboxMirrorInvariant: "Invariant",
+    SandboxMirrorCredentialSets: "CredentialSets",
+    SandboxMirrorGateways: "Gateways",
+    SandboxMirrorGatewayDetail: "GatewayDetail",
+    SandboxMirrorGatewayWizard: "GatewayWizard",
+    SandboxMirrorRails: "Rails",
+    SandboxMirrorGatewayRoutes: "GatewayRoutes",
+    SandboxMirrorReportsCatalog: "ReportsCatalog",
+    SandboxMirrorReportsStudio: "ReportsStudio",
+    SandboxMirrorReportsChrome: "ReportsChrome",
+    SandboxMirrorReportsNeedsMigration: "ReportsNeedsMigration",
+    SandboxMirrorReportsChromeNeedsMigration: "ReportsChromeNeedsMigration",
+    SandboxMirrorReportsMerchantReports: "ReportsMerchantReports",
+    SandboxMirrorPlatformSettings: "AdminPlatformSettings",
+    SandboxMirrorJobsOutbox: "JobsOutbox",
+    SandboxMirrorObjectStorage: "SystemObjectStorage",
+};
+
+// Every mirror route is listed explicitly so default-deny coverage checks and authority tables
+// see it; `resolveRouteRequirement` adds the underlying page requirement and `sandbox:read`.
+for (const mirror of Object.keys(SANDBOX_MIRROR_UNDERLYING)) {
+    routesAuthorities[mirror] = ["sandbox:read"];
+}
 
 /** Resolves what the guard must check for a named route (default-deny when unlisted). */
 export const resolveRouteRequirement = (routeName: string): RouteRequirement => {
+    const mirrorUnderlying = SANDBOX_MIRROR_UNDERLYING[routeName];
+    if (mirrorUnderlying) {
+        const underlying = resolveRouteRequirement(mirrorUnderlying);
+        if (!underlying.allowed) {
+            return { allowed: false, authorities: [] };
+        }
+        return {
+            allowed: true,
+            authorities: underlying.authorities,
+            allAuthorities: normalizeAuthorities(["sandbox:read", ...(underlying.allAuthorities ?? [])]),
+        };
+    }
     if (PUBLIC_FOR_AUTHENTICATED.includes(routeName)) {
         return { allowed: true, authorities: [] };
     }

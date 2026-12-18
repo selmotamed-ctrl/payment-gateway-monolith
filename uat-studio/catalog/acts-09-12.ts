@@ -1392,9 +1392,9 @@ export const ACTS_09_12: StoryAct[] = [
         ],
         learning: {
           whyItExists:
-            "Chargebacks carry strict card-network deadlines and sensitive customer documents (invoices, IDs, delivery receipts). Encrypting attachments in the shared vault with mandatory antivirus gating stops malware from reaching staff or banks, while automatic Chargeback Reserve postings protect the gateway if a merchant drains their wallet mid-dispute.",
+            "Chargebacks carry strict card-network deadlines and sensitive customer documents (invoices, IDs, delivery receipts). Encrypting attachments in the plane-scoped vault with mandatory antivirus gating stops malware from reaching staff or banks, while automatic Chargeback Reserve postings protect the gateway if a merchant drains their wallet mid-dispute.",
           underTheHood:
-            "Disputes arrive either automatically via a `DISPUTE_INTAKE` background job (triggered by a webhook or a `CHARGEBACK` row in a partner statement, deduplicated by gateway + external reference) or manually via `POST /v1/admin/disputes`. Intake sets an `evidence_due_at` deadline and books `CHARGEBACK_RESERVE` entries. Merchants reply on `/portal/disputes` and upload attachments encrypted at rest in shared object storage with a storage retention lock; files cannot be downloaded until antivirus scanning marks them `ACTIVE`. On `/disputes`, admin staff inspect clean evidence, click Submit Evidence, and later record the ruling (`CHARGEBACK_WON` / `CHARGEBACK_RESERVE_AND_LOST`). `DeadlineWorker` sends T-72h and T-24h reminders, automatically expires unanswered disputes past `evidence_due_at` to `EXPIRED` (emitting a `dispute.closed` outbox event), and monitors the 30-day card-network ruling SLA.",
+            "Disputes arrive either automatically via a `DISPUTE_INTAKE` background job (triggered by a webhook or a `CHARGEBACK` row in a partner statement, deduplicated by gateway + external reference) or manually via `POST /v1/admin/disputes`. Intake sets an `evidence_due_at` deadline and books `CHARGEBACK_RESERVE` entries. Merchants reply on `/portal/disputes` and upload attachments encrypted at rest in plane-scoped object storage with a storage retention lock; files cannot be downloaded until antivirus scanning marks them `ACTIVE`. On `/disputes`, admin staff inspect clean evidence, click Submit Evidence, and later record the ruling (`CHARGEBACK_WON` / `CHARGEBACK_RESERVE_AND_LOST`). `DeadlineWorker` sends T-72h and T-24h reminders, automatically expires unanswered disputes past `evidence_due_at` to `EXPIRED` (emitting a `dispute.closed` outbox event), and monitors the 30-day card-network ruling SLA.",
           keyInvariants: [
             "Dispute attachments are encrypted at rest and CANNOT be downloaded while antivirus status is `PENDING` or `QUARANTINED` — only `ACTIVE` files stream.",
             "Dispute intake immediately reserves disputed funds in `CHARGEBACK_RESERVE`.",
@@ -1429,7 +1429,7 @@ export const ACTS_09_12: StoryAct[] = [
             kind: "ROUTE",
             label: "Respond as the merchant and upload an encrypted evidence file on /portal/disputes",
             detail:
-              "Submit a merchant representment note and attach a PDF receipt stored encrypted in the shared object vault.",
+              "Submit a merchant representment note and attach a PDF receipt stored encrypted in the plane-scoped object vault.",
             howTo: [
               "Switch to Window B signed in to the Merchant Portal (`{{merchantFront}}`) using your provisioned Merchant Admin account and open Disputes (`{{merchantFront}}/portal/disputes`).",
               "Confirm ONLY your merchant's disputes are visible, then open the dispute you created in the previous check.",
@@ -1438,7 +1438,7 @@ export const ACTS_09_12: StoryAct[] = [
             command:
               "printf '%%PDF-1.4\n%% UAT delivery receipt for Al-Noor Tech\n' > /tmp/uat-receipt.pdf",
             expectedOutcome:
-              "`POST /v1/merchant/disputes/:id/attachments` stores the file encrypted in shared object storage with a retention lock and displays its antivirus scan status.",
+              "`POST /v1/merchant/disputes/:id/attachments` stores the file encrypted in plane-scoped object storage with a retention lock and displays its antivirus scan status.",
           },
           {
             id: "act10-s04-c03",
@@ -2442,7 +2442,7 @@ export const ACTS_09_12: StoryAct[] = [
           whyItExists:
             "When a captured payment triggers an AML hold, the money must stay quarantined away from the merchant wallet and never be released by one analyst acting alone. Even opening a confidential case must leave an immutable read-audit trail, and any change to AML detection thresholds requires four-eyes MLRO approval.",
           underTheHood:
-            "Opening `GET /v1/admin/aml/cases/:id` writes an `AML_CASE_VIEWED` audit row without leaking case text into general logs. Evidence uploaded via `POST /v1/admin/aml/cases/:id/evidence` is encrypted in shared object storage with an AML retention lock. Held captures credit `AML_HOLD` instead of `MERCHANT_WALLET`; an analyst proposes a resolution (`HOLD`, `RELEASE`, `REJECT`, or `ESCALATE`) with `sg-aml-propose-resolution` (returning HTTP 202 `AML_CASE`), and only after an independent MLRO approves does the ledger move funds (`AML_HOLD → MERCHANT_WALLET` on Release, or void on Reject). On `/aml/rules`, the parameter editor supports all 7 rule types (`SINGLE_AMOUNT`, `CUMULATIVE_WINDOW`, `STRUCTURING`, `RISK_TIER`, `COUNTERPARTY_COUNTRY`, `RAIL`, `MERCHANT_DIRECT_AMOUNT`) gated by `sg-aml-rule-change` (202 `AML_RULE`), and the Reporting Rules tab lets Compliance propose promoting provisional rules via 202 `REPORTING_RULE`.",
+            "Opening `GET /v1/admin/aml/cases/:id` writes an `AML_CASE_VIEWED` audit row without leaking case text into general logs. Evidence uploaded via `POST /v1/admin/aml/cases/:id/evidence` is encrypted in plane-scoped object storage with an AML retention lock. Held captures credit `AML_HOLD` instead of `MERCHANT_WALLET`; an analyst proposes a resolution (`HOLD`, `RELEASE`, `REJECT`, or `ESCALATE`) with `sg-aml-propose-resolution` (returning HTTP 202 `AML_CASE`), and only after an independent MLRO approves does the ledger move funds (`AML_HOLD → MERCHANT_WALLET` on Release, or void on Reject). On `/aml/rules`, the parameter editor supports all 7 rule types (`SINGLE_AMOUNT`, `CUMULATIVE_WINDOW`, `STRUCTURING`, `RISK_TIER`, `COUNTERPARTY_COUNTRY`, `RAIL`, `MERCHANT_DIRECT_AMOUNT`) gated by `sg-aml-rule-change` (202 `AML_RULE`), and the Reporting Rules tab lets Compliance propose promoting provisional rules via 202 `REPORTING_RULE`.",
           keyInvariants: [
             "Every read of `GET /v1/admin/aml/cases/:id` MUST record an `AML_CASE_VIEWED` audit event.",
             "AML-held funds remain strictly in `AML_HOLD` escrow and NEVER credit `MERCHANT_WALLET` until an independent MLRO approves `RELEASE`.",
@@ -2474,7 +2474,7 @@ export const ACTS_09_12: StoryAct[] = [
           {
             id: "act12-s02-c02",
             kind: "UI_BUTTON",
-            label: "Upload and download encrypted AML case evidence from the shared vault",
+            label: "Upload and download encrypted AML case evidence from the plane-scoped vault",
             detail:
               "Attach a PDF dossier to the AML case, wait for antivirus `ACTIVE` status, and confirm authorized AML roles can download it decrypted.",
             howTo: [

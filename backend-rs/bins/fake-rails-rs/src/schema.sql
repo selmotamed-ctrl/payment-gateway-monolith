@@ -2,6 +2,10 @@ PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 
+CREATE TABLE IF NOT EXISTS fake_schema_version (
+  version INTEGER PRIMARY KEY
+);
+
 
 CREATE TABLE fake_account_holds (
   id TEXT PRIMARY KEY,
@@ -159,6 +163,25 @@ CREATE TABLE fake_statements (
   created_at TEXT NOT NULL
 , execution_plane TEXT NOT NULL DEFAULT 'SANDBOX', currency TEXT NOT NULL DEFAULT 'LYD');
 
+CREATE TABLE fake_portal_sessions (
+  jti TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  role TEXT NOT NULL,
+  execution_plane_scope TEXT,
+  merchant_scope TEXT,
+  csrf_token TEXT NOT NULL,
+  legacy_admin INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  revoked_at INTEGER
+);
+
+CREATE TABLE fake_portal_login_attempts (
+  id TEXT PRIMARY KEY,
+  bucket TEXT NOT NULL,
+  attempted_at INTEGER NOT NULL
+);
+
 CREATE TABLE fake_step_events (
   id TEXT PRIMARY KEY,
   transaction_id TEXT,
@@ -253,6 +276,12 @@ CREATE INDEX idx_fake_clearing_tx ON fake_clearing_entries(transaction_id);
 
 CREATE INDEX idx_fake_events_created ON fake_step_events(created_at DESC);
 
+CREATE INDEX idx_fake_portal_sessions_username ON fake_portal_sessions(username);
+
+CREATE INDEX idx_fake_portal_sessions_expires ON fake_portal_sessions(expires_at);
+
+CREATE INDEX idx_fake_portal_login_attempts_bucket ON fake_portal_login_attempts(bucket, attempted_at);
+
 CREATE INDEX idx_fake_events_tx ON fake_step_events(transaction_id, created_at ASC);
 
 CREATE INDEX idx_fake_holds_account ON fake_account_holds(account_id, state);
@@ -295,4 +324,4 @@ CREATE INDEX idx_provider_credentials_scope
 
 CREATE INDEX idx_rail_scenarios_plane ON fake_rail_scenarios(execution_plane, rail_code);
 
-INSERT OR IGNORE INTO fake_schema_version (version) VALUES (6);
+INSERT OR IGNORE INTO fake_schema_version (version) VALUES (7);

@@ -25,6 +25,7 @@ use ntex_tls::PeerCertDer;
 use pg_config::{Env, ObjectStorageDaemonConfig};
 use pg_http::metrics::{HttpMetricsRegistry, LoopbackMetricsServer};
 use pg_objstore::blob_store::{BlobListEntry, BlobStore, BucketTier, FsBlobStore, StorageError};
+use pg_objstore::plane::ExecutionPlane;
 use serde_json::json;
 use tracing::{error, info, warn};
 
@@ -53,13 +54,160 @@ enum Command {
     },
 }
 
+/// Routing rules parsed from the daemon environment.
+#[derive(Debug, Clone)]
+struct PlaneRouting {
+    /// Planes this daemon exposes (`OBJECT_STORAGE_PLANES`, else `OBJECT_STORAGE_PLANE` /
+    /// `EXECUTION_PLANE`, else `LIVE`).
+    allowed_planes: Vec<ExecutionPlane>,
+    /// Plane addressed by a legacy `/v1/...` path when no `/v1/planes/{PLANE}` prefix is present.
+    default_plane: ExecutionPlane,
+    /// Optional mTLS identity -> allowed planes map (`OBJECT_STORAGE_CLIENT_PLANES`, e.g.
+    /// `object-storage-live-client=LIVE;object-storage-sandbox-client=SANDBOX;object-storage-client=LIVE,SANDBOX`).
+    client_plane_acl: BTreeMap<String, Vec<ExecutionPlane>>,
+}
+
+impl PlaneRouting {
+    fn parse(env: &Env) -> Result<Self, String> {
+        let parse_plane = |raw: &str| -> Result<ExecutionPlane, String> {
+            ExecutionPlane::parse(raw)
+                .ok_or_else(|| format!("invalid execution plane '{raw}'; expected LIVE or SANDBOX"))
+        };
+        let mut allowed_planes: Vec<ExecutionPlane> = Vec::new();
+        let explicit_list = env
+            .get_non_empty("OBJECT_STORAGE_PLANES")
+            .or_else(|| env.get_non_empty("OBJECT_STORAGE_ALLOWED_PLANES"));
+        if let Some(raw) = explicit_list {
+            for entry in raw
+                .split(',')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+            {
+                let plane = parse_plane(entry)?;
+                if !allowed_planes.contains(&plane) {
+                    allowed_planes.push(plane);
+                }
+            }
+            if allowed_planes.is_empty() {
+                return Err("OBJECT_STORAGE_PLANES is empty".to_owned());
+            }
+        }
+        let default_candidate = env
+            .get_non_empty("OBJECT_STORAGE_PLANE")
+            .or_else(|| env.get_non_empty("EXECUTION_PLANE"));
+        let default_plane = match default_candidate {
+            Some(raw) => parse_plane(&raw)?,
+            None => allowed_planes
+                .first()
+                .copied()
+                .unwrap_or(ExecutionPlane::Live),
+        };
+        if allowed_planes.is_empty() {
+            allowed_planes.push(default_plane);
+        }
+        if !allowed_planes.contains(&default_plane) {
+            return Err(format!(
+                "default object-storage plane {} is not in OBJECT_STORAGE_PLANES",
+                default_plane.as_str()
+            ));
+        }
+        let mut client_plane_acl: BTreeMap<String, Vec<ExecutionPlane>> = BTreeMap::new();
+        if let Some(raw) = env.get_non_empty("OBJECT_STORAGE_CLIENT_PLANES") {
+            for mapping in raw
+                .split(';')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+            {
+                let Some((identity, planes_raw)) = mapping.split_once('=') else {
+                    return Err(
+                        "OBJECT_STORAGE_CLIENT_PLANES entries must be identity=LIVE[,SANDBOX]"
+                            .to_owned(),
+                    );
+                };
+                let identity = identity.trim();
+                if identity.is_empty() {
+                    return Err(
+                        "OBJECT_STORAGE_CLIENT_PLANES contains an empty identity".to_owned()
+                    );
+                }
+                let mut planes = Vec::new();
+                for entry in planes_raw
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|entry| !entry.is_empty())
+                {
+                    let plane = parse_plane(entry)?;
+                    if !planes.contains(&plane) {
+                        planes.push(plane);
+                    }
+                }
+                if planes.is_empty() {
+                    return Err(format!(
+                        "OBJECT_STORAGE_CLIENT_PLANES entry {identity} names no plane"
+                    ));
+                }
+                for plane in &planes {
+                    if !allowed_planes.contains(plane) {
+                        return Err(format!(
+                            "OBJECT_STORAGE_CLIENT_PLANES entry {identity} references disabled plane {}",
+                            plane.as_str()
+                        ));
+                    }
+                }
+                client_plane_acl.insert(identity.to_owned(), planes);
+            }
+        }
+        Ok(Self {
+            allowed_planes,
+            default_plane,
+            client_plane_acl,
+        })
+    }
+}
+
 #[derive(Clone)]
 struct DaemonState {
-    store: Arc<FsBlobStore>,
+    /// One physically isolated store per enabled plane (`<root>/live`, `<root>/sandbox`).
+    stores: BTreeMap<ExecutionPlane, Arc<FsBlobStore>>,
+    default_plane: ExecutionPlane,
+    client_plane_acl: BTreeMap<String, Vec<ExecutionPlane>>,
     allowed_client_cns: Vec<String>,
     require_mtls: bool,
     /// S-OPS-02: `Some` only when `METRICS_BIND` is configured; request observation is then live.
     metrics: Option<Arc<HttpMetricsRegistry>>,
+}
+
+impl DaemonState {
+    fn store(&self, plane: ExecutionPlane) -> Option<&Arc<FsBlobStore>> {
+        self.stores.get(&plane)
+    }
+
+    /// Whether a verified peer identity may address `plane`.
+    ///
+    /// A single-plane daemon keeps the legacy behaviour (any allowed client CA identity may use
+    /// that plane). A multi-plane daemon requires an explicit `OBJECT_STORAGE_CLIENT_PLANES`
+    /// mapping for the presented CN/SAN and fails closed when no mapping matches.
+    fn identity_allowed_for_plane(
+        &self,
+        identity: &pg_mtls::PeerIdentity,
+        plane: ExecutionPlane,
+    ) -> bool {
+        if self.stores.len() <= 1 && self.client_plane_acl.is_empty() {
+            return self.stores.contains_key(&plane);
+        }
+        let mapped = identity
+            .common_names
+            .iter()
+            .chain(identity.dns_names.iter())
+            .filter_map(|name| self.client_plane_acl.get(name))
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>();
+        if mapped.is_empty() {
+            return self.stores.len() <= 1;
+        }
+        mapped.contains(&plane) && self.stores.contains_key(&plane)
+    }
 }
 
 struct RouteRequest {
@@ -71,6 +219,8 @@ struct RouteRequest {
     /// Set for streaming PUTs: the request body has been spooled to this file.
     body_file: Option<std::path::PathBuf>,
     body_sha256: Option<String>,
+    /// Execution plane resolved from `/v1/planes/{PLANE}/...` or the daemon default.
+    plane: ExecutionPlane,
 }
 
 impl RouteRequest {
@@ -126,8 +276,37 @@ async fn main() -> std::io::Result<()> {
         Command::Fsck { json } => {
             let env = Env::load_default().map_err(io_err)?;
             let config = ObjectStorageDaemonConfig::from_env(&env).map_err(io_err)?;
-            let store = FsBlobStore::new(&config.root_dir).await.map_err(io_err)?;
-            let report = fsck(&store).await.map_err(io_err)?;
+            let routing = PlaneRouting::parse(&env).map_err(io_err)?;
+            let mut stores = BTreeMap::new();
+            for plane in &routing.allowed_planes {
+                stores.insert(
+                    *plane,
+                    Arc::new(
+                        FsBlobStore::new_for_plane(&config.root_dir, *plane)
+                            .await
+                            .map_err(io_err)?,
+                    ),
+                );
+            }
+            let mut total_objects = 0_u64;
+            let mut total_bytes = 0_u64;
+            let mut total_unreadable = 0_u64;
+            let mut planes = serde_json::Map::new();
+            for (plane, store) in &stores {
+                let report = fsck(store).await.map_err(io_err)?;
+                total_objects += report["objects"].as_u64().unwrap_or(0);
+                total_bytes += report["bytes"].as_u64().unwrap_or(0);
+                total_unreadable += report["unreadable"].as_u64().unwrap_or(0);
+                planes.insert(plane.as_str().to_owned(), report);
+            }
+            let report = json!({
+                "ok": total_unreadable == 0 && planes.values().all(|value| value["ok"].as_bool().unwrap_or(false)),
+                "objects": total_objects,
+                "bytes": total_bytes,
+                "unreadable": total_unreadable,
+                "rootDir": config.root_dir,
+                "planes": planes,
+            });
             if json {
                 println!("{}", serde_json::to_string(&report).unwrap_or_default());
             } else {
@@ -157,9 +336,31 @@ async fn serve() -> std::io::Result<()> {
         pg_http::metrics::parse_metrics_bind(env.get_non_empty("METRICS_BIND").as_deref());
     let metrics_registry = Arc::new(HttpMetricsRegistry::new("pg_object_storage"));
     let metrics_server = start_metrics_listener(metrics_bind.as_deref(), &metrics_registry)?;
-    let store = Arc::new(FsBlobStore::new(&config.root_dir).await.map_err(io_err)?);
+    let routing = PlaneRouting::parse(&env).map_err(io_err)?;
+    if config.require_mtls
+        && routing.allowed_planes.len() > 1
+        && routing.client_plane_acl.is_empty()
+    {
+        warn!(
+            "multiple object-storage planes are enabled over mTLS without OBJECT_STORAGE_CLIENT_PLANES; \
+             every plane request will be denied until client identities are mapped per plane"
+        );
+    }
+    let mut stores = BTreeMap::new();
+    for plane in &routing.allowed_planes {
+        stores.insert(
+            *plane,
+            Arc::new(
+                FsBlobStore::new_for_plane(&config.root_dir, *plane)
+                    .await
+                    .map_err(io_err)?,
+            ),
+        );
+    }
     let state = DaemonState {
-        store: store.clone(),
+        stores,
+        default_plane: routing.default_plane,
+        client_plane_acl: routing.client_plane_acl,
         allowed_client_cns: config.allowed_client_cns.clone(),
         require_mtls: config.require_mtls,
         metrics: metrics_server
@@ -189,6 +390,7 @@ async fn serve() -> std::io::Result<()> {
         None
     };
 
+    let listening_default_plane = state.default_plane;
     let server = HttpServer::new(async move |_| {
         let state = state.clone();
         App::new().service(web::resource("/{tail}*").to(
@@ -219,6 +421,8 @@ async fn serve() -> std::io::Result<()> {
     info!(
         bind = %local_address,
         root = %config.root_dir,
+        planes = ?routing.allowed_planes.iter().map(|plane| plane.as_str()).collect::<Vec<_>>(),
+        default_plane = listening_default_plane.as_str(),
         mtls = config.require_mtls,
         reuse_port = listener_options.reuse_port,
         "object-storage-daemon listening"
@@ -306,9 +510,12 @@ async fn dispatch_request(
     req: HttpRequest,
     body: web::types::Payload,
 ) -> HttpResponse {
+    let mut verified_identity = None;
     if state.require_mtls {
         match peer_identity(&req) {
-            Some(identity) if identity.allowed_by_cn_or_san(&state.allowed_client_cns) => {}
+            Some(identity) if identity.allowed_by_cn_or_san(&state.allowed_client_cns) => {
+                verified_identity = Some(identity);
+            }
             Some(identity) => {
                 warn!(
                     cn = identity.primary_cn().unwrap_or("none"),
@@ -331,7 +538,40 @@ async fn dispatch_request(
             }
         }
     }
-    let max_body = if req.path().starts_with("/v1/blobs/") {
+    let (explicit_plane, logical_path) = match split_plane_path(req.path()) {
+        Ok(value) => value,
+        Err(code) => {
+            return RouteResponse::json(
+                StatusCode::BAD_REQUEST,
+                json!({"error": code, "path": req.path()}),
+            )
+            .into_http()
+        }
+    };
+    let plane = explicit_plane.unwrap_or(state.default_plane);
+    let Some(store) = state.store(plane) else {
+        return RouteResponse::json(
+            StatusCode::FORBIDDEN,
+            json!({"error": "PLANE_NOT_ENABLED", "plane": plane.as_str()}),
+        )
+        .into_http();
+    };
+    if let Some(identity) = &verified_identity {
+        if !state.identity_allowed_for_plane(identity, plane) {
+            warn!(
+                cn = identity.primary_cn().unwrap_or("none"),
+                plane = plane.as_str(),
+                "rejected cross-plane object-storage client"
+            );
+            return RouteResponse::daemon_error(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "client certificate is not authorized for this execution plane",
+            )
+            .into_http();
+        }
+    }
+    let max_body = if logical_path.starts_with("/v1/blobs/") {
         DEFAULT_MAX_BODY_BYTES
     } else {
         4096
@@ -342,9 +582,9 @@ async fn dispatch_request(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<usize>().ok());
     let streaming_put =
-        req.method() == ntex::http::Method::PUT && req.path().starts_with("/v1/blobs/");
+        req.method() == ntex::http::Method::PUT && logical_path.starts_with("/v1/blobs/");
     if streaming_put {
-        if let Err(error) = tokio::fs::create_dir_all(state.store.tmp_dir()).await {
+        if let Err(error) = tokio::fs::create_dir_all(store.tmp_dir()).await {
             return RouteResponse::json(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 json!({"error": format!("TEMP_DIR_ERROR: {error}")}),
@@ -353,7 +593,7 @@ async fn dispatch_request(
         }
     }
     let (body, body_file, body_sha256) = if streaming_put {
-        let path = upload_temp_path(state);
+        let path = upload_temp_path(store);
         match read_body_to_file(body, max_body, content_length, &path).await {
             Ok((_size, sha)) => (Vec::new(), Some(path), Some(sha)),
             Err(error) => {
@@ -378,12 +618,12 @@ async fn dispatch_request(
         }
     }
     let method = req.method().as_str().to_owned();
-    let path = req.path().to_owned();
+    let path = logical_path;
     // GET streams the blob from disk in 64 KiB chunks so a multi-GB restore never lands in the
     // daemon's address space (P2 bounded-memory requirement).
     if method == "GET" {
         if let Some(rest) = path.strip_prefix("/v1/blobs/") {
-            let response = stream_blob(state, rest).await;
+            let response = stream_blob(state, plane, rest).await;
             if let Some(temp) = &body_file {
                 let _ = tokio::fs::remove_file(temp).await;
             }
@@ -400,6 +640,7 @@ async fn dispatch_request(
             body,
             body_file: body_file.clone(),
             body_sha256,
+            plane,
         },
     )
     .await;
@@ -410,7 +651,14 @@ async fn dispatch_request(
 }
 
 /// Stream a stored blob from disk (P2: bounded memory on download).
-async fn stream_blob(state: &DaemonState, rest: &str) -> HttpResponse {
+async fn stream_blob(state: &DaemonState, plane: ExecutionPlane, rest: &str) -> HttpResponse {
+    let Some(store) = state.store(plane) else {
+        return RouteResponse::json(
+            StatusCode::FORBIDDEN,
+            json!({"error": "PLANE_NOT_ENABLED", "plane": plane.as_str()}),
+        )
+        .into_http();
+    };
     let Some((bucket, rel)) = split_bucket(rest) else {
         return RouteResponse::json(
             StatusCode::BAD_REQUEST,
@@ -425,7 +673,7 @@ async fn stream_blob(state: &DaemonState, rest: &str) -> HttpResponse {
         )
         .into_http();
     };
-    let path = match state.store.path_for(bucket, &rel) {
+    let path = match store.path_for(bucket, &rel) {
         Ok(path) => path,
         Err(error) => return storage_error_response(error).into_http(),
     };
@@ -468,9 +716,28 @@ async fn stream_blob(state: &DaemonState, rest: &str) -> HttpResponse {
     builder.streaming(stream)
 }
 
-async fn handle_route(state: &DaemonState, request: RouteRequest) -> RouteResponse {
+async fn handle_route(state: &DaemonState, mut request: RouteRequest) -> RouteResponse {
+    // Direct callers/tests may pass a plane-prefixed path; dispatch normalizes it before here.
+    if request.path.starts_with("/v1/planes/") {
+        match split_plane_path(&request.path) {
+            Ok((Some(plane), logical)) => {
+                request.plane = plane;
+                request.path = logical;
+            }
+            Ok((None, _)) => {}
+            Err(code) => {
+                return RouteResponse::json(StatusCode::BAD_REQUEST, json!({"error": code}));
+            }
+        }
+    }
+    let Some(store) = state.store(request.plane) else {
+        return RouteResponse::json(
+            StatusCode::FORBIDDEN,
+            json!({"error": "PLANE_NOT_ENABLED", "plane": request.plane.as_str()}),
+        );
+    };
     if request.method == "GET" && request.path == "/v1/health" {
-        let health = state.store.health_check().await;
+        let health = store.health_check().await;
         let status = if health.ok {
             StatusCode::OK
         } else {
@@ -515,13 +782,11 @@ async fn handle_route(state: &DaemonState, request: RouteRequest) -> RouteRespon
                 }
                 let result = if let Some(path) = &request.body_file {
                     // `actual` was computed while the body was spooled; publish by rename.
-                    state
-                        .store
+                    store
                         .publish_spooled_file(bucket, &rel, path, &actual)
                         .await
                 } else {
-                    state
-                        .store
+                    store
                         .put_with_sha256(bucket, &rel, &request.body, Some(&actual))
                         .await
                 };
@@ -533,7 +798,7 @@ async fn handle_route(state: &DaemonState, request: RouteRequest) -> RouteRespon
                     Err(error) => storage_error_response(error),
                 }
             }
-            "HEAD" => match state.store.stat(bucket, &rel).await {
+            "HEAD" => match store.stat(bucket, &rel).await {
                 Ok((false, _)) => RouteResponse {
                     status: StatusCode::NOT_FOUND,
                     content_type: "application/octet-stream",
@@ -551,7 +816,7 @@ async fn handle_route(state: &DaemonState, request: RouteRequest) -> RouteRespon
                 },
                 Err(error) => storage_error_response(error),
             },
-            "GET" => match state.store.read_bytes(bucket, &rel).await {
+            "GET" => match store.read_bytes(bucket, &rel).await {
                 Ok(bytes) => RouteResponse {
                     status: StatusCode::OK,
                     content_type: "application/octet-stream",
@@ -600,8 +865,7 @@ async fn handle_route(state: &DaemonState, request: RouteRequest) -> RouteRespon
                     }
                 }
             };
-            return match state
-                .store
+            return match store
                 .move_to_trash(bucket, &rel, trash_date.as_deref())
                 .await
             {
@@ -625,7 +889,7 @@ async fn handle_route(state: &DaemonState, request: RouteRequest) -> RouteRespon
                     json!({"error": "INVALID_CUTOFF_DATE"}),
                 );
             }
-            return match state.store.purge_trash_older_than(&cutoff).await {
+            return match store.purge_trash_older_than(&cutoff).await {
                 Ok(purged) => {
                     RouteResponse::json(StatusCode::OK, json!({"ok": true, "purgedCount": purged}))
                 }
@@ -649,7 +913,7 @@ async fn handle_route(state: &DaemonState, request: RouteRequest) -> RouteRespon
                 );
             };
             let prefix = query_value(&request.query, "prefix").unwrap_or_default();
-            return match state.store.list(bucket, &prefix).await {
+            return match store.list(bucket, &prefix).await {
                 Ok(items) => RouteResponse::json(StatusCode::OK, json!({"items": items})),
                 Err(error) => storage_error_response(error),
             };
@@ -666,6 +930,21 @@ fn peer_identity(req: &HttpRequest) -> Option<pg_mtls::PeerIdentity> {
     let io = req.io()?;
     let certificate = io.query::<PeerCertDer>().into_inner()?;
     pg_mtls::identity_from_ntex(&certificate.0).ok()
+}
+
+/// Split an optional plane prefix from a route path: `/v1/planes/SANDBOX/blobs/...` becomes
+/// `(Some(Sandbox), "/v1/blobs/...")`. Legacy `/v1/...` paths return `(None, path)`.
+fn split_plane_path(path: &str) -> Result<(Option<ExecutionPlane>, String), &'static str> {
+    if let Some(rest) = path.strip_prefix("/v1/planes/") {
+        let Some((raw, suffix)) = rest.split_once('/') else {
+            return Err("INVALID_PLANE_PATH");
+        };
+        let Some(plane) = ExecutionPlane::parse(raw) else {
+            return Err("INVALID_PLANE");
+        };
+        return Ok((Some(plane), format!("/v1/{suffix}")));
+    }
+    Ok((None, path.to_owned()))
 }
 
 fn split_bucket(rest: &str) -> Option<(BucketTier, &str)> {
@@ -722,9 +1001,8 @@ fn valid_day(value: &str) -> bool {
 /// Spool path for a streaming PUT. It lives inside the vault's disk-backed `tmp/` directory,
 /// never the (possibly tmpfs) system temp dir, and uses a random suffix so two concurrent PUTs
 /// cannot collide.
-fn upload_temp_path(state: &DaemonState) -> std::path::PathBuf {
-    state
-        .store
+fn upload_temp_path(store: &FsBlobStore) -> std::path::PathBuf {
+    store
         .tmp_dir()
         .join(format!("upload-{}.part", uuid::Uuid::new_v4()))
 }
@@ -853,12 +1131,29 @@ mod tests {
     use super::*;
 
     async fn state() -> (tempfile::TempDir, DaemonState) {
+        let (dir, state) = state_for_planes(&[ExecutionPlane::Live]).await;
+        (dir, state)
+    }
+
+    async fn state_for_planes(planes: &[ExecutionPlane]) -> (tempfile::TempDir, DaemonState) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let store = FsBlobStore::new(dir.path()).await.expect("store");
+        let mut stores = BTreeMap::new();
+        for plane in planes {
+            stores.insert(
+                *plane,
+                Arc::new(
+                    FsBlobStore::new_for_plane(dir.path(), *plane)
+                        .await
+                        .expect("store"),
+                ),
+            );
+        }
         (
             dir,
             DaemonState {
-                store: Arc::new(store),
+                stores,
+                default_plane: planes.first().copied().unwrap_or(ExecutionPlane::Live),
+                client_plane_acl: BTreeMap::new(),
                 allowed_client_cns: vec!["object-storage-client".to_owned()],
                 require_mtls: false,
                 metrics: None,
@@ -868,12 +1163,16 @@ mod tests {
 
     async fn state_with_metrics() -> (tempfile::TempDir, DaemonState, Arc<HttpMetricsRegistry>) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let store = FsBlobStore::new(dir.path()).await.expect("store");
+        let store = FsBlobStore::new_for_plane(dir.path(), ExecutionPlane::Live)
+            .await
+            .expect("store");
         let registry = Arc::new(HttpMetricsRegistry::new("pg_object_storage"));
         (
             dir,
             DaemonState {
-                store: Arc::new(store),
+                stores: BTreeMap::from([(ExecutionPlane::Live, Arc::new(store))]),
+                default_plane: ExecutionPlane::Live,
+                client_plane_acl: BTreeMap::new(),
                 allowed_client_cns: vec!["object-storage-client".to_owned()],
                 require_mtls: false,
                 metrics: Some(Arc::clone(&registry)),
@@ -911,6 +1210,7 @@ mod tests {
             body: body.to_vec(),
             body_file: None,
             body_sha256: None,
+            plane: ExecutionPlane::Live,
         }
     }
 
@@ -1155,5 +1455,180 @@ mod tests {
             .with_value("OBJECT_STORAGE_WORKERS", "0")
             .with_value("HTTP_WORKERS", "bad");
         assert_eq!(worker_count(&invalid), 2);
+    }
+
+    #[tokio::test]
+    async fn plane_prefixed_paths_are_physically_isolated_and_cross_plane_paths_denied() {
+        let (dir, plane_state) =
+            state_for_planes(&[ExecutionPlane::Live, ExecutionPlane::Sandbox]).await;
+        let put = handle_route(
+            &plane_state,
+            request("PUT", "/v1/planes/SANDBOX/blobs/HOT/a.bin", b"sandbox"),
+        )
+        .await;
+        assert_eq!(put.status, StatusCode::CREATED);
+        let get_live = handle_route(
+            &plane_state,
+            request("GET", "/v1/planes/LIVE/blobs/HOT/a.bin", b""),
+        )
+        .await;
+        assert_eq!(get_live.status, StatusCode::NOT_FOUND);
+        let get_sandbox = handle_route(
+            &plane_state,
+            request("GET", "/v1/planes/SANDBOX/blobs/HOT/a.bin", b""),
+        )
+        .await;
+        assert_eq!(get_sandbox.status, StatusCode::OK);
+        assert_eq!(get_sandbox.body, b"sandbox");
+        assert!(dir.path().join("sandbox/hot/a.bin").is_file());
+        assert!(!dir.path().join("live/hot/a.bin").exists());
+
+        // A single-plane daemon refuses the disabled plane path even when it is named explicitly.
+        let (_single_dir, single) = state().await;
+        let denied = handle_route(
+            &single,
+            request("PUT", "/v1/planes/SANDBOX/blobs/HOT/x.bin", b"x"),
+        )
+        .await;
+        assert_eq!(denied.status, StatusCode::FORBIDDEN);
+        let invalid =
+            handle_route(&single, request("GET", "/v1/planes/NOPE/blobs/HOT/x", b"")).await;
+        assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn purge_trash_is_scoped_to_the_requested_plane() {
+        let (_dir, state) =
+            state_for_planes(&[ExecutionPlane::Live, ExecutionPlane::Sandbox]).await;
+        for plane in ["LIVE", "SANDBOX"] {
+            let put = handle_route(
+                &state,
+                request(
+                    "PUT",
+                    &format!("/v1/planes/{plane}/blobs/COLD/a.bin"),
+                    plane.as_bytes(),
+                ),
+            )
+            .await;
+            assert_eq!(put.status, StatusCode::CREATED);
+            let mut trash = request("POST", &format!("/v1/planes/{plane}/trash/COLD/a.bin"), b"");
+            trash.body = br#"{"trashDateIso":"2026-12-01"}"#.to_vec();
+            assert_eq!(handle_route(&state, trash).await.status, StatusCode::OK);
+        }
+        let purge = request(
+            "POST",
+            "/v1/planes/LIVE/purge-trash",
+            br#"{"cutoffDateIso":"2026-12-02"}"#,
+        );
+        let response = handle_route(&state, purge).await;
+        assert_eq!(response.status, StatusCode::OK);
+        assert!(
+            String::from_utf8_lossy(&response.body).contains("\"purgedCount\":1"),
+            "LIVE purge must not count or delete SANDBOX trash"
+        );
+        let list = handle_route(&state, request("GET", "/v1/planes/SANDBOX/list/COLD", b"")).await;
+        assert_eq!(list.status, StatusCode::OK);
+    }
+
+    #[test]
+    fn plane_routing_parses_lists_and_client_acl_and_rejects_invalid_values() {
+        let env = Env::default()
+            .with_value("OBJECT_STORAGE_PLANES", "LIVE,SANDBOX")
+            .with_value("OBJECT_STORAGE_PLANE", "LIVE")
+            .with_value(
+                "OBJECT_STORAGE_CLIENT_PLANES",
+                "object-storage-live-client=LIVE;object-storage-sandbox-client=SANDBOX;object-storage-client=LIVE,SANDBOX;backup-daemon=LIVE,SANDBOX",
+            );
+        let routing = PlaneRouting::parse(&env).expect("routing");
+        assert_eq!(
+            routing.allowed_planes,
+            vec![ExecutionPlane::Live, ExecutionPlane::Sandbox]
+        );
+        assert_eq!(routing.default_plane, ExecutionPlane::Live);
+        assert_eq!(
+            routing.client_plane_acl.get("object-storage-live-client"),
+            Some(&vec![ExecutionPlane::Live])
+        );
+        assert_eq!(
+            routing
+                .client_plane_acl
+                .get("object-storage-sandbox-client"),
+            Some(&vec![ExecutionPlane::Sandbox])
+        );
+        assert_eq!(
+            routing.client_plane_acl.get("object-storage-client"),
+            Some(&vec![ExecutionPlane::Live, ExecutionPlane::Sandbox])
+        );
+        assert_eq!(
+            routing.client_plane_acl.get("backup-daemon"),
+            Some(&vec![ExecutionPlane::Live, ExecutionPlane::Sandbox])
+        );
+        assert!(PlaneRouting::parse(
+            &Env::default().with_value("OBJECT_STORAGE_PLANES", "LIVE,NOPE")
+        )
+        .is_err());
+        assert!(PlaneRouting::parse(
+            &Env::default()
+                .with_value("OBJECT_STORAGE_PLANES", "LIVE")
+                .with_value("OBJECT_STORAGE_PLANE", "SANDBOX")
+        )
+        .is_err());
+        assert!(PlaneRouting::parse(
+            &Env::default()
+                .with_value("OBJECT_STORAGE_PLANES", "LIVE")
+                .with_value("OBJECT_STORAGE_CLIENT_PLANES", "bad")
+        )
+        .is_err());
+
+        // Default single-plane routing keeps the legacy LIVE default.
+        let default = PlaneRouting::parse(&Env::default()).expect("default routing");
+        assert_eq!(default.allowed_planes, vec![ExecutionPlane::Live]);
+        assert_eq!(default.default_plane, ExecutionPlane::Live);
+    }
+
+    #[tokio::test]
+    async fn client_plane_acl_fails_closed_for_multi_plane_daemons() {
+        let (_dir, mut multi_state) =
+            state_for_planes(&[ExecutionPlane::Live, ExecutionPlane::Sandbox]).await;
+        multi_state.require_mtls = true;
+        multi_state.client_plane_acl = BTreeMap::from([
+            (
+                "object-storage-sandbox".to_owned(),
+                vec![ExecutionPlane::Sandbox],
+            ),
+            ("object-storage-live".to_owned(), vec![ExecutionPlane::Live]),
+        ]);
+        let sandbox_identity = pg_mtls::PeerIdentity {
+            common_names: vec!["object-storage-sandbox".to_owned()],
+            dns_names: Vec::new(),
+            ip_addresses: Vec::new(),
+            authorized_by_ca: true,
+        };
+        let live_identity = pg_mtls::PeerIdentity {
+            common_names: vec!["object-storage-live".to_owned()],
+            dns_names: Vec::new(),
+            ip_addresses: Vec::new(),
+            authorized_by_ca: true,
+        };
+        assert!(multi_state.identity_allowed_for_plane(&sandbox_identity, ExecutionPlane::Sandbox));
+        assert!(!multi_state.identity_allowed_for_plane(&sandbox_identity, ExecutionPlane::Live));
+        assert!(multi_state.identity_allowed_for_plane(&live_identity, ExecutionPlane::Live));
+        assert!(!multi_state.identity_allowed_for_plane(&live_identity, ExecutionPlane::Sandbox));
+
+        // An unmapped identity is denied when more than one plane is exposed.
+        let unknown = pg_mtls::PeerIdentity {
+            common_names: vec!["other-client".to_owned()],
+            dns_names: Vec::new(),
+            ip_addresses: Vec::new(),
+            authorized_by_ca: true,
+        };
+        assert!(!multi_state.identity_allowed_for_plane(&unknown, ExecutionPlane::Live));
+        assert!(!multi_state.identity_allowed_for_plane(&unknown, ExecutionPlane::Sandbox));
+
+        // Single-plane daemons keep the legacy allowed-CN behaviour.
+        let (_dir, mut single) = state().await;
+        single.require_mtls = true;
+        assert!(single.identity_allowed_for_plane(&unknown, ExecutionPlane::Live));
+        assert!(!single.identity_allowed_for_plane(&unknown, ExecutionPlane::Sandbox));
     }
 }

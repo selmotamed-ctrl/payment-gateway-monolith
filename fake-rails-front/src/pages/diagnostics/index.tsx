@@ -13,10 +13,17 @@ import {
 } from "@pg/ui";
 import PortalLayout from "@/layouts/portal";
 import LiveTransactionFeed from "@/components/LiveTransactionFeed";
-import { api, publicJson } from "@/utils/api";
+import { api, probeReadiness, type ReadinessProbe } from "@/utils/api";
 import { describeError } from "@/utils/errors";
 import { formatDateTime } from "@/utils/format";
-import type { HealthResponse, ProviderDescriptor, StatementRow, SummaryResponse, WebhookDelivery } from "@/types/api";
+import {
+  formatLoopTick,
+  readinessDetail,
+  readinessLoopRows,
+  readinessQueueRows,
+  readinessStatus,
+} from "@/utils/readiness";
+import type { ProviderDescriptor, ReadyResponse, StatementRow, SummaryResponse, WebhookDelivery } from "@/types/api";
 
 interface CheckRow {
   key: string;
@@ -30,7 +37,8 @@ const DiagnosticsPage = dc(() => {
   const { t, current } = useLocale();
   const loading = ref(true);
   const checks = ref<CheckRow[]>([]);
-  const health = ref<HealthResponse | null>(null);
+  const ready = ref<ReadyResponse | null>(null);
+  const readyProbe = ref<ReadinessProbe | null>(null);
   const providers = ref<ProviderDescriptor[]>([]);
   const plane = ref("");
   const storeMode = ref("");
@@ -55,8 +63,10 @@ const DiagnosticsPage = dc(() => {
 
   const load = async () => {
     loading.value = true;
+    const readiness = await probeReadiness();
+    readyProbe.value = readiness;
+    ready.value = readiness.data;
     const results = await Promise.all([
-      timed(t("Service health"), () => publicJson<HealthResponse>("/health")),
       timed(t("Tester session"), () => api<{ user: { username: string; role?: string; environment?: string } }>("/portal-api/auth/me")),
       timed(t("Provider catalogue"), () => api<{ providers: ProviderDescriptor[]; plane: string; storeMode: string }>("/portal-api/providers")),
       timed(t("Transactions API"), () => api<SummaryResponse>("/portal-api/transactions/summary")),
@@ -65,8 +75,7 @@ const DiagnosticsPage = dc(() => {
       timed(t("Statements API"), () => api<{ statements: StatementRow[] }>("/portal-api/statements")),
       timed(t("Rail scenarios"), () => api<{ rails: unknown[]; scenarios: unknown[] }>("/portal-api/scenarios")),
     ]);
-    const [healthR, sessionR, providerR, summaryR, webhookR, accountR, statementR, scenarioR] = results;
-    if (healthR.ok && healthR.value) health.value = healthR.value;
+    const [sessionR, providerR, summaryR, webhookR, accountR, statementR, scenarioR] = results;
     if (providerR.ok && providerR.value) {
       providers.value = providerR.value.providers ?? [];
       plane.value = providerR.value.plane ?? "";
@@ -89,29 +98,37 @@ const DiagnosticsPage = dc(() => {
       }
     }
     const session = sessionR.ok && sessionR.value ? sessionR.value.user : null;
-    checks.value = results.map((result, index) => ({
-      key: `check-${index}`,
-      label: result.label,
-      ok: result.ok,
-      ms: result.ms,
-      detail: result.ok
-        ? index === 0
-          ? `${healthR.value?.service ?? "fake-rails-back"} · ${healthR.value?.status ?? "ok"}`
-          : index === 1
+    const readinessCheck: CheckRow = {
+      key: "readiness",
+      label: t("Service readiness"),
+      ok: readiness.ok,
+      ms: readiness.ms,
+      detail: readinessDetail(readiness),
+    };
+    checks.value = [
+      readinessCheck,
+      ...results.map((result, index) => ({
+        key: `check-${index + 1}`,
+        label: result.label,
+        ok: result.ok,
+        ms: result.ms,
+        detail: result.ok
+          ? index === 0
             ? `${session?.username ?? ""}${session?.role ? ` · ${session.role}` : ""}${session?.environment ? ` · ${session.environment}` : ""}`
-            : index === 2
+            : index === 1
               ? `${providerR.value?.providers?.length ?? 0} ${t("providers")} · ${providerR.value?.storeMode ?? ""}`
-              : index === 3
+              : index === 2
                 ? `${transactionsTotal.value} ${t("transactions")}`
-                : index === 4
+                : index === 3
                   ? `${webhookR.value?.deliveries?.length ?? 0} ${t("deliveries")}`
-                  : index === 5
+                  : index === 4
                     ? `${accountsTotal.value} ${t("accounts")}`
-                    : index === 6
+                    : index === 5
                       ? `${statementR.value?.statements?.length ?? 0} ${t("statements")}`
                       : `${scenarioR.value?.scenarios?.length ?? 0} ${t("scenarios")}`
-        : result.detail,
-    }));
+          : result.detail,
+      })),
+    ];
     lastRefreshed.value = new Date().toISOString();
     loading.value = false;
   };
@@ -122,6 +139,15 @@ const DiagnosticsPage = dc(() => {
 
   const okCount = (): number => checks.value.filter((check) => check.ok).length;
   const allOk = (): boolean => checks.value.length > 0 && checks.value.every((check) => check.ok);
+  const readinessText = (): string => {
+    const probe = readyProbe.value;
+    if (probe) return readinessDetail(probe);
+    return ready.value ? readinessDetail({ data: ready.value, status: 503 }) : "";
+  };
+  const readinessHttpSuffix = (): string => {
+    const status = readyProbe.value?.status;
+    return status ? ` · HTTP ${status}` : "";
+  };
   const countDeliveries = (state: string): number => deliveries.value.filter((item) => String(item.state).toUpperCase() === state).length;
   const metrics = () => [
     { key: "providers", label: t("Providers"), value: providers.value.length, icon: "mdi-connection" },
@@ -150,8 +176,13 @@ const DiagnosticsPage = dc(() => {
       />
       <div class="fr-page-section">
         <PgAlert tone="info" density="compact">
-          {t("Prometheus metrics are exposed on the service's loopback metrics endpoint; this page reports live API, schema, provider and queue diagnostics.")}
+          {t("Prometheus metrics are exposed on the service's loopback metrics endpoint; this page reports live /ready state, schema, provider and queue diagnostics.")}
         </PgAlert>
+        {ready.value && !ready.value.ready ? (
+          <PgAlert tone="warning" title={t("Service not ready")} density="compact">
+            {`${readinessText()}${readinessHttpSuffix()}`}
+          </PgAlert>
+        ) : null}
         <PgMetricStrip items={metrics()} loading={loading.value} />
         <PgCard
           title={t("Readiness checks")}
@@ -200,14 +231,34 @@ const DiagnosticsPage = dc(() => {
             <PgDescriptionList
               columns={2}
               items={[
-                { label: t("Service"), value: health.value?.service ?? "—", mono: true },
-                { label: t("Status"), value: health.value?.status ?? "—", mono: true },
-                { label: t("Release"), value: health.value?.release ?? "—", mono: true },
-                { label: t("Commit"), value: health.value?.commit ?? "—", mono: true },
-                { label: t("Execution plane"), value: plane.value || "—", mono: true },
-                { label: t("Store mode"), value: storeMode.value || "—", mono: true },
-                { label: t("Latest supported schema"), value: schemaVersion.value || "—", mono: true },
+                { label: t("Service"), value: ready.value?.service ?? "—", mono: true },
+                { label: t("Readiness status"), value: readinessStatus(ready.value, readyProbe.value?.status), mono: true },
+                { label: t("HTTP status"), value: readyProbe.value ? String(readyProbe.value.status) : "—", mono: true },
+                { label: t("Ready"), value: ready.value ? (ready.value.ready ? t("Yes") : t("No")) : "—" },
+                { label: t("Execution plane"), value: ready.value?.executionPlane || plane.value || "—", mono: true },
+                { label: t("Store mode"), value: ready.value?.store?.mode || ready.value?.storeMode || storeMode.value || "—", mono: true },
+                { label: t("Store engine"), value: ready.value?.store?.engine ?? "—", mono: true },
+                { label: t("Store supported"), value: ready.value?.store?.supported === undefined ? "—" : ready.value.store.supported ? t("Yes") : t("No") },
+                { label: t("Schema version"), value: String(ready.value?.store?.schemaVersion ?? ready.value?.schemaVersion ?? schemaVersion.value ?? "—"), mono: true },
+                { label: t("Latest schema version"), value: String(ready.value?.store?.latestSchemaVersion ?? ready.value?.latestSchemaVersion ?? "—"), mono: true },
+                { label: t("Provider auth required"), value: ready.value?.providerAuthRequired === true ? t("Yes") : ready.value?.providerAuthRequired === false ? t("No") : "—" },
+                { label: t("Catalog"), value: [ready.value?.catalog?.engine, ready.value?.catalog?.migrationModel].filter(Boolean).join(" · ") || "—", mono: true },
                 { label: t("Provider endpoints (first provider)"), value: latestEndpointCount.value !== null ? String(latestEndpointCount.value) : "—" },
+              ] as any}
+            />
+          </PgCard>
+          <PgCard title={t("Worker loops & queues")}>
+            <PgDescriptionList
+              columns={2}
+              items={[
+                ...readinessQueueRows(ready.value).map((row) => ({ label: t(row.key), value: String(row.value) })),
+                ...readinessLoopRows(ready.value).map((row) => ({
+                  label: t(row.key),
+                  value: `${row.enabled ? t("Enabled") : t("Disabled")} · ${formatLoopTick(row)}`,
+                })),
+                { label: t("Metric rail requests"), value: String(ready.value?.metrics?.railRequests ?? "—") },
+                { label: t("Metric socket resets"), value: String(ready.value?.metrics?.socketResets ?? "—") },
+                { label: t("SSE clients"), value: String(ready.value?.metrics?.sseClients ?? "—") },
               ] as any}
             />
           </PgCard>
@@ -224,7 +275,7 @@ const DiagnosticsPage = dc(() => {
               ] as any}
             />
             <PgAlert tone="info" density="compact">
-              {t("Queue counts are read from the portal deliveries endpoint (most recent 500). Worker scheduling is owned by the Fake Rails service.")}
+              {t("Queue counts are read from /ready and the portal deliveries endpoint (most recent 500). Worker scheduling is owned by the Fake Rails service.")}
             </PgAlert>
           </PgCard>
           <PgCard title={t("SDK scripts")} subtitle={t("Drop-in hosted checkout scripts served by the Fake Rails service.")}>

@@ -57,6 +57,16 @@ impl ImportMode {
     }
 }
 
+/// Explicit provider classification supplied beside an imported spec.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderClassification {
+    pub provider_source: String,
+    pub provider_environment: String,
+    pub provider_family: String,
+    pub provenance: String,
+}
+
 /// `MaterializeInput`.
 #[derive(Debug, Clone)]
 pub struct MaterializeInput {
@@ -68,6 +78,11 @@ pub struct MaterializeInput {
     pub actor_id: Uuid,
     /// Environment used to pick the base URL for the credential check.
     pub check_environment: Option<String>,
+    /// The integration's execution plane (`LIVE` or `SANDBOX`). Spec environments and auth
+    /// rows are filtered to this plane; a spec with no matching row is refused before any write.
+    pub execution_plane: String,
+    /// The provider classification validated against `pg_provider_policy` by the caller.
+    pub classification: ProviderClassification,
 }
 
 /// `MaterializeResult`.
@@ -85,6 +100,7 @@ pub struct MaterializeResult {
     pub credential_set_id: Option<Uuid>,
     pub counts: MaterializeCounts,
     pub verification: VerificationReport,
+    pub classification: ProviderClassification,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -133,6 +149,12 @@ pub enum ImportError {
     },
     /// `409 GATEWAY_CODE_TAKEN`.
     GatewayCodeTaken { gateway_id: Uuid, code: String },
+    /// `400 PROVIDER_ENVIRONMENT_MISMATCH`: the spec has no environment/auth row for the
+    /// integration's execution plane.
+    EnvironmentMismatch {
+        expected: String,
+        found: Vec<String>,
+    },
     /// `500` from the store.
     Store(StoreError),
 }
@@ -157,6 +179,12 @@ pub struct NewGateway {
     pub kind: String,
     pub verification_state: String,
     pub risk_class: String,
+    pub provider_family: String,
+    pub provider_source: String,
+    pub provider_environment: String,
+    pub provenance: String,
+    pub contract_version: Option<String>,
+    pub contract_hash: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1061,6 +1089,40 @@ pub async fn materialize_spec(
 
     // ---- 2. Bind the secrets with the Vault ---------------------------------
     let plan = plan_materialization(&spec, input.mode, &input.credentials_values, sealer);
+    let execution_plane = input.execution_plane.trim().to_ascii_uppercase();
+    if execution_plane != "LIVE" && execution_plane != "SANDBOX" {
+        return Err(ImportError::EnvironmentMismatch {
+            expected: execution_plane,
+            found: spec
+                .environments
+                .iter()
+                .map(|entry| entry.env.clone())
+                .collect(),
+        });
+    }
+    // Only the environment/auth rows of the current execution plane are written. A spec with
+    // both SANDBOX and LIVE blocks (the common provider-doc shape) imports the row matching the
+    // plane; a spec with no matching environment is refused before the transaction writes.
+    let plane_environments: Vec<&crate::schema::EnvironmentSpec> = spec
+        .environments
+        .iter()
+        .filter(|entry| entry.env.eq_ignore_ascii_case(&execution_plane))
+        .collect();
+    if plane_environments.is_empty() {
+        return Err(ImportError::EnvironmentMismatch {
+            expected: execution_plane,
+            found: spec
+                .environments
+                .iter()
+                .map(|entry| entry.env.clone())
+                .collect(),
+        });
+    }
+    let plane_auth: Vec<&crate::schema::AuthSpec> = spec
+        .auth
+        .iter()
+        .filter(|entry| entry.env.eq_ignore_ascii_case(&execution_plane))
+        .collect();
 
     // ---- 3. One atomic transaction (the store's) ----------------------------
     let gateway_id = match store.find_gateway_by_code(&spec.gateway.code).await? {
@@ -1074,6 +1136,7 @@ pub async fn materialize_spec(
             existing
         }
         None => {
+            let contract_version = spec.spec_version.clone();
             store
                 .create_gateway(&NewGateway {
                     code: spec.gateway.code.clone(),
@@ -1090,6 +1153,12 @@ pub async fn materialize_spec(
                     kind: spec.gateway.kind.clone(),
                     verification_state: "UNVERIFIED".to_owned(),
                     risk_class: spec.gateway.risk_class.clone(),
+                    provider_family: input.classification.provider_family.clone(),
+                    provider_source: input.classification.provider_source.clone(),
+                    provider_environment: input.classification.provider_environment.clone(),
+                    provenance: input.classification.provenance.clone(),
+                    contract_version: Some(contract_version),
+                    contract_hash: Some(plan.content_hash.clone()),
                 })
                 .await?
         }
@@ -1110,10 +1179,13 @@ pub async fn materialize_spec(
         .await?;
 
     for environment in &plan.environments {
+        if !environment.env.eq_ignore_ascii_case(&execution_plane) {
+            continue;
+        }
         store
             .create_environment(&NewEnvironment {
                 gateway_version_id: version_id,
-                env: environment.env.clone(),
+                env: execution_plane.clone(),
                 base_urls: environment.base_urls.clone(),
                 allowed_hosts: environment.allowed_hosts.clone(),
                 inbound_ip_allowlist: environment.inbound_ip_allowlist.clone(),
@@ -1124,10 +1196,13 @@ pub async fn materialize_spec(
     }
 
     for auth in &plan.auth {
+        if !auth.env.eq_ignore_ascii_case(&execution_plane) {
+            continue;
+        }
         store
             .create_auth(&NewAuth {
                 gateway_version_id: version_id,
-                env: auth.env.clone(),
+                env: execution_plane.clone(),
                 method: auth.method.clone(),
                 apply: auth.apply.clone(),
                 refresh_config: auth.refresh_config.clone(),
@@ -1354,12 +1429,14 @@ pub async fn materialize_spec(
 
     let mut credential_set_id = None;
     if !spec.required_credentials.is_empty() {
-        let environment = input
-            .check_environment
-            .as_deref()
-            .and_then(|env| spec.environments.iter().find(|entry| entry.env == env))
-            .or_else(|| spec.environments.first());
-        let env = environment.map_or_else(|| "SANDBOX".to_owned(), |entry| entry.env.clone());
+        // The credential set belongs to the integration's execution plane. `check_environment`
+        // is only honoured when it names that same plane.
+        let env = match input.check_environment.as_deref() {
+            Some(requested) if requested.eq_ignore_ascii_case(&execution_plane) => {
+                execution_plane.clone()
+            }
+            _ => execution_plane.clone(),
+        };
         credential_set_id = Some(
             store
                 .upsert_credential_set(&NewCredentialSet {
@@ -1388,8 +1465,8 @@ pub async fn materialize_spec(
     }
 
     let counts = MaterializeCounts {
-        environments: spec.environments.len(),
-        auth: spec.auth.len(),
+        environments: plane_environments.len(),
+        auth: plane_auth.len(),
         crypto_profiles: spec.crypto_profiles.len(),
         flows: spec.flows.len(),
         steps: spec.flows.iter().map(|flow| flow.steps.len()).sum(),
@@ -1411,6 +1488,7 @@ pub async fn materialize_spec(
         credential_set_id,
         counts,
         verification,
+        classification: input.classification.clone(),
     })
 }
 

@@ -13,6 +13,10 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+const PROVIDER_SOURCES: [&str; 2] = ["EMULATED_FAKE_RAILS", "OFFICIAL_PROVIDER"];
+const PROVIDER_ENVIRONMENTS: [&str; 3] = ["EMULATOR", "SANDBOX", "PRODUCTION"];
+const PROVIDER_PROVENANCES: [&str; 4] = ["MANUAL", "PROVIDER_IMPORT", "EMULATOR_FIXTURE", "SEED"];
+
 use crate::schema::{
     SPEC_AMOUNT_FORMATS, SPEC_AMOUNT_ROUNDING, SPEC_AUTH_APPLY, SPEC_AUTH_METHODS,
     SPEC_BODY_FORMATS, SPEC_CANONICALIZATION_MODES, SPEC_CANONICAL_STATUSES, SPEC_CHANNEL_TYPES,
@@ -106,6 +110,15 @@ fn vocabulary() -> Map<String, Value> {
     map.insert("auth_apply".to_owned(), array(&SPEC_AUTH_APPLY));
     map.insert("gateway_kinds".to_owned(), array(&SPEC_GATEWAY_KINDS));
     map.insert("environments".to_owned(), array(&SPEC_ENVIRONMENTS));
+    map.insert("provider_sources".to_owned(), array(&PROVIDER_SOURCES));
+    map.insert(
+        "provider_environments".to_owned(),
+        array(&PROVIDER_ENVIRONMENTS),
+    );
+    map.insert(
+        "provider_provenances".to_owned(),
+        array(&PROVIDER_PROVENANCES),
+    );
     map.insert("flow_phases".to_owned(), array(&SPEC_FLOW_PHASES));
     map.insert("step_types".to_owned(), array(&SPEC_STEP_TYPES));
     map.insert("step_methods".to_owned(), array(&SPEC_STEP_METHODS));

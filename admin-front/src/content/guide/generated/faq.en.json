@@ -447,6 +447,6 @@
     "id": "q-075",
     "article": "b01-08",
     "question": "What is a testing server?",
-    "answer": "A non-production deployment marked `deployment.testing_server` (`TESTING_SERVER=true`) with a signed Ed25519 attestation verified by the core at boot. It may integrate emulated providers on its Live plane through the normal path; official sandbox APIs on Live require `ALLOW_OFFICIAL_SANDBOX_ON_LIVE=true`. Production refuses the designation with `TESTING_SERVER_PRODUCTION_FORBIDDEN`."
+    "answer": "A non-production deployment marked `deployment.testing_server` (`TESTING_SERVER=true`) with a deploy-signed Ed25519 attestation bound to `TESTING_SERVER_CONFIG_FINGERPRINT`, deployment name, environment and expiry; core re-verifies it at boot and on health checks (optional rotation keyring `TESTING_SERVER_ATTESTATION_PUBKEYS` / key-id allowlist `TESTING_SERVER_ATTESTATION_KEY_IDS`). It may integrate emulated providers on its Live plane through the normal path; official sandbox APIs on Live require `ALLOW_OFFICIAL_SANDBOX_ON_LIVE=true`. Production refuses the designation with `TESTING_SERVER_PRODUCTION_FORBIDDEN`."
   }
 ]

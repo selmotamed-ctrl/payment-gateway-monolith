@@ -112,7 +112,7 @@ The list is the deploy engine's health contract (see `deploy.health`); it is dat
 
 ### 3.6 Release diff and handoff
 
-A release embeds `deploy-plan.json` (schema 1) next to `manifest.json`. `pgctl deploy` loads the previous release's sidecar, compares the two plans and the binary hashes (`diff::plan_diff_with_artifacts`) and classifies every service into `Handoff` (stateless Rust service that can start `@next` beside the current one), `Restart`, `Reload` or `Nothing`. `pg-deploy-plan::systemd::supports_handoff` excludes the stateful daemons (Fake Rails SQLite, backup, object storage), which take a plain restart.
+A release embeds `deploy-plan.json` (schema 1) next to `manifest.json`. `pgctl deploy` loads the previous release's sidecar, compares the two plans and the binary hashes (`diff::plan_diff_with_artifacts`) and classifies every service into `Handoff` (stateless Rust service that can start `@next` beside the current one), `Restart`, `Reload` or `Nothing`. `pg-deploy-plan::systemd::supports_handoff` excludes the stateful daemons (Fake Rails PostgreSQL store, backup, object storage), which take a plain restart.
 
 `systemd::binary_for` maps a planned service to its release binary (`core-rs`, `admin-edge`, `merchant-edge`, `checkout-edge`, `fake-rails-rs`, `backup-daemon-rs`, `object-storage-daemon-rs`); `pgctl` and `wal-fetch` ship in the same archive but are not service units. Provisioner-managed services (PostgreSQL, PgBouncer, Redis, Nginx, Prometheus/Alertmanager/Grafana/exporters) have no release binary; `is_provisioner_managed` keeps them out of the release archive's `bin/` and out of `pgctl deploy --execute`.
 

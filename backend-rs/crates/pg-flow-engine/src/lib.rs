@@ -61,6 +61,7 @@ pub mod error;
 pub mod finalize;
 pub mod jsregex;
 pub mod materialize;
+pub mod policy;
 pub mod ports;
 pub mod schema;
 pub mod selector;
@@ -93,6 +94,10 @@ pub use materialize::{
     SpecDiagnostic, SpecValidation, StoredAssertion, StoredBranch, StoredCompute, StoredFlow,
     StoredFlowStep, StoredIdempotency, StoredRender, StoredStatusRule, StoredStepOutput,
     StoredStepParameter, StoredWait,
+};
+pub use policy::{
+    expected_endpoint_class, is_metadata_destination, is_private_or_local_host, normalize_host,
+    resolve_outbound_target, validate_policy_host, OutboundPolicyOptions, ResolvedOutboundPolicy,
 };
 pub use ports::{
     confirmation_scenario, Attempt, AttemptPatch, AttemptTransitionEvent, CallbackInbox,

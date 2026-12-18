@@ -84,3 +84,5 @@
 | `20261216090000_gateway_suspension_and_health` | 129 | pgw:no-transaction |
 | `20261217090000_provider_identity_and_plane_policy` | 572 | Provider identity, execution-plane hardening and provider policy enforcement (schema 51). |
 | `20261217091000_provider_identity_indexes` | 13 | pgw:no-transaction |
+| `20261217120000_object_storage_plane_isolation` | 379 | pgw:no-transaction |
+| `20261217130000_crypto_profile_tolerance_seconds` | 26 | Persist the crypto-profile tolerance (schema 53). |

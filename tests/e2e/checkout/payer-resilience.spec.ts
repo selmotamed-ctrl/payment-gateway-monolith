@@ -113,6 +113,7 @@ test("Try Another Method resets a cancelled attempt to a clean form and normaliz
     await useLocale(page, "en");
     await page.goto("/pay/test-key");
     await expect(page.getByText("Choose Payment Method")).toBeVisible();
+    await page.getByRole("radio", { name: /Edfali/ }).click();
 
     const phone = page.getByRole("textbox", { name: "Mobile Number" });
     await phone.fill("00218912345678");

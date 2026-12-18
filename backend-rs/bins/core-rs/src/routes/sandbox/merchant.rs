@@ -179,6 +179,44 @@ pub fn routes() -> Vec<MountedRoute> {
 // Shared merchant-scoped helpers
 // ---------------------------------------------------------------------------------------------
 
+fn provider_badge_key(source: &str, environment: &str) -> &'static str {
+    match (source, environment) {
+        ("EMULATED_FAKE_RAILS", "EMULATOR") => "emulated",
+        ("OFFICIAL_PROVIDER", "SANDBOX") => "official-sandbox",
+        ("OFFICIAL_PROVIDER", "PRODUCTION") => "official-live",
+        _ => "unclassified",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn attempt_provider_identity(
+    source: &str,
+    environment: &str,
+    execution_plane: &str,
+    family: Option<&str>,
+    gateway_code: Option<&str>,
+    gateway_name: Option<&str>,
+) -> Value {
+    let family = family
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or(gateway_name)
+        .or(gateway_code)
+        .unwrap_or(source)
+        .to_owned();
+    json!({
+        "family": family,
+        "displayNameEn": family,
+        "displayNameAr": family,
+        "providerSource": source,
+        "providerEnvironment": environment,
+        "executionPlane": execution_plane,
+        "badgeKey": provider_badge_key(source, environment),
+        "gatewayCode": gateway_code,
+        "gatewayName": gateway_name,
+    })
+}
+
 /// The `:segment` at `index` of the request path (0 is the empty string before the leading `/`).
 fn path_segment(request: &HttpRequest, index: usize) -> String {
     request
@@ -1088,7 +1126,9 @@ async fn load_payment_detail(
         .unwrap_or(Value::Null);
 
     let gateway = sqlx::query(
-        "SELECT gv.version_number, g.code, g.name
+        "SELECT gv.version_number, g.code, g.name, g.provider_family,
+                g.provider_source::text AS provider_source,
+                g.provider_environment::text AS provider_environment
            FROM gateway_versions gv JOIN gateways g ON g.id = gv.gateway_id
           WHERE gv.id = $1",
     )
@@ -1108,6 +1148,9 @@ async fn load_payment_detail(
             json!({
                 "code": row.get::<String, _>("code"),
                 "name": row.get::<String, _>("name"),
+                "providerFamily": row.get::<Option<String>, _>("provider_family"),
+                "providerSource": row.get::<String, _>("provider_source"),
+                "providerEnvironment": row.get::<String, _>("provider_environment"),
             }),
         ),
         None => (Value::Null, Value::Null),
@@ -1202,7 +1245,28 @@ async fn load_payment_detail(
     };
 
     // `{...attempt, …}`: include keys follow the scalars in the include order.
+    let attempt_provider_source: Option<String> = attempt
+        .try_get::<Option<String>, _>("provider_source")
+        .map_err(support::sqlx_error)?;
+    let attempt_provider_environment: Option<String> = attempt
+        .try_get::<Option<String>, _>("provider_environment")
+        .map_err(support::sqlx_error)?;
+    let attempt_provider_identity = match (
+        attempt_provider_source.as_deref(),
+        attempt_provider_environment.as_deref(),
+    ) {
+        (Some(source), Some(environment)) => attempt_provider_identity(
+            source,
+            environment,
+            state.config.execution_plane.as_str(),
+            gateway_json.get("providerFamily").and_then(Value::as_str),
+            gateway_json.get("code").and_then(Value::as_str),
+            gateway_json.get("name").and_then(Value::as_str),
+        ),
+        _ => Value::Null,
+    };
     if let Value::Object(map) = &mut attempt_json {
+        map.insert("providerIdentity".to_owned(), attempt_provider_identity);
         map.insert("link".to_owned(), link_json.clone());
         map.insert("application".to_owned(), application_json.clone());
         map.insert("rail".to_owned(), rail_json.clone());
@@ -1448,10 +1512,16 @@ async fn load_studio_overview(
     .fetch_one(pool)
     .await
     .map_err(support::sqlx_error)?;
-    let accounts = ControlClient::from_env()
+    let (fake_rails, accounts) = match ControlClient::from_env()
         .accounts(&[("merchantId", merchant_id.to_string())])
         .await
-        .unwrap_or_default();
+    {
+        Ok(accounts) => (json!({ "ok": true, "accounts": accounts.len() }), accounts),
+        Err(error) => (
+            json!({ "ok": false, "message": error.message }),
+            Vec::<Value>::new(),
+        ),
+    };
     let rails: i64 = sqlx::query_scalar("SELECT count(*) FROM rails")
         .fetch_one(pool)
         .await
@@ -1474,6 +1544,8 @@ async fn load_studio_overview(
     let recent = sqlx::query(
         "SELECT pa.id, pa.reference, pa.status::text AS status, pa.currency,
                 pa.total_charged_amount, pa.net_merchant_amount, pa.created_at,
+                pa.provider_source::text AS provider_source,
+                pa.provider_environment::text AS provider_environment,
                 r.code AS rail_code, l.key AS link_key
            FROM payment_attempts pa
            JOIN rails r ON r.id = pa.rail_id
@@ -1497,6 +1569,8 @@ async fn load_studio_overview(
                 "amount": money(row.try_get("total_charged_amount").map_err(support::sqlx_error)?),
                 "net": money(row.try_get("net_merchant_amount").map_err(support::sqlx_error)?),
                 "railCode": row.try_get::<String, _>("rail_code").map_err(support::sqlx_error)?,
+                "providerSource": row.try_get::<String, _>("provider_source").map_err(support::sqlx_error)?,
+                "providerEnvironment": row.try_get::<String, _>("provider_environment").map_err(support::sqlx_error)?,
                 "linkKey": row.try_get::<String, _>("link_key").map_err(support::sqlx_error)?,
                 "createdAt": iso_timestamp(row.try_get("created_at").map_err(support::sqlx_error)?),
             }))
@@ -1581,7 +1655,7 @@ async fn load_studio_overview(
         "merchantId": merchant_id,
         "merchantName": envelope.trade_name,
         "payoutBankDetails": envelope.payout_bank_details,
-        "fakeRails": { "ok": true, "accounts": accounts.len() },
+        "fakeRails": fake_rails,
         "reference": {
             "rails": rails,
             "gateways": gateways,
@@ -2883,6 +2957,8 @@ async fn load_studio_payments(
         .with_equals("railId", "railId")
         .with_equals("applicationId", "applicationId")
         .with_equals("linkId", "linkId")
+        .with_equals("providerSource", "providerSource")
+        .with_equals("providerEnvironment", "providerEnvironment")
         .with_range(RangeFilter::new("amount", "amount", RangeKind::Decimal))
         .with_range(RangeFilter::new(
             "commission",
@@ -2905,6 +2981,16 @@ async fn load_studio_payments(
         .with("railId", "pa.rail_id", ColumnKind::Uuid)
         .with("applicationId", "pa.application_id", ColumnKind::Uuid)
         .with("linkId", "pa.link_id", ColumnKind::Uuid)
+        .with(
+            "providerSource",
+            "pa.provider_source::text",
+            ColumnKind::Text,
+        )
+        .with(
+            "providerEnvironment",
+            "pa.provider_environment::text",
+            ColumnKind::Text,
+        )
         .with("amount", "pa.total_charged_amount", ColumnKind::Decimal)
         .with(
             "commission",
@@ -2941,6 +3027,9 @@ async fn load_studio_payments(
             "COALESCE(NULLIF(r.name_en, ''), r.name_ar, '') AS rail_name",
             "g.code AS gateway_code",
             "g.name AS gateway_name",
+            "g.provider_family AS gateway_provider_family",
+            "pa.provider_source::text AS provider_source",
+            "pa.provider_environment::text AS provider_environment",
             "pa.application_id",
             "a.name AS application_name",
             "pa.link_id",
@@ -3009,6 +3098,27 @@ async fn load_studio_payments(
     let mut out = Vec::with_capacity(rows.len());
     for row in &rows {
         let id: Uuid = row.try_get("id").map_err(support::sqlx_error)?;
+        let provider_source: String = row
+            .try_get("provider_source")
+            .map_err(support::sqlx_error)?;
+        let provider_environment: String = row
+            .try_get("provider_environment")
+            .map_err(support::sqlx_error)?;
+        let provider_family: Option<String> = row
+            .try_get("gateway_provider_family")
+            .map_err(support::sqlx_error)?;
+        let provider_gateway_code: String =
+            row.try_get("gateway_code").map_err(support::sqlx_error)?;
+        let provider_gateway_name: String =
+            row.try_get("gateway_name").map_err(support::sqlx_error)?;
+        let provider_identity = attempt_provider_identity(
+            &provider_source,
+            &provider_environment,
+            state.config.execution_plane.as_str(),
+            provider_family.as_deref(),
+            Some(&provider_gateway_code),
+            Some(&provider_gateway_name),
+        );
         out.push(json!({
             "id": id,
             "reference": row.try_get::<String, _>("reference").map_err(support::sqlx_error)?,
@@ -3025,6 +3135,9 @@ async fn load_studio_payments(
             "railName": row.try_get::<String, _>("rail_name").map_err(support::sqlx_error)?,
             "gatewayCode": row.try_get::<String, _>("gateway_code").map_err(support::sqlx_error)?,
             "gatewayName": row.try_get::<String, _>("gateway_name").map_err(support::sqlx_error)?,
+            "providerSource": provider_source,
+            "providerEnvironment": provider_environment,
+            "providerIdentity": provider_identity,
             "applicationId": row.try_get::<Uuid, _>("application_id").map_err(support::sqlx_error)?,
             "applicationName": row.try_get::<String, _>("application_name").map_err(support::sqlx_error)?,
             "linkId": row.try_get::<Uuid, _>("link_id").map_err(support::sqlx_error)?,

@@ -120,10 +120,20 @@ export const WebhookDialog = dc(
               <PgButton variant="outlined" disabled={busy.value} onClick={close}>
                 {t("Cancel")}
               </PgButton>
-              <PgButton variant="outlined-warning" disabled={busy.value} onClick={() => void dispute()}>
+              <PgButton
+                variant="outlined-warning"
+                disabled={!props.transactionId || busy.value}
+                loading={busy.value}
+                onClick={() => void dispute()}
+              >
                 {t("Open dispute webhook")}
               </PgButton>
-              <PgButton variant="primary" loading={busy.value} onClick={() => void fire()}>
+              <PgButton
+                variant="primary"
+                disabled={!props.transactionId || busy.value}
+                loading={busy.value}
+                onClick={() => void fire()}
+              >
                 {t("Fire webhook")}
               </PgButton>
             </>
@@ -131,6 +141,13 @@ export const WebhookDialog = dc(
         }}
       >
         <div class="fr-field-grid">
+          {!props.transactionId ? (
+            <div class="fr-page-section" style={{ gridColumn: "1 / -1" }}>
+              <PgAlert tone="warning" density="compact">
+                {t("Select a transaction before composing a webhook.")}
+              </PgAlert>
+            </div>
+          ) : null}
           <div class="pg-field-wrapper">
             <label>{t("Event")}</label>
             <PgAutocomplete aria-label={t("Event")}

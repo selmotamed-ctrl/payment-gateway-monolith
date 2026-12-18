@@ -19,6 +19,8 @@ export interface SandboxCheckoutInspectorProps {
   phase: string;
   providerSource?: string;
   providerEnvironment?: string;
+  providerFamily?: string;
+  gatewayCode?: string | null;
   executionPlane?: string;
   onAutoFillAccount: (account: SandboxAccountItem) => void;
   onAutoConfirmOtp: (otp: string) => void;
@@ -185,10 +187,14 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
       error.value = t("Select a rail first");
       return;
     }
+    const gatewayCode = filteredAccounts.value[0]?.gatewayCode ?? props.gatewayCode ?? "";
+    if (!gatewayCode) {
+      error.value = t("Select a rail first");
+      return;
+    }
     creating.value = true;
     error.value = null;
     try {
-      const gatewayCode = filteredAccounts.value[0]?.gatewayCode ?? rail;
       await api.post(urlsMap.sandboxAccounts(props.linkKey), {
         railCode: rail,
         gatewayCode,
@@ -237,7 +243,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
   return () => (
     <SurfaceCard
       class="mt-4"
-      style={{ border: "2px solid #f59e0b", background: "rgba(245, 158, 11, 0.04)" }}
+      style={{ border: "2px solid var(--pg-status-warning-border)", background: "var(--pg-status-warning-bg)" }}
     >
       <div class="d-flex justify-space-between align-center pa-3 flex-wrap ga-2">
         <div class="d-flex align-center ga-2 flex-wrap">
@@ -254,7 +260,10 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
               size="sm"
             />
           ) : null}
-          <strong class="text-body-2">{t("Fake Rails Secret & Account Balance Inspector")}</strong>
+          <strong class="text-body-2">
+            {props.providerFamily ? `${props.providerFamily} — ` : ""}
+            {t("Fake Rails Secret & Account Balance Inspector")}
+          </strong>
         </div>
         <div class="d-flex ga-2">
           <PgButton
@@ -338,7 +347,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
               {activeSecrets.value?.boundAccountIdentifier ? (
                 <div
                   class="d-flex justify-space-between align-center flex-wrap text-body-2 pa-2 rounded ga-2"
-                  style={{ background: "rgba(0,0,0,0.04)" }}
+                  style={{ background: "var(--pg-bg-surface-subtle)" }}
                 >
                   <span>
                     {t("Payer account")}: <MonoRef value={activeSecrets.value.boundAccountIdentifier} />
@@ -449,7 +458,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
                 </PgButton>
               </div>
               {createOpen.value ? (
-                <div class="d-flex flex-column ga-2 pa-2 rounded" style={{ border: "1px dashed rgba(128,128,128,0.4)" }}>
+                <div class="d-flex flex-column ga-2 pa-2 rounded" style={{ border: "1px dashed var(--pg-border-default)" }}>
                   <div class="d-flex ga-2 flex-wrap">
                     <PgAutocomplete
                       density="compact"
@@ -480,7 +489,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
                   class={`d-flex flex-wrap justify-space-between align-center pa-2 rounded ga-2 ${
                     selectedAccountId.value === account.id ? "border" : ""
                   }`}
-                  style={{ border: "1px solid rgba(128,128,128,0.25)" }}
+                  style={{ border: "1px solid var(--pg-border-subtle)" }}
                 >
                   <div>
                     <div class="d-flex align-center ga-2 flex-wrap">
@@ -582,7 +591,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
               ))}
 
               {movementsFor.value ? (
-                <div class="pa-2 rounded" style={{ border: "1px solid rgba(128,128,128,0.25)" }}>
+                <div class="pa-2 rounded" style={{ border: "1px solid var(--pg-border-subtle)" }}>
                   <div class="text-caption font-weight-medium mb-1">{t("Account movements")}</div>
                   {movements.value.length === 0 ? (
                     <div class="text-caption text-medium-emphasis">{t("No movements yet.")}</div>

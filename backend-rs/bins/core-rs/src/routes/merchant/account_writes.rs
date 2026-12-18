@@ -70,8 +70,6 @@
 #![forbid(unsafe_code)]
 
 use std::net::IpAddr;
-use std::sync::Arc;
-use std::time::Duration;
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use ntex::http::header::CONTENT_TYPE;
@@ -87,15 +85,15 @@ use pg_domain_auth::authorities::{
     normalize_token_scopes,
 };
 use pg_domain_auth::Principal;
-use pg_egress::{
-    EgressClient, EgressConfig, EgressPolicy, GatewayAuthConfig, GatewayCredentials, HostAllowlist,
-    SystemResolver, TokenKey,
-};
-use pg_flow_engine::adapters::BoundEgress;
+use pg_flow_engine::ports::{Attempt as FlowAttempt, Environment as FlowEnvironment};
 use pg_flow_engine::{
-    EgressPort, EgressRequest, HttpMethod, RetryPolicy as FlowRetryPolicy,
+    CredentialResolver, EgressPort, EgressRequest, HttpMethod, RetryPolicy as FlowRetryPolicy,
     SideEffect as FlowSideEffect,
 };
+use pg_provider_policy::{
+    evaluate_outbound_target, PolicyContext, ProviderEnvironment, ProviderSource,
+};
+use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use uuid::Uuid;
@@ -2370,158 +2368,62 @@ fn base_url_of(base_urls: &Value) -> Option<String> {
         .find_map(|value| value.as_str().map(str::to_owned))
 }
 
-/// A decrypted credential value. Never logged.
-struct PlainCredential {
-    key: String,
-    value: String,
-}
-
-/// `resolveCredentialValues`: ordered key/value pairs, secret entries opened with the vault.
-fn plain_entries(entries: &Value) -> Result<Vec<PlainCredential>, String> {
-    let Some(items) = entries.as_array() else {
-        return Ok(Vec::new());
-    };
-    let vault = vault();
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let Some(entry) = item.as_object() else {
-            continue;
-        };
-        let (Some(key), Some(value)) = (
-            entry.get("key").and_then(Value::as_str),
-            entry.get("value").and_then(Value::as_str),
-        ) else {
-            continue;
-        };
-        let is_secret = entry
-            .get("isSecret")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if is_secret {
-            let plain = vault
-                .decrypt_secret(value)
-                .map_err(|error| error.to_string())?;
-            out.push(PlainCredential {
-                key: key.to_owned(),
-                value: plain,
-            });
-        } else {
-            out.push(PlainCredential {
-                key: key.to_owned(),
-                value: value.to_owned(),
-            });
-        }
-    }
-    Ok(out)
-}
-
-/// `{ method, apply, ...refreshConfigJson }` (`loadConsumerConfig`).
-fn gateway_auth_config(
-    method: &str,
-    apply: &str,
-    refresh: &Value,
-) -> Result<GatewayAuthConfig, String> {
-    let mut map = Map::new();
-    map.insert("method".to_owned(), Value::String(method.to_owned()));
-    map.insert("apply".to_owned(), Value::String(apply.to_owned()));
-    if let Value::Object(refresh) = refresh {
-        for (key, value) in refresh {
-            map.insert(key.clone(), value.clone());
-        }
-    }
-    GatewayAuthConfig::from_json(&Value::Object(map)).map_err(|error| error.to_string())
-}
-
-/// The pinned configuration of one gateway call (`loadConsumerConfig`).
-struct LoadedConsumer {
-    auth: GatewayAuthConfig,
-    credentials: GatewayCredentials,
-    allowed_hosts: Vec<String>,
-    base_url: Option<String>,
-    timeout_ms: u64,
-}
-
-/// Resolve the pinned gateway version, auth recipe, environment, allowed hosts and decrypted
-/// credential values. An `Err` string is the TS `loadConsumerConfig` throw that the probe records
-/// as the FAILING reason.
-async fn load_consumer(
-    state: &AppState,
-    credential_set_id: Uuid,
+/// A synthetic attempt for the credential probe. `PgEgressAdapter::bind` reads only the attempt
+/// id, pinned gateway version, credential set and environment, exactly like the worker credential
+/// check (`CredentialCheckService`).
+fn credential_check_attempt(
     gateway_id: Uuid,
+    credential_set_id: Uuid,
     version_id: Uuid,
     env: &str,
-) -> Result<Result<LoadedConsumer, String>, ApiError> {
-    let credential_set =
-        sqlx::query("SELECT entries_ciphertext FROM credential_sets WHERE id = $1")
-            .bind(credential_set_id)
-            .fetch_optional(&state.pools.main)
-            .await
-            .map_err(database_error)?;
-    let Some(credential_set) = credential_set else {
-        return Ok(Err(format!(
-            "Credential set '{credential_set_id}' does not exist"
-        )));
-    };
-    let entries: Value = credential_set
-        .try_get("entries_ciphertext")
-        .unwrap_or(Value::Null);
+) -> Result<FlowAttempt, String> {
+    let env = FlowEnvironment::parse(env)
+        .ok_or_else(|| format!("The credential set has an unknown environment '{env}'"))?;
+    let mut attempt = FlowAttempt::new(
+        format!("credential-check:{credential_set_id}"),
+        format!("CREDENTIAL-CHECK:{credential_set_id}"),
+        Decimal::ZERO,
+        "LYD",
+    );
+    attempt.gateway_id = Some(gateway_id.to_string());
+    attempt.gateway_version_id = Some(version_id.to_string());
+    attempt.credential_set_id = Some(credential_set_id.to_string());
+    attempt.env = env;
+    Ok(attempt)
+}
 
-    let version = sqlx::query("SELECT gateway_id FROM gateway_versions WHERE id = $1")
-        .bind(version_id)
-        .fetch_optional(&state.pools.main)
-        .await
-        .map_err(database_error)?;
-    let Some(version) = version else {
-        return Ok(Err(format!(
-            "Gateway version '{version_id}' does not exist"
-        )));
-    };
-    let version_gateway: Uuid = version.get("gateway_id");
-    if version_gateway != gateway_id {
-        return Ok(Err(format!(
-            "Credential set '{credential_set_id}' does not belong to gateway '{version_gateway}'"
-        )));
-    }
+/// Evaluate the shared provider-policy matrix and destination rules for a credential probe.
+/// Unknown classifications, forbidden deployment/plane combinations and targets outside the
+/// effective provider allowlist all fail closed before any packet is sent.
+fn evaluate_credential_destination_policy(
+    context: &PolicyContext,
+    provider_source: &str,
+    provider_environment: &str,
+    base_url: &str,
+) -> Result<(), String> {
+    let source = ProviderSource::parse(provider_source)
+        .ok_or_else(|| "The gateway has no valid provider source classification".to_owned())?;
+    let environment = ProviderEnvironment::parse(provider_environment)
+        .ok_or_else(|| "The gateway has no valid provider environment classification".to_owned())?;
+    let parsed =
+        url::Url::parse(base_url).map_err(|_| "The gateway base URL is invalid".to_owned())?;
+    let host = parsed
+        .host_str()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "The gateway base URL has no host".to_owned())?;
+    let endpoint_class = pg_flow_engine::expected_endpoint_class(source, environment);
+    evaluate_outbound_target(context, source, environment, endpoint_class, host)
+        .map(|_| ())
+        .map_err(|denial| denial.message)
+}
 
-    let auth_row = sqlx::query(
-        "SELECT method::text AS method, auth_apply::text AS auth_apply, refresh_config_json \
-           FROM gateway_auth WHERE gateway_version_id = $1 AND env = $2 \
-           ORDER BY created_at ASC, id ASC LIMIT 1",
-    )
-    .bind(version_id)
-    .bind(env)
-    .fetch_optional(&state.pools.main)
-    .await
-    .map_err(database_error)?;
-    let auth_row = match auth_row {
-        Some(row) => Some(row),
-        None => sqlx::query(
-            "SELECT method::text AS method, auth_apply::text AS auth_apply, refresh_config_json \
-               FROM gateway_auth WHERE gateway_version_id = $1 \
-               ORDER BY created_at ASC, id ASC LIMIT 1",
-        )
-        .bind(version_id)
-        .fetch_optional(&state.pools.main)
-        .await
-        .map_err(database_error)?,
-    };
-    let (method, apply, refresh) = match &auth_row {
-        Some(row) => (
-            row.get::<String, _>("method"),
-            row.get::<String, _>("auth_apply"),
-            row.try_get::<Value, _>("refresh_config_json")
-                .unwrap_or(Value::Null),
-        ),
-        // `loadConsumerConfig` defaults an absent recipe to API_KEY/HEADER.
-        None => ("API_KEY".to_owned(), "HEADER".to_owned(), Value::Null),
-    };
-    let auth = match gateway_auth_config(&method, &apply, &refresh) {
-        Ok(auth) => auth,
-        Err(reason) => return Ok(Err(reason)),
-    };
-
-    let environment = sqlx::query(
-        "SELECT base_urls, allowed_hosts FROM gateway_environments \
+async fn credential_base_url(
+    state: &AppState,
+    version_id: Uuid,
+    env: &str,
+) -> Result<Option<String>, ApiError> {
+    let row = sqlx::query(
+        "SELECT base_urls FROM gateway_environments \
           WHERE gateway_version_id = $1 AND env::text = $2 \
           ORDER BY created_at ASC, id ASC LIMIT 1",
     )
@@ -2530,103 +2432,18 @@ async fn load_consumer(
     .fetch_optional(&state.pools.main)
     .await
     .map_err(database_error)?;
-    let (base_url, allowed_hosts) = match environment {
-        Some(row) => {
-            let base_urls: Value = row.try_get("base_urls").unwrap_or(Value::Null);
-            let allowed: Value = row.try_get("allowed_hosts").unwrap_or(Value::Null);
-            (
-                base_url_of(&base_urls),
-                allowed
-                    .as_array()
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|item| item.as_str().map(str::to_owned))
-                            .collect::<Vec<String>>()
-                    })
-                    .unwrap_or_default(),
-            )
-        }
-        None => (None, Vec::new()),
-    };
-
-    let decrypted = match plain_entries(&entries) {
-        Ok(values) => values,
-        Err(reason) => return Ok(Err(reason)),
-    };
-    let credentials = GatewayCredentials::from_pairs(
-        decrypted
-            .iter()
-            .map(|entry| (entry.key.as_str(), entry.value.as_str())),
-    );
-
-    let settings =
-        sqlx::query("SELECT timeout_ms FROM gateway_settings WHERE gateway_version_id = $1")
-            .bind(version_id)
-            .fetch_optional(&state.pools.main)
-            .await
-            .map_err(database_error)?;
-    let timeout_ms = settings
-        .and_then(|row| row.try_get::<i32, _>("timeout_ms").ok())
-        .and_then(|value| u64::try_from(value).ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(15_000);
-
-    Ok(Ok(LoadedConsumer {
-        auth,
-        credentials,
-        allowed_hosts,
-        base_url,
-        timeout_ms,
-    }))
+    Ok(row
+        .and_then(|row| row.try_get::<Value, _>("base_urls").ok())
+        .and_then(|value| base_url_of(&value)))
 }
 
-/// `isFakeRailsHostAllowed`: `ALLOW_FAKE_RAILS_HOSTS`, the deployment host list AND the gateway's
-/// own `allowed_hosts` must all name the host.
-fn fake_rails_target(host: &str, allowed_hosts: &[String]) -> bool {
-    if !env_bool("ALLOW_FAKE_RAILS_HOSTS", false) {
-        return false;
-    }
-    let normalized = pg_egress::normalize_host(host);
-    let configured = env_text("FAKE_RAILS_ALLOWED_HOSTS").unwrap_or_default();
-    let listed = configured.split(',').any(|entry| {
-        let entry = entry.trim().to_ascii_lowercase();
-        !entry.is_empty() && entry == normalized
-    });
-    listed
-        && allowed_hosts
-            .iter()
-            .any(|entry| pg_egress::normalize_host(entry) == normalized)
-}
-
-fn probe_policy(base_url: &str, allowed_hosts: &[String]) -> EgressPolicy {
-    let hosts: Vec<&str> = allowed_hosts.iter().map(String::as_str).collect();
-    let mut allowlist = HostAllowlist::new(&hosts);
-    if env_bool("ALLOW_EMPTY_OUTBOUND_HOST_ALLOWLIST", false) {
-        allowlist = allowlist.with_allow_any();
-    }
-    let mut policy = EgressPolicy::new(allowlist);
-    let target = url::Url::parse(base_url).ok().and_then(|parsed| {
-        parsed
-            .host_str()
-            .map(|host| (host.to_owned(), parsed.port()))
-    });
-    let Some((host, port)) = target else {
-        return policy;
-    };
-    if !fake_rails_target(&host, allowed_hosts) {
-        return policy;
-    }
-    policy.allow_insecure_http = true;
-    policy.allow_private_hosts = true;
-    if let Some(port) = port.filter(|port| *port != 80 && *port != 443) {
-        policy.extra_ports.push(port);
-    }
-    policy
-}
-
-/// `CredentialCheckService.verify` (`platform.ts:512-773`): PROBE through `pg-egress` and persist
-/// the verdict.
+/// `CredentialCheckService.verify` (`platform.ts:512-773`): PROBE through the shared
+/// `pg-flow-engine` bound egress (`state.checkout.egress`, same provider policy, transport, mTLS,
+/// token cache and Vault credential decryption as the payment path) and persist the verdict.
+///
+/// The legacy Fake Rails / empty outbound allowlist environment bypasses are gone; the persisted
+/// gateway classification and the shared `PolicyContext` decide whether the target is allowed
+/// (including the attested testing-server Live emulator policy).
 async fn verify_credential_set(
     state: &AppState,
     credential_set_id: Uuid,
@@ -2650,51 +2467,73 @@ async fn verify_credential_set(
         return Ok(check);
     };
 
-    let loaded = match load_consumer(state, credential_set_id, gateway_id, version_id, &env).await?
-    {
-        Ok(loaded) => loaded,
+    let classification = sqlx::query(
+        "SELECT g.provider_source::text AS provider_source,
+                g.provider_environment::text AS provider_environment
+           FROM gateway_versions v JOIN gateways g ON g.id = v.gateway_id
+          WHERE v.id = $1 AND g.id = $2",
+    )
+    .bind(version_id)
+    .bind(gateway_id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(database_error)?;
+    let Some(classification) = classification else {
+        let check = CredentialCheck::failing(format!(
+            "The gateway version '{version_id}' does not belong to the credential set's gateway"
+        ));
+        record_credential_check(state, credential_set_id, &check).await?;
+        return Ok(check);
+    };
+    let provider_source: String = classification
+        .try_get("provider_source")
+        .map_err(database_error)?;
+    let provider_environment: String = classification
+        .try_get("provider_environment")
+        .map_err(database_error)?;
+
+    let Some(base_url) = credential_base_url(state, version_id, &env).await? else {
+        let check = CredentialCheck::failing("The gateway environment has no base URL to probe");
+        record_credential_check(state, credential_set_id, &check).await?;
+        return Ok(check);
+    };
+
+    if let Err(reason) = evaluate_credential_destination_policy(
+        &state.checkout.policy_context(),
+        &provider_source,
+        &provider_environment,
+        &base_url,
+    ) {
+        let check = CredentialCheck::failing(reason);
+        record_credential_check(state, credential_set_id, &check).await?;
+        return Ok(check);
+    }
+
+    let attempt = match credential_check_attempt(gateway_id, credential_set_id, version_id, &env) {
+        Ok(attempt) => attempt,
         Err(reason) => {
             let check = CredentialCheck::failing(reason);
             record_credential_check(state, credential_set_id, &check).await?;
             return Ok(check);
         }
     };
-    let Some(base_url) = loaded.base_url.filter(|value| !value.is_empty()) else {
-        let check = CredentialCheck::failing("The gateway environment has no base URL to probe");
-        record_credential_check(state, credential_set_id, &check).await?;
-        return Ok(check);
-    };
-
-    let timeout = loaded.timeout_ms.min(60_000);
-    let policy = probe_policy(&base_url, &loaded.allowed_hosts);
-    let config = EgressConfig::new(policy, Arc::new(SystemResolver)).with_timeouts(
-        Duration::from_millis(timeout),
-        Duration::from_millis(timeout),
-        Duration::from_millis(timeout),
-    );
-    let client = match EgressClient::new(config) {
-        Ok(client) => client,
+    let bound = match state.checkout.egress.bind(&attempt).await {
+        Ok(bound) => bound,
         Err(error) => {
-            let check = CredentialCheck::failing(error.to_string());
+            let check = CredentialCheck::failing(error.message);
             record_credential_check(state, credential_set_id, &check).await?;
             return Ok(check);
         }
     };
-    let token_key = TokenKey::new(gateway_id.to_string(), credential_set_id.to_string(), env);
-    let bound = BoundEgress::new(
-        Arc::new(client),
-        loaded.auth,
-        loaded.credentials,
-        token_key,
-        timeout,
-        format!("credential-check:{credential_set_id}"),
-    );
+    // Prove the credential map is readable through the same Vault-backed credential resolver used
+    // by payments (the probe itself only needs the bound auth/credentials).
+    let _credentials = CredentialResolver::credentials(&bound, &attempt);
     let request = EgressRequest {
         method: HttpMethod::Get,
         url: base_url,
         headers: std::collections::BTreeMap::new(),
         body: None,
-        timeout_ms: timeout,
+        timeout_ms: 0,
         side_effect: FlowSideEffect::ReadOnly,
         retry_policy: FlowRetryPolicy::Never,
         point_of_no_return: false,
@@ -5006,33 +4845,113 @@ mod tests {
     }
 
     #[test]
-    fn plain_entries_reads_non_secret_values_and_skips_malformed_rows() {
-        let entries = json!([
-            { "key": "MID", "type": "HEADER", "value": "123", "isSecret": false },
-            { "key": "ignored" },
-            { "key": "TID", "value": "456", "isSecret": false }
-        ]);
-        let parsed = plain_entries(&entries).expect("entries");
-        assert_eq!(parsed.len(), 2);
-        assert_eq!(parsed[0].key, "MID");
-        assert_eq!(parsed[0].value, "123");
-        assert_eq!(parsed[1].key, "TID");
-        assert_eq!(parsed[1].value, "456");
+    fn credential_check_attempt_pins_gateway_version_credential_set_and_environment() {
+        let gateway = Uuid::new_v4();
+        let version = Uuid::new_v4();
+        let set = Uuid::new_v4();
+        let attempt = credential_check_attempt(gateway, set, version, "SANDBOX").expect("attempt");
+        assert_eq!(attempt.id, format!("credential-check:{set}"));
+        assert_eq!(attempt.reference, format!("CREDENTIAL-CHECK:{set}"));
+        assert_eq!(
+            attempt.gateway_id.as_deref(),
+            Some(gateway.to_string().as_str())
+        );
+        assert_eq!(
+            attempt.gateway_version_id.as_deref(),
+            Some(version.to_string().as_str())
+        );
+        assert_eq!(
+            attempt.credential_set_id.as_deref(),
+            Some(set.to_string().as_str())
+        );
+        assert_eq!(attempt.env, pg_flow_engine::ports::Environment::Sandbox);
+        assert!(credential_check_attempt(gateway, set, version, "BOGUS").is_err());
     }
 
     #[test]
-    fn auth_config_spreads_the_refresh_overrides_last() {
-        let config = gateway_auth_config("API_KEY", "HEADER", &json!({ "header_name": "X-Key" }))
-            .expect("auth config");
-        assert_eq!(config.header_name(), "X-Key");
-        // A refresh config that names a method overrides the row value, like the TS spread.
-        let overridden =
-            gateway_auth_config("API_KEY", "HEADER", &json!({ "method": "PERMANENT_TOKEN" }))
-                .expect("auth config");
-        assert_eq!(
-            overridden.method,
-            pg_egress::ApiConsumerAuth::PermanentToken
-        );
+    fn credential_destination_policy_matrix_fails_closed_and_allows_only_policy_targets() {
+        use pg_provider_policy::{DeploymentEnvironment, ExecutionPlane as ProviderPlane};
+        // Sandbox emulator is allowed on the Sandbox plane.
+        let sandbox = PolicyContext::new(DeploymentEnvironment::Test, ProviderPlane::Sandbox);
+        assert!(evaluate_credential_destination_policy(
+            &sandbox,
+            "EMULATED_FAKE_RAILS",
+            "EMULATOR",
+            "http://fake-rails.internal:8444/"
+        )
+        .is_ok());
+        // An unstated/unknown classification is refused.
+        assert!(evaluate_credential_destination_policy(
+            &sandbox,
+            "UNKNOWN",
+            "EMULATOR",
+            "http://fake-rails.internal:8444/"
+        )
+        .is_err());
+        // Metadata destinations are always refused.
+        assert!(evaluate_credential_destination_policy(
+            &sandbox,
+            "EMULATED_FAKE_RAILS",
+            "EMULATOR",
+            "http://169.254.169.254/latest"
+        )
+        .is_err());
+        // Official sandbox provider is allowed on Sandbox, but not as an emulator target class.
+        assert!(evaluate_credential_destination_policy(
+            &sandbox,
+            "OFFICIAL_PROVIDER",
+            "SANDBOX",
+            "https://sandbox.provider.example/"
+        )
+        .is_ok());
+        // Plain non-attested Live development must not silently allow emulated Fake Rails.
+        let live_dev = PolicyContext::new(DeploymentEnvironment::Development, ProviderPlane::Live);
+        assert!(evaluate_credential_destination_policy(
+            &live_dev,
+            "EMULATED_FAKE_RAILS",
+            "EMULATOR",
+            "http://fake-rails.internal:8444/"
+        )
+        .is_err());
+        // The attested testing-server Live policy allows the emulator.
+        let live_testing = PolicyContext::new(DeploymentEnvironment::Test, ProviderPlane::Live)
+            .with_testing_server(true);
+        assert!(evaluate_credential_destination_policy(
+            &live_testing,
+            "EMULATED_FAKE_RAILS",
+            "EMULATOR",
+            "http://fake-rails.internal:8444/"
+        )
+        .is_ok());
+        // Production Live admits only official production providers.
+        let production = PolicyContext::new(DeploymentEnvironment::Production, ProviderPlane::Live);
+        assert!(evaluate_credential_destination_policy(
+            &production,
+            "EMULATED_FAKE_RAILS",
+            "EMULATOR",
+            "http://fake-rails.internal:8444/"
+        )
+        .is_err());
+        assert!(evaluate_credential_destination_policy(
+            &production,
+            "OFFICIAL_PROVIDER",
+            "PRODUCTION",
+            "https://api.provider.example/"
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn credential_verification_uses_shared_policy_and_no_legacy_bypass_helpers() {
+        let source = include_str!("account_writes.rs");
+        assert!(!source.contains(concat!("fn", " probe", "_policy")));
+        assert!(!source.contains(concat!("fn", " fake", "_rails_target")));
+        let forbidden_flag_one = ["ALLOW", "_FAKE", "_RAILS", "_HOSTS"].concat();
+        let forbidden_flag_two = ["ALLOW", "_EMPTY", "_OUTBOUND", "_HOST", "_ALLOWLIST"].concat();
+        assert!(!source.contains(&forbidden_flag_one));
+        assert!(!source.contains(&forbidden_flag_two));
+        assert!(source.contains(concat!("evaluate_outbound_", "target(")));
+        assert!(source.contains(concat!("state.checkout.egress.", "bind(&attempt)")));
     }
 
     #[test]

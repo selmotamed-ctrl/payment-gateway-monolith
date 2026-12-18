@@ -16,6 +16,8 @@ ntex.workspace = true
 reqwest.workspace = true
 tokio.workspace = true
 rusqlite.workspace = true
+sqlx.workspace = true
+rust_decimal.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -33,3 +35,6 @@ rustls.workspace = true
 rustls-pemfile.workspace = true
 pg-config.workspace = true
 mimalloc = { workspace = true, optional = true }
+
+[dev-dependencies]
+futures-util.workspace = true

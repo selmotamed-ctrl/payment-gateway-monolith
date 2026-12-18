@@ -391,7 +391,8 @@ fn auth_routes(routes: &mut Vec<Route>) {
         post("/auth/refresh", Guard::None)
             .body(schemas::auth_refresh())
             .core("/internal/admin/auth/refresh")
-            .relay(),
+            .relay()
+            .capture(),
     );
     routes.push(
         post("/auth/change-password", Guard::None)
@@ -1240,6 +1241,12 @@ fn aml(routes: &mut Vec<Route>) {
 }
 
 fn gateways(routes: &mut Vec<Route>) {
+    let g_policy = rw(
+        &["gateway:read", "gateway:write", "settings:read"],
+        &["gateway:write"],
+        &[],
+    );
+    routes.push(get("/provider-policy", g_policy));
     routes.push(get("/gateways/ai-transcript", G_GATEWAY).query(schemas::gateway_ai_transcript()));
     routes.push(post("/gateways/spec-verify", G_GATEWAY).body(schemas::gateway_spec_verify()));
     routes.push(
@@ -2486,7 +2493,7 @@ mod tests {
         // (`uploads()`), so the JSON table is the auth routes + forwarding/raw/local routes + the
         // Evolution routes. `POST /auth/refresh` and the staff settlement-fetch route are
         // post-inventory additions.
-        assert_eq!(routes.len(), 449, "route count");
+        assert_eq!(routes.len(), 450, "route count");
         assert_eq!(
             routes
                 .iter()
@@ -2635,6 +2642,8 @@ mod tests {
             ("POST", "/gateways/:id/health/override/clear"),
             // Mass retry of failed notifications (2026-12-13).
             ("POST", "/system/notifications/retry-failed"),
+            // Provider policy context (2026-12-17).
+            ("GET", "/provider-policy"),
             // Access-role and authority governance (2026-12-10).
             ("GET", "/roles"),
             ("GET", "/roles/summary"),

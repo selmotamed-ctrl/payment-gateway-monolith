@@ -11,10 +11,14 @@
 //! 6. the product notification templates;
 //! 7. the platform commission profile;
 //! 8. the code-owned authentication templates;
-//! 9. the seven production blueprints and the platform credential sets;
-//! 10. the provisional regulatory reporting rule;
-//! 11. the checkout support configuration and the per-rail help guides;
-//! 12. optionally the Fake Rails bridge and the chrome-default reconciliation.
+//! 9. the provisional regulatory reporting rule;
+//! 10. the checkout support configuration and the per-rail help guides;
+//! 11. the chrome-default reconciliation.
+//!
+//! The base seed intentionally seeds no provider integrations or credentials: emulated Sandbox
+//! integrations for all provider families are provisioned by `seed sandbox-providers`
+//! ([`crate::seed::sandbox_providers`]) and official integrations are created through the normal
+//! admin integration flow.
 //!
 //! Every step is idempotent: a second run refreshes the same rows through the same unique keys and
 //! creates nothing new (the DB-gated test in `tests/seed_base_db.rs` proves it on a fresh schema).
@@ -32,10 +36,10 @@ use uuid::Uuid;
 
 use pg_types::generated::enums;
 
-use crate::seed::blueprints::{self, BlueprintCounts};
+use crate::seed::blueprints::BlueprintCounts;
 use crate::seed::chrome;
 use crate::seed::data;
-use crate::seed::fake_rails::{self, FakeRailsSeedOptions, FakeRailsSeedSummary};
+use crate::seed::fake_rails::{FakeRailsSeedOptions, FakeRailsSeedSummary};
 use crate::seed::platform_settings;
 use crate::seed::{ensure_schema_version, SeedError};
 
@@ -102,7 +106,8 @@ pub struct SeedOptions {
     /// Local development/test only (a production seed must seal secrets). Applies to the optional
     /// Fake Rails step.
     pub plaintext: bool,
-    /// Seed the seven production blueprints (`seedBlueprints.ts`).
+    /// Deprecated no-op: the base seed never creates provider integrations. Emulated Sandbox
+    /// providers are provisioned by `seed sandbox-providers`.
     pub blueprints: bool,
     /// Seed the checkout support configuration and the per-rail help guides (`seedGuides.ts`).
     pub guides: bool,
@@ -110,8 +115,8 @@ pub struct SeedOptions {
     pub chrome: bool,
     /// Run `reconcileReportChromeDefaults()` after seeding (the startup call).
     pub reconcile_chrome: bool,
-    /// When present, also run the Fake Rails bridge (`seedFakeRails.ts`), as the deploy does after
-    /// the platform seed. `None` keeps the two seeders separate.
+    /// Deprecated: passing this is refused. Use `seed sandbox-providers` with
+    /// [`crate::seed::sandbox_providers::SandboxProviderSeedOptions`] instead.
     pub fake_rails: Option<FakeRailsSeedOptions>,
 }
 
@@ -617,6 +622,12 @@ async fn seed_chrome(pool: &PgPool, summary: &mut SeedSummary) -> Result<(), See
 /// statement fails. A failure leaves earlier steps committed, exactly like the TypeScript seed;
 /// every step is idempotent so a retry completes the run.
 pub async fn seed_base(pool: &PgPool, options: &SeedOptions) -> Result<SeedSummary, SeedError> {
+    if options.fake_rails.is_some() {
+        return Err(SeedError::Config(
+            "seed base no longer provisions Fake Rails blueprints; use `seed sandbox-providers`"
+                .to_owned(),
+        ));
+    }
     ensure_schema_version(pool).await?;
     // The committed snapshots are verified before any write, so a hand-edited data file cannot
     // produce a half-seeded database.
@@ -633,27 +644,17 @@ pub async fn seed_base(pool: &PgPool, options: &SeedOptions) -> Result<SeedSumma
     seed_commission_profile(pool, &mut summary).await?;
     seed_communication_templates(pool, &mut summary).await?;
 
+    // `options.blueprints` is a deprecated no-op: the base seed never creates provider
+    // integrations or credential sets. Emulated providers are provisioned explicitly by
+    // `seed sandbox-providers`; official integrations use the admin integration flow.
     if options.blueprints {
-        let catalog = blueprints::catalogue()?;
-        let expected = blueprints::snapshots()?;
-        blueprints::verify_snapshots(&catalog, &expected)?;
-        summary.blueprints = blueprints::seed_blueprints(pool, &catalog).await?;
+        summary.blueprints = BlueprintCounts::default();
     }
-    // `prisma/seed.ts` seeds the platform credential sets unconditionally after the blueprints so
-    // that a freshly seeded database exposes its routes.
-    summary.credential_sets_created = blueprints::seed_platform_credential_sets(pool).await?;
+    summary.credential_sets_created = 0;
 
     seed_reporting_rules(pool, &mut summary).await?;
     if options.guides {
         seed_guides(pool, &mut summary).await?;
-    }
-
-    if let Some(fake_rails) = &options.fake_rails {
-        let mut fake_rails = fake_rails.clone();
-        if options.plaintext {
-            fake_rails.plaintext = true;
-        }
-        summary.fake_rails = Some(fake_rails::seed_fake_rails(pool, &fake_rails).await?);
     }
 
     if options.reconcile_chrome {

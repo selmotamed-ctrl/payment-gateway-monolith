@@ -126,7 +126,7 @@ impl ObjectStorageDaemonConfig {
                 let raw = env
                     .get_non_empty("OBJECT_STORAGE_ALLOWED_CLIENT_CNS")
                     .unwrap_or_else(|| {
-                        "object-storage-client,backup-daemon,backup-client".to_owned()
+                        "object-storage-live-client,object-storage-sandbox-client,object-storage-client,backup-daemon,backup-client".to_owned()
                     });
                 raw.split(',')
                     .map(str::trim)
@@ -198,7 +198,13 @@ mod tests {
         assert!(!config.require_mtls);
         assert_eq!(
             config.allowed_client_cns,
-            vec!["object-storage-client", "backup-daemon", "backup-client"]
+            vec![
+                "object-storage-live-client",
+                "object-storage-sandbox-client",
+                "object-storage-client",
+                "backup-daemon",
+                "backup-client"
+            ]
         );
     }
 

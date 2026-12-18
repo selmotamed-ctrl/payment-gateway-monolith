@@ -71,6 +71,17 @@ pub fn reset_mfa_required_cache() {
         .take();
 }
 
+/// Drop one user's cached `mfa_required` entry after a security edit or mirror refresh.
+pub fn invalidate_mfa_required(user_id: uuid::Uuid) {
+    if let Some(cache) = MFA_REQUIRED_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        cache.remove(&user_id);
+    }
+}
+
 async fn mfa_required_cached(auth: &AuthService, principal: &Principal) -> Result<bool, ApiError> {
     let Some(user_id) = principal.user_id.as_deref() else {
         return Err(ApiError::new(

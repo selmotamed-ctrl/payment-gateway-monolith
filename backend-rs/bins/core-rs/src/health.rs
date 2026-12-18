@@ -77,6 +77,9 @@ pub struct HealthPayload {
     pub queue: QueueView,
     pub workers: Vec<Value>,
     pub implementation: String,
+    /// Provider-policy and testing-server attestation status (camelCase JSON).
+    #[serde(rename = "providerPolicy")]
+    pub provider_policy: Value,
 }
 
 impl HealthPayload {
@@ -150,7 +153,29 @@ pub async fn snapshot(state: &AppState, now: DateTime<Utc>) -> HealthPayload {
         .map(crate::workers::WorkerView::to_json)
         .collect();
 
-    let degraded = !workers_enabled || queue.degraded;
+    // The signed testing-server attestation is re-checked at every health scrape: an expired
+    // or no-longer-verifiable attestation must surface as degraded instead of remaining valid
+    // forever after boot.
+    let attestation_check = config.recheck_testing_server_attestation(now.timestamp());
+    let (attestation_valid, attestation_error) = match &attestation_check {
+        Ok(_) => (true, None),
+        Err(error) => (false, Some(error.clone())),
+    };
+    let attestation = config.testing_server_attestation.as_ref();
+    let provider_policy = json!({
+        "executionPlane": config.execution_plane.as_str(),
+        "deploymentEnvironment": config.deployment_environment.as_str(),
+        "testingServer": config.testing_server_attested || attestation.is_some(),
+        "testingServerAttested": config.testing_server_attested,
+        "attestationValid": attestation_valid,
+        "attestationKeyId": attestation.map(|state| state.key_id.clone()),
+        "attestationIssuedAt": attestation.map(|state| state.issued_at),
+        "attestationExpiresAt": attestation.map(|state| state.expires_at),
+        "attestationError": attestation_error,
+        "allowOfficialSandboxOnLive": config.allow_official_sandbox_on_live,
+    });
+    let attestation_degraded = config.testing_server_attested && !attestation_valid;
+    let degraded = !workers_enabled || queue.degraded || attestation_degraded;
 
     HealthPayload {
         msg: if degraded { "DEGRADED" } else { "OK" }.to_owned(),
@@ -162,6 +187,7 @@ pub async fn snapshot(state: &AppState, now: DateTime<Utc>) -> HealthPayload {
         queue,
         workers,
         implementation: "rust".to_owned(),
+        provider_policy,
     }
 }
 
@@ -179,11 +205,19 @@ fn unavailable_queue(enabled: bool, threshold_ms: u64) -> QueueView {
 /// The channel health body (`{status, channel, release, commit}`).
 #[must_use]
 pub fn channel_payload(config: &CoreConfig, channel: &str) -> Value {
+    let attestation_valid = config
+        .recheck_testing_server_attestation(chrono::Utc::now().timestamp())
+        .is_ok();
     json!({
-        "status": "ok",
+        "status": if config.testing_server_attested && !attestation_valid { "degraded" } else { "ok" },
         "channel": channel,
         "release": config.release_or_null(),
         "commit": config.commit_or_null(),
+        "providerPolicy": {
+            "testingServerAttested": config.testing_server_attested,
+            "attestationValid": attestation_valid,
+            "allowOfficialSandboxOnLive": config.allow_official_sandbox_on_live,
+        },
     })
 }
 

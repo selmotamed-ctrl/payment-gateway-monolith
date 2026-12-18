@@ -32,6 +32,23 @@ fn database_url() -> String {
         .unwrap_or_else(|_| DEFAULT_URL.to_owned())
 }
 
+/// Sandbox-plane route tests need a database whose `system_execution_plane.plane = SANDBOX`;
+/// configure `SANDBOX_TEST_DATABASE_URL` (or `PG_SANDBOX_TEST_DATABASE_URL`). Without one the tests
+/// skip even when `REQUIRE_DB_TESTS=1` because the shared Live test DB cannot satisfy the plane fence.
+fn database_url_for(plane: ExecutionPlane) -> String {
+    if plane == ExecutionPlane::Sandbox {
+        if let Ok(url) = std::env::var("SANDBOX_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("PG_SANDBOX_TEST_DATABASE_URL"))
+            .or_else(|_| std::env::var("SANDBOX_DATABASE_URL"))
+        {
+            if !url.trim().is_empty() {
+                return url;
+            }
+        }
+    }
+    database_url()
+}
+
 async fn state_or_skip(plane: ExecutionPlane) -> Option<Arc<AppState>> {
     static TRACING: std::sync::Once = std::sync::Once::new();
     TRACING.call_once(|| {
@@ -40,12 +57,28 @@ async fn state_or_skip(plane: ExecutionPlane) -> Option<Arc<AppState>> {
             .with_test_writer()
             .try_init();
     });
-    let url = database_url();
+    let url = database_url_for(plane);
     let mut config = CoreConfig::for_tests(&url, MASTER_KEY);
     config.execution_plane = plane;
     let state = match AppState::connect(config).await {
         Ok(state) => state,
         Err(error) => {
+            let has_sandbox_url = std::env::var("SANDBOX_TEST_DATABASE_URL")
+                .or_else(|_| std::env::var("PG_SANDBOX_TEST_DATABASE_URL"))
+                .or_else(|_| std::env::var("SANDBOX_DATABASE_URL"))
+                .is_ok();
+            if plane == ExecutionPlane::Sandbox
+                && !has_sandbox_url
+                && error.to_string().contains("FATAL_PLANE_FENCE_VIOLATION")
+            {
+                eprintln!(
+                    "SKIP: Sandbox-plane route tests require SANDBOX_TEST_DATABASE_URL (shared test DB is LIVE): {error}"
+                );
+                return None;
+            }
+            if std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1") {
+                panic!("REQUIRE_DB_TESTS=1 but PostgreSQL is unreachable at {url}: {error}");
+            }
             eprintln!("SKIP: PostgreSQL is unreachable at {url}: {error}");
             return None;
         }
@@ -58,6 +91,11 @@ async fn state_or_skip(plane: ExecutionPlane) -> Option<Arc<AppState>> {
     .await
     .unwrap_or(false);
     if !schema_ready {
+        if std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1") {
+            panic!(
+                "REQUIRE_DB_TESTS=1 but database at {url} has no schema (payment_links missing)"
+            );
+        }
         eprintln!("SKIP: database at {url} has no schema 46 (payment_links missing)");
         return None;
     }
@@ -1027,7 +1065,7 @@ async fn a_populated_wallet_reads_through_the_summary_and_detail_routes() {
             amount, currency, fee_bearer, infinite_use, use_count, confirmed_count, env, state)
          VALUES ($1, now(), now(), $2, 'Summary link', 'summary test', $3, $4, 25.0000,
                  'LYD', 'MERCHANT_ABSORBS'::\"FeeBearer\", true, 3, 1,
-                 'LIVE'::\"GatewayEnvironmentType\", 'PENDING'::\"PaymentLinkState\")",
+                 'SANDBOX'::\"GatewayEnvironmentType\", 'PENDING'::\"PaymentLinkState\")",
     )
     .bind(link_id)
     .bind(format!("summary-{}", &link_id.to_string()[..8]))

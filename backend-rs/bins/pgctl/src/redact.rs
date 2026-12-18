@@ -116,6 +116,8 @@ mod tests {
             "FAKE_RAILS_JWT_SECRET",
             "FAKE_RAILS_SEEDER_TOKEN",
             "OBJECT_STORAGE_KEK_KEYRING",
+            "OBJECT_STORAGE_LIVE_KEK_KEYRING",
+            "OBJECT_STORAGE_SANDBOX_KEK_KEYRING",
             "API_TOKEN",
             "ACCESS_SECRET",
         ] {

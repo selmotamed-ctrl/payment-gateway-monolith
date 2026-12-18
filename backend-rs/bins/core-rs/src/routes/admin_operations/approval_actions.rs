@@ -79,6 +79,7 @@ pub fn routes() -> Vec<MountedRoute> {
                 Authn::Session,
                 "core-back/api/internal/admin.ts:7615",
             )
+            .authorities(&["approval:write", "approval:check"])
             .body(BodyRule::Json { limit: JSON_LIMIT }),
             handler: Handler::Custom(withdraw_handler),
             guard: PrincipalGuard::Staff,
@@ -367,6 +368,47 @@ async fn approve(
         "GATEWAY" | "GATEWAY_VERSION" | "ROUTE_HEALTH_OVERRIDE"
     ) {
         crate::routes::checkout::visible_rails::invalidate_metadata_cache();
+    }
+    if state_name == "EXECUTED" {
+        // Access/MFA/maker-checker approval executions change the user row: drop stale MFA cache
+        // entries in this process and refresh the plane-neutral auth-context snapshot so the
+        // Sandbox mirror sees the new state immediately.
+        crate::security::mfa::reset_mfa_required_cache();
+        if subject_type == "USER" {
+            if let Ok(user_id) = Uuid::parse_str(&approval.subject_id) {
+                state.auth.publish_user_context(user_id, now).await;
+            }
+        } else if subject_type == "MERCHANT" {
+            // Suspension/closure/reinstatement changes merchant status and session cutoffs for
+            // every merchant user; refresh their shared auth snapshots for the Sandbox mirror.
+            if let Ok(merchant_id) = Uuid::parse_str(&approval.subject_id) {
+                if let Ok(rows) = sqlx::query_scalar::<_, Uuid>(
+                    "SELECT id FROM users WHERE merchant_id = $1::uuid",
+                )
+                .bind(merchant_id)
+                .fetch_all(&state.pools.main)
+                .await
+                {
+                    for user_id in rows {
+                        state.auth.publish_user_context(user_id, now).await;
+                    }
+                }
+            }
+        } else if subject_type == "ACCESS_ROLE" {
+            if let Ok(role_id) = Uuid::parse_str(&approval.subject_id) {
+                if let Ok(rows) = sqlx::query_scalar::<_, Uuid>(
+                    "SELECT user_id FROM user_access_roles WHERE role_id = $1::uuid",
+                )
+                .bind(role_id)
+                .fetch_all(&state.pools.main)
+                .await
+                {
+                    for user_id in rows {
+                        state.auth.publish_user_context(user_id, now).await;
+                    }
+                }
+            }
+        }
     }
 
     write_checklist_audit(state, &actor, approval_id, "APPROVED", &body.checklist).await?;
@@ -1346,7 +1388,12 @@ fn assert_checker_matches(
     let Some(expected) = checker_user_id else {
         return Ok(());
     };
-    if expected != actor.id.to_string() {
+    // Canonical UUID comparison: a valid UUID in upper-case, simple or braced form names the same
+    // checker as the canonical lowercase hyphenated `actor.id` string. Malformed values mismatch.
+    let matches = Uuid::parse_str(expected.trim())
+        .map(|parsed| parsed == actor.id)
+        .unwrap_or(false);
+    if !matches {
         return Err(ApiError::new(
             403,
             "CHECKER_USER_MISMATCH",
@@ -1436,7 +1483,12 @@ fn require_checker_authority(principal: Option<&Principal>) -> Result<(), ApiErr
 #[must_use]
 fn has_authority(principal: Option<&Principal>, authority: &str) -> bool {
     principal
-        .map(|principal| principal.authorities.iter().any(|entry| entry == authority))
+        .map(|principal| {
+            principal
+                .authorities
+                .iter()
+                .any(|entry| entry == authority || entry == "*")
+        })
         .unwrap_or(false)
 }
 
@@ -2109,10 +2161,46 @@ mod tests {
         assert!(
             assert_checker_matches(Some("11111111-1111-4111-8111-111111111111"), &actor).is_ok()
         );
+        // UUIDs compare canonically: upper-case, simple and braced forms name the same checker.
+        assert!(assert_checker_matches(
+            Some(
+                "11111111-1111-4111-8111-111111111111"
+                    .to_uppercase()
+                    .as_str()
+            ),
+            &actor
+        )
+        .is_ok());
+        assert!(assert_checker_matches(Some("11111111111141118111111111111111"), &actor).is_ok());
         assert!(
             assert_checker_matches(Some("22222222-2222-4222-8222-222222222222"), &actor).is_err()
         );
+        assert!(assert_checker_matches(Some("not-a-uuid"), &actor).is_err());
         assert!(assert_checker_matches(None, &actor).is_ok());
+        // Wildcard staff authority satisfies the checker authority check.
+        let mut principal = Principal {
+            kind: pg_domain_auth::PrincipalKind::Session,
+            user_id: Some(actor.id.to_string()),
+            role: Some("COMPLIANCE".to_owned()),
+            merchant_id: None,
+            application_id: None,
+            authorities: vec!["*".to_owned()],
+            scopes: Vec::new(),
+            token_id: None,
+            token_plane: None,
+            session_jti: None,
+            session_exp: None,
+            session_channel: Some(pg_domain_auth::Channel::Admin),
+            app_scope_ids: Vec::new(),
+        };
+        assert!(require_checker_authority(Some(&principal)).is_ok());
+        principal.authorities = vec!["approval:write".to_owned()];
+        assert_eq!(
+            require_checker_authority(Some(&principal))
+                .expect_err("approval:write alone is not checker authority")
+                .code,
+            "APPROVAL_CHECKER_AUTHORITY_REQUIRED"
+        );
         let approval = ApprovalRow {
             subject_type: "COMMISSION_PROFILE".to_owned(),
             subject_id: "x".to_owned(),

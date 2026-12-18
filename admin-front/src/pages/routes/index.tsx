@@ -1,24 +1,27 @@
 import { dc } from "@/utils/dc";
-import { computed, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useTheme } from "@/utils/vuetify-compat";
 import { useRoute, useRouter } from "vue-router";
 import { areChecklistsVisible } from "@/constants/env";
-import {PgAlert, PgButton, PgAutocomplete, PgTextField, PgStack, PgProviderBadge, providerClassOptions} from "@pg/ui";
+import {PgAlert, PgButton, PgAutocomplete, PgTextField, PgStack, PgProviderBadge} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {ThemedView} from "@pg/ui";
 import {ThemedText} from "@pg/ui";
 import {StatusBadge} from "@pg/ui";
 import { sandboxMode } from "@/state/sandbox";
+import { effectiveProviderClassOptions, loadProviderPolicy, providerPolicyOptions } from "@/state/providerPolicy";
 import {
     buildRouteCreatePayload,
     buildRoutePatchPayload,
     defaultProviderClassForPlane,
     formatProviderClassValue,
     parseProviderClassValue,
+    portalPlane,
     providerValidationMessageKey,
     routeEnvironmentFromRecord,
+    routeEnvironmentForPlane,
     routeEnvironmentPlane,
     routeProviderIdentity,
     validateRouteProviderSelection,
@@ -192,40 +195,52 @@ const RoutesPage = dc(() => {
     const createOpen = ref(false);
     const creating = ref(false);
     const createError = ref<string | null>(null);
+    const portalPlaneValue = computed(() => portalPlane(sandboxMode.value) as "SANDBOX" | "LIVE");
+    const portalRouteEnvironment = computed(() => routeEnvironmentForPlane(portalPlaneValue.value));
     const routeForm = ref({
         railId: "",
         gatewayId: "",
         priority: 100,
         limitAmount: "",
-        environment: sandboxMode.value ? "sandbox" : "live",
+        environment: portalRouteEnvironment.value,
         providerSource: "",
         providerEnvironment: "",
     });
     const railOptions = ref<{ title: string; value: string }[]>([]);
     const gatewayOptions = ref<Array<{ title: string; value: string; providerSource?: string | null; providerEnvironment?: string | null }>>([]);
-    const providerClassItems = computed(() => {
-        const plane = routeEnvironmentPlane(routeForm.value.environment);
-        return providerClassOptions(plane).map((entry) => ({
+    onMounted(() => {
+        void loadProviderPolicy();
+    });
+    const providerClassItems = computed(() =>
+        effectiveProviderClassOptions(portalPlaneValue.value).map((entry) => ({
             title: `${t(entry.sourceLabelKey)} · ${t(entry.environmentLabelKey)}`,
             value: `${entry.source}|${entry.environment}`,
-        }));
-    });
+        })),
+    );
     const editProviderClassItems = computed(() => {
-        const plane = routeEnvironmentPlane(routeEditForm.value.environment);
-        return providerClassOptions(plane).map((entry) => ({
+        const source = routeEditForm.value.providerSource || "";
+        const environment = routeEditForm.value.providerEnvironment || "";
+        if (source && environment) {
+            return [{ title: `${t("Provider class")}: ${source} · ${environment}`, value: `${source}|${environment}` }];
+        }
+        return effectiveProviderClassOptions(portalPlaneValue.value).map((entry) => ({
             title: `${t(entry.sourceLabelKey)} · ${t(entry.environmentLabelKey)}`,
             value: `${entry.source}|${entry.environment}`,
         }));
     });
     const selectedGatewayOption = computed(() => gatewayOptions.value.find((entry) => entry.value === routeForm.value.gatewayId) ?? null);
     const createProviderErrors = computed(() =>
-        validateRouteProviderSelection({
-            environment: routeForm.value.environment,
-            providerSource: routeForm.value.providerSource,
-            providerEnvironment: routeForm.value.providerEnvironment,
-            gatewayProviderSource: selectedGatewayOption.value?.providerSource ?? "",
-            gatewayProviderEnvironment: selectedGatewayOption.value?.providerEnvironment ?? "",
-        }),
+        validateRouteProviderSelection(
+            {
+                environment: routeForm.value.environment,
+                providerSource: routeForm.value.providerSource,
+                providerEnvironment: routeForm.value.providerEnvironment,
+                gatewayProviderSource: selectedGatewayOption.value?.providerSource ?? "",
+                gatewayProviderEnvironment: selectedGatewayOption.value?.providerEnvironment ?? "",
+            },
+            portalPlaneValue.value,
+            providerPolicyOptions.value,
+        ),
     );
 
     const filterDefinitions = computed(() => tableRegistry.GatewayRoutes?.filters ?? []);
@@ -404,7 +419,7 @@ const RoutesPage = dc(() => {
                 providerSource: gateway.providerSource ?? null,
                 providerEnvironment: gateway.providerEnvironment ?? null,
             }));
-            const defaultEnvironment = sandboxMode.value ? "sandbox" : "live";
+            const defaultEnvironment = portalRouteEnvironment.value;
             const firstGateway = gatewayOptions.value[0];
             const plane = routeEnvironmentPlane(defaultEnvironment);
             const defaultClass =
@@ -432,11 +447,15 @@ const RoutesPage = dc(() => {
         }
         createError.value = null;
         try {
-            const payload = buildRouteCreatePayload({
-                ...routeForm.value,
-                gatewayProviderSource: selectedGatewayOption.value?.providerSource ?? "",
-                gatewayProviderEnvironment: selectedGatewayOption.value?.providerEnvironment ?? "",
-            });
+            const payload = buildRouteCreatePayload(
+                {
+                    ...routeForm.value,
+                    gatewayProviderSource: selectedGatewayOption.value?.providerSource ?? "",
+                    gatewayProviderEnvironment: selectedGatewayOption.value?.providerEnvironment ?? "",
+                },
+                portalPlaneValue.value,
+                providerPolicyOptions.value,
+            );
             if (!(await routeSafeguard.confirm())) return;
             creating.value = true;
             await api.post(urlsMap.routesList, payload);
@@ -541,13 +560,17 @@ const RoutesPage = dc(() => {
         );
         const routeValidationErrors =
             routeEditForm.value.providerSource || routeEditForm.value.providerEnvironment
-                ? validateRouteProviderSelection({
-                      environment: routeEditForm.value.environment,
-                      providerSource: routeEditForm.value.providerSource,
-                      providerEnvironment: routeEditForm.value.providerEnvironment,
-                      gatewayProviderSource: editingRoute.value.gatewayProviderSource ?? "",
-                      gatewayProviderEnvironment: editingRoute.value.gatewayProviderEnvironment ?? "",
-                  })
+                ? validateRouteProviderSelection(
+                      {
+                          environment: routeEditForm.value.environment,
+                          providerSource: routeEditForm.value.providerSource,
+                          providerEnvironment: routeEditForm.value.providerEnvironment,
+                          gatewayProviderSource: editingRoute.value.gatewayProviderSource ?? "",
+                          gatewayProviderEnvironment: editingRoute.value.gatewayProviderEnvironment ?? "",
+                      },
+                      portalPlaneValue.value,
+                      providerPolicyOptions.value,
+                  )
                 : [];
         if (hasRouteClassification && routeValidationErrors.length > 0) {
             showSnackBar({ type: "error", message: t(providerValidationMessageKey(routeValidationErrors[0]!)) });
@@ -699,14 +722,23 @@ const RoutesPage = dc(() => {
                     ? [identity.providerSource, identity.providerEnvironment, identity.executionPlane].filter(Boolean).join(" · ")
                     : "";
             },
-            Value: ({ row }: { row: GatewayRoute }) => (
-                <PgProviderBadge
-                    provider={routeProviderIdentity(row as unknown as Record<string, unknown>)}
-                    showEnvironment={true}
-                    showPlane={true}
-                    size="sm"
-                />
-            ),
+            Value: ({ row }: { row: GatewayRoute }) => {
+                const identity = routeProviderIdentity(row as unknown as Record<string, unknown>);
+                if (!identity) {
+                    return <span style={{ color: "var(--pg-ink-faint)" }}>—</span>;
+                }
+                return (
+                    <span style={{ display: "inline-flex", flexWrap: "nowrap", maxWidth: "100%", overflow: "hidden" }}>
+                        <PgProviderBadge
+                            provider={identity}
+                            showEnvironment={true}
+                            showPlane={true}
+                            size="sm"
+                            style={{ flexWrap: "nowrap", overflow: "hidden" }}
+                        />
+                    </span>
+                );
+            },
         },
         { key: "credentialPolicy", label: "Credential Policy", value: (row) => row.credentialPolicy },
         { key: "priority", label: "Priority", value: (row) => String(row.priority ?? "") },
@@ -970,33 +1002,22 @@ const RoutesPage = dc(() => {
                     <StatusBadge status={editingRoute.value?.healthState ?? "-"} toneOverride={healthTone(editingRoute.value?.healthState ?? "") === "error" ? "danger" : (healthTone(editingRoute.value?.healthState ?? "") as any)} />
                 </ThemedView>
                 <SectionFields title={t("Routing controls")}>
-                    <FormField label={t("Environment")} sensitiveMakerChecker>
+                    <FormField label={t("Environment")} hint={t("Route environment is the execution plane and cannot be changed.")}>
                         <PgAutocomplete
-                            items={["sandbox", "test", "uat", "live"]}
-                            modelValue={routeEditForm.value.environment}
-                            onUpdate:modelValue={(v: string) => {
-                                routeEditForm.value.environment = v;
-                                const plane = routeEnvironmentPlane(v);
-                                if (!routeEditForm.value.providerSource || !routeEditForm.value.providerEnvironment) {
-                                    const defaults = defaultProviderClassForPlane(plane);
-                                    routeEditForm.value.providerSource = defaults.providerSource;
-                                    routeEditForm.value.providerEnvironment = defaults.providerEnvironment;
-                                }
-                            }}
+                            items={[routeEnvironmentForPlane(portalPlaneValue.value)]}
+                            modelValue={routeEnvironmentForPlane(portalPlaneValue.value)}
+                            onUpdate:modelValue={() => undefined}
                         />
                     </FormField>
-                    <FormField label={t("Provider class")} sensitiveMakerChecker>
+                    <FormField label={t("Provider class")} hint={t("Provider classification is immutable after creation.")}>
                         <PgAutocomplete
                             items={editProviderClassItems.value}
-                            modelValue={formatProviderClassValue({
-                                providerSource: routeEditForm.value.providerSource,
-                                providerEnvironment: routeEditForm.value.providerEnvironment,
-                            })}
-                            onUpdate:modelValue={(v: string) => {
-                                const parsed = parseProviderClassValue(v);
-                                routeEditForm.value.providerSource = parsed.providerSource;
-                                routeEditForm.value.providerEnvironment = parsed.providerEnvironment;
-                            }}
+                            modelValue={
+                                routeEditForm.value.providerSource && routeEditForm.value.providerEnvironment
+                                    ? `${routeEditForm.value.providerSource}|${routeEditForm.value.providerEnvironment}`
+                                    : ""
+                            }
+                            onUpdate:modelValue={() => undefined}
                         />
                     </FormField>
                     <FormField label={t("Provider identity preview")}>
@@ -1128,16 +1149,11 @@ const RoutesPage = dc(() => {
                             }}
                         />
                     </FormField>
-                    <FormField label={t("Environment")} required sensitiveMakerChecker>
+                    <FormField label={t("Environment")} hint={t("Route environment is the execution plane.")} required>
                         <PgAutocomplete
-                            items={["sandbox", "test", "uat", "live"]}
-                            modelValue={routeForm.value.environment}
-                            onUpdate:modelValue={(v: string) => {
-                                routeForm.value.environment = v;
-                                const defaults = defaultProviderClassForPlane(routeEnvironmentPlane(v));
-                                routeForm.value.providerSource = defaults.providerSource;
-                                routeForm.value.providerEnvironment = defaults.providerEnvironment;
-                            }}
+                            items={[routeEnvironmentForPlane(portalPlaneValue.value)]}
+                            modelValue={routeEnvironmentForPlane(portalPlaneValue.value)}
+                            onUpdate:modelValue={() => undefined}
                         />
                     </FormField>
                     <FormField label={t("Provider class")} required sensitiveMakerChecker>

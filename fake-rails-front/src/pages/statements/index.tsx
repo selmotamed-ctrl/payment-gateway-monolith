@@ -25,7 +25,7 @@ import {
 import PortalLayout from "@/layouts/portal";
 import AppTable from "@/components/AppTable";
 import JsonBlock from "@/components/JsonBlock";
-import { api, generateStatement, triggerBlobDownload } from "@/utils/api";
+import { api, downloadStoredStatement, generateStatement, triggerBlobDownload } from "@/utils/api";
 import { describeError } from "@/utils/errors";
 import {
   daysAgoIso,
@@ -33,6 +33,8 @@ import {
   formatDate,
   formatDateTime,
   parseAnomalies,
+  parseAnomalyAmount,
+  parseAnomalyPercent,
   startOfDayIso,
   todayIso,
 } from "@/utils/format";
@@ -61,7 +63,7 @@ const StatementsPage = dc(() => {
   const addUnrecorded = ref(false);
 
   const previewOpen = ref(false);
-  const preview = ref<{ id: string; gatewayCode: string; from: string; to: string; lines: Array<Record<string, unknown>> } | null>(null);
+  const preview = ref<{ id: string; gatewayCode: string; currency?: string; from: string; to: string; lines: Array<Record<string, unknown>> } | null>(null);
   const detail = ref<StatementRow | null>(null);
   const detailOpen = ref(false);
 
@@ -142,18 +144,13 @@ const StatementsPage = dc(() => {
     ...(merchantId.value.trim() ? { merchantId: merchantId.value.trim() } : {}),
     ...(currency.value ? { currency: currency.value } : {}),
     anomalies: {
-      feeVariancePercent: feeVariancePercent.value,
-      feeVarianceAmount: Number(feeVarianceAmount.value) || 0.15,
+      feeVariancePercent: parseAnomalyPercent(feeVariancePercent.value),
+      feeVarianceAmount: parseAnomalyAmount(feeVarianceAmount.value),
       omitOne: omitOne.value,
       addUnrecorded: addUnrecorded.value,
     },
     ...overrides,
   });
-
-  const filterJsonLines = (lines: Array<Record<string, unknown>>): Array<Record<string, unknown>> => {
-    if (!currency.value) return lines;
-    return lines.filter((line) => !line.currency || line.currency === currency.value);
-  };
 
   const generate = async () => {
     if (generating.value) return;
@@ -166,19 +163,22 @@ const StatementsPage = dc(() => {
       generateError.value = t("From date must be before To date");
       return;
     }
+    if (merchantId.value.trim() && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(merchantId.value.trim())) {
+      generateError.value = t("Merchant ID must be a UUID");
+      return;
+    }
     generating.value = true;
     try {
       const result = await generateStatement(buildRequest() as any);
       if (result.kind === "json" && result.json) {
-        const filtered = filterJsonLines(result.json.lines ?? []);
-        const payload = { ...result.json, lines: filtered };
+        const payload = result.json;
         preview.value = payload;
         previewOpen.value = true;
         triggerBlobDownload(
           new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }),
           `${gatewayCode.value}-statement.json`,
         );
-        showToast({ tone: "success", message: `${t("Statement generated")}: ${filtered.length}` });
+        showToast({ tone: "success", message: `${t("Statement generated")}: ${payload.lines?.length ?? 0}` });
       } else if (result.blob) {
         triggerBlobDownload(result.blob, result.filename ?? `${gatewayCode.value}-statement.${format.value}`);
         showToast({ tone: "success", message: t("Statement downloaded") });
@@ -193,28 +193,9 @@ const StatementsPage = dc(() => {
 
   const downloadAgain = async (row: StatementRow) => {
     try {
-      const anomalies = parseAnomalies(row.anomaly_json);
-      const result = await generateStatement({
-        gatewayCode: row.gateway_code,
-        from: row.window_start,
-        to: row.window_end,
-        format: row.format,
-        currency: row.currency || "LYD",
-        anomalies: {
-          feeVariancePercent: Number(anomalies.feeVariancePercent) || 0,
-          feeVarianceAmount: Number(anomalies.feeVarianceAmount) || 0.15,
-          omitOne: Boolean(anomalies.omitOne),
-          addUnrecorded: Boolean(anomalies.addUnrecorded),
-        },
-      });
-      if (result.kind === "json") {
-        const payload = result.json!;
-        triggerBlobDownload(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }), `${row.gateway_code}-statement.json`);
-      } else if (result.blob) {
-        triggerBlobDownload(result.blob, result.filename ?? `${row.gateway_code}-statement.${row.format}`);
-      }
+      const result = await downloadStoredStatement(row.id, row.format || "csv");
+      triggerBlobDownload(result.blob, result.filename);
       showToast({ tone: "success", message: t("Statement downloaded") });
-      await load();
     } catch (caught) {
       showToast({ tone: "danger", message: describeError(caught, t) });
     }
@@ -228,7 +209,9 @@ const StatementsPage = dc(() => {
   const anomalySummary = (row: StatementRow): string => {
     const anomalies = parseAnomalies(row.anomaly_json);
     const parts: string[] = [];
-    if (Number(anomalies.feeVariancePercent) > 0) parts.push(`${t("Fee variance")}: ${anomalies.feeVariancePercent}%`);
+    const percent = parseAnomalyPercent(anomalies.feeVariancePercent as any);
+    const amount = parseAnomalyAmount(anomalies.feeVarianceAmount as any);
+    if (percent > 0) parts.push(`${t("Fee variance")}: ${percent}% (+${amount})`);
     if (anomalies.omitOne) parts.push(t("Omit one"));
     if (anomalies.addUnrecorded) parts.push(t("Add unrecorded"));
     return parts.join(" · ") || t("None");
@@ -395,6 +378,7 @@ const StatementsPage = dc(() => {
               <div class="d-flex align-center ga-3 flex-wrap">
                 <PgSlider
                   class="flex-grow-1"
+                  ariaLabel={t("Fee variance percent")}
                   modelValue={feeVariancePercent.value}
                   min={0}
                   max={100}
@@ -404,9 +388,13 @@ const StatementsPage = dc(() => {
                     feeVariancePercent.value = value;
                   }}
                 />
-                <div style={{ width: "150px" }}>
+                <div class="pg-field-wrapper">
+                  <label>{t("Fee variance amount")}</label>
                   <PgTextField
+                    aria-label={t("Fee variance amount")}
                     type="number"
+                    min={0}
+                    step="0.01"
                     density="compact"
                     variant="outlined"
                     hideDetails
@@ -536,6 +524,7 @@ const StatementsPage = dc(() => {
               items={[
                 { label: t("Statement ID"), value: preview.value.id, mono: true },
                 { label: t("Gateway"), value: preview.value.gatewayCode, mono: true },
+                { label: t("Currency"), value: preview.value.currency ?? "—", mono: true },
                 { label: t("From"), value: formatDateTime(preview.value.from, String(current?.value ?? "en")) },
                 { label: t("To"), value: formatDateTime(preview.value.to, String(current?.value ?? "en")) },
               ] as any}

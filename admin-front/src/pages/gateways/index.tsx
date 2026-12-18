@@ -1,16 +1,17 @@
 import { dc } from "@/utils/dc";
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useTheme } from "@/utils/vuetify-compat";
 import { areChecklistsVisible } from "@/constants/env";
 import { useRouter } from "vue-router";
-import {PgAlert, PgButton, PgAutocomplete, PgTextField, PgStack, PgProviderBadge, providerClassOptions} from "@pg/ui";
+import {PgAlert, PgButton, PgAutocomplete, PgTextField, PgStack, PgProviderBadge} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {ThemedView} from "@pg/ui";
 import {ThemedText} from "@pg/ui";
 import {StatusBadge} from "@pg/ui";
 import { sandboxMode } from "@/state/sandbox";
+import { effectiveProviderClassOptions, loadProviderPolicy, providerPolicy, providerPolicyOptions } from "@/state/providerPolicy";
 import {
     buildGatewayCreatePayload,
     formatProviderClassValue,
@@ -156,8 +157,11 @@ const GatewaysPage = dc(() => {
     const summaryExportChecklist = ref<Record<string, boolean>>({});
     const createError = ref<string | null>(null);
     const providerPlane = computed(() => portalPlane(sandboxMode.value));
+    onMounted(() => {
+        void loadProviderPolicy();
+    });
     const providerClassItems = computed(() =>
-        providerClassOptions(providerPlane.value).map((entry) => ({
+        effectiveProviderClassOptions(providerPlane.value).map((entry) => ({
             title: `${t(entry.sourceLabelKey)} · ${t(entry.environmentLabelKey)}`,
             value: `${entry.source}|${entry.environment}`,
         })),
@@ -168,7 +172,7 @@ const GatewaysPage = dc(() => {
         providerEnvironment: (form.value.providerEnvironment || "") as any,
     }));
     const formProviderErrors = computed(() =>
-        validateAdminProviderClassification(formClassification.value, providerPlane.value),
+        validateAdminProviderClassification(formClassification.value, providerPlane.value, providerPolicyOptions.value),
     );
 
     const filterDefinitions = computed(() => tableRegistry.Gateways?.filters ?? []);
@@ -284,7 +288,7 @@ const GatewaysPage = dc(() => {
         creating.value = true;
         createError.value = null;
         try {
-            const payload = buildGatewayCreatePayload(form.value, providerPlane.value);
+            const payload = buildGatewayCreatePayload(form.value, providerPlane.value, providerPolicyOptions.value);
             const response = await api.post(urlsMap.gatewaysList, payload);
             const payloadResponse = response.data?.data ?? response.data ?? {};
             createOpen.value = false;
@@ -295,7 +299,7 @@ const GatewaysPage = dc(() => {
             }
         } catch (e) {
             const localError = e instanceof Error && !(e as any).isAxiosError;
-            createError.value = localError ? e.message : extractApiErrorMessage(e);
+            createError.value = localError ? t(e.message) : extractApiErrorMessage(e);
             showSnackBar({ type: "error", message: createError.value || t("Could not create gateway") });
         } finally {
             creating.value = false;
@@ -546,6 +550,13 @@ const GatewaysPage = dc(() => {
                         </ThemedView>
                 </PageHeader>
 
+                {providerPolicy.value?.testingServer && (
+                    <PgAlert tone="warning" density="compact">
+                        {providerPolicy.value.allowOfficialSandboxOnLive
+                            ? t("Testing server: emulated providers and official sandbox providers are allowed on the Live plane.")
+                            : t("Testing server: emulated providers are allowed on the Live plane; official sandbox on Live is disabled.")}
+                    </PgAlert>
+                )}
                 <PgAlert tone="info">
                     {t("A gateway version cannot go LIVE until its 12 go-live gates pass and a different checker approves it.")}
                 </PgAlert>

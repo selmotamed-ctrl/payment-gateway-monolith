@@ -1,11 +1,15 @@
 import { computed } from "vue";
-import { hasOneOfAuthorities } from "@/state/user";
+import { hasAllAuthorities, hasOneOfAuthorities } from "@/state/user";
 import { resolveRouteRequirement } from "@/utils/routeAuthorities";
 import { isSandboxEnabled } from "@/constants/env";
 
 const canOpenRoute = (name: string): boolean => {
     const requirement = resolveRouteRequirement(name);
-    return requirement.allowed && hasOneOfAuthorities(requirement.authorities);
+    return (
+        requirement.allowed &&
+        hasOneOfAuthorities(requirement.authorities) &&
+        (requirement.allAuthorities?.length ? hasAllAuthorities(requirement.allAuthorities) : true)
+    );
 };
 import type { UserAuthorityType } from "@/utils/authorities";
 import { useLocale } from "@/utils/vael-compat";
@@ -378,36 +382,36 @@ export const useSections = () => {
             icon: "mdi-monitor-multiple",
             if: () => isSandboxEnabled(),
             routes: [
-                { label: t("Sandbox Dashboard"), name: "SandboxMirrorDashboard", icon: "mdi-view-dashboard-outline" },
-                { label: t("Sandbox Merchants"), name: "SandboxMirrorMerchants", icon: "mdi-storefront-outline" },
-                { label: t("Sandbox Wallets"), name: "SandboxMirrorWallets", icon: "mdi-wallet-outline" },
-                { label: t("Sandbox Applications"), name: "SandboxMirrorApplications", icon: "mdi-apps" },
-                { label: t("Sandbox Transactions"), name: "SandboxMirrorTransactions", icon: "mdi-credit-card-outline" },
-                { label: t("Sandbox Approvals"), name: "SandboxMirrorApprovals", icon: "mdi-check-decagram-outline" },
-                { label: t("Sandbox Disputes"), name: "SandboxMirrorDisputes", icon: "mdi-scale-balance" },
-                { label: t("Sandbox Cash-Outs"), name: "SandboxMirrorCashOuts", icon: "mdi-cash-fast" },
-                { label: t("Sandbox Adjustments"), name: "SandboxMirrorAdjustments", icon: "mdi-tune-variant" },
-                { label: t("Sandbox Reconciliation"), name: "SandboxMirrorReconciliation", icon: "mdi-clipboard-check-outline" },
-                { label: t("Sandbox Operator Cases"), name: "SandboxMirrorOperatorCases", icon: "mdi-clipboard-account-outline" },
-                { label: t("Sandbox Pricing"), name: "SandboxMirrorPricing", icon: "mdi-finance" },
-                { label: t("Sandbox Profitability"), name: "SandboxMirrorProfitability", icon: "mdi-chart-line" },
-                { label: t("Sandbox Liquidity"), name: "SandboxMirrorLiquidity", icon: "mdi-water" },
-                { label: t("Sandbox Journal Entries"), name: "SandboxMirrorJournalEntries", icon: "mdi-book-open-variant" },
-                { label: t("Sandbox Invariant"), name: "SandboxMirrorInvariant", icon: "mdi-scale-balance" },
-                { label: t("Sandbox Credential Sets"), name: "SandboxMirrorCredentialSets", icon: "mdi-key-chain-variant" },
-                { label: t("Sandbox Gateways & Routes"), name: "SandboxMirrorGateways", icon: "mdi-connection" },
-                { label: t("Sandbox Rails"), name: "SandboxMirrorRails", icon: "mdi-transit-connection-variant" },
-                { label: t("Sandbox Routes"), name: "SandboxMirrorGatewayRoutes", icon: "mdi-map-marker-path" },
-                { label: t("Sandbox Audit Logs"), name: "SandboxMirrorAuditLog", icon: "mdi-history" },
-                { label: t("Sandbox Platform Settings"), name: "SandboxMirrorPlatformSettings", icon: "mdi-cog-outline" },
-                { label: t("Sandbox Jobs & Outbox"), name: "SandboxMirrorJobsOutbox", icon: "mdi-cog-sync-outline" },
-                { label: t("Sandbox Object Storage"), name: "SandboxMirrorObjectStorage", icon: "mdi-database-outline" },
-                { label: t("Sandbox Reports"), name: "SandboxMirrorReportsCatalog", icon: "mdi-file-chart-outline" },
-                { label: t("Sandbox Report Studio"), name: "SandboxMirrorReportsStudio", icon: "mdi-file-edit-outline" },
-                { label: t("Sandbox Report Chrome"), name: "SandboxMirrorReportsChrome", icon: "mdi-page-layout-header-footer" },
-                { label: t("Sandbox Report Migration"), name: "SandboxMirrorReportsNeedsMigration", icon: "mdi-file-refresh-outline" },
-                { label: t("Sandbox Report Chrome Migration"), name: "SandboxMirrorReportsChromeNeedsMigration", icon: "mdi-file-refresh-outline" },
-                { label: t("Sandbox Merchant Reports"), name: "SandboxMirrorReportsMerchantReports", icon: "mdi-file-document-outline" },
+                { label: t("Sandbox Dashboard"), name: "SandboxMirrorDashboard", icon: "mdi-view-dashboard-outline", if: () => canOpenRoute("SandboxMirrorDashboard") },
+                { label: t("Sandbox Merchants"), name: "SandboxMirrorMerchants", icon: "mdi-storefront-outline", if: () => canOpenRoute("SandboxMirrorMerchants") },
+                { label: t("Sandbox Wallets"), name: "SandboxMirrorWallets", icon: "mdi-wallet-outline", if: () => canOpenRoute("SandboxMirrorWallets") },
+                { label: t("Sandbox Applications"), name: "SandboxMirrorApplications", icon: "mdi-apps", if: () => canOpenRoute("SandboxMirrorApplications") },
+                { label: t("Sandbox Transactions"), name: "SandboxMirrorTransactions", icon: "mdi-credit-card-outline", if: () => canOpenRoute("SandboxMirrorTransactions") },
+                { label: t("Sandbox Approvals"), name: "SandboxMirrorApprovals", icon: "mdi-check-decagram-outline", if: () => canOpenRoute("SandboxMirrorApprovals") },
+                { label: t("Sandbox Disputes"), name: "SandboxMirrorDisputes", icon: "mdi-scale-balance", if: () => canOpenRoute("SandboxMirrorDisputes") },
+                { label: t("Sandbox Cash-Outs"), name: "SandboxMirrorCashOuts", icon: "mdi-cash-fast", if: () => canOpenRoute("SandboxMirrorCashOuts") },
+                { label: t("Sandbox Adjustments"), name: "SandboxMirrorAdjustments", icon: "mdi-tune-variant", if: () => canOpenRoute("SandboxMirrorAdjustments") },
+                { label: t("Sandbox Reconciliation"), name: "SandboxMirrorReconciliation", icon: "mdi-clipboard-check-outline", if: () => canOpenRoute("SandboxMirrorReconciliation") },
+                { label: t("Sandbox Operator Cases"), name: "SandboxMirrorOperatorCases", icon: "mdi-clipboard-account-outline", if: () => canOpenRoute("SandboxMirrorOperatorCases") },
+                { label: t("Sandbox Pricing"), name: "SandboxMirrorPricing", icon: "mdi-finance", if: () => canOpenRoute("SandboxMirrorPricing") },
+                { label: t("Sandbox Profitability"), name: "SandboxMirrorProfitability", icon: "mdi-chart-line", if: () => canOpenRoute("SandboxMirrorProfitability") },
+                { label: t("Sandbox Liquidity"), name: "SandboxMirrorLiquidity", icon: "mdi-water", if: () => canOpenRoute("SandboxMirrorLiquidity") },
+                { label: t("Sandbox Journal Entries"), name: "SandboxMirrorJournalEntries", icon: "mdi-book-open-variant", if: () => canOpenRoute("SandboxMirrorJournalEntries") },
+                { label: t("Sandbox Invariant"), name: "SandboxMirrorInvariant", icon: "mdi-scale-balance", if: () => canOpenRoute("SandboxMirrorInvariant") },
+                { label: t("Sandbox Credential Sets"), name: "SandboxMirrorCredentialSets", icon: "mdi-key-chain-variant", if: () => canOpenRoute("SandboxMirrorCredentialSets") },
+                { label: t("Sandbox Gateways & Routes"), name: "SandboxMirrorGateways", icon: "mdi-connection", if: () => canOpenRoute("SandboxMirrorGateways") },
+                { label: t("Sandbox Rails"), name: "SandboxMirrorRails", icon: "mdi-transit-connection-variant", if: () => canOpenRoute("SandboxMirrorRails") },
+                { label: t("Sandbox Routes"), name: "SandboxMirrorGatewayRoutes", icon: "mdi-map-marker-path", if: () => canOpenRoute("SandboxMirrorGatewayRoutes") },
+                { label: t("Sandbox Audit Logs"), name: "SandboxMirrorAuditLog", icon: "mdi-history", if: () => canOpenRoute("SandboxMirrorAuditLog") },
+                { label: t("Sandbox Platform Settings"), name: "SandboxMirrorPlatformSettings", icon: "mdi-cog-outline", if: () => canOpenRoute("SandboxMirrorPlatformSettings") },
+                { label: t("Sandbox Jobs & Outbox"), name: "SandboxMirrorJobsOutbox", icon: "mdi-cog-sync-outline", if: () => canOpenRoute("SandboxMirrorJobsOutbox") },
+                { label: t("Sandbox Object Storage"), name: "SandboxMirrorObjectStorage", icon: "mdi-database-outline", if: () => canOpenRoute("SandboxMirrorObjectStorage") },
+                { label: t("Sandbox Reports"), name: "SandboxMirrorReportsCatalog", icon: "mdi-file-chart-outline", if: () => canOpenRoute("SandboxMirrorReportsCatalog") },
+                { label: t("Sandbox Report Studio"), name: "SandboxMirrorReportsStudio", icon: "mdi-file-edit-outline", if: () => canOpenRoute("SandboxMirrorReportsStudio") },
+                { label: t("Sandbox Report Chrome"), name: "SandboxMirrorReportsChrome", icon: "mdi-page-layout-header-footer", if: () => canOpenRoute("SandboxMirrorReportsChrome") },
+                { label: t("Sandbox Report Migration"), name: "SandboxMirrorReportsNeedsMigration", icon: "mdi-file-refresh-outline", if: () => canOpenRoute("SandboxMirrorReportsNeedsMigration") },
+                { label: t("Sandbox Report Chrome Migration"), name: "SandboxMirrorReportsChromeNeedsMigration", icon: "mdi-file-refresh-outline", if: () => canOpenRoute("SandboxMirrorReportsChromeNeedsMigration") },
+                { label: t("Sandbox Merchant Reports"), name: "SandboxMirrorReportsMerchantReports", icon: "mdi-file-document-outline", if: () => canOpenRoute("SandboxMirrorReportsMerchantReports") },
             ],
         },
         {

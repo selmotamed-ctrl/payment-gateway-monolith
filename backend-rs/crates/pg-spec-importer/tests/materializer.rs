@@ -8,7 +8,7 @@ use pg_spec_importer::materializer::{
     materialize_spec, plan_materialization, ImportError, ImportMode, MaterializationStore,
     MaterializeInput, NewAuth, NewChannel, NewCredentialSet, NewCryptoProfile, NewEnvironment,
     NewErrorMap, NewFlow, NewGateway, NewGatewayVersion, NewRail, NewRailField, NewRailRoute,
-    NewSetting, NewStatusRule, SecretSealer, StoreError,
+    NewSetting, NewStatusRule, ProviderClassification, SecretSealer, StoreError,
 };
 use pg_spec_importer::SimulateOptions;
 use serde_json::{json, Value};
@@ -166,6 +166,13 @@ fn input(spec: Value, mode: ImportMode, credentials: BTreeMap<String, String>) -
         mode,
         actor_id: id(9),
         check_environment: None,
+        execution_plane: "SANDBOX".to_owned(),
+        classification: ProviderClassification {
+            provider_source: "OFFICIAL_PROVIDER".to_owned(),
+            provider_environment: "SANDBOX".to_owned(),
+            provider_family: "acme-otp".to_owned(),
+            provenance: "PROVIDER_IMPORT".to_owned(),
+        },
     }
 }
 
@@ -194,8 +201,8 @@ async fn a_verified_spec_materialises_the_same_draft_rows_as_typescript() {
     assert_eq!(
         result.counts,
         pg_spec_importer::materializer::MaterializeCounts {
-            environments: 2,
-            auth: 2,
+            environments: 1,
+            auth: 1,
             crypto_profiles: 1,
             flows: 2,
             steps: 2,
@@ -235,16 +242,21 @@ async fn a_verified_spec_materialises_the_same_draft_rows_as_typescript() {
     );
     assert_eq!(expected_snapshot["spec_version"], json!("1.0"));
 
-    // Environments, auth and settings.
-    assert_eq!(store.environments.len(), 2);
+    // Environments, auth and settings are filtered to the selected execution plane.
+    assert_eq!(store.environments.len(), 1);
     assert_eq!(store.environments[0].env, "SANDBOX");
     assert_eq!(
         store.environments[0].base_urls,
         json!({ "api": "https://sandbox.acme.ly" })
     );
-    assert_eq!(store.environments[1].env, "LIVE");
-    assert_eq!(store.auth.len(), 2);
+    assert_eq!(store.auth.len(), 1);
+    assert_eq!(store.auth[0].env, "SANDBOX");
     assert_eq!(store.auth[0].method, "REQUEST_SIGNATURE");
+    assert_eq!(gateway.provider_source, "OFFICIAL_PROVIDER");
+    assert_eq!(gateway.provider_environment, "SANDBOX");
+    assert_eq!(gateway.provider_family, "acme-otp");
+    assert_eq!(gateway.provenance, "PROVIDER_IMPORT");
+    assert_eq!(result.classification.provenance, "PROVIDER_IMPORT");
     assert_eq!(
         store.auth[0].refresh_config["signature_header"],
         json!("X-Signature")

@@ -13,6 +13,7 @@ use pg_db::{ColumnKind, ColumnMap, DateFilter, ListSpec, RangeFilter, RangeKind,
 use pg_http::ApiError;
 use rust_decimal::Decimal;
 use serde_json::{Map, Value};
+use sqlx::postgres::PgRow;
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -70,6 +71,10 @@ const ROUTE_COLUMNS: &[&str] = &[
     "g.health_computed_state::text AS gateway_health_computed_state",
     "g.health_override_state::text AS gateway_health_override_state",
     "g.health_override_expires_at AS gateway_health_override_expires_at",
+    "g.contract_version AS gateway_contract_version",
+    "(SELECT count(*)::bigint FROM credential_sets c WHERE c.gateway_id = rr.gateway_id AND c.status = 'VERIFIED') AS verified_credential_count",
+    "(SELECT count(*)::bigint FROM credential_sets c WHERE c.gateway_id = rr.gateway_id AND (c.status IN ('FAILING','REVOKED') OR (c.status <> 'REVOKED' AND c.expires_at IS NOT NULL AND c.expires_at <= now()))) AS failed_credential_count",
+    "(SELECT count(*)::bigint FROM credential_sets c WHERE c.gateway_id = rr.gateway_id) AS total_credential_count",
 ];
 
 const ROUTE_FROM: &str = "rail_routes rr
@@ -351,6 +356,58 @@ fn gateway_block(gateway_status: &str, gateway_health: &str) -> (bool, Option<&'
     (blocked, reason)
 }
 
+fn route_credential_state(verified: i64, failed: i64, total: i64) -> Value {
+    if failed > 0 {
+        Value::String("FAILING".to_owned())
+    } else if verified > 0 {
+        Value::String("VERIFIED".to_owned())
+    } else if total > 0 {
+        Value::String("UNTESTED".to_owned())
+    } else {
+        Value::Null
+    }
+}
+
+fn route_runtime_fields(
+    route: &mut Map<String, Value>,
+    state: &AppState,
+    row: &PgRow,
+) -> Result<(), ApiError> {
+    route.insert(
+        "executionPlane".to_owned(),
+        Value::String(state.config.execution_plane.as_str().to_owned()),
+    );
+    let credential_state = route_credential_state(
+        col_i64(row, "verified_credential_count")?,
+        col_i64(row, "failed_credential_count")?,
+        col_i64(row, "total_credential_count")?,
+    );
+    route.insert("credentialState".to_owned(), credential_state.clone());
+    route.insert(
+        "provenanceDetail".to_owned(),
+        col_opt_text(row, "gateway_contract_version")?.map_or(Value::Null, Value::String),
+    );
+    let status = route
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("PAUSED");
+    let health = route
+        .get("effectiveHealthState")
+        .or_else(|| route.get("healthState"))
+        .and_then(Value::as_str)
+        .unwrap_or("OPEN_BREAKER");
+    let readiness = if status == "ACTIVE"
+        && health == "HEALTHY"
+        && credential_state.as_str() != Some("FAILING")
+    {
+        "READY"
+    } else {
+        "NOT_READY"
+    };
+    route.insert("readiness".to_owned(), Value::String(readiness.to_owned()));
+    Ok(())
+}
+
 get_json!(list, route_list);
 async fn route_list(state: &AppState, request: &HttpRequest) -> Result<Value, ApiError> {
     let built = build_page(request, &spec(), &columns())?;
@@ -437,6 +494,7 @@ async fn route_list(state: &AppState, request: &HttpRequest) -> Result<Value, Ap
         route.insert("railName".to_owned(), Value::String(rail_name));
         route.insert("gatewayCode".to_owned(), Value::String(gateway_code));
         route.insert("gatewayName".to_owned(), Value::String(gateway_name));
+        route_runtime_fields(&mut route, state, row)?;
         items.push(Value::Object(route));
     }
     Ok(list_body("routes", items, total, &built))
@@ -567,7 +625,11 @@ async fn route_detail(state: &AppState, request: &HttpRequest) -> Result<Value, 
                 g.health_state::text AS gateway_health_state,
                 g.health_computed_state::text AS gateway_health_computed_state,
                 g.health_override_state::text AS gateway_health_override_state,
-                g.health_override_expires_at AS gateway_health_override_expires_at
+                g.health_override_expires_at AS gateway_health_override_expires_at,
+                g.contract_version AS gateway_contract_version,
+                (SELECT count(*)::bigint FROM credential_sets c WHERE c.gateway_id = rr.gateway_id AND c.status = 'VERIFIED') AS verified_credential_count,
+                (SELECT count(*)::bigint FROM credential_sets c WHERE c.gateway_id = rr.gateway_id AND (c.status IN ('FAILING','REVOKED') OR (c.status <> 'REVOKED' AND c.expires_at IS NOT NULL AND c.expires_at <= now()))) AS failed_credential_count,
+                (SELECT count(*)::bigint FROM credential_sets c WHERE c.gateway_id = rr.gateway_id) AS total_credential_count
            FROM rail_routes rr
            LEFT JOIN gateways g ON g.id = rr.gateway_id
           WHERE rr.id = $1",
@@ -599,7 +661,10 @@ async fn route_detail(state: &AppState, request: &HttpRequest) -> Result<Value, 
     };
     let (blocked_by_gateway, blocked_reason) = gateway_block(&gateway_status, &gateway_health);
     route.insert("healthState".to_owned(), Value::String(route_health));
-    route.insert("effectiveHealthState".to_owned(), Value::String(effective));
+    route.insert(
+        "effectiveHealthState".to_owned(),
+        Value::String(effective.clone()),
+    );
     route.insert(
         "gatewayHealthState".to_owned(),
         Value::String(gateway_health),
@@ -612,6 +677,7 @@ async fn route_detail(state: &AppState, request: &HttpRequest) -> Result<Value, 
         "blockedReason".to_owned(),
         blocked_reason.map_or(Value::Null, |value| Value::String(value.to_owned())),
     );
+    route_runtime_fields(&mut route, state, &row)?;
     route.insert(
         "rail".to_owned(),
         Value::Object(super::rails::rail_scalars(&rail_row)?),

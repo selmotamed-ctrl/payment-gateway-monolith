@@ -1,23 +1,30 @@
 import { dc } from "@/utils/dc";
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { areChecklistsVisible } from "@/constants/env";
-import {PgAlert, PgButton, PgAutocomplete, PgProviderBadge, PgSwitch, PgTextField} from "@pg/ui";
-import {SurfaceCard, SurfaceCardText} from "@pg/ui";
-import {FormField} from "@pg/ui";
-import {FormChecklist} from "@pg/ui";
-import {StatusBadge} from "@pg/ui";
+import { PgAlert, PgButton, PgAutocomplete, PgProviderBadge, PgSwitch, PgTextField } from "@pg/ui";
+import { SurfaceCard, SurfaceCardText } from "@pg/ui";
+import { FormField } from "@pg/ui";
+import { FormChecklist } from "@pg/ui";
+import { StatusBadge } from "@pg/ui";
 import { sandboxMode } from "@/state/sandbox";
 import {
     credentialIsolationErrors,
+    portalPlane,
     providerValidationMessageKey,
     validateAdminProviderClassification,
 } from "@/utils/providerIdentity";
+import {
+    effectiveProviderClassOptions,
+    loadProviderPolicy,
+    providerPolicyOptions,
+} from "@/state/providerPolicy";
 import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { WizardSection } from "./WizardSection";
 import type { WizardStepProps } from "./StepIdentity";
+import { emptyEnvironment } from "./types";
 
 const CREDENTIAL_CHECKLIST = [
     { key: "CREDENTIAL_REFS_VERIFIED", label: "Credential references verified" },
@@ -39,16 +46,35 @@ const gridStyle = {
     gap: "14px",
 } as const;
 
+type VerifyResult = { label: string; credentialSetId: string; status: "VERIFIED" | "FAILING"; message: string };
+
 export const StepEnvironments = dc(
     (props: WizardStepProps) => {
         const { t } = useLocale();
         const showChecklists = areChecklistsVisible();
         const checking = ref(false);
         const credentialChecklist = ref<Record<string, boolean>>({});
-        const checkResult = ref<string | null>(null);
+        const checkResults = ref<VerifyResult[]>([]);
         const checkError = ref<string | null>(null);
 
-        const plane = computed(() => (sandboxMode.value ? "SANDBOX" : "LIVE") as "SANDBOX" | "LIVE");
+        onMounted(() => {
+            void loadProviderPolicy();
+        });
+
+        const plane = computed(() => portalPlane(sandboxMode.value) as "SANDBOX" | "LIVE");
+        const planeEnv = computed<"SANDBOX" | "LIVE">(() => (plane.value === "SANDBOX" ? "SANDBOX" : "LIVE"));
+        const policyOptions = computed(() => providerPolicyOptions.value);
+        const providerClassItems = computed(() =>
+            effectiveProviderClassOptions(plane.value).map((entry) => ({
+                title: `${t(entry.sourceLabelKey)} · ${t(entry.environmentLabelKey)}`,
+                value: `${entry.source}|${entry.environment}`,
+            })),
+        );
+        const providerValue = computed(() => {
+            const source = props.model.provider?.providerSource ?? "";
+            const environment = props.model.provider?.providerEnvironment ?? "";
+            return source && environment ? `${source}|${environment}` : "";
+        });
         const providerErrors = computed(() =>
             validateAdminProviderClassification(
                 {
@@ -56,17 +82,27 @@ export const StepEnvironments = dc(
                     providerEnvironment: props.model.provider?.providerEnvironment ?? "",
                 },
                 plane.value,
+                policyOptions.value,
             ),
         );
         const isolationErrors = computed(() => credentialIsolationErrors(props.model.credentialSets ?? []));
+        const environments = computed(() => {
+            const matching = (props.model.environments ?? []).filter((environment) => environment.env === planeEnv.value);
+            return matching.length > 0 ? matching : [emptyEnvironment(planeEnv.value)];
+        });
         const authFor = (env: "SANDBOX" | "LIVE") =>
             props.model.authByEnv?.[env] ?? (env === "LIVE" ? props.model.auth : undefined) ?? props.model.auth;
 
         const updateEnvironment = (index: number, patch: Partial<WizardStepProps["model"]["environments"][number]>) => {
-            const environments = props.model.environments.map((environment, envIndex) =>
-                envIndex === index ? { ...environment, ...patch } : environment,
-            );
-            props.onChange({ ...props.model, environments });
+            const existing = props.model.environments ?? [];
+            const hasPlane = existing.some((environment) => environment.env === planeEnv.value);
+            const base = hasPlane ? existing : [...existing, emptyEnvironment(planeEnv.value)];
+            const environmentsNext = base.map((environment) => {
+                if (environment.env !== planeEnv.value) return environment;
+                const planeIndex = base.filter((entry) => entry.env === planeEnv.value).indexOf(environment);
+                return planeIndex === index ? { ...environment, ...patch, env: planeEnv.value } : environment;
+            });
+            props.onChange({ ...props.model, environments: environmentsNext });
         };
 
         const updateAuth = (env: "SANDBOX" | "LIVE", patch: Record<string, unknown>) => {
@@ -85,7 +121,7 @@ export const StepEnvironments = dc(
 
         const updateCredential = (index: number, patch: Partial<WizardStepProps["model"]["credentialSets"][number]>) => {
             const credentialSets = props.model.credentialSets.map((credential, credentialIndex) =>
-                credentialIndex === index ? { ...credential, ...patch } : credential,
+                credentialIndex === index ? { ...credential, ...patch, env: planeEnv.value } : credential,
             );
             props.onChange({ ...props.model, credentialSets });
         };
@@ -99,7 +135,7 @@ export const StepEnvironments = dc(
                         label: "",
                         ownerType: "PLATFORM",
                         settlementTarget: "PLATFORM_CLEARING",
-                        env: "SANDBOX",
+                        env: planeEnv.value,
                         secret: "",
                         secretRef: "",
                     },
@@ -111,27 +147,60 @@ export const StepEnvironments = dc(
 
         const runCredentialCheck = async () => {
             checking.value = true;
-            checkResult.value = null;
+            checkResults.value = [];
             checkError.value = null;
             try {
-                const response = await api.post(urlsMap.gatewayVersionDryRun(props.model.versionId ?? ""), {
-                    phase: "CREDENTIAL_CHECK",
-                    credentialSets: props.model.credentialSets.map((credential) => ({
-                        label: credential.label,
-                        env: credential.env,
-                        ownerType: credential.ownerType,
-                        secretRef: credential.secretRef,
-                    })),
-                    checklist: CREDENTIAL_CHECKLIST.filter((check) => credentialChecklist.value[check.key]).map((check) => check.key),
-                });
-                const payload = response.data?.data ?? response.data ?? {};
-                checkResult.value = payload.message ?? "CREDENTIAL_CHECK completed";
-            } catch (e) {
-                checkError.value = extractApiErrorMessage(e);
+                // The real verification endpoint verifies a persisted credential set. Persist the
+                // current draft first (creating new sets) so the check never runs against stale
+                // server state or reports success for an unsaved/empty set.
+                if (!credentialChecklistComplete.value) {
+                    checkError.value = t("Complete all credential check items before running the check");
+                    return;
+                }
+                if (typeof props.onSave === "function") {
+                    const saved = await props.onSave();
+                    if (saved === false) {
+                        checkError.value = t("Saving the draft failed. Fix the error above, then run the credential check again.");
+                        return;
+                    }
+                }
+                const configured = (props.model.credentialSets ?? []).filter((credential) => credential.id);
+                if (configured.length === 0) {
+                    checkError.value = t("Add and configure at least one credential set before running the check.");
+                    return;
+                }
+                const results: VerifyResult[] = [];
+                for (const credential of configured) {
+                    const label = credential.label || credential.id || t("Credential set");
+                    try {
+                        await api.post(urlsMap.credentialSetVerify(credential.id!), {});
+                        results.push({
+                            label,
+                            credentialSetId: credential.id!,
+                            status: "VERIFIED",
+                            message: t("Verified against the provider"),
+                        });
+                    } catch (error) {
+                        results.push({
+                            label,
+                            credentialSetId: credential.id!,
+                            status: "FAILING",
+                            message: extractApiErrorMessage(error),
+                        });
+                    }
+                }
+                checkResults.value = results;
+            } catch (error) {
+                checkError.value = extractApiErrorMessage(error);
             } finally {
                 checking.value = false;
             }
         };
+
+        const allVerified = computed(
+            () => checkResults.value.length > 0 && checkResults.value.every((result) => result.status === "VERIFIED"),
+        );
+        const failedResults = computed(() => checkResults.value.filter((result) => result.status !== "VERIFIED"));
 
         return () => (
             <SurfaceCard title={t("Environments & Auth")}>
@@ -144,17 +213,45 @@ export const StepEnvironments = dc(
                             showEnvironment={true}
                             showPlane={true}
                         />
+                        {providerValue.value ? (
+                            <FormField label={t("Provider class")}>
+                                <PgAutocomplete
+                                    items={providerClassItems.value}
+                                    modelValue={providerValue.value}
+                                    disabled={Boolean(props.model.id)}
+                                    onUpdate:modelValue={(value: string) => {
+                                        if (props.model.id) return;
+                                        const [source, environment] = String(value ?? "").split("|");
+                                        props.onChange({
+                                            ...props.model,
+                                            provider: {
+                                                providerSource: (source ?? "") as any,
+                                                providerEnvironment: (environment ?? "") as any,
+                                            },
+                                        });
+                                    }}
+                                />
+                            </FormField>
+                        ) : null}
                         {providerErrors.value.length > 0 && (
                             <PgAlert tone="danger" density="compact" messages={providerErrors.value.map((error) => t(providerValidationMessageKey(error)))} />
                         )}
                     </div>
+                    <PgAlert tone="info" density="compact">
+                        {t("This draft is scoped to the current execution plane. Only its environment and auth configuration are saved.")}
+                    </PgAlert>
+                    {props.model.id ? (
+                        <PgAlert tone="info" density="compact">
+                            {t("Provider classification is immutable after creation.")}
+                        </PgAlert>
+                    ) : null}
                     {isolationErrors.value.length > 0 && (
                         <PgAlert tone="danger" density="compact" messages={isolationErrors.value.map((error) => t(providerValidationMessageKey(error)))} />
                     )}
-                    {props.model.environments.map((environment, index) => (
+                    {environments.value.map((environment, index) => (
                         <WizardSection
                             key={environment.env}
-                            title={environment.env}
+                            title={`${environment.env} · ${t("Environment")}`}
                             divider={index > 0}
                             v-slots={{
                                 actions: () => (
@@ -200,14 +297,12 @@ export const StepEnvironments = dc(
                         </WizardSection>
                     ))}
 
-                    {props.model.environments.map((environment, index) => {
-                        const envKey = environment.env as "SANDBOX" | "LIVE";
+                    {(() => {
+                        const envKey = planeEnv.value;
                         const auth = authFor(envKey);
                         return (
                             <WizardSection
-                                key={`auth-${envKey}`}
                                 title={`${t("Auth Method")} · ${envKey}`}
-                                divider={index > 0}
                                 v-slots={{
                                     actions: () => (
                                         <StatusBadge
@@ -237,6 +332,35 @@ export const StepEnvironments = dc(
                                             onUpdate:modelValue={(v: any) => updateAuth(envKey, { method: v })}
                                         />
                                     </FormField>
+                                    <FormField label={t("Auth Apply")}>
+                                        <PgAutocomplete
+                                            items={["HEADER", "QUERY", "BODY"]}
+                                            modelValue={auth.authApply ?? "HEADER"}
+                                            onUpdate:modelValue={(v: any) => updateAuth(envKey, { authApply: v })}
+                                        />
+                                    </FormField>
+                                    <FormField label={t("Header name")}>
+                                        <PgTextField
+                                            modelValue={auth.headerName ?? ""}
+                                            onUpdate:modelValue={(v: string) => updateAuth(envKey, { headerName: v })}
+                                        />
+                                    </FormField>
+                                    {auth.authApply === "QUERY" && (
+                                        <FormField label={t("Query name")}>
+                                            <PgTextField
+                                                modelValue={auth.queryName ?? ""}
+                                                onUpdate:modelValue={(v: string) => updateAuth(envKey, { queryName: v })}
+                                            />
+                                        </FormField>
+                                    )}
+                                    {auth.authApply === "BODY" && (
+                                        <FormField label={t("Body name")}>
+                                            <PgTextField
+                                                modelValue={auth.bodyName ?? ""}
+                                                onUpdate:modelValue={(v: string) => updateAuth(envKey, { bodyName: v })}
+                                            />
+                                        </FormField>
+                                    )}
                                     <FormField label="username">
                                         <PgTextField
                                             modelValue={auth.username}
@@ -255,6 +379,31 @@ export const StepEnvironments = dc(
                                             onUpdate:modelValue={(v: string) => updateAuth(envKey, { tokenUrl: v })}
                                         />
                                     </FormField>
+                                    <FormField label="token_endpoint">
+                                        <PgTextField
+                                            modelValue={auth.tokenEndpoint ?? ""}
+                                            onUpdate:modelValue={(v: string) => updateAuth(envKey, { tokenEndpoint: v })}
+                                        />
+                                    </FormField>
+                                    <FormField label="refresh_url">
+                                        <PgTextField
+                                            modelValue={auth.refreshUrl ?? ""}
+                                            onUpdate:modelValue={(v: string) => updateAuth(envKey, { refreshUrl: v })}
+                                        />
+                                    </FormField>
+                                    <FormField label="client_id">
+                                        <PgTextField
+                                            modelValue={auth.clientId ?? ""}
+                                            onUpdate:modelValue={(v: string) => updateAuth(envKey, { clientId: v })}
+                                        />
+                                    </FormField>
+                                    <FormField label="client_secret" sensitiveMakerChecker>
+                                        <PgTextField
+                                            type="password"
+                                            modelValue={auth.clientSecret ?? ""}
+                                            onUpdate:modelValue={(v: string) => updateAuth(envKey, { clientSecret: v })}
+                                        />
+                                    </FormField>
                                     <FormField label="client_id_ref">
                                         <PgTextField
                                             modelValue={auth.clientIdRef}
@@ -267,10 +416,34 @@ export const StepEnvironments = dc(
                                             onUpdate:modelValue={(v: string) => updateAuth(envKey, { clientSecretRef: v })}
                                         />
                                     </FormField>
+                                    <FormField label="signature_header">
+                                        <PgTextField
+                                            modelValue={auth.signatureHeader ?? ""}
+                                            onUpdate:modelValue={(v: string) => updateAuth(envKey, { signatureHeader: v })}
+                                        />
+                                    </FormField>
+                                    <FormField label="timestamp_header">
+                                        <PgTextField
+                                            modelValue={auth.timestampHeader ?? ""}
+                                            onUpdate:modelValue={(v: string) => updateAuth(envKey, { timestampHeader: v })}
+                                        />
+                                    </FormField>
+                                    <FormField label="signature_algorithm">
+                                        <PgTextField
+                                            modelValue={auth.signatureAlgorithm ?? ""}
+                                            onUpdate:modelValue={(v: string) => updateAuth(envKey, { signatureAlgorithm: v })}
+                                        />
+                                    </FormField>
+                                    <FormField label="scope">
+                                        <PgTextField
+                                            modelValue={auth.scope ?? ""}
+                                            onUpdate:modelValue={(v: string) => updateAuth(envKey, { scope: v })}
+                                        />
+                                    </FormField>
                                 </div>
                             </WizardSection>
                         );
-                    })}
+                    })()}
 
                     <WizardSection
                         title={t("Write Only")}
@@ -328,9 +501,9 @@ export const StepEnvironments = dc(
                                     </FormField>
                                     <FormField label={t("Environment")}>
                                         <PgAutocomplete
-                                            items={["SANDBOX", "LIVE"]}
-                                            modelValue={credential.env}
-                                            onUpdate:modelValue={(v: any) => updateCredential(index, { env: v })}
+                                            items={[planeEnv.value]}
+                                            modelValue={planeEnv.value}
+                                            onUpdate:modelValue={() => undefined}
                                         />
                                     </FormField>
                                     <FormField label={t("Secret")} sensitiveMakerChecker>
@@ -360,21 +533,40 @@ export const StepEnvironments = dc(
                             complete={credentialChecklistComplete.value}
                         />
 
+                        <PgAlert tone="info" density="compact">
+                            {t("Credential Check saves the draft and runs the real credential verification endpoint for each configured credential set. The Simulator step is an offline flow simulator and never proves credentials.")}
+                        </PgAlert>
+
                         <div style={{ display: "flex", flexDirection: "row", gap: "12px", alignItems: "center", flexWrap: "wrap" }}>
                             <PgButton color="primary" loading={checking.value} disabled={!credentialChecklistComplete.value} onClick={() => void runCredentialCheck()}>
                                 {t("Credential Check")}
                             </PgButton>
-                            {checkResult.value && (
-                                <PgAlert tone="success" density="compact" style={{ flex: 1, minWidth: "220px" }}>
-                                    {checkResult.value}
-                                </PgAlert>
-                            )}
-                            {checkError.value && (
-                                <PgAlert tone="danger" density="compact" style={{ flex: 1, minWidth: "220px" }}>
-                                    {checkError.value}
-                                </PgAlert>
-                            )}
                         </div>
+                        {checkError.value && (
+                            <PgAlert tone="danger" density="compact">
+                                {checkError.value}
+                            </PgAlert>
+                        )}
+                        {checkResults.value.length > 0 && (
+                            <PgAlert tone={allVerified.value ? "success" : "danger"} density="compact">
+                                <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                                    {checkResults.value.map((result) => (
+                                        <div key={result.credentialSetId} style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                                            <StatusBadge
+                                                status={result.status}
+                                                label={t(result.status)}
+                                                toneOverride={result.status === "VERIFIED" ? "success" : "danger"}
+                                            />
+                                            <strong>{result.label}</strong>
+                                            <span>{result.message}</span>
+                                        </div>
+                                    ))}
+                                    {failedResults.value.length > 0 && (
+                                        <span>{t("Credential Check failed for at least one credential set. The gateway cannot use a failing credential set.")}</span>
+                                    )}
+                                </div>
+                            </PgAlert>
+                        )}
                     </WizardSection>
                 </SurfaceCardText>
             </SurfaceCard>

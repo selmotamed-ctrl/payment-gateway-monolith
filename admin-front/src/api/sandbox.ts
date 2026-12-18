@@ -170,7 +170,7 @@ export interface AdminSandboxMerchantDetail {
     wallets: Array<{ id: string; name: string | null; currency: string; status: string; availableBalance: string; checkpointBalance: string; createdAt: string }>;
     applications: Array<{ id: string; name: string; status: string; assignedWalletId: string; expectedMonthlyVolume: string; createdAt: string }>;
     links: Array<{ id: string; key: string; title: string | null; amount: string; currency: string; state: string; useCount: number; confirmedCount: number; createdAt: string }>;
-    payments: Array<{ id: string; reference: string; status: string; totalChargedAmount: string; netMerchantAmount: string; currency: string; createdAt: string }>;
+    payments: Array<{ id: string; reference: string; status: string; totalChargedAmount: string; netMerchantAmount: string; currency: string; createdAt: string; providerSource?: string | null; providerEnvironment?: string | null }>;
     cashouts: Array<Record<string, unknown>>;
     disputes: Array<Record<string, unknown>>;
     accounts: FakeRailsAccountRow[];

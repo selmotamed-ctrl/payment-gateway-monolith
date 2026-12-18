@@ -49,9 +49,9 @@ use uuid::Uuid;
 use crate::http;
 use crate::routes::common::json_response;
 use crate::routes::merchant::auth_writes::{
-    actor_for_user, audit_standalone, body_object, build_admin_session, build_merchant_session,
-    load_user_by_id, optional_bool, optional_string, read_body, reject_unknown, status_is_merchant,
-    string_len, Issues,
+    actor_for_user, audit_standalone, body_object, build_admin_session_for_family,
+    build_merchant_session_for_family, load_user_by_id, optional_bool, optional_string, read_body,
+    reject_unknown, status_is_merchant, string_len, Issues,
 };
 use crate::routes::{CustomHandler, Handler, HandlerFuture, MountedRoute, PrincipalGuard};
 use crate::state::AppState;
@@ -93,6 +93,7 @@ fn mounted(path: &str, channel: HttpChannel, origin: &str, handler: CustomHandle
 struct RefreshBody {
     refresh_token: Option<String>,
     all_sessions: bool,
+    device_hash: Option<String>,
 }
 
 fn parse_refresh_body(body: Option<&Value>) -> Result<RefreshBody, ApiError> {
@@ -100,16 +101,24 @@ fn parse_refresh_body(body: Option<&Value>) -> Result<RefreshBody, ApiError> {
     let map = body_object(body, &mut issues);
     let mut refresh_token = None;
     let mut all_sessions = false;
+    let mut device_hash = None;
     if let Some(map) = map {
-        reject_unknown(map, &["refreshToken", "allSessions"], &mut issues);
+        reject_unknown(
+            map,
+            &["refreshToken", "allSessions", "deviceHash"],
+            &mut issues,
+        );
         refresh_token = optional_string(map, "refreshToken", &mut issues)
             .filter(|value| string_len(value, "refreshToken", Some(16), Some(512), &mut issues));
         all_sessions = optional_bool(map, "allSessions", false, &mut issues);
+        device_hash = optional_string(map, "deviceHash", &mut issues)
+            .filter(|value| string_len(value, "deviceHash", Some(16), Some(256), &mut issues));
     }
     issues.finish()?;
     Ok(RefreshBody {
         refresh_token,
         all_sessions,
+        device_hash,
     })
 }
 
@@ -163,7 +172,18 @@ async fn refresh(
     let body = parse_refresh_body(body.as_ref())?;
     let now = Utc::now();
     match body.refresh_token {
-        Some(token) => rotate_family(state, request, &token, channel, body.all_sessions, now).await,
+        Some(token) => {
+            rotate_family(
+                state,
+                request,
+                &token,
+                channel,
+                body.all_sessions,
+                body.device_hash.as_deref(),
+                now,
+            )
+            .await
+        }
         None => bootstrap_family(state, request, channel, now).await,
     }
 }
@@ -176,6 +196,7 @@ async fn rotate_family(
     presented: &str,
     channel: Channel,
     all_sessions: bool,
+    presented_device_hash: Option<&str>,
     now: DateTime<Utc>,
 ) -> Result<Value, ApiError> {
     let family_id = parse_refresh_token(presented).map_err(crate::auth::api_error)?;
@@ -192,7 +213,7 @@ async fn rotate_family(
         .map_err(crate::routes::common::database_error)?;
     let row = sqlx::query(
         "SELECT id, user_id, active_token_id, retired_token_ids, device_hash, revoked,
-                expires_at, created_at, mfa_completed
+                expires_at, updated_at, mfa_completed
            FROM refresh_token_families
           WHERE id = $1
           FOR UPDATE",
@@ -227,8 +248,8 @@ async fn rotate_family(
     let expires_at: DateTime<Utc> = row
         .try_get("expires_at")
         .map_err(crate::routes::common::database_error)?;
-    let created_at: DateTime<Utc> = row
-        .try_get("created_at")
+    let updated_at: DateTime<Utc> = row
+        .try_get("updated_at")
         .map_err(crate::routes::common::database_error)?;
     if revoked {
         return Err(crate::auth::api_error(
@@ -258,29 +279,60 @@ async fn rotate_family(
 
     let next_token = generate_refresh_token(&family_id.to_string());
     let next_hash = hash_refresh_token(&next_token);
-    let outcome = match family.rotate(&presented_hash, next_hash.clone(), None, now) {
+    let outcome = match family.rotate(
+        &presented_hash,
+        next_hash.clone(),
+        presented_device_hash,
+        now,
+    ) {
         Ok(outcome) => outcome,
         Err(error) => {
-            // A revoked/expired family is a 401 with a stable code; other failures are "invalid".
+            if error.code == pg_domain_auth::codes::SESSION_REVOKED {
+                // Device-binding mismatch revoked the family in memory; persist it before the
+                // transaction rolls back so the stolen refresh token cannot be retried.
+                sqlx::query(
+                    "UPDATE refresh_token_families
+                        SET revoked = TRUE, updated_at = $2
+                      WHERE id = $1",
+                )
+                .bind(family_id)
+                .bind(now.naive_utc())
+                .execute(&mut *tx)
+                .await
+                .map_err(crate::routes::common::database_error)?;
+                tx.commit()
+                    .await
+                    .map_err(crate::routes::common::database_error)?;
+                return Err(crate::auth::api_error(
+                    pg_domain_auth::AuthError::refresh_token_revoked(),
+                ));
+            }
+            // An expired family is a 401 with a stable code; other failures are "invalid".
             return Err(crate::auth::api_error(
-                if error.code == pg_domain_auth::codes::SESSION_REVOKED {
-                    pg_domain_auth::AuthError::refresh_token_revoked()
-                } else {
-                    pg_domain_auth::AuthError::refresh_token_invalid()
-                },
+                pg_domain_auth::AuthError::refresh_token_invalid(),
             ));
         }
     };
 
     match outcome {
         RefreshRotationOutcome::ReuseDetectedRevokedFamily => {
-            // Replaying a rotated token is treated as theft: the whole family dies.
+            // Replaying a rotated token is treated as theft: the whole family dies, every other
+            // refresh family of the user is revoked and every existing access session is cut off.
             sqlx::query(
                 "UPDATE refresh_token_families
                     SET revoked = TRUE, updated_at = $2
-                  WHERE id = $1",
+                  WHERE user_id = $1",
             )
-            .bind(family_id)
+            .bind(user_id)
+            .bind(now.naive_utc())
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::routes::common::database_error)?;
+            sqlx::query(
+                "UPDATE users SET sessions_invalid_before = $2, updated_at = $3 WHERE id = $1",
+            )
+            .bind(user_id)
+            .bind(now)
             .bind(now.naive_utc())
             .execute(&mut *tx)
             .await
@@ -288,6 +340,9 @@ async fn rotate_family(
             tx.commit()
                 .await
                 .map_err(crate::routes::common::database_error)?;
+            // Publish the new cutoff synchronously so a Sandbox mirror cannot keep accepting the
+            // stolen family's access sessions from a stale shared snapshot.
+            state.auth.publish_user_context(user_id, now).await;
             audit(
                 state,
                 request,
@@ -336,6 +391,42 @@ async fn rotate_family(
             pg_domain_auth::AuthError::refresh_token_reused(),
         ));
     }
+    if all_sessions {
+        // "Log out other devices" is part of the rotation transaction: if cutting off the other
+        // sessions or revoking their refresh families fails, the whole rotation rolls back and no
+        // replacement session is issued (never fail open while claiming all sessions were cut off).
+        // Truncate to the millisecond precision of the timestamp(3) columns so the stored cutoff,
+        // family `updated_at` and replacement token issue time compare consistently.
+        let cutoff = DateTime::<Utc>::from_timestamp_millis(now.timestamp_millis()).unwrap_or(now);
+        let cutoff_update = sqlx::query(
+            "UPDATE users
+                SET sessions_invalid_before = GREATEST(COALESCE(sessions_invalid_before, $2), $2),
+                    updated_at = $3
+              WHERE id = $1",
+        )
+        .bind(user_id)
+        .bind(cutoff)
+        .bind(cutoff.naive_utc())
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::routes::common::database_error)?;
+        if cutoff_update.rows_affected() != 1 {
+            return Err(crate::auth::api_error(
+                pg_domain_auth::AuthError::session_user_missing(),
+            ));
+        }
+        sqlx::query(
+            "UPDATE refresh_token_families
+                SET revoked = TRUE, updated_at = $2
+              WHERE user_id = $1 AND id <> $3 AND revoked = FALSE",
+        )
+        .bind(user_id)
+        .bind(cutoff.naive_utc())
+        .bind(family_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    }
     tx.commit()
         .await
         .map_err(crate::routes::common::database_error)?;
@@ -352,8 +443,36 @@ async fn rotate_family(
         revoke_family(state, family_id, now).await?;
         return Err(error);
     }
+    if channel == Channel::Merchant {
+        let Some(merchant_id) = user.merchant_id else {
+            revoke_all_families(&state.pools.main, user.id, now).await?;
+            state.auth.publish_user_context(user.id, now).await;
+            return Err(crate::auth::api_error(
+                pg_domain_auth::AuthError::merchant_not_active("MISSING"),
+            ));
+        };
+        let merchant_status = pg_db::merchant_status(&state.pools.main, merchant_id)
+            .await
+            .map_err(crate::auth::db_error)?;
+        if merchant_status.as_deref() != Some("ACTIVE") {
+            // A suspended or closed merchant must not keep a refresh family alive across
+            // reinstatement: revocation is persisted now and the rotation is refused.
+            revoke_all_families(&state.pools.main, user.id, now).await?;
+            state.auth.publish_user_context(user.id, now).await;
+            return Err(crate::auth::api_error(
+                pg_domain_auth::AuthError::merchant_not_active(
+                    merchant_status.as_deref().unwrap_or("MISSING"),
+                ),
+            ));
+        }
+    }
     if let Some(invalid_before) = user.sessions_invalid_before {
-        if invalid_before > created_at {
+        // `updated_at` advances on every rotation: a family rotated at/after a logout-everywhere
+        // cutoff (the replacement session) stays valid, while a family untouched since a password
+        // reset or a cutoff elsewhere is revoked. For an allSessions rotation this family was just
+        // stamped at `now` in the same transaction as the new cutoff, so compare against `now`.
+        let comparison = if all_sessions { now } else { updated_at };
+        if invalid_before.timestamp_millis() > comparison.timestamp_millis() {
             revoke_family(state, family_id, now).await?;
             return Err(crate::auth::api_error(
                 pg_domain_auth::AuthError::refresh_token_revoked(),
@@ -361,23 +480,25 @@ async fn rotate_family(
         }
     }
 
+    let mut user = user;
+    if all_sessions {
+        // Reload after the committed cutoff so the replacement session/snapshot reflects the new
+        // cutoff, then publish it synchronously before returning the new session.
+        user = load_user_by_id(&state.pools.main, user_id)
+            .await?
+            .ok_or_else(|| {
+                crate::auth::api_error(pg_domain_auth::AuthError::session_user_missing())
+            })?;
+        state.auth.publish_user_context(user.id, now).await;
+    }
     // The family records whether the login that created it completed MFA, so a rotated session
     // preserves the second factor instead of forcing an MFA account to sign in again.
     let mut session = match channel {
-        Channel::Merchant => build_merchant_session(state, &user, mfa_completed)?,
-        _ => build_admin_session(state, &user, mfa_completed)?,
-    };
-    if all_sessions {
-        // Best effort: a failure here must not discard the token that was already rotated, else
-        // the client would hold a retired token and be locked out.
-        if let Err(error) = revoke_other_families(&state.pools.main, user.id, family_id, now).await
-        {
-            tracing::warn!(
-                code = %error.code,
-                "refresh rotation succeeded but revoking the other families failed"
-            );
+        Channel::Merchant => {
+            build_merchant_session_for_family(state, &user, mfa_completed, Some(family_id))?
         }
-    }
+        _ => build_admin_session_for_family(state, &user, mfa_completed, Some(family_id))?,
+    };
     append_refresh_token(&mut session, next_token, state.auth.refresh_ttl_seconds());
     audit(
         state,
@@ -388,6 +509,9 @@ async fn rotate_family(
         json!({ "allSessions": all_sessions }),
     )
     .await;
+    // Refresh extends the session window: republish the authoritative Live auth context so the
+    // Sandbox mirror snapshot stays fresh for the new access token lifetime.
+    state.auth.publish_user_context(user.id, now).await;
     Ok(session)
 }
 
@@ -431,6 +555,23 @@ async fn bootstrap_family(
         ));
     };
     assert_channel_user(&user, channel)?;
+    if channel == Channel::Merchant {
+        let Some(merchant_id) = user.merchant_id else {
+            return Err(crate::auth::api_error(
+                pg_domain_auth::AuthError::merchant_not_active("MISSING"),
+            ));
+        };
+        let status = pg_db::merchant_status(&state.pools.main, merchant_id)
+            .await
+            .map_err(crate::auth::db_error)?;
+        if status.as_deref() != Some("ACTIVE") {
+            return Err(crate::auth::api_error(
+                pg_domain_auth::AuthError::merchant_not_active(
+                    status.as_deref().unwrap_or("MISSING"),
+                ),
+            ));
+        }
+    }
     if !verified.channel.is_some_and(|minted| minted == channel) {
         return Err(crate::auth::api_error(
             pg_domain_auth::AuthError::session_audience_invalid(
@@ -533,27 +674,6 @@ async fn revoke_family(
     Ok(())
 }
 
-/// "Log out other devices": revoke every other family of `user_id`.
-pub(crate) async fn revoke_other_families(
-    pool: &sqlx::PgPool,
-    user_id: Uuid,
-    keep_family: Uuid,
-    now: DateTime<Utc>,
-) -> Result<u64, ApiError> {
-    let result = sqlx::query(
-        "UPDATE refresh_token_families
-            SET revoked = TRUE, updated_at = $2
-          WHERE user_id = $1 AND id <> $3 AND revoked = FALSE",
-    )
-    .bind(user_id)
-    .bind(now.naive_utc())
-    .bind(keep_family)
-    .execute(pool)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    Ok(result.rows_affected())
-}
-
 /// Revoke every refresh family of a user (the durable half of `logout everywhere`).
 ///
 /// The logout route keeps working without this; it is exported so a future `logout?allDevices=true`
@@ -618,6 +738,661 @@ async fn audit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use pg_domain_auth::ExecutionPlane;
+    use pg_redis::auth_state::MemoryAuthStateStore;
+
+    use crate::auth::AuthService;
+    use crate::config::CoreConfig;
+    use crate::state::{AppState, LeaderProbe, Pools};
+    use crate::workers::WorkerRegistry;
+
+    const TEST_MASTER: &str = "auth-v2-test-master-key-0123456789";
+
+    async fn test_state() -> Option<(AppState, sqlx::PgPool)> {
+        let url = std::env::var("PG_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .unwrap_or_else(|_| {
+                "postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test".to_owned()
+            });
+        let pool = match sqlx::postgres::PgPoolOptions::new()
+            .max_connections(4)
+            .connect(&url)
+            .await
+        {
+            Ok(pool) => pool,
+            Err(error) => {
+                if std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1") {
+                    panic!("REQUIRE_DB_TESTS=1 but PostgreSQL is unreachable at {url}: {error}");
+                }
+                eprintln!("SKIP: PostgreSQL is unreachable at {url}: {error}");
+                return None;
+            }
+        };
+        let state = AppState {
+            config: Arc::new(CoreConfig::for_tests(&url, TEST_MASTER)),
+            pools: Pools {
+                main: pool.clone(),
+                worker: None,
+                audit: None,
+                log: None,
+                leader: None,
+            },
+            auth: AuthService::with_auth_state(
+                pool.clone(),
+                TEST_MASTER.to_owned(),
+                ExecutionPlane::Live,
+                Arc::new(MemoryAuthStateStore::default()),
+            ),
+            leader: None,
+            leader_probe: parking_lot::RwLock::new(LeaderProbe::default()),
+            workers: WorkerRegistry::new(),
+            log_sink: None,
+            checkout: crate::routes::checkout::service::CheckoutPorts::new(pool.clone()),
+            started_at: Instant::now(),
+        };
+        Some((state, pool))
+    }
+
+    fn make_state(
+        pool: &sqlx::PgPool,
+        plane: ExecutionPlane,
+        store: Arc<dyn pg_redis::auth_state::AuthStateStore>,
+    ) -> AppState {
+        let url = std::env::var("PG_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .unwrap_or_else(|_| {
+                "postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test".to_owned()
+            });
+        AppState {
+            config: Arc::new(CoreConfig::for_tests(&url, TEST_MASTER)),
+            pools: Pools {
+                main: pool.clone(),
+                worker: None,
+                audit: None,
+                log: None,
+                leader: None,
+            },
+            auth: AuthService::with_auth_state(pool.clone(), TEST_MASTER.to_owned(), plane, store),
+            leader: None,
+            leader_probe: parking_lot::RwLock::new(LeaderProbe::default()),
+            workers: WorkerRegistry::new(),
+            log_sink: None,
+            checkout: crate::routes::checkout::service::CheckoutPorts::new(pool.clone()),
+            started_at: Instant::now(),
+        }
+    }
+
+    #[derive(Default)]
+    struct SharedValueStore {
+        flags: std::sync::Mutex<std::collections::HashMap<String, u64>>,
+        values: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl pg_redis::auth_state::AuthStateStore for SharedValueStore {
+        async fn incr_window(
+            &self,
+            _key: &str,
+            _window_ms: u64,
+        ) -> Result<u64, pg_redis::auth_state::AuthStateError> {
+            Ok(1)
+        }
+
+        async fn set_flag(
+            &self,
+            key: &str,
+            ttl_ms: u64,
+        ) -> Result<(), pg_redis::auth_state::AuthStateError> {
+            self.flags
+                .lock()
+                .expect("flags lock")
+                .insert(key.to_owned(), ttl_ms.max(1));
+            Ok(())
+        }
+
+        async fn flag_remaining_ms(
+            &self,
+            key: &str,
+        ) -> Result<u64, pg_redis::auth_state::AuthStateError> {
+            Ok(self
+                .flags
+                .lock()
+                .expect("flags lock")
+                .get(key)
+                .copied()
+                .unwrap_or_default())
+        }
+
+        async fn del(&self, keys: &[String]) -> Result<(), pg_redis::auth_state::AuthStateError> {
+            let mut flags = self.flags.lock().expect("flags lock");
+            let mut values = self.values.lock().expect("values lock");
+            for key in keys {
+                flags.remove(key);
+                values.remove(key);
+            }
+            Ok(())
+        }
+
+        async fn clear(&self) -> Result<(), pg_redis::auth_state::AuthStateError> {
+            self.flags.lock().expect("flags lock").clear();
+            self.values.lock().expect("values lock").clear();
+            Ok(())
+        }
+
+        async fn set_value(
+            &self,
+            key: &str,
+            value: &str,
+            _ttl_ms: u64,
+        ) -> Result<(), pg_redis::auth_state::AuthStateError> {
+            self.values
+                .lock()
+                .expect("values lock")
+                .insert(key.to_owned(), value.to_owned());
+            Ok(())
+        }
+
+        async fn get_value(
+            &self,
+            key: &str,
+        ) -> Result<Option<String>, pg_redis::auth_state::AuthStateError> {
+            Ok(self.values.lock().expect("values lock").get(key).cloned())
+        }
+
+        fn supports_values(&self) -> bool {
+            true
+        }
+    }
+
+    fn bearer_headers(token: &str) -> ntex::http::HeaderMap {
+        let mut headers = ntex::http::HeaderMap::new();
+        headers.insert(
+            ntex::http::header::AUTHORIZATION,
+            ntex::http::header::HeaderValue::from_str(&format!("Bearer {token}")).expect("header"),
+        );
+        headers
+    }
+
+    async fn insert_merchant_user(pool: &sqlx::PgPool, merchant_id: Uuid) -> Uuid {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO users (id, email, role, merchant_id, authorities_map, status, mfa_required)
+             VALUES ($1, $2, 'MERCHANT_ADMIN'::\"UserRole\", $3, '[\"merchant:read\"]'::jsonb,
+                     'ACTIVE'::\"UserStatus\", FALSE)",
+        )
+        .bind(id)
+        .bind(format!("auth-v2-merchant-{id}@example.test"))
+        .bind(merchant_id)
+        .execute(pool)
+        .await
+        .expect("insert merchant user");
+        id
+    }
+
+    async fn insert_user(pool: &sqlx::PgPool) -> Uuid {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO users (id, email, role, authorities_map, status, mfa_required)
+             VALUES ($1, $2, 'COMPLIANCE'::\"UserRole\", '[\"*\"]'::jsonb,
+                     'ACTIVE'::\"UserStatus\", FALSE)",
+        )
+        .bind(id)
+        .bind(format!("auth-v2-test-{id}@example.test"))
+        .execute(pool)
+        .await
+        .expect("insert user");
+        id
+    }
+
+    async fn insert_family(pool: &sqlx::PgPool, user: Uuid, now: DateTime<Utc>) -> (Uuid, String) {
+        let family_id = Uuid::new_v4();
+        let token = pg_domain_auth::generate_refresh_token(&family_id.to_string());
+        sqlx::query(
+            "INSERT INTO refresh_token_families
+               (id, user_id, active_token_id, retired_token_ids, revoked, expires_at,
+                created_at, updated_at, mfa_completed)
+             VALUES ($1, $2, $3, '[]'::jsonb, FALSE, $4, $5, $5, FALSE)",
+        )
+        .bind(family_id)
+        .bind(user)
+        .bind(pg_domain_auth::hash_refresh_token(&token))
+        .bind(now + chrono::Duration::days(1))
+        .bind(now.naive_utc())
+        .execute(pool)
+        .await
+        .expect("insert family");
+        (family_id, token)
+    }
+
+    fn test_request() -> HttpRequest {
+        ntex::web::test::TestRequest::default()
+            .uri("/internal/admin/auth/refresh")
+            .header("user-agent", "auth-v2-test")
+            .to_http_request()
+    }
+
+    fn signed_access(state: &AppState, user: Uuid, family: Uuid) -> String {
+        let mut claims = pg_domain_auth::SessionClaims::new(user.to_string(), "COMPLIANCE")
+            .with_authorities(["*"])
+            .with_channel(Channel::Admin)
+            .expect("channel")
+            .with_family_id(family.to_string());
+        let issued_ms = Utc::now().timestamp_millis() - 5_000;
+        claims.iat = Some(issued_ms / 1000);
+        claims.issued_at_ms = Some(issued_ms);
+        claims.exp = Some(issued_ms / 1000 + pg_domain_auth::SESSION_TTL_SECONDS);
+        state.auth.sign_session(&claims).expect("sign")
+    }
+
+    async fn cleanup(pool: &sqlx::PgPool, user: Uuid) {
+        let _ = sqlx::query("DELETE FROM refresh_token_families WHERE user_id = $1")
+            .bind(user)
+            .execute(pool)
+            .await;
+        let _ = sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(user)
+            .execute(pool)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn logout_blocks_refresh_and_reuse_revokes_existing_access_sessions() {
+        let Some((state, pool)) = test_state().await else {
+            return;
+        };
+        let now = Utc::now();
+        let user = insert_user(&pool).await;
+        let (family, refresh_token) = insert_family(&pool, user, now).await;
+        let access = signed_access(&state, user, family);
+
+        // Logout revokes the access jti and its linked refresh family.
+        let headers = {
+            let mut headers = ntex::http::HeaderMap::new();
+            headers.insert(
+                ntex::http::header::AUTHORIZATION,
+                ntex::http::header::HeaderValue::from_str(&format!("Bearer {access}"))
+                    .expect("header"),
+            );
+            headers
+        };
+        let principal = state
+            .auth
+            .authenticate(&headers, now)
+            .await
+            .expect("authenticate");
+        crate::auth::revoke_principal_session_with_token(
+            &state.auth,
+            &principal,
+            Some(&access),
+            now,
+        )
+        .await
+        .expect("logout");
+        let error = rotate_family(
+            &state,
+            &test_request(),
+            &refresh_token,
+            Channel::Admin,
+            false,
+            None,
+            now,
+        )
+        .await
+        .expect_err("refresh after logout fails");
+        assert_eq!(error.code, "REFRESH_TOKEN_REVOKED");
+
+        // Reuse detection on a rotated token revokes all families and cuts off access sessions.
+        let (family2, refresh2) = insert_family(&pool, user, now).await;
+        let rotated = rotate_family(
+            &state,
+            &test_request(),
+            &refresh2,
+            Channel::Admin,
+            false,
+            None,
+            now,
+        )
+        .await
+        .expect("rotate");
+        let next_refresh = rotated["refreshToken"]
+            .as_str()
+            .expect("rotated token")
+            .to_owned();
+        let access2 = signed_access(&state, user, family2);
+        let reuse_now = now + chrono::Duration::seconds(2);
+        let reuse = rotate_family(
+            &state,
+            &test_request(),
+            &refresh2,
+            Channel::Admin,
+            false,
+            None,
+            reuse_now,
+        )
+        .await
+        .expect_err("reuse detected");
+        assert_eq!(reuse.code, "REFRESH_TOKEN_REUSED");
+        let revoked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM refresh_token_families WHERE user_id = $1 AND revoked = FALSE",
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+        assert_eq!(revoked, 0, "all families revoked on reuse");
+        let error = rotate_family(
+            &state,
+            &test_request(),
+            &next_refresh,
+            Channel::Admin,
+            false,
+            None,
+            now,
+        )
+        .await
+        .expect_err("revoked family");
+        assert_eq!(error.code, "REFRESH_TOKEN_REVOKED");
+        let headers = {
+            let mut headers = ntex::http::HeaderMap::new();
+            headers.insert(
+                ntex::http::header::AUTHORIZATION,
+                ntex::http::header::HeaderValue::from_str(&format!("Bearer {access2}"))
+                    .expect("header"),
+            );
+            headers
+        };
+        let error = state
+            .auth
+            .authenticate(&headers, reuse_now + chrono::Duration::seconds(1))
+            .await
+            .expect_err("access session cut off by reuse detection");
+        assert_eq!(error.code, "SESSION_REVOKED");
+        cleanup(&pool, user).await;
+    }
+
+    #[tokio::test]
+    async fn merchant_refresh_refuses_suspended_or_closed_merchant_and_revokes_families() {
+        let Some((state, pool)) = test_state().await else {
+            return;
+        };
+        let now = Utc::now();
+        let merchant_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO merchants (id, legal_name, trade_name, status, onboarding_channel, country)
+             VALUES ($1, 'refresh-test-legal', 'refresh-test-trade', 'ACTIVE'::\"MerchantStatus\",
+                     'TEST', 'LY')",
+        )
+        .bind(merchant_id)
+        .execute(&pool)
+        .await
+        .expect("merchant");
+        let user = insert_merchant_user(&pool, merchant_id).await;
+        for status in ["SUSPENDED", "CLOSED"] {
+            sqlx::query("UPDATE merchants SET status = $2::\"MerchantStatus\" WHERE id = $1")
+                .bind(merchant_id)
+                .bind(status)
+                .execute(&pool)
+                .await
+                .expect("merchant status");
+            let (_family, refresh) = insert_family(&pool, user, now).await;
+            let error = rotate_family(
+                &state,
+                &test_request(),
+                &refresh,
+                Channel::Merchant,
+                false,
+                None,
+                now,
+            )
+            .await
+            .expect_err("inactive merchant refresh refused");
+            assert_eq!(error.code, "MERCHANT_NOT_ACTIVE");
+            let active_families: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM refresh_token_families WHERE user_id = $1 AND revoked = FALSE",
+            )
+            .bind(user)
+            .fetch_one(&pool)
+            .await
+            .expect("families");
+            assert_eq!(
+                active_families, 0,
+                "merchant {status} must revoke every refresh family of the user"
+            );
+        }
+        cleanup(&pool, user).await;
+        let _ = sqlx::query("DELETE FROM merchants WHERE id = $1")
+            .bind(merchant_id)
+            .execute(&pool)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn refresh_reuse_publishes_snapshot_and_invalidates_sandbox_access_sessions() {
+        let Some((_, pool)) = test_state().await else {
+            return;
+        };
+        let shared: Arc<dyn pg_redis::auth_state::AuthStateStore> =
+            Arc::new(SharedValueStore::default());
+        let live = make_state(&pool, ExecutionPlane::Live, shared.clone());
+        let sandbox = make_state(&pool, ExecutionPlane::Sandbox, shared);
+        let now = Utc::now();
+        let user = insert_user(&pool).await;
+        let (family, refresh) = insert_family(&pool, user, now).await;
+        let access = signed_access(&live, user, family);
+        let headers = bearer_headers(&access);
+
+        // First rotation publishes a fresh authoritative snapshot; the Sandbox mirror accepts the
+        // Live-signed access session from it.
+        let rotated = rotate_family(
+            &live,
+            &test_request(),
+            &refresh,
+            Channel::Admin,
+            false,
+            None,
+            now,
+        )
+        .await
+        .expect("rotate");
+        let next_refresh = rotated["refreshToken"]
+            .as_str()
+            .expect("rotated token")
+            .to_owned();
+        let principal = sandbox
+            .auth
+            .authenticate(&headers, now + chrono::Duration::seconds(1))
+            .await
+            .expect("sandbox accepts fresh shared snapshot before reuse");
+        assert_eq!(
+            principal.user_id.as_deref(),
+            Some(user.to_string().as_str())
+        );
+
+        // Reusing the retired refresh token commits a sessions cutoff and synchronously publishes
+        // the snapshot before returning; the Sandbox access session is immediately invalidated.
+        let reuse_now = now + chrono::Duration::seconds(2);
+        let error = rotate_family(
+            &live,
+            &test_request(),
+            &refresh,
+            Channel::Admin,
+            false,
+            None,
+            reuse_now,
+        )
+        .await
+        .expect_err("reuse detection");
+        assert_eq!(error.code, "REFRESH_TOKEN_REUSED");
+        let error = sandbox
+            .auth
+            .authenticate(&headers, reuse_now + chrono::Duration::seconds(1))
+            .await
+            .expect_err("sandbox sees the reuse cutoff via the published snapshot");
+        assert_eq!(error.code, "SESSION_REVOKED");
+        let error = rotate_family(
+            &live,
+            &test_request(),
+            &next_refresh,
+            Channel::Admin,
+            false,
+            None,
+            reuse_now + chrono::Duration::seconds(1),
+        )
+        .await
+        .expect_err("family revoked by reuse detection");
+        assert_eq!(error.code, "REFRESH_TOKEN_REVOKED");
+        cleanup(&pool, user).await;
+    }
+
+    #[tokio::test]
+    async fn all_sessions_rotation_publishes_cutoff_to_sandbox_snapshot() {
+        let Some((_, pool)) = test_state().await else {
+            return;
+        };
+        let shared: Arc<dyn pg_redis::auth_state::AuthStateStore> =
+            Arc::new(SharedValueStore::default());
+        let live = make_state(&pool, ExecutionPlane::Live, shared.clone());
+        let sandbox = make_state(&pool, ExecutionPlane::Sandbox, shared);
+        let now = Utc::now();
+        let user = insert_user(&pool).await;
+        let (family, refresh) = insert_family(&pool, user, now).await;
+        let access = signed_access(&live, user, family);
+        let headers = bearer_headers(&access);
+        // Establish a fresh snapshot before rotation so the only change is the cutoff.
+        live.auth.publish_user_context(user, now).await;
+        sandbox
+            .auth
+            .authenticate(&headers, now + chrono::Duration::seconds(1))
+            .await
+            .expect("accepted before allSessions rotation");
+        let rotation_now = now + chrono::Duration::seconds(2);
+        rotate_family(
+            &live,
+            &test_request(),
+            &refresh,
+            Channel::Admin,
+            true,
+            None,
+            rotation_now,
+        )
+        .await
+        .expect("allSessions rotation");
+        let error = sandbox
+            .auth
+            .authenticate(&headers, rotation_now + chrono::Duration::seconds(1))
+            .await
+            .expect_err("old access token cut off on Sandbox");
+        assert_eq!(error.code, "SESSION_REVOKED");
+        cleanup(&pool, user).await;
+    }
+
+    #[tokio::test]
+    async fn refresh_device_binding_mismatch_revokes_the_family() {
+        let Some((state, pool)) = test_state().await else {
+            return;
+        };
+        let now = Utc::now();
+        let user = insert_user(&pool).await;
+        let (family, refresh) = insert_family(&pool, user, now).await;
+        sqlx::query("UPDATE refresh_token_families SET device_hash = $2 WHERE id = $1")
+            .bind(family)
+            .bind("device-fingerprint-expected")
+            .execute(&pool)
+            .await
+            .expect("set device hash");
+        let error = rotate_family(
+            &state,
+            &test_request(),
+            &refresh,
+            Channel::Admin,
+            false,
+            Some("device-fingerprint-attacker"),
+            now,
+        )
+        .await
+        .expect_err("device mismatch");
+        assert_eq!(error.code, "REFRESH_TOKEN_REVOKED");
+        let revoked: bool =
+            sqlx::query_scalar("SELECT revoked FROM refresh_token_families WHERE id = $1")
+                .bind(family)
+                .fetch_one(&pool)
+                .await
+                .expect("family row");
+        assert!(revoked, "device mismatch must persist the revoked family");
+        cleanup(&pool, user).await;
+    }
+
+    #[tokio::test]
+    async fn all_sessions_rotation_revokes_old_access_and_other_families() {
+        let Some((state, pool)) = test_state().await else {
+            return;
+        };
+        let now = Utc::now();
+        let user = insert_user(&pool).await;
+        let (family1, refresh1) = insert_family(&pool, user, now).await;
+        let (family2, refresh2) = insert_family(&pool, user, now).await;
+        let old_access = signed_access(&state, user, family2);
+        let rotation_now = Utc::now();
+        let rotated = rotate_family(
+            &state,
+            &test_request(),
+            &refresh1,
+            Channel::Admin,
+            true,
+            None,
+            rotation_now,
+        )
+        .await
+        .expect("allSessions rotate");
+        let next_refresh = rotated["refreshToken"]
+            .as_str()
+            .expect("next refresh")
+            .to_owned();
+        let old_headers = {
+            let mut headers = ntex::http::HeaderMap::new();
+            headers.insert(
+                ntex::http::header::AUTHORIZATION,
+                ntex::http::header::HeaderValue::from_str(&format!("Bearer {old_access}"))
+                    .expect("header"),
+            );
+            headers
+        };
+        let error = state
+            .auth
+            .authenticate(&old_headers, rotation_now + chrono::Duration::seconds(1))
+            .await
+            .expect_err("old access session invalid");
+        assert_eq!(error.code, "SESSION_REVOKED");
+        let error = rotate_family(
+            &state,
+            &test_request(),
+            &refresh2,
+            Channel::Admin,
+            false,
+            None,
+            rotation_now + chrono::Duration::seconds(1),
+        )
+        .await
+        .expect_err("other family revoked");
+        assert_eq!(error.code, "REFRESH_TOKEN_REVOKED");
+        // The replacement family keeps rotating (its updated_at == cutoff).
+        rotate_family(
+            &state,
+            &test_request(),
+            &next_refresh,
+            Channel::Admin,
+            false,
+            None,
+            rotation_now + chrono::Duration::seconds(1),
+        )
+        .await
+        .expect("replacement refresh works");
+        let _ = family1;
+        cleanup(&pool, user).await;
+    }
 
     #[test]
     fn refresh_body_is_strict_and_accepts_a_bootstrap_request() {
@@ -631,9 +1406,19 @@ mod tests {
         assert!(parsed.refresh_token.is_none());
         assert!(parsed.all_sessions);
 
+        let with_device = parse_refresh_body(Some(&json!({
+            "refreshToken": "rt_0190a4c2-7d6a-7d5e-9c1f-3c0f0e2b7a11_abcdefghijklmnopqrstuvwx",
+            "deviceHash": "device-fingerprint-0123456789abcdef"
+        })))
+        .expect("device-bound refresh");
+        assert_eq!(
+            with_device.device_hash.as_deref(),
+            Some("device-fingerprint-0123456789abcdef")
+        );
         // Unknown keys and an empty token are refused like every zod schema.
         assert!(parse_refresh_body(Some(&json!({ "token": "x" }))).is_err());
         assert!(parse_refresh_body(Some(&json!({ "refreshToken": "short" }))).is_err());
+        assert!(parse_refresh_body(Some(&json!({ "deviceHash": "short" }))).is_err());
         // An empty object is the bootstrap request; it is only useful with a bearer token.
         assert!(parse_refresh_body(Some(&json!({}))).is_ok());
         assert!(parse_refresh_body(None).is_err());

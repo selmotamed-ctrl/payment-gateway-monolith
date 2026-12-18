@@ -5,13 +5,7 @@ import { useRoute } from "vue-router";
 import {PgAlert, PgButton, PgIcon, PgProviderBadge, PgSpinner} from "@pg/ui";
 import {ThemedText} from "@pg/ui";
 import {StateView} from "@pg/ui";
-import {
-    paySummaryProviderInput,
-    paySummaryTestModeNotice,
-    resolveCheckoutPlane,
-    resolveSandboxInspectorVisibility,
-    resolveTestMode,
-} from "@/utils/sandboxCapability";
+import { paySummaryProviderInput, paySummaryTestModeNotice, resolveCheckoutPlane, resolveSandboxInspectorVisibility, resolveTestMode, railProviderInput, resolveRailSandboxInspectorVisibility, TEST_MODE_NOTICE_KEY } from "@/utils/sandboxCapability";
 import CheckoutLayout from "@/layouts/checkout";
 import { RailCards } from "@/components/rail-cards";
 import { RailFieldForm } from "@/components/rail-fields";
@@ -765,11 +759,15 @@ const PayPage = dc(() => {
         const canonical = aliasKey ? CLIENT_EVENT_ALIASES[aliasKey] : event;
         const cancelRequested = CANCEL_EVENTS.has(normalized);
         const payload = stripMonetaryFields(data) as Record<string, unknown>;
+        const idempotencyScope = `${attempt.value.attemptId}:${canonical}`;
+        const idempotencyKey = getOrCreateIdempotencyKey("client-event", idempotencyScope);
         try {
             await api.post(urlsMap.payClientEvent(linkKey.value, attempt.value.attemptId), {
                 event: canonical,
                 payload,
+                idempotencyKey,
             });
+            clearIdempotencyKey("client-event", idempotencyScope);
         } catch (e) {
             actionError.value = safeError(e);
         }
@@ -785,11 +783,29 @@ const PayPage = dc(() => {
         showSnackBar({ type: "success", message: t(key) });
     };
 
-    const sandboxEnabled = computed(() => resolveSandboxInspectorVisibility(summary.value, linkKey.value));
+    const sandboxEnabled = computed(() =>
+        resolveRailSandboxInspectorVisibility(selectedRail.value, summary.value, linkKey.value),
+    );
     const executionPlane = computed(() => resolveCheckoutPlane(summary.value, linkKey.value));
     const testMode = computed(() => resolveTestMode(summary.value, linkKey.value));
-    const providerInput = computed(() => paySummaryProviderInput(summary.value));
-    const serverTestModeNotice = computed(() => paySummaryTestModeNotice(summary.value));
+    const providerInput = computed(
+        () => railProviderInput(selectedRail.value, summary.value) ?? paySummaryProviderInput(summary.value),
+    );
+    const selectedGatewayCode = computed(() => {
+        const rail = selectedRail.value as (RailDescriptor & { routes?: Array<Record<string, any>>; provider?: Record<string, any> }) | null;
+        const route = rail?.routes?.[0];
+        return (
+            route?.provider?.gatewayCode ??
+            route?.provider?.gateway_code ??
+            (rail?.provider?.gatewayCode as string | undefined) ??
+            (rail?.provider?.gateway_code as string | undefined) ??
+            route?.gatewayCode ??
+            null
+        );
+    });
+    const serverTestModeNotice = computed(() =>
+        testMode.value ? (paySummaryTestModeNotice(summary.value) ?? TEST_MODE_NOTICE_KEY) : "",
+    );
 
     const autoFillSandboxAccount = (account: SandboxAccountItem) => {
         const rail = selectedRail.value;
@@ -1085,7 +1101,7 @@ const PayPage = dc(() => {
                             <PgAlert
                                 tone="warning"
                                 density="compact"
-                                title={t(serverTestModeNotice.value || "Test mode — no real money will be charged")}
+                                title={t(serverTestModeNotice.value || TEST_MODE_NOTICE_KEY)}
                             >
                                 {t("This is a test payment. No real money will be charged.")}
                             </PgAlert>
@@ -1368,6 +1384,8 @@ const PayPage = dc(() => {
                                 phase={phase.value}
                                 providerSource={(providerInput.value as any)?.providerSource ?? undefined}
                                 providerEnvironment={(providerInput.value as any)?.providerEnvironment ?? undefined}
+                                providerFamily={(providerInput.value as any)?.family ?? undefined}
+                                gatewayCode={selectedGatewayCode.value}
                                 executionPlane={executionPlane.value}
                                 onAutoFillAccount={autoFillSandboxAccount}
                                 onAutoConfirmOtp={(otp: string) => void confirmOtp(otp)}

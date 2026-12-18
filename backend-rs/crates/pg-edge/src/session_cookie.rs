@@ -32,9 +32,11 @@ pub const MERCHANT_SESSION_AUDIENCE: &str = "payment-gateway-merchant";
 pub const SESSION_COOKIE_MAX_AGE_SECONDS: u64 = 43_200;
 
 pub const CSRF_HEADER: &str = "x-pg-csrf";
+/// Legacy single-value header required by the current portals; new per-session double-submit
+/// helpers below let callers bind the header to a random `pg_csrf` cookie value.
 pub const CSRF_REQUIRED_VALUE: &str = "1";
+pub const CSRF_COOKIE_NAME: &str = "pg_csrf";
 
-const SESSION_ALGORITHM: &str = "HS256";
 const SESSION_TYPE: &str = "session";
 const MAX_CLOCK_SKEW_SECONDS: i64 = 60;
 
@@ -116,6 +118,86 @@ impl SessionCookieConfig {
     }
 }
 
+/// A per-session random CSRF token (two independent UUIDv4 hex halves = 256 bits of entropy).
+/// Printed into a non-HttpOnly `pg_csrf` cookie (or returned in the login body) and required in
+/// `x-pg-csrf` for unsafe cookie-authenticated methods (double-submit cookie pattern).
+#[must_use]
+pub fn generate_csrf_token() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+/// `Set-Cookie` for the CSRF double-submit cookie (readable by same-origin JavaScript; not
+/// `HttpOnly`, `SameSite=Strict`).
+#[must_use]
+pub fn csrf_cookie_header(config: &SessionCookieConfig, token: &str) -> String {
+    let secure = if config.secure { "; Secure" } else { "" };
+    format!(
+        "{CSRF_COOKIE_NAME}={token}; Path=/; SameSite=Strict{secure}; Max-Age={SESSION_COOKIE_MAX_AGE_SECONDS}"
+    )
+}
+
+/// Constant-time comparison of the expected per-session CSRF token and the presented header.
+#[must_use]
+pub fn csrf_token_matches(expected: &str, provided: &str) -> bool {
+    let expected = expected.as_bytes();
+    let provided = provided.as_bytes();
+    if expected.is_empty() || expected.len() != provided.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (a, b) in expected.iter().zip(provided.iter()) {
+        diff |= a ^ b;
+    }
+    diff == 0
+}
+
+/// Read a named cookie value (validated like the session cookie value).
+#[must_use]
+pub fn read_cookie_value(cookie_header: Option<&str>, name: &str) -> Option<String> {
+    read_session_cookie(cookie_header, name)
+}
+
+/// Per-session double-submit cookie decision: like [`cookie_session_decision`] but unsafe methods
+/// must present `x-pg-csrf` equal to the expected token (from the `pg_csrf` cookie or session
+/// record). A legacy static `"1"` is accepted only when `expected_csrf` is `None`.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn cookie_session_decision_with_csrf(
+    cookie_mode: bool,
+    authorization: Option<&str>,
+    method: &str,
+    path: &str,
+    cookie_header: Option<&str>,
+    csrf_header: Option<&str>,
+    expected_csrf: Option<&str>,
+    config: &SessionCookieConfig,
+) -> CookieDecision {
+    let normalized = csrf_header.map(|value| {
+        let accepted = match expected_csrf {
+            Some(expected) => csrf_token_matches(expected, value),
+            None => value == CSRF_REQUIRED_VALUE,
+        };
+        if accepted {
+            CSRF_REQUIRED_VALUE
+        } else {
+            ""
+        }
+    });
+    cookie_session_decision(
+        cookie_mode,
+        authorization,
+        method,
+        path,
+        cookie_header,
+        normalized,
+        config,
+    )
+}
+
 /// `^[A-Za-z0-9._-]{20,4096}$`.
 #[must_use]
 pub fn session_cookie_value_valid(value: &str) -> bool {
@@ -160,21 +242,23 @@ pub enum CookieDecision {
 /// `(?:^|\/)(?:auth\/)?(?:login|mfa|mfa\/resend|mfa\/verify|accept-invitation|register|verify-identity|google)$`.
 #[must_use]
 pub fn is_auth_exempt_path(path: &str) -> bool {
-    const TAILS: [&str; 8] = [
-        "login",
-        "mfa",
-        "mfa/resend",
-        "mfa/verify",
-        "accept-invitation",
-        "register",
-        "verify-identity",
-        "google",
+    const PATHS: [&str; 8] = [
+        "/login",
+        "/mfa",
+        "/mfa/resend",
+        "/mfa/verify",
+        "/accept-invitation",
+        "/register",
+        "/verify-identity",
+        "/google",
     ];
-    TAILS.iter().any(|tail| {
-        path == *tail
-            || path.ends_with(&format!("/{tail}"))
-            || path.ends_with(&format!("/auth/{tail}"))
-    })
+    let trimmed = path.trim().trim_end_matches('/');
+    let relative = trimmed
+        .strip_prefix("/api/v1/admin")
+        .or_else(|| trimmed.strip_prefix("/api/v1/merchant"))
+        .unwrap_or(trimmed);
+    let relative = relative.strip_prefix("/auth").unwrap_or(relative);
+    PATHS.contains(&relative)
 }
 
 fn is_safe_method(method: &str) -> bool {
@@ -312,7 +396,11 @@ pub fn assert_session_shape(
         .and_then(parse_segment)
         .ok_or(EdgeError::AuthInvalid)?;
 
-    if header.get("alg").and_then(Value::as_str) != Some(SESSION_ALGORITHM) {
+    // Accept both legacy HS256 and EdDSA (`E-SEC-01`) session tokens: core verifies the
+    // signature; the edge only validates the header algorithm and claims shape before buffering
+    // uploads or forwarding.
+    let alg = header.get("alg").and_then(Value::as_str).unwrap_or("");
+    if !matches!(alg, "HS256" | "EdDSA") {
         return Err(EdgeError::AuthInvalid);
     }
     if payload.get("typ").and_then(Value::as_str) != Some(SESSION_TYPE) {
@@ -448,6 +536,9 @@ mod tests {
         assert!(is_auth_exempt_path("/accept-invitation"));
         assert!(is_auth_exempt_path("/api/v1/merchant/auth/google"));
         assert!(!is_auth_exempt_path("/api/v1/admin/merchants"));
+        assert!(!is_auth_exempt_path("/api/v1/admin/foo/login"));
+        assert!(!is_auth_exempt_path("/api/v1/admin/auth/whatever/login"));
+        assert!(!is_auth_exempt_path("/portal/login"));
         assert!(!is_auth_exempt_path("/api/v1/admin/login/extra"));
         assert!(!is_auth_exempt_path("/api/v1/merchant/mfa/verify/extra"));
     }
@@ -556,6 +647,113 @@ mod tests {
             ),
             CookieDecision::CsrfRequired
         );
+    }
+
+    #[test]
+    fn session_shape_accepts_eddsa_header_alg_and_rejects_unknown_algorithms() {
+        let now_ms = 1_700_000_000_000;
+        for alg in ["HS256", "EdDSA"] {
+            let jwt = token(
+                json!({ "alg": alg, "typ": "JWT", "kid": "k" }),
+                json!({
+                    "typ": "session",
+                    "aud": MERCHANT_SESSION_AUDIENCE,
+                    "exp": now_ms / 1000 + 3600,
+                }),
+            );
+            assert_eq!(
+                assert_session_shape(
+                    Some(&format!("Bearer {jwt}")),
+                    MERCHANT_SESSION_AUDIENCE,
+                    now_ms
+                ),
+                Ok(()),
+                "{alg} must pass the advisory shape check"
+            );
+        }
+        for alg in ["none", "RS256", ""] {
+            let jwt = token(
+                json!({ "alg": alg, "typ": "JWT" }),
+                json!({
+                    "typ": "session",
+                    "aud": MERCHANT_SESSION_AUDIENCE,
+                    "exp": now_ms / 1000 + 3600,
+                }),
+            );
+            assert_eq!(
+                assert_session_shape(
+                    Some(&format!("Bearer {jwt}")),
+                    MERCHANT_SESSION_AUDIENCE,
+                    now_ms
+                ),
+                Err(EdgeError::AuthInvalid)
+            );
+        }
+    }
+
+    #[test]
+    fn per_session_csrf_tokens_are_random_and_double_submit_checked() {
+        let a = generate_csrf_token();
+        let b = generate_csrf_token();
+        assert_eq!(a.len(), 64);
+        assert_ne!(a, b);
+        assert!(csrf_token_matches(&a, &a));
+        assert!(!csrf_token_matches(&a, &b));
+        assert!(!csrf_token_matches(&a, "1"));
+        assert!(!csrf_token_matches("", ""));
+        let config = SessionCookieConfig::for_channel(SessionChannel::Merchant, true);
+        let cookie = format!("pg_merchant_session={}; pg_csrf={a}", "c".repeat(24));
+        let base = format!("pg_merchant_session={}", "c".repeat(24));
+        let cookie_header = format!("{base}; pg_csrf={a}");
+        assert_eq!(
+            read_cookie_value(Some(cookie_header.as_str()), CSRF_COOKIE_NAME).as_deref(),
+            Some(a.as_str())
+        );
+        // Matching double-submit token allows an unsafe cookie-authenticated write.
+        assert_eq!(
+            cookie_session_decision_with_csrf(
+                true,
+                None,
+                "POST",
+                "/api/v1/merchant/payments",
+                Some(cookie.as_str()),
+                Some(a.as_str()),
+                Some(a.as_str()),
+                &config,
+            ),
+            CookieDecision::Bearer(format!("Bearer {}", "c".repeat(24)))
+        );
+        // Static "1" is refused when a per-session token is bound.
+        assert_eq!(
+            cookie_session_decision_with_csrf(
+                true,
+                None,
+                "POST",
+                "/api/v1/merchant/payments",
+                Some(cookie.as_str()),
+                Some("1"),
+                Some(a.as_str()),
+                &config,
+            ),
+            CookieDecision::CsrfRequired
+        );
+        // Legacy caller without a bound token keeps the static value for compatibility.
+        assert_eq!(
+            cookie_session_decision_with_csrf(
+                true,
+                None,
+                "POST",
+                "/api/v1/merchant/payments",
+                Some(cookie.as_str()),
+                Some("1"),
+                None,
+                &config,
+            ),
+            CookieDecision::Bearer(format!("Bearer {}", "c".repeat(24)))
+        );
+        assert!(csrf_cookie_header(&config, &a).contains("SameSite=Strict"));
+        assert!(csrf_cookie_header(&config, &a).contains("Secure"));
+        assert!(!csrf_cookie_header(&config, &a).contains("HttpOnly"));
     }
 
     #[test]

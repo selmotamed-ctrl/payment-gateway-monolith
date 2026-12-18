@@ -18,15 +18,17 @@ use crate::chaos::{
     assign_fate, evaluate, get_scenario_cached_in_plane, latency_for, resolve_rail, FailPhase,
     FailureMode, RailDescriptor, Scenario,
 };
+use crate::contracts::{self, EndpointSpec, ProviderContract};
 use crate::crypto::derive_otp;
 use crate::db::{
     find_transaction_by_reference_in_plane_conn, insert_step_event_new_conn,
     insert_transaction_conn, now_iso, update_transaction_conn, uuid_v7, NewStepEvent, Transaction,
 };
 use crate::error::{ApiError, ApiResult};
-use crate::money::{lyd, mask_customer, micros, normalize_amount};
+use crate::money::{lyd, mask_customer, micros};
 use crate::state::AppState;
-use crate::webhook::{DispatchInput, WebhookBehavior};
+use crate::webhook::DispatchInput;
+use crate::webhook::WebhookBehavior;
 
 #[derive(Debug, Clone)]
 pub struct RailRequest {
@@ -53,6 +55,8 @@ pub struct RailResponse {
     pub status: u16,
     pub body: Value,
     pub raw: Option<(String, String)>,
+    /// Binary artifact response (XLSX statements): content type + raw bytes.
+    pub raw_bytes: Option<(String, Vec<u8>)>,
     pub headers: Vec<(String, String)>,
     pub close_connection: bool,
     /// TS `SOCKET_RESET_MID_STREAM`: the transport must be terminated instead of writing a reply.
@@ -66,6 +70,7 @@ impl RailResponse {
             status,
             body,
             raw: None,
+            raw_bytes: None,
             headers: Vec::new(),
             close_connection: false,
             abort: false,
@@ -78,6 +83,7 @@ impl RailResponse {
             status,
             body: Value::String(body.clone()),
             raw: Some((content_type.to_owned(), body)),
+            raw_bytes: None,
             headers: Vec::new(),
             close_connection: false,
             abort: false,
@@ -91,6 +97,7 @@ impl RailResponse {
             status: 499,
             body: json!({}),
             raw: None,
+            raw_bytes: None,
             headers: Vec::new(),
             close_connection: true,
             abort: true,
@@ -103,6 +110,19 @@ impl RailResponse {
             .as_ref()
             .map_or_else(|| self.body.to_string(), |(_, body)| body.clone())
     }
+
+    #[must_use]
+    pub fn bytes(status: u16, content_type: &str, body: Vec<u8>) -> Self {
+        Self {
+            status,
+            body: Value::Null,
+            raw: None,
+            raw_bytes: Some((content_type.to_owned(), body)),
+            headers: Vec::new(),
+            close_connection: false,
+            abort: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,8 +133,12 @@ enum Handler {
     RedirectInitiate,
     Inquiry,
     Refund,
+    Reversal,
     Cancel,
     AsyncConfirm,
+    ReceiptSubmit,
+    PushSubmit,
+    QrSubmit,
     Void,
     Capture,
     Token,
@@ -252,14 +276,14 @@ static GENERIC_OPERATION_ROUTES: [RailRoute; 12] = [
         method: "POST",
         path: "/reversal",
         phase: FailPhase::Refund,
-        handler: Handler::Refund,
+        handler: Handler::Reversal,
     },
     RailRoute {
         gateway_codes: &[],
         method: "POST",
         path: "/reversal/:ref",
         phase: FailPhase::Refund,
-        handler: Handler::Refund,
+        handler: Handler::Reversal,
     },
     RailRoute {
         gateway_codes: &[],
@@ -302,8 +326,12 @@ fn handler_name(handler: Handler) -> &'static str {
         Handler::RedirectInitiate => "redirect_initiate",
         Handler::Inquiry => "inquiry",
         Handler::Refund => "refund",
+        Handler::Reversal => "reversal",
         Handler::Cancel => "cancel",
         Handler::AsyncConfirm => "async_confirm",
+        Handler::ReceiptSubmit => "receipt_submit",
+        Handler::PushSubmit => "push_submit",
+        Handler::QrSubmit => "qr_submit",
         Handler::Void => "void",
         Handler::Capture => "capture",
         Handler::Token => "token",
@@ -320,11 +348,15 @@ fn handler_operation(handler: Handler) -> Option<crate::lifecycle::Operation> {
         Handler::OtpInitiate | Handler::AsyncInitiate | Handler::RedirectInitiate => {
             Some(Operation::Initiate)
         }
-        Handler::OtpConfirm | Handler::AsyncConfirm => Some(Operation::Confirm),
+        Handler::OtpConfirm
+        | Handler::AsyncConfirm
+        | Handler::ReceiptSubmit
+        | Handler::PushSubmit
+        | Handler::QrSubmit => Some(Operation::Confirm),
         Handler::Cancel => Some(Operation::Cancel),
         Handler::Void => Some(Operation::Void),
         Handler::Capture => Some(Operation::Capture),
-        Handler::Refund => Some(Operation::Refund),
+        Handler::Refund | Handler::Reversal => Some(Operation::Refund),
         Handler::Inquiry => Some(Operation::Inquiry),
         Handler::Token
         | Handler::LedgerExport
@@ -392,10 +424,34 @@ pub fn resolve_runtime_endpoint(
         .map(|(route, _)| (route.phase.as_str(), handler_name(route.handler)))
 }
 
-fn credential_check_response(descriptor: &RailDescriptor, execution_plane: &str) -> RailResponse {
+fn provider_contract(descriptor: &RailDescriptor) -> &'static ProviderContract {
+    contracts::provider(descriptor.gateway_code)
+        .or_else(|| contracts::provider(descriptor.rail_code))
+        .expect("every emulated rail has a provider contract manifest")
+}
+
+fn credential_check_response(
+    descriptor: &RailDescriptor,
+    execution_plane: &str,
+    authenticated: Option<&crate::provider_auth::AuthenticatedProvider>,
+) -> RailResponse {
+    let contract = provider_contract(descriptor);
+    let scopes: Vec<&str> = contract
+        .auth
+        .profiles
+        .first()
+        .map(|_| vec!["provider:pay", "provider:refund", "provider:status"])
+        .unwrap_or_default();
     RailResponse::json(
         200,
         json!({
+            "valid": true,
+            "provider": contract.code,
+            "environment": if execution_plane == "SANDBOX" { "EMULATOR" } else { "LIVE" },
+            "credentialId": authenticated
+                .map(|entry| entry.credential_id.clone())
+                .unwrap_or_default(),
+            "scopes": scopes,
             "status": "ok",
             "credentialStatus": "VALID",
             "gateway": descriptor.gateway_code,
@@ -405,31 +461,321 @@ fn credential_check_response(descriptor: &RailDescriptor, execution_plane: &str)
     )
 }
 
+fn normalize_validation_body(
+    request: &RailRequest,
+    path_reference: Option<&str>,
+) -> Result<Value, ApiError> {
+    let mut object = match &request.body {
+        Value::Object(map) => map.clone(),
+        Value::Null => Map::new(),
+        _ => {
+            return Err(ApiError::new(
+                400,
+                "INVALID_REQUEST",
+                "Request body must be a JSON object",
+            ))
+        }
+    };
+    let insert_string = |object: &mut Map<String, Value>, key: &str, value: Option<String>| {
+        if !object.contains_key(key) {
+            if let Some(value) = value {
+                object.insert(key.to_owned(), Value::String(value));
+            }
+        }
+    };
+    if !object.contains_key("reference") {
+        let reference = deep_find(&request.body, REFERENCE_KEYS, 0)
+            .or_else(|| path_reference.map(str::to_owned))
+            .or_else(|| {
+                [
+                    "reference",
+                    "ref",
+                    "id",
+                    "uuid",
+                    "our_reference",
+                    "merchantRef",
+                ]
+                .iter()
+                .find_map(|key| request.query.get(*key).cloned())
+            });
+        insert_string(&mut object, "reference", reference);
+    }
+    insert_string(&mut object, "reference", path_reference.map(str::to_owned));
+    insert_string(
+        &mut object,
+        "amount",
+        deep_find(&request.body, AMOUNT_KEYS, 0),
+    );
+    insert_string(
+        &mut object,
+        "currency",
+        deep_find(&request.body, &["currency", "Currency"], 0),
+    );
+    insert_string(&mut object, "otp", deep_find(&request.body, OTP_KEYS, 0));
+    insert_string(
+        &mut object,
+        "action",
+        deep_find(&request.body, &["action", "Action"], 0),
+    );
+    insert_string(
+        &mut object,
+        "subMode",
+        deep_find(
+            &request.body,
+            &[
+                "subMode",
+                "sub_mode",
+                "collectionMode",
+                "collection_mode",
+                "mode",
+            ],
+            0,
+        ),
+    );
+    insert_string(
+        &mut object,
+        "customer_mobile",
+        deep_find(
+            &request.body,
+            &[
+                "customer_mobile",
+                "customerMobile",
+                "mobile_number",
+                "mobileNumber",
+                "phone",
+                "phone_number",
+                "msisdn",
+            ],
+            0,
+        ),
+    );
+    insert_string(
+        &mut object,
+        "customer_email",
+        deep_find(&request.body, &["customer_email", "email"], 0),
+    );
+    for key in [
+        "return_url",
+        "cancel_url",
+        "webhook_url",
+        "wallet_id",
+        "reason",
+    ] {
+        let aliases: &[&str] = match key {
+            "return_url" => &["return_url", "returnUrl", "redirect_url", "callback_url"],
+            "cancel_url" => &["cancel_url", "cancelUrl"],
+            "webhook_url" => &["webhook_url", "webhookUrl", "notification_url"],
+            "wallet_id" => &["wallet_id", "walletId"],
+            "reason" => &["reason", "Reason"],
+            _ => &[],
+        };
+        insert_string(&mut object, key, deep_find(&request.body, aliases, 0));
+    }
+    // Moamalat / wire-style PascalCase fields.
+    insert_string(
+        &mut object,
+        "reference",
+        deep_find(&request.body, &["MerchantReference"], 0),
+    );
+    insert_string(
+        &mut object,
+        "amount",
+        deep_find(&request.body, &["Amount", "AmountTrxn"], 0),
+    );
+    Ok(Value::Object(object))
+}
+
+fn validate_provider_request(
+    contract: &'static ProviderContract,
+    endpoint: &'static EndpointSpec,
+    request: &RailRequest,
+    path_reference: Option<&str>,
+    _reference: &str,
+) -> ApiResult<()> {
+    if matches!(
+        request.method.as_str(),
+        "GET" | "HEAD" | "OPTIONS" | "DELETE"
+    ) {
+        // Validate query enum declarations where provided (e.g. statement format).
+        for param in endpoint.query_parameters {
+            if let Some(value) = request.query.get(param.name) {
+                if !param.enum_values.is_empty()
+                    && !param
+                        .enum_values
+                        .iter()
+                        .any(|allowed| allowed.eq_ignore_ascii_case(value))
+                {
+                    return Err(ApiError::new(
+                        400,
+                        "INVALID_REQUEST",
+                        format!(
+                            "Query parameter '{}' must be one of {}",
+                            param.name,
+                            param.enum_values.join(", ")
+                        ),
+                    ));
+                }
+            }
+        }
+        return Ok(());
+    }
+    let normalized = normalize_validation_body(request, path_reference)?;
+    contracts::validate_endpoint_body(contract, endpoint, &normalized)?;
+    Ok(())
+}
+
+fn collection_mode_allowed(contract: &'static ProviderContract, mode: &str) -> bool {
+    contract
+        .collection_modes
+        .iter()
+        .chain(contract.descriptor_collection_modes.iter())
+        .any(|allowed| allowed.eq_ignore_ascii_case(mode))
+}
+
+fn resolve_collection_mode(
+    contract: &'static ProviderContract,
+    request: &RailRequest,
+    path: &str,
+) -> ApiResult<String> {
+    if let Some(explicit) = deep_find(
+        &request.body,
+        &[
+            "subMode",
+            "sub_mode",
+            "collectionMode",
+            "collection_mode",
+            "mode",
+        ],
+        0,
+    ) {
+        let upper = explicit.trim().to_ascii_uppercase();
+        if !collection_mode_allowed(contract, &upper) {
+            return Err(ApiError::new(
+                400,
+                "INVALID_REQUEST",
+                format!(
+                    "Collection mode '{}' is not supported by this provider",
+                    explicit
+                ),
+            ));
+        }
+        return Ok(upper);
+    }
+    let lower_path = path.to_ascii_lowercase();
+    let hint = if lower_path.ends_with("/qr") {
+        Some("QR_DISPLAY")
+    } else if lower_path.ends_with("/paycode") {
+        Some("PAY_CODE")
+    } else if lower_path.ends_with("/verify") && contract.code == "onepay" {
+        Some("OTP_PULL")
+    } else if lower_path.contains("/tlync/create")
+        || lower_path.ends_with("/payment/create")
+        || lower_path.ends_with("/sessions/open")
+        || lower_path == "/sessions"
+        || lower_path.ends_with("/checkout/sessions")
+        || lower_path.ends_with("/session")
+    {
+        Some("REDIRECT")
+    } else if contract.code == "neompay" && lower_path.ends_with("/payments/requests") {
+        Some("OTP_PULL")
+    } else if contract.code == "evo_pay" && lower_path.ends_with("/payment") {
+        Some("QR_DISPLAY")
+    } else {
+        None
+    };
+    if let Some(hint) = hint {
+        if collection_mode_allowed(contract, hint) {
+            return Ok(hint.to_owned());
+        }
+    }
+    if let Some(first) = contract
+        .descriptor_collection_modes
+        .iter()
+        .find(|mode| **mode != "HYBRID")
+    {
+        return Ok((*first).to_owned());
+    }
+    if let Some(first) = contract
+        .collection_modes
+        .iter()
+        .find(|mode| **mode != "HYBRID")
+    {
+        return Ok((*first).to_owned());
+    }
+    Ok(contract
+        .descriptor_collection_modes
+        .first()
+        .or_else(|| contract.collection_modes.first())
+        .copied()
+        .unwrap_or("OTP_PULL")
+        .to_owned())
+}
+
 fn pre_initiate_response(
     descriptor: &RailDescriptor,
+    contract: &'static ProviderContract,
     request: &RailRequest,
     execution_plane: &str,
-) -> RailResponse {
-    let reference = extract_reference(&request.body, request);
-    let amount = deep_find(&request.body, AMOUNT_KEYS, 0);
-    let currency = request
-        .body
+    params: &BTreeMap<String, String>,
+) -> ApiResult<RailResponse> {
+    let endpoint = contracts::endpoint(contract, "pre_initiate")
+        .or_else(|| contracts::endpoint_for_path(contract, &request.method, &request.path));
+    let path_ref = params
+        .get("ref")
+        .or_else(|| params.get("id"))
+        .map(String::as_str);
+    let normalized = normalize_validation_body(request, path_ref)?;
+    if let Some(endpoint) = endpoint {
+        contracts::validate_endpoint_body(contract, endpoint, &normalized)?;
+    } else {
+        let reference = normalized
+            .get("reference")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ApiError::new(400, "INVALID_REQUEST", "reference is required"))?;
+        if reference.trim().is_empty() {
+            return Err(ApiError::new(
+                400,
+                "INVALID_REQUEST",
+                "reference is required",
+            ));
+        }
+        let amount = normalized
+            .get("amount")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ApiError::new(400, "AMOUNT_INVALID", "amount is required"))?;
+        contracts::validate_amount(contract, amount)?;
+    }
+    let reference = normalized
+        .get("reference")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let amount = normalized
+        .get("amount")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let currency = normalized
         .get("currency")
         .and_then(Value::as_str)
-        .unwrap_or("LYD");
-    RailResponse::json(
+        .unwrap_or(contract.amount.default_currency)
+        .to_ascii_uppercase();
+    Ok(RailResponse::json(
         200,
         json!({
             "valid": true,
+            "eligible": true,
+            "reference": reference,
+            "amount": amount,
+            "currency": currency,
+            "fee": "0.0000",
             "gateway": descriptor.gateway_code,
             "railCode": descriptor.rail_code,
             "collectionModes": descriptor.collection_modes,
             "executionPlane": execution_plane,
-            "reference": reference,
-            "amount": amount,
-            "currency": currency,
         }),
-    )
+    ))
 }
 
 fn build_route_table() -> Vec<RailRoute> {
@@ -538,7 +884,7 @@ fn build_route_table() -> Vec<RailRoute> {
             gateway_codes: &["mpgs"],
             method: "GET",
             path: "/order/:id",
-            phase: FailPhase::Verify,
+            phase: FailPhase::Submit,
             handler: Handler::Inquiry,
         },
         RailRoute {
@@ -560,7 +906,7 @@ fn build_route_table() -> Vec<RailRoute> {
             gateway_codes: &["ly_pay", "cbl_lypay"],
             method: "POST",
             path: "/api/v1/auth/token",
-            phase: FailPhase::Initiate,
+            phase: FailPhase::Verify,
             handler: Handler::Token,
         },
         RailRoute {
@@ -632,8 +978,8 @@ fn build_route_table() -> Vec<RailRoute> {
             gateway_codes: &["tlync"],
             method: "POST",
             path: "/receipt/transaction",
-            phase: FailPhase::Verify,
-            handler: Handler::Inquiry,
+            phase: FailPhase::Submit,
+            handler: Handler::ReceiptSubmit,
         },
         RailRoute {
             gateway_codes: &["tlync"],
@@ -646,7 +992,7 @@ fn build_route_table() -> Vec<RailRoute> {
             gateway_codes: &["mypay"],
             method: "POST",
             path: "/auth/token",
-            phase: FailPhase::Initiate,
+            phase: FailPhase::Verify,
             handler: Handler::Token,
         },
         RailRoute {
@@ -738,8 +1084,8 @@ fn build_route_table() -> Vec<RailRoute> {
             gateway_codes: &["neompay"],
             method: "GET",
             path: "/payments/by-reference/:ref",
-            phase: FailPhase::Verify,
-            handler: Handler::Inquiry,
+            phase: FailPhase::Submit,
+            handler: Handler::QrSubmit,
         },
         RailRoute {
             gateway_codes: &["neompay"],
@@ -767,7 +1113,7 @@ fn build_route_table() -> Vec<RailRoute> {
             gateway_codes: &["evopay", "evo_pay"],
             method: "GET",
             path: "/Payment/:id",
-            phase: FailPhase::Verify,
+            phase: FailPhase::Submit,
             handler: Handler::Inquiry,
         },
         // Canonical provider-contract paths (see provider-contracts/*/v1/manifest.json).
@@ -817,7 +1163,7 @@ fn build_route_table() -> Vec<RailRoute> {
             gateway_codes: &["moamalat"],
             method: "GET",
             path: "/GetTransactionStatus",
-            phase: FailPhase::Verify,
+            phase: FailPhase::Submit,
             handler: Handler::Inquiry,
         },
         RailRoute {
@@ -831,7 +1177,7 @@ fn build_route_table() -> Vec<RailRoute> {
             gateway_codes: &["mypay"],
             method: "POST",
             path: "/oauth/token",
-            phase: FailPhase::Initiate,
+            phase: FailPhase::Verify,
             handler: Handler::Token,
         },
         RailRoute {
@@ -852,8 +1198,8 @@ fn build_route_table() -> Vec<RailRoute> {
             gateway_codes: &["neompay"],
             method: "GET",
             path: "/payments/requests/:id",
-            phase: FailPhase::Verify,
-            handler: Handler::Inquiry,
+            phase: FailPhase::Submit,
+            handler: Handler::PushSubmit,
         },
         RailRoute {
             gateway_codes: &["plutu"],
@@ -956,13 +1302,6 @@ fn build_route_table() -> Vec<RailRoute> {
         });
         routes.push(RailRoute {
             gateway_codes: codes,
-            method: "POST",
-            path: "/cancel",
-            phase: FailPhase::Initiate,
-            handler: Handler::Cancel,
-        });
-        routes.push(RailRoute {
-            gateway_codes: codes,
             method: "GET",
             path: "/status/:ref",
             phase: FailPhase::Verify,
@@ -1022,7 +1361,8 @@ pub fn percent_decode(value: &str) -> String {
 
 /// A `GET /rails/<gateway>` (or the equivalent empty path) is the reachability probe;
 /// it must answer 200 before a payment endpoint is selected.
-fn is_gateway_health_request(method: &str, path: &str) -> bool {
+#[must_use]
+pub fn is_gateway_health_request(method: &str, path: &str) -> bool {
     method.eq_ignore_ascii_case("GET") && matches!(path, "" | "/")
 }
 
@@ -1150,11 +1490,12 @@ pub fn extract_reference(body: &Value, request: &RailRequest) -> String {
         .or_else(|| request.header("idempotency-key").map(str::to_owned))
         .or_else(|| request.header("x-request-id").map(str::to_owned))
         .unwrap_or_else(|| {
-            format!(
-                "FK-{}-{}",
-                AppState::now_ms(),
-                (uuid_v7().as_bytes()[0] as u32) % 100_000
-            )
+            // Use random UUIDv7 tail bytes; byte 0 is the shared timestamp prefix and collides
+            // for concurrent requests generated in the same millisecond.
+            let suffix = uuid_v7();
+            let compact: String = suffix.chars().filter(|ch| *ch != '-').collect();
+            let tail = &compact[compact.len().saturating_sub(8)..];
+            format!("FK-{}-{tail}", AppState::now_ms())
         })
 }
 
@@ -1223,6 +1564,9 @@ struct RailContext<'a> {
     body: Value,
     reference: String,
     mode: String,
+    webhook_extra: Map<String, Value>,
+    pre_settled_amount_lyd: Option<String>,
+    otp_failures: u32,
     fault: Option<crate::chaos::ChaosDecision>,
     started_at: Instant,
 }
@@ -1278,9 +1622,25 @@ impl RailContext<'_> {
                 .unwrap_or_else(|| self.transaction.normalized_amount_lyd.clone())
         };
         let mut payload = self.success_base();
+        for (key, value) in &self.webhook_extra {
+            payload.insert(key.clone(), value.clone());
+        }
         payload.insert("event".to_owned(), json!(event));
         payload.insert("status".to_owned(), json!(status));
-        payload.insert("amount".to_owned(), json!(amount));
+        let event_amount = self
+            .webhook_extra
+            .get("refunded_amount")
+            .cloned()
+            .unwrap_or_else(|| json!(amount));
+        payload.insert("amount".to_owned(), event_amount);
+        payload.insert(
+            "settled_amount".to_owned(),
+            json!(self
+                .transaction
+                .settled_amount_lyd
+                .clone()
+                .unwrap_or_else(|| self.transaction.normalized_amount_lyd.clone())),
+        );
         let transaction = self.transaction.clone();
         self.state.webhooks.prepare_dispatch(&DispatchInput {
             transaction: &transaction,
@@ -1344,6 +1704,18 @@ fn awaiting_body_values(context: &mut RailContext<'_>, extra: Map<String, Value>
         json!(context.transaction.expected_otp),
     );
     body.insert("expires_in_seconds".to_owned(), json!(300));
+    body.insert(
+        "otp_length".to_owned(),
+        json!(context.descriptor.otp_length),
+    );
+    let expires_at = (chrono::Utc::now() + chrono::Duration::seconds(300))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    body.insert("expires_at".to_owned(), json!(expires_at));
+    body.insert("approval_state".to_owned(), json!("PENDING"));
+    body.insert(
+        "masked_customer".to_owned(),
+        json!(context.transaction.customer_identifier_masked),
+    );
     for (key, value) in extra {
         body.insert(key, value);
     }
@@ -1516,7 +1888,7 @@ fn precompute_request_audit(request: &RailRequest, skip: bool) -> PrecomputedReq
 }
 
 fn insert_step_event_for_context(
-    connection: &rusqlite::Connection,
+    connection: &crate::sql_compat::Connection,
     context: &RailContext<'_>,
     audit: &PrecomputedRequestAudit,
     response: &RailResponse,
@@ -1575,11 +1947,94 @@ fn broadcast_rail_event(
     );
 }
 
+fn apply_patch_conn(
+    connection: &crate::sql_compat::Connection,
+    transaction_id: &str,
+    expected_status: Option<&str>,
+    patch: &[(&str, Value)],
+) -> ApiResult<()> {
+    if patch.is_empty() {
+        return Ok(());
+    }
+    if let Some(expected) = expected_status {
+        if let Some((_, Value::String(new_status))) =
+            patch.iter().rev().find(|(name, _)| *name == "status")
+        {
+            let changed = connection.execute(
+                "UPDATE fake_transactions SET status = ?, updated_at = ? WHERE id = ? AND status = ?",
+                crate::params![
+                    new_status.clone(),
+                    now_iso(),
+                    transaction_id.to_owned(),
+                    expected.to_owned()
+                ],
+            )?;
+            if changed != 1 {
+                return Err(ApiError::new(
+                    409,
+                    "INVALID_STATE",
+                    "Concurrent transaction state transition rejected; refresh the transaction status",
+                ));
+            }
+            update_transaction_conn(connection, transaction_id, patch)?;
+            return Ok(());
+        }
+    }
+    update_transaction_conn(connection, transaction_id, patch)
+}
+
+async fn otp_failure_count(
+    state: &AppState,
+    gateway_code: &str,
+    execution_plane: &str,
+    reference: &str,
+) -> u32 {
+    state
+        .db
+        .count_async(
+            "SELECT COUNT(*) FROM fake_step_events e
+             JOIN fake_transactions t ON t.id = e.transaction_id
+             WHERE t.gateway_code = ? AND t.execution_plane = ? AND t.our_reference = ?
+               AND e.phase = 'SUBMIT' AND e.response_body_raw LIKE '%WRONG_OTP%'"
+                .to_owned(),
+            vec![
+                crate::db::text(gateway_code.to_owned()),
+                crate::db::text(execution_plane.to_owned()),
+                crate::db::text(reference.to_owned()),
+            ],
+        )
+        .await
+        .unwrap_or(0)
+        .max(0) as u32
+}
+
+fn fault_state_allowed(handler: Handler, status: &str) -> bool {
+    match handler {
+        Handler::Inquiry
+        | Handler::Token
+        | Handler::Statement
+        | Handler::LedgerExport
+        | Handler::CredentialCheck
+        | Handler::PreInitiate => false,
+        Handler::Refund | Handler::Reversal => crate::lifecycle::is_refundable_status(status),
+        Handler::Cancel
+        | Handler::Void
+        | Handler::OtpConfirm
+        | Handler::AsyncConfirm
+        | Handler::Capture
+        | Handler::ReceiptSubmit
+        | Handler::PushSubmit
+        | Handler::QrSubmit => crate::lifecycle::is_open_status(status),
+        Handler::OtpInitiate | Handler::AsyncInitiate | Handler::RedirectInitiate => true,
+    }
+}
+
 fn commit_action_conn(
-    connection: &rusqlite::Connection,
+    connection: &crate::sql_compat::Connection,
     context: &RailContext<'_>,
     audit: &PrecomputedRequestAudit,
     action: RailAction,
+    expected_status: &str,
     today: &str,
     duration_ms: i64,
 ) -> ApiResult<(
@@ -1602,10 +2057,18 @@ fn commit_action_conn(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_ascii_uppercase();
-    let effect = account_effect_for_transition(&context.transaction, &outcome_status, &patch);
-    if !patch.is_empty() {
-        update_transaction_conn(connection, &context.transaction.id, &patch)?;
-    }
+    let effect = account_effect_for_transition(
+        &context.transaction,
+        context.pre_settled_amount_lyd.as_deref(),
+        &outcome_status,
+        &patch,
+    );
+    apply_patch_conn(
+        connection,
+        &context.transaction.id,
+        Some(expected_status),
+        &patch,
+    )?;
     apply_account_effect_conn(connection, today, &context.transaction.id, &effect)?;
     if !prepared_deliveries.is_empty() {
         crate::webhook::WebhookService::insert_deliveries_conn(connection, &prepared_deliveries)?;
@@ -1618,6 +2081,7 @@ fn commit_action_conn(
 async fn commit_rail_outcome(
     context: &RailContext<'_>,
     action: RailAction,
+    expected_status: &str,
 ) -> ApiResult<RailResponse> {
     let RailAction {
         response,
@@ -1636,12 +2100,18 @@ async fn commit_rail_outcome(
         .unwrap_or_default()
         .to_ascii_uppercase();
     let today = context.state.db.business_date();
-    let effect = account_effect_for_transition(&context.transaction, &outcome_status, &patch);
+    let effect = account_effect_for_transition(
+        &context.transaction,
+        context.pre_settled_amount_lyd.as_deref(),
+        &outcome_status,
+        &patch,
+    );
 
     if let Some(store) = &context.state.tx_store {
         if !patch.is_empty() {
             store.apply_patch(
                 &context.transaction.gateway_code,
+                &context.transaction.execution_plane,
                 &context.transaction.our_reference,
                 &patch,
             )?;
@@ -1678,14 +2148,18 @@ async fn commit_rail_outcome(
         .as_ref()
         .map(|fault| fault.failure_mode.as_str());
     let patch_owned: Vec<(&'static str, Value)> = patch;
+    let expected_status = expected_status.to_owned();
 
     let (event_id, deliveries) = context
         .state
         .db
         .transaction_async(move |connection| {
-            if !patch_owned.is_empty() {
-                update_transaction_conn(connection, &tx_id, &patch_owned)?;
-            }
+            apply_patch_conn(
+                connection,
+                &tx_id,
+                Some(expected_status.as_str()),
+                &patch_owned,
+            )?;
             apply_account_effect_conn(connection, &today, &tx_id, &effect)?;
             if !prepared_deliveries.is_empty() {
                 crate::webhook::WebhookService::insert_deliveries_conn(
@@ -1725,16 +2199,28 @@ async fn commit_rail_outcome(
     Ok(response)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_new_transaction(
     config: &crate::config::Config,
     request: &RailRequest,
     descriptor: &'static RailDescriptor,
+    contract: &'static ProviderContract,
     reference: &str,
     scenario: &Scenario,
     execution_plane: &str,
+    collection_mode: &str,
+    currency: &str,
 ) -> ApiResult<Transaction> {
-    let wire = extract_amount(&request.body);
-    let (requested_wire, normalized_lyd, _scale) = normalize_amount(descriptor.gateway_code, &wire);
+    let Some(wire) = deep_find(&request.body, AMOUNT_KEYS, 0) else {
+        return Err(ApiError::new(400, "AMOUNT_INVALID", "amount is required"));
+    };
+    let micros = contracts::validate_amount(contract, &wire)?;
+    let (requested_wire, normalized_lyd, _scale) =
+        contracts::normalize_wire_amount(contract, &wire);
+    if normalized_lyd != lyd(micros) {
+        // Keep the profile precision normalization authoritative for stored ledger amounts.
+    }
+    let normalized_lyd = lyd(micros);
     let customer = extract_customer(&request.body);
     let seed = format!("{}:{}", descriptor.rail_code, reference);
     let fate = assign_fate(scenario, &seed);
@@ -1771,23 +2257,37 @@ fn build_new_transaction(
         Some(_) => "SANDBOX".to_owned(),
         None => execution_plane.to_owned(),
     };
-    let currency = deep_find(&request.body, &["currency", "Currency"], 0)
-        .unwrap_or_else(|| "LYD".to_owned())
-        .to_ascii_uppercase()
-        .chars()
-        .take(3)
-        .collect::<String>();
+    let currency = if currency.trim().is_empty() {
+        contract.amount.default_currency.to_owned()
+    } else {
+        currency.trim().to_ascii_uppercase()
+    };
+    if !contract
+        .amount
+        .supported_currencies
+        .iter()
+        .any(|allowed| *allowed == currency)
+    {
+        return Err(ApiError::new(
+            400,
+            "UNSUPPORTED_CURRENCY",
+            format!("Currency '{currency}' is not supported by this provider"),
+        ));
+    }
     let stamp = AppState::now_ms();
     let suffix = uuid_v7();
+    // UUIDv7 starts with the millisecond timestamp, so hashing only byte 0 collides for
+    // concurrent transactions created in the same millisecond. Use random tail hex instead.
+    let compact_suffix: String = suffix.chars().filter(|ch| *ch != '-').collect();
+    let random_tail = &compact_suffix[compact_suffix.len().saturating_sub(8)..];
     let provider_reference = format!(
-        "FK-{}-{stamp}-{:04}",
+        "FK-{}-{stamp}-{random_tail}",
         descriptor
             .rail_code
             .to_ascii_uppercase()
             .chars()
             .filter(char::is_ascii_alphanumeric)
             .collect::<String>(),
-        (suffix.as_bytes()[0] as u32) % 10_000
     );
     let network_reference =
         if ["moamalat", "ly_pay", "onepay", "mpgs"].contains(&descriptor.rail_code) {
@@ -1803,6 +2303,17 @@ fn build_new_transaction(
         } else {
             None
         };
+    let collection_mode = if collection_mode.trim().is_empty() {
+        contract
+            .descriptor_collection_modes
+            .first()
+            .or_else(|| contract.collection_modes.first())
+            .copied()
+            .unwrap_or("OTP_PULL")
+            .to_owned()
+    } else {
+        collection_mode.trim().to_ascii_uppercase()
+    };
     let transaction = Transaction {
         id: uuid_v7(),
         gateway_code: descriptor.gateway_code.to_owned(),
@@ -1818,12 +2329,7 @@ fn build_new_transaction(
         settled_amount_lyd: None,
         gateway_fee_lyd: "0.0000".to_owned(),
         currency,
-        collection_mode: descriptor
-            .collection_modes
-            .first()
-            .copied()
-            .unwrap_or("OTP_PULL")
-            .to_owned(),
+        collection_mode,
         customer_identifier_masked: mask_customer(descriptor.gateway_code, customer.as_deref()),
         expected_otp: Some(otp),
         merchant_id: request
@@ -1875,6 +2381,7 @@ fn patch_value<'a>(patch: &'a [(&str, Value)], column: &str) -> Option<&'a Value
 
 fn account_effect_for_transition(
     transaction: &Transaction,
+    previous_settled: Option<&str>,
     outcome_status: &str,
     patch: &[(&str, Value)],
 ) -> AccountEffect {
@@ -1889,16 +2396,16 @@ fn account_effect_for_transition(
                 settled: Some(settled),
             }
         }
-        "REFUNDED" | "PARTIALLY_REFUNDED" => {
-            let old_remaining = transaction
-                .settled_amount_lyd
-                .clone()
+        "REFUNDED" | "PARTIALLY_REFUNDED" | "CHARGEBACK_REVERSED" => {
+            let old_remaining = previous_settled
+                .map(str::to_owned)
+                .or_else(|| transaction.settled_amount_lyd.clone())
                 .unwrap_or_else(|| transaction.normalized_amount_lyd.clone());
             let new_remaining = patch_value(patch, "settled_amount_lyd")
                 .and_then(Value::as_str)
                 .map(str::to_owned)
                 .unwrap_or_else(|| {
-                    if status == "REFUNDED" {
+                    if matches!(status.as_str(), "REFUNDED" | "CHARGEBACK_REVERSED") {
                         "0.0000".to_owned()
                     } else {
                         old_remaining.clone()
@@ -1908,7 +2415,7 @@ fn account_effect_for_transition(
             let new_micros = micros(&new_remaining);
             let amount = if new_micros < old_micros {
                 old_micros - new_micros
-            } else if status == "REFUNDED" {
+            } else if matches!(status.as_str(), "REFUNDED" | "CHARGEBACK_REVERSED") {
                 old_micros
             } else {
                 0
@@ -1921,13 +2428,13 @@ fn account_effect_for_transition(
                 AccountEffect::None
             }
         }
-        "FAILED" | "CANCELLED" | "VOIDED" | "EXPIRED" => AccountEffect::Release,
+        "FAILED" | "CANCELLED" | "VOIDED" | "EXPIRED" | "DECLINED" => AccountEffect::Release,
         _ => AccountEffect::None,
     }
 }
 
 fn apply_account_effect_conn(
-    connection: &rusqlite::Connection,
+    connection: &crate::sql_compat::Connection,
     today: &str,
     transaction_id: &str,
     effect: &AccountEffect,
@@ -1935,7 +2442,15 @@ fn apply_account_effect_conn(
     match effect {
         AccountEffect::None => Ok(()),
         AccountEffect::Capture { settled } => {
-            let _ = capture_hold_conn(connection, today, transaction_id, settled.as_deref())?;
+            let captured =
+                capture_hold_conn(connection, today, transaction_id, settled.as_deref())?;
+            if captured.is_none() {
+                return Err(ApiError::new(
+                    409,
+                    "CAPTURE_HOLD_NOT_ACTIVE",
+                    "Capture requires an active held test-customer account hold",
+                ));
+            }
             Ok(())
         }
         AccountEffect::Release => {
@@ -1954,6 +2469,7 @@ fn apply_account_effect_conn(
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 enum CoalescedStep {
     Done {
         transaction: Transaction,
@@ -1967,6 +2483,7 @@ enum CoalescedStep {
         transaction: Transaction,
         fault: Option<crate::chaos::ChaosDecision>,
         delay: u64,
+        otp_failures: u32,
     },
 }
 
@@ -1981,6 +2498,7 @@ fn build_rail_context<'a>(
     fault: Option<crate::chaos::ChaosDecision>,
     started_at: Instant,
 ) -> RailContext<'a> {
+    let pre_settled_amount_lyd = transaction.settled_amount_lyd.clone();
     let mut context = RailContext {
         state,
         request,
@@ -1991,6 +2509,9 @@ fn build_rail_context<'a>(
         body: request.body.clone(),
         reference: String::new(),
         mode: String::new(),
+        webhook_extra: Map::new(),
+        pre_settled_amount_lyd,
+        otp_failures: 0,
         fault,
         started_at,
     };
@@ -2019,12 +2540,15 @@ fn run_pure_handler(handler: Handler, context: &mut RailContext<'_>) -> Option<R
             webhook_event: None,
         }),
         Handler::Refund => Some(refund(context)),
+        Handler::Reversal => Some(reversal(context)),
         Handler::Cancel => Some(cancel(context)),
+        Handler::ReceiptSubmit => Some(receipt_submit(context)),
+        Handler::PushSubmit | Handler::QrSubmit => Some(async_confirm_or_inquiry(context)),
         Handler::Void => Some(void_operation(context)),
         Handler::Capture => Some(capture_operation(context)),
         Handler::AsyncConfirm => Some(async_confirm(context)),
         Handler::Token => Some(RailAction {
-            response: token_endpoint(context),
+            response: token_response(context.descriptor),
             patch: Vec::new(),
             webhook_event: None,
         }),
@@ -2045,16 +2569,10 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
     })?;
     let execution_plane =
         crate::plane::resolve_provider_plane(state, &request.headers, &request.body)?;
-    let _authenticated_provider = crate::provider_auth::authenticate_provider_request(
-        state,
-        &request.gateway_code,
-        &execution_plane,
-        &request.headers,
-    )?;
     // The gateway environment base URL (`<origin>/rails/<gateway>`) is what the
     // credential/route-health probe GETs. It is not a payment endpoint, but a 200 here
-    // proves the emulated gateway is reachable; without it every route probe records a
-    // 404 and the route breaker can never recover on a Fake Rails test server.
+    // proves the emulated gateway is reachable; health is deliberately unauthenticated so a
+    // route-health probe does not record a 401 while provider auth is enabled.
     if is_gateway_health_request(&request.method, &request.path) {
         return Ok(RailResponse::json(
             200,
@@ -2075,8 +2593,6 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
         "evopay" => vec!["evopay", "evo_pay"],
         _ => vec![descriptor.gateway_code],
     };
-    let plane_was_explicit =
-        crate::plane::provider_plane_is_explicit(&request.headers, &request.body);
     let route = match_route(table, &codes, &request.method, &request.path)
         .or_else(|| {
             match_route(
@@ -2098,26 +2614,56 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
         ));
     };
     let started_at = Instant::now();
-    // Endpoints that do not operate on a single transaction (token, ledger export, statements)
-    // are served directly; they must not fabricate transaction rows.
+    // Token endpoints authenticate the client credentials in the request itself; they must not
+    // require an already-issued bearer token (that would be circular).
+    if matches!(route.handler, Handler::Token) {
+        return token_endpoint_direct(state, request, descriptor, &execution_plane).await;
+    }
+    let contract = provider_contract(descriptor);
+    let auth_ctx = crate::provider_auth::ProviderAuthRequest {
+        headers: &request.headers,
+        method: &request.method,
+        path: &request.path,
+        query: &request.query,
+        body: &request.body,
+        raw_body: &request.raw_body,
+    };
+    let authenticated_provider = crate::provider_auth::authenticate_provider_request_http(
+        state,
+        &request.gateway_code,
+        &execution_plane,
+        &auth_ctx,
+    )?;
+    // Endpoints that do not operate on a single transaction (ledger export, statements) are
+    // served directly; they must not fabricate transaction rows.
     match route.handler {
-        Handler::Token => return Ok(token_response(descriptor)),
         Handler::CredentialCheck => {
-            return Ok(credential_check_response(descriptor, &execution_plane))
+            return Ok(credential_check_response(
+                descriptor,
+                &execution_plane,
+                authenticated_provider.as_ref(),
+            ))
         }
         Handler::PreInitiate => {
-            return Ok(pre_initiate_response(descriptor, request, &execution_plane))
+            return pre_initiate_response(descriptor, contract, request, &execution_plane, &params)
         }
         Handler::Statement => {
             return statement_direct(state, request, descriptor.gateway_code, &execution_plane)
                 .await
         }
         Handler::LedgerExport => {
-            return ledger_export_direct(state, descriptor.gateway_code, &execution_plane).await
+            return ledger_export_direct(state, request, descriptor.gateway_code, &execution_plane)
+                .await
         }
         _ => {}
     }
-    let scenario = {
+    let scenario = if let Some(cached) = crate::chaos::peek_scenario_cached_in_plane(
+        &state.db,
+        descriptor.rail_code,
+        &execution_plane,
+    ) {
+        cached
+    } else {
         let db = state.db.clone();
         let rail_code = descriptor.rail_code.to_owned();
         let plane_for_scenario = execution_plane.clone();
@@ -2152,7 +2698,9 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
     .find_map(|key| request.query.get(*key))
     .map(|value| value.trim().to_owned())
     .filter(|value| !value.is_empty());
+    let path_reference_for_validation = path_reference.clone();
     let reference = path_reference
+        .clone()
         .or(query_reference)
         .unwrap_or_else(|| extract_reference(&request.body, request));
     let route_handler = route.handler;
@@ -2160,6 +2708,29 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
         route_handler,
         Handler::OtpInitiate | Handler::AsyncInitiate | Handler::RedirectInitiate
     );
+    let endpoint_spec = contracts::endpoint_for_path(contract, &request.method, &request.path);
+    if let Some(endpoint) = endpoint_spec {
+        validate_provider_request(
+            contract,
+            endpoint,
+            request,
+            path_reference_for_validation.as_deref(),
+            &reference,
+        )?;
+    }
+    let collection_mode = if is_initiate {
+        resolve_collection_mode(contract, request, &request.path)?
+    } else {
+        String::new()
+    };
+    let currency = if is_initiate {
+        deep_find(&request.body, &["currency", "Currency"], 0)
+            .unwrap_or_else(|| contract.amount.default_currency.to_owned())
+            .trim()
+            .to_ascii_uppercase()
+    } else {
+        String::new()
+    };
     if is_initiate && state.tx_store.is_none() {
         if let Some(merchant_id) = request
             .header("x-pg-merchant-id")
@@ -2197,7 +2768,9 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
     // outside the writer lock.
     let existing_tx = if !is_initiate {
         let found = if let Some(store) = &state.tx_store {
-            if let Some(tx) = store.get_by_reference(descriptor.gateway_code, &reference) {
+            if let Some(tx) =
+                store.get_by_reference(descriptor.gateway_code, &execution_plane, &reference)
+            {
                 Some(tx)
             } else {
                 let gateway_code = descriptor.gateway_code;
@@ -2231,42 +2804,37 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                 })
                 .await?
         };
-        let mut found = found;
-        if found.is_none() && !plane_was_explicit && route_handler == Handler::Inquiry {
-            let other_plane = if execution_plane == "LIVE" {
-                "SANDBOX"
-            } else {
-                "LIVE"
-            };
-            let gateway_code = descriptor.gateway_code;
-            let ref_lookup = reference.clone();
-            let plane_lookup = other_plane.to_owned();
-            found = state
-                .db
-                .read_async(move |connection| {
-                    find_transaction_by_reference_in_plane_conn(
-                        connection,
-                        gateway_code,
-                        &ref_lookup,
-                        &plane_lookup,
-                    )
-                })
-                .await?;
-        }
         let tx = found.ok_or_else(|| {
-            ApiError::not_found(format!(
-                "No Fake Rails transaction found for reference '{}'",
-                reference
-            ))
+            ApiError::new(
+                404,
+                "UNKNOWN_REFERENCE",
+                format!(
+                    "No Fake Rails transaction found for reference '{}'",
+                    reference
+                ),
+            )
         })?;
         if let Some(operation) = handler_operation(route_handler) {
-            crate::lifecycle::validate_operation(&tx.status, operation)?;
+            let allow_inquiry_fallback = matches!(
+                route_handler,
+                Handler::ReceiptSubmit | Handler::PushSubmit | Handler::QrSubmit
+            );
+            if let Err(error) = crate::lifecycle::validate_operation(&tx.status, operation) {
+                if !(allow_inquiry_fallback && !crate::lifecycle::is_open_status(&tx.status)) {
+                    return Err(error);
+                }
+            }
         }
         Some(tx)
     } else {
         None
     };
 
+    let prior_otp_failures = if !is_initiate {
+        otp_failure_count(state, descriptor.gateway_code, &execution_plane, &reference).await
+    } else {
+        0
+    };
     let step = if let Some(tx) = existing_tx {
         let pinned = (
             tx.assigned_fail_phase.as_deref().and_then(FailPhase::parse),
@@ -2274,13 +2842,17 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                 .as_deref()
                 .and_then(FailureMode::parse),
         );
-        let fault = evaluate(
-            &request.body,
-            &request.raw_body,
-            &scenario,
-            route_phase,
-            Some(pinned),
-        );
+        let fault = if fault_state_allowed(route_handler, &tx.status) {
+            evaluate(
+                &request.body,
+                &request.raw_body,
+                &scenario,
+                route_phase,
+                Some(pinned),
+            )
+        } else {
+            None
+        };
         let mut context = build_rail_context(
             state,
             request,
@@ -2291,6 +2863,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
             fault,
             started_at,
         );
+        context.otp_failures = prior_otp_failures;
         let delay = latency_for(
             &scenario,
             &format!("{}:{}", context.transaction.id, route_phase.as_str()),
@@ -2304,6 +2877,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                 transaction: context.transaction,
                 fault: context.fault,
                 delay,
+                otp_failures: context.otp_failures,
             }
         } else {
             let duration_ms = started_at.elapsed().as_millis() as i64;
@@ -2356,6 +2930,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                     duration_ms,
                 }
             } else {
+                let expected_status = context.transaction.status.clone();
                 let maybe_action = context
                     .fault
                     .clone()
@@ -2381,6 +2956,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                         if !patch.is_empty() {
                             store.apply_patch(
                                 &context.transaction.gateway_code,
+                                &context.transaction.execution_plane,
                                 &context.transaction.our_reference,
                                 &patch,
                             )?;
@@ -2406,6 +2982,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                             response.body_text().chars().take(200_000).collect()
                         };
                         let tx_id = context.transaction.id.clone();
+                        let expected_status = expected_status.clone();
                         let gateway_code = descriptor.gateway_code;
                         let phase = route_phase.as_str();
                         let method = request.method.clone();
@@ -2418,15 +2995,19 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                             .map(|fault| fault.failure_mode.as_str());
                         let effect = account_effect_for_transition(
                             &context.transaction,
+                            context.pre_settled_amount_lyd.as_deref(),
                             &outcome_status,
                             &patch,
                         );
                         let (event_id, deliveries) = state
                             .db
                             .transaction_async(move |connection| {
-                                if !patch.is_empty() {
-                                    update_transaction_conn(connection, &tx_id, &patch)?;
-                                }
+                                apply_patch_conn(
+                                    connection,
+                                    &tx_id,
+                                    Some(expected_status.as_str()),
+                                    &patch,
+                                )?;
                                 apply_account_effect_conn(connection, &today, &tx_id, &effect)?;
                                 if !prepared_deliveries.is_empty() {
                                     crate::webhook::WebhookService::insert_deliveries_conn(
@@ -2472,30 +3053,35 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                         transaction: context.transaction,
                         fault: context.fault,
                         delay: 0,
+                        otp_failures: context.otp_failures,
                     }
                 }
             }
         }
     } else if let Some(store) = &state.tx_store {
-        let mut tx = match store.get_by_reference(descriptor.gateway_code, &reference) {
-            Some(existing) => {
-                if is_initiate {
-                    crate::lifecycle::validate_operation(
-                        &existing.status,
-                        crate::lifecycle::Operation::Initiate,
-                    )?;
+        let mut tx =
+            match store.get_by_reference(descriptor.gateway_code, &execution_plane, &reference) {
+                Some(existing) => {
+                    if is_initiate {
+                        crate::lifecycle::validate_operation(
+                            &existing.status,
+                            crate::lifecycle::Operation::Initiate,
+                        )?;
+                    }
+                    existing
                 }
-                existing
-            }
-            None => build_new_transaction(
-                &state.config,
-                request,
-                descriptor,
-                &reference,
-                &scenario,
-                &execution_plane,
-            )?,
-        };
+                None => build_new_transaction(
+                    &state.config,
+                    request,
+                    descriptor,
+                    contract,
+                    &reference,
+                    &scenario,
+                    &execution_plane,
+                    &collection_mode,
+                    &currency,
+                )?,
+            };
         let mut declined_hold = None;
         if is_initiate && tx.account_id.is_none() {
             let identifier =
@@ -2538,13 +3124,17 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                 .as_deref()
                 .and_then(FailureMode::parse),
         );
-        let fault = evaluate(
-            &request.body,
-            &request.raw_body,
-            &scenario,
-            route_phase,
-            Some(pinned),
-        );
+        let fault = if fault_state_allowed(route_handler, &tx.status) {
+            evaluate(
+                &request.body,
+                &request.raw_body,
+                &scenario,
+                route_phase,
+                Some(pinned),
+            )
+        } else {
+            None
+        };
         let mut context = build_rail_context(
             state,
             request,
@@ -2555,6 +3145,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
             fault,
             started_at,
         );
+        context.otp_failures = prior_otp_failures;
 
         if let Some((decline_code, decline_message)) = declined_hold {
             let declined = account_decline(&context, decline_code, &decline_message);
@@ -2581,6 +3172,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                     transaction: context.transaction,
                     fault: context.fault,
                     delay,
+                    otp_failures: context.otp_failures,
                 }
             } else {
                 let duration_ms = started_at.elapsed().as_millis() as i64;
@@ -2618,6 +3210,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                         if !patch.is_empty() {
                             store.apply_patch(
                                 &context.transaction.gateway_code,
+                                &context.transaction.execution_plane,
                                 &context.transaction.our_reference,
                                 &patch,
                             )?;
@@ -2640,6 +3233,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                             transaction: context.transaction,
                             fault: context.fault,
                             delay: 0,
+                            otp_failures: context.otp_failures,
                         }
                     }
                 }
@@ -2670,15 +3264,22 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                     }
                     None => {
                         if !is_initiate {
-                            return Err(ApiError::not_found("Transaction not found"));
+                            return Err(ApiError::new(
+                                404,
+                                "UNKNOWN_REFERENCE",
+                                "No Fake Rails transaction found for reference",
+                            ));
                         }
                         let created = build_new_transaction(
                             &state_owned.config,
                             &request_owned,
                             descriptor,
+                            contract,
                             &reference,
                             &scenario_for_tx,
                             &plane_for_tx,
+                            &collection_mode,
+                            &currency,
                         )?;
                         insert_transaction_conn(connection, &created)?;
                         created
@@ -2736,13 +3337,17 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                         .as_deref()
                         .and_then(FailureMode::parse),
                 );
-                let fault = evaluate(
-                    &request_owned.body,
-                    &request_owned.raw_body,
-                    &scenario_for_tx,
-                    route_phase,
-                    Some(pinned),
-                );
+                let fault = if fault_state_allowed(route_handler, &tx.status) {
+                    evaluate(
+                        &request_owned.body,
+                        &request_owned.raw_body,
+                        &scenario_for_tx,
+                        route_phase,
+                        Some(pinned),
+                    )
+                } else {
+                    None
+                };
                 let mut context = build_rail_context(
                     &state_owned,
                     &request_owned,
@@ -2753,6 +3358,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                     fault,
                     started_at,
                 );
+                context.otp_failures = prior_otp_failures;
 
                 if let Some((decline_code, decline_message)) = declined_hold {
                     let declined = account_decline(&context, decline_code, &decline_message);
@@ -2787,6 +3393,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                         transaction: context.transaction,
                         fault: context.fault,
                         delay,
+                        otp_failures: context.otp_failures,
                     });
                 }
 
@@ -2813,6 +3420,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                     });
                 }
 
+                let expected_status = context.transaction.status.clone();
                 if let Some(decision) = context.fault.clone() {
                     if let Some(action) = finalize_fault(&mut context, &decision) {
                         let (response, event_id, deliveries) = commit_action_conn(
@@ -2820,6 +3428,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                             &context,
                             &audit,
                             action,
+                            &expected_status,
                             &today,
                             duration_ms,
                         )?;
@@ -2839,10 +3448,18 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                         transaction: context.transaction,
                         fault: context.fault,
                         delay: 0,
+                        otp_failures: context.otp_failures,
                     });
                 };
-                let (response, event_id, deliveries) =
-                    commit_action_conn(connection, &context, &audit, action, &today, duration_ms)?;
+                let (response, event_id, deliveries) = commit_action_conn(
+                    connection,
+                    &context,
+                    &audit,
+                    action,
+                    &expected_status,
+                    &today,
+                    duration_ms,
+                )?;
                 Ok(CoalescedStep::Done {
                     transaction: context.transaction,
                     fault: context.fault,
@@ -2890,6 +3507,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
             transaction,
             fault,
             delay,
+            otp_failures,
         } => {
             let mut context = build_rail_context(
                 state,
@@ -2901,6 +3519,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                 fault,
                 started_at,
             );
+            context.otp_failures = otp_failures;
             if delay > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
             }
@@ -2912,9 +3531,10 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                 }
                 return Ok(decision);
             }
+            let expected_status = context.transaction.status.clone();
             if let Some(decision) = context.fault.clone() {
                 if let Some(action) = finalize_fault(&mut context, &decision) {
-                    return commit_rail_outcome(&context, action).await;
+                    return commit_rail_outcome(&context, action, &expected_status).await;
                 }
             }
 
@@ -2928,7 +3548,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                     ))
                 }
             };
-            commit_rail_outcome(&context, action).await
+            commit_rail_outcome(&context, action, &expected_status).await
         }
     }
 }
@@ -3067,35 +3687,119 @@ fn otp_required_response(context: &RailContext<'_>) -> RailAction {
     }
 }
 
-fn otp_confirm(context: &mut RailContext<'_>) -> RailAction {
-    let Some(expected) = context.transaction.expected_otp.clone() else {
-        let mut extra = Map::new();
-        extra.insert(
-            "transaction_id".to_owned(),
-            json!(context.transaction.provider_reference),
-        );
-        return success_response_action(context, "PAID", extra, Some("payment.paid"));
-    };
-    let Some(provided) = extract_otp(&context.body) else {
-        return otp_required_response(context);
-    };
-    if provided != expected {
-        context.transaction.status = "AWAITING_ACTION".to_owned();
+fn explicit_action(context: &RailContext<'_>) -> Option<String> {
+    deep_find(&context.body, &["action", "Action"], 0)
+        .map(|value| value.trim().to_ascii_uppercase())
+}
+
+fn decline_action(context: &mut RailContext<'_>) -> RailAction {
+    context.transaction.status = "FAILED".to_owned();
+    context.transaction.settled_amount_lyd = None;
+    RailAction {
+        response: RailResponse::json(
+            200,
+            json!({
+                "reference": context.reference,
+                "our_reference": context.transaction.our_reference,
+                "provider_reference": context.transaction.provider_reference,
+                "transaction_id": context.transaction.provider_reference,
+                "status": "FAILED",
+                "success": false,
+                "error": "DECLINED",
+                "error_code": "DECLINED",
+                "message": "Payment declined by the customer",
+                "amount": context.transaction.normalized_amount_lyd,
+                "currency": context.transaction.currency,
+                "env": context.transaction.env,
+                "environment": context.transaction.env,
+                "ActionCode": "05",
+            }),
+        ),
+        patch: vec![
+            ("status", json!("FAILED")),
+            ("settled_amount_lyd", Value::Null),
+        ],
+        webhook_event: Some("payment.failed"),
+    }
+}
+
+fn otp_attempt_cap() -> u32 {
+    3
+}
+
+fn confirm_payment(context: &mut RailContext<'_>, allow_terminal_inquiry: bool) -> RailAction {
+    let current_status = context.transaction.status.to_ascii_uppercase();
+    if allow_terminal_inquiry && !crate::lifecycle::is_open_status(&current_status) {
         return RailAction {
-            response: RailResponse::json(
-                200,
-                json!({
-                    "reference": context.reference,
-                    "status": "AWAITING_CUSTOMER",
-                    "success": false,
-                    "error": "WRONG_OTP",
-                    "message": "The OTP is incorrect",
-                    "retryable": true,
-                }),
-            ),
-            patch: vec![("status", json!("AWAITING_ACTION"))],
+            response: inquiry(context),
+            patch: Vec::new(),
             webhook_event: None,
         };
+    }
+    if explicit_action(context).as_deref() == Some("DECLINE") {
+        return decline_action(context);
+    }
+    let mode = context.transaction.collection_mode.to_ascii_uppercase();
+    let otp_required = matches!(mode.as_str(), "OTP_PULL" | "HYBRID")
+        && context.transaction.expected_otp.is_some();
+    if otp_required {
+        let Some(expected) = context.transaction.expected_otp.clone() else {
+            unreachable!();
+        };
+        let Some(provided) = extract_otp(&context.body) else {
+            return otp_required_response(context);
+        };
+        if provided != expected {
+            let attempts = context.otp_failures.saturating_add(1);
+            if attempts >= otp_attempt_cap() {
+                context.transaction.status = "FAILED".to_owned();
+                context.transaction.settled_amount_lyd = None;
+                return RailAction {
+                    response: RailResponse::json(
+                        409,
+                        json!({
+                            "code": "OTP_ATTEMPTS_EXCEEDED",
+                            "error": "OTP_ATTEMPTS_EXCEEDED",
+                            "message": "Maximum OTP attempts reached; the payment is declined",
+                            "reference": context.reference,
+                            "provider_reference": context.transaction.provider_reference,
+                            "status": "FAILED",
+                            "success": false,
+                            "amount": context.transaction.normalized_amount_lyd,
+                            "currency": context.transaction.currency,
+                        }),
+                    ),
+                    patch: vec![
+                        ("status", json!("FAILED")),
+                        ("settled_amount_lyd", Value::Null),
+                    ],
+                    webhook_event: Some("payment.failed"),
+                };
+            }
+            context.transaction.status = "AWAITING_ACTION".to_owned();
+            return RailAction {
+                response: RailResponse::json(
+                    200,
+                    json!({
+                        "reference": context.reference,
+                        "our_reference": context.transaction.our_reference,
+                        "provider_reference": context.transaction.provider_reference,
+                        "transaction_id": context.transaction.provider_reference,
+                        "status": "AWAITING_CUSTOMER",
+                        "success": false,
+                        "error": "WRONG_OTP",
+                        "error_code": "WRONG_OTP",
+                        "message": "The OTP is incorrect",
+                        "retryable": true,
+                        "attempts_remaining": otp_attempt_cap().saturating_sub(attempts),
+                        "amount": context.transaction.normalized_amount_lyd,
+                        "currency": context.transaction.currency,
+                    }),
+                ),
+                patch: vec![("status", json!("AWAITING_ACTION"))],
+                webhook_event: None,
+            };
+        }
     }
     let mut extra = Map::new();
     extra.insert(
@@ -3106,7 +3810,27 @@ fn otp_confirm(context: &mut RailContext<'_>) -> RailAction {
         "transaction_id".to_owned(),
         json!(context.transaction.provider_reference),
     );
+    extra.insert(
+        "settled_amount".to_owned(),
+        json!(context.transaction.normalized_amount_lyd),
+    );
     success_response_action(context, "PAID", extra, Some("payment.paid"))
+}
+
+fn otp_confirm(context: &mut RailContext<'_>) -> RailAction {
+    confirm_payment(context, false)
+}
+
+fn receipt_submit(context: &mut RailContext<'_>) -> RailAction {
+    confirm_payment(context, true)
+}
+
+fn async_confirm(context: &mut RailContext<'_>) -> RailAction {
+    confirm_payment(context, false)
+}
+
+fn async_confirm_or_inquiry(context: &mut RailContext<'_>) -> RailAction {
+    confirm_payment(context, true)
 }
 
 fn async_initiate(context: &mut RailContext<'_>) -> RailAction {
@@ -3129,6 +3853,8 @@ fn async_initiate(context: &mut RailContext<'_>) -> RailAction {
     extra.insert("qr_code".to_owned(), json!(qr_payload));
     extra.insert("qr_payload".to_owned(), json!(qr_payload));
     extra.insert("deep_link".to_owned(), json!(deep_link));
+    extra.insert("deep_link_url".to_owned(), json!(deep_link));
+    extra.insert("redirect_url".to_owned(), json!(deep_link));
     extra.insert(
         "push_reference".to_owned(),
         json!(context.transaction.provider_reference),
@@ -3138,6 +3864,10 @@ fn async_initiate(context: &mut RailContext<'_>) -> RailAction {
         json!(context.transaction.expected_otp),
     );
     extra.insert("expires_at".to_owned(), json!(expires_at));
+    extra.insert(
+        "otp_length".to_owned(),
+        json!(context.descriptor.otp_length),
+    );
     RailAction {
         response: awaiting_body_values(context, extra),
         patch: vec![
@@ -3157,6 +3887,8 @@ fn redirect_initiate(context: &mut RailContext<'_>) -> RailAction {
     );
     context.transaction.status = "AWAITING_ACTION".to_owned();
     context.transaction.redirect_url = Some(redirect_url.clone());
+    let expires_at = (chrono::Utc::now() + chrono::Duration::minutes(15))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     RailAction {
         response: RailResponse::json(
             200,
@@ -3166,12 +3898,19 @@ fn redirect_initiate(context: &mut RailContext<'_>) -> RailAction {
                 "provider_reference": context.transaction.provider_reference,
                 "transaction_id": context.transaction.provider_reference,
                 "status": "AWAITING_CUSTOMER",
+                "amount": context.transaction.normalized_amount_lyd,
+                "currency": context.transaction.currency,
                 "env": context.transaction.env,
                 "environment": context.transaction.env,
                 "redirect_url": redirect_url,
+                "session_id": context.transaction.provider_reference,
+                "widget_url": redirect_url,
                 "return_url": context.transaction.return_url,
                 "cancel_url": context.transaction.cancel_url,
                 "expires_in_seconds": 900,
+                "expires_at": expires_at,
+                "otp_length": context.descriptor.otp_length,
+                "masked_customer": context.transaction.customer_identifier_masked,
             }),
         ),
         patch: vec![
@@ -3194,11 +3933,15 @@ fn inquiry(context: &RailContext<'_>) -> RailResponse {
     );
     let failed = matches!(
         status.as_str(),
-        "FAILED" | "CANCELLED" | "VOIDED" | "EXPIRED"
+        "FAILED" | "CANCELLED" | "VOIDED" | "EXPIRED" | "CHARGEBACK_REVERSED"
     );
     let wire_status = match status.as_str() {
         "PARTIALLY_REFUNDED" => "PARTIALLY_REFUNDED",
         "REFUNDED" => "REFUNDED",
+        "CANCELLED" => "CANCELLED",
+        "VOIDED" => "VOIDED",
+        "EXPIRED" => "EXPIRED",
+        "CHARGEBACK_REVERSED" => "REVERSED",
         _ if paid => "PAID",
         _ if failed => "FAILED",
         _ => "PENDING",
@@ -3214,7 +3957,10 @@ fn inquiry(context: &RailContext<'_>) -> RailResponse {
             "status": wire_status,
             "result": if paid { "SUCCESS" } else if failed { "FAILED" } else { "PENDING" },
             "payment": { "status": if paid { "Captured" } else if failed { "Declined" } else { "Pending" } },
-            "amount": context.transaction.settled_amount_lyd.clone().unwrap_or_else(|| context.transaction.normalized_amount_lyd.clone()),
+            "amount": context.transaction.normalized_amount_lyd,
+            "settled_amount": context.transaction.settled_amount_lyd,
+            "success": paid,
+            "bank_reference": context.transaction.provider_reference,
             "currency": context.transaction.currency,
             "env": context.transaction.env,
             "environment": context.transaction.env,
@@ -3224,11 +3970,51 @@ fn inquiry(context: &RailContext<'_>) -> RailResponse {
     )
 }
 
+fn strict_positive_micros(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') || trimmed.starts_with('+') {
+        return None;
+    }
+    let (whole, fraction) = trimmed.split_once('.').unwrap_or((trimmed, ""));
+    if whole.is_empty() && fraction.is_empty() {
+        return None;
+    }
+    if !whole.chars().all(|ch| ch.is_ascii_digit())
+        || !fraction.chars().all(|ch| ch.is_ascii_digit())
+    {
+        return None;
+    }
+    if fraction.len() > 4 {
+        return None;
+    }
+    let value = crate::money::parse_scaled(trimmed, 4)?;
+    let value = i64::try_from(value).ok()?;
+    (value > 0).then_some(value)
+}
+
+fn parse_ledger_amount(contract: &'static ProviderContract, raw: &str) -> Option<i64> {
+    if contract.amount.wire_format == "INTEGER_MINOR_UNITS"
+        && !raw.trim().contains('.')
+        && !raw.trim().is_empty()
+        && raw.trim().chars().all(|ch| ch.is_ascii_digit())
+    {
+        let integer: i128 = raw.trim().parse().ok()?;
+        let exponent = i128::from(contract.amount.currency_exponent.max(1));
+        if exponent == 0 || 10_000 % exponent != 0 {
+            return None;
+        }
+        let value = integer.checked_mul(10_000 / exponent)?;
+        let value = i64::try_from(value).ok()?;
+        return (value > 0).then_some(value);
+    }
+    strict_positive_micros(raw)
+}
+
 fn refund(context: &mut RailContext<'_>) -> RailAction {
     let remaining_str = context
-        .transaction
-        .settled_amount_lyd
+        .pre_settled_amount_lyd
         .clone()
+        .or_else(|| context.transaction.settled_amount_lyd.clone())
         .unwrap_or_else(|| context.transaction.normalized_amount_lyd.clone());
     let remaining = micros(&remaining_str);
     if remaining <= 0 {
@@ -3236,9 +4022,9 @@ fn refund(context: &mut RailContext<'_>) -> RailAction {
             response: RailResponse::json(
                 409,
                 json!({
-                    "code": "REFUND_EXCEEDS_CAPTURED_AMOUNT",
+                    "code": "NOT_REFUNDABLE",
                     "reference": context.reference,
-                    "status": "REFUNDED",
+                    "status": context.transaction.status,
                     "success": false,
                     "message": "The transaction has nothing left to refund",
                 }),
@@ -3259,25 +4045,24 @@ fn refund(context: &mut RailContext<'_>) -> RailAction {
         ],
         0,
     );
+    let contract = provider_contract(context.descriptor);
     let requested = match requested_raw {
-        Some(raw) => {
-            match crate::money::parse_scaled(&raw, 4).and_then(|v| i64::try_from(v).ok()) {
-                Some(amount) if amount > 0 => amount,
-                _ => {
-                    return RailAction {
-                        response: RailResponse::json(
-                            400,
-                            json!({
-                                "code": "INVALID_AMOUNT",
-                                "message": "Refund amount must be a positive decimal with at most 4 decimals",
-                            }),
-                        ),
-                        patch: Vec::new(),
-                        webhook_event: None,
-                    };
-                }
+        Some(raw) => match parse_ledger_amount(contract, &raw) {
+            Some(amount) => amount,
+            None => {
+                return RailAction {
+                    response: RailResponse::json(
+                        400,
+                        json!({
+                            "code": "AMOUNT_INVALID",
+                            "message": "Refund amount must be a positive decimal with at most 4 decimals",
+                        }),
+                    ),
+                    patch: Vec::new(),
+                    webhook_event: None,
+                };
             }
-        }
+        },
         None => remaining,
     };
     if requested > remaining {
@@ -3304,8 +4089,22 @@ fn refund(context: &mut RailContext<'_>) -> RailAction {
     let status = crate::lifecycle::refund_result_status(next_remaining).to_owned();
     let next_remaining_lyd = lyd(next_remaining);
     let refunded_lyd = lyd(requested);
+    let provider_refund_ref = format!(
+        "RF-{}-{}",
+        context.transaction.provider_reference,
+        uuid_v7().chars().take(8).collect::<String>()
+    );
     context.transaction.status = status.clone();
     context.transaction.settled_amount_lyd = Some(next_remaining_lyd.clone());
+    context
+        .webhook_extra
+        .insert("provider_refund_ref".to_owned(), json!(provider_refund_ref));
+    context
+        .webhook_extra
+        .insert("refunded_amount".to_owned(), json!(refunded_lyd));
+    context
+        .webhook_extra
+        .insert("remaining_amount".to_owned(), json!(next_remaining_lyd));
     RailAction {
         response: RailResponse::json(
             200,
@@ -3313,11 +4112,12 @@ fn refund(context: &mut RailContext<'_>) -> RailAction {
                 "reference": context.reference,
                 "provider_reference": context.transaction.provider_reference,
                 "transaction_id": context.transaction.provider_reference,
-                "provider_refund_ref": format!("RF-{}-{}", context.transaction.provider_reference, uuid_v7().chars().take(8).collect::<String>()),
+                "provider_refund_ref": provider_refund_ref,
                 "status": status,
                 "success": true,
                 "amount": refunded_lyd,
                 "refunded_amount": refunded_lyd,
+                "settled_amount": next_remaining_lyd,
                 "remaining_amount": next_remaining_lyd,
                 "currency": context.transaction.currency,
                 "partial": status == "PARTIALLY_REFUNDED",
@@ -3331,7 +4131,66 @@ fn refund(context: &mut RailContext<'_>) -> RailAction {
     }
 }
 
+fn reversal(context: &mut RailContext<'_>) -> RailAction {
+    if explicit_action(context).as_deref() == Some("DISPUTE") {
+        context.transaction.status = "DISPUTED".to_owned();
+        return RailAction {
+            response: RailResponse::json(
+                200,
+                json!({
+                    "reference": context.reference,
+                    "provider_reference": context.transaction.provider_reference,
+                    "status": "DISPUTED",
+                    "canonical_status": "DISPUTED",
+                    "success": true,
+                    "amount": context.transaction.settled_amount_lyd.clone().unwrap_or_else(|| context.transaction.normalized_amount_lyd.clone()),
+                    "currency": context.transaction.currency,
+                }),
+            ),
+            patch: vec![("status", json!("DISPUTED"))],
+            webhook_event: Some("payment.reversed"),
+        };
+    }
+    let previous = context
+        .pre_settled_amount_lyd
+        .clone()
+        .or_else(|| context.transaction.settled_amount_lyd.clone())
+        .unwrap_or_else(|| context.transaction.normalized_amount_lyd.clone());
+    let reversed_micros = micros(&previous);
+    let reversed_lyd = lyd(reversed_micros);
+    context.transaction.status = "CHARGEBACK_REVERSED".to_owned();
+    context.transaction.settled_amount_lyd = Some("0.0000".to_owned());
+    context
+        .webhook_extra
+        .insert("refunded_amount".to_owned(), json!(reversed_lyd));
+    context
+        .webhook_extra
+        .insert("remaining_amount".to_owned(), json!("0.0000"));
+    RailAction {
+        response: RailResponse::json(
+            200,
+            json!({
+                "reference": context.reference,
+                "provider_reference": context.transaction.provider_reference,
+                "transaction_id": context.transaction.provider_reference,
+                "status": "REVERSED",
+                "canonical_status": "CHARGEBACK_REVERSED",
+                "success": true,
+                "amount": reversed_lyd,
+                "reversed_amount": reversed_lyd,
+                "currency": context.transaction.currency,
+            }),
+        ),
+        patch: vec![
+            ("status", json!("CHARGEBACK_REVERSED")),
+            ("settled_amount_lyd", json!("0.0000")),
+        ],
+        webhook_event: Some("payment.reversed"),
+    }
+}
+
 fn cancel(context: &mut RailContext<'_>) -> RailAction {
+    let amount = context.transaction.normalized_amount_lyd.clone();
     context.transaction.status = "CANCELLED".to_owned();
     context.transaction.settled_amount_lyd = None;
     RailAction {
@@ -3339,17 +4198,27 @@ fn cancel(context: &mut RailContext<'_>) -> RailAction {
             200,
             json!({
                 "reference": context.reference,
+                "our_reference": context.transaction.our_reference,
                 "provider_reference": context.transaction.provider_reference,
+                "transaction_id": context.transaction.provider_reference,
                 "status": "CANCELLED",
                 "success": true,
+                "amount": amount,
+                "currency": context.transaction.currency,
+                "env": context.transaction.env,
+                "environment": context.transaction.env,
             }),
         ),
-        patch: vec![("status", json!("CANCELLED"))],
-        webhook_event: None,
+        patch: vec![
+            ("status", json!("CANCELLED")),
+            ("settled_amount_lyd", Value::Null),
+        ],
+        webhook_event: Some("payment.cancelled"),
     }
 }
 
 fn void_operation(context: &mut RailContext<'_>) -> RailAction {
+    let amount = context.transaction.normalized_amount_lyd.clone();
     context.transaction.status = "VOIDED".to_owned();
     context.transaction.settled_amount_lyd = None;
     RailAction {
@@ -3357,40 +4226,109 @@ fn void_operation(context: &mut RailContext<'_>) -> RailAction {
             200,
             json!({
                 "reference": context.reference,
+                "our_reference": context.transaction.our_reference,
                 "provider_reference": context.transaction.provider_reference,
+                "transaction_id": context.transaction.provider_reference,
                 "status": "VOIDED",
                 "success": true,
+                "amount": amount,
+                "currency": context.transaction.currency,
+                "env": context.transaction.env,
+                "environment": context.transaction.env,
             }),
         ),
         patch: vec![
             ("status", json!("VOIDED")),
             ("settled_amount_lyd", Value::Null),
         ],
-        webhook_event: None,
+        webhook_event: Some("payment.voided"),
     }
 }
 
 fn capture_operation(context: &mut RailContext<'_>) -> RailAction {
-    let needs_otp = context.transaction.expected_otp.is_some()
-        && context.transaction.collection_mode == "OTP_PULL";
-    if needs_otp {
-        return otp_confirm(context);
+    if explicit_action(context).as_deref() == Some("DECLINE") {
+        return decline_action(context);
     }
+    let mode = context.transaction.collection_mode.to_ascii_uppercase();
+    let requires_otp = matches!(mode.as_str(), "OTP_PULL" | "HYBRID")
+        && context.transaction.expected_otp.is_some();
+    if requires_otp {
+        let Some(provided) = extract_otp(&context.body) else {
+            return otp_required_response(context);
+        };
+        let expected = context.transaction.expected_otp.clone().unwrap_or_default();
+        if provided != expected {
+            return confirm_payment(context, false);
+        }
+    }
+    let held = context
+        .transaction
+        .held_amount_lyd
+        .clone()
+        .unwrap_or_else(|| context.transaction.normalized_amount_lyd.clone());
+    let capture_amount = deep_find(
+        &context.body,
+        &["amount", "Amount", "capture_amount", "captureAmount"],
+        0,
+    );
+    let contract = provider_contract(context.descriptor);
+    let settled = match capture_amount {
+        Some(raw) => match parse_ledger_amount(contract, &raw) {
+            Some(value) if value <= micros(&held) => lyd(value),
+            Some(_) => {
+                return RailAction {
+                    response: RailResponse::json(
+                        409,
+                        json!({
+                            "code": "CAPTURE_EXCEEDS_AVAILABLE",
+                            "message": "Capture amount exceeds the held amount",
+                            "held_amount": held,
+                        }),
+                    ),
+                    patch: Vec::new(),
+                    webhook_event: None,
+                };
+            }
+            None => {
+                return RailAction {
+                    response: RailResponse::json(
+                        400,
+                        json!({
+                            "code": "AMOUNT_INVALID",
+                            "message": "Capture amount must be a positive decimal with at most 4 decimals",
+                        }),
+                    ),
+                    patch: Vec::new(),
+                    webhook_event: None,
+                };
+            }
+        },
+        None => held,
+    };
     let mut extra = Map::new();
     extra.insert(
         "transaction_id".to_owned(),
         json!(context.transaction.provider_reference),
     );
-    success_response_action(context, "PAID", extra, Some("payment.paid"))
-}
-
-fn async_confirm(context: &mut RailContext<'_>) -> RailAction {
-    let mut extra = Map::new();
-    extra.insert(
-        "transaction_id".to_owned(),
-        json!(context.transaction.provider_reference),
-    );
-    success_response_action(context, "PAID", extra, Some("payment.paid"))
+    extra.insert("settled_amount".to_owned(), json!(settled));
+    context.transaction.status = "PAID".to_owned();
+    context.transaction.settled_amount_lyd = Some(settled.clone());
+    let mut body = context.success_base();
+    body.insert("status".to_owned(), json!("PAID"));
+    body.insert("success".to_owned(), json!(true));
+    body.insert("ActionCode".to_owned(), json!("00"));
+    body.insert("settled_amount".to_owned(), json!(settled));
+    for (key, value) in extra {
+        body.insert(key, value);
+    }
+    RailAction {
+        response: RailResponse::json(200, Value::Object(body)),
+        patch: vec![
+            ("status", json!("PAID")),
+            ("settled_amount_lyd", json!(settled)),
+        ],
+        webhook_event: Some("payment.paid"),
+    }
 }
 
 fn token_response(descriptor: &RailDescriptor) -> RailResponse {
@@ -3398,6 +4336,7 @@ fn token_response(descriptor: &RailDescriptor) -> RailResponse {
         200,
         json!({
             "access_token": format!("fake-access-{}-{}", descriptor.gateway_code, AppState::now_ms()),
+            "token": format!("fake-access-{}-{}", descriptor.gateway_code, AppState::now_ms()),
             "token_type": "Bearer",
             "expires_in": if descriptor.gateway_code == "mypay" { 600 } else { 3600 },
             "scope": "payments",
@@ -3405,31 +4344,183 @@ fn token_response(descriptor: &RailDescriptor) -> RailResponse {
     )
 }
 
-fn token_endpoint(context: &RailContext<'_>) -> RailResponse {
-    token_response(context.descriptor)
+/// OAuth2 client-credentials token endpoint for TOKEN_ENDPOINT provider profiles.
+async fn token_endpoint_direct(
+    state: &AppState,
+    request: &RailRequest,
+    descriptor: &'static RailDescriptor,
+    execution_plane: &str,
+) -> ApiResult<RailResponse> {
+    let contract = provider_contract(descriptor);
+    let token_spec = contract
+        .auth
+        .profiles
+        .iter()
+        .find(|profile| profile.kind == "TOKEN_ENDPOINT")
+        .and_then(|profile| profile.token_endpoint.as_ref());
+    let Some(token_spec) = token_spec else {
+        return Ok(token_response(descriptor));
+    };
+    // Legacy/dev compatibility: when provider auth is disabled and no credential exists for this
+    // provider/plane, keep the historical unauthenticated fake token behaviour.
+    if !state.config.require_provider_auth {
+        let provider_credentials =
+            crate::provider_auth::list_credentials(&state.db, None, Some(contract.code))?;
+        let wildcard_credentials =
+            crate::provider_auth::list_credentials(&state.db, None, Some("*"))?;
+        if provider_credentials.is_empty() && wildcard_credentials.is_empty() {
+            return Ok(token_response(descriptor));
+        }
+    }
+    let body = &request.body;
+    let grant_type = body
+        .get("grant_type")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    if grant_type != token_spec.grant_type {
+        return Err(ApiError::new(
+            400,
+            "INVALID_REQUEST",
+            format!("grant_type must be {}", token_spec.grant_type),
+        ));
+    }
+    let client_id = body
+        .get("client_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    let client_secret = body
+        .get("client_secret")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    if client_id.is_empty() || client_secret.is_empty() {
+        return Err(ApiError::new(
+            400,
+            "INVALID_REQUEST",
+            "client_id and client_secret are required",
+        ));
+    }
+    let credential = crate::provider_auth::verify_client_credentials(
+        state,
+        Some(contract),
+        descriptor.gateway_code,
+        execution_plane,
+        client_id,
+        client_secret,
+    )?;
+    let ttl = if token_spec.default_expires_in_seconds > 0 {
+        token_spec.default_expires_in_seconds
+    } else {
+        3600
+    };
+    let access_token =
+        crate::provider_auth::issue_access_token(&state.config.seeder_token, &credential, ttl);
+    let expires_at = (chrono::Utc::now() + chrono::Duration::seconds(ttl))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    Ok(RailResponse::json(
+        200,
+        json!({
+            "access_token": access_token,
+            "token": access_token,
+            "token_type": token_spec.header_scheme,
+            "expires_in": ttl,
+            "expires_at": expires_at,
+            "scope": "provider:pay provider:refund provider:status",
+            "credentialId": credential.id,
+        }),
+    ))
 }
 
 async fn ledger_export_direct(
     state: &AppState,
+    request: &RailRequest,
     gateway_code: &str,
     execution_plane: &str,
 ) -> ApiResult<RailResponse> {
+    let contract = provider_contract(
+        resolve_rail(gateway_code)
+            .ok_or_else(|| ApiError::new(404, "UNKNOWN_GATEWAY", "Unknown provider"))?,
+    );
+    let limit = match request.query.get("limit") {
+        Some(raw) => raw
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|value| (1..=5000).contains(value))
+            .ok_or_else(|| {
+                ApiError::new(400, "INVALID_REQUEST", "limit must be between 1 and 5000")
+            })?,
+        None => 5000,
+    };
+    let offset = match request.query.get("offset") {
+        Some(raw) => raw
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|value| *value >= 0)
+            .ok_or_else(|| {
+                ApiError::new(
+                    400,
+                    "INVALID_REQUEST",
+                    "offset must be a non-negative integer",
+                )
+            })?,
+        None => 0,
+    };
+    let reference_filter = request
+        .query
+        .get("reference")
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let reference_echo = reference_filter.clone();
     let db = state.db.clone();
     let gateway = gateway_code.to_owned();
     let plane = execution_plane.to_owned();
-    let rows = db
-        .query_json_async(
-            "SELECT provider_reference, our_reference, normalized_amount_lyd, settled_amount_lyd,
-                    gateway_fee_lyd, status, created_at
-             FROM fake_transactions WHERE gateway_code = ? AND execution_plane = ?
-             ORDER BY created_at DESC LIMIT 5000"
-                .to_owned(),
-            vec![
-                crate::db::text(gateway.clone()),
-                crate::db::text(plane.clone()),
-            ],
+    let filter_for_query = reference_filter.clone();
+    let (rows, total) = tokio::task::spawn_blocking(move || -> ApiResult<(Vec<Value>, i64)> {
+        let mut clauses = vec![
+            "gateway_code = ?".to_owned(),
+            "execution_plane = ?".to_owned(),
+        ];
+        let mut params = vec![crate::db::text(gateway.clone()), crate::db::text(plane.clone())];
+        if let Some(reference) = &filter_for_query {
+            clauses.push("(provider_reference LIKE ? OR our_reference LIKE ?)".to_owned());
+            let pattern = format!("%{reference}%");
+            params.push(crate::db::text(pattern.clone()));
+            params.push(crate::db::text(pattern));
+        }
+        let where_clause = clauses.join(" AND ");
+        let total = db
+            .query_one_json(
+                &format!("SELECT COUNT(*) AS count FROM fake_transactions WHERE {where_clause}"),
+                params.clone(),
+            )?
+            .and_then(|row| row.get("count").and_then(Value::as_i64))
+            .unwrap_or(0);
+        let mut page_params = params;
+        page_params.push(crate::db::int(limit));
+        page_params.push(crate::db::int(offset));
+        let rows = db.query_json(
+            &format!(
+                "SELECT provider_reference, our_reference, normalized_amount_lyd, settled_amount_lyd,
+                        gateway_fee_lyd, status, currency, created_at
+                 FROM fake_transactions WHERE {where_clause}
+                 ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+            ),
+            page_params,
+        )?;
+        Ok((rows, total))
+    })
+    .await
+    .map_err(|error| {
+        ApiError::new(
+            500,
+            "DB_TASK_JOIN_FAILED",
+            format!("ledger export failed: {error}"),
         )
-        .await?;
+    })??;
     let entries: Vec<Value> = rows
         .iter()
         .map(|row| {
@@ -3440,6 +4531,7 @@ async fn ledger_export_direct(
                 "settled_amount": row.get("settled_amount_lyd").cloned().unwrap_or(Value::Null),
                 "fee": row.get("gateway_fee_lyd").cloned().unwrap_or(Value::Null),
                 "status": row.get("status").cloned().unwrap_or(Value::Null),
+                "currency": row.get("currency").cloned().unwrap_or(Value::Null),
                 "created_at": row.get("created_at").cloned().unwrap_or(Value::Null),
             })
         })
@@ -3447,11 +4539,15 @@ async fn ledger_export_direct(
     Ok(RailResponse::json(
         200,
         json!({
-            "gateway": gateway,
-            "execution_plane": plane,
+            "gateway": gateway_code,
+            "execution_plane": execution_plane,
             "exported_at": now_iso(),
-            "currency": "LYD",
+            "currency": contract.amount.default_currency,
             "entries": entries,
+            "reference": reference_echo,
+            "total_count": total,
+            "limit": limit,
+            "offset": offset,
         }),
     ))
 }
@@ -3462,24 +4558,46 @@ async fn statement_direct(
     gateway_code: &str,
     execution_plane: &str,
 ) -> ApiResult<RailResponse> {
-    let format = request
+    let format = request.query.get("format").map(String::as_str);
+    let accept = request.header("accept");
+    let from = request.query.get("from").map(String::as_str);
+    let to = request.query.get("to").map(String::as_str);
+    let cursor = request
         .query
-        .get("format")
-        .map_or("csv", String::as_str)
-        .to_ascii_lowercase();
-    let from = request.query.get("from").cloned();
-    let to = request.query.get("to").cloned();
+        .get("cursor")
+        .or_else(|| request.query.get("pageToken"))
+        .map(String::as_str);
+    let limit = match request
+        .query
+        .get("limit")
+        .or_else(|| request.query.get("pageSize"))
+    {
+        Some(raw) => Some(raw.trim().parse::<i64>().map_err(|_| {
+            ApiError::new(400, "INVALID_REQUEST", "limit/pageSize must be an integer")
+        })?),
+        None => None,
+    };
     let db = state.db.clone();
-    let gateway_code = gateway_code.to_owned();
+    let gateway_for_query = gateway_code.to_owned();
     let plane = execution_plane.to_owned();
-    let (content_type, body) = tokio::task::spawn_blocking(move || {
-        crate::statements::gateway_statement_in_plane(
+    let options_from = from.map(str::to_owned);
+    let options_to = to.map(str::to_owned);
+    let options_format = format.map(str::to_owned);
+    let options_accept = accept.map(str::to_owned);
+    let options_cursor = cursor.map(str::to_owned);
+    let page = tokio::task::spawn_blocking(move || {
+        crate::statements::gateway_statement_page_in_plane(
             &db,
-            &gateway_code,
-            from.as_deref(),
-            to.as_deref(),
-            &format,
-            &plane,
+            &crate::statements::StatementRequestOptions {
+                gateway_code: &gateway_for_query,
+                execution_plane: &plane,
+                from: options_from.as_deref(),
+                to: options_to.as_deref(),
+                format: options_format.as_deref(),
+                accept: options_accept.as_deref(),
+                cursor: options_cursor.as_deref(),
+                limit,
+            },
         )
     })
     .await
@@ -3490,7 +4608,38 @@ async fn statement_direct(
             format!("statement export failed: {error}"),
         )
     })??;
-    Ok(RailResponse::raw(200, &content_type, body))
+    let mut rail_response = RailResponse::bytes(200, &page.content_type, page.body.clone());
+    rail_response.headers = page.headers.clone();
+    rail_response.headers.push((
+        "content-disposition".to_owned(),
+        format!(
+            "attachment; filename=\"{}-statement.{}",
+            gateway_code, page.format
+        ),
+    ));
+    Ok(rail_response)
+}
+
+/// Whether a provider route may be called before provider authentication (health or the
+/// OAuth2 client-credentials token endpoint, which authenticates the body credentials itself).
+#[must_use]
+pub fn route_is_public(gateway_code: &str, method: &str, path: &str) -> bool {
+    let Some(descriptor) = resolve_rail(gateway_code) else {
+        return false;
+    };
+    if is_gateway_health_request(method, path) {
+        return true;
+    }
+    let codes: Vec<&str> = match descriptor.rail_code {
+        "ly_pay" => vec!["ly_pay", "cbl_lypay"],
+        "evopay" => vec!["evopay", "evo_pay"],
+        _ => vec![descriptor.gateway_code],
+    };
+    let table = route_table();
+    let route = match_route(table, &codes, method, path)
+        .or_else(|| match_route(table, &codes, method, path.trim_end_matches('/')))
+        .or_else(|| match_generic_route(method, path));
+    matches!(route, Some((route, _)) if matches!(route.handler, Handler::Token))
 }
 
 /// Public entry point used by the HTTP dispatcher.

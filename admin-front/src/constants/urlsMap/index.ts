@@ -312,6 +312,7 @@ export const urlsMap = {
     systemNotificationsRetryFailed: "v1/admin/system/notifications/retry-failed",
 
     gatewaysList: "v1/admin/gateways",
+    providerPolicy: "v1/admin/provider-policy",
     gatewaysExport: "v1/admin/gateways/export",
     gatewaysSummary: "v1/admin/gateways/summary",
     gatewaysSummaryExport: "v1/admin/gateways/summary/export",

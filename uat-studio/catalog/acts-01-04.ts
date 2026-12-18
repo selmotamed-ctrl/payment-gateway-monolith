@@ -1741,7 +1741,7 @@ export const ACTS_01_04: StoryAct[] = [
           "gateway-ai-redirect",
         ],
         safeguardCards: ["sg-ai-import-draft"],
-        dataActionIds: ["cli-seed-fake-rails", "cli-verify-transcripts"],
+        dataActionIds: ["cli-seed-sandbox-providers", "cli-verify-transcripts"],
         rustParity: {
           status: "EXACT",
           note: "Gateway registry, health drawer, version rollback, and the entire AI Spec Importer (`ai-transcript`, `spec-verify`, `spec-import`) run natively inside `core-rs`.",
@@ -1934,7 +1934,7 @@ export const ACTS_01_04: StoryAct[] = [
         workers: [],
         transcripts: [],
         safeguardCards: ["sg-submit-gateway-version"],
-        dataActionIds: ["cli-seed-fake-rails"],
+        dataActionIds: ["cli-seed-sandbox-providers"],
         rustParity: {
           status: "EXACT",
           note: "All 8 wizard tabs, the live mock-listener 15-scenario compliance suite, the 12 Go-Live Gates, and four-eyes `GATEWAY_VERSION` approval execution are natively implemented in `core-rs`.",
@@ -2115,7 +2115,7 @@ export const ACTS_01_04: StoryAct[] = [
         workers: ["ExpiryNoticeWorker"],
         transcripts: [],
         safeguardCards: [],
-        dataActionIds: ["cli-seed-fake-rails", "cli-db-seed"],
+        dataActionIds: ["cli-seed-sandbox-providers", "cli-db-seed"],
         rustParity: {
           status: "KNOWN_DEVIATION",
           note: "Write-only AES-256-GCM vault credentials, rails, customer fields, and brand assets are served by `core-rs`; per-credential custom CA certificates augment the default trust store, and `ExpiryNoticeWorker` evaluates expiry thresholds using IANA timezones.",
@@ -2306,7 +2306,7 @@ export const ACTS_01_04: StoryAct[] = [
         workers: ["GatewayHealthWorker"],
         transcripts: [],
         safeguardCards: ["sg-edit-route"],
-        dataActionIds: ["cli-seed-fake-rails", "cli-live-shadow-smoke"],
+        dataActionIds: ["cli-seed-sandbox-providers", "cli-live-shadow-smoke"],
         rustParity: {
           status: "KNOWN_DEVIATION",
           note: "Routes, the Route Health drawer, active probes, and four-eyes `ROUTE_HEALTH_OVERRIDE` execution are served natively by `core-rs`; visible-rails resolution supports `EFFECTIVE_COST`, `STRICT_PRIORITY`, and `WEIGHTED` ordering deterministically.",
@@ -2380,7 +2380,7 @@ export const ACTS_01_04: StoryAct[] = [
           whyItExists:
             "Storing test payments inside the same database as live customer money risks corrupted accounting ledgers, polluted AML screening logs, and accidental test payouts. A physically isolated Sandbox database lets engineers seed and wipe test data freely while Live stays mathematically untouched.",
           underTheHood:
-            "Admin Edge (`{{adminApi}}`) proxies `/v1/admin/sandbox/*` exclusively to Core Sandbox (`{{coreSandbox}}`) over mutual TLS. PostgreSQL plane-guard and provider-policy triggers (schema version 51) ensure every table rejects mismatched execution-plane writes and illegal provider classes; routes, attempts and wire logs snapshot the provider source/environment. Single-merchant reset requires exact phrase `RESET`, and global reset requires exact phrase `RESET SANDBOX`. Logical backups exclude Sandbox/Fake Rails targets; a shared physical cluster backup may include Sandbox, so treat Sandbox and Fake Rails as rebuildable data.",
+            "Admin Edge (`{{adminApi}}`) proxies `/v1/admin/sandbox/*` exclusively to Core Sandbox (`{{coreSandbox}}`) over mutual TLS. PostgreSQL plane-guard and provider-policy triggers (schema version 52) ensure every table rejects mismatched execution-plane writes and illegal provider classes; routes, attempts and wire logs snapshot the provider source/environment. Single-merchant reset requires exact phrase `RESET`, and global reset requires exact phrase `RESET SANDBOX`. Logical backups exclude Sandbox/Fake Rails targets; a shared physical cluster backup may include Sandbox, so treat Sandbox and Fake Rails as rebuildable data.",
           keyInvariants: [
             "Seeding or wiping Sandbox never alters a single row in Live PostgreSQL.",
             "If Core Sandbox (`{{coreSandbox}}`) is unreachable, Admin Edge fails closed with HTTP `503 SANDBOX_NODE_UNAVAILABLE` and never falls back to Live (`{{coreLive}}`).",
@@ -2682,7 +2682,7 @@ export const ACTS_01_04: StoryAct[] = [
             howTo: [
               "From a repository checkout (operator workstation), run the check command below: it validates all 20 provider manifests, coverage against Fake Rails descriptors/core blueprints, and drift of `docs/providers/**` (README, authentication, endpoints, lifecycle, webhooks, errors, testing, reconciliation, examples, changelog, `openapi.json`, `asyncapi.json`).",
               "Open `docs/providers/INDEX.md` and one provider such as `docs/providers/edfali/v1/testing.md` and `openapi.json`; confirm they are generated files (never edit them by hand).",
-              "Inspect Fake Rails state for a test payment: confirm the transaction/account rows carry the `SANDBOX` plane namespace and resetting one merchant's sandbox accounts cannot touch another plane's namespace. Note that the embedded build currently uses SQLite and refuses `FAKE_RAILS_STORE=postgres` until the PostgreSQL repository is compiled in.",
+              "Inspect Fake Rails state for a test payment: confirm the transaction/account rows carry the `SANDBOX` plane namespace and resetting one merchant's sandbox accounts cannot touch another plane's namespace. Deployed and local-launcher stacks use the dedicated Fake Rails PostgreSQL 18 database (`FAKE_RAILS_STORE=postgres`); embedded SQLite remains only for explicit single-process development/tests.",
             ],
             command: "bun scripts/provider-contracts/build.ts --check",
             expectedOutcome:
@@ -2713,7 +2713,7 @@ export const ACTS_01_04: StoryAct[] = [
         transcripts: [],
         safeguardCards: [],
         dataActionIds: [
-          "cli-seed-fake-rails",
+          "cli-seed-sandbox-providers",
           "fr-reset-accounts",
           "fr-chaos-preset",
           "fr-generate-statement",
@@ -2721,7 +2721,7 @@ export const ACTS_01_04: StoryAct[] = [
         ],
         rustParity: {
           status: "EXACT",
-          note: "`fake-rails-rs` at `{{fakeRailsApi}}` serves all 5 Admin Control tabs with native RSA-SHA256 signing, real TCP socket resets, optional TLS/mTLS, and numeric Excel statement cells.",
+          note: "`fake-rails-rs` at `{{fakeRailsApi}}` serves all 5 Admin Control tabs with provider-specific webhook signing (HMAC-SHA256 for 19 families, RSA-SHA256 for evo_pay), real TCP socket resets, optional TLS/mTLS, and numeric Excel statement cells.",
         },
       },
       {
@@ -2730,7 +2730,7 @@ export const ACTS_01_04: StoryAct[] = [
         sceneTitle: "Scene 4.3 · Standalone Fake Rails Tester Portal, 20 Protocols & Personas",
         title: "Tour the Standalone Fake Rails Tester Portal, 20 Rails & 5 Payer Personas",
         narrative:
-          "Youssef now opens the standalone Fake Rails Tester Portal at `{{fakeRailsFront}}` — a completely separate bank-side simulator web app that calls the `/portal-api/*` surface. He signs in with his environment's Fake Rails admin login, tours the Dashboard, Transactions, Chaos Matrix, Statements, and hosted bank redirect/widget screens, audits all 20 emulated provider families and their 5 built-in payer personas, checks the 3 background loops (stdout/logs keep historical names), and verifies the generated provider contracts and portal API surface. The emulator is provider source `EMULATED_FAKE_RAILS` only; an official sandbox integration uses the provider's own API.",
+          "Youssef now opens the standalone Fake Rails Tester Portal at `{{fakeRailsFront}}` — a completely separate bank-side simulator web app that calls the `/portal-api/*` surface. He signs in with his environment's Fake Rails admin login, tours the Dashboard, Transactions, Scenarios & Chaos, Statements, and hosted bank redirect/widget screens, audits all 20 emulated provider families and their 5 built-in payer personas, checks the 3 background loops (stdout/logs keep historical names), and verifies the generated provider contracts and portal API surface. The emulator is provider source `EMULATED_FAKE_RAILS` only; an official sandbox integration uses the provider's own API.",
         portal: "fake-rails-front",
         routePath: "/dashboard",
         persona: "Youssef El-Kikly (Gateway Admin / Rails Engineer)",
@@ -2773,7 +2773,7 @@ export const ACTS_01_04: StoryAct[] = [
           watchOutFor: [
             "Framework freeze: the Fake Rails portal talks to `/portal-api/*` (login, transactions summary/stream-ticket, scenarios, statements, hosted session/action) while the privileged service-to-service control plane lives under `/control/*`. Always use these current `/portal-api/*` prefixes for portal calls.",
             "Provider contracts are manifest-first: `provider-contracts/<provider>/v1/manifest.json` generates `docs/providers/<provider>/v1/` (`openapi.json` + `asyncapi.json` + manuals). Fake Rails runs in every deployment but is isolated to the Sandbox plane; provider-auth/credential/idempotency work continues on legacy `/rails/*` routes.",
-            "Make sure `openssl` is installed if testing RSA-SHA256 webhook signing in check 7.",
+            "Make sure `openssl` is installed if testing RSA-SHA256 webhook signing for `evo_pay` in check 7; the other 19 provider families sign webhooks with HMAC-SHA256.",
           ],
         },
         checks: [
@@ -2807,12 +2807,12 @@ export const ACTS_01_04: StoryAct[] = [
           {
             id: "act04-s03-c3",
             kind: "ROUTE",
-            label: "Transactions, Chaos Matrix & Statements screens on `{{fakeRailsFront}}`",
+            label: "Transactions, Scenarios & Chaos & Statements screens on `{{fakeRailsFront}}`",
             detail:
-              "Walk through `/transactions`, `/chaos-matrix`, and `/statements`, and download statements in CSV, JSON, and Excel formats.",
+              "Walk through `/transactions`, `/scenarios`, and `/statements`, and download statements in CSV, JSON, and Excel formats.",
             howTo: [
               "Click **Transactions** (`{{fakeRailsFront}}/transactions`) and filter by rail or status.",
-              "Click **Chaos Matrix** (`{{fakeRailsFront}}/chaos-matrix`), toggle a rule briefly, and turn it back off.",
+              "Click **Scenarios & Chaos** (`{{fakeRailsFront}}/scenarios`), toggle a rule briefly, and turn it back off.",
               "Click **Statements** (`{{fakeRailsFront}}/statements`), generate/download a statement in CSV, JSON, and XLSX formats, and confirm their totals match.",
             ],
             expectedOutcome:
@@ -2839,7 +2839,7 @@ export const ACTS_01_04: StoryAct[] = [
             detail:
               "Confirm the three automatic background timers inside `fake-rails-rs` run on schedule and update transaction and webhook states.",
             howTo: [
-              "On `/chaos-matrix`, enable auto-approve (with a short delay) on a push/QR rail, initiate a pending test transaction, and watch `AutoApprovalScheduler` approve it automatically.",
+              "On `/scenarios`, enable auto-approve (with a short delay) on a push/QR rail, initiate a pending test transaction, and watch `AutoApprovalScheduler` approve it automatically.",
               "Inspect the Webhooks log to confirm `WebhookDispatcher` recorded delivery and retry attempts.",
               "Via SSH on `{{serverHost}}`, inspect the `pg-fake-rails-back*` service journal using the command below to verify background loop activity (and turn auto-approve back to its default afterward if needed).",
             ],
@@ -2865,16 +2865,16 @@ export const ACTS_01_04: StoryAct[] = [
           {
             id: "act04-s03-c7",
             kind: "PARITY",
-            label: "Verify real TCP reset, RSA-SHA256 signing & numeric XLSX cells",
+            label: "Verify real TCP reset, provider-specific webhook signing & numeric XLSX cells",
             detail:
-              "Confirm `fake-rails-rs` performs genuine TCP socket resets under `SOCKET_RESET` chaos, signs RSA-SHA256 webhooks, and writes numeric Excel amount/fee cells.",
+              "Confirm `fake-rails-rs` performs genuine TCP socket resets under `SOCKET_RESET` chaos, signs webhooks per provider manifest (RSA-SHA256 for `evo_pay`, HMAC-SHA256 for the other 19 families), and writes numeric Excel amount/fee cells.",
             howTo: [
               "Inspect the downloaded `.xlsx` statement from check 3 in a spreadsheet viewer (or quick script) to verify amount and fee cells are stored as numbers rather than text strings.",
               "Via SSH on `{{serverHost}}` (or your workstation), verify `openssl version` is available (used for RSA-SHA256 signing) and optionally test a rail set briefly to `SOCKET_RESET` chaos mode with `curl -k` against `{{fakeRailsApi}}` to see the TCP connection reset without an HTTP response (then clear `SOCKET_RESET` immediately).",
             ],
             command: "openssl version",
             expectedOutcome:
-              "`SOCKET_RESET` drops the TCP connection cleanly, RSA-SHA256 signing succeeds with `openssl`, XLSX amount/fee cells are numeric, and CSV/JSON totals match.",
+              "`SOCKET_RESET` drops the TCP connection cleanly, `evo_pay` RSA-SHA256 signing succeeds with `openssl` and the other 19 families verify HMAC-SHA256, XLSX amount/fee cells are numeric, and CSV/JSON totals match.",
           },
         ],
         apis: [
@@ -2891,14 +2891,14 @@ export const ACTS_01_04: StoryAct[] = [
         transcripts: [],
         safeguardCards: [],
         dataActionIds: [
-          "cli-seed-fake-rails",
+          "cli-seed-sandbox-providers",
           "fr-reset-accounts",
           "fr-chaos-preset",
           "fr-generate-statement",
         ],
         rustParity: {
           status: "EXACT",
-          note: "`fake-rails-rs` implements all 20 emulated protocols, 5 customer personas per rail, real TCP socket reset chaos, RSA-SHA256 webhook signing, and numeric Excel statement cells.",
+          note: "`fake-rails-rs` implements all 20 emulated protocols, 5 customer personas per rail, real TCP socket reset chaos, provider-specific webhook signing (RSA-SHA256 for `evo_pay`, HMAC-SHA256 for the rest), and numeric Excel statement cells.",
         },
       },
       {

@@ -211,15 +211,18 @@ pub(super) fn pay_link<'a>(
             .iter()
             .flat_map(|rail| rail.routes.iter())
             .next()
-            .map(|ranked| {
-                json!({
-                    "providerSource": ranked.route.provider_source,
-                    "providerEnvironment": ranked.route.provider_environment,
-                })
-            })
+            .map(|ranked| provider_identity_json(&ranked.route, env))
             .unwrap_or(Value::Null);
         body.insert("provider".to_owned(), provider);
         body.insert("testMode".to_owned(), Value::Bool(env == "SANDBOX"));
+        if env == "SANDBOX" {
+            // Structured localization key (never server-authored free prose): the payer portal
+            // translates it through its catalogue and falls back to the same canonical key.
+            body.insert(
+                "testModeNotice".to_owned(),
+                json!({ "key": "Test mode — no real money will be charged" }),
+            );
+        }
         body.insert("linkKey".to_owned(), Value::String(link.key.clone()));
         body.insert(
             "merchantTradeName".to_owned(),
@@ -280,7 +283,15 @@ pub(super) fn pay_link<'a>(
             "allowlistedRedirectHosts".to_owned(),
             Value::Array(allowlisted_hosts.into_iter().map(Value::String).collect()),
         );
-        let sandbox_capability = env == "SANDBOX";
+        // The Fake Rails inspector is only meaningful for an emulated provider route; an
+        // official-sandbox-only link never receives the capability. Mixed links keep it per rail
+        // and the frontend follows the selected rail's `sandboxInspectorEnabled`.
+        let has_emulated_rail = visible.rails.iter().any(|rail| {
+            rail.routes
+                .iter()
+                .any(|ranked| route_supports_sandbox_inspector(&ranked.route, env))
+        });
+        let sandbox_capability = env == "SANDBOX" && has_emulated_rail;
         body.insert(
             "sandboxInspectorEnabled".to_owned(),
             Value::Bool(sandbox_capability),
@@ -339,6 +350,42 @@ fn rail_fields_for_visible(metadata: &CheckoutMetadata, rail_ids: &[Uuid]) -> Ve
     fields
 }
 
+fn route_supports_sandbox_inspector(route: &visible_rails::RouteRecord, env: &str) -> bool {
+    env == "SANDBOX"
+        && route.provider_source == "EMULATED_FAKE_RAILS"
+        && route.provider_environment == "EMULATOR"
+}
+
+fn provider_badge_key(source: &str, environment: &str) -> &'static str {
+    match (source, environment) {
+        ("EMULATED_FAKE_RAILS", "EMULATOR") => "emulated",
+        ("OFFICIAL_PROVIDER", "SANDBOX") => "official-sandbox",
+        ("OFFICIAL_PROVIDER", "PRODUCTION") => "official-live",
+        _ => "unclassified",
+    }
+}
+
+fn provider_identity_json(route: &visible_rails::RouteRecord, env: &str) -> Value {
+    let family = route
+        .gateway_provider_family
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| route.gateway_name.clone())
+        .or_else(|| route.gateway_code.clone())
+        .unwrap_or_default();
+    json!({
+        "family": family,
+        "displayNameEn": family,
+        "displayNameAr": family,
+        "providerSource": route.provider_source,
+        "providerEnvironment": route.provider_environment,
+        "executionPlane": env,
+        "badgeKey": provider_badge_key(&route.provider_source, &route.provider_environment),
+        "gatewayCode": route.gateway_code,
+        "gatewayName": route.gateway_name,
+    })
+}
+
 fn visible_rail_json(
     rail: &VisibleRail,
     rail_fields: &[(Uuid, Value)],
@@ -354,16 +401,23 @@ fn visible_rail_json(
         .filter(|(rail_id, _)| *rail_id == rail.rail.id)
         .map(|(_, field)| field.clone())
         .collect();
+    let env = link.env.as_str();
     let routes: Vec<Value> = rail
         .routes
         .iter()
         .map(|ranked| {
             let cap = evaluate_daily_cap(&ranked.route, link.amount);
+            let identity = provider_identity_json(&ranked.route, env);
             json!({
                 "routeId": ranked.route.id.to_string(),
                 "rank": ranked.rank,
                 "providerSource": ranked.route.provider_source,
                 "providerEnvironment": ranked.route.provider_environment,
+                "providerFamily": ranked.route.gateway_provider_family,
+                "executionPlane": env,
+                "badgeKey": provider_badge_key(&ranked.route.provider_source, &ranked.route.provider_environment),
+                "provider": identity,
+                "sandboxInspectorEnabled": route_supports_sandbox_inspector(&ranked.route, env),
                 "dailyCapAmount": cap.cap.map_or(Value::Null, |value| Value::String(money4(Some(value)))),
                 "dailyProcessedAmount": money4(Some(cap.processed)),
                 "dailyCapRemaining": cap.remaining.map_or(Value::Null, |value| Value::String(money4(Some(value)))),
@@ -371,6 +425,15 @@ fn visible_rail_json(
             })
         })
         .collect();
+    let rail_provider = rail
+        .routes
+        .first()
+        .map(|ranked| provider_identity_json(&ranked.route, env))
+        .unwrap_or(Value::Null);
+    let rail_inspector = rail
+        .routes
+        .iter()
+        .any(|ranked| route_supports_sandbox_inspector(&ranked.route, env));
     json!({
         "code": rail.rail.code,
         "displayNameAr": rail.rail.name_ar.clone().unwrap_or_else(|| rail.rail.code.clone()),
@@ -380,6 +443,8 @@ fn visible_rail_json(
         "maxAmount": null,
         "currency": link.currency,
         "icon": null,
+        "provider": rail_provider,
+        "sandboxInspectorEnabled": rail_inspector,
         "fields": fields,
         "routes": routes,
         "fee": fee.json(),

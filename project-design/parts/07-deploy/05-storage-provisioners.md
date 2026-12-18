@@ -4,7 +4,7 @@ title: Storage Provisioners
 status: implemented
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/bins/pgctl/src/scram.rs
   - backend-rs/crates/pg-deploy-plan/src/storage/mod.rs
@@ -21,11 +21,14 @@ code:
   - backend-rs/crates/pg-deploy-plan/src/backup_daemon.rs
   - backend-rs/crates/pg-deploy-plan/src/nginx.rs
   - backend-rs/crates/pg-deploy-plan/src/observability.rs
+  - backend-rs/crates/pg-deploy-plan/src/fake_rails.rs
   - backend-rs/bins/pgctl/src/commands_provision.rs
+  - backend-rs/bins/pgctl/src/orchestrate.rs
   - backend-rs/bins/pgctl/src/db_urls.rs
   - backend-rs/bins/pgctl/src/provision_exec.rs
   - backend-rs/bins/pgctl/src/credential_upload.rs
   - backend-rs/bins/pgctl/src/pki/storage.rs
+  - backend-rs/bins/fake-rails-rs/migrations/postgres/0001_init.sql
 design_sources:
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#4-segment-3--postgresql-18-ddl-partialcoveringgin-indexes--dedicated-auditlog-schemas
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#63-individual-storage-solution-provisioners-in-deployprovisioners
@@ -43,8 +46,14 @@ tests:
   - backend-rs/bins/pgctl/src/commands_provision.rs
   - backend-rs/bins/pgctl/src/db_urls.rs
   - backend-rs/bins/pgctl/src/provision_exec.rs
+  - backend-rs/bins/pgctl/src/orchestrate.rs
+  - tests/unit/sandbox-provider-seed-wiring.test.ts
+  - tests/unit/ci-content-playwright-gates.test.ts
 gaps:
-  - Sandbox is mandatory: `payment_gateway_sandbox`, `pgw_sandbox`/`pgw_sandbox_session` aliases and Sandbox database provisioning are always planned/provisioned. Fresh/force-fresh emptiness and pre-wipe scripts include the Sandbox database. Emulated provider rows are provisioned by the wired Sandbox `seed sandbox-providers` stage.
+  - Sandbox is mandatory: `payment_gateway_sandbox`, `pgw_sandbox`/`pgw_sandbox_session` aliases and Sandbox database provisioning are always planned/provisioned. Fresh/force-fresh emptiness and pre-wipe scripts include the Sandbox database. Emulated provider rows are provisioned by the wired Sandbox 20-family `seed sandbox-providers` stage.
+  - Fake Rails runs on its own dedicated PostgreSQL 18 database/role/store (separate from Live/Sandbox/audit/log schemas, PostgreSQL migrations v1/v2 via `fake-rails-rs db migrate`), with provider credentials, persistent webhook RSA key and SSL config rendered by deploy/launchers; SQLite is dev-only and refused by both production validation and the service config. A live multi-host provision of this database plus the all-20 seed is unrecorded.
+  - Object-storage vault rows/roots/KEKs/backups are per-plane (`<root>/live|sandbox`, `/v1/planes/{PLANE}`, `pgos2` plane AAD, per-plane HKDF KEK and per-plane backup manifests/escrow); deploy renders fail-closed per-plane KEK keyrings/plane-list/backup env, issues distinct Live/Sandbox client certificate leaves mapped one-to-one (operator/backup `object-storage-client` remains cross-plane privileged), and delivers only the matching core credential set. Pre-schema-52 vault data requires the documented rebuild/copy procedure.
+  - External official-provider sandbox / attested testing-server certification is `BLOCKED_EXTERNAL`; live multi-host vault/backup drill and live Patroni/Sentinel handshakes remain unrecorded.
   - "The Patroni/etcd plan is implemented and unit-tested but no live three-node cluster was exercised in CI."
   - "External (operator-managed) PostgreSQL/Redis/MinIO hosts are verified only; pgctl never installs or upgrades them."
   - "ClamAV managed mode needs a signature download on first install; an offline host keeps documents PENDING and only the monitor raises it."
@@ -172,7 +181,11 @@ Both are `hostssl`-only with the same client-certificate posture as the primary.
 
 ### 3.7 Object storage vault
 
-`--target object-storage` renders the vault plan: service account `pgobjstore`, `/var/lib/pg-object-storage` with `hot`, `cold`, `quarantine`, `tmp`, `.trash`, an `object-storage.env` with no secret (the KEK keyring is a `LoadCredential` file), and a `Type=notify` unit for `/opt/pg/current/bin/object-storage-daemon-rs serve`. mTLS material is delivered through `LoadCredential` and read from `/run/credentials/<unit>/`; the leaves never land inside the vault tree. The listener rule is owned by `pgctl firewall`; the object-storage plan refuses to apply when the 4095 rule is missing instead of writing a second ruleset. The root path must stay under `/var/lib/pg-object-storage/`, and a multi-core or separate-backup topology requires the tier.
+`--target object-storage` renders the vault plan: service account `pgobjstore`, `/var/lib/pg-object-storage` with plane-scoped `live/` and `sandbox/` roots (each containing `hot`, `cold`, `quarantine`, `tmp`, `.trash`), an `object-storage.env` with no secret (the KEK keyring/plane keyrings are `LoadCredential` files), `OBJECT_STORAGE_PLANES`/`CLIENT_PLANES`, GC/trash/retention settings and a `Type=notify` unit for `/opt/pg/current/bin/object-storage-daemon-rs serve`. mTLS material is delivered through `LoadCredential` and read from `/run/credentials/<unit>/`; the leaves never land inside the vault tree. The listener rule is owned by `pgctl firewall`; the object-storage plan refuses to apply when the 4095 rule is missing instead of writing a second ruleset. The root path must stay under `/var/lib/pg-object-storage/`, and a multi-core or separate-backup topology requires the tier. Deploy issues distinct `object-storage-live-client`/`object-storage-sandbox-client` leaves mapped one-to-one and delivers only matching per-plane KEK keyring/cert credentials to each core (operator/backup `object-storage-client` remains privileged cross-plane material); a pre-schema-52 vault requires rebuilding/copying blobs into the plane roots.
+
+### 3.7a Fake Rails PostgreSQL store and Sandbox provisioning
+
+Fake Rails is provisioned with a dedicated PostgreSQL 18 database/role/password (role names never `pg_*`) and `FAKE_RAILS_STORE=postgres` / `FAKE_RAILS_DATABASE_URL` plus provider auth/SSL credentials; SQLite is refused in production. The Sandbox stage runs `migrate deploy`, `seed base` and `seed sandbox-providers` for all 20 emulator families (independent credentials issued via the Fake Rails control API and sealed in the Vault); the local launchers create/migrate the same database and seed. Strict verification checks `/ready`, control auth, DB plane flags (`system_execution_plane`) and seed presence; `pgctl sandbox sync` is semantic and excludes immutable `gateways` classification.
 
 ### 3.8 MinIO and the backup daemon
 
@@ -298,7 +311,7 @@ A `--mode update` run that reports every step as skipped means the host already 
 - Redis TLS-only listener, ACL users, AOF, volatile-ttl, optional Sentinel.
 - Sentinel hosts receive the CA, their own `redis-sentinel-<host>` server leaf and the `redis-client` leaf; the apply/monitor probes present it and a missing leaf fails closed.
 - Audit/log databases with append-only grants, monthly partitions, retention cron.
-- Managed ClamAV, object-storage vault, managed MinIO and the backup daemon unit/env.
+- Managed ClamAV, per-plane object-storage vault, managed MinIO and the backup daemon unit/env; dedicated Fake Rails PostgreSQL database/role/store provisioning.
 - Nginx vhosts with security headers and certbot units; observability stack.
 - Convergence markers, credential upload and fail-closed verification.
 
@@ -307,6 +320,8 @@ A `--mode update` run that reports every step as skipped means the host already 
 - Patroni/etcd is plan- and unit-tested, no live three-node run.
 - External databases/caches are verified, not managed.
 - `[storage.*]` overrides are loaded only by `pgctl provision`; `pgctl config validate`/`plan` reject that document shape.
+- Per-plane object-storage deploy issues distinct `object-storage-live-client`/`object-storage-sandbox-client` leaves mapped one-to-one and fail-closed per-plane KEK keyrings; pre-schema-52 manual vault migration and live two-host vault/backup drills remain pending.
+- Fake Rails PG store/Sandbox seed provisioning is wired and covered by unit/scratch-PG tests; a live multi-host fresh provision is unrecorded.
 
 ### Missing / deferred
 
@@ -331,9 +346,9 @@ cargo test -p pg-deploy-plan
 cargo test -p pgctl --lib provision
 ```
 
-Covered: PostgreSQL tuning/HBA/TLS rendering, role and replica SQL, slot naming, transactional convergence, PgBouncer ini/userlist/session alias, Redis TLS/ACL/AOF, Sentinel host selection (names, addresses, `host:port`, `[v6]:port`) and the `redis-client` leaf on every Sentinel host, audit/log DDL and partition cron, ClamAV plan modes, object-storage, MinIO, backup-daemon, Nginx and observability plans, credential resolution and upload, idempotency checks and executor failure handling.
+Covered: PostgreSQL tuning/HBA/TLS rendering, role and replica SQL, slot naming, transactional convergence, PgBouncer ini/userlist/session alias, Redis TLS/ACL/AOF, Sentinel host selection (names, addresses, `host:port`, `[v6]:port`) and the `redis-client` leaf on every Sentinel host, audit/log DDL and partition cron, ClamAV plan modes, per-plane object-storage plan/env/KEK, MinIO, backup-daemon, Fake Rails PostgreSQL store/Sandbox seed provisioning, Nginx and observability plans, credential resolution and upload, idempotency checks and executor failure handling. Audit-closure targeted/integrated verification (2026-12-17): `pg-deploy-config` 121, `pg-deploy-plan` 289 + 3, `pg-provider-policy` 7, `pgctl` 546 + 4, `pg-objstore` 35+1, `object-storage-daemon-rs` 18, `backup-daemon-rs` 135 lib + manifest/config/drill tests; workspace suite green on fresh PostgreSQL 18 + Redis; schema 52 migration 81 applied to Live+Sandbox scratch; admin `object-storage`/worker tests pass.
 
-Not covered: a real PostgreSQL install/replica stream, a live Patroni/etcd cluster, real MinIO/S3, a live `clamd` signature download, or a multi-host apply in CI.
+Not covered: a real PostgreSQL install/replica stream, a live Patroni/etcd cluster, real MinIO/S3, a live `clamd` signature download, a live multi-host two-plane vault backup/restore drill, or a multi-host apply in CI.
 
 ## 9. Source references
 
@@ -356,6 +371,9 @@ Not covered: a real PostgreSQL install/replica stream, a live Patroni/etcd clust
 - `project-design/appendices/stale-claims-register.md`
 
 ## 10. Change history
+
+- 2026-12-17 — Documentation updated for mandatory Sandbox/Fake Rails and per-plane object-storage config; Sandbox database/provisioning always planned; provider-aware seed stage wired.
+- 2026-12-17 (audit closure) — Dedicated Fake Rails PostgreSQL 18 database/role/store/provisioning/provider-credential/SSL wiring; 20-family Sandbox provider seed with independent Vault-sealed credentials; per-plane object-storage roots/KEK env/ACLs/backup config (schema 52 migration 81; schema 53 migration 82 tolerance), distinct per-plane client leaves and fail-closed KEK keyrings; strict verification and semantic sandbox sync; workspace green on fresh PostgreSQL 18 + Redis; live multi-host deploy/drills and manual pre-schema-52 vault upgrade remain unrecorded.
 
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for the Rust provisioners (`pg-deploy-plan` + `pgctl provision apply`); the TypeScript provisioners and self-signed storage certificates are retired, the Redis `ufw` remnant is documented as legacy.

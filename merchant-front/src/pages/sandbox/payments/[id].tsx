@@ -2,7 +2,7 @@ import { dc } from "@/utils/dc";
 import { computed, ref, watch } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useRoute, useRouter } from "vue-router";
-import {PgAlert, PgButton, PgTextField} from "@pg/ui";
+import {PgAlert, PgButton, PgProviderBadge, PgTextField} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {SurfaceCard} from "@pg/ui";
@@ -138,7 +138,7 @@ const SandboxPaymentDetailPage = dc(() => {
 
     return () => (
         <ScreenContainer>
-            <PageHeader title={t("Sandbox Payment")} subtitle={detail.value?.attempt.reference ?? attemptId()} badge="SANDBOX" badgeTone="warning" breadcrumbs={[{ label: t("Sandbox Payments"), to: "/sandbox/payments" }, { label: detail.value?.attempt.reference ?? attemptId() }]}>
+            <PageHeader title={t("Sandbox Payment")} subtitle={detail.value?.attempt.reference ?? attemptId()} badge="SANDBOX" badgeTone="warning" breadcrumbs={[{ label: t("Sandbox Payments"), to: "/portal/sandbox/payments" }, { label: detail.value?.attempt.reference ?? attemptId() }]}>
                     <div class="d-flex flex-wrap ga-2">
                         <PgButton variant="tonal" prependIcon="mdi-refresh" onClick={() => void load()}>{t("Refresh")}</PgButton>
                         <PgButton variant="tonal" prependIcon="mdi-cash-refund" onClick={() => { refundAmount.value = ""; refundReason.value = ""; refundOpen.value = true; }}>{t("Refund")}</PgButton>
@@ -167,6 +167,22 @@ const SandboxPaymentDetailPage = dc(() => {
                                         { label: t("Sub-mode"), value: String(detail.value.attempt.subMode ?? detail.value.attempt.submode ?? "—") },
                                         { label: t("Rail"), value: detail.value.rail?.code ?? String(detail.value.attempt.railId ?? "") },
                                         { label: t("Gateway"), value: detail.value.gateway?.code ?? String(detail.value.attempt.gatewayVersionId ?? "") },
+                                        {
+                                            label: t("Provider"),
+                                            value:
+                                                detail.value.attempt.providerSource || detail.value.attempt.providerEnvironment ? (
+                                                    <PgProviderBadge
+                                                        providerSource={detail.value.attempt.providerSource ?? undefined}
+                                                        providerEnvironment={detail.value.attempt.providerEnvironment ?? undefined}
+                                                        executionPlane="SANDBOX"
+                                                        showEnvironment={true}
+                                                        showPlane={true}
+                                                        size="sm"
+                                                    />
+                                                ) : (
+                                                    "—"
+                                                ),
+                                        },
                                         { label: t("Application"), value: detail.value.application?.name ?? String(detail.value.attempt.applicationId ?? "") },
                                         { label: t("Link"), value: detail.value.link?.key ?? String(detail.value.attempt.linkId ?? "") },
                                         { label: t("Provider reference"), value: <MonoRef value={String(detail.value.attempt.providerReference ?? "—")} truncate={24} /> },

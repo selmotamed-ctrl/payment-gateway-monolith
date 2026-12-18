@@ -4,7 +4,7 @@ title: Test Suite Catalog
 status: partial
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/crates/pg-db
   - backend-rs/crates/pg-ledger
@@ -23,8 +23,15 @@ code:
   - backend-rs/bins/merchant-edge/tests
   - backend-rs/bins/checkout-edge/tests
   - backend-rs/bins/fake-rails-rs/tests
+  - backend-rs/bins/fake-rails-rs/migrations/postgres/0001_init.sql
+  - backend-rs/bins/fake-rails-rs/src/contracts.rs
   - backend-rs/bins/backup-daemon-rs/tests
+  - backend-rs/bins/backup-daemon-rs/src/object_storage.rs
   - backend-rs/bins/object-storage-daemon-rs/src
+  - backend-rs/crates/pg-objstore/src/plane.rs
+  - backend-rs/crates/pg-provider-policy/src/lib.rs
+  - backend-rs/crates/pg-flow-engine/src/policy.rs
+  - backend-rs/bins/core-rs/src/seed/sandbox_providers.rs
   - backend-rs/bins/pgctl/src
   - backend-rs/crates/pg-deploy-config
   - backend-rs/crates/pg-deploy-plan/tests
@@ -40,28 +47,38 @@ design_sources:
   - design/15-system-finalization/00_full_system_finalization_plan.md
 tests:
   - backend-rs/bins/core-rs/tests
+  - backend-rs/bins/core-rs/tests/seed_sandbox_providers_db.rs
+  - backend-rs/bins/core-rs/tests/worker_remediation.rs
   - backend-rs/crates/pg-ledger/tests
   - backend-rs/crates/pg-db/tests
   - backend-rs/crates/pg-workers/tests
+  - backend-rs/crates/pg-workers/tests/worker_remediation.rs
   - backend-rs/crates/pg-report-engine/tests
+  - backend-rs/bins/fake-rails-rs/tests/postgres.rs
+  - backend-rs/bins/fake-rails-rs/tests/provider_conformance.rs
+  - backend-rs/crates/pg-flow-engine/tests/egress_policy.rs
+  - backend-rs/crates/pg-flow-engine/tests/gateway_contract.rs
+  - backend-rs/crates/pg-guard/tests/resolver_parity.rs
   - backend-rs/bins/merchant-edge/tests
   - backend-rs/bins/checkout-edge/tests
   - backend-rs/bins/backup-daemon-rs/tests
   - backend-rs/bins/pgctl/tests
   - tests/unit/system-finalization.test.ts
+  - tests/unit/sandbox-provider-seed-wiring.test.ts
+  - tests/unit/ci-content-playwright-gates.test.ts
   - tests/unit
   - tests/e2e
   - packages/ui/test
   - uat-studio/test
   - companion-app/tests
 gaps:
-  - The 2026-12-17 provider redesign added provider policy/identity, attestation, seed and provider-contract suites (listed in §3.6); follow-up added the all-20-manifest Fake Rails HTTP conformance suite (`tests/provider_conformance.rs`), config attestation and HTTP gateway-policy negative tests, Sandbox seed wiring tests, checkout help drawer Playwright coverage and a local live-backend Fake Rails portal smoke.
-  - Official-provider sandbox E2E, attested testing-server live runs and an automated live-stack Fake Rails portal journey remain unrecorded; the rebuilt portal has unit, mocked-API Playwright and local live-backend smoke coverage.
+  - The 2026-12-17 audit closure added Fake Rails PostgreSQL store tests (`tests/postgres.rs` 12 real-PG + `tests/portal_postgres.rs` 1), manifest-conformance (`tests/provider_conformance.rs` 11, all 20 manifests), automatic approval/webhook-lease/webhook-signing tests, core seed/worker/refund/clearing/auth remediation, flow egress/gateway contract and pg-guard resolver parity tests, object-storage plane/backup manifest tests, portal/i18n contract gates, CI content/Playwright gates (`ci-content-playwright-gates.test.ts`) and the `fake-rails-load` benchmark harness. Verification: `cargo fmt --all --check`, workspace clippy `-D warnings`, fresh PG18 schema 53 / 82 migrations + Redis `cargo test --workspace --no-fail-fast -- --test-threads=1`, deploy crates (121/289/7/546), UI audit 0 (467/302), ui:test 459, portals, root Vitest, companion 72, UAT 10 tests/6,418 assertions, mocked Playwright admin+merchant+checkout 176 passed/11 live skips and fake-rails exhaustive 28 pass; Fake Rails load 709 req/s/p99 85 ms and 60 s soak 563 req/s/p99 109 ms with 0 errors.
+  - Official-provider sandbox and attested testing-server live certification remain `BLOCKED_EXTERNAL` (no external credentials/hosts); no live multi-host deploy, two-host vault/backup drill or automated live-stack browser journey is recorded. Provider docs are English (OD-11), XLSX statement parsing is unavailable by decision, deferred `payment.authorized`/`payment.captured` producers remain, and Fake Rails portal row-level merchant-scope/session pruning remains open.
   - The historical eleven numbered suites and the 38,500-assertion target do not exist after the TypeScript retirement; this catalog maps their intent to the Rust and frontend layers that exist now.
   - Playwright suites mock every API through `tests/e2e/fixtures.ts`; they prove rendering and navigation, not backend behaviour.
-  - Only `tests/e2e-live/live.spec.ts` and the opt-in cross-service journey use a real stack, and the former commits default credentials.
+  - Only `tests/e2e-live/live.spec.ts` and the opt-in cross-service journey use a real stack, and the former commits default credentials; mocked suites remain the CI default.
   - The multi-machine lab and deploy stress suites are unit-tested only; no live certification run is recorded.
-  - The generated test inventory includes `node_modules` rows under `companion-app`; use the executed counts in §3.10.
+  - The generated test inventory includes `node_modules` rows under `companion-app`; use the executed counts above.
 ---
 
 # Test Suite Catalog
@@ -76,17 +93,17 @@ It does not define the strategy (`testing.strategy`), the fixtures (`testing.fix
 
 The old design specified eleven suites: schema, ledger, transforms/crypto, rail engine, API matrix, concurrency, workflows, security/edge, storage/backup, UI surface and cross-service E2E, targeting 38,500 assertions. The plan was written for the retired TypeScript test tree, which no longer exists. Its intent survives in the Rust layers below; its counts and paths do not.
 
-Current totals (2026-12-02):
+Current totals (2026-12-17 audit closure):
 
 | Layer | Executed evidence |
 | :--- | ---: |
-| Rust workspace (`cargo nextest --workspace`) | 5,301 passed / 3 skipped / 0 failed |
+| Rust workspace (`cargo test --workspace --no-fail-fast -- --test-threads=1` on fresh PG18.7 + Redis) | 181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored (historical 2026-12-02 gate: 5,301 passed / 3 skipped) |
 | Rust doc tests | pass |
-| Root Vitest (`tests/unit`) | 60 files at 2026-12-17 (570 tests recorded at the 2026-12-02 gate) |
-| `@pg/ui` | 29 test files (incl. `provider-identity.test.tsx`) |
+| Root Vitest (`tests/unit`) | 62 files / 681 tests |
+| `@pg/ui` | 29 test files / 459 tests (incl. `provider-identity.test.tsx`) |
 | Companion (`companion-app/tests`) | 72 passed / 8 files |
-| UAT Studio | 7 passed / 2 files |
-| Playwright | 46 specs (mocked unless `E2E_LIVE=1`) |
+| UAT Studio | 10 passed / 2 files (6,418 assertions) |
+| Playwright | 46 specs (mocked unless `E2E_LIVE=1`); mocked admin+merchant+checkout 176 passed / 11 live skips + fake-rails exhaustive 28 pass |
 | Frozen artefacts | 55 manifest entries |
 
 ## 3. As-built suites
@@ -120,7 +137,7 @@ Current totals (2026-12-02):
 - `report_transcripts.rs` — frozen report/chrome transcript bytes.
 - `inventory_parity.rs` and `shell.rs` — route inventory parity and the CLI surface.
 
-The crate's own module tests are the bulk of the route coverage: every mounted handler family has contract/HTTP tests in `bins/core-rs/src/routes/**` (admin commerce/ledger/operations/AML/system/report engine/academy, merchant, checkout, sandbox, search, health and the Evolution routes). The generated `routes-policy.json` is checked by `core-rs routes check` (653 routes).
+The crate's own module tests are the bulk of the route coverage: every mounted handler family has contract/HTTP tests in `bins/core-rs/src/routes/**` (admin commerce/ledger/operations/AML/system/report engine/academy, merchant, checkout, sandbox, search, health and the Evolution routes). The generated `routes-policy.json` is checked by `core-rs routes check` (672 routes).
 
 ### 3.3 Edges, Fake Rails and sandbox
 
@@ -129,7 +146,7 @@ The crate's own module tests are the bulk of the route coverage: every mounted h
 | `admin-edge` | `bins/admin-edge/src/**` | Contract translation, strict schemas, uploads/limiters/LAN guard, sandbox catch-all, mounted inventory parity |
 | `merchant-edge` | `bins/merchant-edge/tests` + src | Forwarding, mTLS handshake, inventory, security/sandbox, token v1/v2 validation |
 | `checkout-edge` | `bins/checkout-edge/tests` | Zero-trust matrix, mTLS, inbound decompression, SSE, certificate/return, sandbox inspector |
-| Fake Rails | `bins/fake-rails-rs/tests` + src | 20 rails, OTP/redirect/widget/card flows, accounts/clearing/statements, chaos, portal auth/JWT/SSE, webhook signing, golden PRNG; `tests/provider_conformance.rs` loads all 20 manifests, resolves every endpoint to a mounted handler and calls every endpoint through `/providers/{provider}/v1/*` (no unknown-route/gateway, no 5xx) |
+| Fake Rails | `bins/fake-rails-rs/tests` + src | 20 rails, OTP/redirect/widget/card flows, accounts/clearing/statements, chaos, portal auth/JWT/SSE, webhook signing, golden PRNG; generated manifest runtime contract tables; `tests/postgres.rs` 12 real-PG store tests + 1 portal/session PG test (migration, lifecycle/refunds/statements, idempotency/concurrency, restart/plane isolation, credentials, rollback); `tests/provider_conformance.rs` 11 pass executing every endpoint of all 20 manifests through `/providers/{provider}/v1/*`; `tests/http.rs` 46 pass; lib 167 pass |
 | Sandbox control | `core-rs` sandbox routes + edge proxies | Pool selection, plane fences, seed/reset, inspector, mirror routes |
 
 ### 3.4 Storage, backups and object storage
@@ -137,14 +154,16 @@ The crate's own module tests are the bulk of the route coverage: every mounted h
 - `pg-db/tests/live_pg.rs` — migrations, pools, list query/cursors, replica routing, leader election and schema gates.
 - `pg-ledger/tests/live_pg.rs` — balanced entries, gapless per-shard sequences, idempotent replay, wallet shard-0 routing, bounded reads, checkpoint/parity/GAP detection, system equation, CAS repair and outbox behaviour.
 - `pg-workers/tests/{db_workers,remaining_workers}.rs` — checkpoint worker, outbox relay/parking/pruning, inbound claims, monitor cases, retention, statement schedules, webhooks, regulatory drafts and deadline stages.
-- `bins/backup-daemon-rs/tests` — pg-native full/delta/WAL, S3 + SSH/rclone tiers, PGBKv2 envelope, queue/idempotency, catalog, mTLS roles, object-storage backup manifest, restore drills, plus live PostgreSQL 18 PITR tests (`live_pg18_pitr*.rs`) and the opt-in two-host lab.
-- `bins/object-storage-daemon-rs` — six `/v1/*` routes and `fsck`; HTTP, traversal, trash/purge and checksum cases in the binary's tests.
+- `bins/backup-daemon-rs/tests` — pg-native full/delta/WAL, S3 + SSH/rclone tiers, PGBKv2 envelope, queue/idempotency, catalog, mTLS roles, per-plane object-storage backup manifest/escrow/restore-objects (`object_storage_manifest_test.rs` 5), restore drills, plus live PostgreSQL 18 PITR tests (`live_pg18_pitr*.rs`) and the opt-in two-host lab.
+- `bins/object-storage-daemon-rs` — plane-prefixed `/v1/planes/{PLANE}/*` routes, legacy default plane, `fsck`, ACL/plane isolation; 18 tests cover HTTP, traversal, trash/purge, checksum and multi-plane mTLS.
+- `pg-objstore` — 35 unit + 1 golden: `pgos2` plane-bound AAD/HKDF KEK isolation, legacy `pgos1` matching-plane read, GC/retention, sniff, remote client.
 - `wal-fetch` — WAL segment fetch and S3/SSH fallback.
 
 ### 3.5 Deploy, lab and stress tooling
 
-- `pg-deploy-config` (86 tests) and `pg-deploy-plan` (230 tests): typed `deploy.env.example`, validation, host planning, storage/systemd/Nginx/MinIO/observability renderers, PKI/firewall, provisioner plans.
-- `pgctl` (435 declarations): config import/validate, schema/plan/release/SSH/install, PKI, storage, provisioners, secrets, `local`, `sandbox sync`, `lab`, `stress` and `cutover` commands.
+- `pg-deploy-config` (118 tests) and `pg-deploy-plan` (284 tests): typed `deploy.env.example`, validation, host planning, storage/systemd/Nginx/MinIO/observability renderers, PKI/firewall, provider policy/attestation, per-plane object-storage/backup, Fake Rails PG store, provisioner plans.
+- `pg-provider-policy` (7 tests): deployment × plane × provider class matrix, outbound destination evaluation, testing-server Ed25519 attestation sign/verify/rotation.
+- `pgctl` (544 tests): config import/validate, schema/plan/release/SSH/install, PKI, storage, provisioners, secrets, `local`, semantic `sandbox sync`, `lab`, `stress` and `cutover` commands.
 - `bins/pgctl/tests/ci_workflows.rs` and the in-file tests cover the CLI surface; the lab/stress assertion engines are exercised against scripted transports, not live hosts.
 
 ### 3.6 Golden and frozen vectors
@@ -166,35 +185,37 @@ The crate's own module tests are the bulk of the route coverage: every mounted h
 
 | Suite | Evidence |
 | :--- | :--- |
-| `@pg/ui` | 29 test files (incl. provider-identity and recent governance/overlay tests): token contracts, Vapor components, table/filters/expansion, overlays and stack z-rank, inputs/autocomplete/date sheet, charts, governance audit UI-01..UI-11 |
-| `tests/unit` | 61 files: authority maps, security allow-lists, i18n gates, guide/academy content, report SDK mirror/styles, UI polish CSS, provider contracts, sandbox-provider UI/seed-wiring and system-finalization contracts |
-| `admin-front` | 12 unit/content files: content completeness, report SDK client, Vapor render reactivity, dashboard/disputes models, MonitorTable props, session token |
-| `merchant-front` | 3 content/unit files: content completeness, landing content, session token |
-| `checkout-front` | build/typecheck only |
-| Playwright | 41 admin, 8 merchant, 4 checkout and 6 exhaustive specs (including `exhaustive-fake-rails-portal.spec.ts`); mocked APIs; four portal projects plus live |
+| `@pg/ui` | 29 test files (incl. provider-identity and recent governance/overlay tests): token contracts, Vapor components, table/filters/expansion, overlays and stack z-rank, inputs/autocomplete/date sheet, charts, governance audit UI-01..UI-11; `ui:test` 459 pass |
+| `tests/unit` | 62 files at 2026-12-17 (680 pass): authority maps, security allow-lists, i18n gates, guide/academy content, report SDK mirror/styles, UI polish CSS, provider contracts, sandbox-provider UI/seed-wiring, CI content/Playwright gates and system-finalization contracts |
+| `admin-front` | 12 unit/content files (71 unit + 3 content tests): content completeness, report SDK client, Vapor render reactivity, dashboard/disputes models, MonitorTable props, session token, provider identity |
+| `merchant-front` | 3 content/unit files (23 tests): content completeness, landing content, session token |
+| `checkout-front` | type-check/build only; Playwright covers checkout project |
+| `fake-rails-front` | 3 files, 26 unit tests; mocked Playwright 28 portal + surface pass |
+| Playwright | 41 admin, 8 merchant, 4 checkout and 6 exhaustive specs (including `exhaustive-fake-rails-portal.spec.ts`); mocked APIs; audit-closure run: admin+merchant+checkout 176 passed / 11 live skips, fake-rails exhaustive 28 pass |
 
 ### 3.9 Story UAT and Companion
 
-- `uat-studio/test/catalog.test.ts` — 17 acts, 70 steps, 489 checks, coverage matrices and cross-references.
-- `uat-studio/test/server.test.ts` — SPA serving, catalog/run/step/check/defect APIs, dry-run and confirmation guards, export/import.
+- `uat-studio/test/catalog.test.ts` — 17 acts, 70 steps, 489 checks, 145 portal routes, coverage matrices and cross-references.
+- `uat-studio/test/server.test.ts` — SPA serving, catalog/run/step/check/defect APIs, dry-run and confirmation guards, export/import (UAT 10 tests / 6,418 assertions).
 - `companion-app/tests` — 72 tests across content integrity, markdown, offline search, lab scoring, signed updates, transform parity, crypto parity and the Evolution policy simulator.
 
 ### 3.10 Counts and inventory caveats
 
 The generated `project-design/appendices/test-inventory.md` lists 964 files and 6,275 literal declarations, but 29 of those files are `companion-app/node_modules/**` (114 declarations). Excluding `node_modules`, the inventory is 935 files / 6,161 declarations across Rust and TypeScript. The executed Rust count is 5,301 because a declaration can expand into a matrix and some suites are ignored/skipped. Do not treat the inventory total as a pass count.
 
-### 3.6 Provider redesign suites (2026-12-17)
+### 3.6 Provider redesign and audit-closure suites (2026-12-17)
 
 | Suite | Path | Scope |
 | :--- | :--- | :--- |
-| Provider policy | `backend-rs/crates/pg-provider-policy/src/lib.rs` | exhaustive deployment environment × execution plane × provider source/environment matrix, legal pairs, destination policy, Ed25519 attestation sign/verify/decode |
-| Core policy/fence/seed | `backend-rs/bins/core-rs/src/{security/plane_fence.rs,config.rs,auth/sandbox_mirror.rs,routes/admin_gateways/**,routes/admin_writes/catalog.rs,routes/checkout/**}`, `tests/{seed_base_db,migrate_pg,shell}.rs` | boot policy checks, signed/tampered/missing testing-server attestation and `ALLOW_OFFICIAL_SANDBOX_ON_LIVE` matrix in config, HTTP gateway create/patch provider-policy refusals (`shell.rs` against scratch PostgreSQL 18 schema 51), provider-aware APIs/pay summary, Sandbox-only seed, base seed without blueprints, channel execution-plane check |
-| Flow executor | `backend-rs/crates/pg-flow-engine/src/step.rs` tests, `tests/**` | emulated Fake Rails pin versus official sandbox HTTPS path and policy rejections |
-| Fake Rails backend | `backend-rs/bins/fake-rails-rs/src/{provider_auth,idempotency,lifecycle,plane,migrations,redact,statements,config}.rs` inline tests, `tests/http.rs` (expanded readiness/provider-auth/credential/provider-paths/idempotency tests), `tests/provider_conformance.rs`, `tests/golden_prng.rs` | credentials hashing/rotation/revocation, persisted idempotency replay/conflict, `/providers/{provider}/v1/*` aliases, canonical manifest path aliases, generic `/credential/check`/`/pre-initiate`/`/reversal` operations, all-20-manifest black-box HTTP conformance and descriptor/alias health probes, provider docs endpoints, plane resolution, lifecycle transitions, schema migrations, body redaction, statement CSV, existing rail/chaos tests |
-| Deploy | `backend-rs/crates/pg-deploy-config/src/{policy,validate}.rs`, `pg-deploy-plan/src/{plan,service_env,firewall,nginx,verify,portal}.rs`, `pgctl/src/{attestation,commands_local,orchestrate}.rs`, `tests/unit/sandbox-provider-seed-wiring.test.ts` | testing-server matrix/attestation, mandatory Fake Rails/Sandbox validation/planning, per-plane env rendering, firewall/Nginx/PKI/storage/verify changes, Sandbox-only `seed sandbox-providers` wiring in `pgctl up` and both local launchers |
-| Provider contracts | `tests/unit/provider-contracts.test.ts`, `scripts/provider-contracts/**`, generated `docs/providers/**`, `backend-rs/bins/fake-rails-rs/tests/provider_conformance.rs` | 20 manifest schema/reference validation, descriptor/blueprint coverage, generated docs/OpenAPI/AsyncAPI drift (`--check`), black-box HTTP conformance of every manifest endpoint against the Fake Rails runtime; `fake-rails-front` Vite plugin bundles docs/provider-contracts for the rebuilt portal |
-| Frontend provider identity | `packages/ui/test/provider-identity.test.tsx`, `tests/unit/sandbox-provider-ui.test.ts`, `tests/e2e/checkout/pay.spec.ts`, `admin-front/src/pages/__tests__/providerIdentity.test.ts` | normalisation/glossary/EN-AR catalogues, badges/banners, checkout capability gating and Sandbox help drawer provider/test-mode copy, merchant server summary, mirror route aliases, shared `@pg/ui` `dc` factory guard for every portal; Guide/Academy/UAT content contract tests updated (`tests/unit/{guide-content,guide-academy-contracts}.test.ts`, `uat-studio/test/catalog.test.ts`) |
-| Fake Rails tester portal | `fake-rails-front/tests/{catalogue,helpers}.test.ts`, `tests/e2e/exhaustive/exhaustive-fake-rails-{portal,surface}.spec.ts`, `tests/unit/sandbox-provider-ui.test.ts` | 11 unit tests (EN/AR catalogue completeness, markdown/security/format/error helpers), mocked-API Playwright journeys for dashboard, providers/docs, accounts/clearing, scenarios, webhooks, statements, diagnostics/help and login geometry, and a local live-backend browser smoke (loopback `fake-rails-rs` + built portal: login, 20 providers, provider detail docs, accounts, transactions, diagnostics 8/8, scenarios, statements, webhooks, help; no page errors after the shared `@pg/ui` `dc` fix); no automated live-stack portal journey recorded |
+| Provider policy | `backend-rs/crates/pg-provider-policy/src/lib.rs` | exhaustive deployment environment × execution plane × provider source/environment matrix, legal pairs, destination policy, Ed25519 attestation sign/verify/decode/rotation overlap |
+| Core policy/fence/seed/workers | `backend-rs/bins/core-rs/src/{security/plane_fence.rs,config.rs,auth.rs,routes/admin_gateways/**,routes/admin_writes/catalog.rs,routes/checkout/**,routes/sandbox/**,routes/merchant/object_storage.rs,worker_ports/**}`, `tests/{seed_base_db,seed_sandbox_providers_db,migrate_pg,shell,worker_remediation}.rs` | boot policy/attestation fingerprint/key-id/expiry checks, HTTP gateway create/patch refusal matrix, provenance and provider identity across APIs/search/pay/inbound, 20-family Sandbox provider seed with independent Vault-sealed credentials/operator preservation/LIVE refusal, refund/settlement/worker remediation, per-plane object storage, sandbox mirror/maker-checker/session invalidation |
+| Flow executor/guard/importer | `backend-rs/crates/pg-flow-engine/src/{policy,step}.rs`, `tests/{egress_policy,gateway_contract,step_executor}.rs`, `pg-guard/tests/resolver_parity.rs`, `pg-spec-importer/tests/**` | `evaluate_outbound_target` egress policy (heuristics removed), canonical provider statuses/required outputs/refund contract/idempotency, inbound correlation/credential/IP binding, route-resolver parity, explicit importer classification/plane filtering/stable 400s and simulator INITIATE mapping |
+| Fake Rails backend | `backend-rs/bins/fake-rails-rs/src/{provider_auth,idempotency,lifecycle,plane,migrations,sql_compat,contracts,redact,statements,config,portal,webhook,automation}.rs` inline tests, `src/bin/fake-rails-load.rs`, `tests/http.rs` (46), `tests/postgres.rs` (12 real-PG), `tests/portal_postgres.rs` (1), `tests/provider_conformance.rs` (11), `tests/golden_prng.rs` | dedicated PostgreSQL store (bounded writer/read pools, row locks, migrations/readiness/restart/plane/credentials/rollback), generated manifest contract runtime tables (auth families/validation/transitions/OTP/hold/reversal/dispute/idempotency/statements/webhook signing with per-credential secret/RSA public key), atomic auto-approval/webhook claim lease, all-20-manifest HTTP conformance, revocable portal sessions/cookie/CSRF/multi-user roles, redaction, exact-money statements and load/soak harness |
+| Workers/reconciliation | `backend-rs/crates/pg-workers/tests/worker_remediation.rs`, `bins/core-rs/tests/worker_remediation.rs`, `pg-workers/src/{inbox,expiry,poll,platform_workers/**}`, `pg-domain-recon/src/{mt940,camt053}.rs` | real `LedgerScenarioPoster` settlement/fee-variance posting, inbound v2 leases/dynamic flag drain/dedupe, background-job lease fencing/attempt recovery, atomic expiry/poll terminal transitions, scoped statement matching/ambiguous/chargeback lock, strict statement/MT940/CAMT.053 parsing, effective-dated settings, lifecycle/compliance gates |
+| Object storage/backup D-27 | `backend-rs/crates/pg-objstore/src/{plane,pgos1}.rs`, `bins/object-storage-daemon-rs/src/main.rs`, `bins/backup-daemon-rs/tests/object_storage_manifest_test.rs`, `bins/core-rs/src/routes/{admin_extras/**,merchant/object_storage.rs,sandbox/writes.rs}` | per-plane physical roots/API/plane ACL, `pgos2` plane AAD/HKDF KEK, plane-scoped GC/trash/fsck/GC claim recovery, sandbox maintenance refusal/reset cleanup, per-plane backup repositories/v2 manifests/escrow/`restore-objects`/drills, migration 81 (schema 52; migration 82 adds schema 53 tolerance) triggers |
+| Deploy/launchers/CI | `backend-rs/crates/pg-deploy-config/src/{policy,validate,model}.rs`, `pg-deploy-plan/src/{plan,service_env,firewall,nginx,verify,object_storage,backup_daemon}.rs`, `pgctl/src/{attestation,commands_local,orchestrate,sandbox_sync,commands_verify}.rs`, `tests/unit/{sandbox-provider-seed-wiring,ci-content-playwright-gates}.test.ts` | testing-server policy/attestation/rotation/fingerprint, mandatory Fake Rails/Sandbox planning, dedicated Fake Rails PostgreSQL store/SSL/provider credentials, 20-family Sandbox seed in `pgctl up`/launchers, strict verify, semantic sync excluding gateways, per-plane vault/backup env, provider-contract/content/Playwright CI gates |
+| Provider contracts | `tests/unit/provider-contracts.test.ts`, `scripts/provider-contracts/{build,runtime}.ts`, generated `docs/providers/**`, `provider-contracts/**` | 20 manifest schema/reference validation, descriptor/blueprint coverage, 241 generated files drift `--check`, embedded Rust runtime contract generation and conformance; docs English with Arabic portal/glossary |
+| Frontend/portal | `packages/ui/test/provider-identity.test.tsx`, `tests/unit/sandbox-provider-ui.test.ts`, `tests/e2e/checkout/pay.spec.ts`, `tests/e2e/exhaustive/exhaustive-fake-rails-{portal,surface}.spec.ts`, `fake-rails-front/tests/{catalogue,helpers,session-auth}.test.ts` (26), `admin-front/src/pages/__tests__/providerIdentity.test.ts`, `merchant-front` content tests | provider normalisation/badges/banners, explicit immutable classification/wizard/importer/credential verification/lossless saves, checkout per-rail provider badge/test-mode notice/server-gated inspector, merchant mirror/plural health/accounts summary, Fake Rails tester portal rebuilt (26 unit tests, 28 mocked Playwright pass, local live-backend smoke), shared `@pg/ui` `dc` factory guard, Guide/Academy/UAT/Companion content contracts |
 
 ## 4. Mapping the historical suites
 
@@ -254,17 +275,18 @@ bun backend-rs/tools/live/run.ts
 
 ### Implemented
 
-- Rust domain, engine and HTTP suites with live PostgreSQL coverage.
-- Three edge suites, Fake Rails and both daemons.
+- Rust domain, engine and HTTP suites with live PostgreSQL coverage; integrated audit-closure `cargo test --workspace` green on fresh PostgreSQL 18 + Redis (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored).
+- Three edge suites, Fake Rails (incl. 12 real-PG store tests + 1 portal/session PG test and all-20-manifest conformance), per-plane object-storage/backup daemon tests.
 - Frozen golden/transcript/route vectors and the live-shadow matrix.
-- Shared UI, root Vitest, Playwright surface walkers, UAT and Companion suites.
+- Shared UI, root Vitest 62 files/681 tests, Playwright scope walkers/portal 176+28 pass, UAT and Companion suites; CI content/Playwright gates.
 
 ### Partial
 
 - Playwright is geometry/navigation-heavy and API-mocked.
-- The live journeys are opt-in.
+- The live journeys are opt-in; external official-provider/attested testing-server live certification is `BLOCKED_EXTERNAL`.
 - The lab and stress harnesses have unit coverage but no recorded live run.
 - The generated inventory includes `node_modules` noise.
+- Provider docs are English (OD-11); optional XLSX statement parsing is unavailable by documented decision; no live multi-host deploy or automated live-stack browser journey is recorded.
 
 ### Missing / deferred
 
@@ -280,7 +302,7 @@ bun backend-rs/tools/live/run.ts
 
 ## 8. Verification and tests
 
-Counts come from the 2026-12-02 finalization verification (`cargo nextest run --workspace --no-fail-fast`, root Vitest, `ui:test`, companion, UAT). The suite map is derived by inspecting the workspace. The commands in section 6 reproduce each layer.
+Counts come from the 2026-12-17 audit-closure integrated verification: `cargo fmt --all --check`, workspace clippy `-D warnings`, fresh PostgreSQL 18.7 + Redis `cargo test --workspace --no-fail-fast -- --test-threads=1` exit 0 (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored; includes `fake-rails-rs` PostgreSQL 12 and provider conformance 11), deploy crates (121/289+3/7/546+4), `core-rs migrate lint` 82/0 failing, `routes check` 672, schema gates 544/0/0, golden manifest OK, provider contracts `build --check`, UI audit 0 (467/302), `ui:test` 459, four portal builds/type-checks, admin 71+3 unit, merchant 23 content, fake-rails 26 unit, root Vitest 62 files/681 tests, mocked Playwright 176 passed/11 live skips + fake-rails 28 pass, UAT 10 tests/6,418 assertions, Companion 72 tests. Historical 2026-12-02 counts (5,301 Rust tests / 437 `@pg/ui`, etc.) are superseded by these. The commands in section 6 reproduce each layer.
 
 ## 9. Source references
 
@@ -308,3 +330,4 @@ Counts come from the 2026-12-02 finalization verification (`cargo nextest run --
 - 2026-12-02: rewritten for the Rust-only workspace; removed the retired TypeScript test paths; added F1–F5, golden/parity and UAT/Companion layers.
 
 - 2026-12-17 — Provider policy/identity/attestation/contract/Fake Rails/UI suites added to the catalog; execution counts not re-baselined.
+- 2026-12-17 (audit closure) — Catalog updated for fresh-PG workspace green run (181 test-result summaries / 5,908 passed / 0 failed / 10 ignored), Fake Rails PostgreSQL 12 tests, all-20-manifest conformance 11, egress/gateway-contract/resolver-parity/worker-remediation/seed DB tests, D-27 plane/backup tests, deploy 121/289+3/7/546+4, root Vitest 62/681, fake-rails 26 unit/28 Playwright, admin+merchant+checkout 176 passed/11 live skips, UAT 10 tests/6,418 assertions, Companion 72; external official-provider/attested testing-server certification remains BLOCKED_EXTERNAL and live-stack browser journeys unrecorded.

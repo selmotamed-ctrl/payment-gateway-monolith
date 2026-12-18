@@ -35,8 +35,10 @@ const route = (method: string, path: string): PolicyRoute => {
 };
 
 describe("Evolution v2 core contracts", () => {
-    test("the core route policy carries 670 unique routes, including roles, provider policy, capture, settlement-fetch, refresh, POS cancel and the external merchant API", () => {
-        expect(ROUTES).toHaveLength(670);
+    test("the core route policy carries 672 unique routes, including provider policy, introspection, roles, capture, settlement-fetch, refresh, POS cancel and the external merchant API", () => {
+        expect(ROUTES).toHaveLength(672);
+        expect(route("GET", "/internal/admin/provider-policy").channel).toBe("admin");
+        expect(route("POST", "/internal/auth/introspect").channel).toBe("internal");
         const keys = new Set(ROUTES.map((entry) => `${entry.method} ${entry.path}`));
         expect(keys.size).toBe(ROUTES.length);
 

@@ -4,7 +4,7 @@ title: Benchmarks and Performance Gates
 status: partial
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - scripts/run-benchmarks.sh
   - backend-rs/BENCHMARKS.md
@@ -14,6 +14,7 @@ code:
   - backend-rs/crates/pg-ledger/tests
   - backend-rs/bins/core-rs/tests
   - backend-rs/bins/pgctl/src/stress
+  - backend-rs/bins/fake-rails-rs/src/bin/fake-rails-load.rs
 design_sources:
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#7-testing-and-benchmarks
   - design/14-rust-port/08_verification_benchmarks_and_cutover.md
@@ -26,7 +27,8 @@ tests:
   - backend-rs/bins/core-rs/tests
   - backend-rs/bins/backup-daemon-rs/tests
 gaps:
-  - Benchmark evidence predates the 2026-12-17 provider identity/plane policy changes (mandatory Sandbox/Fake Rails, provider-aware flow); no post-change performance run or Fake Rails concurrency/multi-instance soak is recorded.
+  - Fake Rails PostgreSQL provider load/soak evidence (2026-12-17): `src/bin/fake-rails-load.rs` drives real HTTP `verify -> confirm` journeys against an isolated PostgreSQL-backed emulator; reference host (12-core, local PostgreSQL 18.7) measured **709.05 req/s** (7,146 requests / 3,573 journeys, 0 errors) at concurrency 32 with p50 43.96 ms / p95 70.12 ms / **p99 85.26 ms** (target ≥ 500 TPS, p99 ≤ 250 ms), peak server CPU 198%, memory 81→147 MB, 13 flat DB connections (1 control + 8 writers + 4 readers), ledger/account/clearing invariants passed; 60 s soak at concurrency 32 measured 33,848 requests / 16,924 journeys, **562.97 req/s**, 0 errors, p50 56.3 ms / p95 80.1 ms / p99 109.2 ms, RSS plateau ~170 MB, invariants passed. A 40–250 ms simulated-latency scenario reached 364 req/s with p99 278 ms dominated by configured latency, not storage capacity.
+  - Core/provider post-change checkout/ledger benchmarks and a live two-host vault/backup drill are not recorded on the final tree; the Fake Rails run is a single-host local evidence point, not a distributed fleet certification. Integration tests remain green on fresh PG18 + Redis.
   - No throughput benchmark for the Rust ledger; the only ledger numbers in `BENCHMARKS.md` are the TypeScript baseline (about 1,030 postings/s at 8 posters on the reference host).
   - The Rust targets S1 (>= 4,500 postings/s on one core node) and S2 (<= 1.0 ms application CPU per posting) are not measured.
   - `scripts/run-benchmarks.sh` runs correctness integration suites, not timed benchmarks; it has no stored baseline and no regression comparison.
@@ -368,3 +370,5 @@ The 2026-12-02 release-mode suite and the allocator project were not re-run by t
   W3 mixed 2,136.93; W4 ledger 11,404.3 @16 / 11,842.1 @32 (D1-D5); W6 idle 48.45/51.52 SQL/s,
   transactions 12.61 ms, search 90.45 ms, merchant payments 2.60 ms; W8 0x500, 0 panics; W9
   393.13 j/s with 73 migrations. See `backend-rs/reports/optimization-campaign-v2/round-10/`.
+
+- 2026-12-17 — Added Fake Rails PostgreSQL load/soak harness and reference-host measurements (709 req/s / p99 85 ms at C=32; 60 s soak 563 req/s / p99 109 ms; 0 errors/invariant failures; 13 flat DB connections).

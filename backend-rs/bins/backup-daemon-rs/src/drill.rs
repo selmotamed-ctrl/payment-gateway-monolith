@@ -25,8 +25,8 @@ use crate::engine::{
     build_psql_command, BackupEngine, RecoverLogicalRequest, RecoverRequest, RecoveryTarget,
 };
 use crate::object_storage::{
-    parse_restored_objects, verify_manifest_parity, OBJECT_STORAGE_EXISTS_QUERY,
-    RESTORED_ACTIVE_REFS_QUERY,
+    parse_restored_objects, restored_active_refs_query, verify_manifest_parity,
+    OBJECT_STORAGE_EXISTS_QUERY,
 };
 use crate::pg_tools::pg_bin;
 use crate::util::stable_json;
@@ -1308,10 +1308,62 @@ impl RestoreDrillRunner {
         core_port: u16,
         audit_port: u16,
     ) -> DrillCheckResult {
+        let planes = config.backup_planes();
+        if planes.is_empty() {
+            return DrillCheckResult {
+                ok: true,
+                detail: "no object-storage backup planes configured".to_owned(),
+            };
+        }
+        let mut details = Vec::new();
+        for plane in planes {
+            let result = self
+                .object_storage_check_plane(
+                    repository,
+                    config,
+                    plane,
+                    dedicated_audit,
+                    core_port,
+                    audit_port,
+                )
+                .await;
+            if !result.ok {
+                return DrillCheckResult {
+                    ok: false,
+                    detail: format!("[{plane}] {}", result.detail),
+                };
+            }
+            details.push(format!("[{plane}] {}", result.detail));
+        }
+        DrillCheckResult {
+            ok: true,
+            detail: details.join("; "),
+        }
+    }
+
+    async fn object_storage_check_plane(
+        &self,
+        repository: &Arc<ArtifactRepository>,
+        config: &Config,
+        plane: &str,
+        dedicated_audit: bool,
+        core_port: u16,
+        audit_port: u16,
+    ) -> DrillCheckResult {
+        let plane_config = match config.object_storage_plane(plane) {
+            Ok(plane_config) => plane_config,
+            Err(error) => {
+                return DrillCheckResult {
+                    ok: false,
+                    detail: error,
+                }
+            }
+        };
+        let database = plane_config.pg_db_name.clone();
         let presence = self
             .psql(
                 OBJECT_STORAGE_EXISTS_QUERY,
-                &config.pg_primary_db_name,
+                &database,
                 "postgres_core",
                 dedicated_audit,
                 core_port,
@@ -1333,10 +1385,19 @@ impl RestoreDrillRunner {
                 detail: "the restored schema has no storage_objects table".to_owned(),
             };
         }
+        let refs_query = match restored_active_refs_query(plane) {
+            Ok(query) => query,
+            Err(error) => {
+                return DrillCheckResult {
+                    ok: false,
+                    detail: error,
+                }
+            }
+        };
         let refs = self
             .psql(
-                RESTORED_ACTIVE_REFS_QUERY,
-                &config.pg_primary_db_name,
+                &refs_query,
+                &database,
                 "postgres_core",
                 dedicated_audit,
                 core_port,
@@ -1361,7 +1422,7 @@ impl RestoreDrillRunner {
                 }
             }
         };
-        let manifest_detail = match verify_manifest_parity(repository, &restored).await {
+        let manifest_detail = match verify_manifest_parity(repository, plane, &restored).await {
             Ok(Some((true, detail))) => format!("; {detail}"),
             Ok(Some((false, detail))) => return DrillCheckResult { ok: false, detail },
             Ok(None) => {
@@ -1374,13 +1435,22 @@ impl RestoreDrillRunner {
                 }
             }
         };
+        let sample_query =
+            match crate::object_storage::sample_query(plane, config.object_storage_drill_sample) {
+                Ok(query) => query,
+                Err(error) => {
+                    return DrillCheckResult {
+                        ok: false,
+                        detail: error,
+                    }
+                }
+            };
         // Decrypt a bounded sample of the restored ACTIVE rows straight from the BACKUP
-        // repository (not the live vault) with the escrowed keyring. This is the proof that the
-        // escrow and the blob copy are usable after the production environment is gone.
+        // repository (not the live vault) with the plane's escrowed keyring.
         let sample = self
             .psql(
-                &crate::object_storage::sample_query(config.object_storage_drill_sample),
-                &config.pg_primary_db_name,
+                &sample_query,
+                &database,
                 "postgres_core",
                 dedicated_audit,
                 core_port,
@@ -1413,9 +1483,19 @@ impl RestoreDrillRunner {
         }
         let mut verified = 0usize;
         for object in &rows {
+            if object.execution_plane.trim().to_ascii_uppercase() != plane {
+                return DrillCheckResult {
+                    ok: false,
+                    detail: format!(
+                        "restored object {} records plane '{}' while drilling {plane}",
+                        object.id, object.execution_plane
+                    ),
+                };
+            }
             let key = match crate::object_storage::escrow_key_for_version(
                 repository,
                 &config.encryption_key_hex,
+                plane,
                 object.kek_key_version,
             )
             .await
@@ -1429,7 +1509,7 @@ impl RestoreDrillRunner {
                 }
             };
             let blob_key =
-                crate::object_storage::object_blob_key(&object.bucket, &object.storage_key);
+                crate::object_storage::object_blob_key(plane, &object.bucket, &object.storage_key);
             let outcome = repository
                 .get_buffer_verified(&blob_key, |bytes| {
                     crate::object_storage::decrypt_object(object, bytes, &key).map(|_| ())
@@ -1440,7 +1520,7 @@ impl RestoreDrillRunner {
                 Ok(None) => {
                     return DrillCheckResult {
                         ok: false,
-                        detail: format!("the backup repository is missing {}", object.storage_key),
+                        detail: format!("the backup repository is missing {}", blob_key),
                     }
                 }
                 Err(error) => {

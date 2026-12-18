@@ -141,6 +141,33 @@ pub const DEFAULT_RUNTIME_THREADS: usize = 2;
 /// How often the health bridge copies the worker snapshot (`/health.workers`).
 pub const HEALTH_BRIDGE_INTERVAL: Duration = Duration::from_millis(1_000);
 
+/// F6: the lifecycle family owns the durable background-job drainer. Refuse to start with the
+/// queue enabled and no drainer unless another runtime was explicitly handed the queue.
+pub fn validate_lifecycle_queue_drain(
+    lifecycle_family_enabled: bool,
+    background_jobs_enabled: bool,
+    background_jobs_drained_externally: bool,
+) -> Result<(), String> {
+    if !lifecycle_family_enabled && background_jobs_enabled && !background_jobs_drained_externally {
+        return Err(
+            "WORKER_LIFECYCLE_ENABLED is disabled while WORKER_BACKGROUND_JOBS_ENABLED is enabled; the BackgroundJobWorker cannot drain statement uploads or dispute intake. Enable the lifecycle family, set WORKER_BACKGROUND_JOBS_ENABLED=false, or set WORKER_BACKGROUND_JOBS_DRAINED_EXTERNALLY=true when another runtime drains the queue."
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+/// F6: the audit-outbox mirror must be enabled only when the dedicated audit database AND the
+/// `AuditShipperWorker` (lifecycle family) are actually registered to drain it.
+#[must_use]
+pub fn audit_shipper_should_register(
+    lifecycle_family_enabled: bool,
+    audit_shipper_worker_enabled: bool,
+    audit_pool_present: bool,
+) -> bool {
+    lifecycle_family_enabled && audit_shipper_worker_enabled && audit_pool_present
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum WorkerRuntimeError {
     #[error("worker configuration: {0}")]
@@ -393,6 +420,10 @@ pub struct WorkerSettings {
     pub audit_shipper: AuditShipperSettings,
     pub compliance: ComplianceSettings,
     pub lifecycle: LifecycleSettings,
+    /// `WORKER_LIFECYCLE_ENABLED` (parsed from [`Env`], never `std::env` directly).
+    pub lifecycle_family_enabled: bool,
+    /// `WORKER_COMPLIANCE_ENABLED` (parsed from [`Env`]).
+    pub compliance_family_enabled: bool,
     pub expiry_sweeper: ExpirySweeperConfig,
     pub poll: PollConfig,
     pub inbox: InboxConfig,
@@ -606,18 +637,6 @@ impl LifecycleSettings {
     }
 }
 
-fn env_flag(key: &str, default: bool) -> bool {
-    std::env::var(key)
-        .ok()
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(default)
-}
-
 fn config_error(key: &str, error: pg_config::ConfigError) -> WorkerRuntimeError {
     WorkerRuntimeError::Config(format!("{key}: {}", error.message))
 }
@@ -666,6 +685,8 @@ impl WorkerSettings {
     pub fn from_env(env: &Env) -> Result<Self, WorkerRuntimeError> {
         // The switch names are the TS ones where they exist and Rust-only (documented in the module
         // header) otherwise. Retention stays opt-in: it removes regulatory evidence.
+        let lifecycle_family_enabled = flag(env, "WORKER_LIFECYCLE_ENABLED", true)?;
+        let compliance_family_enabled = flag(env, "WORKER_COMPLIANCE_ENABLED", true)?;
         let flags = WorkerFlags {
             outbox: flag(env, "WORKER_OUTBOX_ENABLED", true)?,
             audit_shipper: flag(env, "WORKER_AUDIT_SHIPPER_ENABLED", true)?,
@@ -959,6 +980,8 @@ impl WorkerSettings {
             audit_shipper,
             compliance,
             lifecycle,
+            lifecycle_family_enabled,
+            compliance_family_enabled,
             expiry_sweeper,
             poll,
             inbox,
@@ -1321,6 +1344,32 @@ impl WorkerRuntimeHandle {
     }
 }
 
+/// Per-tick evaluator of a feature flag through the same evaluator the admin UI uses.
+struct FeatureFlagV2DrainPolicy {
+    key: &'static str,
+    plane: String,
+}
+
+#[async_trait]
+impl pg_workers::inbox::V2DrainPolicy for FeatureFlagV2DrainPolicy {
+    async fn v2_enabled(&self, pool: &PgPool) -> bool {
+        match crate::routes::admin_evolution::feature_flag_enabled(
+            pool,
+            self.key,
+            &self.plane,
+            None,
+        )
+        .await
+        {
+            Ok(enabled) => enabled,
+            Err(error) => {
+                warn!(%error, key = self.key, "feature flag could not be evaluated; queue stays off");
+                false
+            }
+        }
+    }
+}
+
 /// Starts the background worker runtime for `state`.
 ///
 /// Returns an empty handle (and logs it) when `WORKER_ENABLED=false`; every other refusal is an error so
@@ -1367,11 +1416,28 @@ async fn start_inner(
         );
         return Ok(WorkerRuntimeHandle::disabled());
     }
-    let audit_shipper_registered =
-        plan.is_enabled("AuditShipperWorker") && state.pools.audit.is_some();
-    // Mirror every worker/system audit row into `audit_outbox` exactly when the dedicated audit
-    // database (and therefore the shipper) exists, like `lib/audit/writeAudit.ts`.
-    pg_workers::set_system_audit_outbox_enabled(state.pools.audit.is_some());
+    let lifecycle_family_enabled = settings.lifecycle_family_enabled;
+    validate_lifecycle_queue_drain(
+        lifecycle_family_enabled,
+        state.config.background_jobs_enabled,
+        state.config.background_jobs_drained_externally,
+    )
+    .map_err(WorkerRuntimeError::Refused)?;
+    // Mirror every worker/system audit row into `audit_outbox` only when the dedicated audit
+    // database AND the registered shipper exist (the lifecycle family can be disabled).
+    let audit_shipper_registered = audit_shipper_should_register(
+        lifecycle_family_enabled,
+        plan.is_enabled("AuditShipperWorker"),
+        state.pools.audit.is_some(),
+    );
+    pg_workers::set_system_audit_outbox_enabled(audit_shipper_registered);
+    if state.pools.audit.is_some() && !audit_shipper_registered {
+        warn!(
+            lifecycle_family_enabled,
+            audit_shipper_worker_enabled = plan.is_enabled("AuditShipperWorker"),
+            "dedicated audit database configured but AuditShipperWorker is not registered; audit_outbox mirror stays disabled"
+        );
+    }
 
     // Prefer dedicated worker login pool (`pgw_worker_login`) when configured, falling back to main.
     let pool = state
@@ -1381,22 +1447,15 @@ async fn start_inner(
         .unwrap_or(&state.pools.main)
         .clone();
     let plane = state.config.execution_plane.as_str().to_owned();
-    // `async_inbound_v2` (`rules_json`, `F2.3`): the partitioned queue is drained only when the flag
-    // evaluates on for this plane. The evaluator is the same one the admin flag list uses.
-    let async_inbound_v2 = match crate::routes::admin_evolution::feature_flag_enabled(
-        &pool,
-        "async_inbound_v2",
-        &plane,
-        None,
-    )
-    .await
-    {
-        Ok(enabled) => enabled,
-        Err(error) => {
-            warn!(%error, "async_inbound_v2 flag could not be evaluated; the v2 queue stays off");
-            false
-        }
-    };
+    // `async_inbound_v2` (`rules_json`, `F2.3`): evaluated per tick by the inbox worker through
+    // this gate so a flag change takes effect without a restart (and the ingress route checks the
+    // same flag per request).
+    let v2_drain_policy: Arc<dyn pg_workers::inbox::V2DrainPolicy> =
+        Arc::new(FeatureFlagV2DrainPolicy {
+            key: "async_inbound_v2",
+            plane: plane.clone(),
+        });
+    let async_inbound_v2 = v2_drain_policy.v2_enabled(&pool).await;
     if !async_inbound_v2 {
         info!("inbound_events_v2 drain is off: the async_inbound_v2 feature flag is disabled");
     }
@@ -1475,7 +1534,6 @@ async fn start_inner(
 
     // A lifecycle worker can be switched off by its own documented key as well as by
     // `WORKER_DISABLED`; a disabled worker is not registered and not reported stale.
-    let lifecycle_family_enabled = env_flag("WORKER_LIFECYCLE_ENABLED", true);
     let merchant_webhook_enabled = lifecycle_family_enabled
         && settings.lifecycle.merchant_webhook_enabled
         && !is_disabled("MerchantWebhookWorker", &settings.disabled);
@@ -1533,7 +1591,8 @@ async fn start_inner(
                 .inbox
                 .clone()
                 .with_policy(Some(policy.clone()))
-                .with_v2_enabled(async_inbound_v2),
+                .with_v2_enabled(async_inbound_v2)
+                .with_v2_drain_policy(v2_drain_policy.clone()),
             inbound_handler,
         )));
     }
@@ -1702,7 +1761,7 @@ async fn start_inner(
     // provider, report cipher, audit signer, SMTP provider) are injected here; without an adapter a
     // worker stays idle or fails closed as documented, it never fakes a result. The two families
     // can be disabled independently.
-    if env_flag("WORKER_COMPLIANCE_ENABLED", true) {
+    if settings.compliance_family_enabled {
         let scanner = match create_kyb_scanner(
             settings.compliance.kyb_scanner_mode.as_deref(),
             settings.compliance.kyb_clamd_address.as_deref(),
@@ -2342,6 +2401,16 @@ mod tests {
     #[test]
     fn the_settings_defaults_match_the_typescript_env() {
         let settings = WorkerSettings::from_env(&Env::default()).expect("defaults");
+        assert!(settings.lifecycle_family_enabled);
+        assert!(settings.compliance_family_enabled);
+        let disabled = WorkerSettings::from_env(
+            &Env::default()
+                .with_value("WORKER_LIFECYCLE_ENABLED", "false")
+                .with_value("WORKER_COMPLIANCE_ENABLED", "0"),
+        )
+        .expect("disabled families");
+        assert!(!disabled.lifecycle_family_enabled);
+        assert!(!disabled.compliance_family_enabled);
         assert_eq!(settings.runtime_threads, DEFAULT_RUNTIME_THREADS);
         assert_eq!(settings.startup_jitter_ms, DEFAULT_STARTUP_JITTER_MS);
         assert_eq!(settings.slow_tick_warning_ms, DEFAULT_SLOW_TICK_WARNING_MS);
@@ -2563,5 +2632,45 @@ mod tests {
         assert!(config.object_blob_store.is_none());
         assert!(config.route_health_probe.is_none());
         assert!(config.object_dek_rewrapper.is_none());
+    }
+
+    #[test]
+    fn lifecycle_disabled_refuses_to_strand_the_background_queue() {
+        assert!(validate_lifecycle_queue_drain(true, true, false).is_ok());
+        assert!(validate_lifecycle_queue_drain(false, false, false).is_ok());
+        assert!(validate_lifecycle_queue_drain(false, true, true).is_ok());
+        assert!(validate_lifecycle_queue_drain(false, true, false)
+            .expect_err("stranded queue")
+            .contains("WORKER_LIFECYCLE_ENABLED"));
+    }
+
+    #[test]
+    fn audit_outbox_mirror_requires_the_registered_shipper() {
+        assert!(audit_shipper_should_register(true, true, true));
+        assert!(!audit_shipper_should_register(false, true, true));
+        assert!(!audit_shipper_should_register(true, false, true));
+        assert!(!audit_shipper_should_register(true, true, false));
+    }
+
+    #[tokio::test]
+    async fn the_v2_drain_policy_is_re_evaluated_on_each_call() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Toggle(AtomicBool);
+        #[async_trait]
+        impl pg_workers::inbox::V2DrainPolicy for Toggle {
+            async fn v2_enabled(&self, _pool: &PgPool) -> bool {
+                self.0.load(Ordering::SeqCst)
+            }
+        }
+        use pg_workers::inbox::V2DrainPolicy as _;
+        let toggle = Arc::new(Toggle(AtomicBool::new(false)));
+        // The trait is object-safe and callable with a lazy pool; verify state changes are read
+        // live rather than cached at construction.
+        let lazy = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgresql://postgres@127.0.0.1:1/unreachable")
+            .expect("lazy pool");
+        assert!(!toggle.v2_enabled(&lazy).await);
+        toggle.0.store(true, Ordering::SeqCst);
+        assert!(toggle.v2_enabled(&lazy).await);
     }
 }

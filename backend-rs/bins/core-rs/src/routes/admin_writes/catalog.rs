@@ -1734,7 +1734,8 @@ async fn clone_gateway_version_inner(
         "SELECT id, name, purpose::text AS purpose, algorithm::text AS algorithm,
                 secret_key_ref, secret_key_encoding::text AS secret_key_encoding,
                 canonicalization_mode::text AS canonicalization_mode, template_string,
-                included_fields, excluded_fields, output_encoding::text AS output_encoding
+                included_fields, excluded_fields, output_encoding::text AS output_encoding,
+                tolerance_seconds
            FROM crypto_profiles WHERE gateway_version_id = $1 ORDER BY created_at, id",
     )
     .bind(source_id)
@@ -1751,10 +1752,10 @@ async fn clone_gateway_version_inner(
             "INSERT INTO crypto_profiles (id, created_at, updated_at, gateway_version_id, name,
                                           purpose, algorithm, secret_key_ref, secret_key_encoding,
                                           canonicalization_mode, template_string, included_fields,
-                                          excluded_fields, output_encoding)
+                                          excluded_fields, output_encoding, tolerance_seconds)
              VALUES ($1, now(), now(), $2, $3, $4::\"CryptoPurpose\", $5::\"CryptoAlgorithm\",
                      $6, $7::\"SecretKeyEncoding\", $8::\"CanonicalizationMode\", $9, $10, $11,
-                     $12::\"OutputEncoding\")",
+                     $12::\"OutputEncoding\", $13)",
         )
         .bind(new_profile_id)
         .bind(new_id)
@@ -1806,6 +1807,11 @@ async fn clone_gateway_version_inner(
         .bind(
             profile
                 .try_get::<String, _>("output_encoding")
+                .map_err(|_| ApiError::server_error())?,
+        )
+        .bind(
+            profile
+                .try_get::<i32, _>("tolerance_seconds")
                 .map_err(|_| ApiError::server_error())?,
         )
         .execute(&mut *tx)
@@ -2594,7 +2600,28 @@ async fn put_auth_inner(
         ],
     )?;
     let auth_apply = req_enum(map, "authApply", &["HEADER", "QUERY", "BODY"])?;
-    let refresh = opt_record(map, "refreshConfigJson", 64)?.map(Value::Object);
+    let incoming = opt_record(map, "refreshConfigJson", 64)?;
+    // Merge with the stored document so fields the UI does not display (or a partial API
+    // update) are never dropped.
+    let existing_raw: Option<Value> = sqlx::query_scalar(
+        "SELECT refresh_config_json FROM gateway_auth
+          WHERE gateway_version_id = $1 AND env = $2",
+    )
+    .bind(vid)
+    .bind(env.as_str())
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(db)?;
+    let mut merged = existing_raw
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    if let Some(record) = incoming {
+        for (key, value) in record {
+            merged.insert(key, value);
+        }
+    }
+    canonicalize_auth_config(&mut merged, method.as_str());
+    let refresh = Some(Value::Object(merged));
     let row = sqlx::query(
         "INSERT INTO gateway_auth (id, created_at, updated_at, gateway_version_id, env, method,
                                    auth_apply, refresh_config_json)
@@ -2619,6 +2646,64 @@ async fn put_auth_inner(
         "id": row.try_get::<Uuid, _>("id").map_err(|_| ApiError::server_error())?.to_string(),
         "method": row.try_get::<String, _>("method").map_err(|_| ApiError::server_error())?,
     })))
+}
+
+/// Keep the raw provider auth config lossless while maintaining both the snake_case keys
+/// `pg-egress` reads (`header_name`, `token_endpoint`, `refresh_url`, `signature_header`, …) and
+/// the camelCase aliases the admin wizard uses.
+fn canonicalize_auth_config(map: &mut Map<String, Value>, method: &str) {
+    let non_empty_string = |map: &Map<String, Value>, key: &str| {
+        map.get(key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    for (snake, camel) in [
+        ("header_name", "headerName"),
+        ("query_name", "queryName"),
+        ("body_name", "bodyName"),
+        ("token_endpoint", "tokenEndpoint"),
+        ("refresh_url", "refreshUrl"),
+        ("refresh_period_ms", "refreshPeriodMs"),
+        ("signature_header", "signatureHeader"),
+        ("timestamp_header", "timestampHeader"),
+        ("signature_algorithm", "signatureAlgorithm"),
+    ] {
+        if !map.contains_key(snake) {
+            if let Some(value) = map.get(camel).cloned() {
+                if !value.is_null() && value.as_str() != Some("") {
+                    map.insert(snake.to_owned(), value);
+                }
+            }
+        }
+        if !map.contains_key(camel) {
+            if let Some(value) = map.get(snake).cloned() {
+                if !value.is_null() && value.as_str() != Some("") {
+                    map.insert(camel.to_owned(), value);
+                }
+            }
+        }
+    }
+    let token_source = non_empty_string(map, "tokenUrl")
+        .or_else(|| non_empty_string(map, "tokenEndpoint"))
+        .or_else(|| non_empty_string(map, "token_endpoint"))
+        .or_else(|| non_empty_string(map, "refreshUrl"))
+        .or_else(|| non_empty_string(map, "refresh_url"));
+    if let Some(token) = token_source {
+        map.entry("tokenUrl".to_owned())
+            .or_insert_with(|| Value::String(token.clone()));
+        if matches!(
+            method,
+            "TOKEN_ENDPOINT" | "OAUTH2_CLIENT_CREDENTIALS" | "REFRESH_TOKEN"
+        ) {
+            map.entry("token_endpoint".to_owned())
+                .or_insert_with(|| Value::String(token.clone()));
+        }
+        if matches!(method, "REFRESH_TOKEN" | "OAUTH2_CLIENT_CREDENTIALS") {
+            map.entry("refresh_url".to_owned())
+                .or_insert_with(|| Value::String(token));
+        }
+    }
 }
 
 json_handler!(create_gateway, create_gateway_inner);
@@ -2786,62 +2871,158 @@ async fn put_crypto_profiles_inner(
             "Array must contain at least one item",
         ));
     }
-    // Validate every profile before the existing rows are removed: an invalid
-    // value must never empty the version.
+    // Validate every profile before anything is written: an invalid value must never
+    // partially update the version.
     let mut parsed = Vec::with_capacity(profiles.len());
     for profile in &profiles {
-        parsed.push(json!({
-            "name": req_str(profile, "name", 1, 64)?,
-            "purpose": req_enum(profile, "purpose", &["OUTBOUND_SIGN", "INBOUND_VERIFY"])?,
-            "algorithm": req_enum(profile, "algorithm", &["HMAC_SHA256", "HMAC_SHA512", "RSA_SHA256", "SHA256"])?,
-            "secretKeyRef": opt_str(profile, "secretKeyRef", 0, 120)?,
-            "secretKeyEncoding": opt_enum(profile, "secretKeyEncoding", &["UTF8", "HEX", "BASE64"])?.unwrap_or_else(|| "UTF8".to_owned()),
-            "canonicalizationMode": req_enum(profile, "canonicalizationMode", &[
-                "SORTED_KEY_VALUE_AMP", "SORTED_VALUES_HASH", "TEMPLATE_STRING", "JSON_CANONICAL",
-                "RAW_BODY", "TIMESTAMP_DOT_RAW_BODY",
-            ])?,
-            "templateString": opt_str(profile, "templateString", 0, 1000)?,
-            "includedFields": string_list_or_empty(profile, "includedFields", 64, 100)?,
-            "excludedFields": string_list_or_empty(profile, "excludedFields", 64, 100)?,
-            "outputEncoding": opt_enum(profile, "outputEncoding", &["HEX_LOWER", "HEX_UPPER", "BASE64"])?.unwrap_or_else(|| "HEX_LOWER".to_owned()),
-        }));
+        let id = match opt_str(profile, "id", 1, 64)? {
+            Some(raw) => Some(Uuid::parse_str(&raw).map_err(|_| {
+                invalid(&["profiles", "id"], "invalid_format", "id must be a UUID")
+            })?),
+            None => None,
+        };
+        let tolerance_seconds = if profile.contains_key("toleranceSeconds") {
+            int_or(profile, "toleranceSeconds", 0, 86_400, 300)?
+        } else if profile.contains_key("tolerance_seconds") {
+            int_or(profile, "tolerance_seconds", 0, 86_400, 300)?
+        } else {
+            300
+        };
+        parsed.push((
+            id,
+            json!({
+                "name": req_str(profile, "name", 1, 64)?,
+                "purpose": req_enum(profile, "purpose", &["OUTBOUND_SIGN", "INBOUND_VERIFY"])?,
+                "algorithm": req_enum(profile, "algorithm", &["HMAC_SHA256", "HMAC_SHA512", "RSA_SHA256", "SHA256"])?,
+                "secretKeyRef": opt_str(profile, "secretKeyRef", 0, 120)?,
+                "secretKeyEncoding": opt_enum(profile, "secretKeyEncoding", &["UTF8", "HEX", "BASE64"])?.unwrap_or_else(|| "UTF8".to_owned()),
+                "canonicalizationMode": req_enum(profile, "canonicalizationMode", &[
+                    "SORTED_KEY_VALUE_AMP", "SORTED_VALUES_HASH", "TEMPLATE_STRING", "JSON_CANONICAL",
+                    "RAW_BODY", "TIMESTAMP_DOT_RAW_BODY",
+                ])?,
+                "templateString": opt_str(profile, "templateString", 0, 1000)?,
+                "includedFields": string_list_or_empty(profile, "includedFields", 64, 100)?,
+                "excludedFields": string_list_or_empty(profile, "excludedFields", 64, 100)?,
+                "outputEncoding": opt_enum(profile, "outputEncoding", &["HEX_LOWER", "HEX_UPPER", "BASE64"])?.unwrap_or_else(|| "HEX_LOWER".to_owned()),
+                "toleranceSeconds": tolerance_seconds,
+            }),
+        ));
     }
-    sqlx::query("DELETE FROM crypto_profiles WHERE gateway_version_id = $1")
-        .bind(vid)
-        .execute(&state.pools.main)
-        .await
-        .map_err(db)?;
+    let existing_rows =
+        sqlx::query("SELECT id, name FROM crypto_profiles WHERE gateway_version_id = $1")
+            .bind(vid)
+            .fetch_all(&state.pools.main)
+            .await
+            .map_err(db)?;
+    let existing_ids: Vec<Uuid> = existing_rows
+        .iter()
+        .filter_map(|row| row.try_get::<Uuid, _>("id").ok())
+        .collect();
+    let mut used: Vec<Uuid> = Vec::new();
     let mut created = Vec::with_capacity(parsed.len());
-    for profile in &parsed {
-        let id = pg_types::new_v7();
-        sqlx::query(
-            "INSERT INTO crypto_profiles (id, created_at, updated_at, gateway_version_id, name,
-                                          purpose, algorithm, secret_key_ref, secret_key_encoding,
-                                          canonicalization_mode, template_string, included_fields,
-                                          excluded_fields, output_encoding)
-             VALUES ($1, now(), now(), $2, $3, $4::\"CryptoPurpose\", $5::\"CryptoAlgorithm\",
-                     $6, $7::\"SecretKeyEncoding\", $8::\"CanonicalizationMode\", $9, $10, $11,
-                     $12::\"OutputEncoding\")",
-        )
-        .bind(id)
-        .bind(vid)
-        .bind(profile["name"].as_str().unwrap_or_default())
-        .bind(profile["purpose"].as_str().unwrap_or_default())
-        .bind(profile["algorithm"].as_str().unwrap_or_default())
-        .bind(profile["secretKeyRef"].as_str())
-        .bind(profile["secretKeyEncoding"].as_str().unwrap_or("UTF8"))
-        .bind(profile["canonicalizationMode"].as_str().unwrap_or_default())
-        .bind(profile["templateString"].as_str())
-        .bind(profile["includedFields"].clone())
-        .bind(profile["excludedFields"].clone())
-        .bind(profile["outputEncoding"].as_str().unwrap_or("HEX_LOWER"))
-        .execute(&state.pools.main)
-        .await
-        .map_err(db)?;
+    for (requested_id, profile) in &parsed {
+        let id = match requested_id {
+            Some(id) => {
+                if !existing_ids.contains(id) {
+                    return Err(invalid(
+                        &["profiles", "id"],
+                        "invalid_value",
+                        "The crypto profile does not belong to this gateway version",
+                    ));
+                }
+                *id
+            }
+            None => {
+                let name = profile["name"].as_str().unwrap_or_default();
+                existing_rows
+                    .iter()
+                    .find(|row| {
+                        row.try_get::<String, _>("name")
+                            .map(|existing| existing == name)
+                            .unwrap_or(false)
+                    })
+                    .and_then(|row| row.try_get::<Uuid, _>("id").ok())
+                    .unwrap_or_else(pg_types::new_v7)
+            }
+        };
+        if existing_ids.contains(&id) {
+            sqlx::query(
+                "UPDATE crypto_profiles SET updated_at = now(), name = $3,
+                        purpose = $4::\"CryptoPurpose\", algorithm = $5::\"CryptoAlgorithm\",
+                        secret_key_ref = $6, secret_key_encoding = $7::\"SecretKeyEncoding\",
+                        canonicalization_mode = $8::\"CanonicalizationMode\", template_string = $9,
+                        included_fields = $10, excluded_fields = $11,
+                        output_encoding = $12::\"OutputEncoding\", tolerance_seconds = $13
+                  WHERE id = $1 AND gateway_version_id = $2",
+            )
+            .bind(id)
+            .bind(vid)
+            .bind(profile["name"].as_str().unwrap_or_default())
+            .bind(profile["purpose"].as_str().unwrap_or_default())
+            .bind(profile["algorithm"].as_str().unwrap_or_default())
+            .bind(profile["secretKeyRef"].as_str())
+            .bind(profile["secretKeyEncoding"].as_str().unwrap_or("UTF8"))
+            .bind(profile["canonicalizationMode"].as_str().unwrap_or_default())
+            .bind(profile["templateString"].as_str())
+            .bind(profile["includedFields"].clone())
+            .bind(profile["excludedFields"].clone())
+            .bind(profile["outputEncoding"].as_str().unwrap_or("HEX_LOWER"))
+            .bind(
+                profile["toleranceSeconds"]
+                    .as_i64()
+                    .and_then(|value| i32::try_from(value).ok())
+                    .unwrap_or(300),
+            )
+            .execute(&state.pools.main)
+            .await
+            .map_err(db)?;
+        } else {
+            sqlx::query(
+                "INSERT INTO crypto_profiles (id, created_at, updated_at, gateway_version_id, name,
+                                              purpose, algorithm, secret_key_ref, secret_key_encoding,
+                                              canonicalization_mode, template_string, included_fields,
+                                              excluded_fields, output_encoding, tolerance_seconds)
+                 VALUES ($1, now(), now(), $2, $3, $4::\"CryptoPurpose\", $5::\"CryptoAlgorithm\",
+                         $6, $7::\"SecretKeyEncoding\", $8::\"CanonicalizationMode\", $9, $10, $11,
+                         $12::\"OutputEncoding\", $13)",
+            )
+            .bind(id)
+            .bind(vid)
+            .bind(profile["name"].as_str().unwrap_or_default())
+            .bind(profile["purpose"].as_str().unwrap_or_default())
+            .bind(profile["algorithm"].as_str().unwrap_or_default())
+            .bind(profile["secretKeyRef"].as_str())
+            .bind(profile["secretKeyEncoding"].as_str().unwrap_or("UTF8"))
+            .bind(profile["canonicalizationMode"].as_str().unwrap_or_default())
+            .bind(profile["templateString"].as_str())
+            .bind(profile["includedFields"].clone())
+            .bind(profile["excludedFields"].clone())
+            .bind(profile["outputEncoding"].as_str().unwrap_or("HEX_LOWER"))
+            .bind(
+                profile["toleranceSeconds"]
+                    .as_i64()
+                    .and_then(|value| i32::try_from(value).ok())
+                    .unwrap_or(300),
+            )
+            .execute(&state.pools.main)
+            .await
+            .map_err(db)?;
+        }
+        used.push(id);
         created.push(json!({
             "id": id.to_string(),
             "name": profile["name"].clone(),
         }));
+    }
+    for id in existing_ids {
+        if !used.contains(&id) {
+            sqlx::query("DELETE FROM crypto_profiles WHERE id = $1 AND gateway_version_id = $2")
+                .bind(id)
+                .bind(vid)
+                .execute(&state.pools.main)
+                .await
+                .map_err(db)?;
+        }
     }
     Ok(common::json_ok(&json!({ "profiles": created })))
 }
@@ -2851,6 +3032,7 @@ json_handler!(put_crypto_profiles, put_crypto_profiles_inner);
 // ---- flows -----------------------------------------------------------------
 
 struct FlowParameterInput {
+    id: Option<String>,
     place: String,
     key: String,
     source: String,
@@ -2861,6 +3043,7 @@ struct FlowParameterInput {
 }
 
 struct FlowOutputInput {
+    id: Option<String>,
     name: String,
     selector: Option<String>,
     transforms: Vec<TransformPipe>,
@@ -2869,20 +3052,24 @@ struct FlowOutputInput {
 }
 
 struct FlowStepInput {
+    id: Option<String>,
     step_type: String,
     method: Option<String>,
     url_template: Option<String>,
     content_type: Option<String>,
+    xml_template: Option<String>,
+    success_check: Option<Value>,
     side_effect: String,
     retry_policy: String,
     point_of_no_return: bool,
-    idempotency_config: Value,
+    idempotency_config: Option<Value>,
     timeout_ms: Option<i32>,
-    parameters: Vec<FlowParameterInput>,
-    outputs: Vec<FlowOutputInput>,
+    parameters: Option<Vec<FlowParameterInput>>,
+    outputs: Option<Vec<FlowOutputInput>>,
 }
 
 struct FlowInput {
+    id: Option<String>,
     rail_id: Option<String>,
     sub_mode: Option<String>,
     phase: String,
@@ -2974,6 +3161,7 @@ fn parse_flows_body(body: &Value) -> Result<Vec<FlowInput>, ApiError> {
                 "SETTLEMENT_FETCH",
             ],
         )?;
+        let id = opt_str(flow, "id", 1, 64)?;
         let rail_id = opt_str(flow, "railId", 1, 64)?;
         let sub_mode = opt_str(flow, "subMode", 0, 64)?;
         let mut steps = Vec::new();
@@ -2986,18 +3174,28 @@ fn parse_flows_body(body: &Value) -> Result<Vec<FlowInput>, ApiError> {
                     &["HTTP", "COMPUTE", "RENDER", "WAIT", "ASSERT", "BRANCH"],
                 )?;
                 let idempotency_config = match step.get("idempotencyConfig") {
-                    None => json!({ "mode": "NONE" }),
-                    Some(value) => {
-                        let record = value.as_object().ok_or_else(|| {
-                            invalid(
-                                &[step_prefix.as_str(), "idempotencyConfig"],
-                                "invalid_type",
-                                "Invalid input: expected object",
-                            )
-                        })?;
-                        Value::Object(record.clone())
-                    }
+                    None => None,
+                    Some(value) if value.is_null() => None,
+                    Some(value) => match value.as_object() {
+                        Some(record) => Some(Value::Object(record.clone())),
+                        None => {
+                            if let Some(mode) = value.as_str() {
+                                if mode.is_empty() {
+                                    None
+                                } else {
+                                    Some(json!({ "mode": mode }))
+                                }
+                            } else {
+                                return Err(invalid(
+                                    &[step_prefix.as_str(), "idempotencyConfig"],
+                                    "invalid_type",
+                                    "Invalid input: expected object",
+                                ));
+                            }
+                        }
+                    },
                 };
+                let parameter_rows_present = step.get("parameters").is_some();
                 let mut parameters = Vec::new();
                 if let Some(parameter_rows) = opt_object_array(step, "parameters", 50)? {
                     for (parameter_index, parameter) in parameter_rows.iter().enumerate() {
@@ -3006,6 +3204,7 @@ fn parse_flows_body(body: &Value) -> Result<Vec<FlowInput>, ApiError> {
                         no_unknown(
                             parameter,
                             &[
+                                "id",
                                 "place",
                                 "key",
                                 "source",
@@ -3017,6 +3216,7 @@ fn parse_flows_body(body: &Value) -> Result<Vec<FlowInput>, ApiError> {
                             &[parameter_prefix.as_str()],
                         )?;
                         parameters.push(FlowParameterInput {
+                            id: opt_str(parameter, "id", 1, 64)?,
                             place: req_enum(
                                 parameter,
                                 "place",
@@ -3061,16 +3261,25 @@ fn parse_flows_body(body: &Value) -> Result<Vec<FlowInput>, ApiError> {
                         });
                     }
                 }
+                let output_rows_present = step.get("outputs").is_some();
                 let mut outputs = Vec::new();
                 if let Some(output_rows) = opt_object_array(step, "outputs", 50)? {
                     for (output_index, output) in output_rows.iter().enumerate() {
                         let output_prefix = format!("{step_prefix}.outputs[{output_index}]");
                         no_unknown(
                             output,
-                            &["name", "selector", "transforms", "storeAs", "required"],
+                            &[
+                                "id",
+                                "name",
+                                "selector",
+                                "transforms",
+                                "storeAs",
+                                "required",
+                            ],
                             &[output_prefix.as_str()],
                         )?;
                         outputs.push(FlowOutputInput {
+                            id: opt_str(output, "id", 1, 64)?,
                             name: req_str(output, "name", 1, 64)?,
                             selector: opt_str(output, "selector", 0, 200)?,
                             transforms: parse_transforms(
@@ -3093,11 +3302,20 @@ fn parse_flows_body(body: &Value) -> Result<Vec<FlowInput>, ApiError> {
                         });
                     }
                 }
+                let success_check = step
+                    .get("successCheck")
+                    .or_else(|| step.get("success_check"))
+                    .or_else(|| step.get("assert"))
+                    .filter(|value| !value.is_null())
+                    .cloned();
                 steps.push(FlowStepInput {
+                    id: opt_str(step, "id", 1, 64)?,
                     step_type,
                     method: opt_str(step, "method", 0, 10)?,
                     url_template: opt_str(step, "urlTemplate", 0, 1000)?,
                     content_type: opt_str(step, "contentType", 0, 80)?,
+                    xml_template: opt_str(step, "xmlTemplate", 0, 200_000)?,
+                    success_check,
                     side_effect: req_enum(
                         step,
                         "sideEffect",
@@ -3112,12 +3330,13 @@ fn parse_flows_body(body: &Value) -> Result<Vec<FlowInput>, ApiError> {
                     idempotency_config,
                     timeout_ms: opt_int(step, "timeoutMs", 1_000, 120_000)?
                         .map(|value| i32::try_from(value).unwrap_or(15_000)),
-                    parameters,
-                    outputs,
+                    parameters: parameter_rows_present.then_some(parameters),
+                    outputs: output_rows_present.then_some(outputs),
                 });
             }
         }
         result.push(FlowInput {
+            id,
             rail_id,
             sub_mode,
             phase,
@@ -3163,23 +3382,27 @@ fn validate_flow_transforms(flows: &[FlowInput]) -> Result<(), ApiError> {
     let mut usages = Vec::new();
     for (flow_index, flow) in flows.iter().enumerate() {
         for (step_index, step) in flow.steps.iter().enumerate() {
-            for (parameter_index, parameter) in step.parameters.iter().enumerate() {
-                usages.push(TransformUsage {
-                    path: format!(
-                        "flows[{flow_index}].steps[{step_index}].parameters[{parameter_index}].transforms"
-                    ),
-                    pipes: parameter.transforms.clone(),
-                    store_as: None,
-                });
+            if let Some(parameters) = &step.parameters {
+                for (parameter_index, parameter) in parameters.iter().enumerate() {
+                    usages.push(TransformUsage {
+                        path: format!(
+                            "flows[{flow_index}].steps[{step_index}].parameters[{parameter_index}].transforms"
+                        ),
+                        pipes: parameter.transforms.clone(),
+                        store_as: None,
+                    });
+                }
             }
-            for (output_index, output) in step.outputs.iter().enumerate() {
-                usages.push(TransformUsage {
-                    path: format!(
-                        "flows[{flow_index}].steps[{step_index}].outputs[{output_index}].transforms"
-                    ),
-                    pipes: output.transforms.clone(),
-                    store_as: Some(output.store_as.clone()),
-                });
+            if let Some(outputs) = &step.outputs {
+                for (output_index, output) in outputs.iter().enumerate() {
+                    usages.push(TransformUsage {
+                        path: format!(
+                            "flows[{flow_index}].steps[{step_index}].outputs[{output_index}].transforms"
+                        ),
+                        pipes: output.transforms.clone(),
+                        store_as: Some(output.store_as.clone()),
+                    });
+                }
             }
         }
     }
@@ -3217,97 +3440,331 @@ async fn put_flows_inner(
     let body = read_json_body(request, payload).await?;
     let flows = parse_flows_body(&body)?;
     validate_flow_transforms(&flows)?;
-    sqlx::query("DELETE FROM flows WHERE gateway_version_id = $1")
-        .bind(vid)
-        .execute(&state.pools.main)
-        .await
-        .map_err(db)?;
+    let existing_flows = sqlx::query(
+        "SELECT id, phase::text AS phase FROM flows
+          WHERE gateway_version_id = $1
+          ORDER BY created_at ASC, id ASC",
+    )
+    .bind(vid)
+    .fetch_all(&state.pools.main)
+    .await
+    .map_err(db)?;
+    let existing_flow_ids: Vec<Uuid> = existing_flows
+        .iter()
+        .filter_map(|row| row.try_get::<Uuid, _>("id").ok())
+        .collect();
+    let mut used_flow_ids: Vec<Uuid> = Vec::new();
     let mut created = Vec::with_capacity(flows.len());
     for flow in &flows {
-        let flow_id = pg_types::new_v7();
-        let row = sqlx::query(
-            "INSERT INTO flows (id, created_at, updated_at, gateway_version_id, rail_id, sub_mode, phase)
-             VALUES ($1, now(), now(), $2, $3::uuid, $4, $5::\"FlowPhase\")
-             RETURNING id, phase::text AS phase",
-        )
-        .bind(flow_id)
-        .bind(vid)
-        .bind(flow.rail_id.as_deref())
-        .bind(flow.sub_mode.as_deref())
-        .bind(flow.phase.as_str())
-        .fetch_one(&state.pools.main)
-        .await
-        .map_err(db)?;
-        for (index, step) in flow.steps.iter().enumerate() {
-            let step_id = pg_types::new_v7();
+        let requested_id = flow.id.as_deref().and_then(|raw| Uuid::parse_str(raw).ok());
+        let flow_id = match requested_id {
+            Some(id) if existing_flow_ids.contains(&id) => id,
+            Some(_) => pg_types::new_v7(),
+            None => existing_flows
+                .iter()
+                .find(|row| {
+                    !used_flow_ids.contains(&row.try_get::<Uuid, _>("id").unwrap_or_default())
+                        && row
+                            .try_get::<String, _>("phase")
+                            .map(|phase| phase == flow.phase)
+                            .unwrap_or(false)
+                })
+                .and_then(|row| row.try_get::<Uuid, _>("id").ok())
+                .unwrap_or_else(pg_types::new_v7),
+        };
+        let exists = existing_flow_ids.contains(&flow_id);
+        if exists {
             sqlx::query(
-                "INSERT INTO flow_steps (id, created_at, updated_at, flow_id, order_index, type,
-                                         method, url_template, content_type, side_effect,
-                                         retry_policy, point_of_no_return, idempotency_config,
-                                         timeout_ms)
-                 VALUES ($1, now(), now(), $2, $3, $4::\"FlowStepType\", $5, $6,
-                         $7::\"ContentType\", $8::\"SideEffect\", $9::\"RetryPolicy\", $10, $11, $12)",
+                "UPDATE flows SET updated_at = now(), rail_id = $3::uuid, sub_mode = $4,
+                        phase = $5::\"FlowPhase\"
+                  WHERE id = $1 AND gateway_version_id = $2",
             )
-            .bind(step_id)
             .bind(flow_id)
-            .bind(i32::try_from(index).unwrap_or(0))
-            .bind(step.step_type.as_str())
-            .bind(step.method.as_deref())
-            .bind(step.url_template.as_deref())
-            .bind(content_type_enum(step.content_type.as_deref()))
-            .bind(step.side_effect.as_str())
-            .bind(step.retry_policy.as_str())
-            .bind(step.point_of_no_return)
-            .bind(step.idempotency_config.clone())
-            .bind(step.timeout_ms)
+            .bind(vid)
+            .bind(flow.rail_id.as_deref())
+            .bind(flow.sub_mode.as_deref())
+            .bind(flow.phase.as_str())
             .execute(&state.pools.main)
             .await
             .map_err(db)?;
-            for parameter in &step.parameters {
-                let transforms = transforms_json(&parameter.transforms);
+        } else {
+            sqlx::query(
+                "INSERT INTO flows (id, created_at, updated_at, gateway_version_id, rail_id, sub_mode, phase)
+                 VALUES ($1, now(), now(), $2, $3::uuid, $4, $5::\"FlowPhase\")",
+            )
+            .bind(flow_id)
+            .bind(vid)
+            .bind(flow.rail_id.as_deref())
+            .bind(flow.sub_mode.as_deref())
+            .bind(flow.phase.as_str())
+            .execute(&state.pools.main)
+            .await
+            .map_err(db)?;
+        }
+        used_flow_ids.push(flow_id);
+        let existing_steps = sqlx::query(
+            "SELECT id FROM flow_steps WHERE flow_id = $1 ORDER BY order_index ASC, id ASC",
+        )
+        .bind(flow_id)
+        .fetch_all(&state.pools.main)
+        .await
+        .map_err(db)?;
+        let existing_step_ids: Vec<Uuid> = existing_steps
+            .iter()
+            .filter_map(|row| row.try_get::<Uuid, _>("id").ok())
+            .collect();
+        let mut used_step_ids: Vec<Uuid> = Vec::new();
+        for (index, step) in flow.steps.iter().enumerate() {
+            let requested_step = step.id.as_deref().and_then(|raw| Uuid::parse_str(raw).ok());
+            let step_id = match requested_step {
+                Some(id) if existing_step_ids.contains(&id) => id,
+                Some(_) => pg_types::new_v7(),
+                None => existing_step_ids
+                    .get(index)
+                    .copied()
+                    .filter(|id| !used_step_ids.contains(id))
+                    .unwrap_or_else(pg_types::new_v7),
+            };
+            let step_exists = existing_step_ids.contains(&step_id);
+            let order_index = i32::try_from(index).unwrap_or(0);
+            let content_type = content_type_enum(step.content_type.as_deref());
+            if step_exists {
                 sqlx::query(
-                    "INSERT INTO step_parameters (id, created_at, updated_at, step_id, place, key,
-                                                  source, selector, constant_value,
-                                                  crypto_profile_id, transforms)
-                     VALUES ($1, now(), now(), $2, $3::\"StepParameterPlace\", $4,
-                             $5::\"StepParameterSource\", $6, $7, $8::uuid, $9)",
+                    "UPDATE flow_steps SET updated_at = now(), order_index = $2,
+                            type = $3::\"FlowStepType\", method = $4, url_template = $5,
+                            content_type = $6::\"ContentType\", xml_template = $7,
+                            timeout_ms = $8,
+                            success_check = CASE WHEN $9::boolean THEN $10 ELSE success_check END,
+                            side_effect = $11::\"SideEffect\", retry_policy = $12::\"RetryPolicy\",
+                            point_of_no_return = $13,
+                            idempotency_config = CASE WHEN $14::boolean THEN $15 ELSE idempotency_config END
+                      WHERE id = $1 AND flow_id = $16",
                 )
-                .bind(pg_types::new_v7())
                 .bind(step_id)
-                .bind(parameter.place.as_str())
-                .bind(parameter.key.as_str())
-                .bind(parameter.source.as_str())
-                .bind(parameter.selector.as_deref())
-                .bind(parameter.constant_value.as_deref())
-                .bind(parameter.crypto_profile_id.as_deref())
-                .bind(transforms)
+                .bind(order_index)
+                .bind(step.step_type.as_str())
+                .bind(step.method.as_deref())
+                .bind(step.url_template.as_deref())
+                .bind(content_type)
+                .bind(step.xml_template.as_deref())
+                .bind(step.timeout_ms)
+                .bind(step.success_check.is_some())
+                .bind(step.success_check.clone())
+                .bind(step.side_effect.as_str())
+                .bind(step.retry_policy.as_str())
+                .bind(step.point_of_no_return)
+                .bind(step.idempotency_config.is_some())
+                .bind(step.idempotency_config.clone())
+                .bind(flow_id)
+                .execute(&state.pools.main)
+                .await
+                .map_err(db)?;
+            } else {
+                sqlx::query(
+                    "INSERT INTO flow_steps (id, created_at, updated_at, flow_id, order_index, type,
+                                             method, url_template, content_type, xml_template,
+                                             timeout_ms, success_check, side_effect, retry_policy,
+                                             point_of_no_return, idempotency_config)
+                     VALUES ($1, now(), now(), $2, $3, $4::\"FlowStepType\", $5, $6,
+                             $7::\"ContentType\", $8, $9, $10, $11::\"SideEffect\",
+                             $12::\"RetryPolicy\", $13, $14)",
+                )
+                .bind(step_id)
+                .bind(flow_id)
+                .bind(order_index)
+                .bind(step.step_type.as_str())
+                .bind(step.method.as_deref())
+                .bind(step.url_template.as_deref())
+                .bind(content_type)
+                .bind(step.xml_template.as_deref())
+                .bind(step.timeout_ms)
+                .bind(step.success_check.clone())
+                .bind(step.side_effect.as_str())
+                .bind(step.retry_policy.as_str())
+                .bind(step.point_of_no_return)
+                .bind(
+                    step.idempotency_config
+                        .clone()
+                        .unwrap_or_else(|| json!({ "mode": "NONE" })),
+                )
                 .execute(&state.pools.main)
                 .await
                 .map_err(db)?;
             }
-            for output in &step.outputs {
-                let transforms = transforms_json(&output.transforms);
-                sqlx::query(
-                    "INSERT INTO step_outputs (id, created_at, updated_at, step_id, name, selector,
-                                               transforms, store_as, required)
-                     VALUES ($1, now(), now(), $2, $3, $4, $5, $6::\"StepOutputStoreAs\", $7)",
-                )
-                .bind(pg_types::new_v7())
-                .bind(step_id)
-                .bind(output.name.as_str())
-                .bind(output.selector.as_deref())
-                .bind(transforms)
-                .bind(output.store_as.as_str())
-                .bind(output.required)
-                .execute(&state.pools.main)
-                .await
-                .map_err(db)?;
+            used_step_ids.push(step_id);
+            if let Some(parameters) = &step.parameters {
+                let existing_rows =
+                    sqlx::query("SELECT id FROM step_parameters WHERE step_id = $1")
+                        .bind(step_id)
+                        .fetch_all(&state.pools.main)
+                        .await
+                        .map_err(db)?;
+                let existing_ids: Vec<Uuid> = existing_rows
+                    .iter()
+                    .filter_map(|row| row.try_get::<Uuid, _>("id").ok())
+                    .collect();
+                let mut used_ids: Vec<Uuid> = Vec::new();
+                for parameter in parameters {
+                    let requested = parameter
+                        .id
+                        .as_deref()
+                        .and_then(|raw| Uuid::parse_str(raw).ok());
+                    let id = match requested {
+                        Some(id) if existing_ids.contains(&id) => id,
+                        Some(_) => pg_types::new_v7(),
+                        None => pg_types::new_v7(),
+                    };
+                    let transforms = transforms_json(&parameter.transforms);
+                    if existing_ids.contains(&id) {
+                        sqlx::query(
+                            "UPDATE step_parameters SET updated_at = now(),
+                                    place = $2::\"StepParameterPlace\", key = $3,
+                                    source = $4::\"StepParameterSource\", selector = $5,
+                                    constant_value = $6, crypto_profile_id = $7::uuid,
+                                    transforms = $8
+                              WHERE id = $1 AND step_id = $9",
+                        )
+                        .bind(id)
+                        .bind(parameter.place.as_str())
+                        .bind(parameter.key.as_str())
+                        .bind(parameter.source.as_str())
+                        .bind(parameter.selector.as_deref())
+                        .bind(parameter.constant_value.as_deref())
+                        .bind(parameter.crypto_profile_id.as_deref())
+                        .bind(transforms)
+                        .bind(step_id)
+                        .execute(&state.pools.main)
+                        .await
+                        .map_err(db)?;
+                    } else {
+                        sqlx::query(
+                            "INSERT INTO step_parameters (id, created_at, updated_at, step_id, place, key,
+                                                          source, selector, constant_value,
+                                                          crypto_profile_id, transforms)
+                             VALUES ($1, now(), now(), $2, $3::\"StepParameterPlace\", $4,
+                                     $5::\"StepParameterSource\", $6, $7, $8::uuid, $9)",
+                        )
+                        .bind(id)
+                        .bind(step_id)
+                        .bind(parameter.place.as_str())
+                        .bind(parameter.key.as_str())
+                        .bind(parameter.source.as_str())
+                        .bind(parameter.selector.as_deref())
+                        .bind(parameter.constant_value.as_deref())
+                        .bind(parameter.crypto_profile_id.as_deref())
+                        .bind(transforms)
+                        .execute(&state.pools.main)
+                        .await
+                        .map_err(db)?;
+                    }
+                    used_ids.push(id);
+                }
+                for id in existing_ids {
+                    if !used_ids.contains(&id) {
+                        sqlx::query("DELETE FROM step_parameters WHERE id = $1 AND step_id = $2")
+                            .bind(id)
+                            .bind(step_id)
+                            .execute(&state.pools.main)
+                            .await
+                            .map_err(db)?;
+                    }
+                }
+            }
+            if let Some(outputs) = &step.outputs {
+                let existing_rows = sqlx::query("SELECT id FROM step_outputs WHERE step_id = $1")
+                    .bind(step_id)
+                    .fetch_all(&state.pools.main)
+                    .await
+                    .map_err(db)?;
+                let existing_ids: Vec<Uuid> = existing_rows
+                    .iter()
+                    .filter_map(|row| row.try_get::<Uuid, _>("id").ok())
+                    .collect();
+                let mut used_ids: Vec<Uuid> = Vec::new();
+                for output in outputs {
+                    let requested = output
+                        .id
+                        .as_deref()
+                        .and_then(|raw| Uuid::parse_str(raw).ok());
+                    let id = match requested {
+                        Some(id) if existing_ids.contains(&id) => id,
+                        Some(_) => pg_types::new_v7(),
+                        None => pg_types::new_v7(),
+                    };
+                    let transforms = transforms_json(&output.transforms);
+                    if existing_ids.contains(&id) {
+                        sqlx::query(
+                            "UPDATE step_outputs SET updated_at = now(), name = $2,
+                                    selector = $3, transforms = $4,
+                                    store_as = $5::\"StepOutputStoreAs\", required = $6
+                              WHERE id = $1 AND step_id = $7",
+                        )
+                        .bind(id)
+                        .bind(output.name.as_str())
+                        .bind(output.selector.as_deref())
+                        .bind(transforms)
+                        .bind(output.store_as.as_str())
+                        .bind(output.required)
+                        .bind(step_id)
+                        .execute(&state.pools.main)
+                        .await
+                        .map_err(db)?;
+                    } else {
+                        sqlx::query(
+                            "INSERT INTO step_outputs (id, created_at, updated_at, step_id, name,
+                                                       selector, transforms, store_as, required)
+                             VALUES ($1, now(), now(), $2, $3, $4, $5,
+                                     $6::\"StepOutputStoreAs\", $7)",
+                        )
+                        .bind(id)
+                        .bind(step_id)
+                        .bind(output.name.as_str())
+                        .bind(output.selector.as_deref())
+                        .bind(transforms)
+                        .bind(output.store_as.as_str())
+                        .bind(output.required)
+                        .execute(&state.pools.main)
+                        .await
+                        .map_err(db)?;
+                    }
+                    used_ids.push(id);
+                }
+                for id in existing_ids {
+                    if !used_ids.contains(&id) {
+                        sqlx::query("DELETE FROM step_outputs WHERE id = $1 AND step_id = $2")
+                            .bind(id)
+                            .bind(step_id)
+                            .execute(&state.pools.main)
+                            .await
+                            .map_err(db)?;
+                    }
+                }
+            }
+        }
+        for step_id in existing_step_ids {
+            if !used_step_ids.contains(&step_id) {
+                sqlx::query("DELETE FROM flow_steps WHERE id = $1 AND flow_id = $2")
+                    .bind(step_id)
+                    .bind(flow_id)
+                    .execute(&state.pools.main)
+                    .await
+                    .map_err(db)?;
             }
         }
         created.push(json!({
-            "id": row.try_get::<Uuid, _>("id").map_err(|_| ApiError::server_error())?.to_string(),
-            "phase": row.try_get::<String, _>("phase").map_err(|_| ApiError::server_error())?,
+            "id": flow_id.to_string(),
+            "phase": flow.phase.clone(),
         }));
+    }
+    for flow_id in existing_flow_ids {
+        if !used_flow_ids.contains(&flow_id) {
+            sqlx::query("DELETE FROM flows WHERE id = $1 AND gateway_version_id = $2")
+                .bind(flow_id)
+                .bind(vid)
+                .execute(&state.pools.main)
+                .await
+                .map_err(db)?;
+        }
     }
     Ok(common::json_ok(&json!({ "flows": created })))
 }
@@ -3333,21 +3790,145 @@ async fn put_channels_inner(
             "Array must contain at least one item",
         ));
     }
+    let gateway_id: Uuid =
+        sqlx::query_scalar("SELECT gateway_id FROM gateway_versions WHERE id = $1")
+            .bind(vid)
+            .fetch_optional(&state.pools.main)
+            .await
+            .map_err(db)?
+            .ok_or_else(|| {
+                not_found(
+                    "GATEWAY_VERSION_NOT_FOUND",
+                    "The gateway version does not exist",
+                )
+            })?;
+
+    struct ChannelInput {
+        id: Option<Uuid>,
+        route_id: Option<String>,
+        channel_type: Option<String>,
+        path_token: Option<String>,
+        crypto_profile_id: Option<String>,
+        verify_method: Option<String>,
+        signature_header: Option<String>,
+        timestamp_selector: Option<String>,
+        timestamp_tolerance_sec: Option<i32>,
+        ip_allowlist: Option<Value>,
+        body_format: Option<String>,
+        correlation_selector: Option<String>,
+        dedupe_key_selector: Option<String>,
+        event_map: Option<Value>,
+        must_inquire: Option<bool>,
+        ack_status: Option<i32>,
+        ack_body_template: Option<String>,
+    }
+
     let mut parsed = Vec::with_capacity(channels.len());
     for channel in &channels {
-        let channel_type = req_enum(
-            channel,
-            "type",
-            &[
-                "WEBHOOK",
-                "RETURN_URL",
-                "BROWSER_CALLBACK",
-                "POLL",
-                "STATEMENT",
-                "OPERATOR",
-            ],
-        )?;
-        let verify_method = req_enum(
+        let id = match opt_str(channel, "id", 1, 64)? {
+            Some(raw) => Some(Uuid::parse_str(&raw).map_err(|_| {
+                invalid(&["channels", "id"], "invalid_format", "id must be a UUID")
+            })?),
+            None => None,
+        };
+        let raw_type = opt_str(channel, "type", 1, 64)?
+            .or_else(|| opt_str(channel, "kind", 1, 64).ok().flatten());
+        let channel_type = match raw_type
+            .as_deref()
+            .map(|value| value.trim().to_ascii_uppercase())
+        {
+            Some(value) if value == "INQUIRY_POLL" || value == "POLL" => Some("POLL".to_owned()),
+            Some(value) if value == "SYNC_RESPONSE" => Some("WEBHOOK".to_owned()),
+            Some(value) => Some(req_enum_value(
+                &value,
+                &[
+                    "WEBHOOK",
+                    "RETURN_URL",
+                    "BROWSER_CALLBACK",
+                    "POLL",
+                    "STATEMENT",
+                    "OPERATOR",
+                ],
+                "type",
+            )?),
+            None => None,
+        };
+        let route_id = opt_str(channel, "routeId", 1, 64)?;
+        if let Some(route_id) = &route_id {
+            let exists: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM rail_routes WHERE id::text = $1 AND gateway_id = $2",
+            )
+            .bind(route_id)
+            .bind(gateway_id)
+            .fetch_optional(&state.pools.main)
+            .await
+            .map_err(db)?;
+            if exists.is_none() {
+                return Err(invalid(
+                    &["channels", "routeId"],
+                    "invalid_value",
+                    "routeId must identify a route of this gateway",
+                ));
+            }
+        }
+        let crypto_profile_id = opt_str(channel, "cryptoProfileId", 1, 64)?
+            .or_else(|| opt_str(channel, "secretRef", 1, 64).ok().flatten());
+        if let Some(profile_id) = &crypto_profile_id {
+            let exists: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM crypto_profiles WHERE id::text = $1 AND gateway_version_id = $2",
+            )
+            .bind(profile_id)
+            .bind(vid)
+            .fetch_optional(&state.pools.main)
+            .await
+            .map_err(db)?;
+            if exists.is_none() {
+                return Err(invalid(
+                    &["channels", "cryptoProfileId"],
+                    "invalid_value",
+                    "cryptoProfileId must identify a crypto profile of this gateway version",
+                ));
+            }
+        }
+        let event_map = match channel.get("eventMap") {
+            None => None,
+            Some(Value::Null) => None,
+            Some(Value::Object(object)) => Some(Value::Object(object.clone())),
+            Some(Value::Array(items)) => {
+                let mut mapped = Map::new();
+                for item in items {
+                    let entry = item.as_object().ok_or_else(|| {
+                        invalid(
+                            &["channels", "eventMap"],
+                            "invalid_type",
+                            "Invalid input: expected object",
+                        )
+                    })?;
+                    let event = entry
+                        .get("event")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let canonical = entry
+                        .get("canonical")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    if !event.is_empty() {
+                        mapped.insert(event, Value::String(canonical));
+                    }
+                }
+                Some(Value::Object(mapped))
+            }
+            Some(_) => {
+                return Err(invalid(
+                    &["channels", "eventMap"],
+                    "invalid_type",
+                    "Invalid input: expected object or array",
+                ))
+            }
+        };
+        let verify_method = opt_enum(
             channel,
             "verifyMethod",
             &[
@@ -3360,7 +3941,100 @@ async fn put_channels_inner(
                 "NONE_PLUS_INQUIRY",
             ],
         )?;
-        let must_inquire = req_bool(channel, "mustInquire", false)?;
+        let must_inquire = opt_bool(channel, "mustInquire")?;
+        parsed.push(ChannelInput {
+            id,
+            route_id,
+            channel_type,
+            path_token: opt_str(channel, "pathToken", 1, 120)?,
+            crypto_profile_id,
+            verify_method,
+            signature_header: opt_str(channel, "signatureHeader", 0, 120)?,
+            timestamp_selector: opt_str(channel, "timestampSelector", 0, 160)?,
+            timestamp_tolerance_sec: opt_int(channel, "timestampToleranceSec", 30, 86_400)?
+                .map(|value| i32::try_from(value).unwrap_or(300)),
+            ip_allowlist: opt_string_list(channel, "ipAllowlist", 64, 50)?
+                .map(|items| string_array_value(&items)),
+            body_format: opt_enum(channel, "bodyFormat", &["JSON", "FORM", "XML"])?,
+            correlation_selector: opt_str(channel, "correlationSelector", 0, 160)?,
+            dedupe_key_selector: opt_str(channel, "dedupeKeySelector", 0, 160)?,
+            event_map,
+            must_inquire,
+            ack_status: opt_int(channel, "ackStatus", 200, 599)?
+                .map(|value| i32::try_from(value).unwrap_or(200)),
+            ack_body_template: opt_str(channel, "ackBodyTemplate", 0, 1000)?,
+        });
+    }
+
+    let existing_rows = sqlx::query(
+        "SELECT id, route_id, type::text AS type, path_token, crypto_profile_id,
+                verify_method::text AS verify_method, signature_header, timestamp_selector,
+                timestamp_tolerance_sec, ip_allowlist, body_format::text AS body_format,
+                correlation_selector, dedupe_key_selector, event_map, must_inquire, ack_status,
+                ack_body_template
+           FROM confirmation_channels
+          WHERE gateway_version_id = $1",
+    )
+    .bind(vid)
+    .fetch_all(&state.pools.main)
+    .await
+    .map_err(db)?;
+    let existing_ids: Vec<Uuid> = existing_rows
+        .iter()
+        .filter_map(|row| row.try_get::<Uuid, _>("id").ok())
+        .collect();
+    let mut used_ids: Vec<Uuid> = Vec::new();
+    let mut created = Vec::with_capacity(parsed.len());
+    for channel in &parsed {
+        let existing = match channel.id {
+            Some(id) => {
+                let row = existing_rows
+                    .iter()
+                    .find(|row| row.try_get::<Uuid, _>("id").ok() == Some(id))
+                    .ok_or_else(|| {
+                        invalid(
+                            &["channels", "id"],
+                            "invalid_value",
+                            "The channel does not belong to this gateway version",
+                        )
+                    })?;
+                Some(row)
+            }
+            None => None,
+        };
+        let id = channel.id.unwrap_or_else(pg_types::new_v7);
+        let channel_type = channel
+            .channel_type
+            .clone()
+            .or_else(|| existing.and_then(|row| row.try_get::<String, _>("type").ok()))
+            .ok_or_else(|| invalid(&["channels", "type"], "invalid_value", "Invalid option"))?;
+        let path_token = channel
+            .path_token
+            .clone()
+            .or_else(|| existing.and_then(|row| row.try_get::<String, _>("path_token").ok()))
+            .ok_or_else(|| {
+                invalid(
+                    &["channels", "pathToken"],
+                    "invalid_string",
+                    "pathToken is required",
+                )
+            })?;
+        let verify_method = channel
+            .verify_method
+            .clone()
+            .or_else(|| existing.and_then(|row| row.try_get::<String, _>("verify_method").ok()))
+            .unwrap_or_else(|| {
+                if channel_type == "POLL" || channel_type == "OPERATOR" {
+                    "NONE_PLUS_INQUIRY".to_owned()
+                } else {
+                    "HMAC_BODY".to_owned()
+                }
+            });
+        let must_inquire = channel.must_inquire.unwrap_or_else(|| {
+            existing
+                .and_then(|row| row.try_get::<bool, _>("must_inquire").ok())
+                .unwrap_or(false)
+        });
         if ["SHARED_TOKEN", "IP_ONLY", "RETURN_URL", "BROWSER_CALLBACK"]
             .contains(&verify_method.as_str())
             && !must_inquire
@@ -3371,67 +4045,198 @@ async fn put_channels_inner(
                 format!("Channel verification method '{verify_method}' must set must_inquire"),
             ));
         }
-        parsed.push(json!({
-            "routeId": opt_str(channel, "routeId", 0, 64)?,
-            "type": channel_type,
-            "pathToken": req_str(channel, "pathToken", 8, 120)?,
-            "verifyMethod": verify_method,
-            "signatureHeader": opt_str(channel, "signatureHeader", 0, 120)?,
-            "timestampToleranceSec": int_or(channel, "timestampToleranceSec", 30, 86_400, 300)?,
-            "ipAllowlist": string_list_or_empty(channel, "ipAllowlist", 64, 50)?,
-            "bodyFormat": req_enum(channel, "bodyFormat", &["JSON", "FORM", "XML"])?,
-            "correlationSelector": opt_str(channel, "correlationSelector", 0, 160)?,
-            "dedupeKeySelector": opt_str(channel, "dedupeKeySelector", 0, 160)?,
-            "mustInquire": must_inquire,
-            "ackStatus": int_or(channel, "ackStatus", 200, 599, 200)?,
-            "ackBodyTemplate": opt_str(channel, "ackBodyTemplate", 0, 1000)?,
-        }));
-    }
-    sqlx::query("DELETE FROM confirmation_channels WHERE gateway_version_id = $1")
-        .bind(vid)
-        .execute(&state.pools.main)
-        .await
-        .map_err(db)?;
-    let mut created = Vec::with_capacity(parsed.len());
-    for channel in &parsed {
-        let id = pg_types::new_v7();
-        sqlx::query(
-            "INSERT INTO confirmation_channels (id, created_at, updated_at, gateway_version_id,
-                                                route_id, type, path_token, verify_method,
-                                                signature_header, timestamp_tolerance_sec,
-                                                ip_allowlist, body_format, correlation_selector,
-                                                dedupe_key_selector, must_inquire, ack_status,
-                                                ack_body_template, event_map)
-             VALUES ($1, now(), now(), $2, $3::uuid, $4::\"ConfirmationChannelType\", $5,
-                     $6::\"VerifyMethod\", $7, $8, $9, $10::\"BodyFormat\", $11, $12, $13, $14,
-                     $15, '{}'::jsonb)",
-        )
-        .bind(id)
-        .bind(vid)
-        .bind(channel["routeId"].as_str())
-        .bind(channel["type"].as_str().unwrap_or_default())
-        .bind(channel["pathToken"].as_str().unwrap_or_default())
-        .bind(channel["verifyMethod"].as_str().unwrap_or_default())
-        .bind(channel["signatureHeader"].as_str())
-        .bind(
-            i32::try_from(channel["timestampToleranceSec"].as_i64().unwrap_or(300)).unwrap_or(300),
-        )
-        .bind(channel["ipAllowlist"].clone())
-        .bind(channel["bodyFormat"].as_str().unwrap_or("JSON"))
-        .bind(channel["correlationSelector"].as_str())
-        .bind(channel["dedupeKeySelector"].as_str())
-        .bind(channel["mustInquire"].as_bool().unwrap_or(false))
-        .bind(i32::try_from(channel["ackStatus"].as_i64().unwrap_or(200)).unwrap_or(200))
-        .bind(channel["ackBodyTemplate"].as_str())
-        .execute(&state.pools.main)
-        .await
-        .map_err(db)?;
+        let body_format = channel
+            .body_format
+            .clone()
+            .or_else(|| existing.and_then(|row| row.try_get::<String, _>("body_format").ok()))
+            .unwrap_or_else(|| "JSON".to_owned());
+        let route_id = match &channel.route_id {
+            Some(route_id) => Some(route_id.clone()),
+            None => existing
+                .and_then(|row| row.try_get::<Option<Uuid>, _>("route_id").ok().flatten())
+                .map(|id| id.to_string()),
+        };
+        let crypto_profile_id = match &channel.crypto_profile_id {
+            Some(profile_id) => Some(profile_id.clone()),
+            None => existing
+                .and_then(|row| {
+                    row.try_get::<Option<Uuid>, _>("crypto_profile_id")
+                        .ok()
+                        .flatten()
+                })
+                .map(|id| id.to_string()),
+        };
+        let signature_header = channel.signature_header.clone().or_else(|| {
+            existing.and_then(|row| {
+                row.try_get::<Option<String>, _>("signature_header")
+                    .ok()
+                    .flatten()
+            })
+        });
+        let timestamp_selector = channel.timestamp_selector.clone().or_else(|| {
+            existing.and_then(|row| {
+                row.try_get::<Option<String>, _>("timestamp_selector")
+                    .ok()
+                    .flatten()
+            })
+        });
+        let tolerance = channel
+            .timestamp_tolerance_sec
+            .or_else(|| {
+                existing.map(|row| {
+                    row.try_get::<i32, _>("timestamp_tolerance_sec")
+                        .unwrap_or(300)
+                })
+            })
+            .unwrap_or(300);
+        let ip_allowlist = channel
+            .ip_allowlist
+            .clone()
+            .or_else(|| {
+                existing.and_then(|row| {
+                    row.try_get::<Option<Value>, _>("ip_allowlist")
+                        .ok()
+                        .flatten()
+                })
+            })
+            .unwrap_or_else(|| Value::Array(Vec::new()));
+        let correlation_selector = channel.correlation_selector.clone().or_else(|| {
+            existing.and_then(|row| {
+                row.try_get::<Option<String>, _>("correlation_selector")
+                    .ok()
+                    .flatten()
+            })
+        });
+        let dedupe_key_selector = channel.dedupe_key_selector.clone().or_else(|| {
+            existing.and_then(|row| {
+                row.try_get::<Option<String>, _>("dedupe_key_selector")
+                    .ok()
+                    .flatten()
+            })
+        });
+        let event_map = channel
+            .event_map
+            .clone()
+            .or_else(|| {
+                existing.and_then(|row| row.try_get::<Option<Value>, _>("event_map").ok().flatten())
+            })
+            .unwrap_or_else(|| Value::Object(Map::new()));
+        let ack_status = channel
+            .ack_status
+            .or_else(|| existing.map(|row| row.try_get::<i32, _>("ack_status").unwrap_or(200)))
+            .unwrap_or(200);
+        let ack_body_template = channel.ack_body_template.clone().or_else(|| {
+            existing.and_then(|row| {
+                row.try_get::<Option<String>, _>("ack_body_template")
+                    .ok()
+                    .flatten()
+            })
+        });
+        if existing.is_some() {
+            sqlx::query(
+                "UPDATE confirmation_channels SET updated_at = now(), route_id = $2::uuid,
+                        type = $3::\"ConfirmationChannelType\", path_token = $4,
+                        crypto_profile_id = $5::uuid, verify_method = $6::\"VerifyMethod\",
+                        signature_header = $7, timestamp_selector = $8,
+                        timestamp_tolerance_sec = $9, ip_allowlist = $10,
+                        body_format = $11::\"BodyFormat\", correlation_selector = $12,
+                        dedupe_key_selector = $13, event_map = $14, must_inquire = $15,
+                        ack_status = $16, ack_body_template = $17
+                  WHERE id = $1 AND gateway_version_id = $18",
+            )
+            .bind(id)
+            .bind(route_id.as_deref())
+            .bind(channel_type.as_str())
+            .bind(path_token.as_str())
+            .bind(crypto_profile_id.as_deref())
+            .bind(verify_method.as_str())
+            .bind(signature_header.as_deref())
+            .bind(timestamp_selector.as_deref())
+            .bind(tolerance)
+            .bind(ip_allowlist)
+            .bind(body_format.as_str())
+            .bind(correlation_selector.as_deref())
+            .bind(dedupe_key_selector.as_deref())
+            .bind(event_map)
+            .bind(must_inquire)
+            .bind(ack_status)
+            .bind(ack_body_template.as_deref())
+            .bind(vid)
+            .execute(&state.pools.main)
+            .await
+            .map_err(db)?;
+        } else {
+            sqlx::query(
+                "INSERT INTO confirmation_channels (id, created_at, updated_at, gateway_version_id,
+                                                     route_id, type, path_token, crypto_profile_id,
+                                                     verify_method, signature_header, timestamp_selector,
+                                                     timestamp_tolerance_sec, ip_allowlist, body_format,
+                                                     correlation_selector, dedupe_key_selector, event_map,
+                                                     must_inquire, ack_status, ack_body_template,
+                                                     execution_plane)
+                 VALUES ($1, now(), now(), $2, $3::uuid, $4::\"ConfirmationChannelType\", $5,
+                         $6::uuid, $7::\"VerifyMethod\", $8, $9, $10, $11, $12::\"BodyFormat\",
+                         $13, $14, $15, $16, $17, $18, $19::\"GatewayEnvironmentType\")",
+            )
+            .bind(id)
+            .bind(vid)
+            .bind(route_id.as_deref())
+            .bind(channel_type.as_str())
+            .bind(path_token.as_str())
+            .bind(crypto_profile_id.as_deref())
+            .bind(verify_method.as_str())
+            .bind(signature_header.as_deref())
+            .bind(timestamp_selector.as_deref())
+            .bind(tolerance)
+            .bind(ip_allowlist)
+            .bind(body_format.as_str())
+            .bind(correlation_selector.as_deref())
+            .bind(dedupe_key_selector.as_deref())
+            .bind(event_map)
+            .bind(must_inquire)
+            .bind(ack_status)
+            .bind(ack_body_template.as_deref())
+            .bind(state.config.execution_plane.as_str())
+            .execute(&state.pools.main)
+            .await
+            .map_err(db)?;
+        }
+        used_ids.push(id);
         created.push(json!({
             "id": id.to_string(),
-            "pathToken": channel["pathToken"].clone(),
+            "pathToken": path_token,
         }));
     }
+    for id in existing_ids {
+        if used_ids.contains(&id) {
+            continue;
+        }
+        let referenced: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM inbound_events WHERE channel_id = $1)")
+                .bind(id)
+                .fetch_one(&state.pools.main)
+                .await
+                .map_err(db)?;
+        if !referenced {
+            sqlx::query(
+                "DELETE FROM confirmation_channels WHERE id = $1 AND gateway_version_id = $2",
+            )
+            .bind(id)
+            .bind(vid)
+            .execute(&state.pools.main)
+            .await
+            .map_err(db)?;
+        }
+    }
     Ok(common::json_ok(&json!({ "channels": created })))
+}
+
+fn req_enum_value(value: &str, allowed: &[&'static str], field: &str) -> Result<String, ApiError> {
+    allowed
+        .iter()
+        .find(|entry| entry.eq_ignore_ascii_case(value))
+        .map(|entry| (*entry).to_owned())
+        .ok_or_else(|| invalid(&[field], "invalid_value", "Invalid option"))
 }
 
 json_handler!(put_channels, put_channels_inner);
@@ -3841,7 +4646,37 @@ async fn dry_run_inner(
     let vid = uuid_param(request, 1)?;
     let body = read_body_or_empty(request, payload).await?;
     let map = body_object(&body)?;
-    no_unknown(map, &["railCode", "amount", "currency", "checklist"], &[])?;
+    no_unknown(
+        map,
+        &[
+            "railCode",
+            "amount",
+            "currency",
+            "checklist",
+            "phase",
+            "scenario",
+        ],
+        &[],
+    )?;
+    let requested_phase_raw = opt_str(map, "phase", 0, 64)?;
+    let _requested_scenario = opt_str(map, "scenario", 0, 64)?;
+    let requested_phase = match requested_phase_raw
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        None => None,
+        Some(raw) => {
+            let upper = raw.to_ascii_uppercase();
+            Some(FlowPhase::parse(&upper).ok_or_else(|| {
+                invalid(
+                    &["phase"],
+                    "invalid_value",
+                    "Invalid option: expected one of \"PRE_INITIATE\"|\"INITIATE\"|\"SUBMIT\"|\"VERIFY\"|\"CANCEL\"|\"REFUND\"|\"VOID\"|\"CAPTURE\"|\"SETTLEMENT_FETCH\"|\"CREDENTIAL_CHECK\"",
+                )
+            })?)
+        }
+    };
     let rail_code = opt_str(map, "railCode", 0, 64)?;
     let amount = match map.get("amount") {
         None => None,
@@ -3953,7 +4788,11 @@ async fn dry_run_inner(
     let mut failures: Vec<DryRunFailure> = Vec::new();
     let mut last_status: Option<String> = None;
     let mut any_executed = false;
-    for phase in DRY_RUN_PHASES {
+    let phases_to_run: Vec<FlowPhase> = match requested_phase {
+        Some(phase) => vec![phase],
+        None => DRY_RUN_PHASES.to_vec(),
+    };
+    for phase in phases_to_run {
         let loaded = provider.load_steps(phase, &attempt).await;
         let steps = match loaded {
             Ok(steps) => steps,
@@ -4096,6 +4935,7 @@ async fn dry_run_inner(
         json!({
             "checklist": checklist,
             "railCode": rail_code,
+            "phase": requested_phase.map(FlowPhase::as_str),
             "executed": any_executed,
             "status": last_status,
             "failures": failures,
@@ -4118,6 +4958,11 @@ async fn dry_run_inner(
         } else {
             Value::String("The gateway version has no flow step to execute".to_owned())
         },
+        "offlineSimulator": Value::Bool(true),
+        "simulated": Value::Bool(true),
+        "message": Value::String(
+            "Offline flow simulator completed against the built-in mock gateway. No provider credential was used or verified; run Credential Check on a saved credential set for a live verification.".to_owned(),
+        ),
     })))
 }
 
@@ -7975,11 +8820,21 @@ fn parse_credential_create(body: &Value) -> Result<CredentialCreate, ApiError> {
         .iter()
         .map(|entry| parse_credential_entry(entry))
         .collect::<Result<Vec<_>, _>>()?;
+    let owner_merchant_id = opt_str(map, "ownerMerchantId", 1, 64)?;
+    if let Some(owner) = &owner_merchant_id {
+        if Uuid::parse_str(owner).is_err() {
+            return Err(invalid(
+                &["ownerMerchantId"],
+                "invalid_format",
+                "ownerMerchantId must be a UUID",
+            ));
+        }
+    }
     Ok(CredentialCreate {
         gateway_code: req_str(map, "gatewayCode", 2, 64)?,
         env: req_enum(map, "env", &["SANDBOX", "LIVE"])?,
         owner_type: req_enum(map, "ownerType", &["PLATFORM", "MERCHANT"])?,
-        owner_merchant_id: opt_str(map, "ownerMerchantId", 1, 64)?,
+        owner_merchant_id,
         external_merchant_id: opt_str(map, "externalMerchantId", 2, 120)?,
         settlement_target: req_enum(
             map,
@@ -9394,7 +10249,6 @@ json_handler!(retry_inquiry, retry_inquiry_inner);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use std::str::FromStr;
 
     fn object_of(value: &str) -> Value {
@@ -9850,7 +10704,7 @@ mod tests {
             content_type_enum(flows[0].steps[0].content_type.as_deref()),
             Some("APPLICATION_JSON")
         );
-        assert_eq!(flows[0].steps[0].idempotency_config, json!({"mode":"NONE"}));
+        assert!(flows[0].steps[0].idempotency_config.is_none());
     }
 
     #[test]

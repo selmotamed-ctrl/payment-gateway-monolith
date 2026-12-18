@@ -537,32 +537,104 @@ const AUTH_METHODS: &[&str] = &[
 const AUTH_APPLY: &[&str] = &["HEADER", "QUERY", "BODY"];
 
 pub fn to_core_gateway_version_auth(body: &Value) -> EdgeResult<Value> {
-    let source = as_record(body);
     let auth = rec(body, "auth");
     let mut settings = rec(body, "settings");
-    for (key, value) in auth {
-        settings.insert(key, value);
+    for (key, value) in &auth {
+        settings.insert(key.clone(), value.clone());
     }
-    let settings_value = Value::Object(settings);
     let env = pick_enum(
         body.get("env")
-            .or_else(|| body.get("auth").and_then(|auth| auth.get("env"))),
+            .or_else(|| auth.get("env"))
+            .or_else(|| settings.get("env")),
         GATEWAY_ENVIRONMENTS,
     )
     .unwrap_or("LIVE");
     let method = pick_enum(
         body.get("authMethod")
-            .or_else(|| body.get("auth").and_then(|auth| auth.get("method"))),
+            .or_else(|| auth.get("method"))
+            .or_else(|| settings.get("method")),
         AUTH_METHODS,
     )
     .unwrap_or("NONE");
     let auth_apply = pick_enum(
         body.get("authApply")
-            .or_else(|| body.get("auth").and_then(|auth| auth.get("authApply"))),
+            .or_else(|| auth.get("authApply"))
+            .or_else(|| settings.get("authApply")),
         AUTH_APPLY,
     )
-    .or_else(|| pick_enum(settings_value.get("authApply"), AUTH_APPLY))
     .unwrap_or("HEADER");
+    let mut refresh = settings;
+    for key in [
+        "env",
+        "method",
+        "authMethod",
+        "authApply",
+        "providerSource",
+        "providerEnvironment",
+        "executionPlane",
+        "classification",
+    ] {
+        refresh.remove(key);
+    }
+    // Preserve every raw provider auth-config key (including fields this edge does not
+    // interpret) and maintain both the snake_case canonical keys pg-egress reads and the
+    // camelCase keys the wizard uses.
+    let string_field = |map: &Rec, key: &str| {
+        map.get(key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    for (snake, camel) in [
+        ("header_name", "headerName"),
+        ("query_name", "queryName"),
+        ("body_name", "bodyName"),
+        ("token_endpoint", "tokenEndpoint"),
+        ("refresh_url", "refreshUrl"),
+        ("refresh_period_ms", "refreshPeriodMs"),
+        ("signature_header", "signatureHeader"),
+        ("timestamp_header", "timestampHeader"),
+        ("signature_algorithm", "signatureAlgorithm"),
+    ] {
+        if !refresh.contains_key(snake) {
+            if let Some(value) = refresh.get(camel).cloned() {
+                if !value.is_null() && value.as_str() != Some("") {
+                    refresh.insert(snake.to_owned(), value);
+                }
+            }
+        }
+        if !refresh.contains_key(camel) {
+            if let Some(value) = refresh.get(snake).cloned() {
+                if !value.is_null() && value.as_str() != Some("") {
+                    refresh.insert(camel.to_owned(), value);
+                }
+            }
+        }
+    }
+    let token_source = string_field(&refresh, "tokenUrl")
+        .or_else(|| string_field(&refresh, "tokenEndpoint"))
+        .or_else(|| string_field(&refresh, "token_endpoint"))
+        .or_else(|| string_field(&refresh, "refreshUrl"))
+        .or_else(|| string_field(&refresh, "refresh_url"));
+    if let Some(token) = token_source {
+        refresh
+            .entry("tokenUrl".to_owned())
+            .or_insert_with(|| Value::String(token.clone()));
+        let needs_token_endpoint = matches!(
+            method,
+            "TOKEN_ENDPOINT" | "OAUTH2_CLIENT_CREDENTIALS" | "REFRESH_TOKEN"
+        );
+        if needs_token_endpoint {
+            refresh
+                .entry("token_endpoint".to_owned())
+                .or_insert_with(|| Value::String(token.clone()));
+        }
+        if matches!(method, "REFRESH_TOKEN" | "OAUTH2_CLIENT_CREDENTIALS") {
+            refresh
+                .entry("refresh_url".to_owned())
+                .or_insert_with(|| Value::String(token));
+        }
+    }
     let mut result = Rec::new();
     put(&mut result, "env", value_string(env.to_owned()));
     put(&mut result, "method", value_string(method.to_owned()));
@@ -571,32 +643,9 @@ pub fn to_core_gateway_version_auth(body: &Value) -> EdgeResult<Value> {
         "authApply",
         value_string(auth_apply.to_owned()),
     );
-    let mut refresh = Rec::new();
-    for key in [
-        "username",
-        "keyRef",
-        "tokenUrl",
-        "clientIdRef",
-        "clientSecretRef",
-        "extraHeaders",
-        "header_name",
-        "query_name",
-        "body_name",
-        "token_endpoint",
-        "refresh_url",
-        "refresh_period_ms",
-        "signature_header",
-        "timestamp_header",
-        "signature_algorithm",
-    ] {
-        if let Some(value) = settings_value.get(key) {
-            refresh.insert(key.to_owned(), value.clone());
-        }
-    }
     if !refresh.is_empty() {
         put(&mut result, "refreshConfigJson", Value::Object(refresh));
     }
-    let _ = source;
     Ok(Value::Object(result))
 }
 
@@ -764,6 +813,9 @@ pub fn to_core_gateway_version_crypto_profiles(body: &Value) -> EdgeResult<Value
             let output_encoding =
                 s(&profile, "outputEncoding").map(|value| value.trim().to_uppercase());
             let mut result = Rec::new();
+            if let Some(id) = s(&profile, "id").filter(|value| !value.is_empty()) {
+                put(&mut result, "id", value_string(clamp(&id, 64)));
+            }
             put(
                 &mut result,
                 "name",
@@ -830,7 +882,26 @@ pub fn to_core_gateway_version_crypto_profiles(body: &Value) -> EdgeResult<Value
                 })
                 .unwrap_or_else(|| "HEX_LOWER".to_owned());
             put(&mut result, "outputEncoding", value_string(output));
-            if let Some(secret) = s(&profile, "secretRef").filter(|value| !value.is_empty()) {
+            if let Some(tolerance) = clamp_number(
+                profile
+                    .get("toleranceSeconds")
+                    .or_else(|| profile.get("tolerance_seconds")),
+                0,
+                86_400,
+            ) {
+                put(&mut result, "toleranceSeconds", json!(tolerance));
+            }
+            if let Some(template) = s(&profile, "templateString") {
+                put(
+                    &mut result,
+                    "templateString",
+                    value_string(clamp(&template, 1000)),
+                );
+            }
+            if let Some(secret) = s(&profile, "secretRef")
+                .or_else(|| s(&profile, "secretKeyRef"))
+                .filter(|value| !value.is_empty())
+            {
                 put(
                     &mut result,
                     "secretKeyRef",
@@ -844,6 +915,14 @@ pub fn to_core_gateway_version_crypto_profiles(body: &Value) -> EdgeResult<Value
                 .collect();
             if !fields.is_empty() {
                 put(&mut result, "includedFields", Value::Array(fields));
+            }
+            let excluded: Vec<Value> = strings(&profile, "excludedFields")
+                .into_iter()
+                .take(100)
+                .map(Value::String)
+                .collect();
+            if !excluded.is_empty() {
+                put(&mut result, "excludedFields", Value::Array(excluded));
             }
             Value::Object(result)
         })
@@ -869,6 +948,9 @@ const RETRY_POLICIES: &[&str] = &["SAFE", "SAFE_WITH_COOLDOWN", "NEVER"];
 
 fn to_core_flow_step(entry: &Value) -> Value {
     let mut result = Rec::new();
+    if let Some(id) = s(entry, "id").filter(|value| !value.is_empty()) {
+        put(&mut result, "id", value_string(clamp(&id, 64)));
+    }
     put(
         &mut result,
         "type",
@@ -909,6 +991,13 @@ fn to_core_flow_step(entry: &Value) -> Value {
             value_string(clamp(&content_type, 80)),
         );
     }
+    if let Some(xml) = s(entry, "xmlTemplate") {
+        put(
+            &mut result,
+            "xmlTemplate",
+            value_string(clamp(&xml, 200_000)),
+        );
+    }
     if let Some(point_of_no_return) = b(entry, "pointOfNoReturn") {
         put(
             &mut result,
@@ -933,6 +1022,145 @@ fn to_core_flow_step(entry: &Value) -> Value {
     }
     if let Some(timeout) = clamp_number(entry.get("timeoutMs"), 1000, 120_000) {
         put(&mut result, "timeoutMs", json!(timeout));
+    }
+    if let Some(success) = entry
+        .get("successCheck")
+        .or_else(|| entry.get("success_check"))
+        .or_else(|| entry.get("assert"))
+        .filter(|value| !value.is_null())
+    {
+        put(&mut result, "successCheck", success.clone());
+    }
+    if let Some(parameters) = entry.get("parameters").and_then(Value::as_array) {
+        let items: Vec<Value> = parameters
+            .iter()
+            .filter(|parameter| parameter.is_object())
+            .take(50)
+            .map(|parameter| {
+                let mut mapped = Rec::new();
+                if let Some(id) = s(parameter, "id").filter(|value| !value.is_empty()) {
+                    put(&mut mapped, "id", value_string(clamp(&id, 64)));
+                }
+                put(
+                    &mut mapped,
+                    "place",
+                    value_string(
+                        pick_enum(
+                            parameter.get("place"),
+                            &[
+                                "HEADERS",
+                                "QUERY",
+                                "PATH",
+                                "BODY",
+                                "FORM",
+                                "MULTIPART",
+                                "XML",
+                            ],
+                        )
+                        .unwrap_or("BODY")
+                        .to_owned(),
+                    ),
+                );
+                put(
+                    &mut mapped,
+                    "key",
+                    value_string(clamp(&non_empty(s(parameter, "key"), "param"), 120)),
+                );
+                put(
+                    &mut mapped,
+                    "source",
+                    value_string(
+                        pick_enum(
+                            parameter.get("source"),
+                            &[
+                                "GATEWAY_META",
+                                "ROUTE_META",
+                                "CREDENTIAL",
+                                "ATTEMPT",
+                                "CUSTOMER_FIELD",
+                                "STATE",
+                                "PREVIOUS_RESPONSE",
+                                "URLS",
+                                "CLIENT_CONTEXT",
+                                "CONSTANT",
+                                "NOW",
+                                "RANDOM",
+                                "COMPUTED",
+                                "CRYPTO_SIGNATURE",
+                            ],
+                        )
+                        .unwrap_or("CONSTANT")
+                        .to_owned(),
+                    ),
+                );
+                for key in ["selector", "constantValue", "cryptoProfileId"] {
+                    if let Some(value) = s(parameter, key) {
+                        put(&mut mapped, key, value_string(clamp(&value, 2000)));
+                    }
+                }
+                if let Some(transforms) = parameter.get("transforms").and_then(Value::as_array) {
+                    put(
+                        &mut mapped,
+                        "transforms",
+                        Value::Array(transforms.iter().take(20).cloned().collect()),
+                    );
+                }
+                Value::Object(mapped)
+            })
+            .collect();
+        put(&mut result, "parameters", Value::Array(items));
+    }
+    if let Some(outputs) = entry.get("outputs").and_then(Value::as_array) {
+        let items: Vec<Value> = outputs
+            .iter()
+            .filter(|output| output.is_object())
+            .take(50)
+            .map(|output| {
+                let mut mapped = Rec::new();
+                if let Some(id) = s(output, "id").filter(|value| !value.is_empty()) {
+                    put(&mut mapped, "id", value_string(clamp(&id, 64)));
+                }
+                put(
+                    &mut mapped,
+                    "name",
+                    value_string(clamp(&non_empty(s(output, "name"), "output"), 64)),
+                );
+                if let Some(selector) = s(output, "selector") {
+                    put(&mut mapped, "selector", value_string(clamp(&selector, 200)));
+                }
+                if let Some(transforms) = output.get("transforms").and_then(Value::as_array) {
+                    put(
+                        &mut mapped,
+                        "transforms",
+                        Value::Array(transforms.iter().take(20).cloned().collect()),
+                    );
+                }
+                put(
+                    &mut mapped,
+                    "storeAs",
+                    value_string(
+                        pick_enum(
+                            output.get("storeAs"),
+                            &[
+                                "STATE",
+                                "PUBLIC",
+                                "SETTLED_AMOUNT",
+                                "PROVIDER_FEE",
+                                "PROVIDER_REF",
+                                "NETWORK_REF",
+                            ],
+                        )
+                        .unwrap_or("STATE")
+                        .to_owned(),
+                    ),
+                );
+                if let Some(required) = b(output, "required") {
+                    put(&mut mapped, "required", Value::Bool(required));
+                }
+                Value::Object(mapped)
+            })
+            .collect();
+        put(&mut result, "outputs", Value::Array(items));
     }
     Value::Object(result)
 }
@@ -960,7 +1188,9 @@ pub fn to_core_gateway_version_flows(body: &Value) -> EdgeResult<Value> {
         .take(40)
     {
         let steps = a(&entry, "steps");
-        for phase in resolve_flow_phases(&entry) {
+        let phases = resolve_flow_phases(&entry);
+        let multiple_phases = phases.len() > 1;
+        for phase in phases {
             let phase_steps: Vec<Value> = steps
                 .iter()
                 .filter(|step| {
@@ -970,7 +1200,21 @@ pub fn to_core_gateway_version_flows(body: &Value) -> EdgeResult<Value> {
                 })
                 .map(to_core_flow_step)
                 .collect();
-            flows.push(json!({ "phase": phase, "steps": phase_steps }));
+            let mut flow = Rec::new();
+            if !multiple_phases {
+                if let Some(id) = s(&entry, "id").filter(|value| !value.is_empty()) {
+                    put(&mut flow, "id", value_string(clamp(&id, 64)));
+                }
+            }
+            if let Some(rail_id) = s(&entry, "railId").filter(|value| !value.is_empty()) {
+                put(&mut flow, "railId", value_string(clamp(&rail_id, 64)));
+            }
+            if let Some(sub_mode) = s(&entry, "subMode").filter(|value| !value.is_empty()) {
+                put(&mut flow, "subMode", value_string(clamp(&sub_mode, 64)));
+            }
+            put(&mut flow, "phase", value_string(phase.to_owned()));
+            put(&mut flow, "steps", Value::Array(phase_steps));
+            flows.push(Value::Object(flow));
         }
     }
     Ok(json!({ "flows": flows }))
@@ -1041,6 +1285,9 @@ fn to_core_channel(entry: &Value, forced_type: Option<&'static str>) -> Option<V
     let verify = pick_enum(entry.get("verifyMethod"), VERIFY_METHODS)
         .unwrap_or_else(|| default_verify_method(channel_type));
     let mut result = Rec::new();
+    if let Some(id) = s(entry, "id").filter(|value| !value.is_empty()) {
+        put(&mut result, "id", value_string(clamp(&id, 64)));
+    }
     put(&mut result, "type", value_string(channel_type.to_owned()));
     put(
         &mut result,
@@ -1059,6 +1306,26 @@ fn to_core_channel(entry: &Value, forced_type: Option<&'static str>) -> Option<V
     );
     if let Some(route_id) = s(entry, "routeId") {
         put(&mut result, "routeId", value_string(clamp(&route_id, 64)));
+    }
+    if let Some(profile) = s(entry, "cryptoProfileId")
+        .or_else(|| s(entry, "secretRef"))
+        .filter(|value| !value.is_empty())
+    {
+        put(
+            &mut result,
+            "cryptoProfileId",
+            value_string(clamp(&profile, 64)),
+        );
+    }
+    if let Some(event_map) = entry.get("eventMap").filter(|value| !value.is_null()) {
+        put(&mut result, "eventMap", event_map.clone());
+    }
+    if let Some(selector) = s(entry, "timestampSelector") {
+        put(
+            &mut result,
+            "timestampSelector",
+            value_string(clamp(&selector, 160)),
+        );
     }
     if let Some(header) = s(entry, "signatureHeader") {
         put(
@@ -1340,6 +1607,12 @@ pub fn to_core_gateway_version_dry_run(body: &Value) -> EdgeResult<Value> {
         if currency.len() == 3 {
             put(&mut result, "currency", value_string(currency));
         }
+    }
+    if let Some(scenario) = s(body, "scenario").filter(|value| !value.is_empty()) {
+        put(&mut result, "scenario", value_string(clamp(&scenario, 64)));
+    }
+    if let Some(phase) = s(body, "phase").filter(|value| !value.is_empty()) {
+        put(&mut result, "phase", value_string(clamp(&phase, 64)));
     }
     insert_checklist(&mut result, body);
     Ok(Value::Object(result))

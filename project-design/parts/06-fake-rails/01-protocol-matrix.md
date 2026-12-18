@@ -4,14 +4,18 @@ title: Fake Rails Protocol Matrix
 status: partial
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/bins/fake-rails-rs/src/rails.rs
   - backend-rs/bins/fake-rails-rs/src/chaos.rs
   - backend-rs/bins/fake-rails-rs/src/money.rs
   - backend-rs/bins/fake-rails-rs/src/webhook.rs
+  - backend-rs/bins/fake-rails-rs/src/contracts.rs
+  - backend-rs/bins/fake-rails-rs/src/contracts_data.rs
+  - backend-rs/bins/fake-rails-rs/src/sql_compat.rs
   - provider-contracts/**
   - scripts/provider-contracts/build.ts
+  - scripts/provider-contracts/runtime.ts
   - docs/providers/**
 design_sources:
   - design/13-sandbox/fake_rails_engine_and_sandbox_execution_plane_redesign_plan.md
@@ -19,17 +23,17 @@ design_sources:
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md#4-1-complete-endpoint-protocol-map-in-fake-rails-back
 tests:
   - backend-rs/bins/fake-rails-rs/tests/http.rs
+  - backend-rs/bins/fake-rails-rs/tests/postgres.rs
   - backend-rs/bins/fake-rails-rs/tests/provider_conformance.rs
   - backend-rs/bins/fake-rails-rs/src/rails.rs
   - backend-rs/bins/fake-rails-rs/src/chaos.rs
+  - backend-rs/bins/fake-rails-rs/src/contracts.rs
   - tests/unit/provider-contracts.test.ts
 gaps:
-  - The runtime route table (`RAIL_DESCRIPTORS`/`RAIL_ROUTES` in `chaos.rs`/`rails.rs`) is still hand-maintained; it is checked for coverage/consistency by the provider-contract tooling and now by the black-box `tests/provider_conformance.rs` (all 20 manifests resolve to mounted routes and answer through `/providers/{provider}/v1/*` without unknown-route/gateway or 5xx), but routes/responses/validators are not generated from the manifests and per-provider business-outcome/currency/amount-scale conformance remains incomplete.
-  - `/providers/{provider}/v1/*` is mounted as a provider-shaped alias of `/rails/{provider}` (same handlers/auth/plane); it is not a separately generated router.
-  - The central lifecycle guard and capture/void handlers exist, but per-provider capabilities/operations are not verified end to end: void/partial refund/capture/settlement coverage varies by rail; the conformance suite proves endpoint routing/availability and handler mapping, not full business outcomes per provider.
-  - Currency columns exist for accounts/statements, but defaults and statement output remain LYD-centric; multi-currency provider/account support and mixed-currency tests are incomplete.
-  - Amount scales are still rule-driven in `money.rs`/`rails.rs` rather than driven by manifest `amount.currencyProfile`; invalid wire scales are not universally rejected.
-  - Provider contracts are English-only generated docs; Arabic getting-started summaries are not generated.
+  - Manifests are compiled into embedded Rust runtime tables by `scripts/provider-contracts/runtime.ts` (`contracts.rs`/`contracts_data.rs`) rather than read from files at startup; a manifest edit requires regenerating the runtime tables and rerunning `scripts/provider-contracts/build.ts --check`. Tests cover routing, auth families, request validation/error catalogue, canonical responses, expected-status atomic transitions, OTP/hold/partial capture/clearing/reversal/dispute states, idempotency, statements (csv/json/xlsx) and webhook signing profiles (incl. RSA `evo_pay`).
+  - `tests/provider_conformance.rs` (11 pass) executes every endpoint of all 20 manifests through `/providers/{provider}/v1/*` plus gateway/alias health probes; runtime signing uses derived per-credential HMAC secrets and runtime RSA public/private keys (`webhookSecret`/`webhookPublicKey` in issue/rotate responses), null-field/UTF-16 canonicalization matches core, and the fixture revision is `2026-12-17.2`. It proves resolution/availability/handler mapping, while external official-provider certification is `BLOCKED_EXTERNAL` (no external credentials/hosts) and live-stack E2E/browser journeys are unrecorded.
+  - The optional XLSX statement/format parser remains unavailable by documented decision; CSV/MT940/CAMT.053 parsing is strict and statement generation supports CSV/JSON/XLSX negotiation with cursor/totals/checksum headers.
+  - Provider contract docs remain English with Arabic portal chrome/glossary/learning content by decision (OD-11).
 ---
 
 # Fake Rails Protocol Matrix
@@ -88,20 +92,21 @@ generated files are never hand-edited.
 
 ### 2.2 Runtime status
 
-The runtime `RAIL_DESCRIPTORS`/route table is still hand-maintained (not generated from the
-manifests), and the manifests are not loaded at startup. The generator verifies identity/alias/
-collection-mode/OTP agreement with the descriptors and blueprint key/rail/kind/operator/mode
-agreement with `blueprints.json`, which catches drift in the catalogue metadata but not yet in
-HTTP request/response shapes. `/providers/{provider}/v1/*` is mounted as an alias of the rail
-handlers, and `/control/providers` plus `/control/providers/:code[/openapi.json|asyncapi.json|docs]`
-expose descriptor-derived views (OpenAPI 3.1 and an AsyncAPI 2.6 skeleton distinct from the
-generated AsyncAPI 3.0/OpenAPI files under `docs/providers/`). A black-box conformance suite
-(`backend-rs/bins/fake-rails-rs/tests/provider_conformance.rs`) now loads all 20 manifests,
-resolves every endpoint to a mounted handler (including canonical endpoint aliases and generic
-`/credential/check`, `/pre-initiate`, `/reversal[/:ref]` operations), and calls every endpoint
-through `/providers/{provider}/v1/*` plus all runtime gateway/alias health probes, asserting no
-unknown-route/gateway and no 5xx. It validates routing/availability, not full per-provider
-happy-path business outcomes or currency/amount scales.
+`scripts/provider-contracts/runtime.ts` emits embedded Rust tables (`src/contracts.rs` +
+`contracts_data.rs`) consumed by the Fake Rails HTTP runtime: descriptor/alias endpoint
+resolution, auth profile selection and validation, request validation and error catalogue,
+canonical response fields, expected-status guarded transitions, amount/currency profiles,
+statement contracts and webhook signing/retry/correlation profiles. The tables are generated at
+build time and fail closed on unknown provider/endpoint/auth descriptors. `/providers/{provider}/v1/*`
+is mounted as a provider-shaped alias of the rail handlers; `/control/providers` plus
+`/control/providers/:code[/openapi.json|asyncapi.json|docs]` expose descriptor-derived views (the
+generated AsyncAPI 3.0/OpenAPI 3.1 files under `docs/providers/` remain the canonical published
+specs). `tests/provider_conformance.rs` (11 pass) loads all 20 manifests, resolves every endpoint
+to a mounted handler (including canonical endpoint aliases and generic `/credential/check`,
+`/pre-initiate`, `/reversal[/:ref]` operations) and calls every endpoint through
+`/providers/{provider}/v1/*` plus all runtime gateway/alias health probes, asserting no
+unknown-route/gateway and no 5xx. `tests/postgres.rs` (12 pass) and `tests/portal_postgres.rs` (1 pass) verify the dedicated
+PostgreSQL store, atomic/transactional lifecycle transitions and revocable portal sessions end to end.
 
 ## 3. As-built wire protocol
 
@@ -147,39 +152,55 @@ MobiCash canonical `POST /payment` plus legacy `POST /open` / `POST /qr`).
   handler-only generic operations `GET /credential/check`, `POST /pre-initiate` and
   `POST /reversal[/:ref]` answer without creating a transaction.
 - Requests resolve/create a `fake_transactions` row by reference/id/`Idempotency-Key`/request id;
-  amounts are normalised per gateway (Moamalat integer dirhams; three-decimal for `ly_pay`/
-  `neompay`; default two-decimal wire), the customer is masked, a step event is recorded, SSE
-  broadcasts, and deterministic chaos is applied.
-- `POST`/`PATCH`/`PUT`/`DELETE` requests carrying `Idempotency-Key` on `/rails/*`, `/providers/*`, `/portal-api/*` and `/control/*` go through the persisted idempotency wrapper (`src/idempotency.rs`): duplicate matching requests replay the stored response, a different body with the same key returns `409 IDEMPOTENCY_KEY_CONFLICT`, and a concurrent in-flight duplicate returns `409 IDEMPOTENCY_IN_PROGRESS` (default 24 h TTL; expired keys are discarded; failed/aborted responses release the key).
+  amounts are normalised from the manifest amount/currency profile (Moamalat integer dirhams;
+  three-decimal for `ly_pay`/`neompay`; default two-decimal wire); negative/malformed/zero-scale
+  violations are rejected, the customer is masked, a step event is recorded, SSE broadcasts, and
+  deterministic chaos is applied.
+- `POST`/`PATCH`/`PUT`/`DELETE` requests carrying `Idempotency-Key` on `/rails/*`, `/providers/*`, `/portal-api/*` and `/control/*` go through the persisted idempotency wrapper (`src/idempotency.rs`): canonical path/fingerprint/content-type matching, duplicate matching requests replay the stored 2xx response with `Idempotent-Replayed`, a different body with the same key returns `409 IDEMPOTENCY_KEY_CONFLICT`, and a concurrent in-flight duplicate returns `409 IDEMPOTENCY_IN_PROGRESS` (default 24 h TTL; expired keys are discarded; failed/aborted responses release the key/stale claim recovery).
 - The lifecycle guard (`src/lifecycle.rs`) validates state transitions before mutations;
   `capture`, `void`, `refund` (full/partial status calculation), `cancel`, `confirm` and inquiry
-  handlers exist. Hold capture requires a `HELD` hold and updates account/clearing balances in
-  one transaction. Statements support CSV/JSON/XLSX with plane filtering and RFC 4180/injection-
-  safe CSV.
-- Inbound webhook verification uses channel profiles; outbound webhook signing profiles cover
-  `dpay`, `mypay`, `ly_pay`, `plutu`, `moamalat`, `mpgs` and the default `X-Fake-Rails-Signature`;
-  manifest webhook signing/correlation fields are documented but not yet consumed by the runtime.
+  handlers exist. Capture requires an active `HELD` hold (`CAPTURE_HOLD_NOT_ACTIVE` otherwise) and
+  updates account/clearing balances atomically in one transaction; OTP has attempt cap/expiry,
+  partial capture/accumulated clearing, reversal/dispute states and expected-status guarded
+  atomic transitions are implemented. Statements negotiate CSV/JSON/XLSX with cursor/totals/
+  checksum headers, filter by plane/merchant/currency and use RFC 4180/injection-safe CSV;
+  reference XLSX statement parsing remains unavailable.
+- Inbound webhook verification uses manifest auth/channel profiles; outbound webhook signing
+  uses the generated manifest profiles with derived per-credential HMAC secrets or the active runtime RSA key (persistent path in deployments) (`dpay`, `mypay`, `ly_pay`, `plutu`, `moamalat`, `mpgs`,
+  RSA `evo_pay` and the default `X-Fake-Rails-Signature`), header/canonicalisation/timestamp
+  profiles, claim-before-send, `sent_at` only on SENT, retries/backoff, events and path tokens.
 
 ### 3.3 Known protocol limitations
 
-See the frontmatter gaps: runtime routers/validators are still hand-maintained (not manifest-generated), `/providers/{provider}/v1/*` is an alias surface, per-provider operation/currency/amount-scale conformance is incomplete, and the runtime does not load the manifest files (its `/control/providers/...` OpenAPI/AsyncAPI/docs endpoints are descriptor-derived and can differ from the generated `docs/providers` 3.1/3.0 documents). The black-box conformance suite covers endpoint resolution and availability for every manifest endpoint, not full per-provider happy-path amounts/currencies.
+See the frontmatter gaps: runtime descriptors are generated into embedded Rust at build time
+(regenerating the tables is required for manifest changes); external official-provider
+certification is `BLOCKED_EXTERNAL`; live-stack E2E/browser journeys are unrecorded; optional
+XLSX statement parsing is unavailable by decision. The black-box conformance suite covers every
+manifest endpoint's routing/auth/availability and controlled tests cover lifecycle/accounting,
+while live official-provider endpoints cannot be exercised here.
 
 ## 4. Verification and change history
 
-- `bun scripts/provider-contracts/build.ts --check`; `tests/unit/provider-contracts.test.ts`
-  (manifest schema, internal references, 20-descriptor coverage, blueprint coverage, generated
-  docs/OpenAPI/AsyncAPI drift).
-- `backend-rs/bins/fake-rails-rs/tests/http.rs`, `tests/provider_conformance.rs`,
-  `tests/golden_prng.rs` and inline module tests cover rail routing, all-20-manifest endpoint
-  resolution/HTTP availability, accounts/holds/refunds/clearing, statements, provider
-  auth/lifecycle and redaction where present. A full workspace run was not performed for this
-  documentation pass.
+- `bun scripts/provider-contracts/build.ts --check` (20 manifests, 241 generated files);
+  `tests/unit/provider-contracts.test.ts` (manifest schema, internal references, 20-descriptor
+  coverage, blueprint coverage, generated docs/OpenAPI/AsyncAPI drift).
+- `backend-rs/bins/fake-rails-rs/tests/http.rs` (46), `tests/postgres.rs` (12 real-PG), `tests/portal_postgres.rs` (1),
+  `tests/provider_conformance.rs` (11), `tests/golden_prng.rs` and inline module tests cover rail
+  routing, all-20-manifest endpoint resolution/HTTP availability, PostgreSQL persistence,
+  accounts/holds/refunds/clearing/reversal/dispute, statements, provider auth/lifecycle,
+  idempotency and redaction. Integrated audit-closure workspace verification (2026-12-17):
+  `cargo test --workspace` green on fresh PostgreSQL 18 + Redis, fmt/clippy clean.
 
 - 2026-12-17: 20 provider contract manifests, schema, generator, generated docs/OpenAPI 3.1/
   AsyncAPI 3.0; provider auth/plane namespace/lifecycle guard/capture-void paths/statements
   hardening and field-aware body redaction.
 - 2026-12-17 (follow-up): canonical manifest endpoint aliases, handler-only generic operations and
-  all-20-manifest black-box HTTP conformance (`tests/provider_conformance.rs`); runtime generation
-  from manifests, per-provider validators/currency/amount-scale enforcement and full business
-  outcomes remain open.
+  all-20-manifest black-box HTTP conformance (`tests/provider_conformance.rs`).
+- 2026-12-17 (audit closure): manifest-driven embedded runtime contract tables
+  (`contracts.rs`/`contracts_data.rs` via `runtime.ts`) driving auth families, validation/errors,
+  canonical responses, atomic transitions, OTP/hold/reversal/clearing states, idempotency,
+  statements and webhook signing (incl. RSA `evo_pay`); dedicated PostgreSQL store tests; portal
+  statement parity; docs/fixture regeneration and provider conformance 11 pass. Residuals:
+  XLSX parsing unavailable, external official-provider certification `BLOCKED_EXTERNAL`, no live
+  browser/live-stack journey.
 - 2026-11-13/14: stateful accounts/holds/clearing/clearing statements and Sandbox Studio support.

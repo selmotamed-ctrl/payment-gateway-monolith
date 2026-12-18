@@ -200,6 +200,18 @@ impl BackgroundJobConfig {
     }
 }
 
+/// A job row together with the exact `locked_at`/`attempts` fence its claim holds.
+///
+/// The existing `background_jobs` columns carry the lease token: `locked_at` is the claim instant
+/// and `attempts` is incremented when an expired lease is recovered, so a stale worker's
+/// `succeed`/`fail` can never overwrite a row that was reclaimed (even when the recovery and the
+/// new claim happen in the same millisecond).
+#[derive(Debug, Clone)]
+struct ClaimedJob {
+    job: BackgroundJobRow,
+    lease_at: NaiveDateTime,
+}
+
 /// The durable job queue.
 pub struct BackgroundJobWorker {
     config: BackgroundJobConfig,
@@ -223,22 +235,19 @@ impl BackgroundJobWorker {
         }
         let jobs = self.claim_due_jobs(now).await?;
         let count = jobs.len() as u64;
-        for job in jobs {
-            self.run_job(job, now).await;
+        for claimed in jobs {
+            self.run_job(claimed, now).await;
         }
         Ok(count)
     }
 
-    async fn claim_due_jobs(
-        &self,
-        now: NaiveDateTime,
-    ) -> Result<Vec<BackgroundJobRow>, WorkerError> {
+    async fn claim_due_jobs(&self, now: NaiveDateTime) -> Result<Vec<ClaimedJob>, WorkerError> {
         let mut tx = self.config.pool.begin().await.map_err(db_error)?;
         let rows = sqlx::query(
             "SELECT id, job_type::text AS job_type, reference_type, reference_id, payload_json,
                     attempts, max_attempts
                FROM background_jobs
-              WHERE state = 'QUEUED' AND available_at <= $1
+              WHERE state = 'QUEUED' AND available_at <= $1::timestamp(3)
               ORDER BY available_at ASC, created_at ASC
               LIMIT $2
               FOR UPDATE SKIP LOCKED",
@@ -262,7 +271,7 @@ impl BackgroundJobWorker {
         }
         if !jobs.is_empty() {
             let ids: Vec<Uuid> = jobs.iter().map(|job| job.id).collect();
-            sqlx::query(
+            let claimed = sqlx::query(
                 "UPDATE background_jobs
                     SET state = 'RUNNING', locked_at = $1, updated_at = $2
                   WHERE id = ANY($3::uuid[]) AND state = 'QUEUED'",
@@ -272,22 +281,52 @@ impl BackgroundJobWorker {
             .bind(&ids)
             .execute(&mut *tx)
             .await
-            .map_err(|error| WorkerError::Failed(format!("background job claim: {error}")))?;
+            .map_err(|error| WorkerError::Failed(format!("background job claim: {error}")))?
+            .rows_affected();
+            if claimed != ids.len() as u64 {
+                tx.rollback().await.map_err(db_error)?;
+                return Err(WorkerError::Failed(format!(
+                    "background job claim: expected {} claimed rows, updated {claimed}",
+                    ids.len()
+                )));
+            }
         }
         tx.commit().await.map_err(db_error)?;
-        Ok(jobs)
+        Ok(jobs
+            .into_iter()
+            .map(|job| ClaimedJob { job, lease_at: now })
+            .collect())
     }
 
+    /// Re-queues RUNNING jobs whose lease elapsed. The recovery increments `attempts`, so a stale
+    /// worker holding the old `(locked_at, attempts)` fence cannot later record a result.
     async fn recover_expired_leases(&self, now: NaiveDateTime) -> Result<u64, WorkerError> {
         let lease_expired_at = now - chrono::Duration::seconds(self.config.lease_seconds.max(1));
+        let default_max_attempts = self.config.default_max_attempts.max(1);
         let affected = sqlx::query(
             "UPDATE background_jobs
-                SET state = 'QUEUED', locked_at = NULL, available_at = $1, updated_at = $2
-              WHERE state = 'RUNNING' AND locked_at IS NOT NULL AND locked_at <= $3",
+                SET attempts = attempts + 1,
+                    state = CASE
+                        WHEN attempts + 1 >= GREATEST(COALESCE(NULLIF(max_attempts, 0), $4), 1)
+                            THEN 'FAILED'::\"BackgroundJobState\"
+                        ELSE 'QUEUED'::\"BackgroundJobState\"
+                    END,
+                    last_error = $5,
+                    completed_at = CASE
+                        WHEN attempts + 1 >= GREATEST(COALESCE(NULLIF(max_attempts, 0), $4), 1)
+                            THEN $2
+                        ELSE completed_at
+                    END,
+                    locked_at = NULL,
+                    available_at = $1,
+                    updated_at = $2
+              WHERE state = 'RUNNING' AND locked_at IS NOT NULL AND locked_at <= $3::timestamp(3)",
         )
         .bind(now)
         .bind(now)
         .bind(lease_expired_at)
+        .bind(default_max_attempts)
+        .bind("LEASE_EXPIRED: the worker lease expired before the job finished")
         .execute(&self.config.pool)
         .await
         .map_err(db_error)?
@@ -295,10 +334,41 @@ impl BackgroundJobWorker {
         Ok(affected)
     }
 
-    async fn run_job(&self, job: BackgroundJobRow, now: NaiveDateTime) {
+    /// Whether this worker still owns the claim (state, lease instant and attempt epoch all match).
+    async fn lease_still_owned(&self, claimed: &ClaimedJob) -> Result<bool, WorkerError> {
+        let found: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM background_jobs
+              WHERE id = $1::uuid AND state = 'RUNNING' AND locked_at = $2::timestamp(3) AND attempts = $3",
+        )
+        .bind(claimed.job.id)
+        .bind(claimed.lease_at)
+        .bind(claimed.job.attempts)
+        .fetch_optional(&self.config.pool)
+        .await
+        .map_err(db_error)?;
+        Ok(found.is_some())
+    }
+
+    async fn run_job(&self, claimed: ClaimedJob, now: NaiveDateTime) {
+        let job = &claimed.job;
+        match self.lease_still_owned(&claimed).await {
+            Ok(true) => {}
+            Ok(false) => {
+                warn!(
+                    job_id = %job.id,
+                    job_type = %job.job_type,
+                    "background job lease was lost before the handler started; skipping"
+                );
+                return;
+            }
+            Err(error) => {
+                error!(job_id = %job.id, %error, "background job lease check failed");
+                return;
+            }
+        }
         let Some(handler) = self.handlers.get(&job.job_type) else {
             self.fail(
-                &job,
+                &claimed,
                 &format!(
                     "No handler is registered for the job type '{}'",
                     job.job_type
@@ -308,25 +378,43 @@ impl BackgroundJobWorker {
             .await;
             return;
         };
-        match handler.handle(&job).await {
-            Ok(()) => self.succeed(&job, now).await,
+        match handler.handle(job).await {
+            Ok(()) => self.succeed(&claimed, now).await,
             Err(error) => {
-                self.fail(&job, &error.to_string(), now).await;
+                self.fail(&claimed, &error.to_string(), now).await;
             }
         }
     }
 
-    async fn succeed(&self, job: &BackgroundJobRow, now: NaiveDateTime) {
-        let _ = sqlx::query(
+    async fn succeed(&self, claimed: &ClaimedJob, now: NaiveDateTime) {
+        let job = &claimed.job;
+        let updated = match sqlx::query(
             "UPDATE background_jobs
                 SET state = 'SUCCEEDED', completed_at = $1, locked_at = NULL, updated_at = $2
-              WHERE id = $3::uuid",
+              WHERE id = $3::uuid AND state = 'RUNNING' AND locked_at = $4::timestamp(3) AND attempts = $5",
         )
         .bind(now)
         .bind(now)
         .bind(job.id)
+        .bind(claimed.lease_at)
+        .bind(job.attempts)
         .execute(&self.config.pool)
-        .await;
+        .await
+        {
+            Ok(result) => result.rows_affected(),
+            Err(error) => {
+                error!(job_id = %job.id, %error, "background job success could not be recorded");
+                return;
+            }
+        };
+        if updated == 0 {
+            warn!(
+                job_id = %job.id,
+                job_type = %job.job_type,
+                "background job lease was lost; success result discarded"
+            );
+            return;
+        }
         info!(
             job_id = %job.id,
             job_type = %job.job_type,
@@ -335,7 +423,8 @@ impl BackgroundJobWorker {
         );
     }
 
-    async fn fail(&self, job: &BackgroundJobRow, reason: &str, now: NaiveDateTime) {
+    async fn fail(&self, claimed: &ClaimedJob, reason: &str, now: NaiveDateTime) {
+        let job = &claimed.job;
         let attempts = job.attempts.saturating_add(1);
         let max_attempts = if job.max_attempts > 0 {
             job.max_attempts
@@ -344,19 +433,37 @@ impl BackgroundJobWorker {
         };
         let message: String = reason.chars().take(2_000).collect();
         if attempts >= max_attempts {
-            let _ = sqlx::query(
+            let updated = match sqlx::query(
                 "UPDATE background_jobs
                     SET state = 'FAILED', attempts = $1, last_error = $2, completed_at = $3,
                         locked_at = NULL, updated_at = $4
-                  WHERE id = $5::uuid",
+                  WHERE id = $5::uuid AND state = 'RUNNING' AND locked_at = $6::timestamp(3)
+                    AND attempts = $7",
             )
             .bind(attempts)
             .bind(&message)
             .bind(now)
             .bind(now)
             .bind(job.id)
+            .bind(claimed.lease_at)
+            .bind(job.attempts)
             .execute(&self.config.pool)
-            .await;
+            .await
+            {
+                Ok(result) => result.rows_affected(),
+                Err(error) => {
+                    error!(job_id = %job.id, %error, "background job failure could not be recorded");
+                    return;
+                }
+            };
+            if updated == 0 {
+                warn!(
+                    job_id = %job.id,
+                    job_type = %job.job_type,
+                    "background job lease was lost; failure result discarded"
+                );
+                return;
+            }
             error!(
                 job_id = %job.id,
                 job_type = %job.job_type,
@@ -372,19 +479,37 @@ impl BackgroundJobWorker {
             self.config.max_backoff_ms,
         );
         let available_at = now + chrono::Duration::milliseconds(delay);
-        let _ = sqlx::query(
+        let updated = match sqlx::query(
             "UPDATE background_jobs
                 SET state = 'QUEUED', attempts = $1, last_error = $2, available_at = $3,
                     locked_at = NULL, updated_at = $4
-              WHERE id = $5::uuid",
+              WHERE id = $5::uuid AND state = 'RUNNING' AND locked_at = $6::timestamp(3)
+                AND attempts = $7",
         )
         .bind(attempts)
         .bind(&message)
         .bind(available_at)
         .bind(now)
         .bind(job.id)
+        .bind(claimed.lease_at)
+        .bind(job.attempts)
         .execute(&self.config.pool)
-        .await;
+        .await
+        {
+            Ok(result) => result.rows_affected(),
+            Err(error) => {
+                error!(job_id = %job.id, %error, "background job retry could not be recorded");
+                return;
+            }
+        };
+        if updated == 0 {
+            warn!(
+                job_id = %job.id,
+                job_type = %job.job_type,
+                "background job lease was lost; retry result discarded"
+            );
+            return;
+        }
         warn!(
             job_id = %job.id,
             job_type = %job.job_type,
@@ -443,8 +568,11 @@ pub struct PostingContext {
 /// `LedgerPoster.postScenario` (the ledger crate owns the templates and the posting).
 #[async_trait]
 pub trait ScenarioPoster: Send + Sync {
+    /// Posts the scenario on the caller's transaction (so a reconciliation run and its journal
+    /// entry commit or roll back together). Returns the journal entry id when a posting exists.
     async fn post_scenario(
         &self,
+        conn: &mut PgConnection,
         scenario: &str,
         reference_id: &str,
         values: &Value,
@@ -461,6 +589,7 @@ pub struct NoopScenarioPoster;
 impl ScenarioPoster for NoopScenarioPoster {
     async fn post_scenario(
         &self,
+        _conn: &mut PgConnection,
         _scenario: &str,
         _reference_id: &str,
         _values: &Value,
@@ -680,12 +809,18 @@ pub fn normalize_column_map(raw: &Map<String, Value>) -> StatementColumnMap {
     }
 }
 
-/// `parseStatementDate`: the format when given, else the common ISO and day-first shapes.
-#[must_use]
-pub fn parse_statement_date(value: &str, date_format: Option<&str>) -> Option<NaiveDateTime> {
+/// `parseStatementDateChecked`: the format when given, else the common ISO and day-first shapes.
+///
+/// A non-empty value that cannot be parsed is an error; only an empty/blank cell returns `Ok(None)`
+/// (a statement row without an occurrence timestamp). The legacy `Option` helper is kept for
+/// display helpers and wraps this same parser.
+pub fn parse_statement_date_checked(
+    value: &str,
+    date_format: Option<&str>,
+) -> Result<Option<NaiveDateTime>, String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        return None;
+        return Ok(None);
     }
     if let Some(format) = date_format {
         let chrono_format = format
@@ -696,15 +831,15 @@ pub fn parse_statement_date(value: &str, date_format: Option<&str>) -> Option<Na
             .replace("mm", "%M")
             .replace("ss", "%S");
         if let Ok(parsed) = NaiveDateTime::parse_from_str(trimmed, &chrono_format) {
-            return Some(parsed);
+            return Ok(Some(parsed));
         }
         if let Ok(parsed) = NaiveDate::parse_from_str(trimmed, &chrono_format) {
-            return parsed.and_hms_opt(0, 0, 0);
+            return Ok(parsed.and_hms_opt(0, 0, 0));
         }
-        return None;
+        return Err(format!("invalid date '{trimmed}' for format '{format}'"));
     }
     if let Ok(parsed) = DateTime::parse_from_rfc3339(trimmed) {
-        return Some(parsed.naive_utc());
+        return Ok(Some(parsed.naive_utc()));
     }
     for format in [
         "%Y-%m-%dT%H:%M:%S",
@@ -714,13 +849,25 @@ pub fn parse_statement_date(value: &str, date_format: Option<&str>) -> Option<Na
         "%d/%m/%Y",
     ] {
         if let Ok(parsed) = NaiveDateTime::parse_from_str(trimmed, format) {
-            return Some(parsed);
+            return Ok(Some(parsed));
         }
         if let Ok(parsed) = NaiveDate::parse_from_str(trimmed, format) {
-            return parsed.and_hms_opt(0, 0, 0);
+            if let Some(midnight) = parsed.and_hms_opt(0, 0, 0) {
+                return Ok(Some(midnight));
+            }
         }
     }
-    None
+    Err(format!("invalid date '{trimmed}'"))
+}
+
+/// `parseStatementDate` (legacy `Option` shape): invalid non-empty values are `None` only for
+/// callers that display a raw cell; statement ingestion uses
+/// [`parse_statement_date_checked`] and fails the run with the row/column detail instead.
+#[must_use]
+pub fn parse_statement_date(value: &str, date_format: Option<&str>) -> Option<NaiveDateTime> {
+    parse_statement_date_checked(value, date_format)
+        .ok()
+        .flatten()
 }
 
 /// `detectRowType`.
@@ -742,21 +889,48 @@ pub fn detect_row_type(raw: Option<&str>) -> &'static str {
     ROW_UNKNOWN
 }
 
-fn parse_money(raw: &str) -> Decimal {
-    let cleaned: String = raw
-        .trim()
+/// Parses one monetary cell to four decimals, half away from zero.
+///
+/// A blank cell is `Ok(None)` (optional fee). Any non-blank value containing anything except
+/// digits, a leading sign, `.` and `,` is a typed error; malformed text is never coerced to zero.
+fn parse_money_field(raw: &str) -> Result<Option<Decimal>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let allowed = trimmed
         .chars()
-        .filter(|character| character.is_ascii_digit() || "-.,".contains(*character))
-        .collect();
-    let normalised = if cleaned.contains(',') && !cleaned.contains('.') {
-        cleaned.replace(',', ".")
+        .all(|character| character.is_ascii_digit() || matches!(character, '-' | '+' | '.' | ','));
+    if !allowed {
+        return Err(format!("invalid monetary amount '{trimmed}'"));
+    }
+    let unsigned = trimmed
+        .strip_prefix('-')
+        .or_else(|| trimmed.strip_prefix('+'))
+        .unwrap_or(trimmed);
+    if unsigned.is_empty() || unsigned.contains('-') || unsigned.contains('+') {
+        return Err(format!("invalid monetary amount '{trimmed}'"));
+    }
+    let normalised = if trimmed.contains(',') && !trimmed.contains('.') {
+        trimmed.replace(',', ".")
     } else {
-        cleaned.replace(',', "")
+        trimmed.replace(',', "")
     };
+    if normalised.matches('.').count() > 1
+        || normalised.starts_with('.')
+        || normalised.ends_with('.')
+    {
+        return Err(format!("invalid monetary amount '{trimmed}'"));
+    }
     normalised
         .parse::<Decimal>()
-        .map(|value| value.round_dp_with_strategy(4, RoundingStrategy::MidpointAwayFromZero))
-        .unwrap_or(Decimal::ZERO)
+        .map(|value| Some(value.round_dp_with_strategy(4, RoundingStrategy::MidpointAwayFromZero)))
+        .map_err(|_| format!("invalid monetary amount '{trimmed}'"))
+}
+
+#[cfg(test)]
+fn parse_money(raw: &str) -> Result<Decimal, String> {
+    Ok(parse_money_field(raw)?.unwrap_or(Decimal::ZERO))
 }
 
 fn logical_cell(row: &Map<String, Value>, config: &StatementParserConfig, logical: &str) -> String {
@@ -782,22 +956,30 @@ fn logical_cell(row: &Map<String, Value>, config: &StatementParserConfig, logica
     }
 }
 
-/// `normalizeRow`.
-#[must_use]
-pub fn normalize_row(row: &Map<String, Value>, config: &StatementParserConfig) -> StatementRow {
-    let amount = parse_money(&logical_cell(row, config, "amount"));
-    let fee = parse_money(&logical_cell(row, config, "fee"));
+/// `normalizeRow`, with typed row errors for malformed amounts, fees, currencies and dates.
+pub fn normalize_row(
+    row: &Map<String, Value>,
+    config: &StatementParserConfig,
+) -> Result<StatementRow, String> {
+    let amount = parse_money_field(&logical_cell(row, config, "amount"))?
+        .ok_or_else(|| "amount is required".to_owned())?;
+    let fee = parse_money_field(&logical_cell(row, config, "fee"))?.unwrap_or(Decimal::ZERO);
     let currency = {
-        let value = logical_cell(row, config, "currency").to_uppercase();
+        let value = logical_cell(row, config, "currency")
+            .trim()
+            .to_ascii_uppercase();
         if value.is_empty() {
             config.currency.clone()
-        } else {
+        } else if value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase()) {
             Some(value)
+        } else {
+            return Err(format!("invalid currency '{value}'"));
         }
     };
     let occurred_at = {
         let value = logical_cell(row, config, "occurredAt");
-        parse_statement_date(&value, config.date_format.as_deref())
+        parse_statement_date_checked(&value, config.date_format.as_deref())
+            .map_err(|reason| format!("occurredAt: {reason}"))?
     };
     let our_reference = {
         let value = logical_cell(row, config, "ourReference");
@@ -824,7 +1006,7 @@ pub fn normalize_row(row: &Map<String, Value>, config: &StatementParserConfig) -
         }
     };
     let row_type = detect_row_type(Some(&logical_cell(row, config, "type")));
-    StatementRow {
+    Ok(StatementRow {
         our_reference,
         provider_reference,
         batch_reference,
@@ -833,7 +1015,7 @@ pub fn normalize_row(row: &Map<String, Value>, config: &StatementParserConfig) -
         currency,
         occurred_at,
         row_type: row_type.to_owned(),
-    }
+    })
 }
 
 /// `parseRows`: CSV (with or without a header) or JSON (`array`, `{records}`, `{rows}`).
@@ -1058,6 +1240,8 @@ pub struct IngestResult {
     pub missing_locally: i64,
     pub duplicates: i64,
     pub fee_variances: i64,
+    /// Statement lines that matched more than one scoped local attempt (operator case opened).
+    pub ambiguous: i64,
 }
 
 /// The handler of a `RECONCILIATION_RUN` job.
@@ -1089,6 +1273,560 @@ impl ReconciliationHandlerConfig {
             object_reader: None,
         }
     }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Reconciliation posting state (H4): durable per-attempt / per-batch settlement and fee-variance
+// state, derived from the append-only ledger on first use and serialised with transaction-scoped
+// advisory locks so overlapping or revised statements cannot post the same economic event twice.
+// ------------------------------------------------------------------------------------------------
+
+fn round_money(value: Decimal) -> Decimal {
+    value.round_dp_with_strategy(4, RoundingStrategy::MidpointAwayFromZero)
+}
+
+fn fnv1a_hex(input: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in input.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn stable_state_hash(parts: &[&str]) -> String {
+    fnv1a_hex(&serde_json::to_string(parts).unwrap_or_default())
+}
+
+fn fee_state_key(attempt_id: Uuid) -> String {
+    format!("recon:fee:{attempt_id}")
+}
+
+fn attempt_lock_key(attempt_id: Uuid) -> String {
+    format!("recon:lock:attempt:{attempt_id}")
+}
+
+fn attempt_item_state_key(attempt_id: Uuid) -> String {
+    format!("recon:settle:item:a:{attempt_id}")
+}
+
+fn reference_item_state_key(hash: &str) -> String {
+    format!("recon:settle:item:r:{hash}")
+}
+
+fn batch_state_key(hash: &str) -> String {
+    format!("recon:settle:batch:{hash}")
+}
+
+fn batch_lock_key(hash: &str) -> String {
+    format!("recon:lock:batch:{hash}")
+}
+
+fn revision_reference(base_ref: &str, next_sequence: u32) -> String {
+    format!("{base_ref}:rev:{next_sequence}")
+}
+
+fn state_decimal(value: &Value, key: &str) -> Result<Decimal, WorkerError> {
+    let raw = value.get(key).and_then(Value::as_str).unwrap_or("0").trim();
+    raw.parse::<Decimal>().map_err(|_| {
+        WorkerError::Failed(format!(
+            "RECON_POSTING_STATE_INVALID: {key} is not a decimal"
+        ))
+    })
+}
+
+fn state_u32(value: &Value, key: &str) -> Result<u32, WorkerError> {
+    let Some(raw) = value.get(key) else {
+        return Ok(0);
+    };
+    if raw.is_null() {
+        return Ok(0);
+    }
+    if let Some(number) = raw.as_u64() {
+        return u32::try_from(number).map_err(|_| {
+            WorkerError::Failed(format!(
+                "RECON_POSTING_STATE_INVALID: {key} is out of range"
+            ))
+        });
+    }
+    if let Some(text) = raw.as_str() {
+        return text.trim().parse::<u32>().map_err(|_| {
+            WorkerError::Failed(format!(
+                "RECON_POSTING_STATE_INVALID: {key} is not an unsigned integer"
+            ))
+        });
+    }
+    Err(WorkerError::Failed(format!(
+        "RECON_POSTING_STATE_INVALID: {key} has an unsupported type"
+    )))
+}
+
+fn state_optional_string(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+#[derive(Debug, Clone, Default)]
+struct FeeVarianceState {
+    cumulative_true_up: Decimal,
+    postings: u32,
+    last_run_id: Option<String>,
+}
+
+impl FeeVarianceState {
+    fn from_value(value: Option<&Value>) -> Result<Option<Self>, WorkerError> {
+        let Some(value) = value else {
+            return Ok(None);
+        };
+        if value.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            cumulative_true_up: state_decimal(value, "cumulativeTrueUp")?,
+            postings: state_u32(value, "postings")?,
+            last_run_id: state_optional_string(value, "lastRunId"),
+        }))
+    }
+
+    fn to_value(&self) -> Value {
+        json!({
+            "cumulativeTrueUp": money_text(self.cumulative_true_up),
+            "postings": self.postings,
+            "lastRunId": self.last_run_id,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct SettlementItemState {
+    gross: Decimal,
+    fee: Decimal,
+    postings: u32,
+    last_run_id: Option<String>,
+    last_ref: Option<String>,
+    last_skipped_run: Option<String>,
+    last_skipped_reason: Option<String>,
+}
+
+impl SettlementItemState {
+    fn from_value(value: Option<&Value>) -> Result<Option<Self>, WorkerError> {
+        let Some(value) = value else {
+            return Ok(None);
+        };
+        if value.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            gross: state_decimal(value, "gross")?,
+            fee: state_decimal(value, "fee")?,
+            postings: state_u32(value, "postings")?,
+            last_run_id: state_optional_string(value, "lastRunId"),
+            last_ref: state_optional_string(value, "lastRef"),
+            last_skipped_run: state_optional_string(value, "lastSkippedRun"),
+            last_skipped_reason: state_optional_string(value, "lastSkippedReason"),
+        }))
+    }
+
+    fn to_value(&self) -> Value {
+        json!({
+            "gross": money_text(self.gross),
+            "fee": money_text(self.fee),
+            "postings": self.postings,
+            "lastRunId": self.last_run_id,
+            "lastRef": self.last_ref,
+            "lastSkippedRun": self.last_skipped_run,
+            "lastSkippedReason": self.last_skipped_reason,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct SettlementGroupState {
+    gross: Decimal,
+    fee: Decimal,
+    postings: u32,
+    last_run_id: Option<String>,
+    last_ref: Option<String>,
+    last_skipped_run: Option<String>,
+    last_skipped_reason: Option<String>,
+}
+
+impl SettlementGroupState {
+    fn from_value(value: Option<&Value>) -> Result<Option<Self>, WorkerError> {
+        let Some(value) = value else {
+            return Ok(None);
+        };
+        if value.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            gross: state_decimal(value, "gross")?,
+            fee: state_decimal(value, "fee")?,
+            postings: state_u32(value, "postings")?,
+            last_run_id: state_optional_string(value, "lastRunId"),
+            last_ref: state_optional_string(value, "lastRef"),
+            last_skipped_run: state_optional_string(value, "lastSkippedRun"),
+            last_skipped_reason: state_optional_string(value, "lastSkippedReason"),
+        }))
+    }
+
+    fn to_value(&self) -> Value {
+        json!({
+            "gross": money_text(self.gross),
+            "fee": money_text(self.fee),
+            "postings": self.postings,
+            "lastRunId": self.last_run_id,
+            "lastRef": self.last_ref,
+            "lastSkippedRun": self.last_skipped_run,
+            "lastSkippedReason": self.last_skipped_reason,
+        })
+    }
+}
+
+async fn read_recon_cursor(
+    conn: &mut PgConnection,
+    key: &str,
+) -> Result<Option<Value>, WorkerError> {
+    let row = sqlx::query("SELECT cursor_value FROM worker_cursors WHERE name = $1")
+        .bind(key)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_error)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let raw: Option<String> = row.try_get("cursor_value").map_err(row_error)?;
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_str::<Value>(trimmed)
+        .map(Some)
+        .map_err(|error| {
+            WorkerError::Failed(format!(
+                "RECON_POSTING_STATE_INVALID: cursor '{key}' is not valid JSON: {error}"
+            ))
+        })
+}
+
+async fn write_recon_cursor(
+    conn: &mut PgConnection,
+    key: &str,
+    value: &Value,
+) -> Result<(), WorkerError> {
+    let encoded = serde_json::to_string(value).map_err(|error| {
+        WorkerError::Failed(format!(
+            "RECON_POSTING_STATE_INVALID: could not encode cursor '{key}': {error}"
+        ))
+    })?;
+    sqlx::query(
+        "INSERT INTO worker_cursors (name, cursor_value, updated_at)
+         VALUES ($1, $2, now())
+         ON CONFLICT (name) DO UPDATE
+           SET cursor_value = EXCLUDED.cursor_value, updated_at = now()",
+    )
+    .bind(key)
+    .bind(encoded)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_error)?;
+    Ok(())
+}
+
+async fn lock_reconciliation(conn: &mut PgConnection, key: &str) -> Result<(), WorkerError> {
+    sqlx::query(
+        "SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended($1, 0))) AS lock_row",
+    )
+    .bind(key)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_error)?;
+    Ok(())
+}
+
+fn cost_model_accrues_fee(cost_model: Option<&Value>) -> bool {
+    let Some(model) = cost_model.and_then(Value::as_object) else {
+        return false;
+    };
+    match model
+        .get("accrue_fee_at_confirm")
+        .or_else(|| model.get("accrueFeeAtConfirm"))
+    {
+        Some(Value::Bool(value)) => *value,
+        Some(Value::String(value)) => value == "true",
+        Some(Value::Number(value)) => value.as_i64() == Some(1),
+        _ => false,
+    }
+}
+
+fn attempt_status_is_settled(status: &str) -> bool {
+    matches!(
+        status,
+        "SUCCEEDED" | "PARTIALLY_REFUNDED" | "REFUNDED" | "DISPUTED"
+    )
+}
+
+fn attempt_settlement_sweepable(
+    status: Option<&str>,
+    settlement_target: Option<&str>,
+    fee_bearer: Option<&str>,
+    gateway_kind: Option<&str>,
+    cost_model: Option<&Value>,
+) -> bool {
+    if !attempt_status_is_settled(status.unwrap_or_default()) {
+        return false;
+    }
+    if gateway_kind == Some("INTERNAL") || settlement_target == Some("MERCHANT_DIRECT") {
+        return false;
+    }
+    if matches!(fee_bearer, Some("PAYER_SURCHARGE") | Some("SPLIT")) {
+        return true;
+    }
+    cost_model_accrues_fee(cost_model)
+}
+
+async fn derive_fee_state_from_ledger(
+    conn: &mut PgConnection,
+    attempt_id: Uuid,
+) -> Result<FeeVarianceState, WorkerError> {
+    let prefix = format!("fee-variance:{attempt_id}");
+    let prefix_with_separator = format!("{prefix}:");
+    let row = sqlx::query(
+        "SELECT COALESCE(SUM(CASE
+                    WHEN ga.account_type = 'GATEWAY_FEE_ACCRUAL' AND jl.direction = 'CREDIT' THEN jl.amount
+                    WHEN ga.account_type = 'GATEWAY_FEE_ACCRUAL' AND jl.direction = 'DEBIT' THEN -jl.amount
+                    ELSE 0 END), 0) AS cumulative,
+                COUNT(DISTINCT je.id)::bigint AS entries
+           FROM journal_entries je
+           JOIN journal_lines jl ON jl.entry_id = je.id
+           LEFT JOIN gl_accounts ga ON ga.id = jl.gl_account_id
+          WHERE je.ref_type = 'FEE_VARIANCE'
+            AND (je.ref_id = $1::text OR left(je.ref_id, length($2::text)) = $2::text)",
+    )
+    .bind(&prefix)
+    .bind(&prefix_with_separator)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db_error)?;
+    let cumulative: Decimal = row.try_get("cumulative").unwrap_or(Decimal::ZERO);
+    let entries: i64 = row.try_get("entries").unwrap_or(0);
+    Ok(FeeVarianceState {
+        cumulative_true_up: round_money(cumulative),
+        postings: u32::try_from(entries.max(0)).unwrap_or(u32::MAX),
+        last_run_id: None,
+    })
+}
+
+async fn load_fee_state(
+    conn: &mut PgConnection,
+    attempt_id: Uuid,
+) -> Result<(FeeVarianceState, String, bool), WorkerError> {
+    let key = fee_state_key(attempt_id);
+    let stored: Option<Value> = read_recon_cursor(conn, &key).await?;
+    if let Some(state) = FeeVarianceState::from_value(stored.as_ref())? {
+        return Ok((state, key, true));
+    }
+    let state = derive_fee_state_from_ledger(conn, attempt_id).await?;
+    Ok((state, key, false))
+}
+
+#[derive(Debug, Clone)]
+struct SettlementItemPlan {
+    attempt_id: Option<Uuid>,
+    item_state_key: String,
+    item_lock_key: String,
+    reference: Option<String>,
+    alt_reference: Option<String>,
+    identity_hash: Option<String>,
+    target_gross: Decimal,
+    target_fee: Decimal,
+    gateway_id: Uuid,
+    currency: String,
+}
+
+#[derive(Debug, Clone)]
+struct SettlementGroupPlan {
+    batch_state_key: Option<String>,
+    batch_lock_key: Option<String>,
+    group_base_ref: String,
+    context: PostingContext,
+    items: Vec<SettlementItemPlan>,
+}
+
+#[derive(Debug)]
+struct SettlementPostPlan {
+    reference: String,
+    gross: Decimal,
+    fee: Decimal,
+    item_updates: Vec<(String, SettlementItemState)>,
+    group_update: Option<SettlementGroupState>,
+}
+
+#[derive(Debug)]
+enum SettlementExecutionPlan {
+    Skip,
+    Replay {
+        reference: String,
+        gross: Decimal,
+        fee: Decimal,
+    },
+    Post(SettlementPostPlan),
+}
+
+async fn derive_item_settlement_state_from_ledger(
+    conn: &mut PgConnection,
+    item: &SettlementItemPlan,
+) -> Result<SettlementItemState, WorkerError> {
+    let row = if let Some(attempt_id) = item.attempt_id {
+        let prefix = format!("settlement:attempt:{attempt_id}:");
+        sqlx::query(
+            "SELECT COALESCE(SUM(CASE
+                        WHEN ga.account_type = 'GATEWAY_CLEARING' AND jl.direction = 'CREDIT' THEN jl.amount
+                        WHEN ga.account_type = 'GATEWAY_CLEARING' AND jl.direction = 'DEBIT' THEN -jl.amount
+                        ELSE 0 END), 0) AS gross,
+                    COALESCE(SUM(CASE
+                        WHEN ga.account_type = 'GATEWAY_FEE_ACCRUAL' AND jl.direction = 'DEBIT' THEN jl.amount
+                        WHEN ga.account_type = 'GATEWAY_FEE_ACCRUAL' AND jl.direction = 'CREDIT' THEN -jl.amount
+                        ELSE 0 END), 0) AS fee,
+                    COUNT(DISTINCT je.id)::bigint AS entries
+               FROM journal_entries je
+               JOIN journal_lines jl ON jl.entry_id = je.id
+               LEFT JOIN gl_accounts ga ON ga.id = jl.gl_account_id
+              WHERE je.ref_type = 'SETTLEMENT_SWEEP'
+                AND (left(je.ref_id, length($1::text)) = $1::text
+                     OR je.ref_id IN (
+                        SELECT 'settlement:' || ri.id::text
+                          FROM reconciliation_items ri
+                         WHERE ri.attempt_id = $2::uuid
+                     ))",
+        )
+        .bind(&prefix)
+        .bind(attempt_id)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db_error)?
+    } else if let Some(reference) = item.reference.as_deref() {
+        let prefix = format!(
+            "settlement:ref:{}:",
+            item.identity_hash.as_deref().unwrap_or_default()
+        );
+        let alt_reference = item.alt_reference.clone().unwrap_or_default();
+        sqlx::query(
+            "SELECT COALESCE(SUM(CASE
+                        WHEN ga.account_type = 'GATEWAY_CLEARING' AND jl.direction = 'CREDIT' THEN jl.amount
+                        WHEN ga.account_type = 'GATEWAY_CLEARING' AND jl.direction = 'DEBIT' THEN -jl.amount
+                        ELSE 0 END), 0) AS gross,
+                    COALESCE(SUM(CASE
+                        WHEN ga.account_type = 'GATEWAY_FEE_ACCRUAL' AND jl.direction = 'DEBIT' THEN jl.amount
+                        WHEN ga.account_type = 'GATEWAY_FEE_ACCRUAL' AND jl.direction = 'CREDIT' THEN -jl.amount
+                        ELSE 0 END), 0) AS fee,
+                    COUNT(DISTINCT je.id)::bigint AS entries
+               FROM journal_entries je
+               JOIN journal_lines jl ON jl.entry_id = je.id
+               LEFT JOIN gl_accounts ga ON ga.id = jl.gl_account_id
+              WHERE je.ref_type = 'SETTLEMENT_SWEEP'
+                AND (left(je.ref_id, length($1::text)) = $1::text
+                     OR je.ref_id IN (
+                        SELECT 'settlement:' || ri.id::text
+                          FROM reconciliation_items ri
+                         WHERE ri.gateway_id = $2::uuid
+                           AND trim(ri.currency) = $3::text
+                           AND (ri.our_reference = $4::text
+                                OR ri.provider_reference = $4::text
+                                OR ($5::text <> ''
+                                    AND (ri.our_reference = $5::text
+                                         OR ri.provider_reference = $5::text)))
+                     ))",
+        )
+        .bind(&prefix)
+        .bind(item.gateway_id)
+        .bind(&item.currency)
+        .bind(reference)
+        .bind(&alt_reference)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db_error)?
+    } else {
+        return Ok(SettlementItemState::default());
+    };
+    let gross: Decimal = row.try_get("gross").unwrap_or(Decimal::ZERO);
+    let fee: Decimal = row.try_get("fee").unwrap_or(Decimal::ZERO);
+    let entries: i64 = row.try_get("entries").unwrap_or(0);
+    Ok(SettlementItemState {
+        gross: round_money(gross),
+        fee: round_money(fee),
+        postings: u32::try_from(entries.max(0)).unwrap_or(u32::MAX),
+        ..SettlementItemState::default()
+    })
+}
+
+async fn derive_group_settlement_state_from_ledger(
+    conn: &mut PgConnection,
+    base_ref: &str,
+) -> Result<SettlementGroupState, WorkerError> {
+    let prefix = format!("{base_ref}:");
+    let row = sqlx::query(
+        "SELECT COALESCE(SUM(CASE
+                    WHEN ga.account_type = 'GATEWAY_CLEARING' AND jl.direction = 'CREDIT' THEN jl.amount
+                    WHEN ga.account_type = 'GATEWAY_CLEARING' AND jl.direction = 'DEBIT' THEN -jl.amount
+                    ELSE 0 END), 0) AS gross,
+                COALESCE(SUM(CASE
+                    WHEN ga.account_type = 'GATEWAY_FEE_ACCRUAL' AND jl.direction = 'DEBIT' THEN jl.amount
+                    WHEN ga.account_type = 'GATEWAY_FEE_ACCRUAL' AND jl.direction = 'CREDIT' THEN -jl.amount
+                    ELSE 0 END), 0) AS fee,
+                COUNT(DISTINCT je.id)::bigint AS entries
+           FROM journal_entries je
+           JOIN journal_lines jl ON jl.entry_id = je.id
+           LEFT JOIN gl_accounts ga ON ga.id = jl.gl_account_id
+          WHERE je.ref_type = 'SETTLEMENT_SWEEP'
+            AND (je.ref_id = $1::text OR left(je.ref_id, length($2::text)) = $2::text)",
+    )
+    .bind(base_ref)
+    .bind(&prefix)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db_error)?;
+    let gross: Decimal = row.try_get("gross").unwrap_or(Decimal::ZERO);
+    let fee: Decimal = row.try_get("fee").unwrap_or(Decimal::ZERO);
+    let entries: i64 = row.try_get("entries").unwrap_or(0);
+    Ok(SettlementGroupState {
+        gross: round_money(gross),
+        fee: round_money(fee),
+        postings: u32::try_from(entries.max(0)).unwrap_or(u32::MAX),
+        ..SettlementGroupState::default()
+    })
+}
+
+async fn load_item_settlement_state(
+    conn: &mut PgConnection,
+    item: &SettlementItemPlan,
+) -> Result<(SettlementItemState, bool), WorkerError> {
+    let stored: Option<Value> = read_recon_cursor(conn, &item.item_state_key).await?;
+    if let Some(state) = SettlementItemState::from_value(stored.as_ref())? {
+        return Ok((state, true));
+    }
+    let state = derive_item_settlement_state_from_ledger(conn, item).await?;
+    Ok((state, false))
+}
+
+async fn load_group_settlement_state(
+    conn: &mut PgConnection,
+    key: &str,
+    base_ref: &str,
+) -> Result<(SettlementGroupState, bool), WorkerError> {
+    let stored: Option<Value> = read_recon_cursor(conn, key).await?;
+    if let Some(state) = SettlementGroupState::from_value(stored.as_ref())? {
+        return Ok((state, true));
+    }
+    let state = derive_group_settlement_state_from_ledger(conn, base_ref).await?;
+    Ok((state, false))
 }
 
 impl ReconciliationJobHandler {
@@ -1233,8 +1971,17 @@ impl ReconciliationJobHandler {
         let raw_rows = parse_statement_rows(&config, content).map_err(WorkerError::Failed)?;
         let normalized: Vec<StatementRow> = raw_rows
             .iter()
-            .map(|row| normalize_row(row, &config))
-            .collect();
+            .enumerate()
+            .map(|(index, row)| {
+                normalize_row(row, &config).map_err(|reason| {
+                    let line = match config.format {
+                        StatementFormat::Csv if config.header_row => index + 2,
+                        _ => index + 1,
+                    };
+                    WorkerError::Failed(format!("STATEMENT_PARSE_FAILED: row {line}: {reason}"))
+                })
+            })
+            .collect::<Result<_, _>>()?;
         let now = now_utc();
         let window_start = window_start.unwrap_or(now - chrono::Duration::days(31));
         let window_end = window_end.unwrap_or(now);
@@ -1247,6 +1994,7 @@ impl ReconciliationJobHandler {
         let mut missing_locally = 0_i64;
         let mut duplicates = 0_i64;
         let mut fee_variances = 0_i64;
+        let mut ambiguous = 0_i64;
 
         for row in &normalized {
             let dedupe_key = row
@@ -1286,28 +2034,95 @@ impl ReconciliationJobHandler {
                 .await?;
                 continue;
             }
-            seen.insert(dedupe_key);
+            seen.insert(dedupe_key.clone());
 
-            let attempt = resolve_attempt(&mut tx, row).await?;
-            let Some(attempt) = attempt else {
-                missing_at_gateway += 1;
-                insert_item(
-                    &mut tx,
-                    run_id,
-                    None,
-                    row,
-                    RECON_MISSING_AT_GATEWAY,
-                    ItemContext {
-                        currency: row.currency.clone().or_else(|| source_currency.clone()),
-                        gateway_id: Some(gateway_id),
-                        env: source_env.clone(),
-                        credential_set_id: source_credential_set,
-                    },
-                    row.our_reference.clone().unwrap_or_default(),
-                    row.provider_reference.clone().unwrap_or_default(),
-                )
-                .await?;
-                continue;
+            let row_currency = row.currency.clone().or_else(|| source_currency.clone());
+            let scope = MatchScope {
+                gateway_id,
+                env: source_env.as_deref(),
+                currency: row_currency.as_deref(),
+            };
+            let attempt = match resolve_attempt(&mut tx, row, &scope).await? {
+                AttemptMatch::None => {
+                    missing_at_gateway += 1;
+                    insert_item(
+                        &mut tx,
+                        run_id,
+                        None,
+                        row,
+                        RECON_MISSING_AT_GATEWAY,
+                        ItemContext {
+                            currency: row_currency.clone(),
+                            gateway_id: Some(gateway_id),
+                            env: source_env.clone(),
+                            credential_set_id: source_credential_set,
+                        },
+                        row.our_reference.clone().unwrap_or_default(),
+                        row.provider_reference.clone().unwrap_or_default(),
+                    )
+                    .await?;
+                    continue;
+                }
+                AttemptMatch::Ambiguous(matches) => {
+                    ambiguous += 1;
+                    let item_id = insert_item(
+                        &mut tx,
+                        run_id,
+                        None,
+                        row,
+                        RECON_MISSING_AT_GATEWAY,
+                        ItemContext {
+                            currency: row_currency.clone(),
+                            gateway_id: Some(gateway_id),
+                            env: source_env.clone(),
+                            credential_set_id: source_credential_set,
+                        },
+                        row.our_reference.clone().unwrap_or_default(),
+                        row.provider_reference.clone().unwrap_or_default(),
+                    )
+                    .await?;
+                    let reference = row
+                        .our_reference
+                        .as_deref()
+                        .or(row.provider_reference.as_deref())
+                        .unwrap_or("(no reference)");
+                    let notes = format!(
+                        "Reconciliation run {run_id}: statement reference '{reference}' matches at least {matches} local attempts for gateway {gateway_id} (env {}, currency {}). The line was not attached to a guessed attempt; narrow the reference or resolve it manually.",
+                        source_env.as_deref().unwrap_or("(any)"),
+                        row_currency.as_deref().unwrap_or("(any)")
+                    );
+                    let opened = raise_keyed_case(
+                        &mut tx,
+                        &KeyedCaseInput {
+                            kind: CaseKind::Conflict,
+                            priority: MonitorPriority::P2,
+                            subject_key: &format!("recon.ambiguous:{run_id}:{dedupe_key}"),
+                            attempt_id: None,
+                            reconciliation_item_id: Some(item_id),
+                            notes: &notes,
+                            sla_hours: 24,
+                            now,
+                            dedupe_on_attempt: false,
+                            title: Some("Ambiguous statement match"),
+                        },
+                    )
+                    .await?;
+                    if opened.created {
+                        if let Some(case_id) = opened.id {
+                            sqlx::query(
+                                "UPDATE reconciliation_items SET operator_case_id = $1
+                                  WHERE id = $2 AND operator_case_id IS NULL",
+                            )
+                            .bind(case_id.to_string())
+                            .bind(item_id)
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(db_error)?;
+                        }
+                    }
+                    continue;
+                }
+                AttemptMatch::One(attempt) => *attempt,
             };
             let expected = attempt
                 .settled_amount
@@ -1353,38 +2168,83 @@ impl ReconciliationJobHandler {
             )
             .await?;
 
-            let accrued_fee = attempt.gateway_fee_amount.unwrap_or(Decimal::ZERO);
-            let variance = row
-                .fee
-                .round_dp_with_strategy(4, rust_decimal::RoundingStrategy::MidpointAwayFromZero)
-                - accrued_fee.round_dp_with_strategy(
-                    4,
-                    rust_decimal::RoundingStrategy::MidpointAwayFromZero,
-                );
-            if variance != Decimal::ZERO {
+            if attempt.settlement_sweepable() {
+                let accrued_fee = round_money(attempt.gateway_fee_amount.unwrap_or(Decimal::ZERO));
+                let statement_fee = round_money(row.fee);
                 let Some(currency) = context.currency.clone() else {
                     warn!(run_id = %run_id, attempt_id = %attempt.id, "fee variance without currency context");
                     continue;
                 };
-                let posting = json!({
-                    "amount": "0.0001",
-                    "varianceAmount": money_text(variance),
-                });
-                self.config
-                    .fee_variance_poster
-                    .post_scenario(
-                        "FEE_VARIANCE_TRUE_UP",
-                        &format!("fee-variance:{}:{run_id}", attempt.id),
-                        &posting,
-                        &PostingContext {
-                            gateway_id: gateway_id.to_string(),
-                            env: context.env.clone(),
-                            credential_set_id: context.credential_set_id.map(|id| id.to_string()),
-                            currency,
-                        },
-                    )
-                    .await?;
-                fee_variances += 1;
+                // Serialise fee true-ups for this attempt with every other overlapping statement
+                // run. The advisory lock is transaction-scoped and released on commit/rollback.
+                lock_reconciliation(&mut tx, &attempt_lock_key(attempt.id)).await?;
+                let (prior_state, state_key, had_cursor) =
+                    load_fee_state(&mut tx, attempt.id).await?;
+                let target_true_up = round_money(statement_fee - accrued_fee);
+                let delta = round_money(target_true_up - prior_state.cumulative_true_up);
+                if delta == Decimal::ZERO {
+                    // The statement's fee target is already reflected in the ledger (including
+                    // the accrued base fee). Persist derived state/marker only when the cursor
+                    // row was absent so later runs skip directly.
+                    if !had_cursor {
+                        let mut marker = prior_state.clone();
+                        marker.last_run_id = Some(run_id.to_string());
+                        write_recon_cursor(&mut tx, &state_key, &marker.to_value()).await?;
+                    }
+                    info!(
+                        run_id = %run_id,
+                        attempt_id = %attempt.id,
+                        target_fee = money_text(statement_fee),
+                        "fee variance already true-upped; skipping duplicate delta"
+                    );
+                } else {
+                    let sequence = prior_state.postings.saturating_add(1);
+                    let reference = format!(
+                        "fee-variance:{}:target:{}:seq:{sequence}",
+                        attempt.id,
+                        money_text(statement_fee)
+                    );
+                    let posting = json!({
+                        "amount": "0.0001",
+                        "varianceAmount": money_text(delta),
+                    });
+                    let posted = self
+                        .config
+                        .fee_variance_poster
+                        .post_scenario(
+                            &mut tx,
+                            "FEE_VARIANCE_TRUE_UP",
+                            &reference,
+                            &posting,
+                            &PostingContext {
+                                gateway_id: gateway_id.to_string(),
+                                env: context.env.clone(),
+                                credential_set_id: context
+                                    .credential_set_id
+                                    .map(|id| id.to_string()),
+                                currency,
+                            },
+                        )
+                        .await?;
+                    fee_variances += 1;
+                    if posted.is_some() {
+                        let updated = FeeVarianceState {
+                            cumulative_true_up: target_true_up,
+                            postings: sequence,
+                            last_run_id: Some(run_id.to_string()),
+                        };
+                        write_recon_cursor(&mut tx, &state_key, &updated.to_value()).await?;
+                    }
+                }
+            } else {
+                info!(
+                    run_id = %run_id,
+                    attempt_id = %attempt.id,
+                    settlement_target = attempt.settlement_target.as_deref().unwrap_or(""),
+                    gateway_kind = attempt.gateway_kind.as_deref().unwrap_or(""),
+                    fee_bearer = attempt.fee_bearer.as_deref().unwrap_or(""),
+                    "fee variance skipped for non-sweepable or non-accrued settlement attempt"
+                );
             }
         }
 
@@ -1395,7 +2255,9 @@ impl ReconciliationJobHandler {
                FROM payment_attempts pa
                INNER JOIN rail_routes rr ON rr.id = pa.route_id
               WHERE rr.gateway_id = $1 AND pa.created_at >= $2 AND pa.created_at <= $3
-                AND pa.status::text = ANY($4::text[])",
+                AND pa.status::text = ANY($4::text[])
+                AND ($5::text IS NULL OR pa.env::text = $5)
+                AND ($6::text IS NULL OR trim(pa.currency) = $6)",
         )
         .bind(gateway_id)
         .bind(window_start)
@@ -1405,6 +2267,8 @@ impl ReconciliationJobHandler {
                 .map(str::to_owned)
                 .to_vec(),
         )
+        .bind(source_env.as_deref())
+        .bind(source_currency.as_deref())
         .fetch_all(&mut *tx)
         .await
         .map_err(db_error)?;
@@ -1454,6 +2318,7 @@ impl ReconciliationJobHandler {
             "missingLocally": missing_locally,
             "duplicates": duplicates,
             "feeVariances": fee_variances,
+            "ambiguous": ambiguous,
         });
         let ingested = sqlx::query(
             "UPDATE reconciliation_runs
@@ -1485,6 +2350,7 @@ impl ReconciliationJobHandler {
             missing_locally,
             duplicates,
             fee_variances,
+            ambiguous,
         })
     }
 
@@ -1514,10 +2380,17 @@ impl ReconciliationJobHandler {
             missing_locally: count("missingLocally"),
             duplicates: count("duplicates"),
             fee_variances: count("feeVariances"),
+            ambiguous: count("ambiguous"),
         })
     }
 
     /// The T+N settlement sweep (`postSettlementSweeps`), grouped per full posting context.
+    ///
+    /// Each attempt/reference/batch carries durable posting state (in `worker_cursors` and derived
+    /// from the append-only ledger on first use). Overlapping or re-uploaded statements skip
+    /// already-swept economic events, revised statements post only a positive incremental sweep
+    /// with a distinct revision reference, and unsupported negative/fee-only revisions are skipped
+    /// cleanly. The state row is written in the same transaction as the journal posting.
     async fn post_settlement_sweeps(
         &self,
         run_id: Uuid,
@@ -1551,7 +2424,8 @@ impl ReconciliationJobHandler {
             || settlement_lag_days > 0;
         let items = sqlx::query(
             "SELECT id, attempt_id, result::text AS result, statement_amount, statement_fee, batch_reference,
-                    currency, gateway_id, env::text AS env, credential_set_id
+                    currency, gateway_id, env::text AS env, credential_set_id, operator_case_id,
+                    our_reference, provider_reference
                FROM reconciliation_items WHERE run_id = $1 ORDER BY created_at ASC",
         )
         .bind(run_id)
@@ -1561,6 +2435,11 @@ impl ReconciliationJobHandler {
         let mut candidate_items = Vec::new();
         for item in items {
             let result: String = item.try_get("result").map_err(row_error)?;
+            let operator_case_id: Option<String> = item.try_get("operator_case_id").unwrap_or(None);
+            if operator_case_id.is_some() {
+                // An ambiguous match (or another pre-cased exception) must not be swept.
+                continue;
+            }
             let batch_reference: Option<String> = item.try_get("batch_reference").unwrap_or(None);
             if !batch_source && batch_reference.is_none() {
                 continue;
@@ -1576,6 +2455,8 @@ impl ReconciliationJobHandler {
                 gateway_id: item.try_get("gateway_id").unwrap_or(None),
                 env: item.try_get("env").unwrap_or(None),
                 credential_set_id: item.try_get("credential_set_id").unwrap_or(None),
+                our_reference: item.try_get("our_reference").unwrap_or_default(),
+                provider_reference: item.try_get("provider_reference").unwrap_or_default(),
             });
         }
         if candidate_items.is_empty() {
@@ -1590,7 +2471,8 @@ impl ReconciliationJobHandler {
             .collect();
         if !attempt_ids.is_empty() {
             let rows = sqlx::query(
-                "SELECT pa.id, pa.fee_bearer::text AS fee_bearer, pa.settlement_target::text AS settlement_target,
+                "SELECT pa.id, pa.status::text AS status, pa.fee_bearer::text AS fee_bearer,
+                        pa.settlement_target::text AS settlement_target,
                         rr.cost_model, g.kind::text AS gateway_kind
                    FROM payment_attempts pa
                    LEFT JOIN rail_routes rr ON rr.id = pa.route_id
@@ -1604,35 +2486,26 @@ impl ReconciliationJobHandler {
             .map_err(db_error)?;
             for row in rows {
                 let id: Uuid = row.try_get("id").map_err(row_error)?;
+                let status: Option<String> = row.try_get("status").unwrap_or(None);
                 let gateway_kind: Option<String> = row.try_get("gateway_kind").unwrap_or(None);
                 let settlement_target: Option<String> =
                     row.try_get("settlement_target").unwrap_or(None);
                 let fee_bearer: Option<String> = row.try_get("fee_bearer").unwrap_or(None);
                 let cost_model: Option<Value> = row.try_get("cost_model").unwrap_or(None);
-                if gateway_kind.as_deref() == Some("INTERNAL")
-                    || settlement_target.as_deref() == Some("MERCHANT_DIRECT")
-                {
-                    sweepable.insert(id, false);
-                    continue;
-                }
-                if matches!(
-                    fee_bearer.as_deref(),
-                    Some("PAYER_SURCHARGE") | Some("SPLIT")
-                ) {
-                    sweepable.insert(id, true);
-                    continue;
-                }
-                let accrues = cost_model
-                    .as_ref()
-                    .map(|model| {
-                        matches!(model.get("accrue_fee_at_confirm"), Some(Value::Bool(true)))
-                            || matches!(model.get("accrueFeeAtConfirm"), Some(Value::Bool(true)))
-                    })
-                    .unwrap_or(false);
-                sweepable.insert(id, accrues);
+                sweepable.insert(
+                    id,
+                    attempt_settlement_sweepable(
+                        status.as_deref(),
+                        settlement_target.as_deref(),
+                        fee_bearer.as_deref(),
+                        gateway_kind.as_deref(),
+                        cost_model.as_ref(),
+                    ),
+                );
             }
         }
-        let mut groups: BTreeMap<String, SettlementGroup> = BTreeMap::new();
+        let run_text = run_id.to_string();
+        let mut groups: BTreeMap<String, SettlementGroupPlan> = BTreeMap::new();
         for item in candidate_items {
             if item.result == RECON_DUPLICATE {
                 continue;
@@ -1653,66 +2526,500 @@ impl ReconciliationJobHandler {
             let gateway = item.gateway_id.unwrap_or(gateway_id);
             let env = item.env.clone().or_else(|| source_env.clone());
             let credential_set_id = item.credential_set_id.or(source_credential_set);
+            let env_key = env.clone().unwrap_or_else(|| "-".to_owned());
+            let credential_key = credential_set_id
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| "-".to_owned());
+            let context = PostingContext {
+                gateway_id: gateway.to_string(),
+                env,
+                credential_set_id: credential_set_id.map(|id| id.to_string()),
+                currency: currency.clone(),
+            };
+            let target_gross = round_money(item.statement_amount);
+            let target_fee = round_money(item.statement_fee);
+            let our_ref = item.our_reference.trim().to_owned();
+            let provider_ref = item.provider_reference.trim().to_owned();
             let batch_reference = item.batch_reference.clone();
-            let context_key = format!(
-                "{}|{}|{}|{}|{}",
-                batch_reference
-                    .clone()
-                    .unwrap_or_else(|| item.id.to_string()),
-                gateway,
-                env.clone().unwrap_or_default(),
-                credential_set_id
-                    .map(|id| id.to_string())
-                    .unwrap_or_default(),
-                currency
-            );
-            groups
-                .entry(context_key)
-                .and_modify(|group| {
-                    group.gross += item.statement_amount;
-                    group.fee += item.statement_fee;
-                })
-                .or_insert(SettlementGroup {
-                    ref_id: match &batch_reference {
-                        Some(batch) => format!(
-                            "settlement:{batch}:{gateway}:{}:{}:{currency}",
-                            env.clone().unwrap_or_else(|| "-".to_owned()),
-                            credential_set_id
-                                .map(|id| id.to_string())
-                                .unwrap_or_else(|| "-".to_owned())
+            let (
+                item_state_key,
+                item_lock_key,
+                base_ref,
+                reference,
+                alt_reference,
+                identity_hash,
+            ) = match item.attempt_id {
+                Some(attempt_id) => (
+                    attempt_item_state_key(attempt_id),
+                    attempt_lock_key(attempt_id),
+                    format!(
+                        "settlement:attempt:{attempt_id}:{gateway}:{env_key}:{credential_key}:{currency}"
+                    ),
+                    None,
+                    None,
+                    None,
+                ),
+                None => {
+                    let (chosen, alternate) = if !our_ref.is_empty() {
+                        (our_ref.clone(), provider_ref.clone())
+                    } else if !provider_ref.is_empty() {
+                        (provider_ref.clone(), String::new())
+                    } else {
+                        (format!("item:{}", item.id), String::new())
+                    };
+                    let hash = stable_state_hash(&[
+                        "settlement-item",
+                        &chosen,
+                        &gateway.to_string(),
+                        &env_key,
+                        &credential_key,
+                        &currency,
+                    ]);
+                    (
+                        reference_item_state_key(&hash),
+                        format!("recon:lock:item:{hash}"),
+                        format!(
+                            "settlement:ref:{hash}:{gateway}:{env_key}:{credential_key}:{currency}"
                         ),
-                        None => format!("settlement:{}", item.id),
+                        Some(chosen),
+                        Some(alternate),
+                        Some(hash),
+                    )
+                }
+            };
+            let item_plan = SettlementItemPlan {
+                attempt_id: item.attempt_id,
+                item_state_key,
+                item_lock_key,
+                reference,
+                alt_reference,
+                identity_hash,
+                target_gross,
+                target_fee,
+                gateway_id: gateway,
+                currency: currency.clone(),
+            };
+            if let Some(batch) = batch_reference {
+                let group_hash = stable_state_hash(&[
+                    "settlement-batch",
+                    &batch,
+                    &gateway.to_string(),
+                    &env_key,
+                    &credential_key,
+                    &currency,
+                ]);
+                let group_base_ref =
+                    format!("settlement:{batch}:{gateway}:{env_key}:{credential_key}:{currency}");
+                let group_key =
+                    format!("batch|{batch}|{gateway}|{env_key}|{credential_key}|{currency}");
+                let entry = groups
+                    .entry(group_key)
+                    .or_insert_with(|| SettlementGroupPlan {
+                        batch_state_key: Some(batch_state_key(&group_hash)),
+                        batch_lock_key: Some(batch_lock_key(&group_hash)),
+                        group_base_ref,
+                        context: context.clone(),
+                        items: Vec::new(),
+                    });
+                entry.items.push(item_plan);
+            } else {
+                let group_key = format!("item|{}", item.id);
+                groups.insert(
+                    group_key,
+                    SettlementGroupPlan {
+                        batch_state_key: None,
+                        batch_lock_key: None,
+                        group_base_ref: base_ref,
+                        context,
+                        items: vec![item_plan],
                     },
-                    gross: item.statement_amount,
-                    fee: item.statement_fee,
-                    context: PostingContext {
-                        gateway_id: gateway.to_string(),
-                        env,
-                        credential_set_id: credential_set_id.map(|id| id.to_string()),
-                        currency,
-                    },
-                });
+                );
+            }
         }
         let mut posted = 0_u64;
         for group in groups.values() {
-            let settled = (group.gross - group.fee)
-                .round_dp_with_strategy(4, rust_decimal::RoundingStrategy::MidpointAwayFromZero);
-            if settled <= Decimal::ZERO {
-                continue;
+            let mut tx = self.config.pool.begin().await.map_err(db_error)?;
+            let mut lock_keys: BTreeSet<String> = BTreeSet::new();
+            if let Some(lock) = &group.batch_lock_key {
+                lock_keys.insert(lock.clone());
             }
-            let values = json!({
-                "amount": money_text(group.gross),
-                "gatewayFeeAmount": money_text(group.fee),
-                "settledAmount": money_text(settled),
+            for item in &group.items {
+                lock_keys.insert(item.item_lock_key.clone());
+            }
+            for key in &lock_keys {
+                lock_reconciliation(&mut tx, key).await?;
+            }
+            let (mut group_state, group_had_row) = if let Some(key) = &group.batch_state_key {
+                load_group_settlement_state(&mut tx, key, &group.group_base_ref).await?
+            } else {
+                (SettlementGroupState::default(), true)
+            };
+            let mut item_states: BTreeMap<String, (SettlementItemState, bool)> = BTreeMap::new();
+            for item in &group.items {
+                if !item_states.contains_key(&item.item_state_key) {
+                    let loaded = load_item_settlement_state(&mut tx, item).await?;
+                    item_states.insert(item.item_state_key.clone(), loaded);
+                }
+            }
+            let all_items_unposted = item_states.values().all(|(state, _)| {
+                state.gross.is_zero() && state.fee.is_zero() && state.postings == 0
             });
-            if self
-                .config
-                .fee_variance_poster
-                .post_scenario("SETTLEMENT_SWEEP", &group.ref_id, &values, &group.context)
-                .await?
-                .is_some()
-            {
-                posted += 1;
+            let legacy_group_only =
+                group.batch_state_key.is_some() && group_state.postings > 0 && all_items_unposted;
+            let mut marker_states: BTreeMap<String, SettlementItemState> = BTreeMap::new();
+            let mut marker_group = false;
+            let mut action = SettlementExecutionPlan::Skip;
+            if legacy_group_only {
+                let target_gross = round_money(
+                    group
+                        .items
+                        .iter()
+                        .map(|item| item.target_gross)
+                        .sum::<Decimal>(),
+                );
+                let target_fee = round_money(
+                    group
+                        .items
+                        .iter()
+                        .map(|item| item.target_fee)
+                        .sum::<Decimal>(),
+                );
+                let delta_gross = round_money(target_gross - group_state.gross);
+                let delta_fee = round_money(target_fee - group_state.fee);
+                if delta_gross.is_zero() && delta_fee.is_zero() {
+                    let same_run = group_state.last_run_id.as_deref() == Some(run_text.as_str());
+                    if same_run
+                        && group_state.postings == 1
+                        && group_state.last_ref.as_deref() == Some(group.group_base_ref.as_str())
+                    {
+                        action = SettlementExecutionPlan::Replay {
+                            reference: group.group_base_ref.clone(),
+                            gross: target_gross,
+                            fee: target_fee,
+                        };
+                    } else {
+                        if !group_had_row {
+                            marker_group = true;
+                        }
+                        info!(
+                            run_id = %run_id,
+                            "batch settlement sweep duplicate skipped"
+                        );
+                    }
+                } else if delta_gross > Decimal::ZERO
+                    && delta_fee >= Decimal::ZERO
+                    && round_money(delta_gross - delta_fee) > Decimal::ZERO
+                {
+                    let next_sequence = group_state.postings.saturating_add(1);
+                    let reference = if group_state.postings == 0 {
+                        group.group_base_ref.clone()
+                    } else {
+                        revision_reference(&group.group_base_ref, next_sequence)
+                    };
+                    let mut updates = Vec::new();
+                    for item in &group.items {
+                        let (old_state, _) = item_states
+                            .get(&item.item_state_key)
+                            .expect("item state loaded above");
+                        let mut new_state = old_state.clone();
+                        new_state.gross = item.target_gross;
+                        new_state.fee = item.target_fee;
+                        new_state.postings = old_state.postings.saturating_add(1);
+                        new_state.last_run_id = Some(run_text.clone());
+                        new_state.last_ref = Some(reference.clone());
+                        new_state.last_skipped_run = None;
+                        new_state.last_skipped_reason = None;
+                        updates.push((item.item_state_key.clone(), new_state));
+                    }
+                    let mut new_group = group_state.clone();
+                    new_group.gross = round_money(group_state.gross + delta_gross);
+                    new_group.fee = round_money(group_state.fee + delta_fee);
+                    new_group.postings = next_sequence;
+                    new_group.last_run_id = Some(run_text.clone());
+                    new_group.last_ref = Some(reference.clone());
+                    new_group.last_skipped_run = None;
+                    new_group.last_skipped_reason = None;
+                    action = SettlementExecutionPlan::Post(SettlementPostPlan {
+                        reference,
+                        gross: delta_gross,
+                        fee: delta_fee,
+                        item_updates: updates,
+                        group_update: Some(new_group),
+                    });
+                } else {
+                    warn!(
+                        run_id = %run_id,
+                        "batch settlement revision skipped: unsupported non-positive/fee-only delta"
+                    );
+                    group_state.last_skipped_run = Some(run_text.clone());
+                    group_state.last_skipped_reason = Some(format!(
+                        "non-positive or fee-only batch revision: gross delta {}, fee delta {}",
+                        money_text(delta_gross),
+                        money_text(delta_fee)
+                    ));
+                    marker_group = true;
+                }
+            } else {
+                let mut prepared: Vec<SettlementItemPlan> = Vec::new();
+                let mut total_delta_gross = Decimal::ZERO;
+                let mut total_delta_fee = Decimal::ZERO;
+                let mut all_zero_same_run = true;
+                let mut skipped_revision = false;
+                for item in &group.items {
+                    let (state, had_row) = item_states
+                        .get(&item.item_state_key)
+                        .expect("item state loaded above");
+                    let delta_gross = round_money(item.target_gross - state.gross);
+                    let delta_fee = round_money(item.target_fee - state.fee);
+                    if delta_gross.is_zero() && delta_fee.is_zero() {
+                        let same_run = state.last_run_id.as_deref() == Some(run_text.as_str());
+                        if !same_run {
+                            all_zero_same_run = false;
+                        }
+                        if !*had_row {
+                            marker_states.insert(item.item_state_key.clone(), state.clone());
+                        }
+                        continue;
+                    }
+                    all_zero_same_run = false;
+                    if delta_gross > Decimal::ZERO
+                        && delta_fee >= Decimal::ZERO
+                        && round_money(delta_gross - delta_fee) > Decimal::ZERO
+                    {
+                        total_delta_gross += delta_gross;
+                        total_delta_fee += delta_fee;
+                        prepared.push(item.clone());
+                    } else {
+                        skipped_revision = true;
+                        warn!(
+                            run_id = %run_id,
+                            attempt_id = ?item.attempt_id,
+                            gross_delta = %money_text(delta_gross),
+                            fee_delta = %money_text(delta_fee),
+                            "settlement revision skipped: unsupported non-positive/fee-only delta"
+                        );
+                        let mut marked = state.clone();
+                        marked.last_skipped_run = Some(run_text.clone());
+                        marked.last_skipped_reason = Some(format!(
+                            "non-positive or fee-only settlement revision: gross delta {}, fee delta {}",
+                            money_text(delta_gross),
+                            money_text(delta_fee)
+                        ));
+                        marker_states.insert(item.item_state_key.clone(), marked);
+                    }
+                }
+                if !prepared.is_empty() {
+                    let total_delta_gross = round_money(total_delta_gross);
+                    let total_delta_fee = round_money(total_delta_fee);
+                    let (reference, batch_next) = if group.batch_state_key.is_some() {
+                        let next = group_state.postings.saturating_add(1);
+                        let reference = if group_state.postings == 0 {
+                            group.group_base_ref.clone()
+                        } else {
+                            revision_reference(&group.group_base_ref, next)
+                        };
+                        (reference, Some(next))
+                    } else {
+                        let old_state = prepared
+                            .first()
+                            .and_then(|item| item_states.get(&item.item_state_key))
+                            .map(|(state, _)| state)
+                            .expect("prepared item state exists");
+                        let next = old_state.postings.saturating_add(1);
+                        let reference = if old_state.postings == 0 {
+                            group.group_base_ref.clone()
+                        } else {
+                            revision_reference(&group.group_base_ref, next)
+                        };
+                        (reference, None)
+                    };
+                    let mut updates = Vec::new();
+                    for item in &prepared {
+                        let old_state = item_states
+                            .get(&item.item_state_key)
+                            .map(|(state, _)| state)
+                            .expect("prepared item state exists");
+                        let mut new_state = old_state.clone();
+                        new_state.gross = item.target_gross;
+                        new_state.fee = item.target_fee;
+                        new_state.postings = old_state.postings.saturating_add(1);
+                        new_state.last_run_id = Some(run_text.clone());
+                        new_state.last_ref = Some(reference.clone());
+                        new_state.last_skipped_run = None;
+                        new_state.last_skipped_reason = None;
+                        updates.push((item.item_state_key.clone(), new_state));
+                    }
+                    let group_update = if let Some(next) = batch_next {
+                        let mut updated_group = group_state.clone();
+                        updated_group.gross = round_money(group_state.gross + total_delta_gross);
+                        updated_group.fee = round_money(group_state.fee + total_delta_fee);
+                        updated_group.postings = next;
+                        updated_group.last_run_id = Some(run_text.clone());
+                        updated_group.last_ref = Some(reference.clone());
+                        updated_group.last_skipped_run = None;
+                        updated_group.last_skipped_reason = None;
+                        Some(updated_group)
+                    } else {
+                        None
+                    };
+                    action = SettlementExecutionPlan::Post(SettlementPostPlan {
+                        reference,
+                        gross: total_delta_gross,
+                        fee: total_delta_fee,
+                        item_updates: updates,
+                        group_update,
+                    });
+                } else if !skipped_revision && all_zero_same_run {
+                    let all_simple_first_post = group.items.iter().all(|item| {
+                        item_states
+                            .get(&item.item_state_key)
+                            .is_some_and(|(state, _)| {
+                                state.last_run_id.as_deref() == Some(run_text.as_str())
+                                    && state.postings == 1
+                                    && state.last_ref.as_deref()
+                                        == Some(group.group_base_ref.as_str())
+                            })
+                    });
+                    let batch_ok = if group.batch_state_key.is_some() {
+                        group_state.postings == 1
+                            && group_state.last_ref.as_deref()
+                                == Some(group.group_base_ref.as_str())
+                    } else {
+                        true
+                    };
+                    if all_simple_first_post && batch_ok {
+                        let gross = round_money(
+                            group
+                                .items
+                                .iter()
+                                .map(|item| item.target_gross)
+                                .sum::<Decimal>(),
+                        );
+                        let fee = round_money(
+                            group
+                                .items
+                                .iter()
+                                .map(|item| item.target_fee)
+                                .sum::<Decimal>(),
+                        );
+                        action = SettlementExecutionPlan::Replay {
+                            reference: group.group_base_ref.clone(),
+                            gross,
+                            fee,
+                        };
+                    } else {
+                        if group.batch_state_key.is_some() && !group_had_row {
+                            marker_group = true;
+                        }
+                        info!(run_id = %run_id, "settlement sweep duplicate skipped");
+                    }
+                } else {
+                    if group.batch_state_key.is_some() && !group_had_row {
+                        marker_group = true;
+                    }
+                    info!(
+                        run_id = %run_id,
+                        "settlement sweep skipped without incremental posting"
+                    );
+                }
+            }
+            match action {
+                SettlementExecutionPlan::Skip => {
+                    for (key, state) in &marker_states {
+                        write_recon_cursor(&mut tx, key, &state.to_value()).await?;
+                    }
+                    if marker_group {
+                        if let Some(key) = &group.batch_state_key {
+                            write_recon_cursor(&mut tx, key, &group_state.to_value()).await?;
+                        }
+                    }
+                    tx.commit().await.map_err(db_error)?;
+                }
+                SettlementExecutionPlan::Replay {
+                    reference,
+                    gross,
+                    fee,
+                } => {
+                    let settled = round_money(gross - fee);
+                    if settled <= Decimal::ZERO {
+                        tx.rollback().await.map_err(db_error)?;
+                        continue;
+                    }
+                    let values = json!({
+                        "amount": money_text(gross),
+                        "gatewayFeeAmount": money_text(fee),
+                        "settledAmount": money_text(settled),
+                    });
+                    let journal_entry_id = self
+                        .config
+                        .fee_variance_poster
+                        .post_scenario(
+                            &mut tx,
+                            "SETTLEMENT_SWEEP",
+                            &reference,
+                            &values,
+                            &group.context,
+                        )
+                        .await?;
+                    if journal_entry_id.is_some() {
+                        for (key, state) in &marker_states {
+                            write_recon_cursor(&mut tx, key, &state.to_value()).await?;
+                        }
+                        if marker_group {
+                            if let Some(key) = &group.batch_state_key {
+                                write_recon_cursor(&mut tx, key, &group_state.to_value()).await?;
+                            }
+                        }
+                        tx.commit().await.map_err(db_error)?;
+                        posted += 1;
+                    } else {
+                        tx.rollback().await.map_err(db_error)?;
+                    }
+                }
+                SettlementExecutionPlan::Post(plan) => {
+                    let settled = round_money(plan.gross - plan.fee);
+                    if settled <= Decimal::ZERO {
+                        tx.rollback().await.map_err(db_error)?;
+                        continue;
+                    }
+                    let values = json!({
+                        "amount": money_text(plan.gross),
+                        "gatewayFeeAmount": money_text(plan.fee),
+                        "settledAmount": money_text(settled),
+                    });
+                    let journal_entry_id = self
+                        .config
+                        .fee_variance_poster
+                        .post_scenario(
+                            &mut tx,
+                            "SETTLEMENT_SWEEP",
+                            &plan.reference,
+                            &values,
+                            &group.context,
+                        )
+                        .await?;
+                    if journal_entry_id.is_some() {
+                        for (key, state) in &marker_states {
+                            write_recon_cursor(&mut tx, key, &state.to_value()).await?;
+                        }
+                        for (key, state) in &plan.item_updates {
+                            write_recon_cursor(&mut tx, key, &state.to_value()).await?;
+                        }
+                        if let Some(updated_group) = &plan.group_update {
+                            if let Some(key) = &group.batch_state_key {
+                                write_recon_cursor(&mut tx, key, &updated_group.to_value()).await?;
+                            }
+                        } else if marker_group {
+                            if let Some(key) = &group.batch_state_key {
+                                write_recon_cursor(&mut tx, key, &group_state.to_value()).await?;
+                            }
+                        }
+                        tx.commit().await.map_err(db_error)?;
+                        posted += 1;
+                    } else {
+                        tx.rollback().await.map_err(db_error)?;
+                    }
+                }
             }
         }
         Ok(posted)
@@ -1739,7 +3046,7 @@ impl ReconciliationJobHandler {
         let now = now_utc();
         let items = sqlx::query(
             "SELECT id, attempt_id, result::text AS result, statement_amount, our_reference, provider_reference,
-                    row_type, currency
+                    row_type, currency, operator_case_id
                FROM reconciliation_items WHERE run_id = $1 ORDER BY created_at ASC",
         )
         .bind(run_id)
@@ -1758,6 +3065,14 @@ impl ReconciliationJobHandler {
                 result.as_str(),
                 RECON_AMOUNT_MISMATCH | RECON_MISSING_AT_GATEWAY | RECON_MISSING_LOCALLY
             ) {
+                continue;
+            }
+            if item
+                .try_get::<Option<String>, _>("operator_case_id")
+                .unwrap_or(None)
+                .is_some()
+            {
+                // Ambiguous matches already opened their own keyed case atomically with the item.
                 continue;
             }
             exception_count += 1;
@@ -1911,26 +3226,6 @@ impl ReconciliationJobHandler {
                     .or_else(|| source_currency.clone());
                 let Some(currency) = currency else { continue };
                 let reference_id = format!("{gateway_id}:{external_dispute_ref}");
-                let live = sqlx::query(
-                    "SELECT id FROM background_jobs
-                      WHERE job_type::text = 'ADJUSTMENT_EXECUTION' AND reference_type = 'DISPUTE'
-                        AND reference_id = $1 AND state IN ('QUEUED', 'RUNNING') LIMIT 1",
-                )
-                .bind(&reference_id)
-                .fetch_optional(&self.config.pool)
-                .await
-                .map_err(db_error)?;
-                let existing = sqlx::query(
-                    "SELECT id FROM disputes WHERE gateway_id = $1 AND external_dispute_ref = $2 LIMIT 1",
-                )
-                .bind(gateway_id)
-                .bind(&external_dispute_ref)
-                .fetch_optional(&self.config.pool)
-                .await
-                .map_err(db_error)?;
-                if live.is_some() || existing.is_some() {
-                    continue;
-                }
                 let payload = json!({
                     "kind": "DISPUTE_INTAKE",
                     "attemptId": attempt_id,
@@ -1944,6 +3239,37 @@ impl ReconciliationJobHandler {
                     "actorUserId": null,
                     "actorRole": null,
                 });
+                // A concurrent follow-up (a retried job, a second node or the statement event)
+                // must not enqueue two intake jobs for the same external dispute reference.
+                let mut tx = self.config.pool.begin().await.map_err(db_error)?;
+                sqlx::query(
+                    "SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended($1, 0))) AS l",
+                )
+                .bind(format!("recon-dispute:{reference_id}"))
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_error)?;
+                let live = sqlx::query(
+                    "SELECT id FROM background_jobs
+                      WHERE job_type::text = 'ADJUSTMENT_EXECUTION' AND reference_type = 'DISPUTE'
+                        AND reference_id = $1 AND state IN ('QUEUED', 'RUNNING') LIMIT 1",
+                )
+                .bind(&reference_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_error)?;
+                let existing = sqlx::query(
+                    "SELECT id FROM disputes WHERE gateway_id = $1 AND external_dispute_ref = $2 LIMIT 1",
+                )
+                .bind(gateway_id)
+                .bind(&external_dispute_ref)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_error)?;
+                if live.is_some() || existing.is_some() {
+                    tx.rollback().await.map_err(db_error)?;
+                    continue;
+                }
                 sqlx::query(
                     "INSERT INTO background_jobs (
                         id, created_at, updated_at, job_type, reference_type, reference_id,
@@ -1954,9 +3280,10 @@ impl ReconciliationJobHandler {
                 .bind(Uuid::now_v7())
                 .bind(&reference_id)
                 .bind(&payload)
-                .execute(&self.config.pool)
+                .execute(&mut *tx)
                 .await
                 .map_err(db_error)?;
+                tx.commit().await.map_err(db_error)?;
                 disputes_queued += 1;
             }
         }
@@ -2518,43 +3845,103 @@ struct AttemptSnapshot {
     currency: Option<String>,
     env: Option<String>,
     credential_set_id: Option<Uuid>,
+    status: String,
+    settlement_target: Option<String>,
+    fee_bearer: Option<String>,
+    gateway_kind: Option<String>,
+    cost_model: Option<Value>,
+}
+
+impl AttemptSnapshot {
+    fn settlement_sweepable(&self) -> bool {
+        attempt_settlement_sweepable(
+            Some(self.status.as_str()),
+            self.settlement_target.as_deref(),
+            self.fee_bearer.as_deref(),
+            self.gateway_kind.as_deref(),
+            self.cost_model.as_ref(),
+        )
+    }
+}
+
+/// The statement's matching scope: the source gateway, environment and currency.
+#[derive(Debug, Clone, Copy)]
+struct MatchScope<'a> {
+    gateway_id: Uuid,
+    env: Option<&'a str>,
+    currency: Option<&'a str>,
+}
+
+#[derive(Debug, Clone)]
+enum AttemptMatch {
+    None,
+    One(Box<AttemptSnapshot>),
+    /// More than one local attempt matched under the gateway/env/currency scope.
+    Ambiguous(usize),
 }
 
 async fn resolve_attempt(
     conn: &mut PgConnection,
     row: &StatementRow,
-) -> Result<Option<AttemptSnapshot>, WorkerError> {
-    let mut found = None;
+    scope: &MatchScope<'_>,
+) -> Result<AttemptMatch, WorkerError> {
     if let Some(reference) = row.our_reference.as_deref() {
-        found = fetch_attempt(conn, "reference = $1", reference).await?;
-    }
-    if found.is_none() {
-        if let Some(reference) = row.provider_reference.as_deref() {
-            found = fetch_attempt(conn, "provider_reference = $1", reference).await?;
+        match fetch_attempt(conn, scope, "pa.reference = $4", reference).await? {
+            AttemptMatch::None => {}
+            found => return Ok(found),
         }
     }
-    Ok(found)
+    if let Some(reference) = row.provider_reference.as_deref() {
+        return fetch_attempt(conn, scope, "pa.provider_reference = $4", reference).await;
+    }
+    Ok(AttemptMatch::None)
 }
 
+/// Fetches at most two attempts inside the full posting context. A second row is reported as
+/// ambiguous instead of silently picking one; the match is ordered deterministically.
 async fn fetch_attempt(
     conn: &mut PgConnection,
+    scope: &MatchScope<'_>,
     predicate: &str,
     value: &str,
-) -> Result<Option<AttemptSnapshot>, WorkerError> {
+) -> Result<AttemptMatch, WorkerError> {
     // audited: static fragments only (`predicate` is one of the two literals passed by
     // `resolve_attempt`; no caller input reaches the SQL text).
     let sql = format!(
-        "SELECT id, reference, provider_reference, settled_amount, total_charged_amount,
-                requested_amount, gateway_fee_amount, currency, env::text AS env, credential_set_id
-           FROM payment_attempts WHERE {predicate} LIMIT 1"
+        "SELECT pa.id, pa.reference, pa.provider_reference, pa.settled_amount,
+                pa.total_charged_amount, pa.requested_amount, pa.gateway_fee_amount,
+                pa.currency, pa.env::text AS env, pa.credential_set_id,
+                pa.status::text AS status,
+                pa.settlement_target::text AS settlement_target,
+                pa.fee_bearer::text AS fee_bearer,
+                g.kind::text AS gateway_kind,
+                rr.cost_model
+           FROM payment_attempts pa
+           JOIN rail_routes rr ON rr.id = pa.route_id
+           LEFT JOIN gateway_versions gv ON gv.id = pa.gateway_version_id
+           LEFT JOIN gateways g ON g.id = gv.gateway_id
+          WHERE rr.gateway_id = $1
+            AND ($2::text IS NULL OR pa.env::text = $2)
+            AND ($3::text IS NULL OR trim(pa.currency) = $3)
+            AND {predicate}
+          ORDER BY pa.created_at ASC, pa.id ASC
+          LIMIT 2"
     );
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(scope.gateway_id)
+        .bind(scope.env)
+        .bind(scope.currency)
         .bind(value)
-        .fetch_optional(&mut *conn)
+        .fetch_all(&mut *conn)
         .await
         .map_err(db_error)?;
-    let Some(row) = row else { return Ok(None) };
-    Ok(Some(AttemptSnapshot {
+    if rows.len() > 1 {
+        return Ok(AttemptMatch::Ambiguous(rows.len()));
+    }
+    let Some(row) = rows.into_iter().next() else {
+        return Ok(AttemptMatch::None);
+    };
+    Ok(AttemptMatch::One(Box::new(AttemptSnapshot {
         id: row.try_get("id").map_err(row_error)?,
         reference: row.try_get("reference").map_err(row_error)?,
         provider_reference: row.try_get("provider_reference").unwrap_or(None),
@@ -2565,7 +3952,12 @@ async fn fetch_attempt(
         currency: row.try_get("currency").unwrap_or(None),
         env: row.try_get("env").unwrap_or(None),
         credential_set_id: row.try_get("credential_set_id").unwrap_or(None),
-    }))
+        status: row.try_get("status").unwrap_or_default(),
+        settlement_target: row.try_get("settlement_target").unwrap_or(None),
+        fee_bearer: row.try_get("fee_bearer").unwrap_or(None),
+        gateway_kind: row.try_get("gateway_kind").unwrap_or(None),
+        cost_model: row.try_get("cost_model").unwrap_or(None),
+    })))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2578,7 +3970,8 @@ async fn insert_item(
     context: ItemContext,
     our_reference: String,
     provider_reference: String,
-) -> Result<(), WorkerError> {
+) -> Result<Uuid, WorkerError> {
+    let id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO reconciliation_items (
             id, created_at, updated_at, run_id, attempt_id, our_reference, provider_reference,
@@ -2587,7 +3980,7 @@ async fn insert_item(
          ) VALUES ($1, now(), now(), $2, $3, $4, $5, $6, $7, $8, $9::\"ReconciliationResult\",
                    $10, $11, $12, $13, $14)",
     )
-    .bind(Uuid::now_v7())
+    .bind(id)
     .bind(run_id)
     .bind(attempt_id)
     .bind(our_reference)
@@ -2610,7 +4003,7 @@ async fn insert_item(
     .execute(&mut *conn)
     .await
     .map_err(db_error)?;
-    Ok(())
+    Ok(id)
 }
 
 #[derive(Debug, Clone)]
@@ -2625,14 +4018,8 @@ struct SettlementCandidate {
     gateway_id: Option<Uuid>,
     env: Option<String>,
     credential_set_id: Option<Uuid>,
-}
-
-#[derive(Debug, Clone)]
-struct SettlementGroup {
-    ref_id: String,
-    gross: Decimal,
-    fee: Decimal,
-    context: PostingContext,
+    our_reference: String,
+    provider_reference: String,
 }
 
 /// `Decimal#toFixed(4)`.
@@ -2806,12 +4193,24 @@ mod tests {
 
     #[test]
     fn money_is_four_decimal_places_and_never_a_float() {
-        assert_eq!(parse_money("10.12345"), Decimal::new(101235, 4));
-        assert_eq!(parse_money("1,234.5"), Decimal::new(12345000, 4));
-        assert_eq!(parse_money("1.234,56"), Decimal::new(12346, 4));
-        assert_eq!(parse_money(""), Decimal::ZERO);
+        assert_eq!(
+            parse_money("10.12345").expect("money"),
+            Decimal::new(101235, 4)
+        );
+        assert_eq!(
+            parse_money("1,234.5").expect("money"),
+            Decimal::new(12345000, 4)
+        );
+        assert_eq!(
+            parse_money("1.234,56").expect("money"),
+            Decimal::new(12346, 4)
+        );
+        assert_eq!(parse_money("").expect("empty fee"), Decimal::ZERO);
         assert_eq!(money_text(Decimal::new(1234, 4)), "0.1234");
         assert_eq!(money_text(Decimal::new(-12345, 4)), "-1.2345");
+        for bad in ["12abc", "1.2.3", "abc", "1,", "-"] {
+            assert!(parse_money(bad).is_err(), "{bad:?} must be a parse error");
+        }
     }
 
     #[test]
@@ -2871,13 +4270,37 @@ mod tests {
         row.insert("amt".to_owned(), Value::String("100.5000".to_owned()));
         row.insert("fee".to_owned(), Value::String("1.25".to_owned()));
         row.insert("kind".to_owned(), Value::String("chargeback".to_owned()));
-        let normalized = normalize_row(&row, &config);
+        let normalized = normalize_row(&row, &config).expect("normalized");
         assert_eq!(normalized.our_reference.as_deref(), Some("PL-1"));
         assert_eq!(normalized.amount, Decimal::new(1005000, 4));
         assert_eq!(normalized.fee, Decimal::new(12500, 4));
         assert_eq!(normalized.currency.as_deref(), Some("LYD"));
         assert_eq!(normalized.row_type, ROW_CHARGEBACK);
         assert!(normalized.occurred_at.is_none());
+
+        // Malformed amounts, fees, currencies and dates are typed row errors, never zero/None.
+        let mut bad = row.clone();
+        bad.insert("amt".to_owned(), Value::String("12abc".to_owned()));
+        assert!(normalize_row(&bad, &config)
+            .unwrap_err()
+            .contains("invalid monetary amount"));
+        let mut bad = row.clone();
+        bad.insert("fee".to_owned(), Value::String("1.2.3".to_owned()));
+        assert!(normalize_row(&bad, &config).is_err());
+        let mut bad = row.clone();
+        bad.insert("ref".to_owned(), Value::String("PL-1".to_owned()));
+        bad.insert("when".to_owned(), Value::String("not-a-date".to_owned()));
+        let mut config_with_date = config.clone();
+        config_with_date.columns_map.occurred_at = Some("when".to_owned());
+        let error = normalize_row(&bad, &config_with_date).unwrap_err();
+        assert!(error.contains("occurredAt"), "{error}");
+        let mut bad = row.clone();
+        bad.insert("amount".to_owned(), Value::String("".to_owned()));
+        let mut config_missing = config.clone();
+        config_missing.columns_map.amount = Some("missing".to_owned());
+        assert!(normalize_row(&bad, &config_missing)
+            .unwrap_err()
+            .contains("amount is required"));
     }
 
     #[test]

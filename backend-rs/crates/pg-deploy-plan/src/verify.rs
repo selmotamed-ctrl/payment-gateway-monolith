@@ -64,6 +64,25 @@ pub const MANDATORY_SERVICE_MISSING: &str = "MANDATORY_SERVICE_MISSING";
 pub const MANDATORY_SERVICE_PREFIXES: &[&str] =
     &["pg-core-back", "pg-core-sandbox", "pg-fake-rails-back"];
 
+/// Service prefixes whose verification checks are critical in every deploy (including a fast
+/// smoke where no unit restarted): Live core, Sandbox core, Fake Rails and the primary database.
+pub const CRITICAL_VERIFICATION_SERVICE_PREFIXES: &[&str] = &[
+    "pg-core-back",
+    "pg-core-sandbox",
+    "pg-fake-rails-back",
+    "pg-postgres-primary",
+];
+
+/// True when a planned service owns a critical verification check. A fast deploy always runs
+/// these checks (in addition to every restarted service) so unchanged deploys can never turn
+/// verification into a green no-op.
+#[must_use]
+pub fn is_critical_verification_service(service: &str) -> bool {
+    CRITICAL_VERIFICATION_SERVICE_PREFIXES
+        .iter()
+        .any(|prefix| service == *prefix || service.starts_with(&format!("{prefix}-")))
+}
+
 /// Names of mandatory service families missing from a plan (empty when all are planned).
 #[must_use]
 pub fn missing_mandatory_services(plan: &Plan) -> Vec<&'static str> {
@@ -520,5 +539,36 @@ mod tests {
             warnings: Vec::new(),
         };
         assert!(verification_checks(&plan).is_empty());
+    }
+
+    #[test]
+    fn critical_verification_services_cover_mandatory_tier_and_database() {
+        for name in [
+            "pg-core-back",
+            "pg-core-back-core-1",
+            "pg-core-sandbox",
+            "pg-fake-rails-back-rails-1",
+            "pg-postgres-primary",
+        ] {
+            assert!(is_critical_verification_service(name), "{name}");
+        }
+        for name in [
+            "pg-admin-back",
+            "pg-merchant-back",
+            "pg-pgbouncer",
+            "pg-backup-daemon",
+            "pg-fake-rails-nginx",
+        ] {
+            assert!(!is_critical_verification_service(name), "{name}");
+        }
+        let checks = verification_checks(&plan(&fixture()));
+        assert!(
+            checks
+                .iter()
+                .filter(|check| is_critical_verification_service(&check.service))
+                .count()
+                >= 4,
+            "mandatory checks must include core, sandbox, Fake Rails and postgres"
+        );
     }
 }

@@ -755,6 +755,16 @@
             "format": "uri",
             "required": true,
             "description": "Embedded widget/lightbox URL."
+          },
+          "otp": {
+            "type": "string",
+            "required": false,
+            "description": "Emulator test-mode OTP reveal for automated tests and the tester portal (optional)."
+          },
+          "expected_otp": {
+            "type": "string",
+            "required": false,
+            "description": "Alias of otp for automated tests (optional)."
           }
         },
         "example": {
@@ -1108,6 +1118,13 @@
           "canonicalError": "GATEWAY_FAULT",
           "classification": "GATEWAY_FAULT",
           "description": "Simulated upstream timeout/hang."
+        },
+        "OTP_REQUIRED": {
+          "httpStatus": 400,
+          "retryable": false,
+          "canonicalError": "VALIDATION",
+          "classification": "VALIDATION",
+          "description": "An OTP is required to confirm this OTP-pull or hybrid transaction."
         }
       }
     },
@@ -2229,6 +2246,18 @@
               "xlsx"
             ],
             "description": "Statement format (default csv)."
+          },
+          {
+            "name": "cursor",
+            "type": "string",
+            "required": false,
+            "description": "Keyset pagination cursor returned by a truncated response."
+          },
+          {
+            "name": "limit",
+            "type": "integer",
+            "required": false,
+            "description": "Page size (default 1000, maximum 100000)."
           }
         ],
         "example": {
@@ -2249,43 +2278,85 @@
         "status": 200,
         "contentType": "text/csv",
         "fields": {
-          "provider_reference": {
+          "gateway": {
             "type": "string",
             "required": true,
-            "description": "Statement column provider_reference."
+            "description": "Provider gateway code."
           },
-          "our_reference": {
+          "window_start": {
             "type": "string",
             "required": true,
-            "description": "Statement column our_reference."
+            "description": "Window start (RFC 3339)."
           },
-          "amount": {
+          "window_end": {
             "type": "string",
             "required": true,
-            "description": "Statement column amount."
-          },
-          "fee": {
-            "type": "string",
-            "required": true,
-            "description": "Statement column fee."
+            "description": "Window end (RFC 3339)."
           },
           "currency": {
             "type": "string",
             "required": true,
-            "description": "Statement column currency."
+            "description": "Statement currency or MIXED."
           },
-          "status": {
+          "execution_plane": {
             "type": "string",
             "required": true,
-            "description": "Statement column status."
+            "description": "SANDBOX or LIVE."
           },
-          "settled_at": {
+          "row_count": {
+            "type": "integer",
+            "required": true,
+            "description": "Lines returned in this page."
+          },
+          "total_count": {
+            "type": "integer",
+            "required": true,
+            "description": "Total matching lines in the window."
+          },
+          "truncated": {
+            "type": "boolean",
+            "required": true,
+            "description": "True when more lines remain; follow next_cursor."
+          },
+          "next_cursor": {
+            "type": "string",
+            "required": false,
+            "description": "Opaque cursor for the next page."
+          },
+          "checksum_sha256": {
             "type": "string",
             "required": true,
-            "description": "Statement column settled_at."
+            "description": "SHA-256 of the response artifact (also X-Statement-SHA256)."
+          },
+          "lines": {
+            "type": "array",
+            "required": true,
+            "description": "Statement lines (provider_reference, our_reference, amount, fee, currency, status, settled_at)."
           }
         },
-        "example": "provider_reference,our_reference,amount,fee,currency,status,settled_at\nFK-MPGS-DEMO-0001,REF-DEMO-001,10.5000,0.1000,LYD,PAID,2026-12-17T00:00:00.000Z"
+        "example": {
+          "gateway": "mpgs",
+          "window_start": "2026-01-01T00:00:00.000Z",
+          "window_end": "2026-01-31T23:59:59.999Z",
+          "currency": "LYD",
+          "execution_plane": "SANDBOX",
+          "row_count": 1,
+          "total_count": 1,
+          "truncated": false,
+          "next_cursor": null,
+          "checksum_sha256": "<sha256>",
+          "lines": [
+            {
+              "provider_reference": "FK-DEMO-0001",
+              "our_reference": "REF-DEMO-001",
+              "amount": "10.5000",
+              "fee": "0.1000",
+              "currency": "LYD",
+              "status": "PAID",
+              "settled_at": "2026-01-15T10:00:00.000Z"
+            }
+          ]
+        }
       },
       "statusMap": {
         "SETTLED": "CAPTURED",
@@ -2324,6 +2395,13 @@
           "canonicalError": "GATEWAY_FAULT",
           "classification": "GATEWAY_FAULT",
           "description": "Simulated upstream gateway fault/outage."
+        },
+        "INVALID_WINDOW": {
+          "httpStatus": 400,
+          "retryable": false,
+          "canonicalError": "VALIDATION",
+          "classification": "VALIDATION",
+          "description": "Statement from/to window is malformed or from is after to."
         }
       }
     }
@@ -3102,12 +3180,16 @@
         "pageSize": 1000,
         "truncationMetadata": "returned when a page/export is truncated; complete statement endpoint must not silently cap at 1000 lines",
         "cursorParam": "cursor",
-        "maxRowLimit": "unbounded for full export; bounded pages for UI"
+        "maxRowLimit": "unbounded for full export; bounded pages for UI",
+        "limitParam": "limit",
+        "nextCursorField": "next_cursor",
+        "truncatedField": "truncated"
       },
       "artifact": {
-        "stored": true,
-        "checksum": "sha256",
+        "stored": false,
+        "checksum": "sha256 (JSON checksum_sha256 + response header X-Statement-SHA256)",
         "fetchEndpoint": "/statement",
+        "notes": "Gateway statements are generated on demand from persisted ledger transactions; portal-generated statements persist metadata in fake_statements. Storing full statement bodies requires a schema migration.",
         "contentType": {
           "csv": "text/csv",
           "json": "application/json",
@@ -3366,6 +3448,30 @@
         "canonicalError": "GATEWAY_FAULT",
         "classification": "GATEWAY_FAULT",
         "description": "Simulated upstream timeout/hang."
+      },
+      {
+        "code": "IDEMPOTENCY_IN_PROGRESS",
+        "httpStatus": 409,
+        "retryable": true,
+        "canonicalError": "IDEMPOTENCY_IN_PROGRESS",
+        "classification": "IDEMPOTENCY",
+        "description": "A request with this Idempotency-Key is still in progress; retry after it completes."
+      },
+      {
+        "code": "OTP_REQUIRED",
+        "httpStatus": 400,
+        "retryable": false,
+        "canonicalError": "VALIDATION",
+        "classification": "VALIDATION",
+        "description": "An OTP is required to confirm this OTP-pull or hybrid transaction."
+      },
+      {
+        "code": "INVALID_WINDOW",
+        "httpStatus": 400,
+        "retryable": false,
+        "canonicalError": "VALIDATION",
+        "classification": "VALIDATION",
+        "description": "Statement from/to window is malformed or from is after to."
       }
     ]
   },

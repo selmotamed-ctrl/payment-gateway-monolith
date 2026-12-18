@@ -263,7 +263,10 @@ impl RetentionWorker {
             return Ok(days);
         }
         let value: Result<Option<Value>, sqlx::Error> = sqlx::query_scalar(
-            "SELECT value_json FROM platform_settings WHERE key = $1 ORDER BY version DESC LIMIT 1",
+            "SELECT value_json FROM platform_settings
+          WHERE key = $1 AND effective_from <= now()
+            AND (effective_to IS NULL OR effective_to > now())
+          ORDER BY version DESC LIMIT 1",
         )
         .bind(RETENTION_SETTING_KEY)
         .fetch_optional(&self.pool)

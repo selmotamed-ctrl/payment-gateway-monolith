@@ -85,7 +85,8 @@ export const formatProviderClassValue = (classification: { providerSource?: stri
 
 export const defaultProviderClassForPlane = (plane: ExecutionPlane): AdminProviderClassification => {
     if (plane === "SANDBOX") {
-        return { providerSource: "OFFICIAL_PROVIDER", providerEnvironment: "SANDBOX" };
+        // Matches the backend/DB default for a Sandbox integration: emulated Fake Rails provider.
+        return { providerSource: "EMULATED_FAKE_RAILS", providerEnvironment: "EMULATOR" };
     }
     return { providerSource: "OFFICIAL_PROVIDER", providerEnvironment: "PRODUCTION" };
 };
@@ -185,32 +186,77 @@ export const buildGatewayCreatePayload = (
 
 export type AdminWizardAuth = {
     method: string;
+    authApply?: "HEADER" | "QUERY" | "BODY";
     username: string;
     keyRef: string;
     tokenUrl: string;
     clientIdRef: string;
     clientSecretRef: string;
     extraHeaders: Array<{ key: string; value: string }>;
+    headerName?: string;
+    queryName?: string;
+    bodyName?: string;
+    tokenEndpoint?: string;
+    refreshUrl?: string;
+    refreshPeriodMs?: number | null;
+    signatureHeader?: string;
+    timestampHeader?: string;
+    signatureAlgorithm?: string;
+    clientId?: string;
+    clientSecret?: string;
+    scope?: string;
 };
 
 export const buildGatewayAuthPayload = (
     env: "SANDBOX" | "LIVE",
     auth: AdminWizardAuth,
-    classification?: AdminProviderClassification,
-): Record<string, unknown> => ({
-    env,
-    authMethod: auth.method,
-    authApply: "HEADER",
-    settings: {
+    _classification?: AdminProviderClassification,
+): Record<string, unknown> => {
+    // Provider classification lives on the gateway integration, never on the per-environment
+    // auth document (the core auth schema is strict and rejects provider keys).
+    const settings: Record<string, unknown> = {
         username: auth.username,
         keyRef: auth.keyRef,
-        tokenUrl: auth.tokenUrl,
+        tokenUrl: auth.tokenUrl || auth.tokenEndpoint || auth.refreshUrl || "",
         clientIdRef: auth.clientIdRef,
         clientSecretRef: auth.clientSecretRef,
-        extraHeaders: auth.extraHeaders,
-    },
-    ...(classification ? providerClassificationPayload(classification) : {}),
-});
+        extraHeaders: auth.extraHeaders ?? [],
+    };
+    const optional: Array<[string, unknown]> = [
+        ["headerName", auth.headerName],
+        ["queryName", auth.queryName],
+        ["bodyName", auth.bodyName],
+        ["tokenEndpoint", auth.tokenEndpoint],
+        ["refreshUrl", auth.refreshUrl],
+        ["refreshPeriodMs", auth.refreshPeriodMs],
+        ["signatureHeader", auth.signatureHeader],
+        ["timestampHeader", auth.timestampHeader],
+        ["signatureAlgorithm", auth.signatureAlgorithm],
+        ["clientId", auth.clientId],
+        ["clientSecret", auth.clientSecret],
+        ["scope", auth.scope],
+    ];
+    for (const [key, value] of optional) {
+        if (value !== undefined && value !== null && value !== "") {
+            settings[key] = value;
+        }
+    }
+    const tokenSource = String(auth.tokenUrl || auth.tokenEndpoint || auth.refreshUrl || "").trim();
+    if (tokenSource) {
+        if (!settings.tokenEndpoint && (auth.method === "TOKEN_ENDPOINT" || auth.method === "OAUTH2_CLIENT_CREDENTIALS" || auth.method === "REFRESH_TOKEN")) {
+            settings.tokenEndpoint = tokenSource;
+        }
+        if (!settings.refreshUrl && (auth.method === "REFRESH_TOKEN" || auth.method === "OAUTH2_CLIENT_CREDENTIALS")) {
+            settings.refreshUrl = tokenSource;
+        }
+    }
+    return {
+        env,
+        authMethod: auth.method,
+        authApply: auth.authApply || "HEADER",
+        settings,
+    };
+};
 
 export const credentialIsolationErrors = (
     credentials: ReadonlyArray<{ env: string; secret?: string; secretRef?: string }>,
@@ -292,30 +338,35 @@ export const routeProviderIdentity = (route: Record<string, unknown>): ProviderI
     return null;
 };
 
+/// Route `environment` selects the execution plane (DB/core), not the provider environment.
+/// Sandbox plane routes use `sandbox`; Live plane routes (including testing-server Live emulated
+/// or opted-in official-sandbox integrations) use `live`.
 export const routeEnvironmentForClassification = (
-    classification: AdminProviderClassification,
+    _classification: AdminProviderClassification,
     plane: ExecutionPlane,
-): "sandbox" | "live" => {
-    const environment = parseProviderEnvironment(classification.providerEnvironment);
-    if (environment === "PRODUCTION") return "live";
-    if (environment === "SANDBOX" || environment === "EMULATOR") return "sandbox";
-    return plane === "SANDBOX" ? "sandbox" : "live";
-};
+): "sandbox" | "live" => (plane === "SANDBOX" ? "sandbox" : "live");
 
-export const validateRouteProviderSelection = (input: {
-    environment?: string;
-    providerSource?: string;
-    providerEnvironment?: string;
-    gatewayProviderSource?: string;
-    gatewayProviderEnvironment?: string;
-}, plane?: ExecutionPlane): ProviderValidationError[] => {
+export const routeEnvironmentForPlane = (plane: ExecutionPlane): "sandbox" | "live" =>
+    plane === "SANDBOX" ? "sandbox" : "live";
+
+export const validateRouteProviderSelection = (
+    input: {
+        environment?: string;
+        providerSource?: string;
+        providerEnvironment?: string;
+        gatewayProviderSource?: string;
+        gatewayProviderEnvironment?: string;
+    },
+    plane?: ExecutionPlane,
+    options: { testingServer?: boolean; allowOfficialSandboxOnLive?: boolean } = {},
+): ProviderValidationError[] => {
     const errors: ProviderValidationError[] = [];
     const routePlane = plane ?? routeEnvironmentPlane(input.environment);
     const classification: AdminProviderClassification = {
         providerSource: parseProviderSource(input.providerSource),
         providerEnvironment: parseProviderEnvironment(input.providerEnvironment),
     };
-    errors.push(...validateAdminProviderClassification(classification, routePlane));
+    errors.push(...validateAdminProviderClassification(classification, routePlane, options));
     const gatewaySource = parseProviderSource(input.gatewayProviderSource);
     const gatewayEnvironment = parseProviderEnvironment(input.gatewayProviderEnvironment);
     if (gatewaySource !== "UNKNOWN" && classification.providerSource && gatewaySource !== classification.providerSource) {
@@ -328,30 +379,27 @@ export const validateRouteProviderSelection = (input: {
     ) {
         errors.push("ROUTE_ENVIRONMENT_MISMATCH");
     }
-    if (
-        routePlane !== "UNKNOWN" &&
-        classification.providerEnvironment &&
-        ((routePlane === "LIVE" && classification.providerEnvironment !== "PRODUCTION") ||
-            (routePlane === "SANDBOX" && classification.providerEnvironment === "PRODUCTION"))
-    ) {
-        errors.push("ROUTE_ENVIRONMENT_MISMATCH");
-    }
     return errors;
 };
 
-export const buildRouteCreatePayload = (form: {
-    railId: string;
-    gatewayId: string;
-    environment: string;
-    providerSource?: string;
-    providerEnvironment?: string;
-    gatewayProviderSource?: string;
-    gatewayProviderEnvironment?: string;
-    priority: number;
-    limitAmount?: string;
-    credentialPolicy?: string;
-}): Record<string, unknown> => {
-    const errors = validateRouteProviderSelection(form);
+export const buildRouteCreatePayload = (
+    form: {
+        railId: string;
+        gatewayId: string;
+        environment: string;
+        providerSource?: string;
+        providerEnvironment?: string;
+        gatewayProviderSource?: string;
+        gatewayProviderEnvironment?: string;
+        priority: number;
+        limitAmount?: string;
+        credentialPolicy?: string;
+    },
+    plane?: ExecutionPlane,
+    options: { testingServer?: boolean; allowOfficialSandboxOnLive?: boolean } = {},
+): Record<string, unknown> => {
+    const routePlane = plane ?? routeEnvironmentPlane(form.environment);
+    const errors = validateRouteProviderSelection(form, routePlane, options);
     if (errors.length > 0) {
         throw new Error(providerValidationMessageKey(errors[0]!));
     }
@@ -363,7 +411,7 @@ export const buildRouteCreatePayload = (form: {
         railId: form.railId,
         gatewayId: form.gatewayId,
         credentialPolicy: form.credentialPolicy || "PLATFORM",
-        environment: form.environment || routeEnvironmentForClassification(classification, routeEnvironmentPlane(form.environment)),
+        environment: form.environment || routeEnvironmentForPlane(routePlane),
         priority: Number(form.priority) || 0,
         ...(form.limitAmount?.trim() ? { limitAmount: form.limitAmount.trim() } : {}),
         ...providerClassificationPayload(classification),

@@ -1404,6 +1404,40 @@ fn core_env(ctx: &LocalContext, service: &PlannedService, sandbox: bool) -> Resu
         "EXECUTION_PLANE".to_owned(),
         if sandbox { "SANDBOX" } else { "LIVE" }.to_owned(),
     );
+    env.insert(
+        format!(
+            "OBJECT_STORAGE_{}_ACTIVE_KEK_VERSION",
+            if sandbox { "SANDBOX" } else { "LIVE" }
+        ),
+        ctx.config.object_storage.active_kek_version.to_string(),
+    );
+    if sandbox {
+        let live_base = ctx
+            .config
+            .network
+            .core_back_urls
+            .iter()
+            .map(|url| url.trim().trim_end_matches('/').to_owned())
+            .find(|url| !url.is_empty())
+            .or_else(|| {
+                ctx.plan
+                    .services
+                    .iter()
+                    .find(|candidate| candidate.name.starts_with("pg-core-back"))
+                    .map(|candidate| {
+                        daemon_url(
+                            &service_address(&ctx.plan, candidate),
+                            candidate.port,
+                            false,
+                        )
+                    })
+            })
+            .unwrap_or_else(|| format!("https://127.0.0.1:{}", ctx.config.services.core.port));
+        env.insert(
+            "LIVE_AUTH_INTROSPECT_URL".to_owned(),
+            format!("{live_base}/internal/auth/introspect"),
+        );
+    }
     env.insert("APP_RELEASE".to_owned(), ctx.release.clone());
     env.insert("APP_COMMIT".to_owned(), ctx.commit.clone());
     env.insert(
@@ -1565,10 +1599,6 @@ fn core_env(ctx: &LocalContext, service: &PlannedService, sandbox: bool) -> Resu
         "ALLOW_OFFICIAL_SANDBOX_ON_LIVE".to_owned(),
         bool_text(policy.allow_official_sandbox_on_live).to_owned(),
     );
-    env.insert(
-        "IS_TEST_SERVER".to_owned(),
-        bool_text(policy.testing_server).to_owned(),
-    );
     if policy.attestation_enabled {
         env.insert(
             "TESTING_SERVER_ATTESTATION".to_owned(),
@@ -1584,6 +1614,25 @@ fn core_env(ctx: &LocalContext, service: &PlannedService, sandbox: bool) -> Resu
                 "TESTING_SERVER_ATTESTATION_PUBKEY",
             )?,
         );
+        // Fingerprint binding and rotation-overlap metadata rendered by `pgctl local up` exactly
+        // like the remote `config.env`/`LoadCredential` pair.
+        env.insert(
+            "TESTING_SERVER_CONFIG_FINGERPRINT".to_owned(),
+            pg_deploy_config::config_fingerprint(&ctx.config)
+                .map_err(|error| format!("attestation fingerprint: {error}"))?,
+        );
+        if let Some(value) = ctx.secrets.optional(
+            Some("secret:TESTING_SERVER_ATTESTATION_PUBKEYS"),
+            "TESTING_SERVER_ATTESTATION_PUBKEYS",
+        )? {
+            env.insert("TESTING_SERVER_ATTESTATION_PUBKEYS".to_owned(), value);
+        }
+        if let Some(value) = ctx.secrets.optional(
+            Some("secret:TESTING_SERVER_ATTESTATION_KEY_IDS"),
+            "TESTING_SERVER_ATTESTATION_KEY_IDS",
+        )? {
+            env.insert("TESTING_SERVER_ATTESTATION_KEY_IDS".to_owned(), value);
+        }
     }
     if sandbox {
         env.insert(
@@ -1591,8 +1640,8 @@ fn core_env(ctx: &LocalContext, service: &PlannedService, sandbox: bool) -> Resu
             ctx.config.sandbox.db_name.clone(),
         );
     }
-    if policy.fake_rails_env_enabled {
-        env.insert("FAKE_RAILS_ENABLED".to_owned(), "true".to_owned());
+    let testing_server_live_egress = !sandbox && policy.testing_server;
+    if policy.fake_rails_env_enabled || testing_server_live_egress {
         let fake_rails = &ctx.config.services.fake_rails;
         let local_base = fake_rails_endpoint(ctx)
             .map(|(host, port)| format!("http://{}:{port}", normalize_host(&host)));
@@ -1605,22 +1654,54 @@ fn core_env(ctx: &LocalContext, service: &PlannedService, sandbox: bool) -> Resu
                 .trim_end_matches('/')
                 .to_owned()
         };
+        if policy.fake_rails_env_enabled {
+            env.insert("FAKE_RAILS_ENABLED".to_owned(), "true".to_owned());
+        }
         env.insert("FAKE_RAILS_PUBLIC_BASE_URL".to_owned(), public_base);
         env.insert("ALLOW_FAKE_RAILS_HOSTS".to_owned(), "true".to_owned());
-        // The browser-facing host list is operator configuration: a public test deployment
-        // reaches the tester portal through nginx, not on loopback.
-        let allowed_hosts = if fake_rails.allowed_hosts.is_empty() {
+        // The browser-facing host list is operator configuration plus the public base URL host
+        // and the planned loopback/peer host: a public test deployment reaches the tester portal
+        // through nginx, not only on loopback.
+        let mut allowed_hosts: Vec<String> = if fake_rails.allowed_hosts.is_empty() {
             vec!["127.0.0.1".to_owned(), "localhost".to_owned()]
         } else {
             fake_rails.allowed_hosts.clone()
         };
+        let mut push_host = |value: &str| {
+            let value = value.trim().trim_matches(|c| c == '[' || c == ']');
+            if !value.is_empty() && !allowed_hosts.iter().any(|existing| existing == value) {
+                allowed_hosts.push(value.to_owned());
+            }
+        };
+        if let Some(host) = fake_rails.public_host.as_deref() {
+            push_host(host);
+        }
+        if let Some(authority) = fake_rails.public_base_url.split("://").nth(1) {
+            let authority = authority.split('/').next().unwrap_or(authority);
+            let host = authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, rest)| rest);
+            let host = if let Some(rest) = host.strip_prefix('[') {
+                rest.split(']').next().unwrap_or(rest)
+            } else {
+                host.rsplit_once(':').map_or(host, |(host, _)| host)
+            };
+            push_host(host);
+        }
+        if let Some((host, _)) = fake_rails_endpoint(ctx) {
+            push_host(&normalize_host(&host));
+        }
         env.insert(
             "FAKE_RAILS_ALLOWED_HOSTS".to_owned(),
             allowed_hosts.join(","),
         );
         let fake_rails_base = local_base.unwrap_or_else(|| fake_rails.public_base_url.clone());
         let insecure_http = policy.fake_rails_insecure_http_allowed
-            && fake_rails_base.trim_start().starts_with("http://");
+            && (fake_rails_base.trim_start().starts_with("http://")
+                || fake_rails
+                    .public_base_url
+                    .trim_start()
+                    .starts_with("http://"));
         if insecure_http {
             env.insert(
                 "FAKE_RAILS_ALLOW_INSECURE_HTTP".to_owned(),
@@ -1628,23 +1709,25 @@ fn core_env(ctx: &LocalContext, service: &PlannedService, sandbox: bool) -> Resu
             );
             env.insert("ALLOW_PRIVATE_OUTBOUND_HOSTS".to_owned(), "true".to_owned());
         }
-        if let Some((host, port)) = fake_rails_endpoint(ctx) {
-            env.insert(
-                "FAKE_RAILS_CONTROL_URL".to_owned(),
-                daemon_url(&host, port, true),
-            );
-        }
-        if let Some(token) = ctx.secrets.optional(
-            fake_rails.seeder_token.as_deref(),
-            "services.fake_rails.seeder_token",
-        )? {
-            env.insert("FAKE_RAILS_SEEDER_TOKEN".to_owned(), token);
-        }
-        if let Some(token) = ctx.secrets.optional(
-            fake_rails.control_token.as_deref(),
-            "services.fake_rails.control_token",
-        )? {
-            env.insert("FAKE_RAILS_CONTROL_TOKEN".to_owned(), token);
+        if policy.fake_rails_env_enabled {
+            if let Some((host, port)) = fake_rails_endpoint(ctx) {
+                env.insert(
+                    "FAKE_RAILS_CONTROL_URL".to_owned(),
+                    daemon_url(&host, port, true),
+                );
+            }
+            if let Some(token) = ctx.secrets.optional(
+                fake_rails.seeder_token.as_deref(),
+                "services.fake_rails.seeder_token",
+            )? {
+                env.insert("FAKE_RAILS_SEEDER_TOKEN".to_owned(), token);
+            }
+            if let Some(token) = ctx.secrets.optional(
+                fake_rails.control_token.as_deref(),
+                "services.fake_rails.control_token",
+            )? {
+                env.insert("FAKE_RAILS_CONTROL_TOKEN".to_owned(), token);
+            }
         }
     }
     if let Some((host, port)) = object_storage_endpoint(ctx) {
@@ -1656,13 +1739,18 @@ fn core_env(ctx: &LocalContext, service: &PlannedService, sandbox: bool) -> Resu
             "OBJECT_STORAGE_TLS_CA_PATH".to_owned(),
             ctx.cert("internal-ca.crt"),
         );
+        let object_storage_leaf = if sandbox {
+            "object-storage-sandbox-client"
+        } else {
+            "object-storage-live-client"
+        };
         env.insert(
             "OBJECT_STORAGE_TLS_CLIENT_CERT_PATH".to_owned(),
-            ctx.cert("object-storage-client.crt"),
+            ctx.cert(&format!("{object_storage_leaf}.crt")),
         );
         env.insert(
             "OBJECT_STORAGE_TLS_CLIENT_KEY_PATH".to_owned(),
-            ctx.cert("object-storage-client.key"),
+            ctx.cert(&format!("{object_storage_leaf}.key")),
         );
         env.insert(
             "OBJECT_STORAGE_DAEMON_TIMEOUT_MS".to_owned(),
@@ -1695,13 +1783,24 @@ fn core_env(ctx: &LocalContext, service: &PlannedService, sandbox: bool) -> Resu
             bool_text(ctx.config.object_storage.allow_insecure_http).to_owned(),
         );
         env.insert("CLUSTER_CORE_NODE_COUNT".to_owned(), "1".to_owned());
-        env.insert(
-            "OBJECT_STORAGE_KEK_KEYRING".to_owned(),
-            ctx.secrets.require(
-                ctx.config.object_storage.kek.as_deref(),
-                "object_storage.kek",
-            )?,
-        );
+        let (plane_ref, field, env_name) = if sandbox {
+            (
+                ctx.config.object_storage.sandbox_kek_reference(),
+                "object_storage.sandbox_kek",
+                "OBJECT_STORAGE_SANDBOX_KEK_KEYRING",
+            )
+        } else {
+            (
+                ctx.config.object_storage.live_kek_reference(),
+                "object_storage.live_kek",
+                "OBJECT_STORAGE_LIVE_KEK_KEYRING",
+            )
+        };
+        let kek = ctx.secrets.require(plane_ref, field)?;
+        env.insert(env_name.to_owned(), kek.clone());
+        // Direct route readers still look up the legacy generic name; it is populated with the
+        // same plane-specific key material, never the other plane's.
+        env.insert("OBJECT_STORAGE_KEK_KEYRING".to_owned(), kek);
     }
     if !sandbox {
         if let Some((host, port)) = backup_endpoint(ctx) {
@@ -2073,6 +2172,63 @@ fn checkout_front_base_url(ctx: &LocalContext) -> String {
     }
 }
 
+/// Persisted PKCS#8 RSA-2048 PEM key for Fake Rails RSA_SHA256 webhook signing.
+///
+/// Local launchers generate and persist the key under the state directory unless
+/// `FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH` is supplied by the outer launcher (so a temporary
+/// provider-seeding process and the supervised service share the same public key), or unless the
+/// document references `FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY`, which is decoded and materialised
+/// into the same 0600 file.
+fn fake_rails_webhook_rsa_key_path(ctx: &LocalContext) -> Result<PathBuf, String> {
+    let fake = &ctx.config.services.fake_rails;
+    let default_parent = ctx.state.root.join("fake-rails-data");
+    let explicit = std::env::var_os(pg_deploy_config::FAKE_RAILS_WEBHOOK_RSA_KEY_PATH_ENV)
+        .filter(|value| !value.is_empty())
+        .map(|value| util::expand_tilde(Path::new(&value)));
+    let path = explicit
+        .clone()
+        .unwrap_or_else(|| default_parent.join("webhook-rsa-private-key.pem"));
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            if parent == default_parent || !parent.exists() {
+                ensure_private_dir(parent)?;
+            } else {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| format!("{}: {error}", parent.display()))?;
+            }
+        }
+    }
+    if explicit.is_none() {
+        if let Some(value) = ctx.secrets.optional(
+            fake.webhook_rsa_private_key.as_deref(),
+            "services.fake_rails.webhook_rsa_private_key",
+        )? {
+            let pem =
+                pg_deploy_config::decode_fake_rails_webhook_rsa_key(&value).map_err(|reason| {
+                    format!("services.fake_rails.webhook_rsa_private_key {reason}")
+                })?;
+            let current = std::fs::read_to_string(&path).ok();
+            if current.as_deref() != Some(pem.as_str()) {
+                write_private_file(&path, &pem)?;
+            }
+            return Ok(path);
+        }
+    }
+    match std::fs::read_to_string(&path) {
+        Ok(existing) if !existing.trim().is_empty() => {
+            pg_deploy_config::validate_fake_rails_webhook_rsa_key_pem(&existing).map_err(
+                |reason| format!("{}: Fake Rails webhook RSA key {reason}", path.display()),
+            )?;
+        }
+        _ => {
+            let pem = pg_deploy_config::generate_fake_rails_webhook_rsa_key_pem()
+                .map_err(|error| format!("generate Fake Rails webhook RSA key: {error}"))?;
+            write_private_file(&path, &pem)?;
+        }
+    }
+    Ok(path)
+}
+
 fn fake_rails_env(ctx: &LocalContext, service: &PlannedService) -> Result<EnvMap, String> {
     let fake = &ctx.config.services.fake_rails;
     let data_dir = ctx.state.root.join("fake-rails-data");
@@ -2095,8 +2251,52 @@ fn fake_rails_env(ctx: &LocalContext, service: &PlannedService) -> Result<EnvMap
     );
     env.insert("LOG_LEVEL".to_owned(), "info".to_owned());
     env.insert("FAKE_RAILS_ENABLED".to_owned(), "true".to_owned());
+    env.insert(
+        "FAKE_RAILS_STORE".to_owned(),
+        fake.store_mode.as_str().to_owned(),
+    );
+    env.insert(
+        "FAKE_RAILS_EXECUTION_PLANE".to_owned(),
+        "SANDBOX".to_owned(),
+    );
+    env.insert("EXECUTION_PLANE".to_owned(), "SANDBOX".to_owned());
+    env.insert(
+        "FAKE_RAILS_REQUIRE_PROVIDER_AUTH".to_owned(),
+        "true".to_owned(),
+    );
+    env.insert(
+        "FAKE_RAILS_DB_POOL_SIZE".to_owned(),
+        fake.database_pool_size.to_string(),
+    );
+    env.insert("FAKE_RAILS_DB_NAME".to_owned(), fake.database_name.clone());
+    env.insert("FAKE_RAILS_DB_USER".to_owned(), fake.database_user.clone());
+    if let Some(port) = fake.database_port {
+        env.insert("FAKE_RAILS_DB_PORT".to_owned(), port.to_string());
+    }
+    if let Some(db_host) = fake
+        .database_host
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        env.insert("FAKE_RAILS_DB_HOST".to_owned(), db_host.to_owned());
+    }
+    // PostgreSQL is the default store in every launcher. The explicit DSN is composed from the
+    // dedicated database settings and the secret store; SQLite remains an explicit opt-out for
+    // single-process local experiments only.
+    if fake.store_mode == pg_deploy_config::FakeRailsStoreMode::Postgres {
+        env.insert(
+            "FAKE_RAILS_DATABASE_URL".to_owned(),
+            local_fake_rails_database_url(ctx)?,
+        );
+    } else {
+        env.insert(
+            "FAKE_RAILS_DB_PATH".to_owned(),
+            data_dir.join("fake-rails.sqlite").display().to_string(),
+        );
+    }
     // The seeded SDK scripts and hosted links are opened by a browser, so the daemon's public
-    // base URL must be the externally reachable one, not the loopback listener it binds to.
+    // base URL must be the externally reachable browser origin, not the loopback API listener.
     let public_base_url = if fake.public_base_url.trim().is_empty() {
         format!("http://{host}:{}", service.port)
     } else {
@@ -2106,10 +2306,6 @@ fn fake_rails_env(ctx: &LocalContext, service: &PlannedService) -> Result<EnvMap
     env.insert(
         "FAKE_RAILS_DATA_DIR".to_owned(),
         data_dir.display().to_string(),
-    );
-    env.insert(
-        "FAKE_RAILS_DB_PATH".to_owned(),
-        data_dir.join("fake-rails.sqlite").display().to_string(),
     );
     env.insert(
         "CORE_INBOUND_BASE_URL".to_owned(),
@@ -2147,6 +2343,22 @@ fn fake_rails_env(ctx: &LocalContext, service: &PlannedService) -> Result<EnvMap
     )? {
         env.insert("FAKE_RAILS_CONTROL_TOKEN".to_owned(), token);
     }
+    if let Some(key) = ctx.secrets.optional(
+        fake.provider_api_key.as_deref(),
+        "services.fake_rails.provider_api_key",
+    )? {
+        env.insert("FAKE_RAILS_PROVIDER_API_KEY".to_owned(), key);
+    }
+    if let Some(secret) = ctx.secrets.optional(
+        fake.provider_api_secret.as_deref(),
+        "services.fake_rails.provider_api_secret",
+    )? {
+        env.insert("FAKE_RAILS_PROVIDER_API_SECRET".to_owned(), secret);
+    }
+    env.insert(
+        pg_deploy_config::FAKE_RAILS_WEBHOOK_RSA_KEY_PATH_ENV.to_owned(),
+        fake_rails_webhook_rsa_key_path(ctx)?.display().to_string(),
+    );
     let allowed_cidrs = if fake.allowed_cidrs.is_empty() {
         "127.0.0.1/32,::1/128".to_owned()
     } else {
@@ -2167,6 +2379,52 @@ fn fake_rails_env(ctx: &LocalContext, service: &PlannedService) -> Result<EnvMap
         ctx.config.services.core.gateway_timezone.clone(),
     );
     Ok(env)
+}
+
+/// Compose the dedicated Fake Rails PostgreSQL DSN for the local launcher.
+fn local_fake_rails_database_url(ctx: &LocalContext) -> Result<String, String> {
+    let fake = &ctx.config.services.fake_rails;
+    if let Some(reference) = fake
+        .database_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return ctx
+            .secrets
+            .require(Some(reference), "services.fake_rails.database_url");
+    }
+    let password = ctx.secrets.require(
+        fake.database_password.as_deref(),
+        "services.fake_rails.database_password",
+    )?;
+    let endpoint = database_endpoint(ctx)?;
+    let host = fake
+        .database_host
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if endpoint.host.is_empty() {
+                "127.0.0.1".to_owned()
+            } else {
+                endpoint.host.clone()
+            }
+        });
+    let port = fake.database_port.unwrap_or(if endpoint.explicit {
+        endpoint.runtime_port
+    } else {
+        ctx.config.database.port
+    });
+    Ok(build_database_url(
+        &fake.database_user,
+        &password,
+        &host,
+        port,
+        &fake.database_name,
+        ctx.config.database.tls_enabled() || ctx.config.database.is_managed(),
+    ))
 }
 
 fn object_storage_env(ctx: &LocalContext, service: &PlannedService) -> Result<EnvMap, String> {
@@ -2202,6 +2460,14 @@ fn object_storage_env(ctx: &LocalContext, service: &PlannedService) -> Result<En
         storage.allowed_client_cns.join(","),
     );
     env.insert("OBJECT_STORAGE_REQUIRE_MTLS".to_owned(), "true".to_owned());
+    env.insert(
+        "OBJECT_STORAGE_PLANES".to_owned(),
+        "LIVE,SANDBOX".to_owned(),
+    );
+    env.insert(
+        "OBJECT_STORAGE_CLIENT_PLANES".to_owned(),
+        pg_deploy_plan::object_storage::CLIENT_PLANES.to_owned(),
+    );
     env.insert(
         "OBJECT_STORAGE_ACTIVE_KEK_VERSION".to_owned(),
         storage.active_kek_version.to_string(),
@@ -2446,16 +2712,27 @@ fn backup_env(ctx: &LocalContext, service: &PlannedService) -> Result<EnvMap, St
             "OBJECT_STORAGE_ROOT_DIR".to_owned(),
             local_object_storage_root(ctx),
         );
-        env.insert(
-            "OBJECT_STORAGE_KEK_KEYRING".to_owned(),
-            ctx.secrets.require(
-                ctx.config.object_storage.kek.as_deref(),
-                "object_storage.kek",
-            )?,
-        );
+        let live_kek = ctx.secrets.require(
+            ctx.config.object_storage.live_kek_reference(),
+            "object_storage.live_kek",
+        )?;
+        let sandbox_kek = ctx.secrets.require(
+            ctx.config.object_storage.sandbox_kek_reference(),
+            "object_storage.sandbox_kek",
+        )?;
+        env.insert("OBJECT_STORAGE_LIVE_KEK_KEYRING".to_owned(), live_kek);
+        env.insert("OBJECT_STORAGE_SANDBOX_KEK_KEYRING".to_owned(), sandbox_kek);
         env.insert(
             "OBJECT_STORAGE_ACTIVE_KEK_VERSION".to_owned(),
             ctx.config.object_storage.active_kek_version.to_string(),
+        );
+        env.insert(
+            "OBJECT_STORAGE_BACKUP_PLANES".to_owned(),
+            "LIVE,SANDBOX".to_owned(),
+        );
+        env.insert(
+            "BACKUP_SANDBOX_PG_DB_NAME".to_owned(),
+            ctx.config.sandbox.db_name.clone(),
         );
     }
     if let Some(endpoint) = backup
@@ -2667,16 +2944,17 @@ fn port_conflict_message(host: &str, port: u16, service: &str) -> Option<String>
             drop(listener);
             None
         }
-        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => Some(match listener_owner(port)
-        {
-            Some(owner) => format!(
-                "port {port} for {service} is already in use by {}; stop it and retry (pgctl local up never kills an unknown listener)",
-                redact_secrets(&owner, &[])
-            ),
-            None => format!(
-                "port {port} for {service} is already in use by another process; stop it and retry (pgctl local up never kills an unknown listener)"
-            ),
-        }),
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            Some(match listener_owner(port) {
+                Some(owner) => format!(
+                    "port {port} for {service} is already in use by {}; stop it and retry (pgctl local up never kills an unknown listener)",
+                    redact_secrets(&owner, &[])
+                ),
+                None => format!(
+                    "port {port} for {service} is already in use by another process; stop it and retry (pgctl local up never kills an unknown listener)"
+                ),
+            })
+        }
         Err(error) => Some(format!("cannot bind {host}:{port} for {service}: {error}")),
     }
 }
@@ -2845,8 +3123,13 @@ fn required_certs(ctx: &LocalContext, kind: ServiceKind) -> Vec<&'static str> {
         ServiceKind::LiveCore | ServiceKind::SandboxCore => {
             let mut files = vec!["internal-ca.crt", "core-back.crt", "core-back.key"];
             if ctx.config.object_storage_active() {
-                files.push("object-storage-client.crt");
-                files.push("object-storage-client.key");
+                if kind == ServiceKind::SandboxCore {
+                    files.push("object-storage-sandbox-client.crt");
+                    files.push("object-storage-sandbox-client.key");
+                } else {
+                    files.push("object-storage-live-client.crt");
+                    files.push("object-storage-live-client.key");
+                }
             }
             if ctx.config.backup_active() {
                 files.push("backup-client.crt");
@@ -2875,7 +3158,14 @@ fn required_certs(ctx: &LocalContext, kind: ServiceKind) -> Vec<&'static str> {
             "object-storage-daemon.crt",
             "object-storage-daemon.key",
         ],
-        ServiceKind::Backup => vec!["internal-ca.crt", "backup-daemon.crt", "backup-daemon.key"],
+        ServiceKind::Backup => {
+            let mut files = vec!["internal-ca.crt", "backup-daemon.crt", "backup-daemon.key"];
+            if ctx.config.object_storage_active() {
+                files.push("object-storage-client.crt");
+                files.push("object-storage-client.key");
+            }
+            files
+        }
     }
 }
 
@@ -3078,7 +3368,7 @@ fn run_up(cli: &Cli, profile: Option<&str>) -> Report {
                 exit: EXIT_PRECONDITION,
                 stdout: Vec::new(),
                 stderr: vec![message],
-            }
+            };
         }
     };
     if !path.is_file() {
@@ -3212,7 +3502,7 @@ fn run_up(cli: &Cli, profile: Option<&str>) -> Report {
                 exit: EXIT_PRECONDITION,
                 stdout: Vec::new(),
                 stderr: vec![error],
-            }
+            };
         }
     };
     let mut secrets = match SecretResolver::load(&config) {
@@ -3222,7 +3512,7 @@ fn run_up(cli: &Cli, profile: Option<&str>) -> Report {
                 exit: EXIT_PRECONDITION,
                 stdout: Vec::new(),
                 stderr: vec![error],
-            }
+            };
         }
     };
     let attestation_now = i64::try_from(util::now_unix()).unwrap_or(i64::MAX);
@@ -3267,7 +3557,7 @@ fn run_up(cli: &Cli, profile: Option<&str>) -> Report {
                 exit: EXIT_PRECONDITION,
                 stdout: Vec::new(),
                 stderr: vec![error],
-            }
+            };
         }
     };
     if let Err(error) = ctx.state.ensure() {
@@ -3280,7 +3570,7 @@ fn run_up(cli: &Cli, profile: Option<&str>) -> Report {
                 exit: EXIT_PRECONDITION,
                 stdout: Vec::new(),
                 stderr: vec![error],
-            }
+            };
         }
     };
     let reconciled = reconcile(previous.as_ref(), &specs);
@@ -3344,7 +3634,7 @@ fn run_up(cli: &Cli, profile: Option<&str>) -> Report {
                 exit: EXIT_PRECONDITION,
                 stdout: Vec::new(),
                 stderr: vec![error],
-            }
+            };
         }
     };
     let ready_timeout = env_duration_ms("PGCTL_LOCAL_READY_TIMEOUT_MS", DEFAULT_READY_TIMEOUT_MS);
@@ -3711,7 +4001,7 @@ fn wait_ready(
                     "{} exited during startup ({status}){}",
                     supervised.record.name,
                     log_hint(ctx, &supervised.record)
-                ))
+                ));
             }
             Ok(None) => {}
             Err(error) => {
@@ -3719,7 +4009,7 @@ fn wait_ready(
                     "cannot wait for {}: {error}{}",
                     supervised.record.name,
                     log_hint(ctx, &supervised.record)
-                ))
+                ));
             }
         }
         if probe_listener(
@@ -3823,14 +4113,14 @@ fn supervise(
                         "{} exited unexpectedly ({status}){}",
                         supervised.record.name,
                         log_hint(ctx, &supervised.record)
-                    ))
+                    ));
                 }
                 Ok(None) => {}
                 Err(error) => {
                     return Err(format!(
                         "cannot wait for {}: {error}",
                         supervised.record.name
-                    ))
+                    ));
                 }
             }
         }
@@ -4558,6 +4848,13 @@ enabled = false
         assert!(env
             .get("MTLS_SERVER_CERT_PATH")
             .is_some_and(|path| path.ends_with("core-back.crt")));
+        assert!(env
+            .get("OBJECT_STORAGE_LIVE_KEK_KEYRING")
+            .is_some_and(|value| value.starts_with("v1:")));
+        assert!(env
+            .get("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH")
+            .is_some_and(|path| path.ends_with("object-storage-live-client.crt")));
+        assert!(!env.contains_key("LIVE_AUTH_INTROSPECT_URL"));
         assert_eq!(env.get("PORT").map(String::as_str), Some("4010"));
         assert!(!env.contains_key("DATABASE_REPLICA_URLS"));
         assert!(env
@@ -4707,6 +5004,15 @@ enabled = false
         );
         assert!(env.contains_key("FAKE_RAILS_CONTROL_URL"));
         assert!(env.contains_key("FAKE_RAILS_PUBLIC_BASE_URL"));
+        assert!(env
+            .get("OBJECT_STORAGE_SANDBOX_KEK_KEYRING")
+            .is_some_and(|value| value.starts_with("v1:")));
+        assert!(env
+            .get("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH")
+            .is_some_and(|path| path.ends_with("object-storage-sandbox-client.crt")));
+        assert!(env
+            .get("LIVE_AUTH_INTROSPECT_URL")
+            .is_some_and(|url| url.ends_with("/internal/auth/introspect")));
         assert!(!env.contains_key("PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE"));
         assert_eq!(
             env.get("DEPLOYMENT_ENV").map(String::as_str),
@@ -4732,6 +5038,49 @@ enabled = false
     }
 
     #[test]
+    fn local_fake_rails_gets_a_persisted_webhook_rsa_key_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut config = development_config();
+        config.services.fake_rails.store_mode = pg_deploy_config::FakeRailsStoreMode::Sqlite;
+        let ctx = test_context(config, dir.path());
+        let service = ctx
+            .plan
+            .services
+            .iter()
+            .find(|service| service.name == "pg-fake-rails-back")
+            .expect("planned fake rails");
+        let env = render_env(&ctx, service, ServiceKind::FakeRails).expect("env");
+        let key_path = env
+            .get("FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH")
+            .expect("webhook RSA key path");
+        let pem = std::fs::read_to_string(key_path).expect("key file");
+        assert!(pem.starts_with("-----BEGIN PRIVATE KEY-----"));
+        pg_deploy_config::validate_fake_rails_webhook_rsa_key_pem(&pem).expect("valid key");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(key_path)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        assert!(!env
+            .values()
+            .any(|value| value.contains("BEGIN PRIVATE KEY")));
+
+        // A second render reuses the persisted key instead of rotating it.
+        let env2 = render_env(&ctx, service, ServiceKind::FakeRails).expect("env again");
+        assert_eq!(
+            env2.get("FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH")
+                .map(String::as_str),
+            Some(key_path.as_str())
+        );
+        assert_eq!(std::fs::read_to_string(key_path).expect("key file"), pem);
+    }
+
+    #[test]
     fn testing_server_live_core_and_sandbox_receive_the_signed_attestation() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut config = development_config();
@@ -4746,7 +5095,6 @@ enabled = false
             .expect("planned live core");
         let env = render_env(&ctx, live, ServiceKind::LiveCore).expect("env");
         assert_eq!(env.get("TESTING_SERVER").map(String::as_str), Some("true"));
-        assert_eq!(env.get("IS_TEST_SERVER").map(String::as_str), Some("true"));
         assert_eq!(
             env.get("ALLOW_OFFICIAL_SANDBOX_ON_LIVE")
                 .map(String::as_str),

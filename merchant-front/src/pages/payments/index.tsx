@@ -10,7 +10,7 @@ import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 
-import {StatusBadge, type BadgeTone} from "@pg/ui";
+import {PgProviderBadge, StatusBadge, type BadgeTone} from "@pg/ui";
 import {MoneyDisplay} from "@pg/ui";
 import {MonoRef} from "@pg/ui";
 
@@ -38,6 +38,9 @@ type Payment = {
     customerLabel?: string | null;
     createdAt?: string | null;
     confirmedAt?: string | null;
+    providerSource?: string | null;
+    providerEnvironment?: string | null;
+    providerIdentity?: Record<string, unknown> | null;
 };
 
 const textOrDash = (value: unknown): string =>
@@ -109,6 +112,16 @@ const PaymentsPage = dc(() => {
             Value: PaymentReference,
         },
         { key: "railCode", label: "Rail Code", value: (row) => textOrDash(firstText(row.railCode, row.railId)) },
+        {
+            key: "provider",
+            label: "Provider",
+            Value: ({ row }: { row: Payment }) => {
+                const source = row.providerSource ?? (row.providerIdentity?.providerSource as string | undefined) ?? "";
+                const environment = row.providerEnvironment ?? (row.providerIdentity?.providerEnvironment as string | undefined) ?? "";
+                if (!source && !environment) return <>—</>;
+                return <PgProviderBadge providerSource={source} providerEnvironment={environment} executionPlane="LIVE" showEnvironment={true} showPlane={true} size="sm" />;
+            },
+        },
         {
             key: "status",
             label: "Status",

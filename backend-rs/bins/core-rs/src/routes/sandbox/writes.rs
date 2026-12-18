@@ -38,26 +38,26 @@
 //! - **DEV-SANDBOX-14:** a lost dispute is closed with `disputes.outcome_at`, not the TS
 //!   `closedAt` field (the Prisma model has no `closed_at` on `disputes`, so the TS update argues an
 //!   unknown field and answers 500).
-//! - **DEV-SANDBOX-15:** the sandbox refund books the `FULL_REFUND` / `INTERNAL_REFUND` /
-//!   `MERCHANT_DIRECT_REFUND` journal and moves the attempt to `REFUNDED`/`PARTIALLY_REFUNDED`
-//!   itself. The TS calls `engine.refund` first, which needs the flow-engine DB/egress adapters and
-//!   the pinned gateway credentials; those ports are not part of this module, so the Fake Rails
-//!   refund phase is not executed (the ledger and the attempt state are). The ownership mode is
-//!   taken from `payment_attempts.settlement_target` (`MERCHANT_DIRECT` / `INTERNAL`); the
-//!   gateway-kind `INTERNAL` probe is not made, which only changes the journal description (the
-//!   `MERCHANT_DIRECT` reversal and the `FULL_REFUND`/`INTERNAL_REFUND` lines are identical to TS,
-//!   and the scenario comes from the shared `refundScenarioFor`).
+//! - **Refunds:** the sandbox refund runs in one transaction. It locks the attempt `FOR UPDATE`,
+//!   sums every `PENDING_REVIEW`/`APPROVED`/`EXECUTING`/`EXECUTED` refund adjustment against the
+//!   exact `Decimal` refundable cap, invokes the pinned provider `REFUND`/`VOID` flow through the
+//!   shared `PgFlowProvider`, `PgEgressAdapter` and `StepExecutor` with the same reference, amount
+//!   and a deterministic per-slot `adjustmentId` idempotency key, then posts the
+//!   proportional-commission journal, updates the adjustment/attempt, writes the outbox/audit rows
+//!   and stores the idempotency response in that same transaction. The deterministic adjustment id
+//!   means a database rollback after a successful provider call retries under the same provider
+//!   idempotency key (replay or request-hash conflict) instead of issuing a second refund; a
+//!   failed provider call before any money moves rolls back without an orphan adjustment.
 //! - **DEV-SANDBOX-17:** malformed `:walletId`/`:attemptId`/`:disputeId` path ids answer the
 //!   route's 404 (same rule as DEV-SANDBOX-04); Prisma answers 500 for an invalid UUID bind.
 //! - **DEV-SANDBOX-18:** a non-canonical `cashout_requests.idempotency_key` is not re-validated;
 //!   the TS route accepts any 8..128 characters here and the unique index is the guard.
-//! - **DEV-SANDBOX-19:** the reconciliation import implements the ingestor's CSV/JSON parsing,
-//!   matching, items, stats and idempotency marker, but not the `dateFormat` token translator and
-//!   only reads UTF-8 text (JSON arrays are accepted where TS expects `records`/`rows`). The
-//!   Sandbox-created statement source always uses ISO timestamps, comma and UTF-8, so the route's
-//!   own imports are exact; XLSX stays `XLSX_PARSER_UNAVAILABLE` like TS. Settlement sweeps are not
-//!   part of `StatementIngestor` in TS (a later background job posts them), so this route posts
-//!   none either.
+//! - **Reconciliation import:** the Sandbox clearing import stages the generated CSV in the shared
+//!   object vault (`RECON_STATEMENTS`) and runs the shared `ReconciliationJobHandler` synchronously
+//!   for a gateway/environment/currency-scoped statement source. Matching, ambiguity cases,
+//!   settlement sweeps, fee-variance postings, follow-up cases and the run marker are therefore the
+//!   worker's one path; the route only filters the merchant-visible result, updates the job row and
+//!   marks the Fake Rails clearing entries included after the worker succeeds.
 //!
 //! ## Commission netting and held chargebacks (parity, no deviation)
 //!
@@ -80,7 +80,8 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use chrono::{DateTime, Duration, NaiveDateTime, SecondsFormat, Utc};
 use ntex::http::StatusCode;
@@ -89,12 +90,24 @@ use ntex::web::{HttpRequest, HttpResponse};
 use pg_domain_auth::{generate_api_token, hash_access_token, ExecutionPlane, Principal};
 use pg_domain_gov::{transition_cashout, CashoutDecision, CashoutState, CashoutTransition};
 use pg_domain_ledger::{AccountType, LedgerScenario, LedgerScenarioStage};
-use pg_gov_exec::finance::{net_commission_before_cashout, CashoutNettingInput};
+use pg_flow_engine::ports::Attempt as FlowAttempt;
+use pg_flow_engine::{
+    CanonicalStepStatus, CredentialResolver, FlowPhase, StepContext, StepExecutor,
+};
+use pg_gov_exec::finance::{
+    net_commission_before_cashout, proportional_refund_commission, CashoutNettingInput,
+};
 use pg_gov_exec::support::open_operator_case;
 use pg_gov_exec::templates::{build_ledger_template, refund_scenario_for, TemplateInput};
 use pg_ledger::{
     acquire_wallet_advisory_lock, post_entry, wallet_ledger_balance, AccountSelector,
     JournalTemplate, LedgerLineTemplate, PostContext, PostOptions,
+};
+use pg_objstore::{
+    build_storage_key, seal_pgos1, BlobStore, BucketTier, KekKeyring, StorageNamespace,
+};
+use pg_workers::lifecycle_workers::{
+    BackgroundJobHandler, BackgroundJobRow, ReconciliationHandlerConfig, ReconciliationJobHandler,
 };
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
@@ -2064,6 +2077,371 @@ struct ResetSummary {
     disputes: i64,
 }
 
+// ---------------------------------------------------------------------------------------------
+// Sandbox object-storage cleanup (D-27)
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct StorageCleanupSummary {
+    objects_purged: i64,
+    locks_released: i64,
+    blobs_trashed: i64,
+    skipped: bool,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct SandboxStorageCandidate {
+    id: Uuid,
+    bucket: String,
+    storage_key: String,
+}
+
+#[derive(Debug, Clone)]
+struct SandboxBlobMove {
+    object_id: Uuid,
+    bucket: pg_objstore::BucketTier,
+    storage_key: String,
+    day: String,
+}
+
+/// The two-phase sandbox storage cleanup plan.
+///
+/// Phase 1 (`cleanup_sandbox_storage`) releases dangling locks, claims the eligible objects and
+/// marks them `PURGED` inside the reset transaction. The blob files are moved to the sandbox trash
+/// only after that transaction commits (`finish`), so a rollback can never leave an active row
+/// pointing at a missing blob. Moving a blob is retried and checks existence first, so a retry
+/// after a crash is idempotent.
+struct SandboxStorageCleanup {
+    summary: StorageCleanupSummary,
+    store: Option<Arc<dyn pg_objstore::BlobStore>>,
+    moves: Vec<SandboxBlobMove>,
+}
+
+impl SandboxStorageCleanup {
+    fn empty() -> Self {
+        Self {
+            summary: StorageCleanupSummary::default(),
+            store: None,
+            moves: Vec::new(),
+        }
+    }
+
+    fn planned_blob_moves(&self) -> i64 {
+        self.moves.len() as i64
+    }
+
+    /// Moves the already-committed purged blobs to trash (post-commit). A failure leaves a
+    /// `PURGED` row and an orphaned blob (never an ACTIVE row pointing at a missing blob) and is
+    /// logged so a later maintenance pass can collect it.
+    async fn finish(mut self) -> StorageCleanupSummary {
+        let Some(store) = self.store.take() else {
+            self.summary.blobs_trashed = 0;
+            return self.summary;
+        };
+        let mut trashed = 0_i64;
+        for pending in &self.moves {
+            let mut moved = false;
+            for attempt in 0..3u8 {
+                match store.stat(pending.bucket, &pending.storage_key).await {
+                    Ok((false, _)) => {
+                        // A previous attempt/crash already moved it.
+                        moved = true;
+                        break;
+                    }
+                    Ok((true, _)) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            object_id = %pending.object_id,
+                            error = %error,
+                            attempt,
+                            "sandbox storage cleanup: stat failed before trash"
+                        );
+                    }
+                }
+                match store
+                    .move_to_trash(pending.bucket, &pending.storage_key, Some(&pending.day))
+                    .await
+                {
+                    Ok(()) => {
+                        moved = true;
+                        break;
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            object_id = %pending.object_id,
+                            error = %error,
+                            attempt,
+                            "sandbox storage cleanup: post-commit trash move failed"
+                        );
+                        if attempt < 2 {
+                            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                        }
+                    }
+                }
+            }
+            if moved {
+                trashed += 1;
+            }
+        }
+        self.summary.blobs_trashed = trashed;
+        self.summary
+    }
+}
+
+async fn sandbox_storage_candidates(
+    connection: &mut PgConnection,
+    merchant_filter: Option<Uuid>,
+) -> Result<Vec<SandboxStorageCandidate>, ApiError> {
+    sqlx::query_as::<_, SandboxStorageCandidate>(
+        "SELECT id, bucket::text AS bucket, storage_key
+           FROM storage_objects
+          WHERE execution_plane = 'SANDBOX'
+            AND status <> 'PURGED'
+            AND legal_hold = false
+            AND ($1::uuid IS NULL OR owner_merchant_id = $1)
+          ORDER BY created_at ASC",
+    )
+    .bind(merchant_filter)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(database)
+}
+
+async fn sandbox_holder_row_exists(
+    connection: &mut PgConnection,
+    holder_type: &str,
+    holder_id: &str,
+    object_id: Uuid,
+) -> Result<bool, ApiError> {
+    let Ok(holder_uuid) = Uuid::parse_str(holder_id) else {
+        return Ok(false);
+    };
+    let exists: bool = match holder_type {
+        "RAIL_LOGO" => sqlx::query_scalar(
+            "SELECT EXISTS(
+               SELECT 1 FROM rails r JOIN assets a ON a.id = r.logo_asset_id
+                WHERE r.id = $1 AND a.storage_object_id = $2)",
+        )
+        .bind(holder_uuid)
+        .bind(object_id)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(database)?,
+        "KYB_DOCUMENT" => {
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM kyb_documents WHERE id = $1)")
+                .bind(holder_uuid)
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(database)?
+        }
+        "RECON_RUN" => {
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM reconciliation_runs WHERE id = $1)")
+                .bind(holder_uuid)
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(database)?
+        }
+        "REG_REPORT_SCHEMA" => sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM regulatory_report_schemas WHERE id = $1)",
+        )
+        .bind(holder_uuid)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(database)?,
+        "REG_REPORT_OUTPUT" => sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM regulatory_report_outputs WHERE id = $1)",
+        )
+        .bind(holder_uuid)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(database)?,
+        "REPORT_ASSET_ENTRY" => sqlx::query_scalar(
+            "SELECT EXISTS(
+               SELECT 1 FROM report_asset_bundles WHERE id = $1
+               UNION ALL SELECT 1 FROM merchant_report_asset_bundles WHERE id = $1
+               UNION ALL SELECT 1 FROM report_asset_bundle_entries WHERE id = $1)",
+        )
+        .bind(holder_uuid)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(database)?,
+        "CATALOG_ASSET" => sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assets WHERE id = $1)")
+            .bind(holder_uuid)
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(database)?,
+        "DISPUTE_ATTACHMENT" => {
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM dispute_attachments WHERE id = $1)")
+                .bind(holder_uuid)
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(database)?
+        }
+        "AML_CASE_EVIDENCE" => {
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM aml_case_evidence WHERE id = $1)")
+                .bind(holder_uuid)
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(database)?
+        }
+        // An unknown holder type is treated as still holding: never purge evidence just because
+        // the reset does not recognise its lock type.
+        _ => true,
+    };
+    Ok(exists)
+}
+
+/// Phase 1 (inside the reset transaction): release dangling holder locks, claim and mark eligible
+/// sandbox objects `PURGED`, and return the blobs that must be trashed after commit. No filesystem
+/// mutation happens while the transaction can still roll back.
+async fn mark_sandbox_storage_purged(
+    connection: &mut PgConnection,
+    candidates: &[SandboxStorageCandidate],
+    now: DateTime<Utc>,
+) -> Result<(StorageCleanupSummary, Vec<SandboxBlobMove>), ApiError> {
+    let day = now.format("%Y-%m-%d").to_string();
+    let mut summary = StorageCleanupSummary::default();
+    let mut moves = Vec::new();
+    for candidate in candidates {
+        let locks: Vec<(String, String)> = sqlx::query_as(
+            "SELECT holder_type, holder_id FROM storage_object_locks
+              WHERE object_id = $1 AND released_at IS NULL AND execution_plane = 'SANDBOX'",
+        )
+        .bind(candidate.id)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(database)?;
+
+        let mut surviving_locks = 0_i64;
+        for (holder_type, holder_id) in &locks {
+            if sandbox_holder_row_exists(connection, holder_type, holder_id, candidate.id).await? {
+                surviving_locks += 1;
+                continue;
+            }
+            let released = sqlx::query(
+                "UPDATE storage_object_locks
+                    SET released_at = now(), released_by_actor_id = 'sandbox-reset',
+                        release_reason = 'SANDBOX_RESET_HOLDER_REMOVED'
+                  WHERE object_id = $1 AND holder_type = $2 AND holder_id = $3
+                    AND released_at IS NULL AND execution_plane = 'SANDBOX'",
+            )
+            .bind(candidate.id)
+            .bind(holder_type)
+            .bind(holder_id)
+            .execute(&mut *connection)
+            .await
+            .map_err(database)?
+            .rows_affected();
+            summary.locks_released += i64::try_from(released).unwrap_or(0);
+        }
+        if surviving_locks > 0 {
+            continue;
+        }
+
+        let Some(bucket) = pg_objstore::BucketTier::parse(&candidate.bucket) else {
+            continue;
+        };
+        let claim = Uuid::new_v4();
+        let claimed = sqlx::query(
+            "UPDATE storage_objects
+                SET gc_claim_token = $2, gc_claimed_at = $3, updated_at = now()
+              WHERE id = $1 AND execution_plane = 'SANDBOX'
+                AND legal_hold = false AND status <> 'PURGED'::\"StorageObjectStatus\"",
+        )
+        .bind(candidate.id)
+        .bind(claim)
+        .bind(now)
+        .execute(&mut *connection)
+        .await
+        .map_err(database)?
+        .rows_affected();
+        if claimed != 1 {
+            continue;
+        }
+        let purged = sqlx::query(
+            "UPDATE storage_objects
+                SET status = 'PURGED'::\"StorageObjectStatus\", purged_at = $2,
+                    gc_claim_token = NULL, gc_claimed_at = NULL, updated_at = now()
+              WHERE id = $1 AND gc_claim_token = $3 AND execution_plane = 'SANDBOX'",
+        )
+        .bind(candidate.id)
+        .bind(now)
+        .bind(claim)
+        .execute(&mut *connection)
+        .await
+        .map_err(database)?
+        .rows_affected();
+        if purged == 1 {
+            summary.objects_purged += 1;
+            moves.push(SandboxBlobMove {
+                object_id: candidate.id,
+                bucket,
+                storage_key: candidate.storage_key.clone(),
+                day: day.clone(),
+            });
+        } else {
+            let _ = sqlx::query(
+                "UPDATE storage_objects
+                    SET gc_claim_token = NULL, gc_claimed_at = NULL, updated_at = now()
+                  WHERE id = $1 AND gc_claim_token = $2 AND execution_plane = 'SANDBOX'",
+            )
+            .bind(candidate.id)
+            .bind(claim)
+            .execute(&mut *connection)
+            .await;
+        }
+    }
+    summary.blobs_trashed = i64::try_from(moves.len()).unwrap_or(0);
+    Ok((summary, moves))
+}
+
+/// Phase 1 planner called by the reset routes: releases dangling locks and marks the SANDBOX
+/// plane's storage objects `PURGED` inside the caller's transaction (blob moves are deferred until
+/// after commit in [`SandboxStorageCleanup::finish`]). Never touches LIVE rows.
+async fn cleanup_sandbox_storage(
+    state: &AppState,
+    connection: &mut PgConnection,
+    merchant_filter: Option<Uuid>,
+) -> Result<SandboxStorageCleanup, ApiError> {
+    if state.config.execution_plane != pg_domain_auth::ExecutionPlane::Sandbox {
+        return Ok(SandboxStorageCleanup::empty());
+    }
+    let candidates = sandbox_storage_candidates(connection, merchant_filter).await?;
+    if candidates.is_empty() {
+        return Ok(SandboxStorageCleanup::empty());
+    }
+    let settings = crate::routes::object_store::BlobStoreSettings::from_process_env();
+    let store = match crate::routes::object_store::open_with_plane(
+        &settings,
+        pg_objstore::ExecutionPlane::Sandbox,
+    )
+    .await
+    {
+        Ok(store) => store.into_arc(),
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                "sandbox reset: object vault is unavailable; SANDBOX storage cleanup skipped"
+            );
+            return Ok(SandboxStorageCleanup {
+                summary: StorageCleanupSummary {
+                    skipped: true,
+                    ..StorageCleanupSummary::default()
+                },
+                store: None,
+                moves: Vec::new(),
+            });
+        }
+    };
+    // Phase 1 is DB-only; blobs are moved only after the caller commits the reset transaction.
+    let (summary, moves) = mark_sandbox_storage_purged(connection, &candidates, Utc::now()).await?;
+    Ok(SandboxStorageCleanup {
+        summary,
+        store: Some(store),
+        moves,
+    })
+}
+
 /// The delete/update order of `resetMerchantSandbox` (chapter 2 foreign keys).
 ///
 /// Operator cases and their append-only event/link history are deliberately absent: the
@@ -2193,6 +2571,7 @@ async fn merchant_reset_inner(
     let checklist = filtered_checklist(&map, "checklist", &RESET_CHECKLIST)?;
     let mut tx = state.pools.main.begin().await.map_err(database)?;
     let summary = reset_merchant_sandbox(&mut tx, merchant_id).await?;
+    let cleanup = cleanup_sandbox_storage(state, &mut tx, Some(merchant_id)).await?;
     sync_audit(
         &mut tx,
         "MERCHANT_RESET",
@@ -2206,10 +2585,15 @@ async fn merchant_reset_inner(
             "applications": summary.applications,
             "links": summary.links,
             "disputes": summary.disputes,
+            "storageObjectsPurged": cleanup.summary.objects_purged,
+            "storageLocksReleased": cleanup.summary.locks_released,
+            "storageBlobsTrashed": cleanup.planned_blob_moves(),
+            "storageCleanupSkipped": cleanup.summary.skipped,
         }),
     )
     .await?;
     tx.commit().await.map_err(database)?;
+    let storage = cleanup.finish().await;
 
     let mut removed = 0_i64;
     if let Ok(result) = FakeRailsWriteClient::from_env()
@@ -2225,8 +2609,12 @@ async fn merchant_reset_inner(
         "applications": summary.applications,
         "links": summary.links,
         "disputes": summary.disputes,
+        "storageObjectsPurged": storage.objects_purged,
+        "storageLocksReleased": storage.locks_released,
+        "storageBlobsTrashed": storage.blobs_trashed,
+        "storageCleanupSkipped": storage.skipped,
         "fakeCustomerAccountsRemoved": removed,
-        "message": "Sandbox wallets, applications, links, payments and test customer accounts reset. Journal history is retained.",
+        "message": "Sandbox wallets, applications, links, payments, sandbox object storage and test customer accounts reset. Journal history is retained.",
     })))
 }
 
@@ -2621,12 +3009,6 @@ async fn simulate_cashout_inner(
 // Refund
 // ---------------------------------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
-struct AdjustmentExecution {
-    status: &'static str,
-    journal_entry_id: Option<Uuid>,
-}
-
 /// `assertRefundAllowedByRail`: the pinned rail must support the refund and its window must not have
 /// expired (`GovernanceExecution.ts:790-900`).
 async fn refund_rail_guard(
@@ -2747,60 +3129,261 @@ async fn merchant_wallet_balance(
     Ok(total)
 }
 
-/// `finalizeRefundAdjustment`: book the approved refund and move the attempt.
+/// One executed refund response or an idempotent replay response.
+#[derive(Debug)]
+enum RefundExecution {
+    Executed(Value),
+    Replay(Value),
+}
+
+/// A refund request's idempotency scope (one attempt per merchant).
+fn refund_scope_key(merchant_id: Uuid, attempt_id: Uuid) -> String {
+    format!("sandbox-refund:{merchant_id}:{attempt_id}")
+}
+
+/// Deterministic request hash for idempotency conflict detection: `amount` omitted means
+/// "remaining refundable amount", so the default request is its own canonical payload.
+fn refund_request_hash(amount: Option<Decimal>, reason: &str) -> String {
+    let amount_key = amount
+        .map(|value| format!("{value:.4}"))
+        .unwrap_or_else(|| "REMAINING".to_owned());
+    pg_crypto::sha256_hex(format!("amount={amount_key}\nreason={reason}").as_bytes())
+}
+
+/// Deterministic adjustment id for one refund *slot* of an attempt.
+///
+/// The provider `REFUND`/`VOID` flows use `{adjustmentId}` as their idempotency key. A database
+/// rollback after a successful provider call (ledger/account failure, crash) must not turn a retry
+/// into a second provider refund with a freshly generated UUID. Deriving the id from the locked
+/// attempt, refundable base and the remaining balance before this refund means:
+/// - the same retry (same slot/balance) reuses the same provider key, so the provider replays the
+///   stored 2xx response or rejects a changed body as an idempotency conflict instead of moving
+///   money twice;
+/// - sequential partial refunds always see a smaller remaining balance after the previous commit,
+///   so their adjustment ids are distinct;
+/// - concurrent refunds serialize on the attempt `FOR UPDATE` lock before this id is computed.
+fn refund_adjustment_id(
+    merchant_id: Uuid,
+    attempt_id: Uuid,
+    currency: &str,
+    refundable_base: Decimal,
+    remaining_before: Decimal,
+) -> Uuid {
+    let name = format!(
+        "pgw:sandbox-refund-slot:{merchant_id}:{attempt_id}:{currency}:{refundable_base:.4}:{remaining_before:.4}"
+    );
+    let digest = pg_crypto::sha256_hex(name.as_bytes());
+    let bytes_hex = digest.as_bytes();
+    let nibble = |byte: u8| -> u8 {
+        match byte {
+            b'0'..=b'9' => byte - b'0',
+            b'a'..=b'f' => byte - b'a' + 10,
+            b'A'..=b'F' => byte - b'A' + 10,
+            _ => 0,
+        }
+    };
+    let mut bytes = [0_u8; 16];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        let high = bytes_hex.get(index * 2).copied().unwrap_or(b'0');
+        let low = bytes_hex.get(index * 2 + 1).copied().unwrap_or(b'0');
+        *byte = (nibble(high) << 4) | nibble(low);
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
+/// Load the decrypted attempt flow context for a refund phase.
+fn attempt_flow_state(
+    state: &AppState,
+    attempt: &FlowAttempt,
+) -> Result<Map<String, Value>, ApiError> {
+    if let Some(ciphertext) = attempt
+        .context_ciphertext
+        .as_deref()
+        .filter(|value| !value.is_empty())
+    {
+        let plaintext = state
+            .checkout
+            .vault
+            .open_with(ciphertext, "attempt-context")
+            .map_err(|error| {
+                ApiError::new(
+                    500,
+                    "CONTEXT_OPEN_FAILED",
+                    format!("The attempt context could not be opened: {error}"),
+                )
+            })?;
+        return Ok(serde_json::from_str::<Value>(&plaintext)
+            .ok()
+            .and_then(|value| value.as_object().cloned())
+            .unwrap_or_default());
+    }
+    Ok(attempt.context.clone())
+}
+
+/// Execute the pinned gateway version's `REFUND` provider flow through the same bound egress
+/// (`PgEgressAdapter` + provider policy + credential Vault) as a real payment, without letting the
+/// rail engine open its own transactions/status writes. The caller owns the single surrounding
+/// database transaction, so the provider call, ledger journal, adjustment state, attempt state,
+/// outbox and audit all commit or roll back together.
+///
+/// Returns the provider's `provider_refund_ref` when the flow exposes one. An absent flow behaves
+/// like the engine's `run_phase` (no provider steps, successful no-op).
+async fn invoke_provider_refund_flow(
+    state: &AppState,
+    attempt: &FlowAttempt,
+    amount: Decimal,
+    adjustment_id: Uuid,
+) -> Result<Option<String>, ApiError> {
+    let phase = if attempt.settled_amount.is_none() {
+        FlowPhase::Void
+    } else {
+        FlowPhase::Refund
+    };
+    let steps = state
+        .checkout
+        .flow
+        .load_steps(phase, attempt)
+        .await
+        .map_err(|error| {
+            ApiError::new(
+                502,
+                "REFUND_PROVIDER_FAILED",
+                format!(
+                    "The provider refund flow could not be loaded: {}",
+                    error.message
+                ),
+            )
+        })?;
+    if steps.is_empty() {
+        return Ok(None);
+    }
+    let bound = state.checkout.egress.bind(attempt).await.map_err(|error| {
+        ApiError::new(
+            502,
+            "REFUND_PROVIDER_FAILED",
+            format!(
+                "The provider refund configuration could not be bound: {}",
+                error.message
+            ),
+        )
+    })?;
+    let identity =
+        crate::routes::checkout::service::attempt_provider_identity(&state.pools.main, &attempt.id)
+            .await?;
+    let outbound_policy = state.checkout.outbound_policy(&identity);
+    let credentials = CredentialResolver::credentials(&bound, attempt);
+    let amount_text = format!("{amount:.4}");
+    let adjustment_text = adjustment_id.to_string();
+    let mut state_map = attempt_flow_state(state, attempt)?;
+    state_map.insert("amount".to_owned(), Value::String(amount_text.clone()));
+    state_map.insert(
+        "adjustmentId".to_owned(),
+        Value::String(adjustment_text.clone()),
+    );
+    let mut customer_fields = pg_flow_engine::context_fields(&state_map);
+    customer_fields.insert("amount".to_owned(), Value::String(amount_text));
+    customer_fields.insert("adjustmentId".to_owned(), Value::String(adjustment_text));
+    let urls = state_map
+        .get("urls")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let executor = StepExecutor::new(
+        Arc::new(bound),
+        state.checkout.clock.clone(),
+        state.checkout.rng.clone(),
+    )
+    .with_options(state.checkout.step_executor_options())
+    .with_outbound_policy(outbound_policy);
+    let mut attempt_map = attempt.context_map();
+    attempt_map.insert("context".to_owned(), Value::Object(state_map.clone()));
+    let mut context = StepContext {
+        phase: Some(phase),
+        credentials,
+        attempt: attempt_map,
+        customer_fields: customer_fields.clone(),
+        state: state_map,
+        previous_response: None,
+        urls,
+        template_values: customer_fields,
+        ..StepContext::default()
+    };
+    let mut provider_reference = None;
+    for step in &steps {
+        let result = executor
+            .execute(step, &mut context)
+            .await
+            .map_err(|error| {
+                ApiError::new(
+                    502,
+                    "REFUND_PROVIDER_FAILED",
+                    format!("The provider refund step failed: {}", error.message),
+                )
+            })?;
+        for (key, value) in &result.output.state {
+            context.state.insert(key.clone(), value.clone());
+        }
+        for (key, value) in &result.output.public {
+            context.template_values.insert(key.clone(), value.clone());
+        }
+        if result.output.provider_reference.is_some() {
+            provider_reference = result.output.provider_reference.clone();
+        }
+        if result.status != CanonicalStepStatus::Succeeded {
+            let code = if result.status == CanonicalStepStatus::Unknown {
+                "REFUND_PROVIDER_UNKNOWN"
+            } else {
+                "REFUND_PROVIDER_FAILED"
+            };
+            let message = result.canonical_error.clone().unwrap_or_else(|| {
+                format!("The provider refund step '{}' did not succeed", step.id)
+            });
+            return Err(ApiError::new(502, code, message));
+        }
+        context.previous_response = result.response;
+    }
+    Ok(provider_reference)
+}
+
+/// `finalizeRefundAdjustment`: validate and execute one sandbox refund in the caller's single
+/// transaction.
+///
+/// The attempt row is locked `FOR UPDATE` before the remaining refundable cap is computed from
+/// `PENDING_REVIEW`, `APPROVED`, `EXECUTING` and `EXECUTED` refund adjustments, so concurrent
+/// sandbox refunds serialize and can never over-refund. The adjustment is inserted only inside
+/// this transaction; the pinned provider `REFUND` flow is invoked before the proportional
+/// commission reversal, ledger journal, adjustment/attempt state, outbox and audit are written, so
+/// a full rollback leaves no orphan adjustment and a committed refund updates both Fake Rails and
+/// the core ledger/attempt consistently.
+#[allow(clippy::too_many_arguments)]
 async fn execute_refund_on(
     state: &AppState,
     request: &HttpRequest,
     principal: &Principal,
     connection: &mut PgConnection,
-    adjustment_id: Uuid,
-) -> Result<AdjustmentExecution, ApiError> {
-    let adjustment = sqlx::query(
-        "SELECT id, type::text AS type, state::text AS state, amount, target_gl_account_id,
-                source_attempt_id, reverse_commission, updated_at
-           FROM adjustments WHERE id = $1",
-    )
-    .bind(adjustment_id)
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(database)?
-    .ok_or_else(|| ApiError::new(404, "ADJUSTMENT_NOT_FOUND", "The adjustment does not exist"))?;
-    let adjustment_type: String = adjustment.try_get("type").map_err(database)?;
-    if adjustment_type != "REFUND" {
-        return Err(ApiError::new(
-            409,
-            "ADJUSTMENT_NOT_REFUND",
-            "The adjustment is not a refund",
-        ));
-    }
-    let state_text: String = adjustment.try_get("state").map_err(database)?;
-    if state_text == "EXECUTED" {
-        return Ok(AdjustmentExecution {
-            status: "SKIPPED",
-            journal_entry_id: None,
-        });
-    }
-    if state_text == "REJECTED" {
-        return Ok(AdjustmentExecution {
-            status: "SKIPPED",
-            journal_entry_id: None,
-        });
-    }
-    let amount: Decimal = adjustment.try_get("amount").map_err(database)?;
-    let target_gl_account_id: Uuid = adjustment
-        .try_get("target_gl_account_id")
-        .map_err(database)?;
-    let source_attempt_id: Option<Uuid> =
-        adjustment.try_get("source_attempt_id").map_err(database)?;
-    let reverse_commission: bool = adjustment.try_get("reverse_commission").map_err(database)?;
-
+    merchant_id: Uuid,
+    attempt_id: Uuid,
+    amount_lyd: Option<Decimal>,
+    reason: &str,
+    idempotency_key: Option<&str>,
+) -> Result<RefundExecution, ApiError> {
+    let now = Utc::now();
     let attempt = sqlx::query(
-        "SELECT id, merchant_id, rail_id, route_id, currency, status::text AS status,
-                substatus, settled_amount, total_charged_amount, platform_commission_amount,
-                settlement_target::text AS settlement_target, terminal_at
-           FROM payment_attempts WHERE id = $1",
+        "SELECT pa.id, pa.status::text AS status, pa.substatus,
+                pa.settled_amount, pa.total_charged_amount,
+                pa.platform_commission_amount, pa.currency, pa.merchant_id, pa.route_id,
+                pa.rail_id, pa.terminal_at, pa.settlement_target::text AS settlement_target,
+                COALESCE(pa.wallet_gl_account_id, w.gl_account_id) AS wallet_gl_account_id
+           FROM payment_attempts pa
+           JOIN payment_links l ON l.id = pa.link_id
+           JOIN wallets w ON w.id = l.wallet_id
+          WHERE pa.id = $1 AND pa.merchant_id = $2
+          FOR UPDATE OF pa",
     )
-    .bind(source_attempt_id)
+    .bind(attempt_id)
+    .bind(merchant_id)
     .fetch_optional(&mut *connection)
     .await
     .map_err(database)?
@@ -2808,43 +3391,149 @@ async fn execute_refund_on(
         ApiError::new(
             404,
             "PAYMENT_ATTEMPT_NOT_FOUND",
-            "The payment attempt does not exist",
+            "The sandbox payment does not exist",
         )
     })?;
-    let attempt_id: Uuid = attempt.try_get("id").map_err(database)?;
-    let merchant_id: Uuid = attempt.try_get("merchant_id").map_err(database)?;
+
+    // Idempotent replay keyed per (merchant, attempt). The locked attempt serializes retries, so
+    // the record is written in the same final transaction as the ledger/attempt updates.
+    let scope_key = refund_scope_key(merchant_id, attempt_id);
+    let request_hash = refund_request_hash(amount_lyd, reason);
+    if let Some(key) = idempotency_key {
+        let existing = sqlx::query(
+            "SELECT request_hash, response_body_json, expires_at
+               FROM idempotency_records
+              WHERE scope_key = $1 AND idempotency_key = $2",
+        )
+        .bind(&scope_key)
+        .bind(key)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(database)?;
+        if let Some(existing) = existing {
+            let expires_at: DateTime<Utc> = existing.try_get("expires_at").map_err(database)?;
+            if expires_at > now {
+                let stored_hash: String = existing.try_get("request_hash").map_err(database)?;
+                if stored_hash != request_hash {
+                    return Err(ApiError::new(
+                        409,
+                        "IDEMPOTENCY_KEY_REUSED",
+                        "The Idempotency-Key was already used with a different refund request",
+                    ));
+                }
+                let body: Value = existing.try_get("response_body_json").map_err(database)?;
+                let mut replay = body;
+                if let Some(object) = replay.as_object_mut() {
+                    object.insert("idempotentReplay".to_owned(), Value::Bool(true));
+                }
+                return Ok(RefundExecution::Replay(replay));
+            }
+            sqlx::query(
+                "DELETE FROM idempotency_records
+                  WHERE scope_key = $1 AND idempotency_key = $2 AND expires_at <= $3",
+            )
+            .bind(&scope_key)
+            .bind(key)
+            .bind(now)
+            .execute(&mut *connection)
+            .await
+            .map_err(database)?;
+        }
+    }
+
+    let attempt_status: String = attempt.try_get("status").map_err(database)?;
+    if attempt_status != "SUCCEEDED" && attempt_status != "PARTIALLY_REFUNDED" {
+        return Err(ApiError::new(
+            409,
+            "REFUND_NOT_ALLOWED",
+            "Only a successful sandbox payment can be refunded",
+        ));
+    }
+    let substatus: Option<String> = attempt.try_get("substatus").map_err(database)?;
+    if substatus.as_deref() == Some("AML_HOLD") {
+        return Err(ApiError::new(
+            409,
+            "REFUND_ATTEMPT_NOT_SETTLED",
+            "A refund cannot book on an AML-held payment",
+        )
+        .with_details(json!({ "attemptId": attempt_id, "substatus": "AML_HOLD" })));
+    }
     let rail_id: Uuid = attempt.try_get("rail_id").map_err(database)?;
     let route_id: Uuid = attempt.try_get("route_id").map_err(database)?;
     let terminal_at: Option<NaiveDateTime> = attempt.try_get("terminal_at").map_err(database)?;
     let currency: String = attempt.try_get("currency").map_err(database)?;
-    let attempt_status: String = attempt.try_get("status").map_err(database)?;
-    let substatus: Option<String> = attempt.try_get("substatus").map_err(database)?;
-    let aml_hold = substatus.as_deref() == Some("AML_HOLD");
-    if !["SUCCEEDED", "PARTIALLY_REFUNDED", "DISPUTED"].contains(&attempt_status.as_str())
-        || aml_hold
-    {
-        return Err(ApiError::new(
-            409,
-            "REFUND_ATTEMPT_NOT_SETTLED",
-            format!(
-                "A refund needs a settled payment; the attempt is {attempt_status}{}",
-                if aml_hold { " (AML hold)" } else { "" }
-            ),
-        )
-        .with_details(json!({ "attemptId": attempt_id, "status": attempt_status })));
-    }
     let settled_amount: Option<Decimal> = attempt.try_get("settled_amount").map_err(database)?;
     let total_charged: Decimal = attempt.try_get("total_charged_amount").map_err(database)?;
     let platform_commission: Decimal = attempt
         .try_get("platform_commission_amount")
         .map_err(database)?;
     let settlement_target: String = attempt.try_get("settlement_target").map_err(database)?;
+    let wallet_gl_account_id: Uuid = attempt.try_get("wallet_gl_account_id").map_err(database)?;
+    let refundable_base = settled_amount.unwrap_or(total_charged);
 
-    let commission = if reverse_commission {
-        platform_commission.min(amount)
-    } else {
-        Decimal::ZERO
-    };
+    // Count every reserved/committed refund under the attempt lock. PENDING_REVIEW and APPROVED
+    // are counted so an external maker-checker refund and a Sandbox Studio refund cannot both pass
+    // the cap; EXECUTING covers an in-flight worker refund.
+    let prior_refunds: Vec<Decimal> = sqlx::query_scalar(
+        "SELECT amount FROM adjustments
+          WHERE source_attempt_id = $1 AND type = 'REFUND'::\"AdjustmentType\"
+            AND state IN ('PENDING_REVIEW', 'APPROVED', 'EXECUTING', 'EXECUTED')
+          ORDER BY created_at ASC, id ASC",
+    )
+    .bind(attempt_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(database)?;
+    let already_refunded: Decimal = prior_refunds.iter().copied().sum();
+    let prior_commission: Decimal = prior_refunds
+        .iter()
+        .map(|prior| proportional_refund_commission(platform_commission, *prior, refundable_base))
+        .sum();
+    let remaining_commission = (platform_commission - prior_commission).max(Decimal::ZERO);
+    let remaining = (refundable_base - already_refunded).max(Decimal::ZERO);
+    if remaining <= Decimal::ZERO {
+        return Err(ApiError::new(
+            409,
+            "REFUND_ALREADY_COMPLETED",
+            "The sandbox payment is fully refunded",
+        ));
+    }
+    let amount = amount_lyd.unwrap_or(remaining);
+    if amount <= Decimal::ZERO || amount > remaining {
+        return Err(ApiError::new(
+            409,
+            "REFUND_EXCEEDS_SETTLED_AMOUNT",
+            format!(
+                "The refund must be between 0.0001 and the remaining {} LYD",
+                money_text(remaining)
+            ),
+        ));
+    }
+    let amount_response = amount_lyd
+        .map(|_| money_text(amount))
+        .unwrap_or_else(|| money_text(remaining));
+
+    refund_rail_guard(
+        &mut *connection,
+        rail_id,
+        route_id,
+        amount,
+        refundable_base,
+        terminal_at,
+        now,
+    )
+    .await?;
+
+    let target_type: Option<String> =
+        sqlx::query_scalar("SELECT account_type::text FROM gl_accounts WHERE id = $1")
+            .bind(wallet_gl_account_id)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(database)?;
+    let from_suspense = target_type.as_deref() == Some("SUSPENSE");
+    let merchant_direct = !from_suspense && settlement_target == "MERCHANT_DIRECT";
+    let commission = proportional_refund_commission(platform_commission, amount, refundable_base)
+        .min(remaining_commission);
     let merchant_amount = amount - commission;
     if merchant_amount < Decimal::ZERO {
         return Err(ApiError::new(
@@ -2853,14 +3542,6 @@ async fn execute_refund_on(
             "The platform commission exceeds the adjustment amount",
         ));
     }
-    let target_type: Option<String> =
-        sqlx::query_scalar("SELECT account_type::text FROM gl_accounts WHERE id = $1")
-            .bind(target_gl_account_id)
-            .fetch_optional(&mut *connection)
-            .await
-            .map_err(database)?;
-    let from_suspense = target_type.as_deref() == Some("SUSPENSE");
-    let merchant_direct = !from_suspense && settlement_target == "MERCHANT_DIRECT";
     if target_type.as_deref() == Some("MERCHANT_WALLET") {
         let ceiling: Decimal =
             sqlx::query_scalar("SELECT negative_balance_ceiling FROM merchants WHERE id = $1")
@@ -2878,7 +3559,7 @@ async fn execute_refund_on(
                 "The refund would take the merchant wallet below its negative-balance ceiling",
             )
             .with_details(json!({
-                "adjustmentId": adjustment_id,
+                "adjustmentId": Value::Null,
                 "balance": money_text(balance),
                 "ceiling": money_text(ceiling),
                 "projected": money_text(projected),
@@ -2886,36 +3567,61 @@ async fn execute_refund_on(
         }
     }
 
-    refund_rail_guard(
-        &mut *connection,
-        rail_id,
-        route_id,
-        amount,
-        settled_amount.unwrap_or(total_charged),
-        terminal_at,
-        Utc::now(),
-    )
-    .await?;
-    let claimed = sqlx::query(
-        "UPDATE adjustments SET state = 'EXECUTING', updated_at = now()
-          WHERE id = $1 AND state IN ('DRAFT','PENDING_REVIEW','APPROVED')",
+    // The adjustment row is created inside this transaction only after all cap/rail/wallet guards
+    // pass. A provider or ledger error rolls it back completely (no orphan APPROVED/EXECUTING row).
+    // The id is deterministic for this refund slot (attempt + remaining balance) so the provider's
+    // `{adjustmentId}` idempotency key is stable if a rollback follows a successful provider call:
+    // a retry replays the provider result instead of refunding the provider twice.
+    let adjustment_id = refund_adjustment_id(
+        merchant_id,
+        attempt_id,
+        &currency,
+        refundable_base,
+        remaining,
+    );
+    sqlx::query(
+        "INSERT INTO adjustments
+           (id, created_at, updated_at, type, target_gl_account_id, source_attempt_id, amount,
+            reverse_commission, reason, state)
+         VALUES ($1, now(), now(), 'REFUND'::\"AdjustmentType\", $2, $3, $4, true, $5,
+                 'APPROVED'::\"AdjustmentState\")",
     )
     .bind(adjustment_id)
+    .bind(wallet_gl_account_id)
+    .bind(attempt_id)
+    .bind(amount)
+    .bind(reason)
     .execute(&mut *connection)
     .await
     .map_err(database)?;
-    if claimed.rows_affected() != 1 {
-        return Ok(AdjustmentExecution {
-            status: "IN_FLIGHT",
-            journal_entry_id: None,
-        });
-    }
 
-    // The ledger scenario is the shared `refundScenarioFor` one (`executeAdjustment`): a SUSPENSE
-    // refund, the merchant-direct commission reversal, the INTERNAL refund or the full refund. The
-    // ownership mode is read from `payment_attempts.settlement_target` (the gateway-kind INTERNAL
-    // probe needs the gateway adapter, DEV-SANDBOX-15); a MERCHANT_DIRECT settlement still reverses
-    // its commission on COMMISSION_RECEIVABLE exactly like TS.
+    // Invoke the pinned provider REFUND flow (Fake Rails) inside this transaction before any core
+    // ledger/status change. An absent flow keeps the legacy ledger-only behaviour.
+    let flow_attempt = state
+        .checkout
+        .store
+        .load_attempt_on(&mut *connection, &attempt_id.to_string())
+        .await
+        .map_err(|error| {
+            ApiError::new(
+                500,
+                "PAYMENT_ATTEMPT_NOT_FOUND",
+                format!("The sandbox payment could not be loaded for refund: {error}"),
+            )
+        })?
+        .ok_or_else(|| {
+            ApiError::new(
+                404,
+                "PAYMENT_ATTEMPT_NOT_FOUND",
+                "The sandbox payment does not exist",
+            )
+        })?;
+    let provider_refund_ref =
+        invoke_provider_refund_flow(state, &flow_attempt, amount, adjustment_id).await?;
+
+    // The ledger scenario is the shared `refundScenarioFor` one: SUSPENSE, MERCHANT_DIRECT
+    // commission reversal, INTERNAL or FULL/PARTIAL platform refund. Commission uses the shared
+    // proportional 4-dp helper (`proportional_refund_commission`).
     let ownership_mode = if merchant_direct {
         Some("MERCHANT_DIRECT")
     } else if settlement_target == "INTERNAL" {
@@ -2923,12 +3629,18 @@ async fn execute_refund_on(
     } else {
         None
     };
-    let (scenario, stage, template_name): (LedgerScenario, Option<LedgerScenarioStage>, &str) =
+    let (scenario, stage, base_name): (LedgerScenario, Option<LedgerScenarioStage>, &str) =
         if from_suspense {
             (LedgerScenario::SuspenseRefund, None, "SUSPENSE_REFUND")
         } else {
             refund_scenario_for(ownership_mode)
         };
+    let is_partial = amount < refundable_base;
+    let template_name = if is_partial && scenario == LedgerScenario::FullRefund {
+        "PARTIAL_REFUND"
+    } else {
+        base_name
+    };
     let template = match build_ledger_template(
         scenario,
         &TemplateInput {
@@ -2962,38 +3674,38 @@ async fn execute_refund_on(
             .with_merchant(merchant_id.to_string())
             .with_env("SANDBOX")
             .with_currency(currency.clone())
-            .with_account(AccountType::Suspense, target_gl_account_id)
+            .with_account(AccountType::Suspense, wallet_gl_account_id)
     } else {
-        wallet_context(merchant_id, target_gl_account_id, &currency)
+        wallet_context(merchant_id, wallet_gl_account_id, &currency)
     };
     let journal_entry_id = match template.as_ref() {
         Some(template) => post_journal(&mut *connection, template, context).await?,
         None => None,
     };
     sqlx::query(
-        "UPDATE adjustments SET state = 'EXECUTED', journal_entry_id = $2, updated_at = now()
+        "UPDATE adjustments
+            SET state = 'EXECUTED'::\"AdjustmentState\", journal_entry_id = $2,
+                provider_refund_ref = COALESCE($3, provider_refund_ref), updated_at = now()
           WHERE id = $1",
     )
     .bind(adjustment_id)
     .bind(journal_entry_id)
+    .bind(provider_refund_ref.as_deref())
     .execute(&mut *connection)
     .await
     .map_err(database)?;
 
-    // DEV-SANDBOX-15: the engine's refund transition is applied here because the gateway phase is
-    // not executed by this module. The finalizer closes the attempt once the executed refunds cover
-    // everything that was refundable (`finalizeRefundAdjustment`).
-    let executed_text: String = sqlx::query_scalar(
+    let executed_refunds_text: String = sqlx::query_scalar(
         "SELECT COALESCE(SUM(amount), 0)::text FROM adjustments
-          WHERE source_attempt_id = $1 AND type = 'REFUND' AND state = 'EXECUTED'",
+          WHERE source_attempt_id = $1 AND type = 'REFUND'::\"AdjustmentType\"
+            AND state = 'EXECUTED'::\"AdjustmentState\"",
     )
     .bind(attempt_id)
     .fetch_one(&mut *connection)
     .await
     .map_err(database)?;
-    let executed_refunds = parse_decimal(&executed_text);
-    let refundable = settled_amount.unwrap_or(total_charged);
-    let next_status = if amount >= total_charged || executed_refunds >= refundable {
+    let executed_refunds = parse_decimal(&executed_refunds_text);
+    let next_status = if executed_refunds >= refundable_base {
         "REFUNDED"
     } else {
         "PARTIALLY_REFUNDED"
@@ -3012,7 +3724,7 @@ async fn execute_refund_on(
         .execute(&mut *connection)
         .await
         .map_err(database)?;
-        if next_status == "REFUNDED" {
+        if next_status != attempt_status {
             write_support::enqueue_outbox_on(
                 connection,
                 "attempt.transitioned",
@@ -3047,14 +3759,43 @@ async fn execute_refund_on(
                 "journalEntryId": journal_entry_id,
                 "amount": money_text(amount),
                 "outcome": Value::Null,
+                "providerRefundRef": provider_refund_ref,
             }),
         )
         .await?;
     }
-    Ok(AdjustmentExecution {
-        status: "EXECUTED",
-        journal_entry_id,
-    })
+
+    let response_body = json!({
+        "ok": true,
+        "adjustmentId": adjustment_id,
+        "state": "EXECUTED",
+        "status": "EXECUTED",
+        "journalEntryId": journal_entry_id,
+        "amount": amount_response,
+        "providerRefundRef": provider_refund_ref,
+    });
+    if let Some(key) = idempotency_key {
+        sqlx::query(
+            "INSERT INTO idempotency_records
+                (scope_key, idempotency_key, request_hash, response_status, response_body_json,
+                 expires_at)
+             VALUES ($1, $2, $3, 201, $4::jsonb, $5)
+             ON CONFLICT (scope_key, idempotency_key) DO UPDATE
+                SET request_hash = EXCLUDED.request_hash,
+                    response_status = EXCLUDED.response_status,
+                    response_body_json = EXCLUDED.response_body_json,
+                    expires_at = EXCLUDED.expires_at",
+        )
+        .bind(&scope_key)
+        .bind(key)
+        .bind(&request_hash)
+        .bind(response_body.clone())
+        .bind(now + Duration::hours(24))
+        .execute(&mut *connection)
+        .await
+        .map_err(database)?;
+    }
+    Ok(RefundExecution::Executed(response_body))
 }
 
 /// `POST /internal/sandbox/merchant/payments/:attemptId/refund`.
@@ -3081,9 +3822,27 @@ async fn refund_payment_inner(
     let principal = context(state, request, principal_ref)?;
     let merchant_id = resolve_merchant_id(&principal, request)?;
     let body = json_body(payload, JSON_LIMIT).await?;
-    let map = strict_object(&body, &["amountLyd", "reason"], true)?;
+    let map = strict_object(&body, &["amountLyd", "reason", "idempotencyKey"], true)?;
     let amount_lyd = field_money(&map, "amountLyd", false, false)?;
     let reason = field_string(&map, "reason", false, 2, 1000)?;
+    let body_key = field_string(&map, "idempotencyKey", false, 8, 128)?;
+    let header_key = request
+        .headers()
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    if let Some(key) = header_key.as_deref() {
+        if key.encode_utf16().count() < 8 || key.encode_utf16().count() > 128 {
+            return Err(invalid_body(vec![issue(
+                "Idempotency-Key",
+                "invalid_string",
+                "The Idempotency-Key must be 8-128 characters",
+            )]));
+        }
+    }
+    let idempotency_key = header_key.or(body_key);
     let attempt_id = path_segment(request, 5);
     let attempt_id = Uuid::parse_str(&attempt_id).map_err(|_| {
         ApiError::new(
@@ -3092,115 +3851,34 @@ async fn refund_payment_inner(
             "The sandbox payment does not exist",
         )
     })?;
-
-    let attempt = sqlx::query(
-        "SELECT pa.id, pa.status::text AS status, pa.settled_amount, pa.total_charged_amount,
-                pa.platform_commission_amount, pa.currency, pa.merchant_id, pa.route_id,
-                w.gl_account_id AS wallet_gl_account_id
-           FROM payment_attempts pa
-           JOIN payment_links l ON l.id = pa.link_id
-           JOIN wallets w ON w.id = l.wallet_id
-          WHERE pa.id = $1 AND pa.merchant_id = $2",
-    )
-    .bind(attempt_id)
-    .bind(merchant_id)
-    .fetch_optional(&state.pools.main)
-    .await
-    .map_err(database)?
-    .ok_or_else(|| {
-        ApiError::new(
-            404,
-            "PAYMENT_ATTEMPT_NOT_FOUND",
-            "The sandbox payment does not exist",
-        )
-    })?;
-    let status: String = attempt.try_get("status").map_err(database)?;
-    if status != "SUCCEEDED" && status != "PARTIALLY_REFUNDED" {
-        return Err(ApiError::new(
-            409,
-            "REFUND_NOT_ALLOWED",
-            "Only a successful sandbox payment can be refunded",
-        ));
-    }
-    let wallet_gl_account_id: Uuid = attempt.try_get("wallet_gl_account_id").map_err(database)?;
-    let settled: Option<Decimal> = attempt.try_get("settled_amount").map_err(database)?;
-    let total_charged: Decimal = attempt.try_get("total_charged_amount").map_err(database)?;
-    let refundable_base = settled.unwrap_or(total_charged);
-    let already_refunded_text: String = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(amount), 0)::text FROM adjustments
-          WHERE source_attempt_id = $1 AND type = 'REFUND'
-            AND state IN ('EXECUTED','EXECUTING')",
-    )
-    .bind(attempt_id)
-    .fetch_one(&state.pools.main)
-    .await
-    .map_err(database)?;
-    let already_refunded = parse_decimal(&already_refunded_text);
-    let refundable = (refundable_base - already_refunded).max(Decimal::ZERO);
-    if refundable <= Decimal::ZERO {
-        return Err(ApiError::new(
-            409,
-            "REFUND_ALREADY_COMPLETED",
-            "The sandbox payment is fully refunded",
-        ));
-    }
-    let amount = amount_lyd.unwrap_or(refundable);
-    let amount_response = map
-        .get("amountLyd")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| money_text(refundable));
-    if amount <= Decimal::ZERO || amount > refundable {
-        return Err(ApiError::new(
-            409,
-            "REFUND_EXCEEDS_SETTLED_AMOUNT",
-            format!(
-                "The refund must be between 0.0001 and the remaining {} LYD",
-                money_text(refundable)
-            ),
-        ));
-    }
-    let adjustment_id = pg_types::new_v7();
-    sqlx::query(
-        "INSERT INTO adjustments
-           (id, created_at, updated_at, type, target_gl_account_id, source_attempt_id, amount,
-            reverse_commission, reason, state)
-         VALUES ($1, now(), now(), 'REFUND'::\"AdjustmentType\", $2, $3, $4, true, $5,
-                 'APPROVED'::\"AdjustmentState\")",
-    )
-    .bind(adjustment_id)
-    .bind(wallet_gl_account_id)
-    .bind(attempt_id)
-    .bind(amount)
-    .bind(
-        reason
-            .clone()
-            .unwrap_or_else(|| "Sandbox refund".to_owned()),
-    )
-    .execute(&state.pools.main)
-    .await
-    .map_err(database)?;
+    let reason = reason.unwrap_or_else(|| "Sandbox refund".to_owned());
 
     let mut tx = state.pools.main.begin().await.map_err(database)?;
-    let execution = execute_refund_on(state, request, &principal, &mut tx, adjustment_id).await?;
+    let execution = match execute_refund_on(
+        state,
+        request,
+        &principal,
+        &mut tx,
+        merchant_id,
+        attempt_id,
+        amount_lyd,
+        &reason,
+        idempotency_key.as_deref(),
+    )
+    .await
+    {
+        Ok(execution) => execution,
+        Err(error) => {
+            let _ = tx.rollback().await;
+            return Err(error);
+        }
+    };
     tx.commit().await.map_err(database)?;
-    let state_text: Option<String> =
-        sqlx::query_scalar("SELECT state::text FROM adjustments WHERE id = $1")
-            .bind(adjustment_id)
-            .fetch_optional(&state.pools.main)
-            .await
-            .map_err(database)?;
-    Ok(json_response(
-        StatusCode::CREATED,
-        &json!({
-            "ok": true,
-            "adjustmentId": adjustment_id,
-            "state": state_text.unwrap_or_else(|| "EXECUTING".to_owned()),
-            "status": execution.status,
-            "journalEntryId": execution.journal_entry_id,
-            "amount": amount_response,
-        }),
-    ))
+    match execution {
+        RefundExecution::Executed(response) | RefundExecution::Replay(response) => {
+            Ok(json_response(StatusCode::CREATED, &response))
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5116,7 +5794,9 @@ async fn admin_reset_inner(
     for merchant_id in &merchants {
         let mut tx = state.pools.main.begin().await.map_err(database)?;
         let summary = reset_merchant_sandbox(&mut tx, *merchant_id).await?;
+        let cleanup = cleanup_sandbox_storage(state, &mut tx, Some(*merchant_id)).await?;
         tx.commit().await.map_err(database)?;
+        let storage = cleanup.finish().await;
         let removed = match FakeRailsWriteClient::from_env()
             .post("/accounts/reset", &json!({ "merchantId": merchant_id }))
             .await
@@ -5130,9 +5810,19 @@ async fn admin_reset_inner(
             "applications": summary.applications,
             "links": summary.links,
             "disputes": summary.disputes,
+            "storageObjectsPurged": storage.objects_purged,
+            "storageLocksReleased": storage.locks_released,
+            "storageBlobsTrashed": storage.blobs_trashed,
+            "storageCleanupSkipped": storage.skipped,
             "fakeCustomerAccountsRemoved": removed,
         }));
     }
+    let global_storage = {
+        let mut tx = state.pools.main.begin().await.map_err(database)?;
+        let cleanup = cleanup_sandbox_storage(state, &mut tx, None).await?;
+        tx.commit().await.map_err(database)?;
+        cleanup.finish().await
+    };
     let fake_reset = match FakeRailsWriteClient::from_env()
         .post("/accounts/reset", &json!({ "merchantId": Value::Null }))
         .await
@@ -5149,12 +5839,23 @@ async fn admin_reset_inner(
             .as_deref()
             .and_then(|value| Uuid::parse_str(value).ok()),
         "ADMIN",
-        json!({ "merchants": summaries.len(), "checklist": checklist }),
+        json!({
+            "merchants": summaries.len(),
+            "checklist": checklist,
+            "storageObjectsPurged": global_storage.objects_purged,
+            "storageLocksReleased": global_storage.locks_released,
+            "storageBlobsTrashed": global_storage.blobs_trashed,
+            "storageCleanupSkipped": global_storage.skipped,
+        }),
     )
     .await?;
     Ok(json_ok(&json!({
         "ok": true,
         "merchants": summaries,
+        "storageObjectsPurged": global_storage.objects_purged,
+        "storageLocksReleased": global_storage.locks_released,
+        "storageBlobsTrashed": global_storage.blobs_trashed,
+        "storageCleanupSkipped": global_storage.skipped,
         "fakeRails": fake_reset,
     })))
 }
@@ -5190,203 +5891,11 @@ fn field_uuid(
         .map_err(|_| invalid_body(vec![issue(key, "invalid_format", "Invalid UUID")]))
 }
 
-/// `parseCsvRows` (the sandbox CSV subset of `StatementIngestor`).
-fn parse_csv_rows(input: &str, delimiter: char) -> Vec<Vec<String>> {
-    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    let mut current: Vec<String> = Vec::new();
-    let mut field = String::new();
-    let mut in_quotes = false;
-    let mut characters = input.chars().peekable();
-    while let Some(character) = characters.next() {
-        if in_quotes {
-            if character == '"' {
-                if characters.peek() == Some(&'"') {
-                    characters.next();
-                    field.push('"');
-                    continue;
-                }
-                in_quotes = false;
-                continue;
-            }
-            field.push(character);
-            continue;
-        }
-        if character == '"' {
-            in_quotes = true;
-            continue;
-        }
-        if character == delimiter {
-            current.push(std::mem::take(&mut field));
-            continue;
-        }
-        if character == '\n' {
-            current.push(std::mem::take(&mut field));
-            rows.push(std::mem::take(&mut current));
-            continue;
-        }
-        if character == '\r' {
-            continue;
-        }
-        field.push(character);
-    }
-    if !field.is_empty() || !current.is_empty() {
-        current.push(field);
-        rows.push(current);
-    }
-    rows
-}
-
-/// The parsed `statement_sources.parser_config`.
-#[derive(Debug, Clone)]
-struct StatementConfig {
-    format: String,
-    delimiter: char,
-    header_row: bool,
-    /// logical key (`ourReference`) → CSV header name.
-    columns: HashMap<&'static str, String>,
-    currency: Option<String>,
-}
-
-/// `normalizeColumnMap` + `parseConfig`.
-fn statement_config(raw: &Value) -> StatementConfig {
-    let map = raw.as_object().cloned().unwrap_or_default();
-    let format = map
-        .get("format")
-        .and_then(Value::as_str)
-        .map(|value| value.trim().to_ascii_uppercase())
-        .unwrap_or_else(|| "CSV".to_owned());
-    let delimiter = map
-        .get("delimiter")
-        .and_then(Value::as_str)
-        .and_then(|value| value.chars().next())
-        .unwrap_or(',');
-    let header_row = map
-        .get("headerRow")
-        .or_else(|| map.get("header_row"))
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let column_map = map
-        .get("columnsMap")
-        .or_else(|| map.get("columns_map"))
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    const COLUMN_ALIASES: [(&str, &[&str]); 8] = [
-        ("ourReference", &["ourReference", "our_reference"]),
-        (
-            "providerReference",
-            &["providerReference", "provider_reference"],
-        ),
-        ("batchReference", &["batchReference", "batch_reference"]),
-        ("amount", &["amount"]),
-        ("fee", &["fee"]),
-        ("currency", &["currency"]),
-        ("occurredAt", &["occurredAt", "occurred_at"]),
-        ("type", &["type"]),
-    ];
-    let mut columns: HashMap<&'static str, String> = HashMap::new();
-    for (logical, aliases) in COLUMN_ALIASES {
-        for alias in aliases {
-            if let Some(Value::String(header)) = column_map.get(*alias) {
-                if header.is_empty() {
-                    continue;
-                }
-                columns.insert(logical, header.clone());
-                break;
-            }
-        }
-    }
-    let currency = map
-        .get("currency")
-        .and_then(Value::as_str)
-        .map(|value| value.trim().to_ascii_uppercase())
-        .filter(|value| value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase()));
-    StatementConfig {
-        format,
-        delimiter,
-        header_row,
-        columns,
-        currency,
-    }
-}
-
-/// One normalised statement row (`StatementRow`).
-#[derive(Debug, Clone)]
-struct ParsedStatementRow {
-    our_reference: Option<String>,
-    provider_reference: Option<String>,
-    batch_reference: Option<String>,
-    amount: Decimal,
-    fee: Decimal,
-    currency: Option<String>,
-    #[allow(dead_code)]
-    occurred_at: Option<NaiveDateTime>,
-    row_type: &'static str,
-    dedupe_key: String,
-}
-
-/// `detectRowType`.
-fn detect_row_type(raw: Option<&str>) -> &'static str {
-    let value = raw.unwrap_or("").trim().to_ascii_uppercase();
-    if value.contains("CHARGEBACK") || value.contains("CHARGE_BACK") || value.contains("DEBIT") {
-        return "CHARGEBACK";
-    }
-    if value.contains("REVERSAL") || value.contains("REFUND") {
-        return "REVERSAL";
-    }
-    if value.contains("FEE") {
-        return "FEE";
-    }
-    if value.contains("SETTLE") || value.contains("PAYMENT") || value.contains("CREDIT") {
-        return "SETTLEMENT";
-    }
-    "UNKNOWN"
-}
-
-/// `moneyFromString` for a statement cell (`^-?\d{1,18}(?:\.\d{1,18})?$`, four decimals).
-fn statement_amount(raw: &str) -> Result<Decimal, ApiError> {
-    let trimmed = raw.trim();
-    let body = trimmed.strip_prefix('-').unwrap_or(trimmed);
-    let (integer, fraction) = match body.split_once('.') {
-        Some((integer, fraction)) => (integer, Some(fraction)),
-        None => (body, None),
-    };
-    let integer_ok = !integer.is_empty()
-        && integer.len() <= 18
-        && integer.bytes().all(|byte| byte.is_ascii_digit());
-    let fraction_ok = match fraction {
-        None => true,
-        Some(fraction) => {
-            !fraction.is_empty()
-                && fraction.len() <= 18
-                && fraction.bytes().all(|byte| byte.is_ascii_digit())
-        }
-    };
-    if !integer_ok || !fraction_ok {
-        return Err(ApiError::new(
-            400,
-            "INVALID_AMOUNT",
-            format!("Invalid monetary amount: {raw}"),
-        )
-        .with_details(json!({ "value": raw })));
-    }
-    use std::str::FromStr;
-    let value = Decimal::from_str(trimmed).map_err(|_| {
-        ApiError::new(
-            400,
-            "INVALID_AMOUNT",
-            format!("Invalid monetary amount: {raw}"),
-        )
-    })?;
-    Ok(value.round_dp_with_strategy(4, rust_decimal::RoundingStrategy::MidpointAwayFromZero))
-}
-
-/// `parseStatementDate`: RFC 3339, `YYYY-MM-DD HH:MM:SS` or a date-only value.
-fn statement_datetime(raw: &str) -> Result<NaiveDateTime, ApiError> {
+/// Parse a timestamp on a Fake Rails statement row (`statementWindow`).
+fn statement_datetime(raw: &str) -> Option<NaiveDateTime> {
     let trimmed = raw.trim();
     if let Ok(value) = DateTime::parse_from_rfc3339(trimmed) {
-        return Ok(value.naive_utc());
+        return Some(value.naive_utc());
     }
     for format in [
         "%Y-%m-%d %H:%M:%S",
@@ -5396,814 +5905,506 @@ fn statement_datetime(raw: &str) -> Result<NaiveDateTime, ApiError> {
         "%Y-%m-%d",
     ] {
         if let Ok(value) = NaiveDateTime::parse_from_str(trimmed, format) {
-            return Ok(value);
+            return Some(value);
         }
         if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, format) {
-            return Ok(date.and_time(chrono::NaiveTime::MIN));
+            return Some(date.and_time(chrono::NaiveTime::MIN));
         }
     }
-    Err(ApiError::new(
-        400,
-        "STATEMENT_PARSE_FAILED",
-        format!("The statement date '{trimmed}' cannot be parsed"),
-    ))
+    None
 }
 
-fn cell(record: &Map<String, Value>, key: &str) -> String {
-    record
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
-}
-
-/// `normalizeRow`.
-fn normalize_statement_row(
-    record: &Map<String, Value>,
-    config: &StatementConfig,
-) -> Result<ParsedStatementRow, ApiError> {
-    let logical = |key: &'static str| -> String {
-        match config.columns.get(key) {
-            Some(mapped) if record.contains_key(mapped) => cell(record, mapped),
-            _ => cell(record, key),
-        }
-    };
-    let amount_text = logical("amount");
-    let fee_text = logical("fee");
-    let amount = if amount_text.trim().is_empty() {
-        Decimal::ZERO
-    } else {
-        statement_amount(&amount_text)?
-    };
-    let fee = if fee_text.trim().is_empty() {
-        Decimal::ZERO
-    } else {
-        statement_amount(&fee_text)?
-    };
-    let occurred_text = logical("occurredAt");
-    let occurred_at = if occurred_text.trim().is_empty() {
-        None
-    } else {
-        Some(statement_datetime(&occurred_text)?)
-    };
-    let our_reference = {
-        let value = logical("ourReference");
-        (!value.is_empty()).then_some(value)
-    };
-    let provider_reference = {
-        let value = logical("providerReference");
-        (!value.is_empty()).then_some(value)
-    };
-    let batch_reference = {
-        let value = logical("batchReference");
-        (!value.is_empty()).then_some(value)
-    };
-    let currency = {
-        let value = logical("currency").trim().to_ascii_uppercase();
-        if value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase()) {
-            Some(value)
-        } else if value.is_empty() {
-            config.currency.clone()
-        } else {
-            None
-        }
-    };
-    let row_type = detect_row_type(Some(&logical("type")));
-    let dedupe_key = our_reference
-        .clone()
-        .or_else(|| provider_reference.clone())
-        .or_else(|| batch_reference.clone())
-        .unwrap_or_else(|| {
-            format!(
-                "{}|{}",
-                money_text(amount),
-                occurred_at.map(iso_naive).unwrap_or_default()
-            )
-        });
-    Ok(ParsedStatementRow {
-        our_reference,
-        provider_reference,
-        batch_reference,
-        amount,
-        fee,
-        currency,
-        occurred_at,
-        row_type,
-        dedupe_key,
+fn recon_object_keyring() -> Result<KekKeyring, ApiError> {
+    let spec = std::env::var("OBJECT_STORAGE_KEK_KEYRING").unwrap_or_default();
+    let active = std::env::var("OBJECT_STORAGE_ACTIVE_KEK_VERSION")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok());
+    KekKeyring::parse(&spec, active).map_err(|error| {
+        tracing::error!(error = %error, "reconciliation object-storage keyring is invalid");
+        ApiError::new(
+            503,
+            "STORAGE_OBJECT_UNAVAILABLE",
+            "The storage vault is unavailable",
+        )
     })
 }
 
-/// Parse the ingested file (`CSV` and `JSON`; XLSX stays `XLSX_PARSER_UNAVAILABLE`).
-///
-/// `dateFormat` tokens are not translated: the Sandbox source created by this route always carries
-/// ISO timestamps, so the TS token formatter is only reachable for operator-created sources.
-fn parse_statement_rows(
-    content: &str,
-    config: &StatementConfig,
-) -> Result<Vec<ParsedStatementRow>, ApiError> {
-    let records: Vec<Map<String, Value>> = match config.format.as_str() {
-        "CSV" => {
-            let rows = parse_csv_rows(content, config.delimiter);
-            if rows.is_empty() {
-                Vec::new()
-            } else if config.header_row {
-                let header = rows[0].clone();
-                rows.iter()
-                    .skip(1)
-                    .map(|row| {
-                        let mut record = Map::new();
-                        for (index, column) in header.iter().enumerate() {
-                            record.insert(
-                                column.clone(),
-                                Value::String(row.get(index).cloned().unwrap_or_default()),
-                            );
-                        }
-                        record
-                    })
-                    .collect()
-            } else {
-                const ORDER: [&str; 8] = [
-                    "ourReference",
-                    "providerReference",
-                    "batchReference",
-                    "amount",
-                    "fee",
-                    "currency",
-                    "occurredAt",
-                    "type",
-                ];
-                rows.iter()
-                    .map(|row| {
-                        let mut record = Map::new();
-                        for (index, key) in ORDER.iter().enumerate() {
-                            record.insert(
-                                (*key).to_owned(),
-                                Value::String(row.get(index).cloned().unwrap_or_default()),
-                            );
-                        }
-                        record
-                    })
-                    .collect()
-            }
-        }
-        "JSON" => {
-            let parsed: Value = serde_json::from_str(content).map_err(|error| {
-                ApiError::new(
-                    400,
-                    "STATEMENT_PARSE_FAILED",
-                    "Statement file is not valid JSON",
-                )
-                .with_details(json!({ "reason": error.to_string() }))
-            })?;
-            let list = if parsed.is_array() {
-                parsed.as_array().cloned().unwrap_or_default()
-            } else {
-                parsed
-                    .get("records")
-                    .or_else(|| parsed.get("rows"))
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .ok_or_else(|| {
-                        ApiError::new(
-                            400,
-                            "STATEMENT_PARSE_FAILED",
-                            "JSON statement must contain a records or rows array",
-                        )
-                    })?
-            };
-            list.into_iter()
-                .filter_map(|row| row.as_object().cloned())
-                .collect()
-        }
-        "XLSX" => {
-            return Err(ApiError::new(
-                400,
-                "XLSX_PARSER_UNAVAILABLE",
-                "XLSX statement parsing requires a registered XLSX parser adapter",
-            ));
-        }
-        other => {
-            return Err(ApiError::new(
-                400,
-                "STATEMENT_PARSE_FAILED",
-                format!("Unknown statement format '{other}'"),
-            ));
-        }
-    };
-    records
-        .iter()
-        .map(|record| normalize_statement_row(record, config))
-        .collect()
+fn recon_storage_error(context: &str, error: impl std::fmt::Display) -> ApiError {
+    tracing::error!(error = %error, "reconciliation statement storage failed: {context}");
+    ApiError::new(
+        503,
+        "STORAGE_OBJECT_UNAVAILABLE",
+        "The storage vault is unavailable",
+    )
 }
 
-#[derive(Debug, Clone)]
-struct AttemptFacts {
-    id: Uuid,
-    reference: String,
-    provider_reference: Option<String>,
-    settled_amount: Option<Decimal>,
-    total_charged_amount: Decimal,
-    currency: String,
-    env: String,
-    credential_set_id: Option<Uuid>,
-    gateway_fee_amount: Option<Decimal>,
-}
-
-#[derive(Debug, Clone)]
-struct StatementSourceFacts {
-    id: Uuid,
-    gateway_id: Uuid,
-    currency: Option<String>,
-    env: Option<String>,
-    credential_set_id: Option<Uuid>,
-}
-
-/// `IngestResult`.
-#[derive(Debug, Clone)]
-struct IngestResult {
-    run_id: Uuid,
-    file_hash: String,
-    idempotent: bool,
-    total_rows: usize,
-    matched: i64,
-    amount_mismatch: i64,
-    missing_at_gateway: i64,
-    missing_locally: i64,
-    duplicates: i64,
-    fee_variances: i64,
-    items: Vec<Value>,
-}
-
-impl IngestResult {
-    fn to_json(&self) -> Value {
-        json!({
-            "runId": self.run_id,
-            "fileHash": self.file_hash,
-            "idempotent": self.idempotent,
-            "totalRows": self.total_rows,
-            "matched": self.matched,
-            "amountMismatch": self.amount_mismatch,
-            "missingAtGateway": self.missing_at_gateway,
-            "missingLocally": self.missing_locally,
-            "duplicates": self.duplicates,
-            "feeVariances": self.fee_variances,
-            "items": self.items,
-        })
+fn recon_object_store_plane(state: &AppState) -> pg_objstore::ExecutionPlane {
+    match state.config.execution_plane {
+        ExecutionPlane::Sandbox => pg_objstore::ExecutionPlane::Sandbox,
+        ExecutionPlane::Live => pg_objstore::ExecutionPlane::Live,
     }
 }
 
-fn is_unique_violation(error: &sqlx::Error) -> bool {
-    error
-        .as_database_error()
-        .and_then(|database| database.code())
-        .is_some_and(|code| code == "23505")
+async fn open_recon_object_store(state: &AppState) -> Result<Arc<dyn BlobStore>, ApiError> {
+    let settings = crate::routes::object_store::BlobStoreSettings::from_process_env();
+    let store =
+        crate::routes::object_store::open_with_plane(&settings, recon_object_store_plane(state))
+            .await
+            .map_err(|error| recon_storage_error("open", error))?;
+    Ok(store.into_arc())
 }
 
-async fn statement_source(
-    connection: &mut PgConnection,
-    source_id: Uuid,
-) -> Result<StatementSourceFacts, ApiError> {
-    let row = sqlx::query(
-        "SELECT id, gateway_id, currency, env, credential_set_id
-           FROM statement_sources WHERE id = $1",
+/// A staged encrypted statement file (`RECON_STATEMENTS` namespace) plus the vault/keyring used to
+/// decrypt it for the shared reconciliation worker.
+struct StagedReconStatement {
+    object_id: Uuid,
+    storage_key: String,
+    bucket: BucketTier,
+    store: Arc<dyn BlobStore>,
+    keyring: Arc<KekKeyring>,
+}
+
+/// Seal and stage the generated clearing CSV in the shared object vault as the merchant actor.
+/// The `storage_objects` row is created STAGING and only bound/promoted with the run in the same
+/// transaction; on any failure the blob is moved to trash and never left ACTIVE without a run.
+async fn stage_recon_statement(
+    state: &AppState,
+    merchant_id: Uuid,
+    actor_id: &str,
+    data: &[u8],
+    file_name: &str,
+) -> Result<StagedReconStatement, ApiError> {
+    if data.is_empty() {
+        return Err(ApiError::new(
+            400,
+            "STORAGE_EMPTY_PAYLOAD",
+            "Cannot stage an empty 0-byte file",
+        ));
+    }
+    let namespace = StorageNamespace::ReconStatements;
+    let policy = namespace.policy();
+    if u64::try_from(data.len()).unwrap_or(u64::MAX) > policy.max_byte_size {
+        return Err(ApiError::new(
+            413,
+            "STORAGE_SIZE_EXCEEDED",
+            format!(
+                "Payload size {} exceeds max allowed {} for namespace {}",
+                data.len(),
+                policy.max_byte_size,
+                namespace.as_str()
+            ),
+        ));
+    }
+    let keyring = Arc::new(recon_object_keyring()?);
+    let object_id = pg_types::new_v7();
+    let now = Utc::now();
+    let storage_key = build_storage_key(namespace, Some(merchant_id), object_id, now);
+    let (ciphertext, crypto) = seal_pgos1(object_id, data, &keyring, None)
+        .map_err(|error| recon_storage_error("seal", error))?;
+    let store = open_recon_object_store(state).await?;
+    store
+        .put(policy.default_bucket, &storage_key, &ciphertext)
+        .await
+        .map_err(|error| recon_storage_error("put", error))?;
+
+    let original_filename: Option<String> = Some(file_name)
+        .map(|name| name.chars().take(255).collect::<String>())
+        .filter(|name| !name.is_empty());
+    let staging_expires_at = now + Duration::minutes(60);
+    let inserted = sqlx::query(
+        "INSERT INTO storage_objects
+            (id, bucket, namespace, storage_key, status, sha256_hex, byte_size, chunk_size_bytes,
+             chunk_count, detected_mime_type, original_filename, kek_key_version, wrapped_dek,
+             dek_nonce, stream_nonce_prefix, owner_merchant_id, uploaded_by_actor_type,
+             uploaded_by_actor_id, required_authority, confidentiality_tier, av_scan_status,
+             metadata, staging_expires_at, created_at, updated_at)
+         VALUES ($1, $2::\"StorageBucketTier\", $3::\"StorageNamespace\", $4,
+                 'STAGING'::\"StorageObjectStatus\", $5, $6, $7, $8, 'text/csv', $9, $10,
+                 decode($11, 'base64'), decode($12, 'base64'), decode($13, 'base64'), $14::uuid,
+                 'MERCHANT', $15, $16, 'CONFIDENTIAL', 'NOT_REQUIRED'::\"StorageAvScanStatus\",
+                 $17::jsonb, $18, $18, $18)",
     )
-    .bind(source_id)
+    .bind(object_id)
+    .bind(policy.default_bucket.as_str())
+    .bind(namespace.as_str())
+    .bind(storage_key.as_str())
+    .bind(crypto.plaintext_sha256.as_str())
+    .bind(i64::try_from(crypto.plaintext_size).unwrap_or(i64::MAX))
+    .bind(i32::try_from(crypto.chunk_size).unwrap_or_default())
+    .bind(i32::try_from(crypto.chunk_count).unwrap_or_default())
+    .bind(original_filename.as_deref())
+    .bind(i32::try_from(crypto.kek_version).unwrap_or(1))
+    .bind(crypto.wrapped_dek.as_str())
+    .bind(crypto.dek_nonce.as_str())
+    .bind(crypto.stream_prefix.as_str())
+    .bind(merchant_id)
+    .bind(actor_id)
+    .bind(policy.required_authority)
+    .bind(json!({ "source": "FAKE_RAILS_CLEARING", "merchantId": merchant_id }))
+    .bind(staging_expires_at)
+    .execute(&state.pools.main)
+    .await;
+    if let Err(error) = inserted {
+        let day = now.format("%Y-%m-%d").to_string();
+        let _ = store
+            .move_to_trash(policy.default_bucket, &storage_key, Some(&day))
+            .await;
+        return Err(database(error));
+    }
+    Ok(StagedReconStatement {
+        object_id,
+        storage_key,
+        bucket: policy.default_bucket,
+        store,
+        keyring,
+    })
+}
+
+/// Remove a staged statement that never became a run (idempotent duplicate or failed bind).
+async fn discard_staged_recon_statement(state: &AppState, staged: &StagedReconStatement) {
+    let day = Utc::now().format("%Y-%m-%d").to_string();
+    let moved = staged
+        .store
+        .move_to_trash(staged.bucket, &staged.storage_key, Some(&day))
+        .await
+        .is_ok();
+    let _ = sqlx::query(
+        "UPDATE storage_objects
+            SET status = CASE WHEN $2 THEN 'PURGED'::\"StorageObjectStatus\" ELSE status END,
+                purged_at = CASE WHEN $2 THEN now() ELSE purged_at END,
+                gc_claim_token = NULL, gc_claimed_at = NULL,
+                gc_eligible_at = CASE WHEN $2 THEN gc_eligible_at ELSE now() END,
+                updated_at = now()
+          WHERE id = $1 AND status NOT IN ('ACTIVE'::\"StorageObjectStatus\", 'PURGED'::\"StorageObjectStatus\")",
+    )
+    .bind(staged.object_id)
+    .bind(moved)
+    .execute(&state.pools.main)
+    .await;
+}
+
+/// Bind the `RECON_RUN` holder lock and promote the staged object ACTIVE inside the run
+/// transaction.
+async fn bind_recon_statement_object(
+    connection: &mut PgConnection,
+    object_id: Uuid,
+    run_id: Uuid,
+    actor_id: &str,
+    now: DateTime<Utc>,
+) -> Result<(), ApiError> {
+    let row = sqlx::query(
+        "SELECT status::text AS status, gc_claim_token
+           FROM storage_objects WHERE id = $1 FOR UPDATE",
+    )
+    .bind(object_id)
     .fetch_optional(&mut *connection)
     .await
     .map_err(database)?
     .ok_or_else(|| {
         ApiError::new(
-            404,
-            "STATEMENT_SOURCE_NOT_FOUND",
-            "Statement source not found",
+            503,
+            "STORAGE_OBJECT_UNAVAILABLE",
+            "The staged reconciliation statement is missing",
         )
     })?;
-    Ok(StatementSourceFacts {
-        id: row.try_get("id").map_err(database)?,
-        gateway_id: row.try_get("gateway_id").map_err(database)?,
-        currency: row.try_get("currency").map_err(database)?,
-        env: row.try_get("env").map_err(database)?,
-        credential_set_id: row.try_get("credential_set_id").map_err(database)?,
-    })
-}
-
-async fn find_attempt_by_reference(
-    connection: &mut PgConnection,
-    reference: &str,
-) -> Result<Option<AttemptFacts>, ApiError> {
-    attempt_facts(
-        connection,
-        "SELECT id, reference, provider_reference, settled_amount, total_charged_amount,
-                currency, env::text AS env, credential_set_id, gateway_fee_amount
-           FROM payment_attempts WHERE reference = $1 LIMIT 1",
-        reference,
+    let status: String = row.try_get("status").map_err(database)?;
+    let gc_claim: Option<Uuid> = row.try_get("gc_claim_token").map_err(database)?;
+    if status == "PURGED" || status == "QUARANTINE_REJECTED" || gc_claim.is_some() {
+        return Err(ApiError::new(
+            409,
+            "STORAGE_OBJECT_GC_IN_PROGRESS",
+            "The staged reconciliation statement is no longer available",
+        ));
+    }
+    let policy = StorageNamespace::ReconStatements.policy();
+    let retain_until = now + Duration::days(policy.default_retention_days);
+    sqlx::query(
+        "INSERT INTO storage_object_locks
+            (object_id, holder_type, holder_id, acquired_by_actor_id, acquired_reason)
+         VALUES ($1::uuid, 'RECON_RUN', $2, $3, 'RECON_STATEMENT_INGEST')
+         ON CONFLICT (object_id, holder_type, holder_id) DO UPDATE SET
+            released_at = NULL, released_by_actor_id = NULL, release_reason = NULL,
+            acquired_by_actor_id = EXCLUDED.acquired_by_actor_id,
+            acquired_reason = EXCLUDED.acquired_reason, acquired_at = now()",
     )
+    .bind(object_id)
+    .bind(run_id.to_string())
+    .bind(actor_id)
+    .execute(&mut *connection)
     .await
-}
-
-async fn find_attempt_by_provider_reference(
-    connection: &mut PgConnection,
-    reference: &str,
-) -> Result<Option<AttemptFacts>, ApiError> {
-    attempt_facts(
-        connection,
-        "SELECT id, reference, provider_reference, settled_amount, total_charged_amount,
-                currency, env::text AS env, credential_set_id, gateway_fee_amount
-           FROM payment_attempts WHERE provider_reference = $1 ORDER BY created_at ASC, id ASC LIMIT 1",
-        reference,
+    .map_err(database)?;
+    let updated = sqlx::query(
+        "UPDATE storage_objects
+            SET status = 'ACTIVE'::\"StorageObjectStatus\",
+                activated_at = COALESCE(activated_at, $2),
+                retain_until = GREATEST(COALESCE(retain_until, $3), $3),
+                gc_eligible_at = NULL, updated_at = now()
+          WHERE id = $1 AND status IN ('STAGING'::\"StorageObjectStatus\", 'ACTIVE'::\"StorageObjectStatus\")
+            AND gc_claim_token IS NULL
+            AND EXISTS (SELECT 1 FROM storage_object_locks l
+                         WHERE l.object_id = storage_objects.id AND l.released_at IS NULL)",
     )
+    .bind(object_id)
+    .bind(now)
+    .bind(retain_until)
+    .execute(&mut *connection)
     .await
+    .map_err(database)?;
+    if updated.rows_affected() != 1 {
+        return Err(ApiError::new(
+            409,
+            "STORAGE_OBJECT_HOLDER_REQUIRED",
+            "The staged reconciliation statement could not be activated",
+        ));
+    }
+    Ok(())
 }
 
-async fn attempt_facts(
+async fn find_or_create_statement_source(
     connection: &mut PgConnection,
-    sql: &'static str,
-    value: &str,
-) -> Result<Option<AttemptFacts>, ApiError> {
-    let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
-        .bind(value)
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(database)?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(AttemptFacts {
-        id: row.try_get("id").map_err(database)?,
-        reference: row.try_get("reference").map_err(database)?,
-        provider_reference: row.try_get("provider_reference").map_err(database)?,
-        settled_amount: row.try_get("settled_amount").map_err(database)?,
-        total_charged_amount: row.try_get("total_charged_amount").map_err(database)?,
-        currency: row.try_get("currency").map_err(database)?,
-        env: row.try_get("env").map_err(database)?,
-        credential_set_id: row.try_get("credential_set_id").map_err(database)?,
-        gateway_fee_amount: row.try_get("gateway_fee_amount").map_err(database)?,
-    }))
-}
-
-async fn resolve_statement_attempt(
-    connection: &mut PgConnection,
-    row: &ParsedStatementRow,
-) -> Result<Option<AttemptFacts>, ApiError> {
-    let by_reference = match row.our_reference.as_deref() {
-        Some(reference) => find_attempt_by_reference(connection, reference).await?,
-        None => None,
-    };
-    if let Some(attempt) = by_reference {
-        return Ok(Some(attempt));
-    }
-    if let Some(reference) = row.provider_reference.as_deref() {
-        return find_attempt_by_provider_reference(connection, reference).await;
-    }
-    Ok(None)
-}
-
-/// `itemContext`: the currency/environment/credential snapshot of an item.
-fn item_context(
-    source: &StatementSourceFacts,
-    row: &ParsedStatementRow,
-    attempt: Option<&AttemptFacts>,
-) -> (Option<String>, Option<String>, Option<Uuid>) {
-    let mut currency = row.currency.clone().filter(|value| !value.is_empty());
-    if currency.is_none() {
-        currency = attempt.map(|value| value.currency.clone());
-    }
-    if currency.is_none() {
-        currency = source.currency.clone();
-    }
-    let currency = currency.filter(|value| value.len() == 3);
-    let env = attempt
-        .map(|value| value.env.clone())
-        .or_else(|| source.env.clone());
-    let credential_set_id = attempt
-        .and_then(|value| value.credential_set_id)
-        .or(source.credential_set_id);
-    (currency, env, credential_set_id)
-}
-
-#[derive(Debug, Clone)]
-struct NewItem {
-    attempt_id: Option<Uuid>,
-    our_reference: String,
-    provider_reference: String,
-    batch_reference: Option<String>,
-    statement_amount: Decimal,
-    statement_fee: Decimal,
-    result: &'static str,
-    row_type: Option<&'static str>,
-    currency: Option<String>,
-    gateway_id: Option<Uuid>,
-    env: Option<String>,
-    credential_set_id: Option<Uuid>,
-}
-
-async fn insert_item(
-    connection: &mut PgConnection,
-    run_id: Uuid,
-    source: &StatementSourceFacts,
-    item: &NewItem,
+    gateway_id: Uuid,
+    env: &str,
+    currency: &str,
+    parser_config: &Value,
 ) -> Result<Uuid, ApiError> {
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM statement_sources
+          WHERE gateway_id = $1 AND type = 'UPLOAD'::\"StatementSourceType\"
+            AND env = $2 AND trim(currency) = $3
+          ORDER BY created_at ASC, id ASC LIMIT 1",
+    )
+    .bind(gateway_id)
+    .bind(env)
+    .bind(currency)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(database)?;
+    if let Some(id) = existing {
+        return Ok(id);
+    }
     let id = pg_types::new_v7();
     sqlx::query(
-        "INSERT INTO reconciliation_items
-           (id, created_at, updated_at, run_id, attempt_id, our_reference, provider_reference,
-            batch_reference, statement_amount, statement_fee, result, row_type, currency,
-            gateway_id, env, credential_set_id)
-         VALUES ($1, now(), now(), $2, $3, $4, $5, $6, $7, $8, $9::\"ReconciliationResult\",
-                 $10, $11, $12, $13, $14)",
+        "INSERT INTO statement_sources
+           (id, created_at, updated_at, gateway_id, type, parser_config, settlement_lag_days,
+            currency, env)
+         VALUES ($1, now(), now(), $2, 'UPLOAD'::\"StatementSourceType\", $3::jsonb, 0, $4, $5)",
     )
     .bind(id)
-    .bind(run_id)
-    .bind(item.attempt_id)
-    .bind(&item.our_reference)
-    .bind(&item.provider_reference)
-    .bind(&item.batch_reference)
-    .bind(item.statement_amount)
-    .bind(item.statement_fee)
-    .bind(item.result)
-    .bind(item.row_type)
-    .bind(&item.currency)
-    .bind(item.gateway_id.or(Some(source.gateway_id)))
-    .bind(&item.env)
-    .bind(item.credential_set_id)
+    .bind(gateway_id)
+    .bind(parser_config)
+    .bind(currency)
+    .bind(env)
     .execute(&mut *connection)
     .await
     .map_err(database)?;
     Ok(id)
 }
 
-/// `findUnmatchedLocalAttempts`: settled attempts of the gateway inside the window not seen in the
-/// statement.
-///
-/// The import is a merchant-scoped Sandbox action, but the statement source is shared by every
-/// merchant of a gateway. Without the `pa.merchant_id` predicate every merchant's settled attempts
-/// would be reported as `MISSING_LOCALLY` (with their references) to whichever merchant imported a
-/// statement. The TypeScript `StatementIngestor` has no merchant scope (it is also the admin
-/// reconciliation path); the Sandbox proxy exposes it to merchants, so the port adds the tenant
-/// predicate here.
-pub const UNMATCHED_LOCAL_ATTEMPTS_SQL: &str =
-    "SELECT pa.id, pa.reference, pa.provider_reference, pa.settled_amount,
-            pa.total_charged_amount, pa.currency, pa.env::text AS env,
-            pa.credential_set_id, pa.gateway_fee_amount
-       FROM payment_attempts pa
-       JOIN rail_routes rr ON rr.id = pa.route_id
-      WHERE rr.gateway_id = $1
-        AND pa.created_at >= $2 AND pa.created_at <= $3
-        AND pa.merchant_id = $4
-        AND pa.status IN ('SUCCEEDED','DISPUTED','PARTIALLY_REFUNDED')
-      ORDER BY pa.created_at ASC, pa.id ASC";
-
-async fn unmatched_local_attempts(
-    connection: &mut PgConnection,
-    gateway_id: Uuid,
-    merchant_id: Uuid,
-    window_start: NaiveDateTime,
-    window_end: NaiveDateTime,
-    seen: &HashSet<String>,
-) -> Result<Vec<AttemptFacts>, ApiError> {
-    let rows = sqlx::query(UNMATCHED_LOCAL_ATTEMPTS_SQL)
-        .bind(gateway_id)
-        .bind(window_start)
-        .bind(window_end)
-        .bind(merchant_id)
-        .fetch_all(&mut *connection)
-        .await
-        .map_err(database)?;
-    let mut out = Vec::new();
+/// The generated Fake Rails clearing statement must target exactly one gateway and one currency,
+/// because the shared worker's match scope is the source's gateway/environment/currency.
+fn statement_scope(
+    requested_gateway: Option<&str>,
+    rows: &[Value],
+) -> Result<(Option<String>, String), ApiError> {
+    let mut gateways: BTreeSet<String> = BTreeSet::new();
+    let mut currencies: BTreeSet<String> = BTreeSet::new();
     for row in rows {
-        let attempt = AttemptFacts {
-            id: row.try_get("id").map_err(database)?,
-            reference: row.try_get("reference").map_err(database)?,
-            provider_reference: row.try_get("provider_reference").map_err(database)?,
-            settled_amount: row.try_get("settled_amount").map_err(database)?,
-            total_charged_amount: row.try_get("total_charged_amount").map_err(database)?,
-            currency: row.try_get("currency").map_err(database)?,
-            env: row.try_get("env").map_err(database)?,
-            credential_set_id: row.try_get("credential_set_id").map_err(database)?,
-            gateway_fee_amount: row.try_get("gateway_fee_amount").map_err(database)?,
-        };
-        let key = if attempt.reference.is_empty() {
-            attempt.provider_reference.clone()
-        } else {
-            Some(attempt.reference.clone())
-        };
-        let matched = key.is_some_and(|key| seen.contains(&key));
-        if !matched {
-            out.push(attempt);
+        if let Some(code) = row
+            .get("gatewayCode")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            gateways.insert(code.to_owned());
+        }
+        if let Some(currency) = row
+            .get("currency")
+            .and_then(Value::as_str)
+            .map(|value| value.trim().to_ascii_uppercase())
+            .filter(|value| !value.is_empty())
+        {
+            currencies.insert(currency);
         }
     }
-    Ok(out)
+    if currencies.len() > 1 {
+        return Err(ApiError::new(
+            409,
+            "STATEMENT_CURRENCY_AMBIGUOUS",
+            "The Fake Rails statement contains more than one currency",
+        ));
+    }
+    if gateways.len() > 1 {
+        return Err(ApiError::new(
+            409,
+            "STATEMENT_GATEWAY_AMBIGUOUS",
+            "The Fake Rails statement contains more than one gateway",
+        ));
+    }
+    if let (Some(requested), Some(row_gateway)) = (requested_gateway, gateways.first()) {
+        if !requested.eq_ignore_ascii_case(row_gateway) {
+            return Err(ApiError::new(
+                409,
+                "STATEMENT_GATEWAY_MISMATCH",
+                "The Fake Rails statement belongs to a different gateway than requested",
+            ));
+        }
+    }
+    let gateway = requested_gateway
+        .map(str::to_owned)
+        .or_else(|| gateways.into_iter().next());
+    let currency = currencies
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "LYD".to_owned());
+    Ok((gateway, currency))
 }
 
-async fn existing_ingest_result(
-    connection: &mut PgConnection,
+fn worker_error_to_api(error: pg_workers::runtime::WorkerError) -> ApiError {
+    let message = error.to_string();
+    let code = if message.starts_with("STATEMENT_PARSE_FAILED") {
+        (400, "STATEMENT_PARSE_FAILED")
+    } else if message.starts_with("STATEMENT_SOURCE_NOT_FOUND") {
+        (404, "STATEMENT_SOURCE_NOT_FOUND")
+    } else if message.starts_with("RECONCILIATION_FILE_MISSING") {
+        (409, "RECONCILIATION_FILE_MISSING")
+    } else if message.starts_with("STORAGE_OBJECT")
+        || message.starts_with("OBJECT_STORAGE_UNAVAILABLE")
+    {
+        (503, "STORAGE_OBJECT_UNAVAILABLE")
+    } else {
+        (500, "RECONCILIATION_IMPORT_FAILED")
+    };
+    tracing::warn!(error = %message, "sandbox clearing import worker failed");
+    ApiError::new(code.0, code.1, message)
+}
+
+/// Run the shared `ReconciliationJobHandler` synchronously for a queued run. The handler owns
+/// matching, ambiguity cases, settlement sweeps, fee-variance postings and follow-up cases; the
+/// route only records the job outcome. A failure leaves the job QUEUED for the background worker
+/// and returns the error without marking the Fake Rails statement included.
+async fn run_reconciliation_job_now(
+    state: &AppState,
+    job: &BackgroundJobRow,
+    store: Option<Arc<dyn BlobStore>>,
+    keyring: Option<Arc<KekKeyring>>,
+) -> Result<(), ApiError> {
+    let pool = state.pools.main.clone();
+    let mut config = ReconciliationHandlerConfig::new(pool.clone());
+    config.follow_up = true;
+    config.fee_variance_poster =
+        Arc::new(crate::worker_ports::scenario_poster::LedgerScenarioPoster::new());
+    if let (Some(store), Some(keyring)) = (store, keyring) {
+        let content = Arc::new(
+            crate::worker_ports::kyb::ObjectStorageKybContentSource::new(pool, store, keyring),
+        );
+        config.object_reader = Some(Arc::new(
+            crate::worker_ports::production::VaultObjectReader::new(content),
+        ));
+    }
+    let handler = ReconciliationJobHandler::new(config);
+    match handler.handle(job).await {
+        Ok(()) => {
+            let _ = sqlx::query(
+                "UPDATE background_jobs
+                    SET state = 'SUCCEEDED', completed_at = now(), locked_at = NULL,
+                        updated_at = now()
+                  WHERE id = $1 AND state IN ('QUEUED', 'RUNNING')",
+            )
+            .bind(job.id)
+            .execute(&state.pools.main)
+            .await;
+            Ok(())
+        }
+        Err(error) => {
+            let message = error.to_string();
+            let _ = sqlx::query(
+                "UPDATE background_jobs
+                    SET last_error = $2, updated_at = now()
+                  WHERE id = $1 AND state = 'QUEUED'",
+            )
+            .bind(job.id)
+            .bind(message.chars().take(2000).collect::<String>())
+            .execute(&state.pools.main)
+            .await;
+            Err(worker_error_to_api(error))
+        }
+    }
+}
+
+/// The committed run result shaped like the TypeScript `IngestResult`, limited to references the
+/// importing merchant may see. The worker's unmatched-local scan is gateway/environment/currency
+/// scoped; `MISSING_LOCALLY` rows for other merchants of the same gateway are excluded here so a
+/// Sandbox merchant response never leaks another merchant's attempt references.
+async fn merchant_scoped_run_result(
+    state: &AppState,
     run_id: Uuid,
+    merchant_id: Uuid,
     file_hash: &str,
-) -> Result<IngestResult, ApiError> {
+    idempotent: bool,
+    fallback_total_rows: usize,
+) -> Result<Value, ApiError> {
     let stats: Option<Value> =
         sqlx::query_scalar("SELECT stats_json FROM reconciliation_runs WHERE id = $1")
             .bind(run_id)
-            .fetch_optional(&mut *connection)
+            .fetch_optional(&state.pools.main)
             .await
             .map_err(database)?;
     let stats = stats.unwrap_or_else(|| json!({}));
     let rows = sqlx::query(
-        "SELECT id, result::text AS result, our_reference, provider_reference
-           FROM reconciliation_items WHERE run_id = $1 ORDER BY created_at ASC, id ASC",
-    )
-    .bind(run_id)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(database)?;
-    let items = rows
-        .iter()
-        .map(|row| {
-            Ok(json!({
-                "id": row.try_get::<Uuid, _>("id").map_err(database)?,
-                "result": row.try_get::<String, _>("result").map_err(database)?,
-                "ourReference": row.try_get::<String, _>("our_reference").map_err(database)?,
-                "providerReference": row.try_get::<String, _>("provider_reference").map_err(database)?,
-            }))
-        })
-        .collect::<Result<Vec<Value>, ApiError>>()?;
-    let number = |key: &str| stats.get(key).and_then(Value::as_i64).unwrap_or(0);
-    Ok(IngestResult {
-        run_id,
-        file_hash: file_hash.to_owned(),
-        idempotent: true,
-        total_rows: number("totalRows") as usize,
-        matched: number("matched"),
-        amount_mismatch: number("amountMismatch"),
-        missing_at_gateway: number("missingAtGateway"),
-        missing_locally: number("missingLocally"),
-        duplicates: number("duplicates"),
-        fee_variances: number("feeVariances"),
-        items,
-    })
-}
-
-/// The DB half of `StatementIngestor.ingest` (matching, items, stats, idempotency marker).
-///
-/// `merchant_id` is the merchant that owns the imported statement: the unmatched-attempt scan is
-/// narrowed to it so one merchant never sees another merchant's references.
-async fn ingest_statement(
-    state: &AppState,
-    merchant_id: Uuid,
-    source_id: Uuid,
-    content: &str,
-    window_start: Option<NaiveDateTime>,
-    window_end: Option<NaiveDateTime>,
-) -> Result<IngestResult, ApiError> {
-    let file_hash = pg_crypto::sha256_hex(content.as_bytes());
-    let mut tx = state.pools.main.begin().await.map_err(database)?;
-    let source = statement_source(&mut tx, source_id).await?;
-    let existing: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM reconciliation_runs
-          WHERE statement_source_id = $1 AND file_hash = $2 LIMIT 1",
-    )
-    .bind(source.id)
-    .bind(&file_hash)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(database)?;
-    if let Some(run_id) = existing {
-        let result = existing_ingest_result(&mut tx, run_id, &file_hash).await?;
-        tx.commit().await.map_err(database)?;
-        return Ok(result);
-    }
-    let parser = sqlx::query_scalar("SELECT parser_config FROM statement_sources WHERE id = $1")
-        .bind(source.id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(database)?;
-    let config = statement_config(&parser);
-    let rows = parse_statement_rows(content, &config)?;
-    let now = now_naive();
-    let window_start = window_start.unwrap_or_else(|| now - Duration::days(31));
-    let window_end = window_end.unwrap_or(now);
-
-    let run_id = pg_types::new_v7();
-    let inserted = sqlx::query(
-        "INSERT INTO reconciliation_runs
-           (id, created_at, updated_at, statement_source_id, window_start, window_end, file_hash,
-            stats_json)
-         VALUES ($1, now(), now(), $2, $3, $4, $5, $6::jsonb)",
-    )
-    .bind(run_id)
-    .bind(source.id)
-    .bind(window_start)
-    .bind(window_end)
-    .bind(&file_hash)
-    .bind(json!({ "totalRows": rows.len() }))
-    .execute(&mut *tx)
-    .await;
-    if let Err(error) = inserted {
-        if is_unique_violation(&error) {
-            tx.rollback().await.ok();
-            let mut tx = state.pools.main.begin().await.map_err(database)?;
-            let existing: Option<Uuid> = sqlx::query_scalar(
-                "SELECT id FROM reconciliation_runs
-                  WHERE statement_source_id = $1 AND file_hash = $2 LIMIT 1",
+        "SELECT ri.id, ri.result::text AS result, ri.our_reference, ri.provider_reference
+           FROM reconciliation_items ri
+          WHERE ri.run_id = $1
+            AND (
+                ri.result::text <> 'MISSING_LOCALLY'
+                OR EXISTS (
+                    SELECT 1 FROM payment_attempts pa
+                     WHERE pa.id = ri.attempt_id AND pa.merchant_id = $2
+                )
             )
-            .bind(source.id)
-            .bind(&file_hash)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(database)?;
-            let result = match existing {
-                Some(run_id) => existing_ingest_result(&mut tx, run_id, &file_hash).await?,
-                None => {
-                    return Err(database(error));
-                }
-            };
-            tx.commit().await.map_err(database)?;
-            return Ok(result);
-        }
-        return Err(database(error));
-    }
-
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut items: Vec<Value> = Vec::new();
-    let mut matched = 0_i64;
-    let mut amount_mismatch = 0_i64;
-    let mut missing_at_gateway = 0_i64;
-    let mut missing_locally = 0_i64;
-    let mut duplicates = 0_i64;
-    let fee_variances = 0_i64;
-
-    for row in &rows {
-        if !seen.insert(row.dedupe_key.clone()) {
-            duplicates += 1;
-            let (currency, env, credential_set_id) = item_context(&source, row, None);
-            let item = NewItem {
-                attempt_id: None,
-                our_reference: row.our_reference.clone().unwrap_or_default(),
-                provider_reference: row.provider_reference.clone().unwrap_or_default(),
-                batch_reference: row.batch_reference.clone(),
-                statement_amount: row.amount,
-                statement_fee: row.fee,
-                result: "DUPLICATE",
-                row_type: Some(row.row_type),
-                currency,
-                gateway_id: Some(source.gateway_id),
-                env,
-                credential_set_id,
-            };
-            let id = insert_item(&mut tx, run_id, &source, &item).await?;
-            items.push(json!({
-                "id": id,
-                "result": "DUPLICATE",
-                "ourReference": row.our_reference,
-                "providerReference": row.provider_reference,
-            }));
-            continue;
-        }
-        let attempt = resolve_statement_attempt(&mut tx, row).await?;
-        let Some(attempt) = attempt else {
-            missing_at_gateway += 1;
-            let (currency, env, credential_set_id) = item_context(&source, row, None);
-            let item = NewItem {
-                attempt_id: None,
-                our_reference: row.our_reference.clone().unwrap_or_default(),
-                provider_reference: row.provider_reference.clone().unwrap_or_default(),
-                batch_reference: row.batch_reference.clone(),
-                statement_amount: row.amount,
-                statement_fee: row.fee,
-                result: "MISSING_AT_GATEWAY",
-                row_type: Some(row.row_type),
-                currency,
-                gateway_id: Some(source.gateway_id),
-                env,
-                credential_set_id,
-            };
-            let id = insert_item(&mut tx, run_id, &source, &item).await?;
-            items.push(json!({
-                "id": id,
-                "result": "MISSING_AT_GATEWAY",
-                "ourReference": row.our_reference,
-                "providerReference": row.provider_reference,
-            }));
-            continue;
-        };
-        let expected = attempt
-            .settled_amount
-            .unwrap_or(attempt.total_charged_amount);
-        let result = if expected == row.amount {
-            matched += 1;
-            "MATCHED"
-        } else {
-            amount_mismatch += 1;
-            "AMOUNT_MISMATCH"
-        };
-        let (currency, env, credential_set_id) = item_context(&source, row, Some(&attempt));
-        let our_reference = row
-            .our_reference
-            .clone()
-            .unwrap_or_else(|| attempt.reference.clone());
-        let provider_reference = row
-            .provider_reference
-            .clone()
-            .or_else(|| attempt.provider_reference.clone())
-            .unwrap_or_default();
-        let item = NewItem {
-            attempt_id: Some(attempt.id),
-            our_reference: our_reference.clone(),
-            provider_reference: provider_reference.clone(),
-            batch_reference: row.batch_reference.clone(),
-            statement_amount: row.amount,
-            statement_fee: row.fee,
-            result,
-            row_type: Some(row.row_type),
-            currency,
-            gateway_id: Some(source.gateway_id),
-            env,
-            credential_set_id,
-        };
-        let id = insert_item(&mut tx, run_id, &source, &item).await?;
-        items.push(json!({
-            "id": id,
-            "result": result,
-            "ourReference": our_reference,
-            "providerReference": provider_reference,
-        }));
-        // The TS fee-variance poster is not wired in the Sandbox route; `feeVariances` stays 0.
-        let _ = attempt.gateway_fee_amount;
-    }
-
-    for attempt in unmatched_local_attempts(
-        &mut tx,
-        source.gateway_id,
-        merchant_id,
-        window_start,
-        window_end,
-        &seen,
-    )
-    .await?
-    {
-        missing_locally += 1;
-        let item = NewItem {
-            attempt_id: Some(attempt.id),
-            our_reference: attempt.reference.clone(),
-            provider_reference: attempt.provider_reference.clone().unwrap_or_default(),
-            batch_reference: None,
-            statement_amount: Decimal::ZERO,
-            statement_fee: Decimal::ZERO,
-            result: "MISSING_LOCALLY",
-            row_type: None,
-            currency: Some(attempt.currency.clone())
-                .filter(|value| value.len() == 3)
-                .or_else(|| source.currency.clone()),
-            gateway_id: Some(source.gateway_id),
-            env: Some(attempt.env.clone()).or_else(|| source.env.clone()),
-            credential_set_id: attempt.credential_set_id.or(source.credential_set_id),
-        };
-        let id = insert_item(&mut tx, run_id, &source, &item).await?;
-        items.push(json!({
-            "id": id,
-            "result": "MISSING_LOCALLY",
-            "ourReference": attempt.reference,
-            "providerReference": attempt.provider_reference,
-        }));
-    }
-
-    let stats = json!({
-        "totalRows": rows.len(),
-        "matched": matched,
-        "amountMismatch": amount_mismatch,
-        "missingAtGateway": missing_at_gateway,
-        "missingLocally": missing_locally,
-        "duplicates": duplicates,
-        "feeVariances": fee_variances,
-    });
-    let marked = sqlx::query(
-        "UPDATE reconciliation_runs SET stats_json = $2::jsonb, ingested_at = now(),
-                updated_at = now()
-          WHERE id = $1 AND ingested_at IS NULL",
+          ORDER BY ri.created_at ASC, ri.id ASC",
     )
     .bind(run_id)
-    .bind(&stats)
-    .execute(&mut *tx)
+    .bind(merchant_id)
+    .fetch_all(&state.pools.main)
     .await
     .map_err(database)?;
-    if marked.rows_affected() == 0 {
-        let result = existing_ingest_result(&mut tx, run_id, &file_hash).await?;
-        tx.commit().await.map_err(database)?;
-        return Ok(result);
+    let mut items = Vec::with_capacity(rows.len());
+    let mut visible_missing_locally = 0_i64;
+    for row in rows {
+        let result: String = row.try_get("result").map_err(database)?;
+        if result == "MISSING_LOCALLY" {
+            visible_missing_locally += 1;
+        }
+        items.push(json!({
+            "id": row.try_get::<Uuid, _>("id").map_err(database)?,
+            "result": result,
+            "ourReference": row.try_get::<String, _>("our_reference").map_err(database)?,
+            "providerReference": row.try_get::<String, _>("provider_reference").map_err(database)?,
+        }));
     }
-    tx.commit().await.map_err(database)?;
-    Ok(IngestResult {
-        run_id,
-        file_hash,
-        idempotent: false,
-        total_rows: rows.len(),
-        matched,
-        amount_mismatch,
-        missing_at_gateway,
-        missing_locally,
-        duplicates,
-        fee_variances,
-        items,
-    })
+    let number = |key: &str| stats.get(key).and_then(Value::as_i64).unwrap_or(0);
+    let total_rows = stats
+        .get("totalRows")
+        .and_then(Value::as_i64)
+        .map(usize::try_from)
+        .transpose()
+        .ok()
+        .flatten()
+        .unwrap_or(fallback_total_rows);
+    Ok(json!({
+        "runId": run_id,
+        "fileHash": file_hash,
+        "idempotent": idempotent,
+        "totalRows": total_rows,
+        "matched": number("matched"),
+        "amountMismatch": number("amountMismatch"),
+        "missingAtGateway": number("missingAtGateway"),
+        "missingLocally": visible_missing_locally,
+        "duplicates": number("duplicates"),
+        "feeVariances": number("feeVariances"),
+        "ambiguous": number("ambiguous"),
+        "items": items,
+    }))
 }
 
 /// The first and last `createdAt` of the emulator's statement rows (`windowStart`/`windowEnd`).
@@ -6212,12 +6413,12 @@ fn statement_window(rows: &[Value]) -> (Option<NaiveDateTime>, Option<NaiveDateT
         .first()
         .and_then(|row| row.get("createdAt"))
         .and_then(Value::as_str)
-        .and_then(|text| statement_datetime(text).ok());
+        .and_then(statement_datetime);
     let last = rows
         .last()
         .and_then(|row| row.get("createdAt"))
         .and_then(Value::as_str)
-        .and_then(|text| statement_datetime(text).ok());
+        .and_then(statement_datetime);
     (first, last)
 }
 
@@ -6302,12 +6503,8 @@ async fn import_fake_rails_inner(
             "Fake Rails has no clearing entries for this merchant yet",
         ));
     };
-    let gateway_code = gateway_code.or_else(|| {
-        rows.iter()
-            .find_map(|row| row.get("gatewayCode").and_then(Value::as_str))
-            .map(str::to_owned)
-    });
-    let gateway: Option<(Uuid, String)> = match gateway_code {
+    let (scoped_gateway, currency) = statement_scope(gateway_code.as_deref(), &rows)?;
+    let gateway: Option<(Uuid, String)> = match scoped_gateway {
         Some(code) => {
             sqlx::query_as("SELECT id, code FROM gateways WHERE code = $1 ORDER BY id ASC LIMIT 1")
                 .bind(code)
@@ -6330,6 +6527,12 @@ async fn import_fake_rails_inner(
             "No sandbox gateway is available for reconciliation",
         ));
     };
+    // The imported environment is the core execution plane: Sandbox statements only match
+    // SANDBOX-plane attempts (`env` is part of the worker's gateway/env/currency MatchScope).
+    let env = match state.config.execution_plane {
+        ExecutionPlane::Sandbox => "SANDBOX",
+        ExecutionPlane::Live => "LIVE",
+    };
     let parser_config = json!({
         "format": "CSV",
         "headerRow": true,
@@ -6344,37 +6547,150 @@ async fn import_fake_rails_inner(
             "type": "entry_type",
         },
     });
-    let source_id: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM statement_sources
-          WHERE gateway_id = $1 AND type = 'UPLOAD'
-          ORDER BY created_at ASC, id ASC LIMIT 1",
+    let mut source_tx = state.pools.main.begin().await.map_err(database)?;
+    let source_id =
+        find_or_create_statement_source(&mut source_tx, gateway_id, env, &currency, &parser_config)
+            .await?;
+    source_tx.commit().await.map_err(database)?;
+
+    let file_name = format!(
+        "fake-rails-clearing-{}-{}.csv",
+        gateway_code.to_ascii_lowercase(),
+        Utc::now().format("%Y%m%dT%H%M%SZ")
+    );
+    let file_hash = pg_crypto::sha256_hex(csv.as_bytes());
+    let existing: Option<(Uuid, Option<NaiveDateTime>)> = sqlx::query_as(
+        "SELECT id, ingested_at FROM reconciliation_runs
+          WHERE statement_source_id = $1 AND file_hash = $2 LIMIT 1",
     )
-    .bind(gateway_id)
+    .bind(source_id)
+    .bind(&file_hash)
     .fetch_optional(&state.pools.main)
     .await
     .map_err(database)?;
-    let source_id = match source_id {
-        Some(value) => value,
-        None => {
-            let id = pg_types::new_v7();
-            sqlx::query(
-                "INSERT INTO statement_sources
-                   (id, created_at, updated_at, gateway_id, type, parser_config,
-                    settlement_lag_days)
-                 VALUES ($1, now(), now(), $2, 'UPLOAD'::\"StatementSourceType\", $3::jsonb, 0)",
+    let (window_start, window_end) = statement_window(&rows);
+    let now = Utc::now();
+    let window_start = window_start.unwrap_or_else(|| now.naive_utc() - Duration::days(31));
+    let window_end = window_end.unwrap_or_else(|| now.naive_utc());
+
+    let mut staged: Option<StagedReconStatement> = None;
+    let mut existing_run_id: Option<Uuid> = None;
+    let mut was_ingested = false;
+    if let Some((run_id, ingested_at)) = existing {
+        existing_run_id = Some(run_id);
+        was_ingested = ingested_at.is_some();
+    }
+
+    let (run_id, job_id) = if let Some(run_id) = existing_run_id {
+        let job = ensure_recon_job(state, run_id, source_id, &file_hash).await?;
+        (run_id, job)
+    } else {
+        let actor_id = principal
+            .user_id
+            .clone()
+            .unwrap_or_else(|| merchant_id.to_string());
+        let staged_object =
+            stage_recon_statement(state, merchant_id, &actor_id, csv.as_bytes(), &file_name)
+                .await?;
+        let mut tx = state.pools.main.begin().await.map_err(database)?;
+        let raced: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM reconciliation_runs
+              WHERE statement_source_id = $1 AND file_hash = $2 LIMIT 1",
+        )
+        .bind(source_id)
+        .bind(&file_hash)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(database)?;
+        if let Some(run_id) = raced {
+            tx.rollback().await.ok();
+            discard_staged_recon_statement(state, &staged_object).await;
+            let job = ensure_recon_job(state, run_id, source_id, &file_hash).await?;
+            was_ingested = sqlx::query_scalar::<_, Option<NaiveDateTime>>(
+                "SELECT ingested_at FROM reconciliation_runs WHERE id = $1",
             )
-            .bind(id)
-            .bind(gateway_id)
-            .bind(parser_config)
-            .execute(&state.pools.main)
+            .bind(run_id)
+            .fetch_optional(&state.pools.main)
+            .await
+            .ok()
+            .flatten()
+            .flatten()
+            .is_some();
+            (run_id, job)
+        } else {
+            let run_id = pg_types::new_v7();
+            sqlx::query(
+                "INSERT INTO reconciliation_runs
+                   (id, created_at, updated_at, statement_source_id, window_start, window_end,
+                    file_hash, stats_json, file_name, storage_object_id, currency)
+                 VALUES ($1, now(), now(), $2, $3, $4, $5, '{}'::jsonb, $6, $7, $8)",
+            )
+            .bind(run_id)
+            .bind(source_id)
+            .bind(window_start)
+            .bind(window_end)
+            .bind(&file_hash)
+            .bind(&file_name)
+            .bind(staged_object.object_id)
+            .bind(&currency)
+            .execute(&mut *tx)
             .await
             .map_err(database)?;
-            id
+            if let Err(error) = bind_recon_statement_object(
+                &mut tx,
+                staged_object.object_id,
+                run_id,
+                &actor_id,
+                now,
+            )
+            .await
+            {
+                tx.rollback().await.ok();
+                discard_staged_recon_statement(state, &staged_object).await;
+                return Err(error);
+            }
+            let job_id = insert_recon_job(&mut tx, run_id, source_id, &file_hash).await?;
+            if let Err(error) = tx.commit().await {
+                discard_staged_recon_statement(state, &staged_object).await;
+                return Err(database(error));
+            }
+            staged = Some(staged_object);
+            (run_id, job_id)
         }
     };
-    let (window_start, window_end) = statement_window(&rows);
-    let result =
-        ingest_statement(state, merchant_id, source_id, csv, window_start, window_end).await?;
+
+    let job = BackgroundJobRow {
+        id: job_id,
+        job_type: "RECONCILIATION_RUN".to_owned(),
+        reference_type: "RECONCILIATION_RUN".to_owned(),
+        reference_id: run_id.to_string(),
+        payload_json: json!({ "runId": run_id, "statementSourceId": source_id }),
+        attempts: 0,
+        max_attempts: 5,
+    };
+    let (store, keyring) = match staged.as_ref() {
+        Some(staged) => (Some(staged.store.clone()), Some(staged.keyring.clone())),
+        None => {
+            let keyring = recon_object_keyring().ok().map(Arc::new);
+            let store = if keyring.is_some() {
+                open_recon_object_store(state).await.ok()
+            } else {
+                None
+            };
+            (store, keyring)
+        }
+    };
+    run_reconciliation_job_now(state, &job, store, keyring).await?;
+
+    let result = merchant_scoped_run_result(
+        state,
+        run_id,
+        merchant_id,
+        &file_hash,
+        was_ingested,
+        rows.len(),
+    )
+    .await?;
     let entry_ids: Vec<Value> = rows
         .iter()
         .filter_map(|row| row.get("id").and_then(Value::as_str))
@@ -6383,7 +6699,7 @@ async fn import_fake_rails_inner(
     let marked = FakeRailsWriteClient::from_env()
         .post(
             "/clearing/mark-included",
-            &json!({ "entryIds": entry_ids, "runId": result.run_id }),
+            &json!({ "entryIds": entry_ids, "runId": run_id }),
         )
         .await?;
     let mut response = json!({
@@ -6392,12 +6708,63 @@ async fn import_fake_rails_inner(
         "statementSourceId": source_id,
         "marked": marked,
     });
-    if let (Some(target), Some(source)) = (response.as_object_mut(), result.to_json().as_object()) {
+    if let (Some(target), Some(source)) = (response.as_object_mut(), result.as_object()) {
         for (key, value) in source {
             target.insert(key.clone(), value.clone());
         }
     }
     Ok(json_response(StatusCode::CREATED, &response))
+}
+
+async fn insert_recon_job(
+    connection: &mut PgConnection,
+    run_id: Uuid,
+    source_id: Uuid,
+    _file_hash: &str,
+) -> Result<Uuid, ApiError> {
+    let live: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM background_jobs
+          WHERE job_type::text = 'RECONCILIATION_RUN'
+            AND reference_type = 'RECONCILIATION_RUN'
+            AND reference_id = $1
+            AND state::text IN ('QUEUED', 'RUNNING')
+          ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(run_id.to_string())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(database)?;
+    if let Some(job_id) = live {
+        return Ok(job_id);
+    }
+    let job_id = pg_types::new_v7();
+    sqlx::query(
+        "INSERT INTO background_jobs
+            (id, created_at, updated_at, job_type, reference_type, reference_id, payload_json,
+             state, attempts, max_attempts, available_at)
+         VALUES ($1, now(), now(), 'RECONCILIATION_RUN'::\"BackgroundJobType\",
+                 'RECONCILIATION_RUN', $2, $3::jsonb, 'QUEUED'::\"BackgroundJobState\",
+                 0, 5, now())",
+    )
+    .bind(job_id)
+    .bind(run_id.to_string())
+    .bind(json!({ "runId": run_id, "statementSourceId": source_id }))
+    .execute(&mut *connection)
+    .await
+    .map_err(database)?;
+    Ok(job_id)
+}
+
+async fn ensure_recon_job(
+    state: &AppState,
+    run_id: Uuid,
+    source_id: Uuid,
+    file_hash: &str,
+) -> Result<Uuid, ApiError> {
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    let job = insert_recon_job(&mut tx, run_id, source_id, file_hash).await?;
+    tx.commit().await.map_err(database)?;
+    Ok(job)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -6434,6 +6801,42 @@ mod tests {
     fn wallet_status_maps_to_the_sync_audit_type() {
         assert_eq!(wallet_status_sync_type("FROZEN"), "WALLET_FROZEN");
         assert_eq!(wallet_status_sync_type("ACTIVE"), "WALLET_ACTIVATED");
+    }
+
+    #[test]
+    fn refund_adjustment_id_is_stable_per_refund_slot() {
+        let merchant = Uuid::new_v4();
+        let attempt = Uuid::new_v4();
+        let first =
+            refund_adjustment_id(merchant, attempt, "LYD", dec("100.0000"), dec("100.0000"));
+        assert_eq!(
+            first,
+            refund_adjustment_id(merchant, attempt, "LYD", dec("100.0000"), dec("100.0000")),
+            "a retry of the same slot must reuse the provider idempotency key"
+        );
+        assert_ne!(
+            first,
+            refund_adjustment_id(merchant, attempt, "LYD", dec("100.0000"), dec("60.0000")),
+            "a subsequent refund slot at a lower remaining balance must be distinct"
+        );
+        assert_ne!(
+            first,
+            refund_adjustment_id(merchant, attempt, "USD", dec("100.0000"), dec("100.0000"))
+        );
+        assert_ne!(
+            first,
+            refund_adjustment_id(
+                merchant,
+                Uuid::new_v4(),
+                "LYD",
+                dec("100.0000"),
+                dec("100.0000")
+            )
+        );
+        let id = first.to_string();
+        assert_eq!(id.len(), 36);
+        assert_eq!(id.as_bytes()[14], b'5');
+        assert!(matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
     }
 
     #[test]
@@ -6512,68 +6915,6 @@ mod tests {
     }
 
     #[test]
-    fn statement_rows_use_the_configured_columns() {
-        let config = statement_config(&json!({
-            "format": "CSV",
-            "headerRow": true,
-            "delimiter": ",",
-            "columnsMap": {
-                "ourReference": "our_reference",
-                "providerReference": "provider_reference",
-                "amount": "amount_lyd",
-                "fee": "fee_lyd",
-                "currency": "currency",
-                "occurredAt": "occurred_at",
-                "type": "entry_type"
-            }
-        }));
-        let csv = "our_reference,provider_reference,gateway_code,rail_code,currency,status,entry_type,amount_lyd,fee_lyd,occurred_at\n\
-                   PAY-1,PROV-1,fake,edfali,LYD,SETTLED,CAPTURE,125.5000,1.2500,2026-11-01T10:20:30Z\n\
-                   ,,fake,edfali,lyd,SETTLED,REFUND,5.0000,0,2026-11-02T11:00:00Z\n";
-        let rows = parse_statement_rows(csv, &config).expect("rows");
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].our_reference.as_deref(), Some("PAY-1"));
-        assert_eq!(rows[0].provider_reference.as_deref(), Some("PROV-1"));
-        assert_eq!(rows[0].amount, dec("125.5000"));
-        assert_eq!(rows[0].fee, dec("1.2500"));
-        assert_eq!(rows[0].currency.as_deref(), Some("LYD"));
-        assert_eq!(rows[0].row_type, "UNKNOWN");
-        assert_eq!(rows[0].dedupe_key, "PAY-1");
-        assert_eq!(rows[1].row_type, "REVERSAL");
-        assert_eq!(rows[1].currency.as_deref(), Some("LYD"));
-        assert_eq!(
-            statement_window(&[json!({"createdAt": "2026-11-01T10:20:30Z"})]).0,
-            rows[0].occurred_at
-        );
-    }
-
-    #[test]
-    fn statement_parser_refuses_unwired_formats() {
-        let config = statement_config(&json!({ "format": "XLSX" }));
-        let error = parse_statement_rows("x", &config).expect_err("unwired");
-        assert_eq!(error.code, "XLSX_PARSER_UNAVAILABLE");
-        let config = statement_config(&json!({ "format": "JSON" }));
-        let rows = parse_statement_rows(
-            "{\"records\":[{\"ourReference\":\"A\",\"amount\":\"2\"}]}",
-            &config,
-        )
-        .expect("json");
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].amount, dec("2"));
-    }
-
-    #[test]
-    fn statement_amounts_round_like_money_from_string() {
-        assert_eq!(statement_amount("1.00005").expect("amount"), dec("1.0001"));
-        assert_eq!(
-            statement_amount("-1.00005").expect("amount"),
-            dec("-1.0001")
-        );
-        assert!(statement_amount("1,000").is_err());
-        assert!(statement_amount("").is_err());
-    }
-
-    #[test]
     fn scenario_preset_paths_match_the_emulator_routes() {
         assert_eq!(
             scenario_preset_path("edfali", "DECLINE_ALL"),
@@ -6613,18 +6954,6 @@ mod tests {
     }
 
     #[test]
-    fn reconciliation_missing_local_scan_is_merchant_scoped() {
-        // The statement source is shared by every merchant of a gateway. The scan must never list
-        // another merchant's settled attempts to the importing merchant.
-        assert!(UNMATCHED_LOCAL_ATTEMPTS_SQL.contains("rr.gateway_id = $1"));
-        assert!(UNMATCHED_LOCAL_ATTEMPTS_SQL.contains("pa.merchant_id = $4"));
-        assert!(UNMATCHED_LOCAL_ATTEMPTS_SQL.contains("pa.created_at >= $2"));
-        assert!(UNMATCHED_LOCAL_ATTEMPTS_SQL.contains("pa.created_at <= $3"));
-        // Four binds: gateway, window start, window end, merchant.
-        assert!(!UNMATCHED_LOCAL_ATTEMPTS_SQL.contains("$5"));
-    }
-
-    #[test]
     fn merchant_reset_keeps_the_guarded_operator_case_history() {
         assert!(
             !RESET_MERCHANT_STATEMENTS
@@ -6650,5 +6979,964 @@ mod tests {
         assert!(RESET_MERCHANT_STATEMENTS.iter().any(|statement| {
             statement.contains("UPDATE gl_accounts SET credential_set_id = NULL")
         }));
+    }
+
+    #[test]
+    fn statement_scope_requires_one_gateway_and_currency() {
+        let rows = vec![
+            json!({ "gatewayCode": "edfali", "currency": "lyd" }),
+            json!({ "gatewayCode": "edfali", "currency": "LYD" }),
+        ];
+        let (gateway, currency) = statement_scope(None, &rows).expect("scope");
+        assert_eq!(gateway.as_deref(), Some("edfali"));
+        assert_eq!(currency, "LYD");
+        let (gateway, currency) =
+            statement_scope(Some("EDFALI"), &rows).expect("case-insensitive request");
+        assert_eq!(gateway.as_deref(), Some("EDFALI"));
+        assert_eq!(currency, "LYD");
+        assert_eq!(
+            statement_scope(Some("sadad"), &rows)
+                .expect_err("mismatched gateway")
+                .code,
+            "STATEMENT_GATEWAY_MISMATCH"
+        );
+        let mixed_currency = vec![
+            json!({ "gatewayCode": "edfali", "currency": "LYD" }),
+            json!({ "gatewayCode": "edfali", "currency": "USD" }),
+        ];
+        assert_eq!(
+            statement_scope(None, &mixed_currency)
+                .expect_err("mixed currency")
+                .code,
+            "STATEMENT_CURRENCY_AMBIGUOUS"
+        );
+        let mixed_gateway = vec![
+            json!({ "gatewayCode": "edfali", "currency": "LYD" }),
+            json!({ "gatewayCode": "sadad", "currency": "LYD" }),
+        ];
+        assert_eq!(
+            statement_scope(None, &mixed_gateway)
+                .expect_err("mixed gateway")
+                .code,
+            "STATEMENT_GATEWAY_AMBIGUOUS"
+        );
+        let (gateway, currency) = statement_scope(None, &[json!({})]).expect("defaults");
+        assert_eq!(gateway, None);
+        assert_eq!(currency, "LYD");
+    }
+
+    #[test]
+    fn refund_idempotency_key_and_request_hash_are_deterministic() {
+        let merchant = Uuid::new_v4();
+        let attempt = Uuid::new_v4();
+        assert_eq!(
+            refund_scope_key(merchant, attempt),
+            format!("sandbox-refund:{merchant}:{attempt}")
+        );
+        let full = refund_request_hash(None, "Sandbox refund");
+        assert_eq!(full, refund_request_hash(None, "Sandbox refund"));
+        assert_ne!(
+            full,
+            refund_request_hash(Some(dec("10.0000")), "Sandbox refund")
+        );
+        assert_ne!(full, refund_request_hash(None, "different reason"));
+        assert_ne!(
+            refund_request_hash(Some(dec("10.0000")), "Sandbox refund"),
+            refund_request_hash(Some(dec("10.0001")), "Sandbox refund")
+        );
+    }
+
+    #[test]
+    fn sandbox_refund_and_clearing_use_the_shared_engine_and_worker_paths() {
+        let source = include_str!("writes.rs");
+        assert!(source.contains(concat!("invoke_provider_refund_", "flow(")));
+        assert!(source.contains(concat!("state.checkout.egress.", "bind(attempt)")));
+        assert!(source.contains(concat!("load_steps(", "phase, attempt)")));
+        assert!(source.contains(concat!("proportional_refund_", "commission(")));
+        assert!(source.contains(concat!("RefundExecution", "::Replay")));
+        assert!(source.contains("FOR UPDATE OF pa"));
+        assert!(source.contains(concat!("ReconciliationJob", "Handler::new(config)")));
+        assert!(source.contains(concat!("run_reconciliation_", "job_now(")));
+        assert!(source.contains(concat!("BackgroundJob", "Handler")));
+        assert!(!source.contains(concat!("async fn ingest_", "statement(")));
+        assert!(!source.contains(concat!("DEV-SANDBOX-", "15:")));
+        assert!(!source.contains(concat!("DEV-SANDBOX-", "19:")));
+    }
+
+    #[test]
+    fn fake_rails_clearing_csv_is_parsed_by_the_shared_worker_config() {
+        let parser_config = json!({
+            "format": "CSV",
+            "headerRow": true,
+            "delimiter": ",",
+            "columnsMap": {
+                "ourReference": "our_reference",
+                "providerReference": "provider_reference",
+                "amount": "amount_lyd",
+                "fee": "fee_lyd",
+                "currency": "currency",
+                "occurredAt": "occurred_at",
+                "type": "entry_type",
+            },
+        });
+        let config = pg_workers::lifecycle_workers::background_jobs::statement_parser_config(
+            &parser_config,
+            false,
+        );
+        let csv = "our_reference,provider_reference,gateway_code,rail_code,currency,status,entry_type,amount_lyd,fee_lyd,occurred_at\n\
+                   PAY-1,PROV-1,edfali,edfali,LYD,SETTLED,SETTLEMENT,125.5000,1.2500,2026-11-01T10:20:30Z\n\
+                   PAY-2,PROV-2,edfali,edfali,LYD,SETTLED,REVERSAL,5.0000,0.0000,2026-11-02T11:00:00Z\n";
+        let records = pg_workers::lifecycle_workers::background_jobs::parse_statement_rows(
+            &config,
+            csv.as_bytes(),
+        )
+        .expect("worker parses generated CSV");
+        assert_eq!(records.len(), 2);
+        let first =
+            pg_workers::lifecycle_workers::background_jobs::normalize_row(&records[0], &config)
+                .expect("first row");
+        assert_eq!(first.our_reference.as_deref(), Some("PAY-1"));
+        assert_eq!(first.provider_reference.as_deref(), Some("PROV-1"));
+        assert_eq!(first.amount, dec("125.5000"));
+        assert_eq!(first.fee, dec("1.2500"));
+        assert_eq!(first.currency.as_deref(), Some("LYD"));
+        assert_eq!(first.row_type, "SETTLEMENT");
+        let second =
+            pg_workers::lifecycle_workers::background_jobs::normalize_row(&records[1], &config)
+                .expect("second row");
+        assert_eq!(second.row_type, "REVERSAL");
+        assert_eq!(second.amount, dec("5.0000"));
+    }
+
+    #[test]
+    fn worker_error_maps_to_api_codes() {
+        let parse = worker_error_to_api(pg_workers::runtime::WorkerError::Failed(
+            "STATEMENT_PARSE_FAILED: bad row".to_owned(),
+        ));
+        assert_eq!(parse.status, 400);
+        assert_eq!(parse.code, "STATEMENT_PARSE_FAILED");
+        let storage = worker_error_to_api(pg_workers::runtime::WorkerError::Failed(
+            "STORAGE_OBJECT_UNAVAILABLE: down".to_owned(),
+        ));
+        assert_eq!(storage.status, 503);
+        assert_eq!(storage.code, "STORAGE_OBJECT_UNAVAILABLE");
+        let generic = worker_error_to_api(pg_workers::runtime::WorkerError::Failed(
+            "something else".to_owned(),
+        ));
+        assert_eq!(generic.status, 500);
+        assert_eq!(generic.code, "RECONCILIATION_IMPORT_FAILED");
+    }
+
+    #[test]
+    fn sandbox_storage_cleanup_queries_never_touch_live_rows() {
+        // SQL-level guarantee: every cleanup statement filters the SANDBOX plane explicitly.
+        let source = include_str!("writes.rs");
+        assert!(source.contains("WHERE execution_plane = 'SANDBOX'"));
+        assert!(source.contains("AND execution_plane = 'SANDBOX'"));
+        assert!(source.contains("owner_merchant_id = $1"));
+    }
+
+    async fn test_pool_required() -> Option<sqlx::PgPool> {
+        let url = std::env::var("PG_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .unwrap_or_default();
+        if url.trim().is_empty() {
+            if std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1") {
+                panic!(
+                    "REQUIRE_DB_TESTS=1 but neither PG_TEST_DATABASE_URL nor DATABASE_URL is set"
+                );
+            }
+            return None;
+        }
+        match sqlx::PgPool::connect(&url).await {
+            Ok(pool) => Some(pool),
+            Err(error) => {
+                if std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1") {
+                    panic!("REQUIRE_DB_TESTS=1 but PostgreSQL is unreachable at {url}: {error}");
+                }
+                None
+            }
+        }
+    }
+
+    async fn set_test_plane_sandbox(connection: &mut PgConnection) {
+        let plane: Option<String> =
+            sqlx::query_scalar("SELECT plane FROM system_execution_plane WHERE id = 1")
+                .fetch_optional(&mut *connection)
+                .await
+                .expect("read execution plane");
+        if plane.as_deref() != Some("SANDBOX") {
+            sqlx::query("UPDATE system_execution_plane SET plane = 'SANDBOX' WHERE id = 1")
+                .execute(&mut *connection)
+                .await
+                .expect("set SANDBOX plane inside the isolated test transaction");
+        }
+    }
+
+    async fn insert_cleanup_object(
+        connection: &mut PgConnection,
+        object_id: Uuid,
+        owner: Uuid,
+        storage_key: &str,
+        byte_size: i64,
+    ) {
+        sqlx::query(
+            "INSERT INTO storage_objects
+                (id, bucket, namespace, storage_key, status, sha256_hex, byte_size,
+                 chunk_size_bytes, chunk_count, detected_mime_type, kek_key_version,
+                 wrapped_dek, dek_nonce, stream_nonce_prefix, owner_merchant_id,
+                 uploaded_by_actor_type, uploaded_by_actor_id, required_authority,
+                 confidentiality_tier, retain_until, staging_expires_at, activated_at, created_at,
+                 updated_at)
+             VALUES ($1, 'HOT', 'DISPUTE_EVIDENCE', $2, 'ACTIVE', $3, $4, 65536, 1,
+                     'application/octet-stream', 1, $5, $6, $7, $8,
+                     'MERCHANT', 'sandbox-reset-test', 'disputes:read',
+                     'CONFIDENTIAL', now() + interval '30 days', now(), now(), now(), now())",
+        )
+        .bind(object_id)
+        .bind(storage_key)
+        .bind("a".repeat(64))
+        .bind(byte_size)
+        .bind(vec![1_u8; 32])
+        .bind(vec![2_u8; 12])
+        .bind(vec![3_u8; 7])
+        .bind(owner)
+        .execute(&mut *connection)
+        .await
+        .expect("insert sandbox storage object");
+    }
+
+    async fn ensure_system_account(
+        conn: &mut PgConnection,
+        account_type: &str,
+        currency: &str,
+    ) -> Uuid {
+        let existing: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM gl_accounts
+              WHERE account_type::text = $1 AND currency = $2 AND owner_id IS NULL
+              ORDER BY created_at ASC LIMIT 1",
+        )
+        .bind(account_type)
+        .bind(currency)
+        .fetch_optional(&mut *conn)
+        .await
+        .expect("system account lookup");
+        if let Some(id) = existing {
+            return id;
+        }
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO gl_accounts (id, updated_at, account_type, currency, shard_count)
+             VALUES ($1, now(), $2::\"GlAccountType\", $3, 1)",
+        )
+        .bind(id)
+        .bind(account_type)
+        .bind(currency)
+        .execute(&mut *conn)
+        .await
+        .expect("insert system account");
+        id
+    }
+
+    struct RefundFixture {
+        actor_id: Uuid,
+        merchant_id: Uuid,
+        wallet_id: Uuid,
+        wallet_gl: Uuid,
+        attempt_id: Uuid,
+        rail_id: Uuid,
+        route_id: Uuid,
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn insert_refund_fixture(
+        conn: &mut PgConnection,
+        label: &str,
+        currency: &str,
+        amount: Decimal,
+        commission: Decimal,
+        create_system_accounts: bool,
+    ) -> RefundFixture {
+        let now = Utc::now().naive_utc();
+        let merchant_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO merchants (id, updated_at, legal_name, trade_name, status, kyb_status,
+                                    onboarding_channel, country, negative_balance_ceiling)
+             VALUES ($1, now(), $2, $2, 'ACTIVE'::\"MerchantStatus\", 'VERIFIED'::\"KybStatus\",
+                     'SANDBOX', 'LY', 100000)",
+        )
+        .bind(merchant_id)
+        .bind(format!("Refund Test {label}"))
+        .execute(&mut *conn)
+        .await
+        .expect("insert refund merchant");
+        let wallet_gl = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO gl_accounts (id, updated_at, account_type, owner_id, currency, shard_count)
+             VALUES ($1, now(), 'MERCHANT_WALLET'::\"GlAccountType\", $2, $3, 1)",
+        )
+        .bind(wallet_gl)
+        .bind(merchant_id.to_string())
+        .bind(currency)
+        .execute(&mut *conn)
+        .await
+        .expect("insert wallet gl account");
+        if create_system_accounts {
+            ensure_system_account(conn, "TREASURY", currency).await;
+            ensure_system_account(conn, "PLATFORM_INCOME", currency).await;
+        }
+        let wallet_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO wallets (id, updated_at, merchant_id, gl_account_id, currency, name, status)
+             VALUES ($1, now(), $2, $3, $4, $5, 'ACTIVE'::\"WalletStatus\")",
+        )
+        .bind(wallet_id)
+        .bind(merchant_id)
+        .bind(wallet_gl)
+        .bind(currency)
+        .bind(format!("Refund wallet {label}"))
+        .execute(&mut *conn)
+        .await
+        .expect("insert refund wallet");
+        let application_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO applications (id, updated_at, merchant_id, name, assigned_wallet_id, status)
+             VALUES ($1, now(), $2, 'Refund Test App', $3, 'ACTIVE'::\"ApplicationStatus\")",
+        )
+        .bind(application_id)
+        .bind(merchant_id)
+        .bind(wallet_id)
+        .execute(&mut *conn)
+        .await
+        .expect("insert refund application");
+        let link_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO payment_links (id, updated_at, key, application_id, wallet_id, amount,
+                                        currency, fee_bearer, env, state)
+             VALUES ($1, now(), $2, $3, $4, $5, $6, 'MERCHANT_ABSORBS'::\"FeeBearer\",
+                     'SANDBOX'::\"GatewayEnvironmentType\", 'PENDING'::\"PaymentLinkState\")",
+        )
+        .bind(link_id)
+        .bind(format!("refund-link-{label}-{link_id}"))
+        .bind(application_id)
+        .bind(wallet_id)
+        .bind(amount)
+        .bind(currency)
+        .execute(&mut *conn)
+        .await
+        .expect("insert refund link");
+        let actor = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO users (id, updated_at, email, role, authorities_map, is_maker, is_checker,
+                                mfa_required, status)
+             VALUES ($1, now(), $2, 'COMPLIANCE'::\"UserRole\", '[\"*\"]'::jsonb,
+                     true, true, false, 'ACTIVE'::\"UserStatus\")",
+        )
+        .bind(actor)
+        .bind(format!("refund-{label}-{actor}@refund.test"))
+        .execute(&mut *conn)
+        .await
+        .expect("insert refund actor");
+        let gateway_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO gateways (id, updated_at, code, name, operator, aliases, kind, status)
+             VALUES ($1, now(), $2, 'Refund Test Gateway', 'Test', '[]'::jsonb,
+                     'AGGREGATOR'::\"GatewayKind\", 'LIVE'::\"GatewayStatus\")",
+        )
+        .bind(gateway_id)
+        .bind(format!("refund-gw-{label}-{gateway_id}"))
+        .execute(&mut *conn)
+        .await
+        .expect("insert refund gateway");
+        let version_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO gateway_versions (id, updated_at, gateway_id, version_number,
+                                           snapshot_ciphertext, content_hash, created_by)
+             VALUES ($1, now(), $2, 1, '', $3, $4)",
+        )
+        .bind(version_id)
+        .bind(gateway_id)
+        .bind(pg_crypto::sha256_hex(
+            format!("refund-version-{label}-{version_id}").as_bytes(),
+        ))
+        .bind(actor)
+        .execute(&mut *conn)
+        .await
+        .expect("insert refund gateway version");
+        let credential_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO credential_sets (id, updated_at, gateway_id, env, owner_type,
+                                          settlement_target, entries_ciphertext, status)
+             VALUES ($1, now(), $2, 'SANDBOX'::\"GatewayEnvironmentType\",
+                     'PLATFORM'::\"CredentialOwnerType\", 'PLATFORM_CLEARING'::\"SettlementTarget\",
+                     '{}'::jsonb, 'VERIFIED'::\"CredentialStatus\")",
+        )
+        .bind(credential_id)
+        .bind(gateway_id)
+        .execute(&mut *conn)
+        .await
+        .expect("insert refund credential set");
+        let rail_id = Uuid::new_v4();
+        let rail_code = format!("refund_rail_{rail_id}");
+        sqlx::query(
+            "INSERT INTO rails (id, updated_at, code, name_ar, name_en, collection_mode,
+                                currency, capabilities)
+             VALUES ($1, now(), $2, 'اختبار', 'Refund Test Rail',
+                     'OTP_PULL'::\"CollectionMode\", $3,
+                     '{\"refund\": true, \"partial_refund\": true}'::jsonb)",
+        )
+        .bind(rail_id)
+        .bind(&rail_code)
+        .bind(currency)
+        .execute(&mut *conn)
+        .await
+        .expect("insert refund rail");
+        let route_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO rail_routes (id, updated_at, rail_id, gateway_id, credential_policy,
+                                      cost_model, mismatch_policy, scope)
+             VALUES ($1, now(), $2, $3, 'PLATFORM'::\"CredentialPolicy\", '{}'::jsonb,
+                     '{}'::jsonb, '{}'::jsonb)",
+        )
+        .bind(route_id)
+        .bind(rail_id)
+        .bind(gateway_id)
+        .execute(&mut *conn)
+        .await
+        .expect("insert refund route");
+        let profile_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO commission_profiles (id, updated_at, rail_code, calc_type,
+                                              fee_bearer_default, rounding_mode, effective_from)
+             VALUES ($1, now(), $2, 'FLAT'::\"CommissionCalcType\",
+                     'MERCHANT_ABSORBS'::\"FeeBearer\", 'HALF_UP', now())",
+        )
+        .bind(profile_id)
+        .bind(&rail_code)
+        .execute(&mut *conn)
+        .await
+        .expect("insert refund commission profile");
+        let group_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO attempt_groups (id, updated_at, link_id, customer_fingerprint)
+             VALUES ($1, now(), $2, $3)",
+        )
+        .bind(group_id)
+        .bind(link_id)
+        .bind("b".repeat(64))
+        .execute(&mut *conn)
+        .await
+        .expect("insert refund attempt group");
+        let attempt_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO payment_attempts
+               (id, created_at, updated_at, reference, link_id, attempt_group_id, application_id,
+                merchant_id, rail_id, route_id, credential_set_id, gateway_version_id,
+                commission_profile_id, env, mode, status, requested_amount, total_charged_amount,
+                settled_amount, platform_commission_amount, net_merchant_amount, fee_bearer,
+                settlement_target, currency, customer_fields_masked, context_ciphertext,
+                expires_at, grace_expires_at, terminal_at, wallet_id, wallet_gl_account_id)
+             VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                     'SANDBOX'::\"GatewayEnvironmentType\", 'DIRECT',
+                     'SUCCEEDED'::\"AttemptStatus\", $13, $13, $13, $14, $15,
+                     'MERCHANT_ABSORBS'::\"FeeBearer\", 'PLATFORM_CLEARING'::\"SettlementTarget\",
+                     $16, '{}'::jsonb, '', $17, $18, $2, $19, $20)",
+        )
+        .bind(attempt_id)
+        .bind(now)
+        .bind(format!("REFUND-{label}-{attempt_id}"))
+        .bind(link_id)
+        .bind(group_id)
+        .bind(application_id)
+        .bind(merchant_id)
+        .bind(rail_id)
+        .bind(route_id)
+        .bind(credential_id)
+        .bind(version_id)
+        .bind(profile_id)
+        .bind(amount)
+        .bind(commission)
+        .bind(amount - commission)
+        .bind(currency)
+        .bind(now + Duration::minutes(30))
+        .bind(now + Duration::hours(2))
+        .bind(wallet_id)
+        .bind(wallet_gl)
+        .execute(&mut *conn)
+        .await
+        .expect("insert refund attempt");
+        RefundFixture {
+            actor_id: actor,
+            merchant_id,
+            wallet_id,
+            wallet_gl,
+            attempt_id,
+            rail_id,
+            route_id,
+        }
+    }
+
+    #[tokio::test]
+    async fn sandbox_refund_caps_partial_refunds_and_replays_idempotently() {
+        let Some(pool) = test_pool_required().await else {
+            return;
+        };
+        let url = std::env::var("PG_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .unwrap_or_default();
+        let master = "refund-test-master-key-0123456789";
+        let state = AppState {
+            config: Arc::new(crate::config::CoreConfig::for_tests(&url, master)),
+            pools: crate::state::Pools {
+                main: pool.clone(),
+                worker: None,
+                audit: None,
+                log: None,
+                leader: None,
+            },
+            auth: crate::auth::AuthService::with_auth_state(
+                pool.clone(),
+                master.to_owned(),
+                ExecutionPlane::Live,
+                Arc::new(pg_redis::auth_state::MemoryAuthStateStore::default()),
+            ),
+            leader: None,
+            leader_probe: parking_lot::RwLock::new(crate::state::LeaderProbe::default()),
+            workers: crate::workers::WorkerRegistry::new(),
+            log_sink: None,
+            checkout: crate::routes::checkout::service::CheckoutPorts::new(pool.clone()),
+            started_at: std::time::Instant::now(),
+        };
+        let request = ntex::web::test::TestRequest::default()
+            .uri("/internal/sandbox/merchant/payments/refund")
+            .to_http_request();
+        let mut tx = pool.begin().await.expect("tx");
+        set_test_plane_sandbox(&mut tx).await;
+        let fixture = insert_refund_fixture(
+            &mut tx,
+            "partial",
+            "LYD",
+            dec("100.0000"),
+            dec("5.0000"),
+            true,
+        )
+        .await;
+        let mut principal = crate::routes::sandbox::support::session_principal(
+            Some(&fixture.merchant_id.to_string()),
+            "MERCHANT_ADMIN",
+            &["merchant:write"],
+            pg_domain_auth::PrincipalKind::Session,
+        );
+        principal.user_id = Some(fixture.actor_id.to_string());
+
+        // First partial refund 40 of 100; proportional commission 5 * 40 / 100 = 2.
+        let first = execute_refund_on(
+            &state,
+            &request,
+            &principal,
+            &mut tx,
+            fixture.merchant_id,
+            fixture.attempt_id,
+            Some(dec("40.0000")),
+            "Sandbox refund",
+            Some("refund-key-0001"),
+        )
+        .await
+        .expect("first partial refund");
+        let RefundExecution::Executed(first_body) = first else {
+            panic!("first refund must execute");
+        };
+        assert_eq!(first_body["state"], "EXECUTED");
+        assert_eq!(first_body["amount"], "40.0000");
+        let first_adjustment = first_body["adjustmentId"].clone();
+        let status: String =
+            sqlx::query_scalar("SELECT status::text FROM payment_attempts WHERE id = $1")
+                .bind(fixture.attempt_id)
+                .fetch_one(&mut *tx)
+                .await
+                .expect("attempt status");
+        assert_eq!(status, "PARTIALLY_REFUNDED");
+        let (adjustments, executed_amount): (i64, Decimal) = sqlx::query_as(
+            "SELECT count(*), COALESCE(SUM(amount), 0) FROM adjustments
+              WHERE source_attempt_id = $1 AND type = 'REFUND' AND state = 'EXECUTED'",
+        )
+        .bind(fixture.attempt_id)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("refund adjustments");
+        assert_eq!(adjustments, 1);
+        assert_eq!(executed_amount, dec("40.0000"));
+        let (debits, credits): (Decimal, Decimal) = sqlx::query_as(
+            "SELECT COALESCE(SUM(amount) FILTER (WHERE direction = 'DEBIT'), 0),
+                    COALESCE(SUM(amount) FILTER (WHERE direction = 'CREDIT'), 0)
+               FROM journal_lines WHERE entry_id = (SELECT journal_entry_id FROM adjustments
+                                                      WHERE source_attempt_id = $1 LIMIT 1)",
+        )
+        .bind(fixture.attempt_id)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("journal totals");
+        assert_eq!(debits, dec("40.0000"));
+        assert_eq!(credits, dec("40.0000"));
+
+        // Same idempotency key + same request replays without a second posting.
+        let replay = execute_refund_on(
+            &state,
+            &request,
+            &principal,
+            &mut tx,
+            fixture.merchant_id,
+            fixture.attempt_id,
+            Some(dec("40.0000")),
+            "Sandbox refund",
+            Some("refund-key-0001"),
+        )
+        .await
+        .expect("idempotent replay");
+        let RefundExecution::Replay(body) = replay else {
+            panic!("second call must replay");
+        };
+        assert_eq!(body["idempotentReplay"], true);
+        assert_eq!(body["adjustmentId"], first_adjustment);
+        let entries: i64 = sqlx::query_scalar(
+            "SELECT count(DISTINCT journal_entry_id) FROM adjustments WHERE source_attempt_id = $1",
+        )
+        .bind(fixture.attempt_id)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("journal entry count");
+        assert_eq!(entries, 1);
+        let error = execute_refund_on(
+            &state,
+            &request,
+            &principal,
+            &mut tx,
+            fixture.merchant_id,
+            fixture.attempt_id,
+            Some(dec("30.0000")),
+            "Sandbox refund",
+            Some("refund-key-0001"),
+        )
+        .await
+        .expect_err("same key with a different amount conflicts");
+        assert_eq!(error.code, "IDEMPOTENCY_KEY_REUSED");
+
+        // Second refund 60 completes the 100 cap; accumulated commission 2 + 3 = 5.
+        let second = execute_refund_on(
+            &state,
+            &request,
+            &principal,
+            &mut tx,
+            fixture.merchant_id,
+            fixture.attempt_id,
+            Some(dec("60.0000")),
+            "Second partial",
+            Some("refund-key-0002"),
+        )
+        .await
+        .expect("second partial refund");
+        assert!(matches!(second, RefundExecution::Executed(_)));
+        let status: String =
+            sqlx::query_scalar("SELECT status::text FROM payment_attempts WHERE id = $1")
+                .bind(fixture.attempt_id)
+                .fetch_one(&mut *tx)
+                .await
+                .expect("final attempt status");
+        assert_eq!(status, "REFUNDED");
+        let (count, total): (i64, Decimal) = sqlx::query_as(
+            "SELECT count(*), COALESCE(SUM(amount), 0) FROM adjustments
+              WHERE source_attempt_id = $1 AND type = 'REFUND' AND state = 'EXECUTED'",
+        )
+        .bind(fixture.attempt_id)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("final refund total");
+        assert_eq!(count, 2);
+        assert_eq!(total, dec("100.0000"));
+        // A retry of the full-refund request still replays even though the attempt is REFUNDED.
+        let replay_full = execute_refund_on(
+            &state,
+            &request,
+            &principal,
+            &mut tx,
+            fixture.merchant_id,
+            fixture.attempt_id,
+            Some(dec("60.0000")),
+            "Second partial",
+            Some("refund-key-0002"),
+        )
+        .await
+        .expect("full refund replay");
+        let RefundExecution::Replay(replay_body) = replay_full else {
+            panic!("full refund retry must replay");
+        };
+        assert_eq!(replay_body["idempotentReplay"], true);
+        assert_eq!(replay_body["state"], "EXECUTED");
+        let error = execute_refund_on(
+            &state,
+            &request,
+            &principal,
+            &mut tx,
+            fixture.merchant_id,
+            fixture.attempt_id,
+            None,
+            "Extra refund",
+            Some("refund-key-0003"),
+        )
+        .await
+        .expect_err("fully refunded attempt is no longer refundable");
+        assert_eq!(error.code, "REFUND_NOT_ALLOWED");
+        let _ = (
+            fixture.wallet_id,
+            fixture.wallet_gl,
+            fixture.rail_id,
+            fixture.route_id,
+        );
+
+        // A provider/ledger failure after the adjustment insert rolls back the whole attempt refund:
+        // use USD with no system accounts so the FullRefund template fails account resolution.
+        let failing = insert_refund_fixture(
+            &mut tx,
+            "rollback",
+            "USD",
+            dec("100.0000"),
+            dec("5.0000"),
+            false,
+        )
+        .await;
+        principal.merchant_id = Some(failing.merchant_id.to_string());
+        principal.user_id = Some(failing.actor_id.to_string());
+        sqlx::query("SAVEPOINT refund_failure")
+            .execute(&mut *tx)
+            .await
+            .expect("savepoint");
+        let error = execute_refund_on(
+            &state,
+            &request,
+            &principal,
+            &mut tx,
+            failing.merchant_id,
+            failing.attempt_id,
+            Some(dec("40.0000")),
+            "Failing refund",
+            Some("refund-key-fail"),
+        )
+        .await
+        .expect_err("missing ledger accounts must roll back");
+        assert!(
+            (400..600).contains(&error.status),
+            "unexpected error: {}",
+            error.code
+        );
+        sqlx::query("ROLLBACK TO SAVEPOINT refund_failure")
+            .execute(&mut *tx)
+            .await
+            .expect("rollback failure");
+        let orphan_adjustments: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM adjustments WHERE source_attempt_id = $1")
+                .bind(failing.attempt_id)
+                .fetch_one(&mut *tx)
+                .await
+                .expect("no orphan adjustments");
+        assert_eq!(orphan_adjustments, 0);
+        let status: String =
+            sqlx::query_scalar("SELECT status::text FROM payment_attempts WHERE id = $1")
+                .bind(failing.attempt_id)
+                .fetch_one(&mut *tx)
+                .await
+                .expect("attempt unchanged");
+        assert_eq!(status, "SUCCEEDED");
+        tx.rollback().await.expect("rollback fixture");
+    }
+
+    /// Database-backed regression for the Sandbox reset storage cleanup. Uses an isolated
+    /// transaction that also switches `system_execution_plane` to SANDBOX (rolled back at the end),
+    /// so it runs against a LIVE-disposed test database when `REQUIRE_DB_TESTS=1`.
+    #[tokio::test]
+    async fn sandbox_cleanup_purges_only_its_own_plane_objects_and_dangling_locks() {
+        let Some(pool) = test_pool_required().await else {
+            return;
+        };
+        use pg_objstore::BlobStore as _;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let store = pg_objstore::FsBlobStore::new_for_plane(
+            temp.path(),
+            pg_objstore::ExecutionPlane::Sandbox,
+        )
+        .await
+        .expect("sandbox store");
+        let object_id = Uuid::new_v4();
+        let owner = Uuid::new_v4();
+        let storage_key = format!("sandbox-reset-test/{}/{object_id}.v1.enc", owner);
+        let ciphertext = b"encrypted sandbox bytes";
+        store
+            .put(pg_objstore::BucketTier::Hot, &storage_key, ciphertext)
+            .await
+            .expect("put sandbox blob");
+
+        let mut tx = pool.begin().await.expect("tx");
+        set_test_plane_sandbox(&mut tx).await;
+        insert_cleanup_object(
+            &mut tx,
+            object_id,
+            owner,
+            &storage_key,
+            ciphertext.len() as i64,
+        )
+        .await;
+        let dangling_holder = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO storage_object_locks
+                (object_id, holder_type, holder_id, acquired_by_actor_id, acquired_reason)
+             VALUES ($1, 'DISPUTE_ATTACHMENT', $2, 'sandbox-reset-test', 'TEST')",
+        )
+        .bind(object_id)
+        .bind(dangling_holder.to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("insert dangling lock");
+
+        let candidates = sandbox_storage_candidates(&mut tx, Some(owner))
+            .await
+            .expect("candidates");
+        assert_eq!(candidates.len(), 1);
+        let (summary, moves) = mark_sandbox_storage_purged(&mut tx, &candidates, Utc::now())
+            .await
+            .expect("phase 1 cleanup");
+        assert_eq!(summary.objects_purged, 1);
+        assert_eq!(moves.len(), 1);
+        assert_eq!(summary.locks_released, 1);
+        let status: String =
+            sqlx::query_scalar("SELECT status::text FROM storage_objects WHERE id = $1")
+                .bind(object_id)
+                .fetch_one(&mut *tx)
+                .await
+                .expect("status");
+        assert_eq!(status, "PURGED");
+        let active_locks: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM storage_object_locks
+              WHERE object_id = $1 AND released_at IS NULL",
+        )
+        .bind(object_id)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("locks");
+        assert_eq!(active_locks, 0);
+        // Phase 1 (inside the DB transaction) must not move the blob yet: a rollback after this
+        // point still leaves an ACTIVE row with a readable blob.
+        assert!(
+            store
+                .stat(pg_objstore::BucketTier::Hot, &storage_key)
+                .await
+                .expect("stat")
+                .0,
+            "phase 1 leaves the blob in place until the transaction commits"
+        );
+        let cleanup = SandboxStorageCleanup {
+            summary,
+            store: Some(Arc::new(store.clone())),
+            moves,
+        };
+        let finished = cleanup.finish().await;
+        assert_eq!(finished.blobs_trashed, 1);
+        assert!(
+            !store
+                .stat(pg_objstore::BucketTier::Hot, &storage_key)
+                .await
+                .expect("stat")
+                .0,
+            "post-commit finish moves the blob to the sandbox trash"
+        );
+        assert!(
+            temp.path()
+                .join("sandbox/.trash")
+                .read_dir()
+                .map(|mut entries| entries.next().is_some())
+                .unwrap_or(false),
+            "sandbox trash contains the moved blob"
+        );
+        tx.rollback().await.expect("rollback");
+    }
+
+    #[tokio::test]
+    async fn sandbox_cleanup_rollback_leaves_the_active_object_and_blob_readable() {
+        let Some(pool) = test_pool_required().await else {
+            return;
+        };
+        use pg_objstore::BlobStore as _;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let store = pg_objstore::FsBlobStore::new_for_plane(
+            temp.path(),
+            pg_objstore::ExecutionPlane::Sandbox,
+        )
+        .await
+        .expect("sandbox store");
+        let object_id = Uuid::new_v4();
+        let owner = Uuid::new_v4();
+        let storage_key = format!("sandbox-reset-rollback/{}/{object_id}.v1.enc", owner);
+        let ciphertext = b"rollback-safe sandbox bytes";
+        store
+            .put(pg_objstore::BucketTier::Hot, &storage_key, ciphertext)
+            .await
+            .expect("put sandbox blob");
+
+        let mut tx = pool.begin().await.expect("tx");
+        set_test_plane_sandbox(&mut tx).await;
+        insert_cleanup_object(
+            &mut tx,
+            object_id,
+            owner,
+            &storage_key,
+            ciphertext.len() as i64,
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO storage_object_locks
+                (object_id, holder_type, holder_id, acquired_by_actor_id, acquired_reason)
+             VALUES ($1, 'DISPUTE_ATTACHMENT', $2, 'sandbox-reset-test', 'TEST')",
+        )
+        .bind(object_id)
+        .bind(Uuid::new_v4().to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("insert dangling lock");
+        let candidates = sandbox_storage_candidates(&mut tx, Some(owner))
+            .await
+            .expect("candidates");
+        assert_eq!(candidates.len(), 1);
+        sqlx::query("SAVEPOINT sandbox_cleanup_rollback")
+            .execute(&mut *tx)
+            .await
+            .expect("savepoint");
+        let (_, moves) = mark_sandbox_storage_purged(&mut tx, &candidates, Utc::now())
+            .await
+            .expect("phase 1");
+        assert_eq!(moves.len(), 1);
+        sqlx::query("ROLLBACK TO SAVEPOINT sandbox_cleanup_rollback")
+            .execute(&mut *tx)
+            .await
+            .expect("rollback cleanup");
+        let status: String =
+            sqlx::query_scalar("SELECT status::text FROM storage_objects WHERE id = $1")
+                .bind(object_id)
+                .fetch_one(&mut *tx)
+                .await
+                .expect("status after rollback");
+        assert_eq!(status, "ACTIVE");
+        let active_locks: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM storage_object_locks
+              WHERE object_id = $1 AND released_at IS NULL",
+        )
+        .bind(object_id)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("locks after rollback");
+        assert_eq!(active_locks, 1);
+        let bytes = store
+            .read_bytes(pg_objstore::BucketTier::Hot, &storage_key)
+            .await
+            .expect("blob remains readable after rollback");
+        assert_eq!(bytes, ciphertext);
+        tx.rollback().await.expect("rollback");
     }
 }

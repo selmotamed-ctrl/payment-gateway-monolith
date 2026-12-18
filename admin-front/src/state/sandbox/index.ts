@@ -24,6 +24,8 @@ export const sandboxMirrorPath = (url: string): string => {
 export const sandboxMirrorAbsolute = (url: string): string => {
     const raw = String(url ?? "");
     if (!sandboxMode.value) return raw;
+    // Already Sandbox-minted/mirrored URLs must never be rewritten twice.
+    if (/\/v1\/admin\/sandbox\/mirror\//.test(raw)) return raw;
     return raw.replace(/\/v1\/admin\//, "/v1/admin/sandbox/mirror/");
 };
 

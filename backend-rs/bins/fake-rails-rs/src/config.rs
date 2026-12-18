@@ -40,7 +40,7 @@ const PLACEHOLDER_MARKERS: &[&str] = &[
     "default",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Config {
     pub node_env: String,
     pub host: String,
@@ -53,14 +53,18 @@ pub struct Config {
     /// Typed namespace for mutable Fake Rails state: `SANDBOX` (default) or `LIVE` (attested
     /// testing-server Live emulator usage).
     pub execution_plane: String,
-    /// `sqlite` (embedded default) or `postgres` (validated + reported; the embedded build
-    /// fails closed at startup if selected until the PG repository is compiled in).
+    /// `sqlite` (embedded development/test store) or `postgres` (dedicated PostgreSQL 18 runtime
+    /// store; required in production). SQLite is refused at the service boundary under
+    /// `NODE_ENV=production`.
     pub store_mode: String,
     /// PostgreSQL connection URL required when `FAKE_RAILS_STORE=postgres`.
     pub database_url: Option<String>,
     /// When true every `/rails/*` and `/providers/*` endpoint requires provider credentials.
     /// Production enforces `true`; non-production defaults to false so legacy HTTP tests pass.
     pub require_provider_auth: bool,
+    /// Explicit rotation overlap override in seconds. `None` uses the manifest's
+    /// `auth.rotation.overlapSeconds`; `Some(0)` disables overlap (deterministic tests).
+    pub provider_rotation_overlap_seconds: Option<i64>,
     /// Deterministic provider credential bootstrap for tests/deployments.
     pub provider_api_key: Option<String>,
     pub provider_api_secret: Option<String>,
@@ -79,11 +83,20 @@ pub struct Config {
     pub portal_account_lockout: u32,
     pub allowed_cidrs: String,
     pub webhook_allowed_hosts: String,
+    /// Optional independent webhook signing secret (AD-06). When unset, the legacy
+    /// seeder-token-derived per-provider secret is used for compatibility with existing seeds.
+    pub webhook_signing_secret: Option<String>,
+    /// Optional PEM private key for RSA_SHA256 webhook signing profiles (EvoPay).
+    pub webhook_rsa_private_key_path: Option<String>,
     pub webhook_timeout_ms: u64,
     pub max_body_bytes: usize,
     pub portal_rate_limit: u32,
     pub portal_rate_window_ms: i64,
     pub timeout_hang_ms: u64,
+    /// Retention window in days for `fake_step_events` (0 disables the sweep).
+    pub step_event_retention_days: i64,
+    /// Retention window in days for finished `fake_webhook_deliveries` (0 disables).
+    pub webhook_delivery_retention_days: i64,
     pub timezone: String,
     /// S-SEC-10: PEM certificate chain for the listener. TLS is disabled when unset.
     pub tls_cert_path: Option<String>,
@@ -93,6 +106,88 @@ pub struct Config {
     pub tls_ca_path: Option<String>,
     /// Round 6 fast-test mode: keep transactions, holds, and webhook dispatch in memory.
     pub in_memory_tx: bool,
+    /// Optional JSON array of additional tester portal users (`FAKE_RAILS_PORTAL_USERS`):
+    /// `[{username, password|passwordHash, role, executionPlane?, merchantScope?}]`.
+    /// Secret-bearing; never printed by `Debug`.
+    pub portal_users: Option<String>,
+}
+
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never print connection URLs, passwords, tokens or signing secrets. Optional secrets
+        // expose presence only (`Some("[REDACTED]")` / `None`).
+        f.debug_struct("Config")
+            .field("node_env", &self.node_env)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("log_level", &self.log_level)
+            .field("enabled", &self.enabled)
+            .field("allow_in_production", &self.allow_in_production)
+            .field("execution_plane", &self.execution_plane)
+            .field("store_mode", &self.store_mode)
+            .field(
+                "database_url",
+                &self.database_url.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("require_provider_auth", &self.require_provider_auth)
+            .field(
+                "provider_rotation_overlap_seconds",
+                &self.provider_rotation_overlap_seconds,
+            )
+            .field(
+                "provider_api_key",
+                &self.provider_api_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "provider_api_secret",
+                &self.provider_api_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("idempotency_ttl_seconds", &self.idempotency_ttl_seconds)
+            .field("public_base_url", &self.public_base_url)
+            .field("data_dir", &self.data_dir)
+            .field("db_path", &self.db_path)
+            .field("core_inbound_base_url", &self.core_inbound_base_url)
+            .field("admin_user", &self.admin_user)
+            .field("admin_password", &"[REDACTED]")
+            .field("jwt_secret", &"[REDACTED]")
+            .field("seeder_token", &"[REDACTED]")
+            .field(
+                "control_token",
+                &self.control_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("trust_proxy", &self.trust_proxy)
+            .field("portal_account_lockout", &self.portal_account_lockout)
+            .field("allowed_cidrs", &self.allowed_cidrs)
+            .field("webhook_allowed_hosts", &self.webhook_allowed_hosts)
+            .field(
+                "webhook_signing_secret",
+                &self.webhook_signing_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "webhook_rsa_private_key_path",
+                &self.webhook_rsa_private_key_path,
+            )
+            .field("webhook_timeout_ms", &self.webhook_timeout_ms)
+            .field("max_body_bytes", &self.max_body_bytes)
+            .field("portal_rate_limit", &self.portal_rate_limit)
+            .field("portal_rate_window_ms", &self.portal_rate_window_ms)
+            .field("timeout_hang_ms", &self.timeout_hang_ms)
+            .field("step_event_retention_days", &self.step_event_retention_days)
+            .field(
+                "webhook_delivery_retention_days",
+                &self.webhook_delivery_retention_days,
+            )
+            .field("timezone", &self.timezone)
+            .field("tls_cert_path", &self.tls_cert_path)
+            .field("tls_key_path", &self.tls_key_path)
+            .field("tls_ca_path", &self.tls_ca_path)
+            .field("in_memory_tx", &self.in_memory_tx)
+            .field(
+                "portal_users",
+                &self.portal_users.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 impl Config {
@@ -153,6 +248,20 @@ impl Config {
             store_mode,
             database_url: env.get_non_empty("FAKE_RAILS_DATABASE_URL"),
             require_provider_auth,
+            provider_rotation_overlap_seconds: env
+                .get_non_empty("FAKE_RAILS_ROTATION_OVERLAP_SECONDS")
+                .map(|raw| {
+                    raw.parse::<i64>()
+                        .map(|value| value.clamp(0, 31_536_000))
+                        .map_err(|_| {
+                            ApiError::new(
+                                500,
+                                "CONFIG_ERROR",
+                                "FAKE_RAILS_ROTATION_OVERLAP_SECONDS must be an integer",
+                            )
+                        })
+                })
+                .transpose()?,
             provider_api_key: env.get_non_empty("FAKE_RAILS_PROVIDER_API_KEY"),
             provider_api_secret: env.get_non_empty("FAKE_RAILS_PROVIDER_API_SECRET"),
             idempotency_ttl_seconds: env
@@ -197,6 +306,9 @@ impl Config {
             webhook_allowed_hosts: env
                 .get_non_empty("FAKE_RAILS_WEBHOOK_ALLOWED_HOSTS")
                 .unwrap_or_default(),
+            webhook_signing_secret: env.get_non_empty("FAKE_RAILS_WEBHOOK_SIGNING_SECRET"),
+            webhook_rsa_private_key_path: env
+                .get_non_empty("FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH"),
             webhook_timeout_ms: env
                 .u64("FAKE_RAILS_WEBHOOK_TIMEOUT_MS", 10_000)
                 .map_err(config_error)?
@@ -216,6 +328,14 @@ impl Config {
                 .u64("FAKE_RAILS_TIMEOUT_HANG_MS", 20_000)
                 .map_err(config_error)?
                 .max(1),
+            step_event_retention_days: env
+                .u64("FAKE_RAILS_STEP_EVENT_RETENTION_DAYS", 30)
+                .map_err(config_error)?
+                .min(3650) as i64,
+            webhook_delivery_retention_days: env
+                .u64("FAKE_RAILS_WEBHOOK_DELIVERY_RETENTION_DAYS", 90)
+                .map_err(config_error)?
+                .min(3650) as i64,
             timezone: env
                 .get_non_empty("FAKE_RAILS_TIMEZONE")
                 .unwrap_or_else(|| "Africa/Tripoli".to_owned()),
@@ -228,6 +348,7 @@ impl Config {
                 || env
                     .bool("FAKE_RAILS_FAST_TEST", false)
                     .map_err(config_error)?,
+            portal_users: env.get_non_empty("FAKE_RAILS_PORTAL_USERS"),
         };
         config.validate()?;
         Ok(config)
@@ -246,6 +367,13 @@ impl Config {
                 500,
                 "CONFIG_ERROR",
                 "FAKE_RAILS_STORE must be sqlite or postgres",
+            ));
+        }
+        if self.node_env == "production" && self.store_mode != "postgres" {
+            return Err(ApiError::new(
+                500,
+                "CONFIG_ERROR",
+                "FAKE_RAILS_STORE must be postgres in production; sqlite is development/test only",
             ));
         }
         if self.store_mode == "postgres" {
@@ -273,6 +401,13 @@ impl Config {
                 500,
                 "FAKE_RAILS_INSECURE_PROVIDER_AUTH",
                 "FAKE_RAILS_REQUIRE_PROVIDER_AUTH must be true in production",
+            ));
+        }
+        if self.node_env == "production" && self.in_memory_tx {
+            return Err(ApiError::new(
+                500,
+                "CONFIG_ERROR",
+                "FAKE_RAILS_IN_MEMORY_TX/FAKE_RAILS_FAST_TEST is not supported in production",
             ));
         }
         if self.node_env == "production" && self.control_token.is_none() {
@@ -383,6 +518,15 @@ impl Config {
                 "the tester username and password must differ",
             ));
         }
+        if let Some(secret) = &self.webhook_signing_secret {
+            if secret.len() < 16 || secret.len() > 512 {
+                return Err(ApiError::new(
+                    500,
+                    "FAKE_RAILS_WEAK_CREDENTIALS",
+                    "FAKE_RAILS_WEBHOOK_SIGNING_SECRET must be 16-512 characters",
+                ));
+            }
+        }
         if let Some(token) = &self.control_token {
             if token.len() < 16 || token.len() > 512 {
                 return Err(ApiError::new(
@@ -437,6 +581,9 @@ impl Config {
                 "FAKE_RAILS_TLS_CA_PATH requires FAKE_RAILS_TLS_CERT_PATH and FAKE_RAILS_TLS_KEY_PATH",
             ));
         }
+        if self.portal_users.is_some() {
+            crate::portal::validate_portal_users_env(self.portal_users.as_deref())?;
+        }
         if let Err(reason) = TrustProxy::parse(&self.trust_proxy) {
             return Err(ApiError::new(
                 500,
@@ -462,6 +609,7 @@ impl Config {
             store_mode: "sqlite".to_owned(),
             database_url: None,
             require_provider_auth: false,
+            provider_rotation_overlap_seconds: Some(0),
             provider_api_key: None,
             provider_api_secret: None,
             idempotency_ttl_seconds: 86_400,
@@ -478,16 +626,21 @@ impl Config {
             portal_account_lockout: 5,
             allowed_cidrs: "127.0.0.1/32,10.0.0.0/8,192.168.0.0/16".to_owned(),
             webhook_allowed_hosts: "receiver.lab.internal, hook.lab.internal:9443".to_owned(),
+            webhook_signing_secret: None,
+            webhook_rsa_private_key_path: None,
             webhook_timeout_ms: 500,
             max_body_bytes: 10 * 1024 * 1024,
             portal_rate_limit: 10,
             portal_rate_window_ms: 15 * 60_000,
             timeout_hang_ms: 40,
+            step_event_retention_days: 30,
+            webhook_delivery_retention_days: 90,
             timezone: "Africa/Tripoli".to_owned(),
             tls_cert_path: None,
             tls_key_path: None,
             tls_ca_path: None,
             in_memory_tx: false,
+            portal_users: None,
         }
     }
 
@@ -569,6 +722,11 @@ mod tests {
     fn production_is_mandatory_sandbox_infrastructure_not_an_opt_in_flag() {
         let mut config = Config::test_config("/tmp/x.sqlite");
         config.node_env = "production".to_owned();
+        // Production refuses the embedded SQLite store even before credential checks.
+        let error = config.validate().expect_err("sqlite refused in production");
+        assert_eq!(error.code, "CONFIG_ERROR");
+        config.store_mode = "postgres".to_owned();
+        config.database_url = Some("postgresql://postgres@127.0.0.1/fake_rails".to_owned());
         // Production now requires control token and provider auth, not allow_in_production.
         let error = config.validate().expect_err("must require hardening");
         assert_eq!(error.code, "FAKE_RAILS_INSECURE_PROVIDER_AUTH");
@@ -584,6 +742,68 @@ mod tests {
             config.validate().expect_err("weak").code,
             "FAKE_RAILS_WEAK_CREDENTIALS"
         );
+    }
+
+    #[test]
+    fn production_refuses_sqlite_and_any_non_postgres_store_while_dev_and_test_allow_sqlite() {
+        let mut config = Config::test_config("/tmp/x.sqlite");
+        config.node_env = "production".to_owned();
+        config.require_provider_auth = true;
+        config.control_token = Some("control-secret-Rk7Qm2Xv9Lp4Zn8Bc3Wd".to_owned());
+        assert_eq!(config.validate().expect_err("sqlite").code, "CONFIG_ERROR");
+        config.store_mode = "sqlite-memory".to_owned();
+        assert_eq!(
+            config.validate().expect_err("non-postgres").code,
+            "CONFIG_ERROR"
+        );
+        config.store_mode = "postgres".to_owned();
+        config.database_url = Some("postgresql://localhost/fake".to_owned());
+        assert!(config.validate().is_ok());
+        for env in ["development", "test"] {
+            let mut config = Config::test_config("/tmp/x.sqlite");
+            config.node_env = env.to_owned();
+            config.store_mode = "sqlite".to_owned();
+            assert!(
+                config.validate().is_ok(),
+                "sqlite must remain allowed in {env}"
+            );
+        }
+    }
+
+    #[test]
+    fn debug_output_redacts_all_secret_fields_and_keeps_non_secrets_visible() {
+        let mut config = Config::test_config("/tmp/x.sqlite");
+        config.database_url = Some("postgresql://user:db-secret-Pq7Lm4Tz8Rv3@db/fake".to_owned());
+        config.provider_api_key = Some("provider-key-M9x2Qp7Lm4Tz".to_owned());
+        config.provider_api_secret = Some("Pq7Lm4Tz8Rv3Nx6Kd2Ws-secret".to_owned());
+        config.control_token = Some("control-secret-Rk7Qm2Xv9Lp4Zn8Bc3Wd".to_owned());
+        config.webhook_signing_secret = Some("webhook-signing-secret-1234567890".to_owned());
+        config.portal_users = Some(
+            "[{\"username\":\"portal-admin\",\"password\":\"portal-secret-value-Xy7Q\",\"role\":\"FAKE_RAILS_ADMIN\"}]"
+                .to_owned(),
+        );
+        let rendered = format!("{config:?}");
+        for secret in [
+            config.admin_password.as_str(),
+            config.jwt_secret.as_str(),
+            config.seeder_token.as_str(),
+            config.database_url.as_deref().unwrap_or_default(),
+            config.provider_api_key.as_deref().unwrap_or_default(),
+            config.provider_api_secret.as_deref().unwrap_or_default(),
+            config.control_token.as_deref().unwrap_or_default(),
+            config.webhook_signing_secret.as_deref().unwrap_or_default(),
+            "portal-secret-value-Xy7Q",
+        ] {
+            assert!(!secret.is_empty());
+            assert!(
+                !rendered.contains(secret),
+                "Debug output leaked a secret value: {rendered}"
+            );
+        }
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(rendered.contains("tester_admin"));
+        assert!(rendered.contains("sqlite"));
+        assert!(rendered.contains("127.0.0.1"));
     }
 
     #[test]
@@ -610,22 +830,45 @@ mod tests {
                 "control-secret-Rk7Qm2Xv9Lp4Zn8Bc3Wd",
             )
             .with_value("FAKE_RAILS_EXECUTION_PLANE", "live")
-            .with_value("FAKE_RAILS_STORE", "sqlite")
+            .with_value("FAKE_RAILS_STORE", "postgres")
+            .with_value(
+                "FAKE_RAILS_DATABASE_URL",
+                "postgresql://postgres@127.0.0.1/fake_rails",
+            )
             .with_value("FAKE_RAILS_PROVIDER_API_KEY", "frk_env_test")
             .with_value("FAKE_RAILS_PROVIDER_API_SECRET", "Pq7Lm4Tz8Rv3Nx6Kd2Ws");
         let config = Config::from_env(&env).expect("production config without allow flag");
         assert_eq!(config.node_env, "production");
         assert!(!config.allow_in_production);
         assert_eq!(config.execution_plane, "LIVE");
-        assert_eq!(config.store_mode, "sqlite");
+        assert_eq!(config.store_mode, "postgres");
         assert!(
             config.require_provider_auth,
             "production defaults provider auth to required"
         );
         assert_eq!(config.provider_api_key.as_deref(), Some("frk_env_test"));
+        // Production refuses SQLite explicitly at the service boundary.
+        let sqlite = base()
+            .with_value("NODE_ENV", "production")
+            .with_value(
+                "FAKE_RAILS_CONTROL_TOKEN",
+                "control-secret-Rk7Qm2Xv9Lp4Zn8Bc3Wd",
+            )
+            .with_value("FAKE_RAILS_STORE", "sqlite");
+        assert_eq!(
+            Config::from_env(&sqlite)
+                .expect_err("sqlite refused in production")
+                .code,
+            "CONFIG_ERROR"
+        );
         // Production refuses a false provider auth setting and a missing control token.
         let missing_control = base()
             .with_value("NODE_ENV", "production")
+            .with_value("FAKE_RAILS_STORE", "postgres")
+            .with_value(
+                "FAKE_RAILS_DATABASE_URL",
+                "postgresql://postgres@127.0.0.1/fake_rails",
+            )
             .with_value("FAKE_RAILS_EXECUTION_PLANE", "SANDBOX");
         assert_eq!(
             Config::from_env(&missing_control)
@@ -639,16 +882,32 @@ mod tests {
                 "FAKE_RAILS_CONTROL_TOKEN",
                 "control-secret-Rk7Qm2Xv9Lp4Zn8Bc3Wd",
             )
+            .with_value("FAKE_RAILS_STORE", "postgres")
+            .with_value(
+                "FAKE_RAILS_DATABASE_URL",
+                "postgresql://postgres@127.0.0.1/fake_rails",
+            )
             .with_value("FAKE_RAILS_REQUIRE_PROVIDER_AUTH", "false");
         assert_eq!(
             Config::from_env(&insecure).expect_err("provider auth").code,
             "FAKE_RAILS_INSECURE_PROVIDER_AUTH"
         );
-        // Development defaults to legacy-compatible false unless explicitly enabled.
+        // Development defaults to legacy-compatible false unless explicitly enabled and keeps SQLite.
         let dev = base().with_value("NODE_ENV", "development");
         let config = Config::from_env(&dev).expect("dev config");
         assert!(!config.require_provider_auth);
         assert_eq!(config.execution_plane, "SANDBOX");
+        assert_eq!(config.store_mode, "sqlite");
+        // Malformed FAKE_RAILS_PORTAL_USERS fails config loading before startup.
+        let bad_users = base()
+            .with_value("NODE_ENV", "test")
+            .with_value("FAKE_RAILS_PORTAL_USERS", "not-json");
+        assert_eq!(
+            Config::from_env(&bad_users)
+                .expect_err("portal users config")
+                .code,
+            "CONFIG_ERROR"
+        );
     }
 
     #[test]

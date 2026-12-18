@@ -2520,7 +2520,18 @@ fn post_sandbox_sync<'a>(
                         .collect()
                 })
                 .unwrap_or_default();
-            let req_refs: Vec<&str> = requested.iter().map(String::as_str).collect();
+            if requested.iter().any(|table| table == "gateways") {
+                return Err(ApiError::new(
+                    400,
+                    "SANDBOX_SYNC_SEMANTIC_EXCLUDED",
+                    "gateways are immutable provider classification data and are never raw-copied from Live; Sandbox providers are provisioned by `core-rs seed sandbox-providers`",
+                ));
+            }
+            let req_refs: Vec<&str> = requested
+                .iter()
+                .map(String::as_str)
+                .filter(|table| *table != "gateways")
+                .collect();
             let plan = plan_sandbox_sync(&req_refs, dry_run);
 
             if !plan.rejected_tables.is_empty() {
@@ -2609,12 +2620,6 @@ fn post_sandbox_sync<'a>(
                         .fetch_one(&state.pools.main)
                         .await
                         .unwrap_or(0),
-                        "gateways" => {
-                            sqlx::query_scalar("SELECT count(*)::bigint FROM \"gateways\"")
-                                .fetch_one(&state.pools.main)
-                                .await
-                                .unwrap_or(0)
-                        }
                         _ => 0,
                     };
                     synced_counts.insert(table.to_owned(), Value::from(count));
@@ -2660,6 +2665,7 @@ fn post_sandbox_sync<'a>(
                 "dryRun": dry_run,
                 "plan": plan,
                 "rowCounts": summary["rowCounts"],
+                "note": "provider gateways are excluded from raw sync (use `pgctl sandbox sync --execute` on the Sandbox database for audited semantic reference copies)",
             }))
         }
         .await;

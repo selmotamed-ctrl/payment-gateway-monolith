@@ -16,7 +16,10 @@
 #![forbid(unsafe_code)]
 
 use pg_domain_auth::Principal;
-use pg_objstore::{decrypt_pgos1, BucketTier, KekKeyring, ObjectCryptoMetadata, StorageNamespace};
+use pg_objstore::{
+    decrypt_pgos1, plane::ExecutionPlane, BucketTier, KekKeyring, ObjectCryptoMetadata,
+    StorageNamespace,
+};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -26,7 +29,8 @@ use pg_http::ApiError;
 const STORAGE_OBJECT_PROJECTION: &str = "id, bucket::text AS bucket, namespace::text AS namespace, \
     storage_key, status::text AS status, sha256_hex, byte_size, chunk_size_bytes, chunk_count, \
     detected_mime_type, original_filename, kek_key_version, wrapped_dek, dek_nonce, \
-    stream_nonce_prefix, owner_merchant_id, required_authority, confidentiality_tier, gc_claim_token";
+    stream_nonce_prefix, owner_merchant_id, required_authority, confidentiality_tier, gc_claim_token, \
+    execution_plane";
 
 /// The decrypted bytes and the metadata a content route renders into headers.
 pub(crate) struct StoredObject {
@@ -57,6 +61,7 @@ struct StorageObjectRow {
     required_authority: String,
     confidentiality_tier: String,
     gc_claim_token: Option<Uuid>,
+    execution_plane: String,
 }
 
 impl StorageObjectRow {
@@ -81,6 +86,7 @@ impl StorageObjectRow {
             required_authority: get(row, "required_authority")?,
             confidentiality_tier: get(row, "confidentiality_tier")?,
             gc_claim_token: opt_get(row, "gc_claim_token")?,
+            execution_plane: get(row, "execution_plane")?,
         })
     }
 }
@@ -115,15 +121,18 @@ pub(crate) async fn read_authorized(
     ip_address: Option<&str>,
     request_id: Option<&str>,
 ) -> Result<StoredObject, ApiError> {
+    let plane = ExecutionPlane::from_env();
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {STORAGE_OBJECT_PROJECTION}, (SELECT count(*) FROM storage_object_locks l \
           WHERE l.object_id = storage_objects.id AND l.released_at IS NULL \
-            AND l.holder_type = $2 AND l.holder_id = $3) AS matching_locks \
-         FROM storage_objects WHERE id = $1"
+            AND l.holder_type = $2 AND l.holder_id = $3 \
+            AND l.execution_plane = $4) AS matching_locks \
+         FROM storage_objects WHERE id = $1 AND execution_plane = $4"
     )))
     .bind(object_id)
     .bind(holder_type)
     .bind(holder_id)
+    .bind(plane.as_str())
     .fetch_optional(pool)
     .await
     .map_err(super::support::database_error)?
@@ -140,6 +149,7 @@ pub(crate) async fn read_authorized(
         .map(|principal| principal.authorities.clone())
         .unwrap_or_default();
 
+    let object_plane = object.execution_plane.clone();
     let deny = |action: &'static str, status: u16, code: &'static str, message: String| {
         let pool = pool.clone();
         let actor_id = actor_id(principal);
@@ -147,10 +157,12 @@ pub(crate) async fn read_authorized(
         let holder_id = holder_id.to_owned();
         let ip = ip_address.map(str::to_owned);
         let request = request_id.map(str::to_owned);
+        let object_plane = object_plane.clone();
         async move {
             let _ = write_access_log(
                 &pool,
                 object_id,
+                &object_plane,
                 "ADMIN",
                 &actor_id,
                 action,
@@ -271,6 +283,7 @@ pub(crate) async fn read_authorized(
     let _ = write_access_log(
         pool,
         object.id,
+        &object_plane,
         "ADMIN",
         &actor_id(principal),
         "READ_AUTHORIZED",
@@ -306,6 +319,7 @@ fn actor_id(principal: Option<&Principal>) -> String {
 async fn write_access_log(
     pool: &PgPool,
     object_id: Uuid,
+    execution_plane: &str,
     actor_type: &str,
     actor_id: &str,
     action: &str,
@@ -319,10 +333,11 @@ async fn write_access_log(
 ) -> Result<(), ApiError> {
     sqlx::query(
         "INSERT INTO storage_object_access_logs \
-         (object_id, actor_type, actor_id, action, allowed, denial_reason, holder_type, holder_id, ip_address, request_id, bytes_served) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+         (object_id, execution_plane, actor_type, actor_id, action, allowed, denial_reason, holder_type, holder_id, ip_address, request_id, bytes_served) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     )
     .bind(object_id)
+    .bind(execution_plane)
     .bind(actor_type)
     .bind(actor_id)
     .bind(action)
@@ -340,6 +355,14 @@ async fn write_access_log(
 }
 
 async fn read_blob_bytes(object: &StorageObjectRow) -> Result<Vec<u8>, String> {
+    let current_plane = ExecutionPlane::from_env();
+    if object.execution_plane != current_plane.as_str() {
+        return Err(format!(
+            "STORAGE_PLANE_MISMATCH: object belongs to {} but this process is {}",
+            object.execution_plane,
+            current_plane.as_str()
+        ));
+    }
     let bucket = BucketTier::parse(&object.bucket)
         .ok_or_else(|| format!("invalid bucket {}", object.bucket))?;
     // One selection for every request path (`createBlobStore`): the shared vault over mTLS, the

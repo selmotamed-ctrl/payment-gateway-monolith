@@ -314,17 +314,29 @@ pub async fn route(state: &AppState, request: &IncomingRequest) -> Result<AppRes
         let rail_path = parts
             .next()
             .map_or_else(|| "/".to_owned(), |value| format!("/{value}"));
+        validate_provider_json_body(request)?;
+        provider_preauth(state, request, &gateway, &rail_path)?;
         let plane =
             crate::plane::resolve_provider_plane(state, &request.headers, &request.json_body())?;
-        let scope = format!("provider:{}", gateway.to_ascii_lowercase());
-        let endpoint = format!("{} {}", request.method, request.path);
+        let canonical = crate::provider_auth::canonical_provider_code(&gateway);
+        let merchant = request
+            .header("x-pg-merchant-id")
+            .or_else(|| request.header("x-merchant-id"))
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let scope = merchant.map_or_else(
+            || format!("provider:{canonical}"),
+            |merchant| format!("provider:{canonical}:merchant:{merchant}"),
+        );
+        let endpoint = format!("{} {}", request.method, rail_path);
         return with_idempotency(
             state,
             request,
             &scope,
             &endpoint,
+            rail_path.as_str(),
             &plane,
-            route_rails_request(state, request, &gateway, rail_path),
+            route_rails_request(state, request, &gateway, rail_path.clone()),
         )
         .await;
     }
@@ -342,17 +354,29 @@ pub async fn route(state: &AppState, request: &IncomingRequest) -> Result<AppRes
             format!("/{tail}")
         };
         state.observe_rail_request();
+        validate_provider_json_body(request)?;
+        provider_preauth(state, request, &provider, &rail_path)?;
         let plane =
             crate::plane::resolve_provider_plane(state, &request.headers, &request.json_body())?;
-        let scope = format!("provider:{}", provider.to_ascii_lowercase());
-        let endpoint = format!("{} {}", request.method, request.path);
+        let canonical = crate::provider_auth::canonical_provider_code(&provider);
+        let merchant = request
+            .header("x-pg-merchant-id")
+            .or_else(|| request.header("x-merchant-id"))
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let scope = merchant.map_or_else(
+            || format!("provider:{canonical}"),
+            |merchant| format!("provider:{canonical}:merchant:{merchant}"),
+        );
+        let endpoint = format!("{} {}", request.method, rail_path);
         return with_idempotency(
             state,
             request,
             &scope,
             &endpoint,
+            rail_path.as_str(),
             &plane,
-            route_rails_request(state, request, &provider, rail_path),
+            route_rails_request(state, request, &provider, rail_path.clone()),
         )
         .await;
     }
@@ -374,6 +398,7 @@ pub async fn route(state: &AppState, request: &IncomingRequest) -> Result<AppRes
             request,
             "portal",
             &endpoint,
+            request.path.as_str(),
             &plane,
             crate::portal::handle_portal(state, &scoped),
         )
@@ -397,6 +422,7 @@ pub async fn route(state: &AppState, request: &IncomingRequest) -> Result<AppRes
             request,
             "control",
             &endpoint,
+            request.path.as_str(),
             &plane,
             crate::portal::handle_control(state, &scoped),
         )
@@ -436,7 +462,8 @@ fn readiness_response(state: &AppState) -> Result<AppResponse, ApiError> {
         "idempotencyPurge": "opportunistic",
         "stepEventRetention": "bounded_body_200k",
     });
-    let ready = schema_version == crate::migrations::LATEST_SQLITE_VERSION
+    let latest_schema_version = crate::migrations::latest_schema_version(&state.config.store_mode);
+    let ready = schema_version == latest_schema_version
         && webhooks_queued >= 0
         && idempotency_in_progress >= 0;
     let body = json!({
@@ -448,8 +475,8 @@ fn readiness_response(state: &AppState) -> Result<AppResponse, ApiError> {
         "store": crate::migrations::readiness_store_json(&state.config.store_mode, schema_version),
         "storeMode": state.config.store_mode,
         "schemaVersion": schema_version,
-        "latestSchemaVersion": crate::migrations::LATEST_SQLITE_VERSION,
-        "catalog": crate::migrations::support_report(),
+        "latestSchemaVersion": latest_schema_version,
+        "catalog": crate::migrations::support_report(&state.config.store_mode),
         "loops": loops,
         "queues": {
             "webhooksQueued": webhooks_queued,
@@ -469,12 +496,66 @@ fn readiness_response(state: &AppState) -> Result<AppResponse, ApiError> {
     Ok(AppResponse::json(if ready { 200 } else { 503 }, body))
 }
 
+fn validate_provider_json_body(request: &IncomingRequest) -> Result<(), ApiError> {
+    if request.body.is_empty() {
+        return Ok(());
+    }
+    let content_type = request
+        .content_type()
+        .unwrap_or("application/json")
+        .to_ascii_lowercase();
+    if content_type.contains("application/json") || content_type.contains("+json") {
+        serde_json::from_slice::<serde_json::Value>(&request.body)
+            .map_err(|_| ApiError::new(400, "INVALID_REQUEST", "Malformed JSON request body"))?;
+    }
+    Ok(())
+}
+
+/// Authenticates provider requests before an idempotency claim is taken, so an unauthorised
+/// request can never create/block an Idempotency-Key row or reveal a cached replay.
+fn provider_preauth(
+    state: &AppState,
+    request: &IncomingRequest,
+    gateway: &str,
+    rail_path: &str,
+) -> Result<(), ApiError> {
+    // Pre-auth only exists to reject an unauthorised request before `with_idempotency` takes a
+    // key row. Without a mutation idempotency key no claim is taken, and `handle_rails`
+    // authenticates before any database work, so skip the duplicate lookup on the hot path.
+    let mutation = matches!(request.method.as_str(), "POST" | "PATCH" | "PUT" | "DELETE");
+    let has_key = request
+        .header(crate::idempotency::HEADER)
+        .is_some_and(|value| !value.trim().is_empty());
+    if !mutation || !has_key {
+        return Ok(());
+    }
+    if crate::chaos::resolve_rail(gateway).is_none() {
+        return Ok(());
+    }
+    if crate::rails::route_is_public(gateway, &request.method, rail_path) {
+        return Ok(());
+    }
+    let body = request.json_body();
+    let plane = crate::plane::resolve_provider_plane(state, &request.headers, &body)?;
+    let auth_ctx = crate::provider_auth::ProviderAuthRequest {
+        headers: &request.headers,
+        method: &request.method,
+        path: rail_path,
+        query: &request.query,
+        body: &body,
+        raw_body: &request.raw_text(),
+    };
+    crate::provider_auth::authenticate_provider_request_http(state, gateway, &plane, &auth_ctx)?;
+    Ok(())
+}
+
 async fn route_rails_request(
     state: &AppState,
     request: &IncomingRequest,
     gateway: &str,
     rail_path: String,
 ) -> Result<AppResponse, ApiError> {
+    validate_provider_json_body(request)?;
     let rail_request = crate::rails::RailRequest {
         gateway_code: gateway.to_owned(),
         method: request.method.clone(),
@@ -488,10 +569,14 @@ async fn route_rails_request(
     if response.abort {
         return Ok(AppResponse::abort());
     }
-    let mut result = response.raw.map_or_else(
-        || AppResponse::json(response.status, response.body),
-        |(content_type, body)| AppResponse::text(response.status, &content_type, body),
-    );
+    let mut result = if let Some((content_type, bytes)) = response.raw_bytes.clone() {
+        AppResponse::bytes(response.status, &content_type, bytes)
+    } else {
+        response.raw.clone().map_or_else(
+            || AppResponse::json(response.status, response.body.clone()),
+            |(content_type, body)| AppResponse::text(response.status, &content_type, body),
+        )
+    };
     for (name, value) in response.headers {
         result.headers.push((name, value));
     }
@@ -538,6 +623,7 @@ async fn with_idempotency<F>(
     request: &IncomingRequest,
     scope: &str,
     endpoint: &str,
+    fingerprint_path: &str,
     execution_plane: &str,
     future: F,
 ) -> Result<AppResponse, ApiError>
@@ -551,10 +637,11 @@ where
     let Some(key) = key.filter(|key| !key.trim().is_empty() && mutation) else {
         return future.await;
     };
-    let fingerprint = crate::idempotency::request_fingerprint(
+    let fingerprint = crate::idempotency::request_fingerprint_with_content_type(
         &request.method,
-        &request.path,
+        fingerprint_path,
         &request.query,
+        request.content_type(),
         &request.body,
     );
     match crate::idempotency::begin_claim(
@@ -566,12 +653,20 @@ where
         &fingerprint,
         state.config.idempotency_ttl_seconds,
     )? {
-        crate::idempotency::BeginOutcome::Replay(snapshot) => Ok(response_from_snapshot(snapshot)),
+        crate::idempotency::BeginOutcome::Replay(snapshot) => {
+            let mut response = response_from_snapshot(snapshot);
+            response
+                .headers
+                .push(("idempotent-replayed".to_owned(), "true".to_owned()));
+            Ok(response)
+        }
         crate::idempotency::BeginOutcome::Claimed(claim_id) => {
             let result = future.await;
             match result {
                 Ok(response) => {
-                    if response.status < 500 && !response.is_abort() {
+                    // Cache only successful terminal responses; errors are released so a
+                    // corrected retry can execute with the same key.
+                    if (200..300).contains(&response.status) && !response.is_abort() {
                         let snapshot = snapshot_from_response(&response);
                         if let Err(error) =
                             crate::idempotency::complete_claim(&state.db, &claim_id, &snapshot)

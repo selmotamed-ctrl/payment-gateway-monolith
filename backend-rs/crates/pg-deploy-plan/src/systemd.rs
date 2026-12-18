@@ -109,6 +109,12 @@ pub fn credentials_for(service_name: &str) -> Vec<Credential> {
         push("FAKE_RAILS_ADMIN_PASSWORD", "fake_rails_admin_password");
         push("FAKE_RAILS_JWT_SECRET", "fake_rails_jwt_secret");
         push("FAKE_RAILS_SEEDER_TOKEN", "fake_rails_seeder_token");
+        // Persistent PKCS#8 RSA-2048 webhook signing key. The unit exports the runtime path
+        // variable into `%d/` so no key material ever lands in `config.env`.
+        push(
+            crate::fake_rails_webhook_key_credential_id(),
+            crate::fake_rails_webhook_key_file(),
+        );
     } else if service_name.starts_with("pg-backup-daemon") {
         push("tls-ca", "internal-ca.crt");
         push("tls-server-cert", "backup-daemon.crt");
@@ -116,11 +122,12 @@ pub fn credentials_for(service_name: &str) -> Vec<Credential> {
         push("tls-crl", "crl.pem");
         push("backup-key", "backup_encryption_key");
     } else if service_name.starts_with("pg-object-storage-daemon") {
+        // The vault daemon only stores/streams ciphertext; it never decrypts, so it receives no
+        // KEK keyring. Per-plane keyrings go to the matching core and the backup daemon.
         push("tls-ca", "internal-ca.crt");
         push("tls-server-cert", "object-storage-daemon.crt");
         push("tls-server-key", "object-storage-daemon.key");
         push("tls-crl", "crl.pem");
-        push("kek", "object_storage_kek_keyring");
     }
     credentials
 }
@@ -649,6 +656,26 @@ fn credential_environment_lines(service_name: &str, credentials: &[Credential]) 
             lines.push_str("Environment=REDIS_CLIENT_CERT_PATH=%d/redis-client-cert\n");
             lines.push_str("Environment=REDIS_CLIENT_KEY_PATH=%d/redis-client-key\n");
         }
+        // Per-plane KEK keyrings: the Live core receives only the LIVE file and the Sandbox core
+        // only the SANDBOX file. The plane-specific variable is authoritative; the legacy
+        // `OBJECT_STORAGE_KEK_KEYRING` path is pointed at the same plane file so direct route
+        // readers still work while `KekKeyring` enforces the explicit per-plane keyring.
+        if has("object_storage_live_kek_keyring") {
+            lines.push_str(
+                "Environment=OBJECT_STORAGE_LIVE_KEK_KEYRING_PATH=%d/object_storage_live_kek_keyring\n",
+            );
+            lines.push_str(
+                "Environment=OBJECT_STORAGE_KEK_KEYRING_PATH=%d/object_storage_live_kek_keyring\n",
+            );
+        }
+        if has("object_storage_sandbox_kek_keyring") {
+            lines.push_str(
+                "Environment=OBJECT_STORAGE_SANDBOX_KEK_KEYRING_PATH=%d/object_storage_sandbox_kek_keyring\n",
+            );
+            lines.push_str(
+                "Environment=OBJECT_STORAGE_KEK_KEYRING_PATH=%d/object_storage_sandbox_kek_keyring\n",
+            );
+        }
         if has("object_storage_kek_keyring") {
             lines.push_str(
                 "Environment=OBJECT_STORAGE_KEK_KEYRING_PATH=%d/object_storage_kek_keyring\n",
@@ -714,6 +741,27 @@ fn credential_environment_lines(service_name: &str, credentials: &[Credential]) 
         }
         if has("FAKE_RAILS_SEEDER_TOKEN") {
             lines.push_str("Environment=FAKE_RAILS_SEEDER_TOKEN_PATH=%d/FAKE_RAILS_SEEDER_TOKEN\n");
+        }
+        if has(crate::fake_rails_webhook_key_credential_id()) {
+            lines.push_str(&format!(
+                "Environment={}=%d/{}\n",
+                crate::fake_rails_webhook_key_path_env(),
+                crate::fake_rails_webhook_key_credential_id(),
+            ));
+        }
+        // The Fake Rails PostgreSQL store uses sqlx with the same libpq-style TLS defaults as
+        // the core: the CA/leaf come from LoadCredential and are pointed at `%d/`.
+        if has("db-ca") {
+            lines.push_str("Environment=PGSSLROOTCERT=%d/db-ca\n");
+        }
+        if has("db-client-cert") {
+            lines.push_str("Environment=PGSSLCERT=%d/db-client-cert\n");
+        }
+        if has("db-client-key") {
+            lines.push_str("Environment=PGSSLKEY=%d/db-client-key\n");
+        }
+        if has("FAKE_RAILS_DATABASE_URL") {
+            lines.push_str("Environment=FAKE_RAILS_DATABASE_URL_PATH=%d/FAKE_RAILS_DATABASE_URL\n");
         }
     }
     lines
@@ -912,6 +960,39 @@ mod tests {
     }
 
     #[test]
+    fn core_units_export_only_their_plane_kek_keyring_credential() {
+        let mut live_credentials = credentials_for("pg-core-back");
+        live_credentials.push(Credential::new(
+            "object_storage_live_kek_keyring",
+            "pg-core-back",
+            "object_storage_live_kek_keyring",
+        ));
+        let live = credential_environment_lines("pg-core-back", &live_credentials);
+        assert!(live.contains(
+            "Environment=OBJECT_STORAGE_LIVE_KEK_KEYRING_PATH=%d/object_storage_live_kek_keyring"
+        ));
+        assert!(live.contains(
+            "Environment=OBJECT_STORAGE_KEK_KEYRING_PATH=%d/object_storage_live_kek_keyring"
+        ));
+        assert!(!live.contains("SANDBOX_KEK_KEYRING"));
+
+        let mut sandbox_credentials = credentials_for("pg-core-sandbox");
+        sandbox_credentials.push(Credential::new(
+            "object_storage_sandbox_kek_keyring",
+            "pg-core-sandbox",
+            "object_storage_sandbox_kek_keyring",
+        ));
+        let sandbox = credential_environment_lines("pg-core-sandbox", &sandbox_credentials);
+        assert!(sandbox.contains(
+            "Environment=OBJECT_STORAGE_SANDBOX_KEK_KEYRING_PATH=%d/object_storage_sandbox_kek_keyring"
+        ));
+        assert!(sandbox.contains(
+            "Environment=OBJECT_STORAGE_KEK_KEYRING_PATH=%d/object_storage_sandbox_kek_keyring"
+        ));
+        assert!(!sandbox.contains("LIVE_KEK_KEYRING"));
+    }
+
+    #[test]
     fn core_redis_mtls_paths_point_at_load_credential_files() {
         let mut credentials = credentials_for("pg-core-back");
         credentials.push(Credential::new(
@@ -967,8 +1048,22 @@ mod tests {
             ids.iter().any(|id| id == "FAKE_RAILS_SEEDER_TOKEN"),
             "{ids:?}"
         );
+        assert!(
+            ids.iter()
+                .any(|id| id == "FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY"),
+            "{ids:?}"
+        );
         assert!(!ids.iter().any(|id| id == "jwt-secret"), "{ids:?}");
         assert!(!ids.iter().any(|id| id == "seeder-token"), "{ids:?}");
+
+        let credentials = credentials_for("pg-fake-rails-back");
+        let env_lines = credential_environment_lines("pg-fake-rails-back", &credentials);
+        assert!(
+            env_lines.contains(
+                "Environment=FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH=%d/FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY"
+            ),
+            "{env_lines}"
+        );
     }
 
     #[test]
@@ -1154,13 +1249,7 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            vec![
-                "tls-ca",
-                "tls-server-cert",
-                "tls-server-key",
-                "tls-crl",
-                "kek"
-            ]
+            vec!["tls-ca", "tls-server-cert", "tls-server-key", "tls-crl"]
         );
         assert_eq!(
             credentials[0].path,
@@ -1174,7 +1263,6 @@ mod tests {
         assert!(unit.contains(
             "LoadCredential=tls-ca:/etc/pg/credentials/pg-object-storage-daemon/internal-ca.crt"
         ));
-        assert!(unit.contains("LoadCredential=kek:"));
         assert!(
             unit.contains("stateful service; pgctl restarts it in place"),
             "{unit}"

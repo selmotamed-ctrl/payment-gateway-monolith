@@ -890,6 +890,32 @@ impl Default for Edges {
     }
 }
 
+/// Persistence backend of the Fake Rails emulator.
+///
+/// Deployed environments and local launchers use the dedicated PostgreSQL 18 database
+/// (`postgres`, mandatory in production). The embedded SQLite store is retained only for
+/// single-process unit tests and explicit non-deployed development runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FakeRailsStoreMode {
+    /// Dedicated PostgreSQL 18 database (`FAKE_RAILS_STORE=postgres`).
+    #[default]
+    Postgres,
+    /// Embedded single-process SQLite file (`FAKE_RAILS_STORE=sqlite`); refused in production.
+    Sqlite,
+}
+
+impl FakeRailsStoreMode {
+    /// Environment value spelling (`postgres` | `sqlite`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Postgres => "postgres",
+            Self::Sqlite => "sqlite",
+        }
+    }
+}
+
 /// `[services.fake-rails]`: the Fake Payment Rails emulator (mandatory infrastructure).
 ///
 /// Since v39/Fake Rails redesign the emulator runs in every deployment including production; the
@@ -948,6 +974,42 @@ pub struct FakeRailsService {
     pub ssh_user: String,
     /// Legacy single-host LAN address (`FAKE_RAILS_PRIVATE_IP`).
     pub private_ip: Option<String>,
+    /// Persistence backend (`FAKE_RAILS_STORE`): dedicated PostgreSQL in deploys, SQLite only
+    /// for explicit non-deployed development/tests. Production refuses `sqlite`.
+    pub store_mode: FakeRailsStoreMode,
+    /// Dedicated Fake Rails database name (`FAKE_RAILS_DB_NAME`, default `payment_gateway_fake_rails`).
+    pub database_name: String,
+    /// Dedicated Fake Rails owner/login role (`FAKE_RAILS_DB_USER`, default `gw_fake_rails`).
+    pub database_user: String,
+    /// Reference to the Fake Rails database password (`secret:<name>`).
+    pub database_password: Option<String>,
+    /// Optional explicit PostgreSQL host for the Fake Rails database (default: the primary
+    /// PostgreSQL host / `database.host`). The database is separate from Live and Sandbox.
+    pub database_host: Option<String>,
+    /// Optional explicit PostgreSQL port for the Fake Rails database (default: `database.port`).
+    pub database_port: Option<u16>,
+    /// Maximum pooled database connections of the Fake Rails service (`FAKE_RAILS_DB_POOL_SIZE`).
+    pub database_pool_size: u16,
+    /// Optional explicit DSN reference (`FAKE_RAILS_DATABASE_URL`, `secret:<name>`); overrides
+    /// the composed host/port/user/password/name URL.
+    pub database_url: Option<String>,
+    /// Require provider authentication on Fake Rails APIs (`FAKE_RAILS_REQUIRE_PROVIDER_AUTH`).
+    /// Mandatory in every deployed environment; validation rejects `false`.
+    pub require_provider_auth: bool,
+    /// Reference to the bootstrap provider API key (`FAKE_RAILS_PROVIDER_API_KEY`).
+    pub provider_api_key: Option<String>,
+    /// Reference to the bootstrap provider API secret (`FAKE_RAILS_PROVIDER_API_SECRET`).
+    pub provider_api_secret: Option<String>,
+    /// Reference to the persistent PKCS#8 RSA-2048 webhook signing key
+    /// (`FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY`), delivered to Fake Rails as a `LoadCredential`
+    /// PEM file and exported through `FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH`. Required in
+    /// production; auto-generated in non-production when `AUTO_GENERATE_MISSING_SECRETS=true`.
+    pub webhook_rsa_private_key: Option<String>,
+    /// Optional custom TLS certificate path for the tester/provider vhost
+    /// (`FAKE_RAILS_SSL_CERT_PATH`). Empty uses the PKI-issued `fake-rails{,-server}` material.
+    pub ssl_cert_path: Option<String>,
+    /// Optional custom TLS key path (`FAKE_RAILS_SSL_KEY_PATH`); must pair with `ssl_cert_path`.
+    pub ssl_key_path: Option<String>,
 }
 
 impl Default for FakeRailsService {
@@ -980,6 +1042,20 @@ impl Default for FakeRailsService {
             ssh_port: 22,
             ssh_user: "ubuntu".to_owned(),
             private_ip: None,
+            store_mode: FakeRailsStoreMode::Postgres,
+            database_name: "payment_gateway_fake_rails".to_owned(),
+            database_user: "gw_fake_rails".to_owned(),
+            database_password: None,
+            database_host: None,
+            database_port: None,
+            database_pool_size: 16,
+            database_url: None,
+            require_provider_auth: true,
+            provider_api_key: None,
+            provider_api_secret: None,
+            webhook_rsa_private_key: None,
+            ssl_cert_path: None,
+            ssl_key_path: None,
         }
     }
 }
@@ -1479,7 +1555,13 @@ pub struct ObjectStorage {
     pub bind: String,
     /// Vault root; must stay under `/var/lib/pg-object-storage/` (TS `objectStorageDir`).
     pub root: String,
-    /// Reference to the KEK keyring (`secret:<name>`); required in production.
+    /// Reference to the LIVE plane KEK keyring (`secret:<name>`); required in production.
+    pub live_kek: Option<String>,
+    /// Reference to the SANDBOX plane KEK keyring (`secret:<name>`); required in production and
+    /// must be distinct from `live_kek`.
+    pub sandbox_kek: Option<String>,
+    /// Legacy shared KEK keyring reference (`secret:<name>`). Kept for non-production/local
+    /// compatibility only; production validation requires `live_kek` and `sandbox_kek`.
     pub kek: Option<String>,
     /// Active KEK version inside the keyring.
     pub active_kek_version: u32,
@@ -1503,17 +1585,41 @@ pub struct ObjectStorage {
     pub ssh_port: u16,
 }
 
+impl ObjectStorage {
+    /// Effective secret reference for the LIVE plane KEK.
+    ///
+    /// The explicit per-plane reference wins; the legacy shared [`Self::kek`] is retained as a
+    /// non-production fallback only (production validation refuses it when `live_kek` is absent).
+    #[must_use]
+    pub fn live_kek_reference(&self) -> Option<&str> {
+        self.live_kek.as_deref().or(self.kek.as_deref())
+    }
+
+    /// Effective secret reference for the SANDBOX plane KEK. Never falls back to `live_kek`: the
+    /// two planes must not share key material. The legacy shared [`Self::kek`] is a non-production
+    /// fallback only.
+    #[must_use]
+    pub fn sandbox_kek_reference(&self) -> Option<&str> {
+        self.sandbox_kek.as_deref().or(self.kek.as_deref())
+    }
+}
+
 impl Default for ObjectStorage {
     fn default() -> Self {
         Self {
             bind: String::new(),
             root: "/var/lib/pg-object-storage/vault".to_owned(),
+            live_kek: None,
+            sandbox_kek: None,
             kek: None,
             active_kek_version: 1,
             allow_insecure_http: false,
             allowed_client_cns: vec![
+                "object-storage-live-client".to_owned(),
+                "object-storage-sandbox-client".to_owned(),
                 "object-storage-client".to_owned(),
                 "backup-client".to_owned(),
+                "backup-daemon".to_owned(),
             ],
             trash_retention_days: 7,
             gc_grace_hours: 24,

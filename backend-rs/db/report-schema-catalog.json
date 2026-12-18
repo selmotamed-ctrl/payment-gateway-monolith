@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 51,
+  "schemaVersion": 53,
   "models": [
     {
       "name": "Merchant",
@@ -3456,6 +3456,12 @@
           "type": "enum",
           "nullable": false,
           "enum": "OutputEncoding"
+        },
+        {
+          "name": "toleranceSeconds",
+          "column": "tolerance_seconds",
+          "type": "int",
+          "nullable": false
         }
       ]
     },
@@ -11177,6 +11183,12 @@
           "column": "gc_claimed_at",
           "type": "datetime",
           "nullable": true
+        },
+        {
+          "name": "executionPlane",
+          "column": "execution_plane",
+          "type": "string",
+          "nullable": false
         }
       ]
     },
@@ -11249,6 +11261,12 @@
           "column": "release_reason",
           "type": "string",
           "nullable": true
+        },
+        {
+          "name": "executionPlane",
+          "column": "execution_plane",
+          "type": "string",
+          "nullable": false
         }
       ]
     },
@@ -11332,6 +11350,12 @@
           "name": "occurredAt",
           "column": "occurred_at",
           "type": "datetime",
+          "nullable": false
+        },
+        {
+          "name": "executionPlane",
+          "column": "execution_plane",
+          "type": "string",
           "nullable": false
         }
       ]

@@ -2,7 +2,7 @@ import { dc } from "@/utils/dc";
 import { computed, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useRouter } from "vue-router";
-import {PgAlert, PgButton, PgAutocomplete, PgProviderBadge, PgTextField, PgTextarea} from "@pg/ui";
+import {PgAlert, PgButton, PgAutocomplete, PgTextField, PgTextarea} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {SummaryExportCard} from "@pg/ui";
@@ -116,9 +116,9 @@ const SandboxApplicationsPage = dc(() => {
             label: "Actions",
             Value: ({ row }) => (
                 <TableRowActions
-                    primaryAction={{ label: t("Open"), icon: "mdi-open-in-new", onClick: () => void router.push(`/sandbox/applications/${row.id}`) }}
+                    primaryAction={{ label: t("Open"), icon: "mdi-open-in-new", onClick: () => void router.push(`/portal/sandbox/applications/${row.id}`) }}
                     items={[
-                        { key: "link", label: t("Create payment link"), icon: "mdi-link-plus", onClick: () => void router.push({ path: "/sandbox/links", query: { applicationId: row.id } }) },
+                        { key: "link", label: t("Create payment link"), icon: "mdi-link-plus", onClick: () => void router.push({ path: "/portal/sandbox/links", query: { applicationId: row.id } }) },
                         { key: "copy", label: t("Copy application ID"), icon: "mdi-content-copy", onClick: () => { copyToClipboard(row.id); showSnackBar({ type: "success", message: t("Copied") }); } },
                     ]}
                 />
@@ -154,8 +154,6 @@ const SandboxApplicationsPage = dc(() => {
             <FormModal modelValue={createOpen.value} onUpdate:modelValue={(v: any) => (createOpen.value = v)} title={t("Create sandbox application")} size="md" loading={creating.value} errorMessage={formError.value} submitLabel={t("Create")} onSubmit={() => void create()}>
                 <SectionFields title={t("Application details")}>
                     <div style={{ gridColumn: "1 / -1", display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-                        <PgProviderBadge providerSource="EMULATED_FAKE_RAILS" providerEnvironment="EMULATOR" executionPlane="SANDBOX" showEnvironment={true} showPlane={true} size="sm" />
-                        <PgProviderBadge providerSource="OFFICIAL_PROVIDER" providerEnvironment="SANDBOX" executionPlane="SANDBOX" showEnvironment={true} showPlane={true} size="sm" />
                         <span class="text-caption text-medium-emphasis">{t("Applications can route to emulated or official sandbox providers available in this plane.")}</span>
                     </div>
                     <FormField label={t("Application name")} required><PgTextField modelValue={form.value.name} onUpdate:modelValue={(v: string) => (form.value.name = v)} hideDetails /></FormField>

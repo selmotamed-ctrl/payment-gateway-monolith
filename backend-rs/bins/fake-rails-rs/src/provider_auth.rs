@@ -7,15 +7,21 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{OnceLock, RwLock};
 
 use serde_json::{json, Value};
 
 use crate::config::Config;
-use crate::crypto::{constant_time_eq, hex_lower, hmac_sha256};
+use crate::contracts;
+use crate::crypto::{
+    canonicalize, constant_time_eq, hex_lower, hmac_sha256, CanonicalizationMode,
+    CanonicalizeOptions, SecretEncoding,
+};
 use crate::db::{now_iso, text, uuid_v7, Db};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
+use base64::Engine as _;
 
 pub const STATUS_ACTIVE: &str = "ACTIVE";
 pub const STATUS_REVOKED: &str = "REVOKED";
@@ -89,20 +95,36 @@ pub struct IssuedCredential {
     pub secret: String,
     /// `key_id.secret` convenience token accepted as `Authorization: Bearer`.
     pub token: String,
+    /// Deterministic per-credential HMAC secret used to sign outbound provider webhooks.
+    pub webhook_secret: String,
 }
 
 impl IssuedCredential {
     #[must_use]
     pub fn json(&self) -> Value {
-        json!({
+        let mut value = json!({
             "credential": self.credential.json(),
             "keyId": self.credential.key_id,
             "apiKey": self.credential.key_id,
             "secret": self.secret,
             "apiSecret": self.secret,
             "token": self.token,
-        })
+            "webhookSecret": self.webhook_secret,
+        });
+        if provider_uses_rsa_webhooks(&self.credential.provider) {
+            if let Some(public_key) = crate::webhook::active_webhook_public_key() {
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("webhookPublicKey".to_owned(), Value::String(public_key));
+                }
+            }
+        }
+        value
     }
+}
+
+fn provider_uses_rsa_webhooks(provider: &str) -> bool {
+    contracts::provider(provider)
+        .is_some_and(|contract| contract.webhooks.algorithm == "RSA_SHA256")
 }
 
 #[derive(Debug, Clone)]
@@ -122,6 +144,98 @@ pub fn secret_hash(pepper: &str, key_id: &str, secret: &str) -> String {
     hmac_sha256(pepper.as_bytes(), material.as_bytes())
         .map(|bytes| hex_lower(&bytes))
         .unwrap_or_default()
+}
+
+/// Deterministic signing secret for REQUEST_SIGNATURE/HMAC credentials. The secret is returned
+/// once at issue time and re-derived server-side from `key_id` + the deployment pepper during
+/// verification (the schema stores only the keyed hash, never plaintext).
+#[must_use]
+pub fn derived_signature_secret(pepper: &str, key_id: &str) -> String {
+    let material = format!("provider-signature:v1:{key_id}");
+    hmac_sha256(pepper.as_bytes(), material.as_bytes())
+        .map(|bytes| hex_lower(&bytes))
+        .unwrap_or_default()
+}
+
+/// Deterministic per-credential webhook signing secret for HMAC webhook profiles. Returned once
+/// as `webhookSecret` at issue/rotate and re-derived when signing outbound webhooks. It is
+/// deliberately independent from the API `secret` used for provider request authentication.
+#[must_use]
+pub fn derived_webhook_secret(pepper: &str, key_id: &str) -> String {
+    let material = format!("provider-webhook:v1:{key_id}");
+    hmac_sha256(pepper.as_bytes(), material.as_bytes())
+        .map(|bytes| hex_lower(&bytes))
+        .unwrap_or_default()
+}
+
+/// Canonical provider code for scopes, idempotency and diagnostics.
+#[must_use]
+pub fn canonical_provider_code(provider: &str) -> String {
+    let trimmed = provider.trim().to_ascii_lowercase();
+    if trimmed == "*" {
+        return trimmed;
+    }
+    contracts::provider(&trimmed)
+        .map(|contract| contract.code.to_owned())
+        .unwrap_or(trimmed)
+}
+
+fn manifest_contract(provider: &str) -> Option<&'static contracts::ProviderContract> {
+    let trimmed = provider.trim().to_ascii_lowercase();
+    if trimmed == "*" {
+        return None;
+    }
+    contracts::provider(&trimmed)
+}
+
+fn default_scheme_for_provider(provider: &str) -> String {
+    manifest_contract(provider)
+        .and_then(|contract| {
+            contract
+                .auth
+                .profiles
+                .iter()
+                .find(|profile| profile.required)
+                .or_else(|| contract.auth.profiles.first())
+        })
+        .map(|profile| profile.kind.to_owned())
+        .unwrap_or_else(|| "API_KEY".to_owned())
+}
+
+fn normalize_scheme(provider: &str, scheme: Option<&str>) -> ApiResult<String> {
+    let raw = scheme
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_uppercase);
+    let Some(raw) = raw else {
+        return Ok(default_scheme_for_provider(provider));
+    };
+    let normalized = match raw.as_str() {
+        "BEARER" => "PERMANENT_TOKEN".to_owned(),
+        "HMAC" => "REQUEST_SIGNATURE".to_owned(),
+        other => other.to_owned(),
+    };
+    if matches!(
+        normalized.as_str(),
+        "API_KEY"
+            | "PERMANENT_TOKEN"
+            | "BASIC"
+            | "TOKEN_ENDPOINT"
+            | "REQUEST_SIGNATURE"
+            | "MUTUAL_TLS"
+    ) {
+        Ok(normalized)
+    } else {
+        Err(ApiError::new(
+            400,
+            "INVALID_CREDENTIAL_SCHEME",
+            "scheme must be one of API_KEY, PERMANENT_TOKEN/BEARER, BASIC, TOKEN_ENDPOINT, REQUEST_SIGNATURE/HMAC or MUTUAL_TLS",
+        ))
+    }
+}
+
+fn scheme_uses_signature_secret(scheme: &str) -> bool {
+    matches!(scheme, "REQUEST_SIGNATURE" | "HMAC")
 }
 
 fn random_token(prefix: &str) -> String {
@@ -149,7 +263,7 @@ pub fn list_credentials(
     provider: Option<&str>,
 ) -> ApiResult<Vec<ProviderCredential>> {
     let mut clauses: Vec<String> = Vec::new();
-    let mut params: Vec<rusqlite::types::Value> = Vec::new();
+    let mut params: Vec<crate::sql_compat::SqlValue> = Vec::new();
     if let Some(plane) = plane {
         clauses.push("execution_plane = ?".to_owned());
         params.push(text(plane));
@@ -183,7 +297,7 @@ pub fn find_credential(db: &Db, id: &str) -> ApiResult<Option<ProviderCredential
     Ok(row.as_ref().and_then(ProviderCredential::from_row))
 }
 
-fn find_by_key_id(db: &Db, key_id: &str) -> ApiResult<Option<ProviderCredential>> {
+pub fn find_by_key_id(db: &Db, key_id: &str) -> ApiResult<Option<ProviderCredential>> {
     let row = db.query_one_json(
         &format!("SELECT {SELECT_COLUMNS} FROM fake_provider_credentials WHERE key_id = ?"),
         vec![text(key_id)],
@@ -201,19 +315,15 @@ pub fn issue_credential(db: &Db, pepper: &str, input: &IssueInput) -> ApiResult<
         )
     })?;
     let provider = normalize_provider(&input.provider)?;
-    let scheme = input
-        .scheme
-        .as_deref()
-        .unwrap_or("API_KEY")
-        .trim()
-        .to_ascii_uppercase();
-    if !matches!(scheme.as_str(), "API_KEY" | "BEARER" | "HMAC") {
+    let provider = canonical_provider_code(&provider);
+    if provider != "*" && manifest_contract(&provider).is_none() {
         return Err(ApiError::new(
             400,
-            "INVALID_CREDENTIAL_SCHEME",
-            "scheme must be API_KEY, BEARER or HMAC",
+            "INVALID_PROVIDER",
+            format!("Unknown provider '{provider}'"),
         ));
     }
+    let scheme = normalize_scheme(&provider, input.scheme.as_deref())?;
     if let Some(ttl) = input.expires_in_seconds {
         if !(1..=31_536_000).contains(&ttl) {
             return Err(ApiError::new(
@@ -225,8 +335,13 @@ pub fn issue_credential(db: &Db, pepper: &str, input: &IssueInput) -> ApiResult<
     }
     let id = uuid_v7();
     let key_id = random_token(KEY_PREFIX);
-    let secret = random_token(SECRET_PREFIX);
+    let secret = if scheme_uses_signature_secret(&scheme) {
+        derived_signature_secret(pepper, &key_id)
+    } else {
+        random_token(SECRET_PREFIX)
+    };
     let token = format!("{key_id}{TOKEN_SEPARATOR}{secret}");
+    let webhook_secret = derived_webhook_secret(pepper, &key_id);
     let hash = secret_hash(pepper, &key_id, &secret);
     let now = now_iso();
     let expires_at = input.expires_in_seconds.map(|seconds| {
@@ -244,17 +359,17 @@ pub fn issue_credential(db: &Db, pepper: &str, input: &IssueInput) -> ApiResult<
             input
                 .merchant_id
                 .clone()
-                .map_or(rusqlite::types::Value::Null, text),
+                .map_or(crate::sql_compat::SqlValue::Null, text),
             text(plane),
             input
                 .label
                 .clone()
-                .map_or(rusqlite::types::Value::Null, text),
+                .map_or(crate::sql_compat::SqlValue::Null, text),
             text(key_id.clone()),
             text(scheme.clone()),
             text(hash),
             text(STATUS_ACTIVE),
-            expires_at.map_or(rusqlite::types::Value::Null, text),
+            expires_at.map_or(crate::sql_compat::SqlValue::Null, text),
             text(now.clone()),
             text(now.clone()),
         ],
@@ -266,10 +381,12 @@ pub fn issue_credential(db: &Db, pepper: &str, input: &IssueInput) -> ApiResult<
             "credential was not created",
         )
     })?;
+    refresh_credential_cache(db)?;
     Ok(IssuedCredential {
         credential,
         secret,
         token,
+        webhook_secret,
     })
 }
 
@@ -305,9 +422,6 @@ pub fn rotate_credential(
         ));
     }
     let key_id = random_token(KEY_PREFIX);
-    let secret = random_token(SECRET_PREFIX);
-    let token = format!("{key_id}{TOKEN_SEPARATOR}{secret}");
-    let hash = secret_hash(pepper, &key_id, &secret);
     let now = now_iso();
     let new_id = uuid_v7();
     let mut expires_at = current.expires_at.clone();
@@ -315,24 +429,41 @@ pub fn rotate_credential(
         if existing.as_str() <= now.as_str() {
             return Err(ApiError::new(
                 403,
-                "PROVIDER_CREDENTIAL_EXPIRED",
+                "FORBIDDEN_CREDENTIAL",
                 "An expired credential cannot be rotated; issue a new credential",
-            ));
+            )
+            .with_details(json!({"reason": "PROVIDER_CREDENTIAL_EXPIRED"})));
         }
         expires_at = Some(existing.clone());
     }
+    let scheme = current.scheme.clone();
+    let secret = if scheme_uses_signature_secret(&scheme) {
+        derived_signature_secret(pepper, &key_id)
+    } else {
+        random_token(SECRET_PREFIX)
+    };
+    let token = format!("{key_id}{TOKEN_SEPARATOR}{secret}");
+    let webhook_secret = derived_webhook_secret(pepper, &key_id);
+    let hash = secret_hash(pepper, &key_id, &secret);
     db.transaction(|connection| {
-        connection.execute(
+        let changed = connection.execute(
             "UPDATE fake_provider_credentials SET status = ?, revoked_at = ?, updated_at = ?
              WHERE id = ? AND status = ?",
-            rusqlite::params![STATUS_REVOKED, now, now_iso(), current.id, STATUS_ACTIVE],
+            crate::params![STATUS_REVOKED, now, now_iso(), current.id, STATUS_ACTIVE],
         )?;
+        if changed != 1 {
+            return Err(ApiError::new(
+                409,
+                "CREDENTIAL_ALREADY_ROTATED",
+                "The credential was rotated or revoked concurrently",
+            ));
+        }
         connection.execute(
             "INSERT INTO fake_provider_credentials
                (id, provider, merchant_id, execution_plane, label, key_id, scheme, secret_hash,
                 status, expires_at, rotated_from, created_at, updated_at, revoked_at)
              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
-            rusqlite::params![
+            crate::params![
                 new_id,
                 current.provider.clone(),
                 current.merchant_id.clone(),
@@ -357,10 +488,13 @@ pub fn rotate_credential(
             "credential was not rotated",
         )
     })?;
+    forget_cached_credential(&current.id);
+    refresh_credential_cache(db)?;
     Ok(IssuedCredential {
         credential,
         secret,
         token,
+        webhook_secret,
     })
 }
 
@@ -393,13 +527,16 @@ pub fn revoke_credential(
             vec![text(STATUS_REVOKED), text(now.clone()), text(now), text(id)],
         )?;
     }
-    find_credential(db, id)?.ok_or_else(|| {
+    let credential = find_credential(db, id)?.ok_or_else(|| {
         ApiError::new(
             404,
             "CREDENTIAL_NOT_FOUND",
             format!("Credential {id} not found"),
         )
-    })
+    })?;
+    forget_cached_credential(id);
+    refresh_credential_cache(db)?;
+    Ok(credential)
 }
 
 /// Seeds the deterministic wildcard credential from `FAKE_RAILS_PROVIDER_API_KEY` /
@@ -434,6 +571,7 @@ pub fn ensure_bootstrap_credential(db: &Db, config: &Config) -> ApiResult<()> {
             "UPDATE fake_provider_credentials SET secret_hash = ?, status = ?, updated_at = ? WHERE key_id = ?",
             vec![text(hash), text(STATUS_ACTIVE), text(now), text(key_id)],
         )?;
+        refresh_credential_cache(db)?;
         return Ok(());
     }
     let id = uuid_v7();
@@ -454,15 +592,116 @@ pub fn ensure_bootstrap_credential(db: &Db, config: &Config) -> ApiResult<()> {
             text(now),
         ],
     )?;
+    refresh_credential_cache(db)?;
     Ok(())
 }
 
-fn same_provider(credential_provider: &str, gateway_code: &str) -> bool {
+/// Process-local snapshot of provider credentials used by outbound webhook signing.
+///
+/// Webhook preparation can run from inside an active database transaction, so signing must not
+/// issue another query on the store. The cache is loaded at service startup and refreshed after
+/// every credential mutation (issue/rotate/revoke/bootstrap).
+static CREDENTIAL_CACHE: OnceLock<RwLock<HashMap<String, ProviderCredential>>> = OnceLock::new();
+
+fn credential_cache() -> &'static RwLock<HashMap<String, ProviderCredential>> {
+    CREDENTIAL_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// Merges the current credential rows into the process-local snapshot. Merging (rather than
+/// replacing) keeps concurrent in-process stores/tests independent while production still sees
+/// every row in the single Fake Rails database; revoked/rotated rows are forgotten explicitly.
+pub fn refresh_credential_cache(db: &Db) -> ApiResult<()> {
+    let rows = db.query_json(
+        &format!("SELECT {SELECT_COLUMNS} FROM fake_provider_credentials ORDER BY created_at DESC"),
+        vec![],
+    )?;
+    let Ok(mut cache) = credential_cache().write() else {
+        return Ok(());
+    };
+    for row in &rows {
+        let Some(credential) = ProviderCredential::from_row(row) else {
+            continue;
+        };
+        let replace = cache
+            .get(&credential.id)
+            .is_none_or(|existing| credential.updated_at >= existing.updated_at);
+        if replace {
+            cache.insert(credential.id.clone(), credential);
+        }
+    }
+    Ok(())
+}
+
+fn forget_cached_credential(id: &str) {
+    if let Ok(mut cache) = credential_cache().write() {
+        cache.remove(id);
+    }
+}
+
+/// Returns the active credential for `gateway_code` (including aliases), plane and optional
+/// merchant scope from the process-local snapshot, preferring an exact provider and newer issue.
+pub(crate) fn active_credential_for_provider(
+    gateway_code: &str,
+    execution_plane: &str,
+    merchant_id: Option<&str>,
+) -> Option<ProviderCredential> {
+    let cache = credential_cache().read().ok()?;
+    let now = now_iso();
+    let right = canonical_provider_code(gateway_code);
+    let mut best: Option<(u8, ProviderCredential)> = None;
+    for credential in cache.values() {
+        let expired = credential.status == STATUS_EXPIRED
+            || credential
+                .expires_at
+                .as_deref()
+                .is_some_and(|expires_at| expires_at <= now.as_str());
+        if expired
+            || credential.status != STATUS_ACTIVE
+            || !credential
+                .execution_plane
+                .eq_ignore_ascii_case(execution_plane)
+        {
+            continue;
+        }
+        if !same_provider(&credential.provider, gateway_code) {
+            continue;
+        }
+        if let Some(expected) = credential.merchant_id.as_deref() {
+            if merchant_id != Some(expected) {
+                continue;
+            }
+        }
+        let exact =
+            credential.provider != "*" && canonical_provider_code(&credential.provider) == right;
+        let wildcard = credential.provider == "*";
+        let rank = match (exact, wildcard, credential.merchant_id.is_some()) {
+            (true, _, true) => 0,
+            (true, _, false) => 1,
+            (false, false, true) => 2,
+            (false, false, false) => 3,
+            (false, true, true) => 4,
+            (false, true, false) => 5,
+        };
+        let prefer = match &best {
+            None => true,
+            Some((best_rank, best_credential)) => {
+                rank < *best_rank
+                    || (rank == *best_rank && credential.created_at > best_credential.created_at)
+            }
+        };
+        if prefer {
+            best = Some((rank, credential.clone()));
+        }
+    }
+    best.map(|(_, credential)| credential)
+}
+
+pub(crate) fn same_provider(credential_provider: &str, gateway_code: &str) -> bool {
     if credential_provider == "*" {
         return true;
     }
-    let left = credential_provider.trim().to_ascii_lowercase();
-    let right = gateway_code.trim().to_ascii_lowercase();
+    let left = canonical_provider_code(credential_provider);
+    let right = canonical_provider_code(gateway_code);
     if left == right {
         return true;
     }
@@ -482,25 +721,6 @@ fn credential_exists_for_provider(db: &Db, gateway_code: &str) -> ApiResult<bool
             .and_then(Value::as_str)
             .is_some_and(|provider| same_provider(provider, gateway_code))
     }))
-}
-
-fn header<'a>(headers: &'a BTreeMap<String, String>, name: &str) -> Option<&'a str> {
-    headers
-        .get(name)
-        .or_else(|| {
-            headers
-                .iter()
-                .find(|(key, _)| key.eq_ignore_ascii_case(name))
-                .map(|(_, value)| value)
-        })
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-}
-
-enum PresentedCredential {
-    KeyPair { key_id: String, secret: String },
-    SecretOnly { secret: String },
 }
 
 fn split_key_secret(value: &str) -> Option<(String, String)> {
@@ -536,62 +756,6 @@ fn basic_auth_credentials(value: &str) -> Option<(String, String)> {
     })
 }
 
-fn extract_presented(headers: &BTreeMap<String, String>) -> Option<PresentedCredential> {
-    let api_key = header(headers, "x-api-key")
-        .or_else(|| header(headers, "x-provider-api-key"))
-        .or_else(|| header(headers, "x-fake-rails-api-key"));
-    let api_secret = header(headers, "x-api-secret")
-        .or_else(|| header(headers, "x-provider-api-secret"))
-        .or_else(|| header(headers, "x-fake-rails-api-secret"));
-    let bearer_token = header(headers, "authorization").and_then(|auth| {
-        auth.strip_prefix("Bearer ")
-            .or_else(|| auth.strip_prefix("bearer "))
-            .or_else(|| auth.strip_prefix("BEARER "))
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-    });
-    if let (Some(key), Some(secret)) = (api_key, api_secret) {
-        let key_id = split_key_secret(key)
-            .map(|(combined_key, _)| combined_key)
-            .unwrap_or_else(|| key.to_owned());
-        return Some(PresentedCredential::KeyPair {
-            key_id,
-            secret: secret.to_owned(),
-        });
-    }
-    if let (Some(token_value), Some(secret)) = (bearer_token.as_deref(), api_secret) {
-        let key_id = split_key_secret(token_value)
-            .map(|(combined_key, _)| combined_key)
-            .unwrap_or_else(|| token_value.to_owned());
-        return Some(PresentedCredential::KeyPair {
-            key_id,
-            secret: secret.to_owned(),
-        });
-    }
-    if let Some(key) = api_key {
-        if let Some((key_id, secret)) = split_key_secret(key) {
-            return Some(PresentedCredential::KeyPair { key_id, secret });
-        }
-        return Some(PresentedCredential::SecretOnly {
-            secret: key.to_owned(),
-        });
-    }
-    if let Some(auth) = header(headers, "authorization") {
-        if let Some((key_id, secret)) = basic_auth_credentials(auth) {
-            return Some(PresentedCredential::KeyPair { key_id, secret });
-        }
-        let token_value = bearer_token?;
-        if let Some((key_id, secret)) = split_key_secret(&token_value) {
-            return Some(PresentedCredential::KeyPair { key_id, secret });
-        }
-        return Some(PresentedCredential::SecretOnly {
-            secret: token_value,
-        });
-    }
-    None
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthenticatedProvider {
     pub credential_id: String,
@@ -611,48 +775,100 @@ fn is_expired(credential: &ProviderCredential) -> bool {
         .is_some_and(|expires_at| expires_at <= now_iso().as_str())
 }
 
+fn rotation_overlap_seconds(
+    state: &AppState,
+    contract: Option<&'static contracts::ProviderContract>,
+) -> i64 {
+    if let Some(explicit) = state.config.provider_rotation_overlap_seconds {
+        return explicit.max(0);
+    }
+    contract
+        .map(|entry| entry.auth.rotation_overlap_seconds)
+        .unwrap_or(0)
+        .max(0)
+}
+
+fn rotation_grace_active(
+    state: &AppState,
+    contract: Option<&'static contracts::ProviderContract>,
+    credential: &ProviderCredential,
+) -> ApiResult<bool> {
+    if credential.status != STATUS_REVOKED {
+        return Ok(false);
+    }
+    let overlap = rotation_overlap_seconds(state, contract);
+    if overlap <= 0 {
+        return Ok(false);
+    }
+    let revoked_at = credential
+        .revoked_at
+        .as_deref()
+        .unwrap_or(credential.updated_at.as_str());
+    let Ok(revoked_instant) = chrono::DateTime::parse_from_rfc3339(revoked_at) else {
+        return Ok(false);
+    };
+    if chrono::Utc::now() >= revoked_instant + chrono::Duration::seconds(overlap) {
+        return Ok(false);
+    }
+    let child = state.db.count(
+        "SELECT COUNT(*) FROM fake_provider_credentials WHERE rotated_from = ?",
+        vec![text(credential.id.clone())],
+    )?;
+    Ok(child > 0)
+}
+
 fn authorize_credential(
+    state: &AppState,
+    contract: Option<&'static contracts::ProviderContract>,
     credential: &ProviderCredential,
     gateway_code: &str,
     plane: &str,
     merchant_header: Option<&str>,
 ) -> ApiResult<AuthenticatedProvider> {
     if credential.status == STATUS_REVOKED {
-        return Err(ApiError::new(
-            403,
-            "PROVIDER_CREDENTIAL_REVOKED",
-            "The provider credential has been revoked",
-        ));
+        let grace = rotation_grace_active(state, contract, credential)?;
+        if !grace {
+            return Err(ApiError::new(
+                403,
+                "FORBIDDEN_CREDENTIAL",
+                "The provider credential has been revoked",
+            )
+            .with_details(json!({"reason": "PROVIDER_CREDENTIAL_REVOKED"})));
+        }
     }
     if is_expired(credential) {
         return Err(ApiError::new(
             403,
-            "PROVIDER_CREDENTIAL_EXPIRED",
+            "FORBIDDEN_CREDENTIAL",
             "The provider credential has expired",
-        ));
+        )
+        .with_details(json!({"reason": "PROVIDER_CREDENTIAL_EXPIRED"})));
     }
     let gateway = gateway_code.to_ascii_lowercase();
     if !same_provider(&credential.provider, &gateway) {
         return Err(ApiError::new(
             403,
-            "PROVIDER_CREDENTIAL_SCOPE_DENIED",
+            "FORBIDDEN_CREDENTIAL",
             "The provider credential is not valid for this provider",
-        ));
+        )
+        .with_details(json!({"reason": "PROVIDER_CREDENTIAL_SCOPE_DENIED"})));
     }
     if credential.execution_plane != plane {
         return Err(ApiError::new(
             403,
-            "PROVIDER_CREDENTIAL_SCOPE_DENIED",
+            "FORBIDDEN_CREDENTIAL",
             "The provider credential is not valid for this execution plane",
-        ));
+        )
+        .with_details(json!({"reason": "PROVIDER_CREDENTIAL_SCOPE_DENIED"})));
     }
     if let Some(expected_merchant) = &credential.merchant_id {
         if merchant_header != Some(expected_merchant.as_str()) {
             return Err(ApiError::new(
                 403,
-                "PROVIDER_CREDENTIAL_SCOPE_DENIED",
+                "FORBIDDEN_CREDENTIAL",
                 "The provider credential is scoped to a different merchant",
-            ));
+            )
+            .with_details(json!({"reason": "PROVIDER_CREDENTIAL_SCOPE_DENIED"})));
         }
     }
     Ok(AuthenticatedProvider {
@@ -664,140 +880,911 @@ fn authorize_credential(
     })
 }
 
-/// Authenticates a provider API request. Returns `Ok(None)` only when authentication is neither
+/// One provider-authenticated HTTP request context (needed for request-signature verification).
+pub struct ProviderAuthRequest<'a> {
+    pub headers: &'a BTreeMap<String, String>,
+    pub method: &'a str,
+    pub path: &'a str,
+    pub query: &'a BTreeMap<String, String>,
+    pub body: &'a Value,
+    pub raw_body: &'a str,
+}
+
+#[derive(Debug, Clone)]
+pub struct AccessTokenClaims {
+    pub credential_id: String,
+    pub key_id: String,
+    pub provider: String,
+    pub execution_plane: String,
+    pub scopes: Vec<String>,
+    pub expires_at: i64,
+}
+
+const ACCESS_TOKEN_PREFIX: &str = "fat1";
+
+/// Issues a stateless HMAC-signed access token for a TOKEN_ENDPOINT profile. The token is bound to
+/// the credential row/plane/provider and expires at `ttl_seconds`; revocation and rotation are
+/// checked against the live credential row on every request.
+#[must_use]
+pub fn issue_access_token(
+    pepper: &str,
+    credential: &ProviderCredential,
+    ttl_seconds: i64,
+) -> String {
+    let now = chrono::Utc::now().timestamp();
+    let ttl = ttl_seconds.clamp(1, 86_400);
+    let payload = json!({
+        "cid": credential.id,
+        "kid": credential.key_id,
+        "provider": credential.provider,
+        "plane": credential.execution_plane,
+        "scope": "provider:pay provider:refund provider:status",
+        "iat": now,
+        "exp": now + ttl,
+    });
+    let encoded =
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload.to_string().as_bytes());
+    let signing_input = format!("{ACCESS_TOKEN_PREFIX}.{encoded}");
+    let signature = hmac_sha256(pepper.as_bytes(), signing_input.as_bytes())
+        .map(|bytes| hex_lower(&bytes))
+        .unwrap_or_default();
+    format!("{signing_input}.{signature}")
+}
+
+/// Verifies an issued access token signature and expiry (the credential row is resolved by the
+/// caller). Returns `None` for malformed, tampered or expired tokens.
+#[must_use]
+pub fn verify_access_token(pepper: &str, token: &str) -> Option<AccessTokenClaims> {
+    let mut parts = token.split('.');
+    let (Some(prefix), Some(encoded), Some(signature), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    if prefix != ACCESS_TOKEN_PREFIX {
+        return None;
+    }
+    let signing_input = format!("{ACCESS_TOKEN_PREFIX}.{encoded}");
+    let expected = hex_lower(&hmac_sha256(pepper.as_bytes(), signing_input.as_bytes()).ok()?);
+    if !constant_time_eq(&expected, signature) {
+        return None;
+    }
+    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(encoded.as_bytes())
+        .ok()?;
+    let payload: Value = serde_json::from_slice(&decoded).ok()?;
+    let exp = payload.get("exp").and_then(Value::as_i64)?;
+    if exp <= chrono::Utc::now().timestamp() {
+        return None;
+    }
+    let text = |name: &str| payload.get(name).and_then(Value::as_str).map(str::to_owned);
+    let scopes = payload
+        .get("scope")
+        .and_then(Value::as_str)
+        .map(|value| value.split_whitespace().map(str::to_owned).collect())
+        .unwrap_or_default();
+    Some(AccessTokenClaims {
+        credential_id: text("cid")?,
+        key_id: text("kid")?,
+        provider: text("provider")?,
+        execution_plane: text("plane")?,
+        scopes,
+        expires_at: exp,
+    })
+}
+
+fn manifest_auth_profiles(
+    contract: Option<&'static contracts::ProviderContract>,
+) -> &'static [contracts::AuthProfileSpec] {
+    contract.map(|entry| entry.auth.profiles).unwrap_or(&[])
+}
+
+fn request_signature_profile(
+    profiles: &'static [contracts::AuthProfileSpec],
+) -> Option<&'static contracts::AuthProfileSpec> {
+    profiles
+        .iter()
+        .find(|profile| profile.kind == "REQUEST_SIGNATURE")
+}
+
+fn manifest_header_value<'a>(headers: &'a BTreeMap<String, String>, name: &str) -> Option<&'a str> {
+    headers
+        .get(name)
+        .or_else(|| {
+            headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value)
+        })
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn header_values_for_profile(
+    headers: &BTreeMap<String, String>,
+    profile: &'static contracts::AuthProfileSpec,
+) -> Vec<(String, String)> {
+    let mut values = Vec::new();
+    for header in profile.headers {
+        if let Some(value) = manifest_header_value(headers, header.name) {
+            values.push((header.name.to_owned(), value.to_owned()));
+        }
+    }
+    for name in [
+        "authorization",
+        "x-api-key",
+        "x-api-secret",
+        "x-provider-api-key",
+        "x-provider-api-secret",
+        "x-fake-rails-api-key",
+        "x-fake-rails-api-secret",
+    ] {
+        if let Some(value) = manifest_header_value(headers, name) {
+            if !values.iter().any(|(_, existing)| existing == value) {
+                values.push((name.to_owned(), value.to_owned()));
+            }
+        }
+    }
+    values
+}
+
+fn split_token_parts(value: &str) -> Option<(String, String)> {
+    split_key_secret(value)
+}
+
+#[derive(Debug, Clone)]
+enum Candidate {
+    Pair { key_id: String, secret: String },
+    RawSecret(String),
+}
+
+fn collect_candidates(
+    headers: &BTreeMap<String, String>,
+    profile: Option<&'static contracts::AuthProfileSpec>,
+) -> Vec<Candidate> {
+    let mut candidates: Vec<Candidate> = Vec::new();
+    let push_pair = |key_id: String, secret: String, out: &mut Vec<Candidate>| {
+        if !key_id.is_empty()
+            && !secret.is_empty()
+            && !out.iter().any(|existing| {
+                matches!(existing, Candidate::Pair { key_id: k, secret: s } if *k == key_id && *s == secret)
+            })
+        {
+            out.push(Candidate::Pair { key_id, secret });
+        }
+    };
+    let push_raw = |secret: String, out: &mut Vec<Candidate>| {
+        if !secret.is_empty()
+            && !out
+                .iter()
+                .any(|existing| matches!(existing, Candidate::RawSecret(s) if *s == secret))
+        {
+            out.push(Candidate::RawSecret(secret));
+        }
+    };
+
+    let auth_header = manifest_header_value(headers, "authorization");
+    if let Some(auth) = auth_header {
+        if let Some((key_id, secret)) = basic_auth_credentials(auth) {
+            push_pair(key_id, secret, &mut candidates);
+        }
+        if let Some(token_value) = auth
+            .strip_prefix("Bearer ")
+            .or_else(|| auth.strip_prefix("bearer "))
+            .or_else(|| auth.strip_prefix("BEARER "))
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            if let Some((key_id, secret)) = split_key_secret(token_value) {
+                push_pair(key_id, secret, &mut candidates);
+            } else {
+                push_raw(token_value.to_owned(), &mut candidates);
+            }
+        }
+    }
+    let api_key = manifest_header_value(headers, "x-api-key")
+        .or_else(|| manifest_header_value(headers, "x-provider-api-key"))
+        .or_else(|| manifest_header_value(headers, "x-fake-rails-api-key"));
+    let api_secret = manifest_header_value(headers, "x-api-secret")
+        .or_else(|| manifest_header_value(headers, "x-provider-api-secret"))
+        .or_else(|| manifest_header_value(headers, "x-fake-rails-api-secret"));
+    if let (Some(key), Some(secret)) = (api_key, api_secret) {
+        let key_id = split_key_secret(key)
+            .map(|(combined, _)| combined)
+            .unwrap_or_else(|| key.to_owned());
+        push_pair(key_id, secret.to_owned(), &mut candidates);
+    }
+    if let Some(key) = api_key {
+        if let Some((key_id, secret)) = split_key_secret(key) {
+            push_pair(key_id, secret, &mut candidates);
+        } else {
+            push_raw(key.to_owned(), &mut candidates);
+        }
+    }
+    if let Some(profile) = profile {
+        let values = header_values_for_profile(headers, profile);
+        // Manifest-specific header pairs (e.g. X-Store-Id + X-Store-Token). Try both orders so
+        // whichever header carries the apiKey and whichever carries the secret resolves.
+        for (name_a, value_a) in &values {
+            if let Some((key_id, secret)) = split_token_parts(value_a) {
+                push_pair(key_id, secret, &mut candidates);
+            }
+            for (name_b, value_b) in &values {
+                if name_a == name_b {
+                    continue;
+                }
+                push_pair(value_a.clone(), value_b.clone(), &mut candidates);
+                let _ = name_a;
+            }
+        }
+        let _ = values;
+    }
+    candidates
+}
+
+fn row_secret_hash(state: &AppState, id: &str) -> ApiResult<Option<String>> {
+    Ok(state
+        .db
+        .query_one_json(
+            "SELECT secret_hash FROM fake_provider_credentials WHERE id = ?",
+            vec![text(id.to_owned())],
+        )?
+        .and_then(|row| {
+            row.get("secret_hash")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        }))
+}
+
+fn authenticate_pair_candidates(
+    state: &AppState,
+    contract: Option<&'static contracts::ProviderContract>,
+    gateway: &str,
+    plane: &str,
+    headers: &BTreeMap<String, String>,
+    candidates: &[Candidate],
+) -> ApiResult<Option<AuthenticatedProvider>> {
+    let pepper = &state.config.seeder_token;
+    let merchant_header = manifest_header_value(headers, "x-pg-merchant-id")
+        .or_else(|| manifest_header_value(headers, "x-merchant-id"));
+    let mut last_auth_error: Option<ApiError> = None;
+    for candidate in candidates {
+        match candidate {
+            Candidate::Pair { key_id, secret } => {
+                let Some(credential) = find_by_key_id(&state.db, key_id)? else {
+                    continue;
+                };
+                let Some(stored_hash) = row_secret_hash(state, &credential.id)? else {
+                    continue;
+                };
+                let supplied_hash = secret_hash(pepper, &credential.key_id, secret);
+                if !constant_time_eq(&supplied_hash, &stored_hash) {
+                    continue;
+                }
+                match authorize_credential(
+                    state,
+                    contract,
+                    &credential,
+                    gateway,
+                    plane,
+                    merchant_header,
+                ) {
+                    Ok(authorized) => return Ok(Some(authorized)),
+                    Err(error) => {
+                        if last_auth_error.is_none() {
+                            last_auth_error = Some(error);
+                        }
+                    }
+                }
+            }
+            Candidate::RawSecret(secret) => {
+                let rows = state.db.query_json(
+                    "SELECT id, provider, merchant_id, execution_plane, label, key_id, scheme, status,
+                            expires_at, rotated_from, created_at, updated_at, revoked_at, secret_hash
+                     FROM fake_provider_credentials",
+                    vec![],
+                )?;
+                for row in rows {
+                    let Some(credential) = ProviderCredential::from_row(&row) else {
+                        continue;
+                    };
+                    if !same_provider(&credential.provider, gateway) {
+                        continue;
+                    }
+                    let stored_hash = row
+                        .get("secret_hash")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let supplied_hash = secret_hash(pepper, &credential.key_id, secret);
+                    if !constant_time_eq(&supplied_hash, stored_hash) {
+                        continue;
+                    }
+                    match authorize_credential(
+                        state,
+                        contract,
+                        &credential,
+                        gateway,
+                        plane,
+                        merchant_header,
+                    ) {
+                        Ok(authorized) => return Ok(Some(authorized)),
+                        Err(error) => {
+                            if last_auth_error.is_none() {
+                                last_auth_error = Some(error);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(error) = last_auth_error {
+        return Err(error);
+    }
+    Ok(None)
+}
+
+fn authenticate_access_token(
+    state: &AppState,
+    contract: Option<&'static contracts::ProviderContract>,
+    gateway: &str,
+    plane: &str,
+    headers: &BTreeMap<String, String>,
+    token: &str,
+) -> ApiResult<Option<AuthenticatedProvider>> {
+    let Some(claims) = verify_access_token(&state.config.seeder_token, token) else {
+        return Ok(None);
+    };
+    let Some(credential) = find_credential(&state.db, &claims.credential_id)? else {
+        return Err(ApiError::new(
+            401,
+            "UNAUTHENTICATED",
+            "The access token credential no longer exists",
+        ));
+    };
+    if credential.key_id != claims.key_id {
+        return Err(ApiError::new(
+            401,
+            "UNAUTHENTICATED",
+            "The access token credential binding is invalid",
+        ));
+    }
+    if !claims.provider.eq_ignore_ascii_case(&credential.provider)
+        || !claims
+            .execution_plane
+            .eq_ignore_ascii_case(&credential.execution_plane)
+    {
+        return Err(ApiError::new(
+            401,
+            "UNAUTHENTICATED",
+            "The access token binding is invalid",
+        ));
+    }
+    // A token minted by an explicitly revoked credential is rejected; rotation grace follows the
+    // credential row's overlap policy.
+    let merchant_header = manifest_header_value(headers, "x-pg-merchant-id")
+        .or_else(|| manifest_header_value(headers, "x-merchant-id"));
+    authorize_credential(
+        state,
+        contract,
+        &credential,
+        gateway,
+        plane,
+        merchant_header,
+    )
+    .map(Some)
+}
+
+fn authenticate_request_signature(
+    state: &AppState,
+    contract: Option<&'static contracts::ProviderContract>,
+    profile: &'static contracts::AuthProfileSpec,
+    gateway: &str,
+    plane: &str,
+    request: &ProviderAuthRequest<'_>,
+) -> ApiResult<Option<AuthenticatedProvider>> {
+    let Some(signature_spec) = &profile.signature else {
+        return Ok(None);
+    };
+    let keys = &state.config.seeder_token;
+    let signature_header = signature_spec.signature_header;
+    let timestamp_header = signature_spec.timestamp_header.or_else(|| {
+        profile
+            .headers
+            .iter()
+            .find(|header| {
+                header
+                    .format
+                    .is_some_and(|format| format.contains("unix-seconds"))
+            })
+            .map(|header| header.name)
+    });
+    let key_header = profile
+        .headers
+        .iter()
+        .find(|header| {
+            header.name != signature_header
+                && Some(header.name) != timestamp_header
+                && header.format.is_some_and(|format| {
+                    !format.contains("unix-seconds") && !format.contains("hex-hmac")
+                })
+        })
+        .map(|header| header.name)
+        .or_else(|| {
+            profile
+                .headers
+                .iter()
+                .find(|header| {
+                    header.name != signature_header && Some(header.name) != timestamp_header
+                })
+                .map(|header| header.name)
+        });
+    let signature_value = manifest_header_value(request.headers, signature_header);
+    let timestamp_value =
+        timestamp_header.and_then(|name| manifest_header_value(request.headers, name));
+    let key_value = key_header.and_then(|name| manifest_header_value(request.headers, name));
+    let Some(supplied_signature) = signature_value else {
+        return Ok(None);
+    };
+    let Some(timestamp_raw) = timestamp_value else {
+        return Err(ApiError::new(
+            401,
+            "UNAUTHENTICATED",
+            format!(
+                "Missing request signature timestamp header {}",
+                timestamp_header.unwrap_or("X-Timestamp")
+            ),
+        ));
+    };
+    let timestamp: i64 = timestamp_raw.trim().parse().map_err(|_| {
+        ApiError::new(
+            401,
+            "UNAUTHENTICATED",
+            "Request signature timestamp must be Unix seconds",
+        )
+    })?;
+    let tolerance = if signature_spec.timestamp_tolerance_seconds > 0 {
+        signature_spec.timestamp_tolerance_seconds
+    } else {
+        300
+    };
+    let skew = chrono::Utc::now()
+        .timestamp()
+        .saturating_sub(timestamp)
+        .unsigned_abs();
+    if skew > tolerance as u64 {
+        return Err(ApiError::new(
+            401,
+            "UNAUTHENTICATED",
+            "Request signature timestamp is outside the tolerance window",
+        ));
+    }
+    let Some(key_raw) = key_value else {
+        return Err(ApiError::new(
+            401,
+            "UNAUTHENTICATED",
+            format!(
+                "Missing request signature key header {}",
+                key_header.unwrap_or("X-API-KEY")
+            ),
+        ));
+    };
+    let (key_id, embedded_secret) = match split_key_secret(key_raw) {
+        Some((key_id, secret)) => (key_id, Some(secret)),
+        None => (key_raw.trim().to_owned(), None),
+    };
+    let Some(credential) = find_by_key_id(&state.db, &key_id)? else {
+        return Err(ApiError::new(
+            401,
+            "UNAUTHENTICATED",
+            "Unknown provider API key",
+        ));
+    };
+    let secret =
+        embedded_secret.unwrap_or_else(|| derived_signature_secret(keys, &credential.key_id));
+    let algorithm =
+        crate::crypto::CryptoAlgorithm::parse(signature_spec.algorithm).ok_or_else(|| {
+            ApiError::new(
+                500,
+                "PROVIDER_CONTRACT_INVALID",
+                format!(
+                    "Unsupported request signature algorithm {}",
+                    signature_spec.algorithm
+                ),
+            )
+        })?;
+    let mode =
+        CanonicalizationMode::parse(signature_spec.canonicalization_mode).ok_or_else(|| {
+            ApiError::new(
+                500,
+                "PROVIDER_CONTRACT_INVALID",
+                format!(
+                    "Unsupported request signature canonicalization {}",
+                    signature_spec.canonicalization_mode
+                ),
+            )
+        })?;
+    let output_encoding = crate::crypto::OutputEncoding::parse(signature_spec.output_encoding)
+        .ok_or_else(|| {
+            ApiError::new(
+                500,
+                "PROVIDER_CONTRACT_INVALID",
+                format!(
+                    "Unsupported request signature encoding {}",
+                    signature_spec.output_encoding
+                ),
+            )
+        })?;
+    let secret_encoding =
+        SecretEncoding::parse(signature_spec.secret_encoding).ok_or_else(|| {
+            ApiError::new(
+                500,
+                "PROVIDER_CONTRACT_INVALID",
+                format!(
+                    "Unsupported request signature secret encoding {}",
+                    signature_spec.secret_encoding
+                ),
+            )
+        })?;
+    let included_fields: Vec<String> = signature_spec
+        .included_fields
+        .iter()
+        .map(|entry| (*entry).to_owned())
+        .collect();
+    let excluded_fields: Vec<String> = signature_spec
+        .excluded_fields
+        .iter()
+        .map(|entry| (*entry).to_owned())
+        .collect();
+    let canonical_payload = request_signature_payload(profile, request);
+    let canonical = canonicalize(
+        mode,
+        &canonical_payload,
+        &CanonicalizeOptions {
+            raw_body: Some(request.raw_body),
+            timestamp: Some(timestamp_raw.trim()),
+            template: None,
+            included_fields: if included_fields.is_empty() {
+                None
+            } else {
+                Some(included_fields.as_slice())
+            },
+            excluded_fields: if excluded_fields.is_empty() {
+                None
+            } else {
+                Some(excluded_fields.as_slice())
+            },
+        },
+    );
+    let key_bytes = match secret_encoding {
+        SecretEncoding::Utf8 => secret.as_bytes().to_vec(),
+        SecretEncoding::Hex => {
+            let mut bytes = Vec::new();
+            let chars: Vec<char> = secret.chars().collect();
+            if !chars.len().is_multiple_of(2) {
+                return Err(ApiError::new(
+                    401,
+                    "UNAUTHENTICATED",
+                    "Invalid request signature secret",
+                ));
+            }
+            let mut index = 0;
+            while index < chars.len() {
+                let high = chars[index].to_digit(16).ok_or_else(|| {
+                    ApiError::new(401, "UNAUTHENTICATED", "Invalid request signature secret")
+                })?;
+                let low = chars[index + 1].to_digit(16).ok_or_else(|| {
+                    ApiError::new(401, "UNAUTHENTICATED", "Invalid request signature secret")
+                })?;
+                bytes.push(((high << 4) | low) as u8);
+                index += 2;
+            }
+            bytes
+        }
+        SecretEncoding::Base64 => base64::engine::general_purpose::STANDARD
+            .decode(secret.as_bytes())
+            .map_err(|_| {
+                ApiError::new(401, "UNAUTHENTICATED", "Invalid request signature secret")
+            })?,
+        SecretEncoding::Pem => secret.as_bytes().to_vec(),
+    };
+    let computed_bytes = match algorithm {
+        crate::crypto::CryptoAlgorithm::HmacSha256 => {
+            hmac_sha256(&key_bytes, canonical.as_bytes())?
+        }
+        crate::crypto::CryptoAlgorithm::HmacSha512 => {
+            crate::crypto::hmac_sha512(&key_bytes, canonical.as_bytes())?
+        }
+        _ => {
+            return Err(ApiError::new(
+                500,
+                "PROVIDER_CONTRACT_INVALID",
+                "Unsupported request signature algorithm",
+            ))
+        }
+    };
+    let computed = match output_encoding {
+        crate::crypto::OutputEncoding::HexLower => hex_lower(&computed_bytes),
+        crate::crypto::OutputEncoding::HexUpper => hex_lower(&computed_bytes).to_ascii_uppercase(),
+        crate::crypto::OutputEncoding::Base64 => {
+            base64::engine::general_purpose::STANDARD.encode(&computed_bytes)
+        }
+    };
+    if !constant_time_eq(
+        &computed.to_ascii_lowercase(),
+        &supplied_signature.trim().to_ascii_lowercase(),
+    ) {
+        return Err(ApiError::new(
+            401,
+            "UNAUTHENTICATED",
+            "Request signature does not match",
+        ));
+    }
+    let merchant_header = manifest_header_value(request.headers, "x-pg-merchant-id")
+        .or_else(|| manifest_header_value(request.headers, "x-merchant-id"));
+    authorize_credential(
+        state,
+        contract,
+        &credential,
+        gateway,
+        plane,
+        merchant_header,
+    )
+    .map(Some)
+}
+
+fn request_signature_payload(
+    _profile: &'static contracts::AuthProfileSpec,
+    request: &ProviderAuthRequest<'_>,
+) -> Value {
+    if request.body.is_object()
+        && request
+            .body
+            .as_object()
+            .is_some_and(|object| !object.is_empty())
+    {
+        return request.body.clone();
+    }
+    if !request.raw_body.trim().is_empty() {
+        if let Ok(parsed) = serde_json::from_str::<Value>(request.raw_body) {
+            if parsed.is_object() {
+                return parsed;
+            }
+        }
+    }
+    let mut query = serde_json::Map::new();
+    for (key, value) in request.query.iter().chain(
+        [
+            ("method", request.method.to_owned()),
+            ("path", request.path.to_owned()),
+        ]
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), value.clone()))
+        .collect::<BTreeMap<_, _>>()
+        .iter(),
+    ) {
+        query.insert(key.clone(), Value::String(value.clone()));
+    }
+    Value::Object(query)
+}
+
+/// Authenticates a provider HTTP request. Returns `Ok(None)` only when authentication is neither
 /// configured (`FAKE_RAILS_REQUIRE_PROVIDER_AUTH=false`) nor implied by any issued credential for
-/// the provider/plane. In every other case missing/invalid credentials fail closed.
+/// the provider. In production `validate()` requires the flag; test/development servers without
+/// credentials keep a documented narrow compatibility waiver.
+pub fn authenticate_provider_request_http(
+    state: &AppState,
+    gateway_code: &str,
+    execution_plane: &str,
+    request: &ProviderAuthRequest<'_>,
+) -> ApiResult<Option<AuthenticatedProvider>> {
+    let gateway = gateway_code.to_ascii_lowercase();
+    let required =
+        state.config.require_provider_auth || credential_exists_for_provider(&state.db, &gateway)?;
+    if !required {
+        return Ok(None);
+    }
+    let contract = contracts::provider(&gateway);
+    let profiles = manifest_auth_profiles(contract);
+    let headers = request.headers;
+
+    // Stateless exchanged OAuth access tokens are accepted first for TOKEN_ENDPOINT profiles.
+    if let Some(auth) = manifest_header_value(headers, "authorization") {
+        if let Some(token_value) = auth
+            .strip_prefix("Bearer ")
+            .or_else(|| auth.strip_prefix("bearer "))
+            .or_else(|| auth.strip_prefix("BEARER "))
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            if token_value.starts_with("fat1.") {
+                if let Some(authorized) = authenticate_access_token(
+                    state,
+                    contract,
+                    &gateway,
+                    execution_plane,
+                    headers,
+                    token_value,
+                )? {
+                    return Ok(Some(authorized));
+                }
+                return Err(ApiError::new(
+                    401,
+                    "UNAUTHENTICATED",
+                    "Invalid or expired provider access token",
+                ));
+            }
+        }
+    }
+
+    // Manifest REQUEST_SIGNATURE profiles verify the signed canonical request body + timestamp.
+    if let Some(profile) = request_signature_profile(profiles) {
+        let signature_header_present = profile.signature.as_ref().is_some_and(|signature| {
+            manifest_header_value(headers, signature.signature_header).is_some()
+        });
+        if signature_header_present {
+            return authenticate_request_signature(
+                state,
+                contract,
+                profile,
+                &gateway,
+                execution_plane,
+                request,
+            );
+        }
+        if profile.required {
+            let presented_any = !headers.is_empty() && profiles_has_only_signature(profiles);
+            if presented_any {
+                return Err(ApiError::new(
+                    401,
+                    "UNAUTHENTICATED",
+                    format!(
+                        "Signed provider request required ({})",
+                        profile
+                            .signature
+                            .as_ref()
+                            .map(|signature| signature.signature_header)
+                            .unwrap_or("X-Signature")
+                    ),
+                ));
+            }
+        }
+    }
+
+    let primary_profile = profiles
+        .iter()
+        .find(|profile| profile.required)
+        .or_else(|| profiles.first());
+    let candidates = collect_candidates(headers, primary_profile);
+    if let Some(authorized) = authenticate_pair_candidates(
+        state,
+        contract,
+        &gateway,
+        execution_plane,
+        headers,
+        &candidates,
+    )? {
+        return Ok(Some(authorized));
+    }
+    let presented_credentials = headers.iter().any(|(name, value)| {
+        let lower = name.to_ascii_lowercase();
+        !value.trim().is_empty()
+            && (lower == "authorization"
+                || lower.contains("api-key")
+                || lower.contains("api-secret")
+                || lower.contains("token")
+                || primary_profile.is_some_and(|profile| {
+                    profile
+                        .headers
+                        .iter()
+                        .any(|header| header.name.eq_ignore_ascii_case(&lower))
+                }))
+    });
+    if presented_credentials {
+        Err(ApiError::new(
+            401,
+            "UNAUTHENTICATED",
+            "Invalid provider credential",
+        ))
+    } else {
+        Err(ApiError::new(
+            401,
+            "UNAUTHENTICATED",
+            "Provider authentication is required",
+        ))
+    }
+}
+
+fn profiles_has_only_signature(profiles: &'static [contracts::AuthProfileSpec]) -> bool {
+    profiles
+        .iter()
+        .filter(|profile| profile.required)
+        .all(|profile| profile.kind == "REQUEST_SIGNATURE")
+}
+
+/// Validates OAuth-style client credentials for a TOKEN_ENDPOINT profile (token endpoint body).
+pub fn verify_client_credentials(
+    state: &AppState,
+    contract: Option<&'static contracts::ProviderContract>,
+    gateway_code: &str,
+    execution_plane: &str,
+    client_id: &str,
+    client_secret: &str,
+) -> ApiResult<ProviderCredential> {
+    let gateway = gateway_code.to_ascii_lowercase();
+    let credential = find_by_key_id(&state.db, client_id.trim())?.ok_or_else(|| {
+        ApiError::new(401, "UNAUTHENTICATED", "Invalid client_id or client_secret")
+    })?;
+    let stored_hash = row_secret_hash(state, &credential.id)?.unwrap_or_default();
+    let supplied_hash = secret_hash(
+        &state.config.seeder_token,
+        &credential.key_id,
+        client_secret,
+    );
+    if !constant_time_eq(&supplied_hash, &stored_hash) {
+        return Err(ApiError::new(
+            401,
+            "UNAUTHENTICATED",
+            "Invalid client_id or client_secret",
+        ));
+    }
+    if !same_provider(&credential.provider, &gateway) {
+        return Err(ApiError::new(
+            403,
+            "FORBIDDEN_CREDENTIAL",
+            "The provider credential is not valid for this provider",
+        ));
+    }
+    if credential.execution_plane != execution_plane {
+        return Err(ApiError::new(
+            403,
+            "FORBIDDEN_CREDENTIAL",
+            "The provider credential is not valid for this execution plane",
+        ));
+    }
+    if credential.status == STATUS_REVOKED && !rotation_grace_active(state, contract, &credential)?
+    {
+        return Err(ApiError::new(
+            403,
+            "FORBIDDEN_CREDENTIAL",
+            "The provider credential has been revoked",
+        ));
+    }
+    if is_expired(&credential) {
+        return Err(ApiError::new(
+            403,
+            "FORBIDDEN_CREDENTIAL",
+            "The provider credential has expired",
+        ));
+    }
+    Ok(credential)
+}
+
+/// Backwards-compatible wrapper for callers/tests that only have a header map (no body). Request
+/// signature profiles cannot be verified through this entry point; use
+/// [`authenticate_provider_request_http`].
 pub fn authenticate_provider_request(
     state: &AppState,
     gateway_code: &str,
     execution_plane: &str,
     headers: &BTreeMap<String, String>,
 ) -> ApiResult<Option<AuthenticatedProvider>> {
-    let gateway = gateway_code.to_ascii_lowercase();
-    let required =
-        state.config.require_provider_auth || credential_exists_for_provider(&state.db, &gateway)?;
-    if !required {
-        // Legacy-compatible unconfigured dev/test mode: arbitrary Authorization headers (e.g.
-        // tester JWTs or redaction fixtures) are ignored rather than treated as provider auth.
-        return Ok(None);
-    }
-    let presented = extract_presented(headers).ok_or_else(|| {
-        ApiError::new(
-            401,
-            "PROVIDER_AUTH_REQUIRED",
-            "Provider authentication is required (Authorization: Bearer <keyId>.<secret> or X-Api-Key/X-Api-Secret)",
-        )
-    })?;
-    let pepper = &state.config.seeder_token;
-    let merchant_header =
-        header(headers, "x-pg-merchant-id").or_else(|| header(headers, "x-merchant-id"));
-    match presented {
-        PresentedCredential::KeyPair { key_id, secret } => {
-            let credential = find_by_key_id(&state.db, &key_id)?.ok_or_else(|| {
-                ApiError::new(401, "PROVIDER_AUTH_INVALID", "Unknown provider API key")
-            })?;
-            let supplied_hash = secret_hash(pepper, &credential.key_id, &secret);
-            let stored_hash: Option<String> = state
-                .db
-                .query_one_json(
-                    "SELECT secret_hash FROM fake_provider_credentials WHERE id = ?",
-                    vec![text(credential.id.clone())],
-                )?
-                .and_then(|row| {
-                    row.get("secret_hash")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                });
-            // Check revocation/scope before comparing the secret so revoked credentials return 403.
-            if credential.status == STATUS_REVOKED {
-                return Err(ApiError::new(
-                    403,
-                    "PROVIDER_CREDENTIAL_REVOKED",
-                    "The provider credential has been revoked",
-                ));
-            }
-            if stored_hash
-                .as_deref()
-                .is_none_or(|stored| !constant_time_eq(&supplied_hash, stored))
-            {
-                return Err(ApiError::new(
-                    401,
-                    "PROVIDER_AUTH_INVALID",
-                    "Invalid provider API secret",
-                ));
-            }
-            authorize_credential(&credential, &gateway, execution_plane, merchant_header).map(Some)
-        }
-        PresentedCredential::SecretOnly { secret } => {
-            let rows = state.db.query_json(
-                "SELECT id, provider, merchant_id, execution_plane, label, key_id, scheme, status,
-                        expires_at, rotated_from, created_at, updated_at, revoked_at, secret_hash
-                 FROM fake_provider_credentials",
-                vec![],
-            )?;
-            let rows: Vec<Value> = rows
-                .into_iter()
-                .filter(|row| {
-                    row.get("provider")
-                        .and_then(Value::as_str)
-                        .is_some_and(|provider| same_provider(provider, &gateway))
-                })
-                .collect();
-            if rows.is_empty() {
-                return Err(ApiError::new(
-                    401,
-                    "PROVIDER_AUTH_INVALID",
-                    "Invalid provider credential",
-                ));
-            }
-            let mut matched_revoked = false;
-            let mut matched_expired = false;
-            for row in &rows {
-                let Some(credential) = ProviderCredential::from_row(row) else {
-                    continue;
-                };
-                let stored_hash = row.get("secret_hash").and_then(Value::as_str).unwrap_or("");
-                let supplied_hash = secret_hash(pepper, &credential.key_id, &secret);
-                if !constant_time_eq(&supplied_hash, stored_hash) {
-                    continue;
-                }
-                if credential.status == STATUS_REVOKED {
-                    matched_revoked = true;
-                    continue;
-                }
-                if is_expired(&credential) {
-                    matched_expired = true;
-                    continue;
-                }
-                return authorize_credential(
-                    &credential,
-                    &gateway,
-                    execution_plane,
-                    merchant_header,
-                )
-                .map(Some);
-            }
-            if matched_revoked {
-                return Err(ApiError::new(
-                    403,
-                    "PROVIDER_CREDENTIAL_REVOKED",
-                    "The provider credential has been revoked",
-                ));
-            }
-            if matched_expired {
-                return Err(ApiError::new(
-                    403,
-                    "PROVIDER_CREDENTIAL_EXPIRED",
-                    "The provider credential has expired",
-                ));
-            }
-            Err(ApiError::new(
-                401,
-                "PROVIDER_AUTH_INVALID",
-                "Invalid provider credential",
-            ))
-        }
-    }
+    let empty_query = BTreeMap::new();
+    let empty_body = Value::Null;
+    authenticate_provider_request_http(
+        state,
+        gateway_code,
+        execution_plane,
+        &ProviderAuthRequest {
+            headers,
+            method: "",
+            path: "",
+            query: &empty_query,
+            body: &empty_body,
+            raw_body: "",
+        },
+    )
 }
 
 #[cfg(test)]
@@ -927,7 +1914,7 @@ mod tests {
         let err = authenticate_provider_request(&state, "edfali", "SANDBOX", &BTreeMap::new())
             .expect_err("missing");
         assert_eq!(err.status, 401);
-        assert_eq!(err.code, "PROVIDER_AUTH_REQUIRED");
+        assert_eq!(err.code, "UNAUTHENTICATED");
 
         let bearer = headers(&[("authorization", &format!("Bearer {}", issued.token))]);
         let ok = authenticate_provider_request(&state, "edfali", "SANDBOX", &bearer)
@@ -952,23 +1939,23 @@ mod tests {
         let err =
             authenticate_provider_request(&state, "edfali", "SANDBOX", &bad).expect_err("bad");
         assert_eq!(err.status, 401);
-        assert_eq!(err.code, "PROVIDER_AUTH_INVALID");
+        assert_eq!(err.code, "UNAUTHENTICATED");
 
         // Wrong provider/plane scope is denied (including a SANDBOX credential used with LIVE).
         let err =
             authenticate_provider_request(&state, "sadad", "SANDBOX", &bearer).expect_err("scope");
         assert_eq!(err.status, 403);
-        assert_eq!(err.code, "PROVIDER_CREDENTIAL_SCOPE_DENIED");
+        assert_eq!(err.code, "FORBIDDEN_CREDENTIAL");
         let err =
             authenticate_provider_request(&state, "edfali", "LIVE", &bearer).expect_err("scope");
         assert_eq!(err.status, 403);
-        assert_eq!(err.code, "PROVIDER_CREDENTIAL_SCOPE_DENIED");
+        assert_eq!(err.code, "FORBIDDEN_CREDENTIAL");
         // Missing auth on a plane where no credential was issued still fails closed because the
         // provider has credentials configured in the other plane.
         let err = authenticate_provider_request(&state, "edfali", "LIVE", &BTreeMap::new())
             .expect_err("requires auth");
         assert_eq!(err.status, 401);
-        assert_eq!(err.code, "PROVIDER_AUTH_REQUIRED");
+        assert_eq!(err.code, "UNAUTHENTICATED");
 
         // Rotated credential: old key revoked (403), new works.
         let rotated = rotate_credential(
@@ -981,7 +1968,7 @@ mod tests {
         let err = authenticate_provider_request(&state, "edfali", "SANDBOX", &bearer)
             .expect_err("revoked");
         assert_eq!(err.status, 403);
-        assert_eq!(err.code, "PROVIDER_CREDENTIAL_REVOKED");
+        assert_eq!(err.code, "FORBIDDEN_CREDENTIAL");
         let new_bearer = headers(&[("authorization", &format!("Bearer {}", rotated.token))]);
         assert!(
             authenticate_provider_request(&state, "edfali", "SANDBOX", &new_bearer)
@@ -1054,7 +2041,7 @@ mod tests {
         let err = authenticate_provider_request(&state, "onepay", "SANDBOX", &expired_bearer)
             .expect_err("expired");
         assert_eq!(err.status, 403);
-        assert_eq!(err.code, "PROVIDER_CREDENTIAL_EXPIRED");
+        assert_eq!(err.code, "FORBIDDEN_CREDENTIAL");
     }
 
     #[test]
@@ -1088,9 +2075,12 @@ mod tests {
                 .expect("auth")
                 .is_some()
         );
-        // Production validates secured provider auth.
+        // Production validates secured provider auth (with the production PostgreSQL store).
         let mut prod = Config::test_config(":memory:");
         prod.node_env = "production".to_owned();
+        prod.store_mode = "postgres".to_owned();
+        prod.database_url =
+            Some("postgresql://fake_rails:secret@127.0.0.1:5432/fake_rails".to_owned());
         prod.control_token = Some("control-secret-Rk7Qm2Xv9Lp4Zn8Bc3Wd".to_owned());
         prod.require_provider_auth = false;
         assert_eq!(
@@ -1099,5 +2089,229 @@ mod tests {
         );
         prod.require_provider_auth = true;
         assert!(prod.validate().is_ok());
+    }
+
+    #[test]
+    fn manifest_rotation_overlap_grace_and_explicit_revoke() {
+        let mut config = Config::test_config(":memory:");
+        config.require_provider_auth = true;
+        config.provider_rotation_overlap_seconds = None;
+        let state = state_with_config(config);
+        let issued = issue_credential(
+            &state.db,
+            &state.config.seeder_token,
+            &IssueInput {
+                provider: "edfali".to_owned(),
+                merchant_id: None,
+                execution_plane: "SANDBOX".to_owned(),
+                label: None,
+                scheme: None,
+                expires_in_seconds: None,
+            },
+        )
+        .expect("issue");
+        let old_bearer = headers(&[("authorization", &format!("Bearer {}", issued.token))]);
+        assert!(
+            authenticate_provider_request(&state, "edfali", "SANDBOX", &old_bearer)
+                .expect("old")
+                .is_some()
+        );
+
+        // Rotated old credential remains usable during the manifest overlap window because a
+        // child credential references it via rotated_from.
+        let rotated = rotate_credential(
+            &state.db,
+            &state.config.seeder_token,
+            &issued.credential.id,
+            Some("SANDBOX"),
+        )
+        .expect("rotate");
+        assert!(
+            authenticate_provider_request(&state, "edfali", "SANDBOX", &old_bearer)
+                .expect("grace")
+                .is_some()
+        );
+        let new_bearer = headers(&[("authorization", &format!("Bearer {}", rotated.token))]);
+        assert!(
+            authenticate_provider_request(&state, "edfali", "SANDBOX", &new_bearer)
+                .expect("new")
+                .is_some()
+        );
+
+        // Explicit revoke without a child fails immediately even while overlap is configured.
+        let standalone = issue_credential(
+            &state.db,
+            &state.config.seeder_token,
+            &IssueInput {
+                provider: "edfali".to_owned(),
+                merchant_id: None,
+                execution_plane: "SANDBOX".to_owned(),
+                label: None,
+                scheme: None,
+                expires_in_seconds: None,
+            },
+        )
+        .expect("standalone");
+        let standalone_bearer =
+            headers(&[("authorization", &format!("Bearer {}", standalone.token))]);
+        revoke_credential(&state.db, &standalone.credential.id, Some("SANDBOX")).expect("revoke");
+        let error = authenticate_provider_request(&state, "edfali", "SANDBOX", &standalone_bearer)
+            .expect_err("explicit revoke");
+        assert_eq!(error.status, 403);
+        assert_eq!(error.code, "FORBIDDEN_CREDENTIAL");
+
+        // Token-endpoint credentials follow the same overlap and every request re-reads the row.
+        let cbl = issue_credential(
+            &state.db,
+            &state.config.seeder_token,
+            &IssueInput {
+                provider: "cbl_lypay".to_owned(),
+                merchant_id: None,
+                execution_plane: "SANDBOX".to_owned(),
+                label: None,
+                scheme: None,
+                expires_in_seconds: None,
+            },
+        )
+        .expect("cbl");
+        assert_eq!(cbl.credential.scheme, "TOKEN_ENDPOINT");
+        let contract = contracts::provider("cbl_lypay");
+        assert!(verify_client_credentials(
+            &state,
+            contract,
+            "cbl_lypay",
+            "SANDBOX",
+            &cbl.credential.key_id,
+            &cbl.secret,
+        )
+        .is_ok());
+        let old_token = issue_access_token(&state.config.seeder_token, &cbl.credential, 3600);
+        let token_headers = headers(&[("authorization", &format!("Bearer {old_token}"))]);
+        assert!(
+            authenticate_provider_request(&state, "cbl_lypay", "SANDBOX", &token_headers)
+                .expect("token")
+                .is_some()
+        );
+        let cbl_rotated = rotate_credential(
+            &state.db,
+            &state.config.seeder_token,
+            &cbl.credential.id,
+            Some("SANDBOX"),
+        )
+        .expect("rotate cbl");
+        assert!(verify_client_credentials(
+            &state,
+            contract,
+            "cbl_lypay",
+            "SANDBOX",
+            &cbl.credential.key_id,
+            &cbl.secret,
+        )
+        .is_ok());
+        assert!(verify_client_credentials(
+            &state,
+            contract,
+            "cbl_lypay",
+            "SANDBOX",
+            &cbl_rotated.credential.key_id,
+            &cbl_rotated.secret,
+        )
+        .is_ok());
+        assert!(
+            authenticate_provider_request(&state, "cbl_lypay", "SANDBOX", &token_headers)
+                .expect("token grace")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn request_signature_profile_checks_timestamp_body_and_signature() {
+        let mut config = Config::test_config(":memory:");
+        config.require_provider_auth = true;
+        let state = state_with_config(config);
+        let issued = issue_credential(
+            &state.db,
+            &state.config.seeder_token,
+            &IssueInput {
+                provider: "gpay_libya".to_owned(),
+                merchant_id: None,
+                execution_plane: "SANDBOX".to_owned(),
+                label: None,
+                scheme: None,
+                expires_in_seconds: None,
+            },
+        )
+        .expect("issue");
+        assert_eq!(issued.credential.scheme, "REQUEST_SIGNATURE");
+        let body = json!({"reference": "SIG-1", "amount": "10.00", "currency": "LYD"});
+        let canonical = "amount=10.00&currency=LYD&reference=SIG-1";
+        let signature = crate::crypto::hex_lower(
+            &crate::crypto::hmac_sha256(issued.secret.as_bytes(), canonical.as_bytes())
+                .expect("hmac"),
+        );
+        let query = BTreeMap::new();
+        let now = chrono::Utc::now().timestamp().to_string();
+        let mut current = headers(&[
+            ("x-api-key", &issued.credential.key_id),
+            ("x-timestamp", &now),
+            ("x-signature", &signature),
+        ]);
+        let request = ProviderAuthRequest {
+            headers: &current,
+            method: "POST",
+            path: "/request",
+            query: &query,
+            body: &body,
+            raw_body: canonical,
+        };
+        assert!(
+            authenticate_provider_request_http(&state, "gpay_libya", "SANDBOX", &request)
+                .expect("signed")
+                .is_some()
+        );
+
+        // Stale timestamp is rejected.
+        current.insert("x-timestamp".to_owned(), "1".to_owned());
+        let request = ProviderAuthRequest {
+            headers: &current,
+            method: "POST",
+            path: "/request",
+            query: &query,
+            body: &body,
+            raw_body: canonical,
+        };
+        let stale = authenticate_provider_request_http(&state, "gpay_libya", "SANDBOX", &request)
+            .expect_err("stale");
+        assert_eq!(stale.status, 401);
+
+        // Missing timestamp is rejected.
+        current.remove("x-timestamp");
+        let request = ProviderAuthRequest {
+            headers: &current,
+            method: "POST",
+            path: "/request",
+            query: &query,
+            body: &body,
+            raw_body: canonical,
+        };
+        let missing = authenticate_provider_request_http(&state, "gpay_libya", "SANDBOX", &request)
+            .expect_err("missing");
+        assert_eq!(missing.status, 401);
+
+        // Tampered body/signature is rejected.
+        current.insert("x-timestamp".to_owned(), now);
+        current.insert("x-signature".to_owned(), "00".repeat(32));
+        let request = ProviderAuthRequest {
+            headers: &current,
+            method: "POST",
+            path: "/request",
+            query: &query,
+            body: &body,
+            raw_body: canonical,
+        };
+        let tampered =
+            authenticate_provider_request_http(&state, "gpay_libya", "SANDBOX", &request)
+                .expect_err("tampered");
+        assert_eq!(tampered.status, 401);
     }
 }

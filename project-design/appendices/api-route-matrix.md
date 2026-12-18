@@ -120,6 +120,7 @@
 | `core-rs` | `merchant` | `POST` | `/internal/merchant/auth/refresh` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/auth/refresh` |
 | `core-rs` | `internal` | `GET` | `/internal/auth/jwks.json` |
+| `core-rs` | `internal` | `POST` | `/internal/auth/introspect` |
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/events` |
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/webhooks/deliveries/:id/attempts` |
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/reports/bundles/:bundleId/assets/:assetKey/signed-url` |
@@ -377,6 +378,7 @@
 | `core-rs` | `admin` | `POST` | `/internal/admin/academy/exams/:examId/start` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/academy/exams/:examId/submit` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/academy/certificates/:identifier/revoke` |
+| `core-rs` | `admin` | `GET` | `/internal/admin/provider-policy` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/gateways` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/gateways/summary` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/gateways/:id` |

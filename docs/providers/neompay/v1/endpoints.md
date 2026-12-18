@@ -49,7 +49,7 @@ Create a wallet payment request (push, OTP or QR). Contract endpoint for NeomPay
 | `reference` | string | Yes | Merchant/attempt reference. Must match the reference format. | — |
 | `amount` | string | Yes | Amount in LYD wire format (STRING_DECIMAL, scale 1, precision 3). | — |
 | `currency` | string | No | ISO 4217 currency code. | enum: `LYD`; default: `"LYD"` |
-| `wallet_id` | WALLET_ID | No | Wallet id / رقم المحفظة | sensitive (never log); pattern: `"^NP-[0-9]{12}$"` |
+| `wallet_id` | WALLET_ID | No | Wallet id / رقم المحفظة | sensitive (never log); pattern: `"^[A-Z0-9-]{8,64}$"` |
 | `return_url` | string | No | Browser return URL after redirect/hosted flow. | format: `uri` |
 | `cancel_url` | string | No | Browser cancel URL after hosted flow. | format: `uri` |
 | `webhook_url` | string | No | Allowlisted callback URL; defaults to the bound core inbound channel. | format: `uri` |
@@ -96,6 +96,8 @@ Create a wallet payment request (push, OTP or QR). Contract endpoint for NeomPay
 | `qr_payload` | string | Yes | QR payload to render for the payer. | — |
 | `push_reference` | string | Yes | Push approval reference. | — |
 | `approval_state` | string | Yes | Pending approval state. | — |
+| `otp` | string | No | Emulator test-mode OTP reveal for automated tests and the tester portal (optional). | — |
+| `expected_otp` | string | No | Alias of otp for automated tests (optional). | — |
 
 **Response example**
 
@@ -277,6 +279,7 @@ Confirm the wallet OTP payment. Contract endpoint for NeomPay.
 | `INVALID_STATE` | 409 | No | INVALID_STATE | Operation is not valid for the payment's current lifecycle state. |
 | `GATEWAY_FAULT` | 503 | Yes | GATEWAY_FAULT | Simulated upstream gateway fault/outage. |
 | `TIMEOUT` | 504 | Yes | GATEWAY_FAULT | Simulated upstream timeout/hang. |
+| `OTP_REQUIRED` | 400 | No | VALIDATION | An OTP is required to confirm this OTP-pull or hybrid transaction. |
 
 ### submit_push — `GET /payments/requests/{request_id}`
 
@@ -383,6 +386,7 @@ Read/confirm the push approval request. Contract endpoint for NeomPay.
 | `INVALID_STATE` | 409 | No | INVALID_STATE | Operation is not valid for the payment's current lifecycle state. |
 | `GATEWAY_FAULT` | 503 | Yes | GATEWAY_FAULT | Simulated upstream gateway fault/outage. |
 | `TIMEOUT` | 504 | Yes | GATEWAY_FAULT | Simulated upstream timeout/hang. |
+| `OTP_REQUIRED` | 400 | No | VALIDATION | An OTP is required to confirm this OTP-pull or hybrid transaction. |
 
 ### submit_qr — `GET /payments/by-reference/{our_reference}`
 
@@ -489,6 +493,7 @@ Confirm/inquire the QR payment by reference. Contract endpoint for NeomPay.
 | `INVALID_STATE` | 409 | No | INVALID_STATE | Operation is not valid for the payment's current lifecycle state. |
 | `GATEWAY_FAULT` | 503 | Yes | GATEWAY_FAULT | Simulated upstream gateway fault/outage. |
 | `TIMEOUT` | 504 | Yes | GATEWAY_FAULT | Simulated upstream timeout/hang. |
+| `OTP_REQUIRED` | 400 | No | VALIDATION | An OTP is required to confirm this OTP-pull or hybrid transaction. |
 
 ### ledger_export — `GET /ledger-export`
 
@@ -581,6 +586,7 @@ Export NeomPay ledger entries. Contract endpoint for NeomPay.
 | `UNAUTHENTICATED` | 401 | No | AUTHENTICATION | Missing or invalid provider credential. |
 | `RATE_LIMITED` | 429 | Yes | RATE_LIMITED | Provider or emulator rate limit exceeded. |
 | `GATEWAY_FAULT` | 503 | Yes | GATEWAY_FAULT | Simulated upstream gateway fault/outage. |
+| `INVALID_WINDOW` | 400 | No | VALIDATION | Statement from/to window is malformed or from is after to. |
 
 ### credential_check — `GET /credential/check`
 
@@ -1201,6 +1207,8 @@ Returns settled statement lines for NeomPay as CSV (default), JSON or XLSX.
 | `from` | string | No | Inclusive window start. | — |
 | `to` | string | No | Inclusive window end. | — |
 | `format` | string | No | Statement format (default csv). | `csv`, `json`, `xlsx` |
+| `cursor` | string | No | Keyset pagination cursor returned by a truncated response. | — |
+| `limit` | integer | No | Page size (default 1000, maximum 100000). | — |
 
 **Request example**
 
@@ -1223,19 +1231,44 @@ Returns settled statement lines for NeomPay as CSV (default), JSON or XLSX.
 
 | Field | Type | Required | Description | Constraints |
 | :--- | :--- | :--- | :--- | :--- |
-| `provider_reference` | string | Yes | Statement column provider_reference. | — |
-| `our_reference` | string | Yes | Statement column our_reference. | — |
-| `amount` | string | Yes | Statement column amount. | — |
-| `fee` | string | Yes | Statement column fee. | — |
-| `currency` | string | Yes | Statement column currency. | — |
-| `status` | string | Yes | Statement column status. | — |
-| `settled_at` | string | Yes | Statement column settled_at. | — |
+| `gateway` | string | Yes | Provider gateway code. | — |
+| `window_start` | string | Yes | Window start (RFC 3339). | — |
+| `window_end` | string | Yes | Window end (RFC 3339). | — |
+| `currency` | string | Yes | Statement currency or MIXED. | — |
+| `execution_plane` | string | Yes | SANDBOX or LIVE. | — |
+| `row_count` | integer | Yes | Lines returned in this page. | — |
+| `total_count` | integer | Yes | Total matching lines in the window. | — |
+| `truncated` | boolean | Yes | True when more lines remain; follow next_cursor. | — |
+| `next_cursor` | string | No | Opaque cursor for the next page. | — |
+| `checksum_sha256` | string | Yes | SHA-256 of the response artifact (also X-Statement-SHA256). | — |
+| `lines` | array | Yes | Statement lines (provider_reference, our_reference, amount, fee, currency, status, settled_at). | — |
 
 **Response example**
 
 ```json
-provider_reference,our_reference,amount,fee,currency,status,settled_at
-FK-NEOMPAY-DEMO-0001,REF-DEMO-001,10.5000,0.1000,LYD,PAID,2026-12-17T00:00:00.000Z
+{
+  "gateway": "neompay",
+  "window_start": "2026-01-01T00:00:00.000Z",
+  "window_end": "2026-01-31T23:59:59.999Z",
+  "currency": "LYD",
+  "execution_plane": "SANDBOX",
+  "row_count": 1,
+  "total_count": 1,
+  "truncated": false,
+  "next_cursor": null,
+  "checksum_sha256": "<sha256>",
+  "lines": [
+    {
+      "provider_reference": "FK-DEMO-0001",
+      "our_reference": "REF-DEMO-001",
+      "amount": "10.5000",
+      "fee": "0.1000",
+      "currency": "LYD",
+      "status": "PAID",
+      "settled_at": "2026-01-15T10:00:00.000Z"
+    }
+  ]
+}
 ```
 
 **Wire status → canonical status**
@@ -1259,6 +1292,7 @@ FK-NEOMPAY-DEMO-0001,REF-DEMO-001,10.5000,0.1000,LYD,PAID,2026-12-17T00:00:00.00
 | `UNAUTHENTICATED` | 401 | No | AUTHENTICATION | Missing or invalid provider credential. |
 | `RATE_LIMITED` | 429 | Yes | RATE_LIMITED | Provider or emulator rate limit exceeded. |
 | `GATEWAY_FAULT` | 503 | Yes | GATEWAY_FAULT | Simulated upstream gateway fault/outage. |
+| `INVALID_WINDOW` | 400 | No | VALIDATION | Statement from/to window is malformed or from is after to. |
 
 ## Hosted, redirect, embedded, QR, push, pay-code and SDK surfaces
 

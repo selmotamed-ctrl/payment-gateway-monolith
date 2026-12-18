@@ -332,7 +332,7 @@ Coverage:
 
 `admin-edge` is the Rust/ntex private-LAN API edge for the back office. It terminates browser requests from `admin-front`, enforces the LAN boundary and coarse-grained authority hints, validates and translates the public admin vocabulary into the canonical `core-rs` contract, and forwards every operation over mTLS to `/internal/admin/*`.
 
-The forwarding table has **433 rows** (10 auth + 423 protected JSON/raw/local routes), asserted by `routes.rs`; five additional multipart routes and `GET /health` are registered separately. Together they serve every route of the generated TypeScript inventory (420 rows) plus the post-retirement additions — `POST /auth/refresh`, `POST /auth/change-password`, `POST /approvals/:id/withdraw`, `POST /adjustments/:id/reverse`, `GET /gateways/:id/wire-logs`, `POST /audit/client-export`, the 15 Track-E Evolution routes and the staff settlement-fetch route. There are **no `501 NOT_IMPLEMENTED_ROUTE` answers**; the Sandbox Studio is a catch-all `/api/v1/admin/sandbox/*` prefix.
+The JSON forwarding table has **450 rows** (10 auth + 440 protected JSON/raw/local routes), asserted by `routes.rs`; five additional multipart routes and `GET /health` are registered separately. Together they serve every route of the generated TypeScript inventory (420 rows) plus the post-retirement additions (auth refresh/change-password, approvals withdraw, adjustment reverse, wire logs, client export, roles/authorities, Track-E Evolution routes, provider-policy, sandbox mirror support, notification retry and the staff settlement-fetch route). There are **no `501 NOT_IMPLEMENTED_ROUTE` answers**; the Sandbox Studio is a catch-all `/api/v1/admin/sandbox/*` prefix.
 
 It owns no database connection, no `DATABASE_URL`, no `KMS_MASTER_KEY` and no business authority.
 
@@ -372,9 +372,9 @@ The admin surface is intentionally broad: users, join requests and KYB, merchant
 | Request id / access log | See 3.1; no bodies, cookies, credentials or PAN/CVV are logged. |
 | Health | `GET`/`HEAD` only (a trailing slash is accepted). |
 | LAN guard | Resolves the client through `TRUSTED_PROXY_CIDRS` (`x-real-ip` first, `x-real-client-ip` second) and requires `ADMIN_LAN_CIDRS`; failure is `403 ADMIN_LAN_ONLY` with `details.clientIp`. Applied to the whole `/api/v1/admin` router, including `/auth`. `pg-deploy-plan` renders `ADMIN_LAN_CIDRS` from the deployment `LAN_ALLOWED_CIDRS`; when `expose_public=true` and the risk is acknowledged it renders `0.0.0.0/0,::/0` so the public vhost and the edge agree. |
-| Cookie session | With `SESSION_COOKIE_MODE=true`, converts the `pg_admin_session` cookie to `Authorization` when no header was sent; unsafe methods require `x-pg-csrf: 1`; login/MFA are exempt. |
-| Limiters | Admin protected 600/60 s; auth 10/15 min; per-account failed-login buckets (account+address, 5× account ceiling); search 120/min per (address, subject); academy 60/min per user; uploads 20/window; backup jobs 6/10 min. |
-| Session shape | `require_session` rejects anything that is not a live core-shaped HS256 session (`typ`, `iss`, admin audience, `exp`, optional `nbf`, 43-character signature shape) with `401 AUTH_INVALID`. Signatures are not verified. |
+| Cookie session | With `SESSION_COOKIE_MODE=true`, converts the `pg_admin_session` cookie to `Authorization` when no header was sent; unsafe methods require `x-pg-csrf: 1`; login/MFA are exempt. `/auth/refresh` captures a rotated token into the cookie; cookie-exempt paths are matched exactly (not by suffix) so `/anything/login`-shaped protected paths cannot bypass CSRF; per-session CSRF cookie binding helpers exist in `pg-edge` but are not yet wired (residual). |
+| Limiters | Admin protected 600/60 s; auth 10/15 min; per-account failed-login buckets (account+address, 5× account ceiling); search 120/min per (address, subject); academy 60/min per user; uploads 20/window; backup jobs 6/10 min. Limiters are in-process (per edge node). |
+| Session shape | `require_session` rejects anything that is not a live core-shaped session JWT: HS256 or EdDSA (`alg`, `typ`, admin audience, `exp`, optional `nbf`, signature length 43 for HS256 or 86 for EdDSA). Signatures are not verified. |
 | Authority hints | Mount-level any-of read/write lists; `COMPLIANCE`/`MLRO` alias `aml:read`/`aml:write`; `*` honoured; `ADMIN_AUTHORITY_HINTS` can only narrow. Failure is `403 EDGE_AUTHORITY_DENIED`. |
 | Validation / translation | Strict schemas reject unknown keys before any core call; contract mappers emit only canonical core fields; scalar query values only. |
 | Forward / response | Core envelope and status relay, request-id echo, rate-limit headers, cookie capture on login/MFA. |
@@ -410,7 +410,7 @@ Raw downloads (KYB content, brand asset content, statements, report outputs) rel
 - `/mirror/reconciliation/runs/summary[/export]` → the core `/internal/admin/reconciliation/summary[/export]` routes (the old path was parsed as a run id);
 - every other `/mirror/*` raw-forwards to `/internal/admin/*` for the Live-parity pages.
 
-Control calls carry `x-execution-plane: SANDBOX` and `x-sandbox-proxy: admin-back`; the merchant selector is resolved header → query → body. **`/mirror/*` (2026-12-17):** mirror requests are resolved through the normal admin route table (`match_route` path+method, params/query/body schemas, route mapper, authority hints), then delivered with an explicit `Plane::Sandbox` (`sandbox_mirror_forward`/`forward_on_plane`); reconciliation `summary[/export]` aliases map to `/reconciliation/summary[/export]`. The previous raw body passthrough to `/internal/admin/*` is removed. The report-engine mirror body uses the same 24 MB JSON budget.
+Control calls carry `x-execution-plane: SANDBOX` and `x-sandbox-proxy: admin-back`; the merchant selector is resolved header → query → body. **`/mirror/*` (2026-12-17):** mirror requests are resolved through the normal admin route table (`match_route` path+method, params/query/body schemas, route mapper, authority hints) and delivered with an explicit `Plane::Sandbox` (`forward_on_plane`), including Forward, Raw, Local and multipart Upload handlers; reconciliation `summary[/export]` aliases map to `/reconciliation/summary[/export]`. The previous raw body passthrough to `/internal/admin/*` is removed. The report-engine mirror body uses the same 24 MB JSON budget. `GET /provider-policy` is forwarded through the normal contract translator for the admin policy state view.
 
 ### 3.5 Route map
 
@@ -426,7 +426,7 @@ All routes are prefixed with `/api/v1/admin`. Auth routes sit inside the LAN gua
 | Access tokens / wallets / links / POS | 2 + 6 + 2 + 2 | global token list/summary; wallet statement/audit/status; link state; terminal state. |
 | Approvals | 10 | list/export/summary/detail/approve/reject/bulk-reject/extend-emergency/withdraw. |
 | AML | 82 + 1 multipart | screenings, matches, cases/evidence, rules, reporting rules, reports, schemas/templates/workbooks, incidents, filing adapters; confidential guard. |
-| Gateways / rails / routes | 15 + 13 + 8 + 12 | catalog, versions, AI import, wire logs, rail/route health and probe/override. |
+| Gateways / rails / routes | 16 + 13 + 8 + 12 | catalog, versions, AI import, wire logs, provider policy, rail/route health and probe/override. |
 | Credential sets / assets | 6 + 5 + 1 | verify/revoke; JSON/raw + multipart upload. |
 | Reconciliation | 9 + 1 | sources, runs, summary, statement, export + multipart upload. |
 | Finance | 18 + 10 + 7 + 6 + 5 + 5 | journal/GL/shard repair/checkpoint, disputes + attachment, adjustments, cash-outs, commission profiles, velocity rules. |
@@ -535,11 +535,11 @@ cargo clippy -p admin-edge --all-targets -- -D warnings
 
 ### Known risks
 
-- **Settlement-fetch channel defect.** The route's core path is `/internal/checkout/...`, while `pg_upstream::assert_core_path` only allows `/internal/admin`/`/internal/sandbox` for `admin-back`, and core accepts `/internal/checkout` only from `CN=checkout-back`. `admin-edge config validate` also fails with `route POST /checkout/pay/... escapes the admin channel` (confirmed against the current binary). The HTTP test injects a fake transport, so it does not exercise the guard. In a deployed stack the route cannot work. Fix by moving the staff inquiry to an admin-channel core route (preferred) or explicitly widening the path/channel policy and the validator.
 - A forged token with the right shape can pass the edge's AML/backup gate; core rejects it, but the edge response may differ from a pure authentication failure.
 - The edge does not enforce per-call MFA, session revocation or per-user IP allowlists; core enforces session expiry/status/authorities but these additional controls remain unevenly implemented.
 - The join-request KYB upload validates MIME/magic bytes at the edge, but core must still treat the file as untrusted.
 - CORS is off unless configured; the LAN guard is the network control.
+- Edge rate limiters are per-process and per-session CSRF binding is not wired; the Sandbox mirror runs in the same process as the Live admin edge and relies on the core plane fence/DB separation.
 
 ## 8. Verification and tests
 
@@ -551,9 +551,9 @@ cargo clippy -p admin-edge --all-targets -- -D warnings
 
 Key suites:
 
-- `src/http_tests.rs` (55 HTTP tests): health/security headers, request-id echo, rate-limit headers, LAN guard, session shape/authority hints, strict schemas, contract translation, 24 MB report paths, limiters (draft-6 headers, IPv6 /56 keying, auth failures only), backup limiter/status relay, sandbox pool/path/selector/mirror, multipart upload forwarding and mismatch, upload length limits, cookie/CSRF, CORS, min-LSN validation, academy team gate, relay vs declared status, trusted proxy, bulk approval/user fan-out, search limiter, report length cap, HEAD, logout, incident filters, unsupported methods, metrics, OPTIONS, unknown-path order, KYB headers, object-storage/legal hold, client-export audit, sandbox sync, translators, settlement fetch, refresh, adjustments/withdraw/change-password.
-- `src/contract_tests.rs` (7 tests): every mapper emits only core keys, required canonical fields, unsupported decisions, user-create credential stripping, tiered commissions, environment dedupe/clamping, backup cron gaps.
-- `src/routes.rs` unit tests: 433-route count, per-prefix counts, core-path channel check, documented inventory additions, no duplicate method+pattern.
+- `src/http_tests.rs` (55+ HTTP tests): health/security headers, request-id echo, rate-limit headers, LAN guard, session shape/authority hints (incl. EdDSA shape acceptance/rejection), strict schemas, contract translation, 24 MB report paths, limiters (draft-6 headers, IPv6 /56 keying, auth failures only), backup limiter/status relay, sandbox pool/path/selector/mirror (Forward/Raw/Local/Upload), multipart upload forwarding and mismatch, upload length limits, cookie/CSRF (exact exemptions, refresh capture), CORS, min-LSN validation, academy team gate, relay vs declared status, trusted proxy, bulk approval/user fan-out, search limiter, report length cap, HEAD, logout, incident filters, unsupported methods, metrics, OPTIONS, unknown-path order, KYB headers, object-storage/legal hold, client-export audit, sandbox sync, translators, settlement fetch, refresh, adjustments/withdraw/change-password.
+- `src/contract_tests.rs` (8 tests): every mapper emits only core keys, required canonical fields, unsupported decisions, user-create credential stripping, tiered commissions, environment dedupe/clamping, backup cron gaps.
+- `src/routes.rs` unit tests: 450-route count, per-prefix counts, core-path channel check, documented inventory additions, no duplicate method+pattern.
 - `src/auth.rs`, `src/config.rs`, `src/dispatch.rs`, `src/limits.rs`, `src/upload.rs`, `src/sandbox.rs`, `src/metrics.rs`: unit tests for token shape, environment validation, request-id/header rules, limiter windows, multipart scanning, sandbox path mapping and the loopback metrics listener.
 
 There is no live PostgreSQL/Redis requirement; a live mTLS check is part of the deploy verification.
@@ -570,7 +570,7 @@ There is no live PostgreSQL/Redis requirement; a live mTLS check is part of the 
 ### Code paths
 
 - `backend-rs/bins/admin-edge/src/main.rs` — binary/CLI, listener and state.
-- `backend-rs/bins/admin-edge/src/routes.rs` — the 433-route table and guards.
+- `backend-rs/bins/admin-edge/src/routes.rs` — the 450-route table and guards.
 - `backend-rs/bins/admin-edge/src/schemas.rs`, `contract.rs` — strict schemas and translation.
 - `backend-rs/bins/admin-edge/src/dispatch.rs` — pipeline, forwarding, uploads, cookies.
 - `backend-rs/bins/admin-edge/src/auth.rs` — session shape and authority hints.
@@ -593,3 +593,9 @@ There is no live PostgreSQL/Redis requirement; a live mTLS check is part of the 
 
 - The multipart parser rejects a crafted part whose delimiter immediately follows the header block
   with `400 UPLOAD_INVALID` instead of slicing with `end < start` (authenticated panic/500 removed).
+
+## 2026-12-17 audit remediation
+
+- Route table now 450 rows (provider-policy added; prior doc count 433 was stale relative to the route assertions). Mirror `/mirror/*` resolves Forward/Raw/Local/Upload handlers through the normal route/schema/mapper/authority pipeline on `Plane::Sandbox`; raw body passthrough removed.
+- Session shape accepts HS256 and EdDSA (86-char signature) without verifying signatures; `/auth/refresh` captures the rotated token into the cookie in cookie mode; cookie-exempt paths match exactly to prevent suffix bypass; static `x-pg-csrf: 1` remains (per-session binding helpers unwired).
+- Settlement-fetch is a valid admin-channel core route (`/internal/admin/checkout/...`, `finance:read`); the earlier channel-defect risk note is resolved. Edge limiters remain per-process. Verification: `admin-edge` 152 tests pass, clippy clean; integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored).

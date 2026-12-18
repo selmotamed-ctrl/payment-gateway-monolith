@@ -504,6 +504,15 @@ impl WorkerRuntime {
                         .as_ref()
                         .and_then(|c| c.interval_ms)
                         .map(Duration::from_millis);
+                    // The health/staleness registry must see the EFFECTIVE cadence (the
+                    // `worker_controls` override when present, otherwise the worker default), not
+                    // the interval it was constructed with. Otherwise `worker_stale` uses the
+                    // initial interval after an admin changes it.
+                    let effective_interval = override_interval.unwrap_or_else(|| worker.interval());
+                    snapshot.set_interval(
+                        worker.name(),
+                        u64::try_from(effective_interval.as_millis()).unwrap_or(u64::MAX),
+                    );
                     let mut snapshot_control = None;
                     if let Some(ref ctrl) = control {
                         let now = Utc::now();

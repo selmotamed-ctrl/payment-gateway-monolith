@@ -106,7 +106,7 @@ pub fn run(cli: &Cli, args: &VerifyArgs) -> crate::commands::Report {
                 exit: EXIT_PRECONDITION,
                 stdout: Vec::new(),
                 stderr: vec![err.to_string()],
-            }
+            };
         }
     };
 
@@ -461,8 +461,12 @@ pub fn build_check_script(config: &PgctlConfig, plan: &Plan, check: &Verificatio
                 ],
                 "pg-object-storage-daemon" => &[
                     (
-                        "/etc/pg/credentials/pg-core-back/object-storage-client.crt",
-                        "/etc/pg/credentials/pg-core-back/object-storage-client.key",
+                        "/etc/pg/credentials/pg-core-back/object-storage-live-client.crt",
+                        "/etc/pg/credentials/pg-core-back/object-storage-live-client.key",
+                    ),
+                    (
+                        "/etc/pg/credentials/pg-core-sandbox/object-storage-sandbox-client.crt",
+                        "/etc/pg/credentials/pg-core-sandbox/object-storage-sandbox-client.key",
                     ),
                     (
                         "/var/lib/pg-object-storage/shared/certs/object-storage-client.crt",
@@ -489,7 +493,11 @@ pub fn build_check_script(config: &PgctlConfig, plan: &Plan, check: &Verificatio
                 let branch = if idx == 0 { "if" } else { "elif" };
                 probe.push_str(&format!(
                     "{branch} [ -f {cert} ] && [ -f {key} ]; then\n  \
-                       curl -fsS --max-time 10 --cacert \"$CA\" --cert {cert} --key {key} {url}\n",
+                       body=$(curl -fsS --max-time 10 --cacert \"$CA\" --cert {cert} --key {key} {url})\n  \
+                       printf '%s\\n' \"$body\"\n  \
+                       if printf '%s' \"$body\" | grep -q '\"attestationValid\":false'; then\n    \
+                         echo 'core health reports an invalid/expired testing-server attestation' >&2; exit 1\n  \
+                       fi\n",
                     cert = shell_quote(cert),
                     key = shell_quote(key),
                     url = shell_quote(url),
@@ -531,16 +539,36 @@ pub fn build_check_script(config: &PgctlConfig, plan: &Plan, check: &Verificatio
                     "/etc/pg/credentials/{}/fake_rails_control_token",
                     check.service
                 );
-                let control_url = format!(
-                    "{}/control/accounts?limit=1",
-                    url.trim_end_matches("/health").trim_end_matches('/')
+                let webhook_key_file = format!(
+                    "/etc/pg/credentials/{}/{}",
+                    check.service,
+                    pg_deploy_config::FAKE_RAILS_WEBHOOK_RSA_KEY_FILE
                 );
+                let base = url.trim_end_matches("/health").trim_end_matches('/');
+                let control_url = format!("{base}/control/accounts?limit=1");
+                let ready_url = format!("{base}/ready");
+                let expected_store = config.services.fake_rails.store_mode.as_str();
                 format!(
-                    "if [ -f {token_file} ]; then\n\
-                       TOKEN=$(cat {token_file})\n\
-                       curl -fsS --max-time 10 -H \"x-fake-rails-control-token: $TOKEN\" {control_url} >/dev/null\n\
-                     fi\n",
+                    "if [ ! -s {token_file} ]; then\n  \
+                       echo 'FAKE_RAILS control token credential is missing; control verification is fail-closed' >&2; exit 1\n\
+                     fi\n\
+                     if [ ! -s {webhook_key_file} ]; then\n  \
+                       echo 'FAKE_RAILS webhook RSA key credential is missing; verification is fail-closed' >&2; exit 1\n\
+                     fi\n\
+                     ready=$(curl -fsS --max-time 10 {ready_url})\n\
+                     printf '%s' \"$ready\" | grep -q '\"ready\":true' || {{ echo 'Fake Rails /ready is not ready' >&2; exit 1; }}\n\
+                     printf '%s' \"$ready\" | grep -q '\"storeMode\":\"{expected_store}\"' || {{ echo 'Fake Rails /ready storeMode does not match the configured store' >&2; exit 1; }}\n\
+                     if [ {expected_store} = postgres ]; then\n  \
+                       printf '%s' \"$ready\" | grep -q '\"schemaVersion\":1' || {{ echo 'Fake Rails PostgreSQL schema is not migrated to v1' >&2; exit 1; }}\n  \
+                       printf '%s' \"$ready\" | grep -q '\"catalog\"' || {{ echo 'Fake Rails /ready catalog missing' >&2; exit 1; }}\n\
+                     fi\n\
+                     printf '%s' \"$ready\" | grep -q '\"queues\"' || {{ echo 'Fake Rails /ready queues missing' >&2; exit 1; }}\n\
+                     TOKEN=$(cat {token_file})\n\
+                     curl -fsS --max-time 10 -H \"x-fake-rails-control-token: $TOKEN\" {control_url} >/dev/null\n",
                     token_file = shell_quote(&token_file),
+                    webhook_key_file = shell_quote(&webhook_key_file),
+                    ready_url = shell_quote(&ready_url),
+                    expected_store = expected_store,
                     control_url = shell_quote(&control_url),
                 )
             } else {
@@ -567,14 +595,130 @@ pub fn build_check_script(config: &PgctlConfig, plan: &Plan, check: &Verificatio
             let addr = check.address.as_deref().unwrap_or("127.0.0.1:5432");
             let port = addr.rsplit(':').next().unwrap_or("5432");
             if is_postgres_service(&check.service) {
-                format!(
+                let mut script = format!(
                     "set -e\n\
                      systemctl is-active --quiet 'postgresql@18-main' || systemctl is-active --quiet postgresql || \
                      systemctl list-units --state=active --plain --no-legend 'postgresql@*.service' | grep -q .\n\
-                     su - postgres -c 'psql -p {port} -Atqc \"SELECT 1\"' | grep -qx 1\n\
-                     echo 'postgres-ready'",
+                     su - postgres -c 'psql -p {port} -Atqc \"SELECT 1\"' | grep -qx 1\n",
                     port = port,
-                )
+                );
+                if check.service == "pg-postgres-primary" {
+                    let expected_plane = "LIVE";
+                    let testing_server_live = config.is_testing_server() && !config.is_production();
+                    let expected_fake = if testing_server_live { "true" } else { "false" };
+                    let expected_official = if testing_server_live
+                        && config.deployment.allow_official_sandbox_on_live
+                    {
+                        "true"
+                    } else {
+                        "false"
+                    };
+                    let flag_query = |db: &str, plane: &str, fake: &str, official: &str| {
+                        let sql = "SELECT plane || '|' || CASE WHEN allow_fake_rails THEN 'true' ELSE 'false' END || '|' || CASE WHEN allow_official_sandbox_on_live THEN 'true' ELSE 'false' END FROM system_execution_plane WHERE id = 1".to_owned();
+                        let cmd = format!(
+                            "psql -p {port} -d {db} -Atqc \"{}\"",
+                            sql.replace('"', "\\\"")
+                        );
+                        format!(
+                            "out=$(su - postgres -c {cmd})\n\
+                             if [ \"$out\" != {expected} ]; then echo {label} >&2; echo \"  expected {expected} on {db}, got: $out\" >&2; exit 1; fi\n",
+                            cmd = shell_quote(&cmd),
+                            expected = shell_quote(&format!("{plane}|{fake}|{official}")),
+                            label =
+                                shell_quote(&format!("execution-plane policy mismatch on {db}")),
+                            db = db,
+                        )
+                    };
+                    script.push_str(&flag_query(
+                        &config.database.name,
+                        expected_plane,
+                        expected_fake,
+                        expected_official,
+                    ));
+                    script.push_str(&flag_query(
+                        &config.sandbox.db_name,
+                        "SANDBOX",
+                        "false",
+                        "false",
+                    ));
+                    // Fake Rails database/role presence and schema migration version.
+                    let fake_db = &config.services.fake_rails.database_name;
+                    let fake_role = &config.services.fake_rails.database_user;
+                    if config.services.fake_rails.store_mode
+                        == pg_deploy_config::FakeRailsStoreMode::Postgres
+                    {
+                        let exists_sql = format!(
+                            "SELECT count(*) FROM pg_database WHERE datname = '{}'",
+                            fake_db.replace('\'', "''")
+                        );
+                        let role_sql = format!(
+                            "SELECT count(*) FROM pg_roles WHERE rolname = '{}'",
+                            fake_role.replace('\'', "''")
+                        );
+                        script.push_str(&format!(
+                            "out=$(su - postgres -c {cmd})\n\
+                             if [ \"$out\" != '1' ]; then echo 'Fake Rails database {fake_db} is missing' >&2; exit 1; fi\n\
+                             out=$(su - postgres -c {role_cmd})\n\
+                             if [ \"$out\" != '1' ]; then echo 'Fake Rails database role {fake_role} is missing' >&2; exit 1; fi\n\
+                             schema=$(su - postgres -c {schema_cmd})\n\
+                             if [ -z \"$schema\" ] || [ \"$schema\" -lt 1 ] 2>/dev/null; then echo 'Fake Rails PostgreSQL schema is not migrated' >&2; exit 1; fi\n",
+                            cmd = shell_quote(&format!(
+                                "psql -p {port} -d postgres -Atqc \"{}\"",
+                                exists_sql
+                            )),
+                            role_cmd = shell_quote(&format!(
+                                "psql -p {port} -d postgres -Atqc \"{}\"",
+                                role_sql
+                            )),
+                            schema_cmd = shell_quote(&format!(
+                                "psql -p {port} -d {} -Atqc \"SELECT COALESCE(MAX(version),0) FROM fake_schema_version\"",
+                                fake_db
+                            )),
+                            fake_db = fake_db,
+                            fake_role = fake_role,
+                        ));
+                    }
+                    // Sandbox provider seed presence: emulated gateways, their routes and credential
+                    // sets must exist on the Sandbox database (never on Live).
+                    for (label, sql) in [
+                        (
+                            "emulated provider gateways",
+                            "SELECT count(*) FROM gateways WHERE provider_source = 'EMULATED_FAKE_RAILS' AND provider_environment = 'EMULATOR'",
+                        ),
+                        (
+                            "emulated provider rail routes",
+                            "SELECT count(*) FROM rail_routes r JOIN gateways g ON g.id = r.gateway_id WHERE g.provider_source = 'EMULATED_FAKE_RAILS'",
+                        ),
+                        (
+                            "emulated provider credential sets",
+                            "SELECT count(*) FROM credential_sets c JOIN gateways g ON g.id = c.gateway_id WHERE g.provider_source = 'EMULATED_FAKE_RAILS' AND c.env::text = 'SANDBOX'",
+                        ),
+                    ] {
+                        let cmd = format!(
+                            "psql -p {port} -d {} -Atqc \"{}\"",
+                            config.sandbox.db_name,
+                            sql.replace('"', "\\\"")
+                        );
+                        script.push_str(&format!(
+                            "count=$(su - postgres -c {cmd})\n\
+                             if [ -z \"$count\" ] || [ \"$count\" -lt 1 ] 2>/dev/null; then echo 'Sandbox provider seed is missing: {label}' >&2; exit 1; fi\n",
+                            cmd = shell_quote(&cmd),
+                        ));
+                    }
+                    // The Live database must contain no emulated provider rows.
+                    let live_emulated_sql = "SELECT count(*) FROM gateways WHERE provider_source = 'EMULATED_FAKE_RAILS'";
+                    let live_emulated_cmd = format!(
+                        "psql -p {port} -d {} -Atqc \"{}\"",
+                        config.database.name, live_emulated_sql
+                    );
+                    script.push_str(&format!(
+                        "live_emulated=$(su - postgres -c {cmd})\n\
+                         if [ \"$live_emulated\" != '0' ]; then echo 'Live database contains emulated provider rows (plane isolation violation)' >&2; exit 1; fi\n",
+                        cmd = shell_quote(&live_emulated_cmd),
+                    ));
+                }
+                script.push_str("echo 'postgres-ready'");
+                script
             } else if matches!(check.service.as_str(), "pgbouncer" | "pg-pgbouncer") {
                 format!(
                     "set -e\n\
@@ -779,8 +923,23 @@ mod tests {
                     script.contains("x-fake-rails-control-token")
                         && script.contains("/control/accounts?limit=1")
                         && script.contains("/etc/pg/credentials/")
-                        && script.contains("/fake_rails_control_token"),
-                    "Fake Rails verification must prove authenticated control access: {script}"
+                        && script.contains("/fake_rails_control_token")
+                        && script.contains("/fake_rails_webhook_rsa_private_key")
+                        && script.contains("/ready")
+                        && script.contains("\"storeMode\":\"postgres\"")
+                        && script.contains("\"schemaVersion\":1"),
+                    "Fake Rails verification must prove authenticated control access and readiness: {script}"
+                );
+            }
+            if check.service == "pg-postgres-primary" {
+                assert!(
+                    script.contains("system_execution_plane")
+                        && script.contains("fake_schema_version")
+                        && script.contains("payment_gateway_fake_rails")
+                        && script.contains("provider_source")
+                        && script.contains("EMULATED_FAKE_RAILS")
+                        && script.contains("Live database contains emulated provider rows"),
+                    "PostgreSQL verification must prove plane policy, Fake Rails DB and Sandbox seed: {script}"
                 );
             }
         }

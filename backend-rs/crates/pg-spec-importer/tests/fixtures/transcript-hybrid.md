@@ -39,6 +39,13 @@ Rules that must not be broken:
    listed in that environment's `allowed_hosts`. Use the `{base_name}`
    placeholder for the host (e.g. `{api}/verify`), never a hand-written
    private or loopback address.
+8. The spec is plane-neutral: include every `environments[]` / `auth[]` block
+   the provider documents (for example both `SANDBOX` and `LIVE`). The importing
+   deployment selects its execution plane (`LIVE` or `SANDBOX`) and writes only
+   the matching environment/auth rows; a spec with no matching row is refused
+   with `PROVIDER_ENVIRONMENT_MISMATCH`. Provider source, provider environment
+   and provider family are chosen beside the spec at import time and validated
+   by deployment policy — never add them to the spec JSON.
 
 ---
 
@@ -49,7 +56,10 @@ Rules that must not be broken:
 | `auth.method` | `NONE`, `API_KEY`, `PERMANENT_TOKEN`, `TOKEN_ENDPOINT`, `REFRESH_TOKEN`, `USERNAME_PASSWORD`, `BASIC`, `REQUEST_SIGNATURE`, `OAUTH2_CLIENT_CREDENTIALS`, `MUTUAL_TLS` |
 | `auth.apply` | `HEADER`, `QUERY`, `BODY` |
 | `gateway.kind` | `DIRECT`, `AGGREGATOR`, `NATIVE_ADAPTER`, `INTERNAL` |
-| `environments[].env` | `SANDBOX`, `LIVE` |
+| `environments[].env` | `SANDBOX`, `LIVE` (matched to the deployment execution plane on import) |
+| `providerSource` (beside spec) | `EMULATED_FAKE_RAILS`, `OFFICIAL_PROVIDER` |
+| `providerEnvironment` (beside spec) | `EMULATOR`, `SANDBOX`, `PRODUCTION` |
+| `provenance` (beside spec) | `PROVIDER_IMPORT` |
 | `flows[].phase` | `CREDENTIAL_CHECK`, `PRE_INITIATE`, `INITIATE`, `SUBMIT`, `VERIFY`, `CANCEL`, `REFUND`, `VOID`, `CAPTURE`, `SETTLEMENT_FETCH` |
 | `step.type` | `HTTP`, `COMPUTE`, `RENDER`, `WAIT`, `ASSERT`, `BRANCH` |
 | `step.method` | `GET`, `POST`, `PUT`, `PATCH`, `DELETE` |
@@ -118,6 +128,16 @@ The library is closed. The most used ones:
 
 A monetary output (`SETTLED_AMOUNT`, `PROVIDER_FEE`) must never use
 `to_number`.
+
+### 2.3 Execution plane and provider classification
+
+The importing portal sends the integration classification alongside the spec:
+`providerSource` + `providerEnvironment` (a legal pair: `EMULATED_FAKE_RAILS` +
+`EMULATOR`, `OFFICIAL_PROVIDER` + `SANDBOX`, or `OFFICIAL_PROVIDER` +
+`PRODUCTION`, subject to deployment policy), optional `providerFamily`, and
+`provenance: "PROVIDER_IMPORT"`. The deployment's execution plane (`LIVE` or
+`SANDBOX`) decides which `environments[]` and `auth[]` rows are materialised.
+The classification is immutable on an existing gateway integration.
 
 ---
 
@@ -2131,6 +2151,9 @@ MID (public), MerchantSecretKey (secret, HEX), webhook_secret (secret, UTF8) >>>
       `point_of_no_return: true`.
 - [ ] `test_vectors` has at least two vectors, each with a request, the
       documented response, and the expected `status` / `extractions`.
+- [ ] The spec contains no provider-source or provider-environment fields (the
+      admin selects those beside the spec); it includes at least one
+      environment/auth row for the execution plane it will be imported on.
 - [ ] You used only the values from section 2.
 
 Return the single ```json document now.

@@ -7,7 +7,9 @@
 //!   to exactly `admin-back`, `merchant-back` and `checkout-back`;
 //! - the backup daemon accepts `backup-client` for control operations, `wal-archive-client` for
 //!   `PUT /v1/wal/*` only and `backup-admin` for policy changes (`S-SEC-09`);
-//! - the object-storage daemon defaults to `object-storage-client,backup-daemon,backup-client`;
+//! - the object-storage daemon allows the per-plane client CNs
+//!   (`object-storage-live-client`, `object-storage-sandbox-client`) plus the backup/operator
+//!   identity (`object-storage-client`) and the backup daemon CNs;
 //! - the edge→core TLS 1.3 handshake verifies the core certificate's IP SAN, because edges reach
 //!   the core by private IP.
 //!
@@ -295,10 +297,22 @@ pub const STATIC_CLIENTS: &[(&str, &str, CertKind, &[&str])] = &[
         &["backup", "client", "wal"],
     ),
     (
+        "object-storage-live-client",
+        "object-storage-live-client",
+        CertKind::Client,
+        &["object-storage", "client", "storage", "live"],
+    ),
+    (
+        "object-storage-sandbox-client",
+        "object-storage-sandbox-client",
+        CertKind::Client,
+        &["object-storage", "client", "storage", "sandbox"],
+    ),
+    (
         "object-storage-client",
         "object-storage-client",
         CertKind::Client,
-        &["object-storage", "client", "storage"],
+        &["object-storage", "client", "storage", "backup", "operator"],
     ),
 ];
 
@@ -399,6 +413,19 @@ pub fn db_client_roles(config: &PgctlConfig) -> Vec<String> {
     }
     if !config.log_database.name.trim().is_empty() {
         add(&config.log_database.user);
+    }
+    if config.services.fake_rails.enabled
+        && config.services.fake_rails.store_mode == pg_deploy_config::FakeRailsStoreMode::Postgres
+        && config
+            .services
+            .fake_rails
+            .database_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+    {
+        add(&config.services.fake_rails.database_user);
     }
     roles
 }
@@ -908,6 +935,8 @@ mod tests {
             "backup-client",
             "backup-admin",
             "wal-archive-client",
+            "object-storage-live-client",
+            "object-storage-sandbox-client",
             "object-storage-client",
             "audit-db-client",
             "log-db-client",

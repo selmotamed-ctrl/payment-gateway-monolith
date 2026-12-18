@@ -9,6 +9,7 @@
 
 use pg_objstore::blob_store::BucketTier;
 use pg_objstore::pgos1::{self, KekKeyring, ObjectCryptoMetadata};
+use pg_objstore::plane::ExecutionPlane;
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -38,18 +39,21 @@ pub struct ObjectRow {
     pub required_authority: String,
     pub confidentiality_tier: String,
     pub gc_claim_token: Option<Uuid>,
+    pub execution_plane: String,
 }
 
-/// Load a storage object by id.
+/// Load a storage object by id on the current execution plane only.
 pub async fn load_object(state: &AppState, object_id: Uuid) -> Result<Option<ObjectRow>, ApiError> {
+    let plane = ExecutionPlane::from_env();
     let row = sqlx::query(
         "SELECT bucket::text AS bucket, storage_key, status::text AS status, sha256_hex, byte_size, \
                 chunk_size_bytes, chunk_count, detected_mime_type, original_filename, \
                 kek_key_version, wrapped_dek, dek_nonce, stream_nonce_prefix, owner_merchant_id, \
-                required_authority, confidentiality_tier, gc_claim_token \
-           FROM storage_objects WHERE id = $1",
+                required_authority, confidentiality_tier, gc_claim_token, execution_plane \
+           FROM storage_objects WHERE id = $1 AND execution_plane = $2",
     )
     .bind(object_id)
+    .bind(plane.as_str())
     .fetch_optional(&state.pools.main)
     .await
     .map_err(database_error)?;
@@ -88,6 +92,7 @@ pub async fn load_object(state: &AppState, object_id: Uuid) -> Result<Option<Obj
         required_authority: row.get("required_authority"),
         confidentiality_tier: row.get("confidentiality_tier"),
         gc_claim_token: row.get("gc_claim_token"),
+        execution_plane: row.get("execution_plane"),
     }))
 }
 
@@ -101,11 +106,13 @@ pub async fn has_active_lock(
     let exists: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM storage_object_locks \
           WHERE object_id = $1 AND holder_type = $2 AND holder_id = $3 AND released_at IS NULL \
+            AND execution_plane = $4 \
           LIMIT 1",
     )
     .bind(object_id)
     .bind(holder_type)
     .bind(holder_id)
+    .bind(ExecutionPlane::from_env().as_str())
     .fetch_optional(&state.pools.main)
     .await
     .map_err(database_error)?;
@@ -131,11 +138,12 @@ pub struct AccessLogEntry<'a> {
 pub async fn write_access_log(state: &AppState, entry: &AccessLogEntry<'_>) {
     let _ = sqlx::query(
         "INSERT INTO storage_object_access_logs \
-            (object_id, actor_type, actor_id, action, allowed, denial_reason, holder_type, holder_id, \
+            (object_id, execution_plane, actor_type, actor_id, action, allowed, denial_reason, holder_type, holder_id, \
              ip_address, request_id, bytes_served) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     )
     .bind(entry.object_id)
+    .bind(ExecutionPlane::from_env().as_str())
     .bind(entry.actor_type)
     .bind(entry.actor_id)
     .bind(entry.action)
@@ -286,6 +294,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 fn keyring(state: &AppState) -> Result<KekKeyring, ApiError> {
+    let plane = ExecutionPlane::from_env();
     let spec = std::env::var("OBJECT_STORAGE_KEK_KEYRING")
         .ok()
         .map(|value| value.trim().to_owned())
@@ -294,8 +303,20 @@ fn keyring(state: &AppState) -> Result<KekKeyring, ApiError> {
         .ok()
         .and_then(|value| value.trim().parse::<u32>().ok())
         .filter(|value| *value >= 1);
-    if let Some(spec) = spec {
-        return KekKeyring::parse(&spec, active).map_err(|_| ApiError::server_error());
+    if spec.is_some() {
+        return KekKeyring::parse(spec.as_deref().unwrap_or_default(), active)
+            .map_err(|_| ApiError::server_error());
+    }
+    if let Some(explicit) = std::env::var(pg_objstore::plane_env_name(
+        "OBJECT_STORAGE",
+        plane,
+        "KEK_KEYRING",
+    ))
+    .ok()
+    .map(|value| value.trim().to_owned())
+    .filter(|value| !value.is_empty())
+    {
+        return KekKeyring::parse(&explicit, active).map_err(|_| ApiError::server_error());
     }
     if std::env::var("NODE_ENV").as_deref() == Ok("production") {
         return Err(ApiError::server_error());
@@ -308,6 +329,14 @@ fn keyring(state: &AppState) -> Result<KekKeyring, ApiError> {
 
 /// Read and decrypt one object from the shared store.
 pub async fn read_object(state: &AppState, object: &ObjectRow) -> Result<Vec<u8>, ApiError> {
+    let current_plane = ExecutionPlane::from_env();
+    if object.execution_plane != current_plane.as_str() {
+        tracing::error!(
+            object = %object.id,
+            "refusing cross-plane object-storage read"
+        );
+        return Err(ApiError::server_error());
+    }
     // `createBlobStoreFromEnv()`: the mTLS daemon, or a development-only local vault. A production
     // or multi-node core without a daemon URL refuses the read instead of looking on its own disk.
     let store = crate::routes::object_store::configured_blob_store()

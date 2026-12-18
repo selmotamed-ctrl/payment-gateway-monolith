@@ -17,6 +17,26 @@ export interface LiveEvent {
   payload: Record<string, any>;
 }
 
+export const LIVE_FEED_EVENTS = [
+  "rail.request",
+  "webhook.queued",
+  "webhook.sent",
+  "webhook.failed",
+  "webhook.replayed",
+  "webhook.dispute",
+  "transaction.action",
+  "transaction.updated",
+  "scenario.updated",
+  "scenario.reset",
+  "credential.issued",
+  "credential.rotated",
+  "credential.revoked",
+  "account.updated",
+  "hosted.action",
+  "statement.generated",
+  "seeder.bulk",
+] as const;
+
 export const LiveTransactionFeed = dc(
   (props: { max?: number; compact?: boolean }, _expose, _ctx) => {
     const { t } = useLocale();
@@ -51,15 +71,8 @@ export const LiveTransactionFeed = dc(
       source.addEventListener("ready", () => {
         connected.value = true;
       });
-      for (const eventName of [
-        "rail.request",
-        "webhook.sent",
-        "webhook.failed",
-        "transaction.action",
-        "transaction.updated",
-        "scenario.updated",
-        "credential.issued",
-      ]) {
+      source.onmessage = (event) => push("message", (event as MessageEvent).data);
+      for (const eventName of LIVE_FEED_EVENTS) {
         source.addEventListener(eventName, (event) => push(eventName, (event as MessageEvent).data));
       }
       source.onerror = () => {

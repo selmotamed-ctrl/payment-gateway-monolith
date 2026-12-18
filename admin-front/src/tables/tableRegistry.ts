@@ -95,8 +95,6 @@ const RULE_ACTIONS = ["HOLD", "FLAG", "BLOCK", "CASE_ONLY"];
 const ROUTE_STATUS = ["ACTIVE", "PAUSED", "DRAINING"];
 const PROVIDER_SOURCE = ["EMULATED_FAKE_RAILS", "OFFICIAL_PROVIDER"];
 const PROVIDER_ENVIRONMENT = ["EMULATOR", "SANDBOX", "PRODUCTION"];
-const EXECUTION_PLANE = ["LIVE", "SANDBOX"];
-const ROUTE_ENVIRONMENT = ["sandbox", "test", "uat", "live"];
 const ADMIN_USER_ROLES = ["GATEWAY_ADMIN", "SECURITY_ADMIN", "FINANCE", "OPERATOR", "COMPLIANCE", "MLRO", "SUPPORT"];
 const ADMIN_USER_STATUS = ["INVITED", "ACTIVE", "SUSPENDED", "DISABLED"];
 const ROUTE_HEALTH = ["HEALTHY", "DEGRADED", "OPEN_BREAKER"];
@@ -131,7 +129,6 @@ export const tableRegistry: Record<string, TableServerConfig> = {
                     { title: "Provider live API", value: "PRODUCTION", tone: "success" },
                 ],
             },
-            { key: "executionPlane", label: "Execution plane", type: "data-autocomplete", options: options(EXECUTION_PLANE) },
             { key: "date", label: "Created", type: "date" },
         ],
         defaultSort: { key: "code", direction: "asc" },
@@ -176,7 +173,6 @@ export const tableRegistry: Record<string, TableServerConfig> = {
             { key: "railId", label: "Rail", type: "api-autocomplete", load: rails },
             { key: "gatewayId", label: "Gateway", type: "api-autocomplete", load: gateways },
             { key: "credentialPolicy", label: "Credential policy", type: "data-autocomplete", options: options(CREDENTIAL_POLICY) },
-            { key: "environment", label: "Environment", type: "data-autocomplete", options: options(ROUTE_ENVIRONMENT) },
             {
                 key: "providerSource",
                 label: "Provider source",
@@ -206,6 +202,9 @@ export const tableRegistry: Record<string, TableServerConfig> = {
         url: urlsMap.credentialSetsList,
         listKey: "credentialSets",
         filters: [
+            { key: "gatewayCode", label: "Gateway code", type: "text", placeholder: "e.g. almadar" },
+            { key: "env", label: "Environment", type: "data-autocomplete", options: options(["SANDBOX", "LIVE"]) },
+            { key: "ownerType", label: "Owner", type: "data-autocomplete", options: options(["PLATFORM", "MERCHANT"]) },
             {
                 key: "providerSource",
                 label: "Provider source",
@@ -225,10 +224,8 @@ export const tableRegistry: Record<string, TableServerConfig> = {
                     { title: "Provider live API", value: "PRODUCTION", tone: "success" },
                 ],
             },
-            { key: "executionPlane", label: "Execution plane", type: "data-autocomplete", options: options(EXECUTION_PLANE) },
-            { key: "env", label: "Environment", type: "data-autocomplete", options: options(["SANDBOX", "LIVE"]) },
-            { key: "ownerType", label: "Owner", type: "data-autocomplete", options: options(["PLATFORM", "MERCHANT"]) },
             { key: "status", label: "Status", type: "data-autocomplete", options: options(["UNTESTED", "VERIFIED", "FAILING", "REVOKED"]), multiple: true },
+            { key: "date", label: "Created", type: "date", queryFrom: "from", queryTo: "to" },
         ],
         defaultSort: { key: "createdAt", direction: "desc" },
     },

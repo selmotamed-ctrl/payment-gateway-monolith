@@ -77,9 +77,10 @@ pub use audit_shipper::{
 pub use background_jobs::{
     default_background_job_handlers, AdjustmentExecutor, AdjustmentJobHandler, AdjustmentOutcome,
     BackgroundJobConfig, BackgroundJobHandler, BackgroundJobHandlers, BackgroundJobRow,
-    BackgroundJobWorker, ObjectReader, ReconciliationHandlerConfig, ReconciliationJobHandler,
-    RefundInquiryHandlerConfig, RefundInquiryInput, RefundInquiryJobHandler, RefundInquiryOutcome,
-    RefundInquiryPort, RefundResolutionPort, ScenarioPoster,
+    BackgroundJobWorker, ObjectReader, PostingContext, ReconciliationHandlerConfig,
+    ReconciliationJobHandler, RefundInquiryHandlerConfig, RefundInquiryInput,
+    RefundInquiryJobHandler, RefundInquiryOutcome, RefundInquiryPort, RefundResolutionPort,
+    ScenarioPoster,
 };
 pub use calendar::{
     business_hours_between, minus_business_days, parse_holidays, BusinessCalendar,

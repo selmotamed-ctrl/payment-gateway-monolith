@@ -26,6 +26,7 @@
 
 use std::sync::Arc;
 
+use pg_objstore::plane::{plane_env_name, ExecutionPlane};
 use pg_objstore::{BlobStore, FsBlobStore, RemoteMtlsBlobStore, RemoteTlsConfig};
 
 /// The TS `FsBlobStore` fallback root for a single-process development core.
@@ -277,20 +278,71 @@ impl ConfiguredStore {
     }
 }
 
-/// Open the store [`plan`] selected, or explain why it is unavailable.
+/// The execution plane this process must use for its vault namespace.
+#[must_use]
+pub fn current_plane() -> ExecutionPlane {
+    ExecutionPlane::from_env()
+}
+
+/// Apply optional per-plane environment overrides (`OBJECT_STORAGE_<PLANE>_DAEMON_URL`,
+/// `_ROOT_DIR`, `_TLS_*`, `_ALLOW_INSECURE_HTTP`) over the caller's settings. Callers such as the
+/// worker runtime still build `BlobStoreSettings` from the shared keys, so the override is applied
+/// here for every `open_with` path.
+#[must_use]
+pub fn apply_plane_env_overrides(
+    settings: &BlobStoreSettings,
+    plane: ExecutionPlane,
+) -> BlobStoreSettings {
+    let mut out = settings.clone();
+    if let Some(value) = env_trimmed(&plane_env_name("OBJECT_STORAGE", plane, "DAEMON_URL")) {
+        out.daemon_url = Some(value);
+    }
+    if let Some(value) = env_trimmed(&plane_env_name("OBJECT_STORAGE", plane, "ROOT_DIR")) {
+        out.root_dir = Some(value);
+    }
+    if let Some(value) = env_trimmed(&plane_env_name("OBJECT_STORAGE", plane, "TLS_CA_PATH")) {
+        out.ca_cert_path = Some(value);
+    }
+    if let Some(value) = env_trimmed(&plane_env_name(
+        "OBJECT_STORAGE",
+        plane,
+        "TLS_CLIENT_CERT_PATH",
+    )) {
+        out.client_cert_path = Some(value);
+    }
+    if let Some(value) = env_trimmed(&plane_env_name(
+        "OBJECT_STORAGE",
+        plane,
+        "TLS_CLIENT_KEY_PATH",
+    )) {
+        out.client_key_path = Some(value);
+    }
+    let key = plane_env_name("OBJECT_STORAGE", plane, "ALLOW_INSECURE_HTTP");
+    if let Ok(value) = std::env::var(&key) {
+        out.allow_insecure_http = matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        );
+    }
+    out
+}
+
+/// Open the store [`plan`] selected for one explicit execution plane.
 ///
 /// # Errors
 /// [`BlobStoreUnavailable`] for a production or multi-node core without a daemon URL, a production
 /// plaintext daemon URL, or a daemon client / local vault that could not be opened.
-pub async fn open_with(
+pub async fn open_with_plane(
     settings: &BlobStoreSettings,
+    plane: ExecutionPlane,
 ) -> Result<ConfiguredStore, BlobStoreUnavailable> {
-    match plan(settings) {
+    let settings = apply_plane_env_overrides(settings, plane);
+    match plan(&settings) {
         BlobStorePlan::Remote { url } => {
-            let store = remote_store(settings, &url)?;
+            let store = remote_store(&settings, &url, plane)?;
             Ok(ConfiguredStore::Remote(store))
         }
-        BlobStorePlan::Local { root } => match FsBlobStore::new(root).await {
+        BlobStorePlan::Local { root } => match FsBlobStore::new_for_plane(root, plane).await {
             Ok(store) => Ok(ConfiguredStore::Local(store)),
             Err(error) => Err(BlobStoreUnavailable::new(
                 BlobStoreRefusal::Misconfigured,
@@ -302,6 +354,18 @@ pub async fn open_with(
             Err(BlobStoreUnavailable::new(refusal, message))
         }
     }
+}
+
+/// Open the store [`plan`] selected for this process's execution plane, or explain why it is
+/// unavailable.
+///
+/// # Errors
+/// [`BlobStoreUnavailable`] for a production or multi-node core without a daemon URL, a production
+/// plaintext daemon URL, or a daemon client / local vault that could not be opened.
+pub async fn open_with(
+    settings: &BlobStoreSettings,
+) -> Result<ConfiguredStore, BlobStoreUnavailable> {
+    open_with_plane(settings, current_plane()).await
 }
 
 /// [`open_with`] against the process environment.
@@ -323,6 +387,7 @@ pub async fn configured_blob_store() -> Result<Arc<dyn BlobStore>, BlobStoreUnav
 fn remote_store(
     settings: &BlobStoreSettings,
     url: &str,
+    plane: ExecutionPlane,
 ) -> Result<RemoteMtlsBlobStore, BlobStoreUnavailable> {
     let tls = RemoteTlsConfig {
         ca_cert_path: settings.ca_cert_path.clone(),
@@ -331,9 +396,9 @@ fn remote_store(
         timeout_ms: settings.timeout_ms,
     };
     let built = if settings.allow_insecure_http {
-        RemoteMtlsBlobStore::new_with_insecure_http(url, tls)
+        RemoteMtlsBlobStore::new_for_plane_with_insecure_http(url, tls, plane)
     } else {
-        RemoteMtlsBlobStore::new(url, tls)
+        RemoteMtlsBlobStore::new_for_plane(url, tls, plane)
     };
     built.map_err(|error| {
         BlobStoreUnavailable::new(BlobStoreRefusal::Misconfigured, error.to_string())
@@ -487,6 +552,48 @@ mod tests {
         // Development may use a plaintext daemon (the store still restricts it to loopback).
         let development = settings(Some("http://127.0.0.1:4095"), None, 1);
         assert!(matches!(plan(&development), BlobStorePlan::Remote { .. }));
+    }
+
+    #[tokio::test]
+    async fn local_stores_are_plane_scoped_under_the_configured_root() {
+        let root = temp_root("plane-scope");
+        let mut configured = settings(None, Some("development"), 1);
+        configured.root_dir = Some(root.clone());
+        let live = open_with_plane(&configured, ExecutionPlane::Live)
+            .await
+            .expect("live store")
+            .into_arc();
+        let sandbox = open_with_plane(&configured, ExecutionPlane::Sandbox)
+            .await
+            .expect("sandbox store")
+            .into_arc();
+        live.put(BucketTier::Hot, "same/key.bin", b"live")
+            .await
+            .expect("live write");
+        sandbox
+            .put(BucketTier::Hot, "same/key.bin", b"sandbox")
+            .await
+            .expect("sandbox write");
+        assert_eq!(
+            live.read_bytes(BucketTier::Hot, "same/key.bin")
+                .await
+                .expect("live read"),
+            b"live"
+        );
+        assert_eq!(
+            sandbox
+                .read_bytes(BucketTier::Hot, "same/key.bin")
+                .await
+                .expect("sandbox read"),
+            b"sandbox"
+        );
+        assert!(std::path::Path::new(&root)
+            .join("live/hot/same/key.bin")
+            .is_file());
+        assert!(std::path::Path::new(&root)
+            .join("sandbox/hot/same/key.bin")
+            .is_file());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]

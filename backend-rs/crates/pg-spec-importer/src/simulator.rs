@@ -758,6 +758,12 @@ async fn simulate_vector(
             break;
         }
     }
+    // The engine's `initiate` phase always moves a non-failed/non-unknown attempt to
+    // AWAITING_CUSTOMER after its INITIATE steps complete (even when a notification/redirect step
+    // itself mapped a 2xx pending response to SUCCEEDED so that later render steps can run).
+    if final_status == "SUCCEEDED" && flow.phase == "INITIATE" {
+        final_status = "AWAITING_CUSTOMER".to_owned();
+    }
 
     // ---- expectations ------------------------------------------------------
     if let Some(expected) = &vector.expect.status {

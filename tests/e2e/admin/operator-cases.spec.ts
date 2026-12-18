@@ -154,6 +154,7 @@ test("filters by merchant name and runs a bulk inquiry with case ids", async ({ 
   await page.goto("/operator-cases");
   await expect(page.getByText("Acme Store").first()).toBeVisible();
   await expect(page.getByText("PA-1001").first()).toBeVisible();
+  await page.getByRole("button", { name: /^Filters/ }).first().click();
   await page.getByLabel("Merchant name").fill("Acme");
   await expect.poll(() => listQuery?.get("merchantName")).toBe("Acme");
   expect(listRequests).toBeGreaterThan(0);

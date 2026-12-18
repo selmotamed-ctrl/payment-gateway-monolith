@@ -11,8 +11,9 @@ import {
   PgThemeLanguageControls,
   useLocale,
 } from "@pg/ui";
-import { api, setToken, setUser, type TesterUser } from "@/utils/api";
+import { api, setCsrfToken, setUser, type TesterUser } from "@/utils/api";
 import { describeError } from "@/utils/errors";
+import { isSafeInternalRedirect } from "@/utils/security";
 
 const LoginPage = dc(() => {
   const router = useRouter();
@@ -32,16 +33,20 @@ const LoginPage = dc(() => {
     }
     loading.value = true;
     try {
-      const result = await api<{ token: string; user: TesterUser }>("/portal-api/auth/login", {
+      const result = await api<{
+        csrfToken?: string;
+        csrf_token?: string;
+        user: TesterUser;
+      }>("/portal-api/auth/login", {
         method: "POST",
         body: { username: username.value.trim(), password: password.value },
         skipAuthRedirect: true,
       });
-      setToken(result.token);
+      // The server sets the revocable HttpOnly session cookie; the browser only stores the
+      // non-secret display user and the CSRF double-submit token.
+      setCsrfToken(result.csrfToken ?? result.csrf_token ?? "");
       setUser(result.user);
-      const redirect = typeof route.query.redirect === "string" && route.query.redirect.startsWith("/")
-        ? route.query.redirect
-        : "/dashboard";
+      const redirect = isSafeInternalRedirect(route.query.redirect) ?? "/dashboard";
       await router.push(redirect);
     } catch (caught) {
       error.value = describeError(caught, t);

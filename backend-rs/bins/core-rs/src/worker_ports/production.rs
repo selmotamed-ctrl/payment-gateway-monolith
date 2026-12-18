@@ -161,6 +161,7 @@ impl WatchlistScreeningProvider {
         let value: Option<serde_json::Value> = sqlx::query_scalar(
             "SELECT value_json FROM platform_settings
               WHERE key = 'screening.watchlist' AND scope = 'PLATFORM' AND effective_from <= now()
+                AND (effective_to IS NULL OR effective_to > now())
               ORDER BY version DESC LIMIT 1",
         )
         .fetch_optional(&self.pool)
@@ -256,10 +257,10 @@ impl ScreeningProvider for WatchlistScreeningProvider {
     }
 }
 
-/// The background handlers this build wires: `RECONCILIATION_RUN` (real vault reader), the refund
-/// inquiry (engine replay, dry run) and, when supplied, `ADJUSTMENT_EXECUTION`. The fee-variance
-/// poster stays the no-op (the reduced scenario port cannot express the signed variance, exactly
-/// like the TypeScript without a `feeVariancePoster`).
+/// The background handlers this build wires: `RECONCILIATION_RUN` (real vault reader and the real
+/// [`crate::worker_ports::scenario_poster::LedgerScenarioPoster`] for settlement sweeps and signed
+/// fee-variance true-ups), the refund inquiry (engine replay, dry run) and, when supplied,
+/// `ADJUSTMENT_EXECUTION`. XLSX parsing stays unavailable until an XLSX parser adapter exists.
 #[must_use]
 pub fn build_background_handlers(
     pool: PgPool,
@@ -269,6 +270,10 @@ pub fn build_background_handlers(
 ) -> BackgroundJobHandlers {
     let mut reconciliation = ReconciliationHandlerConfig::new(pool.clone());
     reconciliation.object_reader = object_reader;
+    // A14 F1: post settlement sweeps / fee-variance true-ups to the real ledger instead of the
+    // silent Noop poster. XLSX remains `XLSX_PARSER_UNAVAILABLE` (no registered XLSX adapter).
+    reconciliation.fee_variance_poster =
+        Arc::new(crate::worker_ports::scenario_poster::LedgerScenarioPoster::new());
     let mut refund = RefundInquiryHandlerConfig::new(pool);
     refund.inquiry = Some(refund_inquiry);
     // The first release runs the refund inquiry as a dry run (the TypeScript default): a definitive

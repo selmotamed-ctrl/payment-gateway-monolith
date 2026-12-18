@@ -32,6 +32,7 @@ import { describeError } from "@/utils/errors";
 import { formatDateTime } from "@/utils/format";
 import {
   AUTH_PROFILE_KEYS,
+  CREDENTIAL_EXPIRY_MAX_SECONDS,
   CREDENTIAL_SCHEMES,
   CREDENTIAL_SCHEME_KEYS,
   CREDENTIAL_STATUS_KEYS,
@@ -41,7 +42,7 @@ import {
   phaseLabelKey,
 } from "@/utils/labels";
 import { fetchProviderManifest, type ProviderManifest } from "@/utils/providerDocs";
-import type { AccountRow, CredentialRow, ProviderDescriptor } from "@/types/api";
+import type { AccountRow, CredentialRow, ProviderDescriptor, TransactionRow } from "@/types/api";
 
 interface IssuedCredentialResponse {
   credential: CredentialRow;
@@ -55,6 +56,7 @@ interface MerchantGroup {
   label: string;
   credentials: number;
   accounts: number;
+  transactions: number;
 }
 
 const MerchantsPage = dc(() => {
@@ -65,6 +67,7 @@ const MerchantsPage = dc(() => {
   const providers = ref<ProviderDescriptor[]>([]);
   const credentials = ref<CredentialRow[]>([]);
   const accounts = ref<AccountRow[]>([]);
+  const transactions = ref<TransactionRow[]>([]);
   const statusFilter = ref("");
   const providerFilter = ref("");
   const selectedMerchant = ref<string | null | undefined>(undefined);
@@ -85,18 +88,36 @@ const MerchantsPage = dc(() => {
   const personaLoom = ref(false);
   const personaError = ref("");
 
+  const loadAllAccounts = async (): Promise<AccountRow[]> => {
+    const collected: AccountRow[] = [];
+    let nextPage = 1;
+    for (let guard = 0; guard < 25; guard += 1) {
+      const response = await api<{ accounts: AccountRow[]; total?: number }>(
+        `/portal-api/accounts?page=${nextPage}&pageSize=200`,
+      );
+      const batch = response.accounts ?? [];
+      collected.push(...batch);
+      const total = Number(response.total ?? collected.length);
+      if (batch.length === 0 || collected.length >= total || nextPage >= 100) break;
+      nextPage += 1;
+    }
+    return collected;
+  };
+
   const load = async () => {
     loading.value = true;
     error.value = "";
     try {
-      const [providersResponse, credentialsResponse, accountsResponse] = await Promise.all([
+      const [providersResponse, credentialsResponse, loadedAccounts, transactionsResponse] = await Promise.all([
         api<{ providers: ProviderDescriptor[] }>("/portal-api/providers"),
         api<{ credentials: CredentialRow[] }>("/portal-api/credentials"),
-        api<{ accounts: AccountRow[]; total?: number }>("/portal-api/accounts?page=1&pageSize=200"),
+        loadAllAccounts(),
+        api<{ rows: TransactionRow[] }>("/portal-api/transactions?limit=200").catch(() => ({ rows: [] as TransactionRow[] })),
       ]);
       providers.value = providersResponse.providers ?? [];
       credentials.value = credentialsResponse.credentials ?? [];
-      accounts.value = accountsResponse.accounts ?? [];
+      accounts.value = loadedAccounts;
+      transactions.value = transactionsResponse.rows ?? [];
       if (!issueProvider.value && providers.value.length > 0) issueProvider.value = providers.value[0]!.gatewayCode;
       if (!personaProvider.value && providers.value.length > 0) {
         personaProvider.value = providers.value[0]!.gatewayCode;
@@ -171,6 +192,7 @@ const MerchantsPage = dc(() => {
           label: id ?? t("Global / shared fixtures"),
           credentials: 0,
           accounts: 0,
+          transactions: 0,
         });
       }
       return groups.get(key)!;
@@ -180,6 +202,9 @@ const MerchantsPage = dc(() => {
     }
     for (const account of accounts.value) {
       ensure(account.merchant_id ?? null).accounts += 1;
+    }
+    for (const transaction of transactions.value) {
+      if (transaction.merchant_id) ensure(transaction.merchant_id).transactions += 1;
     }
     return [...groups.values()].sort((a, b) => Number(a.id === null) - Number(b.id === null) || String(a.label).localeCompare(String(b.label)));
   });
@@ -213,8 +238,11 @@ const MerchantsPage = dc(() => {
       return;
     }
     const expires = issueExpiry.value.trim() ? Number(issueExpiry.value.trim()) : undefined;
-    if (expires !== undefined && (!Number.isFinite(expires) || expires < 1)) {
-      issueError.value = t("Expiry must be a positive number of seconds");
+    if (
+      expires !== undefined &&
+      (!Number.isInteger(expires) || expires < 1 || expires > CREDENTIAL_EXPIRY_MAX_SECONDS)
+    ) {
+      issueError.value = t("Expiry must be between 1 second and 1 year");
       return;
     }
     issueBusy.value = true;
@@ -337,7 +365,7 @@ const MerchantsPage = dc(() => {
           primaryAction={{
             label: t("Rotate"),
             icon: "mdi-key-change",
-            disabled: row.status === "REVOKED",
+            disabled: row.status !== "ACTIVE",
             onClick: () => void rotate(row),
           }}
           items={[
@@ -437,6 +465,7 @@ const MerchantsPage = dc(() => {
                   <div class="fr-pill-row">
                     <PgMetaPill label={t("Credentials")} value={group.credentials} tone="neutral" />
                     <PgMetaPill label={t("Accounts")} value={group.accounts} tone="neutral" />
+                    <PgMetaPill label={t("Transactions")} value={group.transactions} tone="neutral" />
                   </div>
                   <div class="d-flex flex-wrap ga-2">
                     <PgButton size="sm" variant="outlined" prependIcon="mdi-filter-variant" onClick={() => (selectedMerchant.value = selectedMerchant.value === group.id ? undefined : group.id)}>
@@ -675,6 +704,7 @@ const MerchantsPage = dc(() => {
                 issueExpiry.value = value ?? "";
               }}
             />
+            <PgText type="caption" muted>{t("Optional lifetime between 1 second and 1 year (31,536,000 seconds).")}</PgText>
           </div>
         </div>
       </PgFormModal>

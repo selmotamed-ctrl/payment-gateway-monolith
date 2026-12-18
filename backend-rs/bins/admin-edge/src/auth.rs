@@ -18,7 +18,9 @@ use crate::error::{ApiError, EdgeResult};
 const SESSION_TOKEN_TYPE: &str = "session";
 const SESSION_TOKEN_ISSUER: &str = "payment-gateway-core";
 const SESSION_TOKEN_AUDIENCE: &str = "payment-gateway-admin";
-const SESSION_TOKEN_ALGORITHM: &str = "HS256";
+/// Accepted session JWS algorithms: legacy HS256 and Ed25519 EdDSA (`E-SEC-01`). The edge never
+/// verifies signatures (core does); it only refuses malformed/unexpected shapes early.
+const SESSION_TOKEN_ALGORITHMS: [&str; 2] = ["HS256", "EdDSA"];
 const MAX_CLOCK_SKEW_SECONDS: u64 = 5;
 
 /// Authorities that grant the same access as a confidential role.
@@ -71,8 +73,13 @@ fn bearer_token(authorization: &str) -> Option<&str> {
     Some(token)
 }
 
-fn is_signature_shape(value: &str) -> bool {
-    value.len() == 43
+fn is_signature_shape(value: &str, alg: &str) -> bool {
+    let expected = match alg {
+        "HS256" => 43,
+        "EdDSA" => 86,
+        _ => return false,
+    };
+    value.len() == expected
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
@@ -91,10 +98,11 @@ pub fn extract_authority_hints(authorization: Option<&str>, now_ms: u64) -> Opti
     }
     let header_raw = decode_segment(segments[0])?;
     let header: Value = serde_json::from_str(&header_raw).ok()?;
-    if header.get("alg").and_then(Value::as_str) != Some(SESSION_TOKEN_ALGORITHM) {
+    let alg = header.get("alg").and_then(Value::as_str)?;
+    if !SESSION_TOKEN_ALGORITHMS.contains(&alg) {
         return None;
     }
-    if !is_signature_shape(segments[2]) {
+    if !is_signature_shape(segments[2], alg) {
         return None;
     }
     let payload_raw = decode_segment(segments[1])?;
@@ -411,6 +419,40 @@ mod tests {
             &["something:else".to_owned()]
         )
         .is_err());
+    }
+
+    #[test]
+    fn accepts_eddsa_session_shape_and_rejects_unknown_or_malformed() {
+        let eddsa = token(
+            json!({
+                "typ":"session","iss":"payment-gateway-core","aud":"payment-gateway-admin",
+                "sub":"u-1","role":"COMPLIANCE","authorities":["*"],
+                "exp": now_seconds() + 600,
+            }),
+            json!({"alg":"EdDSA","typ":"JWT","kid":"ed25519-test"}),
+            &"A".repeat(86),
+        );
+        let hints = extract_authority_hints(Some(&format!("Bearer {eddsa}")), now_millis())
+            .expect("EdDSA token shape accepted");
+        assert_eq!(hints.authorities, vec!["*"]);
+        for alg in ["none", "RS256", "HS512"] {
+            let bad = token(
+                json!({"typ":"session","iss":"payment-gateway-core","aud":"payment-gateway-admin",
+                       "exp": now_seconds() + 600}),
+                json!({"alg": alg, "typ":"JWT"}),
+                &"A".repeat(43),
+            );
+            assert!(
+                extract_authority_hints(Some(&format!("Bearer {bad}")), now_millis()).is_none()
+            );
+        }
+        let short = token(
+            json!({"typ":"session","iss":"payment-gateway-core","aud":"payment-gateway-admin",
+                   "exp": now_seconds() + 600}),
+            json!({"alg":"EdDSA","typ":"JWT"}),
+            &"A".repeat(43),
+        );
+        assert!(extract_authority_hints(Some(&format!("Bearer {short}")), now_millis()).is_none());
     }
 
     #[test]

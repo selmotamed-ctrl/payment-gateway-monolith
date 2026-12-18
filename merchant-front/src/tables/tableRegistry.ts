@@ -66,6 +66,25 @@ export const tableRegistry: Record<string, TableServerConfig> = {
             { key: "status", label: "Status", type: "data-autocomplete", options: options(PAYMENT_STATUS), multiple: true },
             { key: "railId", label: "Rail", type: "api-autocomplete", load: rails, query: "railId" },
             { key: "applicationId", label: "Application", type: "api-autocomplete", load: applications },
+            {
+                key: "providerSource",
+                label: "Provider source",
+                type: "data-autocomplete",
+                options: [
+                    { title: "Emulated · Fake Rails", value: "EMULATED_FAKE_RAILS", tone: "warning" },
+                    { title: "Official provider", value: "OFFICIAL_PROVIDER", tone: "info" },
+                ],
+            },
+            {
+                key: "providerEnvironment",
+                label: "Provider environment",
+                type: "data-autocomplete",
+                options: [
+                    { title: "Emulator", value: "EMULATOR", tone: "warning" },
+                    { title: "Provider test API", value: "SANDBOX", tone: "info" },
+                    { title: "Provider live API", value: "PRODUCTION", tone: "success" },
+                ],
+            },
             { key: "amount", label: "Amount", type: "number-range" },
             { key: "commission", label: "Commission", type: "number-range" },
             { key: "net", label: "Net", type: "number-range" },

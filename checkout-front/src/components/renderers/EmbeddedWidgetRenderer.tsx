@@ -58,6 +58,40 @@ const SDK_GLOBALS: Record<string, () => EmbeddedSdk | null> = {
     },
 };
 
+/**
+ * Resolve a server-provided SDK driver. Built-ins cover the legacy global names; with a generic
+ * driver the server names the global or a dotted path (for example `ProviderWidget.Checkout`),
+ * so official providers are not tied to this hard-coded list.
+ */
+const resolveSdkDriver = (driverName: string): EmbeddedSdk | null => {
+    if (SDK_GLOBALS[driverName]) {
+        return SDK_GLOBALS[driverName]?.() ?? null;
+    }
+    const scope = window as unknown as Record<string, unknown>;
+    const direct = scope[driverName];
+    if (direct && typeof direct === "object") {
+        const candidate = direct as EmbeddedSdk;
+        if (typeof candidate.configure === "function" || typeof candidate.open === "function" || typeof candidate.showLightbox === "function") {
+            return candidate;
+        }
+    }
+    if (driverName.includes(".")) {
+        const resolved = driverName.split(".").reduce<unknown>((target, segment) => {
+            if (!target || typeof target !== "object") return undefined;
+            return (target as Record<string, unknown>)[segment];
+        }, scope);
+        if (resolved && typeof resolved === "object") {
+            return resolved as EmbeddedSdk;
+        }
+    }
+    return null;
+};
+
+/** Provider-neutral callback event names (never Fake Rails branded for official providers). */
+export const EMBED_EVENT_COMPLETE = "complete_callback";
+export const EMBED_EVENT_ERROR = "error_callback";
+export const EMBED_EVENT_CANCEL = "cancel_callback";
+
 type LoadState = "LOADING" | "READY" | "ERROR";
 
 const resolveConfigIframe = (action: EmbeddedClientAction, allowlist: ReadonlySet<string>): string | null => {
@@ -216,7 +250,7 @@ export const EmbeddedWidgetRenderer = dc(
             if (disposed || configured || state.value === "ERROR") {
                 return;
             }
-            const driver = SDK_GLOBALS[props.action.sdk_driver]?.();
+            const driver = resolveSdkDriver(props.action.sdk_driver);
             if (!driver) {
                 fail(t("The secure payment window is not available. Choose another payment method."));
                 return;
@@ -230,9 +264,9 @@ export const EmbeddedWidgetRenderer = dc(
                 entry.call(driver, {
                     ...interpolateConfig(),
                     containerId,
-                    completeCallback: (payload: unknown) => emitCallback("fake-rails:complete", payload),
-                    errorCallback: (payload: unknown) => emitCallback("fake-rails:error", payload),
-                    cancelCallback: (payload: unknown) => emitCallback("fake-rails:cancel", payload),
+                    completeCallback: (payload: unknown) => emitCallback(EMBED_EVENT_COMPLETE, payload),
+                    errorCallback: (payload: unknown) => emitCallback(EMBED_EVENT_ERROR, payload),
+                    cancelCallback: (payload: unknown) => emitCallback(EMBED_EVENT_CANCEL, payload),
                 });
                 markReady();
             } catch {

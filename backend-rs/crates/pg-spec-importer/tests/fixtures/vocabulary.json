@@ -26,6 +26,21 @@
     "SANDBOX",
     "LIVE"
   ],
+  "provider_sources": [
+    "EMULATED_FAKE_RAILS",
+    "OFFICIAL_PROVIDER"
+  ],
+  "provider_environments": [
+    "EMULATOR",
+    "SANDBOX",
+    "PRODUCTION"
+  ],
+  "provider_provenances": [
+    "MANUAL",
+    "PROVIDER_IMPORT",
+    "EMULATOR_FIXTURE",
+    "SEED"
+  ],
   "flow_phases": [
     "CREDENTIAL_CHECK",
     "PRE_INITIATE",

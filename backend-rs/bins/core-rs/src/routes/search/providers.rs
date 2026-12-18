@@ -17,7 +17,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, Utc};
-use pg_search::{MatchSignals, SearchCandidate, SearchHit, SearchType};
+use pg_search::{MatchSignals, MetaValue, SearchCandidate, SearchHit, SearchType};
 use rust_decimal::RoundingStrategy;
 use serde_json::Value;
 use sqlx::postgres::{PgRow, Postgres};
@@ -565,13 +565,15 @@ async fn payment_attempts_recent(
     let mut builder = QueryBuilder::new(format!(
         "WITH recent AS MATERIALIZED ( \
              SELECT w.id, w.reference, w.provider_reference, w.network_reference, \
-                    w.gateway_reference, w.idempotency_key, w.merchant_id, w.created_at \
+                    w.gateway_reference, w.idempotency_key, w.merchant_id, w.created_at, \
+                    w.provider_source, w.provider_environment \
                FROM payment_attempts w \
               ORDER BY w.created_at DESC, w.id DESC \
               LIMIT {window}) \
          SELECT a.id, a.reference, a.provider_reference, a.network_reference, \
                 a.gateway_reference, a.requested_amount, a.total_charged_amount, a.currency, \
                 a.status::text AS status, a.merchant_id, a.created_at, \
+                a.provider_source::text AS provider_source, a.provider_environment::text AS provider_environment, \
                 m.trade_name AS merchant_trade, m.legal_name AS merchant_legal, \
                 r.code AS rail_code \
            FROM recent rec \
@@ -653,7 +655,8 @@ async fn payment_attempts_short_term(
         "WITH top AS MATERIALIZED ( \
              SELECT a.id, a.reference, a.provider_reference, a.network_reference, \
                     a.gateway_reference, a.requested_amount, a.total_charged_amount, \
-                    a.currency, a.status, a.merchant_id, a.rail_id, a.created_at \
+                    a.currency, a.status, a.merchant_id, a.rail_id, a.created_at, \
+                    a.provider_source, a.provider_environment \
                FROM payment_attempts a WHERE true",
     );
     builder.push(
@@ -684,6 +687,7 @@ async fn payment_attempts_short_term(
          SELECT top.id, top.reference, top.provider_reference, top.network_reference, \
                 top.gateway_reference, top.requested_amount, top.total_charged_amount, \
                 top.currency, top.status::text AS status, top.merchant_id, top.created_at, \
+                top.provider_source::text AS provider_source, top.provider_environment::text AS provider_environment, \
                 m.trade_name AS merchant_trade, m.legal_name AS merchant_legal, \
                 r.code AS rail_code \
            FROM top \
@@ -729,6 +733,7 @@ async fn payment_attempts_merchant_branch(
          SELECT a.id, a.reference, a.provider_reference, a.network_reference, \
                 a.gateway_reference, a.requested_amount, a.total_charged_amount, a.currency, \
                 a.status::text AS status, a.merchant_id, a.created_at, \
+                a.provider_source::text AS provider_source, a.provider_environment::text AS provider_environment, \
                 m.trade_name AS merchant_trade, m.legal_name AS merchant_legal, \
                 r.code AS rail_code \
            FROM mm \
@@ -800,6 +805,7 @@ async fn payment_attempts_gin_branch(
          SELECT a.id, a.reference, a.provider_reference, a.network_reference, \
                 a.gateway_reference, a.requested_amount, a.total_charged_amount, a.currency, \
                 a.status::text AS status, a.merchant_id, a.created_at, \
+                a.provider_source::text AS provider_source, a.provider_environment::text AS provider_environment, \
                 m.trade_name AS merchant_trade, m.legal_name AS merchant_legal, \
                 r.code AS rail_code \
            FROM matched mt \
@@ -839,10 +845,15 @@ fn decode_attempt_candidates(rows: &[PgRow]) -> Result<Vec<SearchCandidate>, sql
                 .unwrap_or_else(|| merchant_id.to_string());
             let rail_upper = rail.as_deref().map(str::to_uppercase);
             let provider_label = provider.as_deref().map(|value| format!("Prov: {value}"));
+            let provider_source: Option<String> = opt(row, "provider_source")?;
+            let provider_environment: Option<String> = opt(row, "provider_environment")?;
+            let provider_badge =
+                compact(&[provider_source.as_deref(), provider_environment.as_deref()]);
             let subtitle = compact(&[
                 Some(merchant_label.as_str()),
                 rail_upper.as_deref(),
                 provider_label.as_deref(),
+                provider_badge.as_deref(),
             ]);
             let mut signals = MatchSignals::new().exact(id.to_string()).at(created);
             for column in [
@@ -868,6 +879,12 @@ fn decode_attempt_candidates(rows: &[PgRow]) -> Result<Vec<SearchCandidate>, sql
                 .with_reference(reference)
                 .with_status(status)
                 .with_merchant(merchant_id.to_string());
+            if let Some(value) = provider_source {
+                hit = hit.with_meta("providerSource", MetaValue::Text(value));
+            }
+            if let Some(value) = provider_environment {
+                hit = hit.with_meta("providerEnvironment", MetaValue::Text(value));
+            }
             if let Some(subtitle) = subtitle {
                 hit = hit.with_subtitle(subtitle);
             }
@@ -1146,7 +1163,9 @@ async fn gateways(
     take: i64,
 ) -> Result<Vec<SearchCandidate>, sqlx::Error> {
     let mut builder = QueryBuilder::new(
-        "SELECT g.id, g.code, g.name, g.operator, g.status::text AS status, g.updated_at \
+        "SELECT g.id, g.code, g.name, g.operator, g.status::text AS status, g.updated_at, \
+                g.provider_family, g.provider_source::text AS provider_source, \
+                g.provider_environment::text AS provider_environment, g.provenance \
            FROM gateways g WHERE true",
     );
     if let Some(status) = scoped_status(SearchType::Gateway, parsed.scoped_status.as_deref()) {
@@ -1158,6 +1177,7 @@ async fn gateways(
     or_like(&mut builder, &mut first, "g.code", &parsed.term);
     or_like(&mut builder, &mut first, "g.name", &parsed.term);
     or_like(&mut builder, &mut first, "g.operator", &parsed.term);
+    or_like(&mut builder, &mut first, "g.provider_family", &parsed.term);
     builder
         .push(") ORDER BY g.updated_at DESC, g.id DESC LIMIT ")
         .push_bind(take);
@@ -1170,19 +1190,51 @@ async fn gateways(
             let operator: Option<String> = opt(row, "operator")?;
             let status: String = row.try_get("status")?;
             let updated = millis(row.try_get("updated_at")?);
+            let provider_family: Option<String> = opt(row, "provider_family")?;
+            let provider_source: Option<String> = opt(row, "provider_source")?;
+            let provider_environment: Option<String> = opt(row, "provider_environment")?;
+            let provenance: Option<String> = opt(row, "provenance")?;
             let mut signals = MatchSignals::new()
                 .exact(id.to_string())
                 .exact(code.clone())
                 .primary(name.clone())
                 .at(updated);
-            for value in [operator.as_deref()].into_iter().flatten() {
+            for value in [operator.as_deref(), provider_family.as_deref()]
+                .into_iter()
+                .flatten()
+            {
                 signals = signals.primary(value);
+            }
+            for value in [provider_source.as_deref(), provider_environment.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                signals = signals.secondary(value);
             }
             let mut hit = SearchHit::new(id.to_string(), format!("{name} ({code})"))
                 .with_reference(code)
                 .with_status(status);
-            if let Some(operator) = operator {
-                hit = hit.with_subtitle(operator);
+            let provider_badge =
+                compact(&[provider_source.as_deref(), provider_environment.as_deref()]);
+            let subtitle = compact(&[
+                operator.as_deref(),
+                provider_family.as_deref(),
+                provider_badge.as_deref(),
+            ]);
+            if let Some(subtitle) = subtitle {
+                hit = hit.with_subtitle(subtitle);
+            }
+            if let Some(value) = provider_family {
+                hit = hit.with_meta("providerFamily", MetaValue::Text(value));
+            }
+            if let Some(value) = provider_source {
+                hit = hit.with_meta("providerSource", MetaValue::Text(value));
+            }
+            if let Some(value) = provider_environment {
+                hit = hit.with_meta("providerEnvironment", MetaValue::Text(value));
+            }
+            if let Some(value) = provenance {
+                hit = hit.with_meta("provenance", MetaValue::Text(value));
             }
             Ok(SearchCandidate::new(SearchType::Gateway, hit, signals))
         })
@@ -1266,7 +1318,9 @@ async fn routes(
         "SELECT rt.id, rt.priority, rt.status::text AS status, rt.health_state::text AS health_state, \
                 rt.updated_at, r.code AS rail_code, r.name_en AS rail_name_en, \
                 r.name_ar AS rail_name_ar, g.code AS gateway_code, g.name AS gateway_name, \
-                g.operator AS gateway_operator \
+                g.operator AS gateway_operator, g.provider_family AS provider_family, \
+                g.provider_source::text AS provider_source, \
+                g.provider_environment::text AS provider_environment \
            FROM rail_routes rt \
            LEFT JOIN rails r ON r.id = rt.rail_id \
            LEFT JOIN gateways g ON g.id = rt.gateway_id \
@@ -1305,12 +1359,20 @@ async fn routes(
             let gateway_code: Option<String> = opt(row, "gateway_code")?;
             let gateway_name: Option<String> = opt(row, "gateway_name")?;
             let gateway_operator: Option<String> = opt(row, "gateway_operator")?;
+            let provider_family: Option<String> = opt(row, "provider_family")?;
+            let provider_source: Option<String> = opt(row, "provider_source")?;
+            let provider_environment: Option<String> = opt(row, "provider_environment")?;
             let title = format!(
                 "{} → {}",
                 rail_code.clone().unwrap_or_default(),
                 gateway_code.clone().unwrap_or_default()
             );
-            let subtitle = format!("Priority {priority} · Health: {health}");
+            let provider_badge =
+                compact(&[provider_source.as_deref(), provider_environment.as_deref()]);
+            let subtitle = match provider_badge {
+                Some(badge) => format!("Priority {priority} · Health: {health} · {badge}"),
+                None => format!("Priority {priority} · Health: {health}"),
+            };
             let mut signals = MatchSignals::new().exact(id.to_string()).at(updated);
             for value in [rail_code.as_deref(), gateway_code.as_deref()]
                 .into_iter()
@@ -1340,9 +1402,19 @@ async fn routes(
             {
                 signals = signals.secondary(value);
             }
+            let mut route_hit = SearchHit::new(id.to_string(), title);
+            if let Some(value) = provider_family {
+                route_hit = route_hit.with_meta("providerFamily", MetaValue::Text(value));
+            }
+            if let Some(value) = provider_source {
+                route_hit = route_hit.with_meta("providerSource", MetaValue::Text(value));
+            }
+            if let Some(value) = provider_environment {
+                route_hit = route_hit.with_meta("providerEnvironment", MetaValue::Text(value));
+            }
             Ok(SearchCandidate::new(
                 SearchType::Route,
-                SearchHit::new(id.to_string(), title)
+                route_hit
                     .with_subtitle(subtitle)
                     .with_reference(id.to_string())
                     .with_status(status),
@@ -2292,7 +2364,9 @@ async fn credential_sets(
     let mut builder = QueryBuilder::new(
         "SELECT cs.id, cs.env::text AS env, cs.owner_type::text AS owner_type, \
                 cs.external_merchant_id, cs.status::text AS status, cs.updated_at, \
-                g.code AS gateway_code, g.name AS gateway_name \
+                g.code AS gateway_code, g.name AS gateway_name, g.provider_family, \
+                g.provider_source::text AS provider_source, \
+                g.provider_environment::text AS provider_environment \
            FROM credential_sets cs \
            JOIN gateways g ON g.id = cs.gateway_id \
           WHERE true",
@@ -2326,8 +2400,18 @@ async fn credential_sets(
             let updated = millis(row.try_get("updated_at")?);
             let gateway_code: String = row.try_get("gateway_code")?;
             let gateway_name: String = row.try_get("gateway_name")?;
+            let provider_family: Option<String> = opt(row, "provider_family")?;
+            let provider_source: Option<String> = opt(row, "provider_source")?;
+            let provider_environment: Option<String> = opt(row, "provider_environment")?;
             let title = format!("{gateway_name} ({gateway_code}) · {env}");
-            let subtitle = compact(&[Some(owner_type.as_str()), external_merchant_id.as_deref()]);
+            let provider_badge =
+                compact(&[provider_source.as_deref(), provider_environment.as_deref()]);
+            let subtitle = compact(&[
+                Some(owner_type.as_str()),
+                external_merchant_id.as_deref(),
+                provider_family.as_deref(),
+                provider_badge.as_deref(),
+            ]);
             let reference = external_merchant_id
                 .clone()
                 .unwrap_or_else(|| id.to_string());
@@ -2342,6 +2426,15 @@ async fn credential_sets(
             let mut hit = SearchHit::new(id.to_string(), title)
                 .with_reference(reference)
                 .with_status(status);
+            if let Some(value) = provider_family {
+                hit = hit.with_meta("providerFamily", MetaValue::Text(value));
+            }
+            if let Some(value) = provider_source {
+                hit = hit.with_meta("providerSource", MetaValue::Text(value));
+            }
+            if let Some(value) = provider_environment {
+                hit = hit.with_meta("providerEnvironment", MetaValue::Text(value));
+            }
             if let Some(subtitle) = subtitle {
                 hit = hit.with_subtitle(subtitle);
             }

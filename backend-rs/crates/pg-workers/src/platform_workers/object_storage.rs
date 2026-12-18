@@ -251,6 +251,29 @@ fn clamp_batch(value: i64) -> i64 {
     value.clamp(1, MAX_BATCH)
 }
 
+/// Normalize `EXECUTION_PLANE` to the fixed SQL literal (`LIVE`/`SANDBOX`).
+fn normalized_plane(execution_plane: &str) -> &'static str {
+    match execution_plane.trim().to_ascii_uppercase().as_str() {
+        "SANDBOX" => "SANDBOX",
+        _ => "LIVE",
+    }
+}
+
+/// Claims older than `lease_ms` are stale and recoverable by another GC pass.
+fn claim_lease_cutoff(now: DateTime<Utc>, lease_ms: i64) -> DateTime<Utc> {
+    now - ChronoDuration::milliseconds(lease_ms.max(1))
+}
+
+/// `OBJECT_STORAGE_GC_CLAIM_LEASE_SECONDS` → milliseconds (invalid/non-positive ignored).
+fn env_gc_claim_lease_ms() -> Option<i64> {
+    std::env::var("OBJECT_STORAGE_GC_CLAIM_LEASE_SECONDS")
+        .ok()
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .map(|seconds| (seconds * 1_000.0).min(i64::MAX as f64) as i64)
+        .filter(|value| *value > 0)
+}
+
 /// `StorageObjectStatus` text → enum (`pg-objstore` exposes only `as_str`).
 #[must_use]
 pub fn parse_storage_status(raw: &str) -> Option<StorageObjectStatus> {
@@ -285,6 +308,11 @@ pub trait DekRewrapper: Send + Sync {
     /// The KEK version new objects are sealed with (`keyProvider.getActiveVersion()`).
     fn active_version(&self) -> u32;
 
+    /// The execution plane of the rewrapper's keyring (`None` for legacy/custom implementations).
+    fn plane(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Unwrap the old KEK, seal the DEK under `target_version` and return the new envelope.
     async fn rewrap_dek(
         &self,
@@ -313,6 +341,10 @@ impl Pgos1DekRewrapper {
 impl DekRewrapper for Pgos1DekRewrapper {
     fn active_version(&self) -> u32 {
         self.keyring.active_version()
+    }
+
+    fn plane(&self) -> Option<&'static str> {
+        Some(self.keyring.plane().as_str())
     }
 
     async fn rewrap_dek(
@@ -359,6 +391,9 @@ pub struct ObjectStorageWorkerConfig {
     pub trash_retention_days: i64,
     /// `OBJECT_STORAGE_GC_GRACE_HOURS` (default 24).
     pub gc_grace_hours: i64,
+    /// How long a GC claim is valid before another maintenance pass may recover it
+    /// (`OBJECT_STORAGE_GC_CLAIM_LEASE_SECONDS`, default 900 = 15 min).
+    pub gc_claim_lease_ms: i64,
     /// `OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED` (default true).
     pub orphan_sweep_enabled: bool,
     /// The plane this process runs (`EXECUTION_PLANE`); `SANDBOX` never sweeps a shared vault.
@@ -377,6 +412,7 @@ impl Default for ObjectStorageWorkerConfig {
             orphan_min_age_ms: 3_600_000,
             trash_retention_days: 7,
             gc_grace_hours: DEFAULT_GC_GRACE_HOURS,
+            gc_claim_lease_ms: 900_000,
             orphan_sweep_enabled: true,
             execution_plane: "LIVE".to_owned(),
             max_decrypt_bytes: DEFAULT_MAX_DECRYPT_BYTES,
@@ -402,116 +438,124 @@ pub const AV_CANDIDATES_SQL: &str = "SELECT o.id, o.bucket::text AS bucket, o.st
    FROM storage_objects o
   WHERE o.status = 'QUARANTINE_PENDING_AV' AND o.av_scan_status = 'PENDING'
     AND o.namespace::text <> 'KYB_DOCUMENTS'
+    AND o.execution_plane = $2
   ORDER BY o.created_at ASC
   LIMIT $1::bigint";
 
 pub const GC_CANDIDATES_SQL: &str = "SELECT o.id, o.bucket::text AS bucket, o.storage_key,
         o.status::text AS status
    FROM storage_objects o
-  WHERE o.legal_hold = false AND o.gc_claim_token IS NULL
+  WHERE o.legal_hold = false AND o.execution_plane = $3
+    AND (o.gc_claim_token IS NULL OR o.gc_claimed_at IS NULL OR o.gc_claimed_at < $4)
     AND ( (o.status::text IN ('STAGING', 'QUARANTINE_PENDING_AV', 'QUARANTINE_REJECTED')
            AND o.staging_expires_at <= $1)
        OR (o.status = 'ACTIVE' AND o.gc_eligible_at IS NOT NULL AND o.gc_eligible_at <= $1
            AND (o.retain_until IS NULL OR o.retain_until <= $1)) )
     AND NOT EXISTS (
       SELECT 1 FROM storage_object_locks l
-       WHERE l.object_id = o.id AND l.released_at IS NULL)
+       WHERE l.object_id = o.id AND l.released_at IS NULL AND l.execution_plane = $3)
   ORDER BY o.created_at ASC
   LIMIT $2::bigint";
 
-pub const GC_LOCK_SQL: &str = "SELECT id FROM storage_objects WHERE id = $1::uuid FOR UPDATE";
+pub const GC_LOCK_SQL: &str =
+    "SELECT id FROM storage_objects WHERE id = $1::uuid AND execution_plane = $2 FOR UPDATE";
 
 pub const GC_RECHECK_SQL: &str = "SELECT o.status::text AS status, o.legal_hold,
-        o.retain_until, o.staging_expires_at, o.gc_eligible_at, o.gc_claim_token,
+        o.retain_until, o.staging_expires_at, o.gc_eligible_at, o.gc_claim_token, o.gc_claimed_at,
         (SELECT count(*)::bigint FROM storage_object_locks l
-          WHERE l.object_id = o.id AND l.released_at IS NULL) AS active_locks
-   FROM storage_objects o WHERE o.id = $1::uuid";
+          WHERE l.object_id = o.id AND l.released_at IS NULL AND l.execution_plane = $2) AS active_locks
+   FROM storage_objects o WHERE o.id = $1::uuid AND o.execution_plane = $2";
 
 pub const GC_CLAIM_SQL: &str = "UPDATE storage_objects
    SET gc_claim_token = $2::uuid, gc_claimed_at = $3
- WHERE id = $1::uuid AND status::text = $4 AND gc_claim_token IS NULL AND legal_hold = false";
+ WHERE id = $1::uuid AND status::text = $4 AND legal_hold = false AND execution_plane = $5
+   AND (gc_claim_token IS NULL OR gc_claimed_at IS NULL OR gc_claimed_at < $6)";
 
 pub const GC_PURGE_SQL: &str = "UPDATE storage_objects
    SET status = 'PURGED', purged_at = $3, gc_claim_token = NULL, gc_claimed_at = NULL
- WHERE id = $1::uuid AND gc_claim_token = $2::uuid";
+ WHERE id = $1::uuid AND gc_claim_token = $2::uuid AND execution_plane = $4";
 
 pub const GC_RELEASE_CLAIM_SQL: &str = "UPDATE storage_objects
    SET gc_claim_token = NULL, gc_claimed_at = NULL
- WHERE id = $1::uuid AND gc_claim_token = $2::uuid";
+ WHERE id = $1::uuid AND gc_claim_token = $2::uuid AND execution_plane = $3";
 
 pub const SCRUB_CANDIDATES_SQL: &str = "SELECT o.id, o.bucket::text AS bucket, o.storage_key,
         o.sha256_hex, o.byte_size, o.chunk_size_bytes, o.chunk_count, o.kek_key_version,
         o.wrapped_dek, o.dek_nonce, o.stream_nonce_prefix
    FROM storage_objects o
-  WHERE o.status = 'ACTIVE'
+  WHERE o.status = 'ACTIVE' AND o.execution_plane = $2
   ORDER BY o.last_scrubbed_at ASC NULLS FIRST, o.created_at ASC
   LIMIT $1::bigint";
 
 pub const SCRUB_OK_SQL: &str = "UPDATE storage_objects
-   SET last_scrubbed_at = $2, scrub_error_count = 0 WHERE id = $1::uuid";
+   SET last_scrubbed_at = $2, scrub_error_count = 0 WHERE id = $1::uuid AND execution_plane = $3";
 
 pub const SCRUB_ERROR_SQL: &str = "UPDATE storage_objects
-   SET last_scrubbed_at = $2, scrub_error_count = scrub_error_count + 1 WHERE id = $1::uuid";
+   SET last_scrubbed_at = $2, scrub_error_count = scrub_error_count + 1
+ WHERE id = $1::uuid AND execution_plane = $3";
 
 pub const ACTIVE_LOCKS_SQL: &str = "SELECT object_id, holder_type, holder_id
-   FROM storage_object_locks WHERE released_at IS NULL ORDER BY object_id ASC";
+   FROM storage_object_locks WHERE released_at IS NULL AND execution_plane = $1 ORDER BY object_id ASC";
 
 pub const RELEASE_LOCK_SQL: &str = "UPDATE storage_object_locks
    SET released_at = $4, released_by_actor_id = $5, release_reason = $6
- WHERE object_id = $1::uuid AND holder_type = $2 AND holder_id = $3 AND released_at IS NULL";
+ WHERE object_id = $1::uuid AND holder_type = $2 AND holder_id = $3 AND released_at IS NULL
+   AND execution_plane = $7";
 
 pub const REMAINING_LOCKS_SQL: &str = "SELECT count(*)::bigint FROM storage_object_locks
- WHERE object_id = $1::uuid AND released_at IS NULL";
+ WHERE object_id = $1::uuid AND released_at IS NULL AND execution_plane = $2";
 
 pub const LOCK_RELEASE_OBJECT_SQL: &str = "SELECT status::text AS status, retain_until
-   FROM storage_objects WHERE id = $1::uuid";
+   FROM storage_objects WHERE id = $1::uuid AND execution_plane = $2";
 
 pub const SET_GC_ELIGIBLE_SQL: &str =
-    "UPDATE storage_objects SET gc_eligible_at = $2 WHERE id = $1::uuid";
+    "UPDATE storage_objects SET gc_eligible_at = $2 WHERE id = $1::uuid AND execution_plane = $3";
 
 pub const REWRAP_CANDIDATES_SQL: &str = "SELECT id, wrapped_dek, dek_nonce, kek_key_version
    FROM storage_objects
-  WHERE status::text <> 'PURGED' AND kek_key_version <> $1::int
+  WHERE status::text <> 'PURGED' AND kek_key_version <> $1::int AND execution_plane = $3
   ORDER BY created_at ASC
   LIMIT $2::bigint";
 
 pub const REWRAP_UPDATE_SQL: &str = "UPDATE storage_objects
-   SET kek_key_version = $2::int, wrapped_dek = $3, dek_nonce = $4 WHERE id = $1::uuid";
+   SET kek_key_version = $2::int, wrapped_dek = $3, dek_nonce = $4
+ WHERE id = $1::uuid AND execution_plane = $5";
 
 pub const REWRAP_ERROR_SQL: &str = "UPDATE storage_objects
-   SET scrub_error_count = scrub_error_count + 1 WHERE id = $1::uuid";
+   SET scrub_error_count = scrub_error_count + 1 WHERE id = $1::uuid AND execution_plane = $2";
 
 pub const BLOB_ROW_SQL: &str =
-    "SELECT id, status::text AS status FROM storage_objects WHERE bucket::text = $1 AND storage_key = $2";
+    "SELECT id, status::text AS status FROM storage_objects WHERE bucket::text = $1 AND storage_key = $2 AND execution_plane = $3";
 
 pub const PROMOTE_ROW_SQL: &str = "SELECT o.status::text AS status, o.namespace::text AS namespace,
         o.activated_at, o.retain_until,
         (SELECT count(*)::bigint FROM storage_object_locks l
-          WHERE l.object_id = o.id AND l.released_at IS NULL) AS active_locks,
+          WHERE l.object_id = o.id AND l.released_at IS NULL AND l.execution_plane = $2) AS active_locks,
         COALESCE((SELECT max(l.retention_floor_until) FROM storage_object_locks l
-                   WHERE l.object_id = o.id AND l.released_at IS NULL), o.retain_until) AS max_retain
-   FROM storage_objects o WHERE o.id = $1::uuid";
+                   WHERE l.object_id = o.id AND l.released_at IS NULL AND l.execution_plane = $2), o.retain_until) AS max_retain
+   FROM storage_objects o WHERE o.id = $1::uuid AND o.execution_plane = $2";
 
 pub const PROMOTE_UPDATE_SQL: &str = "UPDATE storage_objects
    SET status = 'ACTIVE', activated_at = $2, retain_until = $3, gc_eligible_at = NULL
- WHERE id = $1::uuid AND gc_claim_token IS NULL AND status <> 'QUARANTINE_REJECTED'";
+ WHERE id = $1::uuid AND gc_claim_token IS NULL AND status <> 'QUARANTINE_REJECTED'
+   AND execution_plane = $4";
 
 pub const AV_CLEAN_SQL: &str = "UPDATE storage_objects o
    SET av_scan_status = 'CLEAN', av_scanned_at = now(), av_signature = NULL
- WHERE o.id = $1::uuid AND o.gc_claim_token IS NULL
+ WHERE o.id = $1::uuid AND o.gc_claim_token IS NULL AND o.execution_plane = $2
    AND o.status NOT IN ('QUARANTINE_REJECTED'::\"StorageObjectStatus\",
                         'PURGED'::\"StorageObjectStatus\")
    AND EXISTS (SELECT 1 FROM storage_object_locks l
-                WHERE l.object_id = o.id AND l.released_at IS NULL)";
+                WHERE l.object_id = o.id AND l.released_at IS NULL AND l.execution_plane = $2)";
 
 pub const AV_RELEASE_LOCKS_SQL: &str = "UPDATE storage_object_locks
    SET released_at = now(), released_by_actor_id = 'av-scan-worker', release_reason = $2
- WHERE object_id = $1::uuid AND released_at IS NULL";
+ WHERE object_id = $1::uuid AND released_at IS NULL AND execution_plane = $3";
 
 pub const AV_INFECTED_SQL: &str = "UPDATE storage_objects
    SET status = 'QUARANTINE_REJECTED', av_scan_status = 'INFECTED', av_scanned_at = now(),
        av_signature = $2, staging_expires_at = $3
- WHERE id = $1::uuid AND gc_claim_token IS NULL";
+ WHERE id = $1::uuid AND gc_claim_token IS NULL AND execution_plane = $4";
 
 /// The holder tables checked by the lock reconciler (`holderRegistry.ts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -649,8 +693,13 @@ impl ObjectStorageMaintenanceWorker {
         blob: Option<Arc<dyn BlobStore>>,
         keyring: Option<Arc<KekKeyring>>,
         rewrapper: Option<Arc<dyn DekRewrapper>>,
-        config: ObjectStorageWorkerConfig,
+        mut config: ObjectStorageWorkerConfig,
     ) -> Self {
+        // The worker runtime builds its config from the shared default; honor the lease override
+        // here so `OBJECT_STORAGE_GC_CLAIM_LEASE_SECONDS` applies to background GC too.
+        if let Some(lease_ms) = env_gc_claim_lease_ms() {
+            config.gc_claim_lease_ms = lease_ms;
+        }
         Self {
             pool,
             blob,
@@ -660,6 +709,15 @@ impl ObjectStorageMaintenanceWorker {
             tick_count: AtomicU64::new(0),
             warnings: parking_lot::Mutex::new(BTreeSet::new()),
         }
+    }
+
+    /// The normalized execution-plane literal bound into every control-plane query.
+    fn plane(&self) -> &'static str {
+        normalized_plane(&self.config.execution_plane)
+    }
+
+    fn lease_cutoff(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+        claim_lease_cutoff(now, self.config.gc_claim_lease_ms)
     }
 
     fn warn_once(&self, key: &'static str, message: &str) {
@@ -704,6 +762,13 @@ impl ObjectStorageMaintenanceWorker {
         let (blob, keyring) = self
             .crypto_ready()
             .ok_or_else(|| ScrubFailure::Corrupt("OBJECT_STORAGE_CRYPTO_UNAVAILABLE".to_owned()))?;
+        if keyring.plane().as_str() != self.plane() {
+            return Err(ScrubFailure::Corrupt(format!(
+                "OBJECT_STORAGE_KEYRING_PLANE_MISMATCH: worker is {} but the keyring is {}",
+                self.plane(),
+                keyring.plane().as_str()
+            )));
+        }
         if object.byte_size > self.config.max_decrypt_bytes {
             return Err(ScrubFailure::Corrupt(format!(
                 "OBJECT_STORAGE_TOO_LARGE_TO_DECRYPT: {} bytes",
@@ -740,6 +805,7 @@ impl ObjectStorageMaintenanceWorker {
         }
         let rows = sqlx::query_as::<_, ObjectRow>(AV_CANDIDATES_SQL)
             .bind(batch)
+            .bind(self.plane())
             .fetch_all(&self.pool)
             .await
             .map_err(storage_error)?;
@@ -773,6 +839,7 @@ impl ObjectStorageMaintenanceWorker {
             ScanVerdict::Clean => {
                 let updated = sqlx::query(AV_CLEAN_SQL)
                     .bind(object.id)
+                    .bind(self.plane())
                     .execute(&mut *tx)
                     .await
                     .map_err(storage_error)?
@@ -785,9 +852,10 @@ impl ObjectStorageMaintenanceWorker {
             ScanVerdict::Infected { .. } => {
                 let current: Option<(String, Option<String>)> = sqlx::query_as(
                     "SELECT status::text, gc_claim_token::text
-                       FROM storage_objects WHERE id = $1::uuid",
+                       FROM storage_objects WHERE id = $1::uuid AND execution_plane = $2",
                 )
                 .bind(object.id)
+                .bind(self.plane())
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(storage_error)?;
@@ -804,6 +872,7 @@ impl ObjectStorageMaintenanceWorker {
                 sqlx::query(AV_RELEASE_LOCKS_SQL)
                     .bind(object.id)
                     .bind(format!("AV_INFECTED:{signature}"))
+                    .bind(self.plane())
                     .execute(&mut *tx)
                     .await
                     .map_err(storage_error)?;
@@ -812,6 +881,7 @@ impl ObjectStorageMaintenanceWorker {
                     .bind(object.id)
                     .bind(signature)
                     .bind(staging_expires)
+                    .bind(self.plane())
                     .execute(&mut *tx)
                     .await
                     .map_err(storage_error)?
@@ -834,6 +904,7 @@ impl ObjectStorageMaintenanceWorker {
     ) -> Result<(), WorkerError> {
         let row = sqlx::query(PROMOTE_ROW_SQL)
             .bind(object_id)
+            .bind(self.plane())
             .fetch_optional(&mut *tx)
             .await
             .map_err(storage_error)?;
@@ -887,6 +958,7 @@ impl ObjectStorageMaintenanceWorker {
             .bind(object_id)
             .bind(activated_at.unwrap_or(now))
             .bind(retain)
+            .bind(self.plane())
             .execute(&mut *tx)
             .await
             .map_err(storage_error)?;
@@ -899,9 +971,12 @@ impl ObjectStorageMaintenanceWorker {
             return Ok(0);
         };
         let now = Utc::now();
+        let lease_cutoff = self.lease_cutoff(now);
         let rows = sqlx::query_as::<_, GcRow>(GC_CANDIDATES_SQL)
             .bind(now)
             .bind(100_i64)
+            .bind(self.plane())
+            .bind(lease_cutoff)
             .fetch_all(&self.pool)
             .await
             .map_err(storage_error)?;
@@ -937,6 +1012,7 @@ impl ObjectStorageMaintenanceWorker {
                 .bind(row.id)
                 .bind(claim)
                 .bind(now)
+                .bind(self.plane())
                 .execute(&self.pool)
                 .await
                 .map_err(storage_error)?
@@ -960,11 +1036,13 @@ impl ObjectStorageMaintenanceWorker {
         let mut tx = self.pool.begin().await.map_err(storage_error)?;
         sqlx::query(GC_LOCK_SQL)
             .bind(row.id)
+            .bind(self.plane())
             .execute(&mut *tx)
             .await
             .map_err(storage_error)?;
         let current = sqlx::query(GC_RECHECK_SQL)
             .bind(row.id)
+            .bind(self.plane())
             .fetch_optional(&mut *tx)
             .await
             .map_err(storage_error)?;
@@ -972,6 +1050,13 @@ impl ObjectStorageMaintenanceWorker {
             return Ok(false);
         };
         let current_status: String = current.try_get("status").map_err(storage_error)?;
+        let existing_token: Option<String> =
+            current.try_get("gc_claim_token").map_err(storage_error)?;
+        let existing_claimed_at: Option<DateTime<Utc>> =
+            current.try_get("gc_claimed_at").map_err(storage_error)?;
+        let lease_cutoff = self.lease_cutoff(now);
+        let active_claim = existing_token
+            .filter(|_| existing_claimed_at.is_some_and(|claimed_at| claimed_at > lease_cutoff));
         let candidate = GcCandidate {
             status: parse_storage_status(&current_status).unwrap_or(status),
             legal_hold: current.try_get("legal_hold").map_err(storage_error)?,
@@ -987,7 +1072,7 @@ impl ObjectStorageMaintenanceWorker {
                 .try_get("staging_expires_at")
                 .map_err(storage_error)?,
             gc_eligible_at: current.try_get("gc_eligible_at").map_err(storage_error)?,
-            gc_claim_token: None,
+            gc_claim_token: active_claim,
         };
         if gc_decision(&candidate, now) != GcDecision::Eligible {
             return Ok(false);
@@ -997,6 +1082,8 @@ impl ObjectStorageMaintenanceWorker {
             .bind(claim)
             .bind(now)
             .bind(&current_status)
+            .bind(self.plane())
+            .bind(lease_cutoff)
             .execute(&mut *tx)
             .await
             .map_err(storage_error)?
@@ -1009,6 +1096,7 @@ impl ObjectStorageMaintenanceWorker {
         if let Err(error) = sqlx::query(GC_RELEASE_CLAIM_SQL)
             .bind(object_id)
             .bind(claim)
+            .bind(self.plane())
             .execute(&self.pool)
             .await
         {
@@ -1026,6 +1114,7 @@ impl ObjectStorageMaintenanceWorker {
         }
         let rows = sqlx::query_as::<_, ObjectRow>(SCRUB_CANDIDATES_SQL)
             .bind(batch)
+            .bind(self.plane())
             .fetch_all(&self.pool)
             .await
             .map_err(storage_error)?;
@@ -1037,6 +1126,7 @@ impl ObjectStorageMaintenanceWorker {
                     sqlx::query(SCRUB_OK_SQL)
                         .bind(object.id)
                         .bind(now)
+                        .bind(self.plane())
                         .execute(&self.pool)
                         .await
                         .map_err(storage_error)?;
@@ -1058,6 +1148,7 @@ impl ObjectStorageMaintenanceWorker {
                     sqlx::query(SCRUB_ERROR_SQL)
                         .bind(object.id)
                         .bind(now)
+                        .bind(self.plane())
                         .execute(&self.pool)
                         .await
                         .map_err(storage_error)?;
@@ -1070,6 +1161,7 @@ impl ObjectStorageMaintenanceWorker {
 
     async fn reconcile_locks(&self) -> Result<u64, WorkerError> {
         let locks = sqlx::query_as::<_, ActiveLock>(ACTIVE_LOCKS_SQL)
+            .bind(self.plane())
             .fetch_all(&self.pool)
             .await
             .map_err(storage_error)?;
@@ -1212,6 +1304,7 @@ impl ObjectStorageMaintenanceWorker {
             .bind(now)
             .bind(actor)
             .bind(reason)
+            .bind(self.plane())
             .execute(&mut *tx)
             .await
             .map_err(storage_error)?
@@ -1221,12 +1314,14 @@ impl ObjectStorageMaintenanceWorker {
         }
         let remaining: i64 = sqlx::query_scalar(REMAINING_LOCKS_SQL)
             .bind(object_id)
+            .bind(self.plane())
             .fetch_one(&mut *tx)
             .await
             .map_err(storage_error)?;
         if remaining == 0 {
             let row = sqlx::query(LOCK_RELEASE_OBJECT_SQL)
                 .bind(object_id)
+                .bind(self.plane())
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(storage_error)?;
@@ -1240,6 +1335,7 @@ impl ObjectStorageMaintenanceWorker {
                     sqlx::query(SET_GC_ELIGIBLE_SQL)
                         .bind(object_id)
                         .bind(eligible)
+                        .bind(self.plane())
                         .execute(&mut *tx)
                         .await
                         .map_err(storage_error)?;
@@ -1258,10 +1354,20 @@ impl ObjectStorageMaintenanceWorker {
             );
             return Ok(0);
         };
+        if let Some(rewrapper_plane) = rewrapper.plane() {
+            if rewrapper_plane != self.plane() {
+                self.warn_once(
+                    "rewrap_plane",
+                    "object-storage KEK rewrap skipped: keyring execution plane does not match the worker plane",
+                );
+                return Ok(0);
+            }
+        }
         let target = rewrapper.active_version();
         let rows = sqlx::query(REWRAP_CANDIDATES_SQL)
             .bind(i32::try_from(target).unwrap_or(i32::MAX))
             .bind(clamp_batch(batch))
+            .bind(self.plane())
             .fetch_all(&self.pool)
             .await
             .map_err(storage_error)?;
@@ -1282,6 +1388,7 @@ impl ObjectStorageMaintenanceWorker {
                         .bind(i32::try_from(rewrapped_dek.kek_key_version).unwrap_or(i32::MAX))
                         .bind(&rewrapped_dek.wrapped_dek)
                         .bind(&rewrapped_dek.dek_nonce)
+                        .bind(self.plane())
                         .execute(&self.pool)
                         .await
                         .map_err(storage_error)?;
@@ -1293,6 +1400,7 @@ impl ObjectStorageMaintenanceWorker {
                     warn!(%id, %error, "object-storage KEK rewrap failed");
                     sqlx::query(REWRAP_ERROR_SQL)
                         .bind(id)
+                        .bind(self.plane())
                         .execute(&self.pool)
                         .await
                         .map_err(storage_error)?;
@@ -1337,6 +1445,7 @@ impl ObjectStorageMaintenanceWorker {
                     let row = sqlx::query(BLOB_ROW_SQL)
                         .bind(bucket.as_str())
                         .bind(&file.rel_path)
+                        .bind(self.plane())
                         .fetch_optional(&self.pool)
                         .await
                         .map_err(storage_error)?;
@@ -1362,7 +1471,7 @@ impl ObjectStorageMaintenanceWorker {
         } else {
             self.warn_once(
                 "sweep_guard",
-                "object-storage orphan sweep skipped: disabled or SANDBOX plane on a shared vault",
+                "object-storage orphan sweep skipped: OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED=false",
             );
         }
         let cutoff = (now - ChronoDuration::days(self.config.trash_retention_days.max(1)))
@@ -1523,14 +1632,36 @@ mod tests {
     }
 
     #[test]
-    fn the_orphan_sweep_is_never_allowed_on_the_sandbox_plane() {
+    fn the_orphan_sweep_is_config_guarded_and_plane_scoped() {
         let mut config = ObjectStorageWorkerConfig::default();
         assert!(config.sweep_allowed());
         config.execution_plane = "SANDBOX".to_owned();
-        assert!(!config.sweep_allowed());
-        config.execution_plane = "LIVE".to_owned();
+        // Blob stores are plane-scoped (`<root>/sandbox`), so the sweep never sees LIVE blobs.
+        assert!(config.sweep_allowed());
         config.orphan_sweep_enabled = false;
         assert!(!config.sweep_allowed());
+    }
+
+    #[test]
+    fn gc_queries_scope_the_plane_and_recover_stale_claims() {
+        assert!(GC_CANDIDATES_SQL.contains("execution_plane = $3"));
+        assert!(GC_CANDIDATES_SQL.contains("gc_claimed_at < $4"));
+        assert!(GC_CLAIM_SQL.contains("execution_plane = $5"));
+        assert!(GC_CLAIM_SQL.contains("gc_claimed_at < $6"));
+        assert!(GC_PURGE_SQL.contains("execution_plane = $4"));
+        assert!(BLOB_ROW_SQL.contains("execution_plane = $3"));
+        assert_eq!(normalized_plane("sandbox"), "SANDBOX");
+        assert_eq!(normalized_plane(" LIVE "), "LIVE");
+        assert_eq!(normalized_plane("bogus"), "LIVE");
+        let now = Utc::now();
+        assert_eq!(
+            claim_lease_cutoff(now, 60_000),
+            now - ChronoDuration::milliseconds(60_000)
+        );
+        assert_eq!(
+            claim_lease_cutoff(now, 0),
+            now - ChronoDuration::milliseconds(1)
+        );
     }
 
     #[test]

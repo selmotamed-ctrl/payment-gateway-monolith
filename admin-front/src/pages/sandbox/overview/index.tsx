@@ -1,5 +1,5 @@
 import { dc } from "@/utils/dc";
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useRouter } from "vue-router";
 import {PgAlert, PgButton, PgTextField, PgProviderBadge} from "@pg/ui";
@@ -25,6 +25,7 @@ import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { auditClientExport } from "@/utils/audit/clientExport";
 import { showSnackBar } from "@/utils/snackBar";
 import { xlsxUIPipeline } from "@/utils/xlsx";
+import { effectiveProviderClassOptions, loadProviderPolicy, providerPolicy } from "@/state/providerPolicy";
 
 const RESET_CHECKS = [
     { key: "SANDBOX_SCOPE_VERIFIED", label: "Sandbox plane and scope verified" },
@@ -43,6 +44,10 @@ const AdminSandboxOverviewPage = dc(() => {
     const { t } = useLocale();
     const router = useRouter();
     const overview = ref<AdminSandboxOverview | null>(null);
+    onMounted(() => {
+        void loadProviderPolicy();
+    });
+    const sandboxProviderClasses = computed(() => effectiveProviderClassOptions("SANDBOX"));
     const merchants = ref<AdminSandboxMerchantRow[]>([]);
     const loading = ref(true);
     const busy = ref(false);
@@ -200,29 +205,39 @@ const AdminSandboxOverviewPage = dc(() => {
                         </SurfaceCard>
                         <SurfaceCard title={t("Provider readiness")} style={{ flex: "1 1 400px" }}>
                             <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                                <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-                                    <PgProviderBadge
-                                        providerSource="EMULATED_FAKE_RAILS"
-                                        providerEnvironment="EMULATOR"
-                                        executionPlane="SANDBOX"
-                                        showEnvironment={true}
-                                        showPlane={true}
-                                        size="sm"
-                                    />
-                                    <PgProviderBadge
-                                        providerSource="OFFICIAL_PROVIDER"
-                                        providerEnvironment="SANDBOX"
-                                        executionPlane="SANDBOX"
-                                        showEnvironment={true}
-                                        showPlane={true}
-                                        size="sm"
-                                    />
-                                </div>
+                                {providerPolicy.value ? (
+                                    <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+                                        {sandboxProviderClasses.value.map((option) => (
+                                            <PgProviderBadge
+                                                key={`${option.source}|${option.environment}`}
+                                                providerSource={option.source}
+                                                providerEnvironment={option.environment}
+                                                executionPlane="SANDBOX"
+                                                showEnvironment={true}
+                                                showPlane={true}
+                                                size="sm"
+                                            />
+                                        ))}
+                                    </div>
+                                ) : (
+                                    <PgAlert tone="info" density="compact">
+                                        {t("Provider policy context could not be loaded. Provider readiness is not shown.")}
+                                    </PgAlert>
+                                )}
+                                <DescriptionList
+                                    columns={2}
+                                    items={[
+                                        { label: t("Fake Rails"), value: overview.value?.fakeRails?.ok ? t("Reachable") : (overview.value?.fakeRails?.message ?? t("Unavailable")) },
+                                        { label: t("Reference catalog"), value: overview.value?.reference?.ready ? t("Ready") : t("Incomplete") },
+                                        { label: t("Testing server"), value: providerPolicy.value?.testingServer ? t("Yes") : t("No") },
+                                        { label: t("Official sandbox on Live"), value: providerPolicy.value?.allowOfficialSandboxOnLive ? t("Enabled") : t("Disabled") },
+                                    ]}
+                                />
                                 <p class="text-caption text-medium-emphasis" style={{ margin: 0 }}>
-                                    {t("Sandbox supports both emulated providers (Fake Rails) and official provider test APIs. Live plane accepts official production providers only.")}
+                                    {t("Allowed provider classes come from the server provider policy. Per-provider probe readiness is not exposed by this overview yet.")}
                                 </p>
                                 <p class="text-caption text-medium-emphasis" style={{ margin: 0 }}>
-                                    {t("History created by the synthetic seeder is labelled synthetic; it is not provider proof.")}
+                                    {t("Synthetic seed history is test data, not provider proof.")}
                                 </p>
                             </div>
                         </SurfaceCard>
@@ -244,7 +259,7 @@ const AdminSandboxOverviewPage = dc(() => {
                     <FormField label={t("Type RESET SANDBOX to confirm")} required>
                         <PgTextField modelValue={resetConfirm.value} onUpdate:modelValue={(v: string) => (resetConfirm.value = v)} hideDetails />
                     </FormField>
-                    <p class="text-caption text-medium-emphasis">{t("This deletes sandbox wallets, applications, links, payments, disputes and Fake Rails test accounts. Live data is never touched.")}</p>
+                    <p class="text-caption text-medium-emphasis">{t("This deletes sandbox wallets, applications, links, payments, disputes and Fake Rails test accounts. Sandbox journal entries and GL history are retained; Live data is never touched.")}</p>
                 </SectionFields>
                 <FormChecklist
                     checks={[...RESET_CHECKS]}

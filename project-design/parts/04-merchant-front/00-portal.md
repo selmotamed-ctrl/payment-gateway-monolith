@@ -4,7 +4,7 @@ title: Merchant Portal
 status: partial
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - merchant-front/src/router/index.ts
   - merchant-front/src/layouts/**
@@ -12,14 +12,22 @@ code:
   - merchant-front/src/components/**
   - merchant-front/src/constants/urlsMap/index.ts
   - merchant-front/src/state/**
+  - merchant-front/src/state/sandbox/index.ts
+  - merchant-front/src/api/sandbox.ts
+  - merchant-front/src/tables/**
   - merchant-front/src/utils/**
+  - merchant-front/src/constants/i18nCatalogue.ts
   - merchant-front/src/uiConfig.tsx
   - merchant-front/src/pages/public/landing/**
   - merchant-front/src/content/landing/landingModel.ts
   - merchant-front/src/constants/landingCatalogue.ts
   - packages/ui/src/**
   - backend-rs/bins/merchant-edge/src/**
+  - backend-rs/bins/merchant-edge/src/forward.rs
+  - backend-rs/bins/merchant-edge/src/handlers.rs
   - backend-rs/bins/core-rs/src/routes/merchant/**
+  - backend-rs/bins/core-rs/src/routes/merchant/object_storage.rs
+  - backend-rs/bins/core-rs/src/routes/sandbox/**
 design_sources:
   - design/90-archive/superseded-ui/portal_ui_abstraction_and_modern_fintech_redesign.md
   - design/06-ui/portal_ui_implementation_plan.md
@@ -36,11 +44,13 @@ tests:
   - tests/unit/frontend-security-merchant.test.ts
   - tests/unit/system-finalization.test.ts
   - tests/unit/landing-performance.test.ts
+  - tests/unit/sandbox-provider-ui.test.ts
+  - tests/unit/ci-content-playwright-gates.test.ts
   - merchant-front/src/content/__tests__/content-completeness.test.ts
   - merchant-front/src/content/__tests__/landing-content.test.ts
 gaps:
-  - Merchant Sandbox Studio shows provider badges/filters/inventory (`EMULATED_FAKE_RAILS`/`EMULATOR` and `OFFICIAL_PROVIDER`/`SANDBOX`), uses the server-side Fake Rails accounts summary and notes that seeded history is synthetic; the full official-sandbox integration flow has no recorded live browser journey yet.
-  - The Fake Rails tester portal (`fake-rails-front`) is a separate workspace rebuilt on `@pg/ui` with provider docs, credentials/personas, accounts/clearing, scenarios, webhooks, diagnostics, help and EN/AR + theme controls (11 unit tests and mocked-API Playwright specs; no live-stack portal journey recorded).
+  - Merchant Sandbox Studio shows provider badges/filters/inventory (`EMULATED_FAKE_RAILS`/`EMULATOR` and `OFFICIAL_PROVIDER`/`SANDBOX`), uses the server-side Fake Rails accounts summary, scopes payments/links/overview summaries by provider/currency and notes that seeded history is synthetic; the full official-sandbox integration flow still has no recorded live browser journey (`BLOCKED_EXTERNAL`). Merchant mirror routes now resolve through the normal merchant-edge route table (token creation, bulk users, attachments, POS, signed downloads) on the Sandbox plane.
+  - The Fake Rails tester portal (`fake-rails-front`) is a separate workspace rebuilt on `@pg/ui` with provider docs, credentials/personas, accounts/clearing, scenarios, webhooks, diagnostics, help and EN/AR + theme controls (26 unit tests, mocked-API Playwright specs and a local live-backend smoke; no automated live-stack portal journey recorded).
   - Merchant guide and developer-guide routes are intentionally open to any authenticated merchant; this is a learning surface, not a data boundary.
   - Onboarding progress is client-assisted; completion is not a server-issued activation authority.
   - The portal shows maker/checker posture but does not provide a full pending-change diff workflow for every sensitive object.
@@ -182,9 +192,9 @@ The page reads only the merchant's application-scoped events.
 
 ### 3.16 Sandbox Studio and Live Mirror
 
-**Sandbox Studio** adds `/portal/sandbox/{overview,wallets,wallets/:id,applications,applications/:id,links,links/:id,payments,payments/:id,accounts,tokens}`. Pages call the sandbox namespace only, are wrapped in the shared `PgExecutionPlaneBanner`, use the table/filters/drawers/summary cards, show provider badges/filters (source/environment) on overview/lists, display both emulated and official-sandbox provider inventory with a synthetic-history caveat, and expose the demo/history seeder, wallet balance/cash-out/freeze, application/link detail, payment timeline and adjustment/refund/dispute actions, Fake Rails account/movement/hold controls (accounts summary now loaded from one server endpoint), settlement import and `pg_test_` token/key/webhook actions.
+**Sandbox Studio** adds `/portal/sandbox/{overview,wallets,wallets/:id,applications,applications/:id,links,links/:id,payments,payments/:id,accounts,tokens}`. Pages call the sandbox namespace only, are wrapped in the shared `PgExecutionPlaneBanner`, use the table/filters/drawers/summary cards, show provider badges and source/environment filters on overview/lists and payment/link detail, display both emulated and official-sandbox provider inventory with a synthetic-history caveat, and expose the demo/history seeder, wallet balance/cash-out/freeze, application/link detail, payment timeline and adjustment/refund/dispute actions, Fake Rails account/movement/hold controls (accounts summary now loaded from one server endpoint), settlement import and `pg_test_` token/key/webhook actions. Provider identity is returned per rail/account/transaction by core and never inferred from names or URLs.
 
-**Sandbox Live Mirror** reuses the Live pages under `/portal/sandbox/mirror/*` (cash-outs, disputes, POS, credentials, team, webhooks, tokens, developer events, statements, reports and their subpages). The API interceptor rewrites Live paths to `/sandbox/mirror/*`; the router aliases Live navigation; "Exit sandbox" removes `?live=1`. The environment badge follows `sandboxMode` (`SANDBOX` inside the Studio and mirror, `LIVE` elsewhere), and `isSandboxPath()` accepts both `/sandbox` and `/portal/sandbox`.
+**Sandbox Live Mirror** reuses the Live pages under `/portal/sandbox/mirror/*` (cash-outs, disputes, POS, credentials, team, webhooks, tokens, developer events, statements, reports and their subpages). The API interceptor rewrites Live paths to `/sandbox/mirror/*`; the router aliases Live navigation; "Exit sandbox" removes `?live=1`. The environment badge follows `sandboxMode` (`SANDBOX` inside the Studio and mirror, `LIVE` elsewhere), and `isSandboxPath()` accepts both `/sandbox` and `/portal/sandbox`. `merchant-edge` resolves mirror token creation, bulk users, attachments, POS and signed report-asset downloads through the normal route table (schemas/authorities/limits) and forwards explicitly to the Sandbox core, so sandbox/user scoping and `pg_test_` token rules match Live APIs.
 
 ### 3.17 Authentication
 
@@ -238,13 +248,13 @@ Partial: onboarding progress is client-assisted; guide/developer routes are inte
 
 ## 8. Verification and tests
 
-- `tests/e2e/merchant/shell.spec.ts` covers the shell, drawer, navigation, locale re-translation, overflow, mobile, the one-line wordmark and the sandbox badge/API rewrite.
+- `tests/e2e/merchant/shell.spec.ts` covers the shell, drawer, navigation, locale re-translation, overflow, mobile, the one-line wordmark and the sandbox badge/API rewrite; the route-mirror assertions pin that sandboxed lists call only `/api/v1/merchant/sandbox/...`.
 - `tests/e2e/merchant/{auth,a11y,table-row-context-menu,landing}.spec.ts` cover auth, accessibility, tables and the landing page (headings/CTA/RTL/motion/fee preview).
 - `tests/e2e/exhaustive/exhaustive-merchant-surface.spec.ts` enumerates the portal matrix.
 - `merchant-front/src/content/__tests__/{content-completeness,landing-content}.test.ts` cover the guide chapters, landing catalogue, fee formulas, balanced demo journal, snippet fields and route names.
-- `tests/unit/frontend-security-merchant.test.ts` and `tests/unit/system-finalization.test.ts` pin security and evolution contracts.
+- `tests/unit/frontend-security-merchant.test.ts`, `tests/unit/system-finalization.test.ts`, `tests/unit/sandbox-provider-ui.test.ts` and `tests/unit/ci-content-playwright-gates.test.ts` pin security, evolution and provider-identity/portal factory contracts.
 
-The Playwright suites run against `bun run preview` with mocked APIs; the content tests are Bun tests.
+The Playwright suites run against `bun run preview` with mocked APIs; the content tests are Bun tests. The 2026-12-17 audit closure verified `merchant-front` type-check, 23 content tests and build; root Vitest 62 files / 680 tests; mocked Playwright admin/merchant/checkout 176 pass / 11 live skips and fake-rails exhaustive 28 pass.
 
 ## 9. Source references
 
@@ -268,6 +278,7 @@ The Playwright suites run against `bun run preview` with mocked APIs; the conten
 
 - 2026-12-08 — `index.html` now loads `runtime-config.js`; `isSandboxEnabled()` gates the Sandbox Studio/mirror and direct `/portal/sandbox/*` routes (fail-closed), and the router validates a stored session against an authenticated Live endpoint before a protected page mounts.
 - 2026-12-17 — Provider-aware Sandbox Studio badges/filters/server-summary and merchant guide/developer API content; runtime-config provider/test-mode fields consumed; Fake Rails tester portal rebuilt in its own workspace.
+- 2026-12-17 (audit closure) — Provider identity on sandbox payment/link/overview DTOs and filters; mirror token/bulk/attachment/POS/signed-download requests resolved through normal merchant-edge guards on the Sandbox plane; server-side Fake Rails accounts summary; portal factory shared with `@pg/ui` (`dc`); Fake Rails portal 22 unit tests, mocked Playwright 28 pass and local live-backend smoke; merchant guide/portal content regenerated.
 - 2026-12-02 — Current: 49 protected routes, v2 tokens, webhooks/events/OpenAPI, delivery attempts, POS QR/countdown/cancel, `appScopeIds`, signed report assets, onboarding reload/masked payout, statements gate fixed.
 - 2026-11-27 — `@pg/ui` migration and sandbox routing fix.
 - 2026-11-13 — Sandbox Studio and mirror.

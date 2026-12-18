@@ -4,7 +4,7 @@ title: Runtime and Configuration
 status: implemented
 confidence: high
 last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/bins/core-rs/src/main.rs
   - backend-rs/bins/core-rs/src/config.rs
@@ -30,6 +30,9 @@ code:
   - backend-rs/crates/pg-provider-policy/src/lib.rs
   - backend-rs/bins/core-rs/src/security/plane_fence.rs
   - backend-rs/bins/pgctl/src/**
+  - backend-rs/bins/fake-rails-rs/src/state.rs
+  - backend-rs/bins/fake-rails-rs/src/sql_compat.rs
+  - backend-rs/bins/fake-rails-rs/src/contracts.rs
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#21-service-roles-boundaries-and-security-constraints
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#91-the-nine-governing-state-machine-rules
@@ -44,6 +47,9 @@ tests:
   - backend-rs/crates/pg-db/tests/**
   - backend-rs/crates/pg-workers/tests/**
   - backend-rs/crates/pg-http/src/limits.rs
+  - backend-rs/bins/fake-rails-rs/tests/postgres.rs
+  - backend-rs/bins/fake-rails-rs/tests/provider_conformance.rs
+  - backend-rs/bins/core-rs/src/worker_runtime.rs
   - backend-rs/crates/pg-config/src/**
   - backend-rs/bins/admin-edge/src/config.rs
   - backend-rs/bins/merchant-edge/src/config.rs
@@ -55,8 +61,10 @@ gaps:
   - The runtime does not reload process env; every non-dynamic setting needs a restart (the Evolution registry, flags, policies and worker controls are the dynamic surface).
   - Step-log persistence runs in the flow-engine error path: an insert failure can fail the step, unlike the best-effort access/wire sinks.
   - `runtime-config.js` is rendered by `pg-deploy-plan::portal` for the portals (including checkout), but `pgctl` still does not inject `VITE_*` build constants; portals use runtime-config plus committed build defaults.
-  - Fake Rails still runs its embedded SQLite store (`FAKE_RAILS_STORE=postgres` is validated but refused at startup); provider-contract manifests are not loaded by the runtime.
-  - `DEPLOYMENT_ENV`/`DEPLOYMENT_NAME` and testing-server variables are rendered by the deploy engine and read by core; the legacy `IS_TEST_SERVER` remains parseable as a deprecated alias and the `services.core.is_test_server` model field still exists.
+  - Fake Rails opens its dedicated PostgreSQL 18 store when `FAKE_RAILS_STORE=postgres` (bounded writer/read pools, row locks, readiness/schema reporting, PostgreSQL migration v2 including portal sessions, 12 real-PG store tests plus portal PG test); production refuses SQLite at the service boundary and embedded SQLite is unit/dev only. Runtime auth/route/validation tables are generated from the 20 provider manifests into embedded Rust tables by `scripts/provider-contracts/runtime.ts`; no filesystem manifest load is required at runtime. Deploy delivers distinct per-plane Live/Sandbox vault client certificates and fail-closed per-plane KEK keyrings, and `crypto_profiles.tolerance_seconds` is persisted in schema 53.
+  - `DEPLOYMENT_ENV`/`DEPLOYMENT_NAME` and testing-server variables are rendered by the deploy engine and read by core; the legacy `IS_TEST_SERVER` remains parseable as a non-production deprecated alias (synthetic-seeder safety uses canonical `TESTING_SERVER` and ignores `FAKE_RAILS_ALLOW_IN_PRODUCTION`), and the `services.core.is_test_server` model field still exists. Attestation checks the deployment config fingerprint, allowed key ids and rotation-overlap public keys; deploy renders Sandbox Live auth introspection, converges `system_execution_plane` flags for managed databases only and refuses external policy convergence.
+  - Edge rate limiters remain per-process (no shared limiter bucket); admin/merchant per-session CSRF cookie binding helpers exist but cookie mode still checks the static `x-pg-csrf: 1` marker, and admin/merchant portal session storage remains browser JWT (the Fake Rails tester portal uses revocable cookie/CSRF sessions and multi-user roles).
+  - Inbound async v2 is gated by the evaluated `async_inbound_v2` feature flag; the `x-pg-ack-mode: async` header cannot override a disabled flag.
 ---
 
 # Runtime and Configuration
@@ -104,12 +112,13 @@ Core reads `NODE_ENV`, `APP_RELEASE`/`APP_COMMIT` and `NODE_ID` for identity. Th
 #### Deployment identity and provider policy
 
 - `DEPLOYMENT_ENV` (fallbacks `DEPLOYMENT_ENVIRONMENT`/`ENVIRONMENT`, default `development` unless `NODE_ENV=production` → `production`), `DEPLOYMENT_NAME` (default `payment-gateway`).
-- `TESTING_SERVER` (non-production only; `NODE_ENV=production` or `DEPLOYMENT_ENV=production` + `TESTING_SERVER=true` is a config error), `TESTING_SERVER_ATTESTATION`, `TESTING_SERVER_ATTESTATION_PUBKEY` (both required when `TESTING_SERVER=true`; Ed25519 signed attestation verified at config load), `ALLOW_OFFICIAL_SANDBOX_ON_LIVE` (alias `PROVIDER_ALLOW_OFFICIAL_SANDBOX_ON_LIVE`; requires an attested non-production testing server). The deploy delivers the attestation and public key via systemd `LoadCredential` (`TESTING_SERVER_ATTESTATION`, `TESTING_SERVER_ATTESTATION_PUBKEY`) and exports `_PATH` variants.
+- `TESTING_SERVER` (non-production only; `NODE_ENV=production` or `DEPLOYMENT_ENV=production` + `TESTING_SERVER=true` is a config error), `TESTING_SERVER_ATTESTATION`, `TESTING_SERVER_ATTESTATION_PUBKEY`, optional rotation-overlap `TESTING_SERVER_ATTESTATION_PUBKEYS` and `TESTING_SERVER_ATTESTATION_KEY_IDS` (all delivered via systemd `LoadCredential` with `_PATH` variants). Core verifies the Ed25519 signature, deployment name/environment, config fingerprint and allowed key id at config load and rechecks expiry at runtime; `ALLOW_OFFICIAL_SANDBOX_ON_LIVE` (alias `PROVIDER_ALLOW_OFFICIAL_SANDBOX_ON_LIVE`) requires an attested non-production testing server.
 - `IS_TEST_SERVER` is retained as a deploy/import compatibility alias only; the core reads `TESTING_SERVER`.
 
 #### Database, storage and cache
 
 - `DATABASE_URL` (required), `DATABASE_REPLICA_URLS`, `LEADER_ELECTION_DATABASE_URL`, `PGBOUNCER_ENABLED`.
+- `AUTH_REVOCATION_REDIS_URL` (shared plane-neutral revocation Redis logical DB; defaults to DB 0 of `REDIS_URL`); session revocation falls back to durable `session_revocations` and fails closed when neither authority answers.
 - On a co-located single-host deployment the core may connect directly to PostgreSQL with `PGBOUNCER_ENABLED=false` (the session leader URL is then the direct primary); this removes the pooler hop and was worth ~+25% checkout throughput at 2 vCPU in the 2026-12-06 stress run. Multi-node deployments keep PgBouncer: one pooler per database host, `server_tls_sslmode=require`, and a 1 GiB/3 GiB `shared_buffers`/`effective_cache_size` baseline on a 4 GiB host (`PG_RAM_GB=4`).
 - `DATABASE_SSLMODE` (effective libpq mode rendered by the deploy) and, for an external TLS database, `PGSSLROOTCERT`/`PGSSLCERT`/`PGSSLKEY` paths. The deployment-time `[database]` fields `tls`, `tls_mode` (`managed`/`external`/`off`), `ca_cert`, `client_cert`, `client_key` and `sslmode` (import keys `DATABASE_TLS_MODE`, `DATABASE_SSL_MODE`/`PG_SSL_MODE`, `DATABASE_CA_CERT`, `DATABASE_CLIENT_CERT`, `DATABASE_CLIENT_KEY`) select this; `managed` keeps the internal CA, `external` uses the operator paths or the host root store, and `off` sends no certificate environment.
 - `AUDIT_DATABASE_URL`, `LOG_DATABASE_URL`, `REPORT_READONLY_DATABASE_URL`, `REPORT_READONLY_SERVED_BY`.
@@ -126,6 +135,7 @@ Core reads `NODE_ENV`, `APP_RELEASE`/`APP_COMMIT` and `NODE_ID` for identity. Th
 - `KMS_MASTER_KEY`, `KMS_KEYS_JSON`.
 - `SESSION_SIGNING_V2_ENABLED`, `SESSION_SIGNING_ED25519_SEED`, `SESSION_SIGNING_KEY_ID`, `SESSION_REFRESH_TOKENS_ENABLED`, `SESSION_REFRESH_TTL_SECONDS`.
 - `VAULT_V2_WRITE_ENABLED`, `VAULT_V2_ACTIVE_VERSIONS`, `VAULT_V2_BOUND_AAD_ENABLED`.
+- `AUTH_REVOCATION_REDIS_URL` (plane-neutral shared revocation Redis logical DB; defaults to DB 0 of `REDIS_URL`), optional `REDIS_URL`; session revocation fails closed (`503 AUTH_STATE_UNAVAILABLE`) when neither the shared flag store nor durable `session_revocations` answers. Live introspection client uses the existing internal mTLS material (`TESTING_SERVER_*`/`MTLS_*` not reused for auth; Live URL derived from deployment config).
 
 #### Workers
 
@@ -137,8 +147,8 @@ Core reads `NODE_ENV`, `APP_RELEASE`/`APP_COMMIT` and `NODE_ID` for identity. Th
 
 #### Object storage, backup and communication
 
-- `OBJECT_STORAGE_DAEMON_URL`, `OBJECT_STORAGE_TLS_CA_PATH`, `OBJECT_STORAGE_TLS_CLIENT_CERT_PATH`, `OBJECT_STORAGE_TLS_CLIENT_KEY_PATH`, `OBJECT_STORAGE_DAEMON_TIMEOUT_MS`, `OBJECT_STORAGE_KEK_KEYRING`, `OBJECT_STORAGE_ACTIVE_KEK_VERSION`, `OBJECT_STORAGE_TRASH_RETENTION_DAYS`, `OBJECT_STORAGE_GC_GRACE_HOURS`, `OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED`, `CLUSTER_CORE_NODE_COUNT`.
-- The deploy never writes the object-storage keyring or the Fake Rails control token into `config.env`. Each core service receives them as systemd `LoadCredential` files (`object_storage_kek_keyring`, `FAKE_RAILS_CONTROL_TOKEN`), the unit exports `OBJECT_STORAGE_KEK_KEYRING_PATH=%d/object_storage_kek_keyring` and `FAKE_RAILS_CONTROL_TOKEN_PATH=%d/FAKE_RAILS_CONTROL_TOKEN`, and `core-rs` hydrates the values into the process environment before `AppState::connect` and the workers start.
+- `OBJECT_STORAGE_DAEMON_URL`, `OBJECT_STORAGE_TLS_CA_PATH`, `OBJECT_STORAGE_TLS_CLIENT_CERT_PATH`, `OBJECT_STORAGE_TLS_CLIENT_KEY_PATH`, `OBJECT_STORAGE_DAEMON_TIMEOUT_MS`, `OBJECT_STORAGE_KEK_KEYRING`, `OBJECT_STORAGE_LIVE_KEK_KEYRING`, `OBJECT_STORAGE_SANDBOX_KEK_KEYRING`, `OBJECT_STORAGE_ACTIVE_KEK_VERSION`, `OBJECT_STORAGE_TRASH_RETENTION_DAYS`, `OBJECT_STORAGE_GC_GRACE_HOURS`, `OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED`, `CLUSTER_CORE_NODE_COUNT`. The core selects its vault namespace from `EXECUTION_PLANE` (`<root>/live` or `<root>/sandbox`, daemon path `/v1/planes/{PLANE}`) and requires explicit distinct `OBJECT_STORAGE_LIVE_KEK_KEYRING` / `OBJECT_STORAGE_SANDBOX_KEK_KEYRING` in production (fail-closed when either is missing; the shared `OBJECT_STORAGE_KEK_KEYRING` is a non-production fallback only) and derives the plane-separated HKDF KEK from the configured plane keyring. The daemon enables `OBJECT_STORAGE_PLANES` (default derived from enabled planes), `OBJECT_STORAGE_PLANE` (default route plane) and `OBJECT_STORAGE_CLIENT_PLANES` (identity→planes ACL; required when both planes are served over mTLS).
+- The deploy never writes the object-storage keyring or the Fake Rails control token into `config.env`. Each core service receives the matching per-plane keyring and certificate as systemd `LoadCredential` files (`object_storage_live_kek_keyring`/`object_storage_live_client.*` for Live, `object_storage_sandbox_kek_keyring`/`object_storage_sandbox_client.*` for Sandbox, plus `FAKE_RAILS_CONTROL_TOKEN` on the Sandbox core), the unit exports the matching `OBJECT_STORAGE_LIVE_KEK_KEYRING_PATH`/`OBJECT_STORAGE_KEK_KEYRING_PATH` and `FAKE_RAILS_CONTROL_TOKEN_PATH`, and `core-rs` hydrates the values into the process environment before `AppState::connect` and the workers start. Production fails closed when the per-plane keyring is absent.
 - `BACKUP_DAEMON_URL`, `BACKUP_DAEMON_CA_CERT_PATH`, `BACKUP_DAEMON_CLIENT_CERT_PATH`, `BACKUP_DAEMON_CLIENT_KEY_PATH`, `BACKUP_DAEMON_TIMEOUT_MS`.
 - `SMTP_*`, `SMS_*`, `COMMUNICATION_*`, `GOOGLE_*`, `NOTIFICATION_WEBHOOK_*` and the `communication.email`/`communication.sms`/`communication.policy`/`auth.google` Platform Settings (with encrypted secrets). The environment is the first-run bootstrap input (`core-rs comms bootstrap`); an administrator-saved setting wins.
 
@@ -154,18 +164,18 @@ Core reads `NODE_ENV`, `APP_RELEASE`/`APP_COMMIT` and `NODE_ID` for identity. Th
 | `admin-edge` | `PORT` (4101), `ADMIN_BIND_HOST` (127.0.0.1), `CORE_BACK_URL(S)`, `SANDBOX_CORE_BACK_URL(S)`, mTLS paths, `CORE_REQUEST_TIMEOUT_MS`/`CORE_TOTAL_DEADLINE_MS`/`CORE_MAX_RESPONSE_BYTES`, `TRUSTED_PROXY_CIDRS`, `ADMIN_LAN_CIDRS`, `ADMIN_AUTHORITY_HINTS`, `MAX_JSON_BODY_BYTES` (4 MiB), `MAX_UPLOAD_BYTES` (20 MiB), `UPLOAD_ALLOWED_MIME`, `UPLOAD_RATE_LIMIT_MAX`, `ADMIN_RATE_LIMIT_*`, `AUTH_RATE_LIMIT_*`, `BACKUP_JOB_RATE_LIMIT_MAX`, `SESSION_COOKIE_MODE`, `SESSION_COOKIE_SECURE`, `RECONCILIATION_TIMEOUT_MS`, `METRICS_BIND` |
 | `merchant-edge` | `PORT` (4102), `BIND_HOST` (0.0.0.0), core and Sandbox URL pools, mTLS paths, timeouts/limits, `TRUSTED_PROXY_CIDRS`, `MAX_JSON_BODY_BYTES` (2 MiB), `MAX_UPLOAD_BYTES` (10 MiB), `UPLOAD_ALLOWED_MIME`, `UPLOAD_RATE_LIMIT_MAX`, `PG_LIVE_TOKEN_PREFIX`, `AUTH_RATE_LIMIT_*` / `API_RATE_LIMIT_*` / `EXTERNAL_RATE_LIMIT_*` (`_MAX`, `_WINDOW_MS`), `TOKEN_MAX_SCOPES`, `TOKEN_MAX_TTL_DAYS`, `TOKEN_DEFAULT_TTL_DAYS`, `CORS_ALLOWED_ORIGINS`, `SESSION_COOKIE_MODE`, `SESSION_COOKIE_SECURE`, `MAX_STREAMS_PER_IP`, `POS_STREAM_TIMEOUT_MS`, `METRICS_BIND` |
 | `checkout-edge` | `PORT` (4103), `BIND_HOST` (0.0.0.0), core and Sandbox URL pools, mTLS paths, timeouts/limits, `TRUSTED_PROXY_CIDRS`, `MAX_JSON_BODY_BYTES` (1 MiB), `MAX_INBOUND_BODY_BYTES` (1 MiB), `CHECKOUT_FRONT_BASE_URL`, `CHECKOUT_FRONT_STATUS_PATH` (`/pay/status`), `PAY_RATE_LIMIT_*`, `INBOUND_RATE_LIMIT_*`, `CORS_ALLOWED_ORIGINS`, `MAX_STREAMS_PER_IP`, `METRICS_BIND` |
-| `fake-rails-rs` | `HOST` (127.0.0.1), `PORT` (4104), `LOG_LEVEL`, `FAKE_RAILS_ENABLED`, `FAKE_RAILS_ALLOW_IN_PRODUCTION` (deprecated/ignored), `FAKE_RAILS_EXECUTION_PLANE`/`FAKE_RAILS_PLANE_NAMESPACE` (`SANDBOX` default or `LIVE`), `FAKE_RAILS_STORE` (`sqlite` default; `postgres` validated but refused at startup), `FAKE_RAILS_DATABASE_URL`, `FAKE_RAILS_REQUIRE_PROVIDER_AUTH` (default true when `NODE_ENV=production`), `FAKE_RAILS_PROVIDER_API_KEY`/`_SECRET`, `FAKE_RAILS_IDEMPOTENCY_TTL_SECONDS`, `FAKE_RAILS_PUBLIC_BASE_URL`, `FAKE_RAILS_DATA_DIR`, `FAKE_RAILS_DB_PATH`, `CORE_INBOUND_BASE_URL`, admin credentials, JWT secret, seeder/control tokens, trust-proxy/lockout, allowed CIDRs, webhook allowed hosts/timeout, max body, portal rate limits, `FAKE_RAILS_TIMEZONE`, TLS cert/key/CA, `METRICS_BIND`, `FAKE_RAILS_AUTO_APPROVE_INTERVAL_MS` |
+| `fake-rails-rs` | `HOST` (127.0.0.1), `PORT` (4104), `LOG_LEVEL`, `FAKE_RAILS_ENABLED`, `FAKE_RAILS_ALLOW_IN_PRODUCTION` (deprecated/ignored), `FAKE_RAILS_EXECUTION_PLANE`/`FAKE_RAILS_PLANE_NAMESPACE` (`SANDBOX` default or `LIVE`), `FAKE_RAILS_STORE` (`sqlite` dev/unit only; `postgres` dedicated PostgreSQL 18 store; production refuses SQLite), `FAKE_RAILS_DATABASE_URL`, `FAKE_RAILS_DB_POOL_SIZE`, `FAKE_RAILS_PG_WRITER_CONNECTIONS` (8) / `FAKE_RAILS_PG_WRITER_BATCH_MAX` (16), `FAKE_RAILS_REQUIRE_PROVIDER_AUTH` (default true when `NODE_ENV=production`), `FAKE_RAILS_PROVIDER_API_KEY`/`_SECRET`, `FAKE_RAILS_ROTATION_OVERLAP_SECONDS`, `FAKE_RAILS_IDEMPOTENCY_TTL_SECONDS`, `FAKE_RAILS_PUBLIC_BASE_URL`, `FAKE_RAILS_DATA_DIR`, `FAKE_RAILS_DB_PATH`, `CORE_INBOUND_BASE_URL`, admin credentials, `FAKE_RAILS_PORTAL_USERS`, JWT secret, seeder/control tokens, trust-proxy/lockout, allowed CIDRs, webhook allowed hosts/signing secret/`FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH`/timeout, max body, portal rate limits, `FAKE_RAILS_TIMEZONE`, TLS cert/key/CA, `METRICS_BIND`, `FAKE_RAILS_AUTO_APPROVE_INTERVAL_MS`, `FAKE_RAILS_IN_MEMORY_TX` (refused in production and with PostgreSQL). |
 
-The Fake Rails loader refuses to start without a strong non-default admin password, JWT secret and seeder token, validates the execution plane/store mode, and accepts production without an opt-in flag (the service is mandatory); production additionally requires `FAKE_RAILS_REQUIRE_PROVIDER_AUTH=true` and a strong `FAKE_RAILS_CONTROL_TOKEN` (`FAKE_RAILS_INSECURE_PROVIDER_AUTH` / `FAKE_RAILS_WEAK_CREDENTIALS` otherwise), and rejects weak/placeholder secret values. `FAKE_RAILS_STORE=postgres` currently fails at startup with `FAKE_RAILS_STORE_UNAVAILABLE` because the runtime repository is SQLite-only.
+The Fake Rails loader refuses to start without a strong non-default admin password, JWT secret and seeder token, validates the execution plane/store mode, and accepts production without an opt-in flag (the service is mandatory); production additionally requires `FAKE_RAILS_REQUIRE_PROVIDER_AUTH=true`, a strong `FAKE_RAILS_CONTROL_TOKEN`, a PostgreSQL store (the service refuses SQLite in production as well as deploy validation), and rejects weak/placeholder secret values (`FAKE_RAILS_INSECURE_PROVIDER_AUTH` / `FAKE_RAILS_WEAK_CREDENTIALS` otherwise). The deploy model carries dedicated Fake Rails store settings (`FAKE_RAILS_STORE`, `FAKE_RAILS_DATABASE_URL`, `FAKE_RAILS_DB_NAME`, `FAKE_RAILS_DB_USER`, `FAKE_RAILS_DB_HOST/PORT`, `FAKE_RAILS_DB_PASSWORD`, `FAKE_RAILS_DB_POOL_SIZE`, `FAKE_RAILS_PROVIDER_API_KEY/SECRET`, `FAKE_RAILS_REQUIRE_PROVIDER_AUTH`, `FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY`, `FAKE_RAILS_SSL_CERT_PATH/KEY_PATH`); the provisioner creates the dedicated database/role, the launchers generate/persist the 0600 webhook RSA key path, and the deploy injects `OBJECT_STORAGE_LIVE_KEK_KEYRING_PATH`/`OBJECT_STORAGE_SANDBOX_KEK_KEYRING_PATH` plus per-plane client certificates to matching cores and `LIVE_AUTH_INTROSPECT_URL` to the Sandbox core. Runtime auth/route/validation descriptors are generated from the 20 provider manifests into embedded Rust tables (`contracts.rs`/`contracts_data.rs`) by `scripts/provider-contracts/runtime.ts`.
 
 ### 3.4 Startup order
 
 `core-rs serve` executes in this order:
 
-1. **Config load and file validation.** The env is parsed (credentials → process → `.env`); the mTLS certificate/key/CA files are checked before any pool opens.
-2. **Queue-drainability assertion.** `assert_background_job_queue_drainable` throws when `WORKER_ENABLED` or `WORKER_BACKGROUND_JOBS_ENABLED` is false and the process is not declared externally drained. Statement upload and dispute intake are queue-only routes, so booting without a drain would strand accepted work.
+1. **Config load and file validation.** The env is parsed (credentials → process → `.env`); the mTLS certificate/key/CA files and testing-server attestation/fingerprint/key-id set are checked before any pool opens.
+2. **Queue-drainability assertion.** `assert_background_job_queue_drainable` throws when `WORKER_ENABLED` or `WORKER_BACKGROUND_JOBS_ENABLED` is false and the process is not declared externally drained; the worker runtime also calls `validate_lifecycle_queue_drain` so disabling `WORKER_LIFECYCLE_ENABLED` while background jobs are enabled cannot strand accepted jobs. Statement upload and dispute intake are queue-only routes, so booting without a drain would strand accepted work.
 3. **Listener and metrics validation.** `PGCTL_READINESS_PORT` must not collide with the service port; `METRICS_BIND` must be a loopback literal.
-4. **AppState connect.** `security::transport` refuses a plain HTTP deployed listener; the master key is required; the main pool opens; the schema gate reads `schema_versions`; the execution-plane and provider-policy fence runs in every posture (plane equality, stored `system_execution_plane` flags against the attested testing-server policy context, and every stored gateway classification against `pg-provider-policy`), including configured replicas; audit/log/report pools and replicas open; Redis is connected best-effort; leader election connects and probes the session endpoint.
+4. **AppState connect.** `security::transport` refuses a plain HTTP deployed listener; the master key is required; the main pool opens; the schema gate reads `schema_versions`; the execution-plane, testing-server attestation (name/environment/config fingerprint/key id/runtime expiry) and provider-policy fence runs in every posture (plane equality, stored `system_execution_plane` flags against the attested policy context, and every stored gateway classification against `pg-provider-policy`), including configured replicas; audit/log/report pools and replicas open; Redis is connected best-effort; leader election connects and probes the session endpoint; session revocation uses the plane-neutral shared logical DB/durable fallback.
 5. **Report chrome reconciliation.** Incompatible default chrome is revoked best-effort (never stops the process).
 6. **TLS material.** The reloadable rustls config is built from the leaf/CA/CRL files; a missing file fails; a reload task is spawned.
 7. **Metrics listener.** When `METRICS_BIND` is set, the loopback Prometheus listener starts on its own thread and the HTTP registry is installed.
@@ -177,10 +187,10 @@ The worker-after-listen ordering is a documented deviation from the retired impl
 
 ### 3.5 Schema version gate
 
-`pg-db::schema_gate` refuses to serve unless `schema_versions.version` is inside `[REQUIRED_SCHEMA_VERSION - 1, REQUIRED_SCHEMA_VERSION]`. The current release requires **51**, so it accepts 50 (rolling deploy window) and 51. The failure is a stable line:
+`REQUIRED_SCHEMA_VERSION = 52`. `pg-db::schema_gate` refuses to serve unless `schema_versions.version` is inside `[REQUIRED_SCHEMA_VERSION - 1, REQUIRED_SCHEMA_VERSION]`. The current release requires **52**, so it accepts 51 (rolling deploy window) and 52. The failure is a stable line:
 
 ```text
-SCHEMA_VERSION_INCOMPATIBLE have=45 need=[50,51]
+SCHEMA_VERSION_INCOMPATIBLE have=51 need=[51,53]
 ```
 
 A missing table/row reports `have=missing`. The gate runs in `AppState::connect` before any other pool, worker or listener; the CLI `core-rs schema version` reports the same comparison. Migrations are deployed separately with `core-rs migrate deploy` (`migrate status`, `rehearse`, `lint` and `resolve/reset` are the operator tools); the core binary never applies migrations at boot.
@@ -193,7 +203,7 @@ A missing table/row reports `have=missing`. The gate runs in `AppState::connect`
 - **Compliance:** `PeriodicScreeningWorker`, `KybExpiryWorker`, `KybScanWorker`, `RegulatoryReportWorker`, `AuditChainAnchorWorker`, `CommissionNettingWorker`, `AmlMonitoringWorker`.
 - **Lifecycle/notifications:** `OutboxNotificationWorker`, `BackgroundJobWorker`, `ExpiryNoticeWorker`, `DeadlineWorker`, `MerchantWebhookWorker`.
 
-Workers run in-process. Non-singletons rely on database claims (`FOR UPDATE SKIP LOCKED`, conditional terminal updates and leases). Singletons (`ExpirySweeper`, `InboundInbox`, `JoinRequestExpiry`, `KybExpiry`, `LedgerInvariant`, `PeriodicScreening`, `Retention`, `LedgerCheckpoint`, `LedgerShardScaler`, the partition/monitor/anchor workers) additionally hold a PostgreSQL session advisory lock through `LEADER_ELECTION_DATABASE_URL` and re-prove backend/lock ownership on every tick.
+Workers run in-process. Non-singletons rely on database claims (`FOR UPDATE SKIP LOCKED`, conditional terminal updates and leases); singletons (`ExpirySweeper`, `InboundInbox`, `JoinRequestExpiry`, `KybExpiry`, `LedgerInvariant`, `PeriodicScreening`, `Retention`, `LedgerCheckpoint`, `LedgerShardScaler`, the partition/monitor/anchor workers) additionally hold a PostgreSQL session advisory lock through `LEADER_ELECTION_DATABASE_URL` and re-prove backend/lock ownership on every tick. `WORKER_LIFECYCLE_ENABLED`/`WORKER_COMPLIANCE_ENABLED` family flags are parsed from the typed env (never `std::env` directly); `validate_lifecycle_queue_drain` refuses a runtime that disables the lifecycle family while background jobs are enabled without an external drainer, and `AuditShipperWorker` (and the audit-outbox mirror) registers only when the lifecycle family, the shipper worker and the dedicated audit pool are all present.
 
 ### 3.7 Health and degradation
 
@@ -264,8 +274,8 @@ The deploy document models the historical admin UI flags (`show_checklists`, `sh
 
 ### 3.12 Object-storage and backup daemon configuration
 
-- `object-storage-daemon-rs`: `OBJECT_STORAGE_DAEMON_PORT` (4095), `OBJECT_STORAGE_DAEMON_BIND_HOST`, `OBJECT_STORAGE_ROOT_DIR`, `OBJECT_STORAGE_REQUIRE_MTLS`, the three `OBJECT_STORAGE_DAEMON_TLS_*` files and `OBJECT_STORAGE_ALLOWED_CLIENT_CNS`. Production refuses to start without mTLS; development can opt out explicitly.
-- `backup-daemon-rs`: its own `BACKUP_*` schema (engine mode, repository, S3/SSH, schedule, mTLS, scratch ports, object-storage KEK escrow). It is validated by the daemon binary, not by core.
+- `object-storage-daemon-rs`: `OBJECT_STORAGE_DAEMON_PORT` (4095), `OBJECT_STORAGE_DAEMON_BIND_HOST`, `OBJECT_STORAGE_ROOT_DIR` (with per-plane `live/` and `sandbox/` roots), `OBJECT_STORAGE_PLANES`/`OBJECT_STORAGE_PLANE`/`OBJECT_STORAGE_CLIENT_PLANES`, `OBJECT_STORAGE_REQUIRE_MTLS`, the three `OBJECT_STORAGE_DAEMON_TLS_*` files, `OBJECT_STORAGE_ALLOWED_CLIENT_CNS`, per-plane KEK keyrings, GC/trash/retention flags and `METRICS_BIND`. Production refuses to start without mTLS; development can opt out explicitly.
+- `backup-daemon-rs`: its own `BACKUP_*` schema (engine mode, repository, S3/SSH, schedule, mTLS, scratch ports, object-storage KEK escrow and `OBJECT_STORAGE_BACKUP_PLANES`/`BACKUP_SANDBOX_PG_*` for per-plane object-storage backups/drills). It is validated by the daemon binary, not by core.
 
 ## 4. Contracts and invariants
 
@@ -277,7 +287,7 @@ The deploy document models the historical admin UI flags (`show_checklists`, `sh
 6. **The raw body is preserved before JSON parsing.** Webhook signatures and uploaded bytes must be exact.
 7. **A request id is always returned.** Invalid or missing client values are replaced.
 8. **Redis is never authoritative for money.** Cache/velocity/throttle/revocation fall back to memory or the database.
-9. **Schema version 51 is the contract.** The release accepts 50–51; migrations run separately.
+9. **Schema version 53 is the contract.** Migrations run separately (82 migrations; schema 52 adds object-storage plane isolation, schema 53 adds `crypto_profiles.tolerance_seconds`).
 10. **Workers are stateless across nodes.** Coordination is by database claims and session advisory locks, not an in-memory scheduler.
 11. **Dynamic configuration is versioned.** Every config/flag/worker-control change records a version and an audit actor; money-critical worker changes go through maker-checker.
 12. **Release identity is deployment-owned and verified.** A deployed service reports the release/commit the deploy wrote; a stale listener fails verification. Admin UI visibility flags are parsed by the deploy document but not applied by the current Rust deploy.
@@ -300,9 +310,9 @@ The deploy document models the historical admin UI flags (`show_checklists`, `sh
 | :--- | :--- | :--- |
 | mTLS server key/cert/CA | Yes in a deployed posture | Startup throws a clear error |
 | PostgreSQL primary | Yes | Startup fails; the schema gate cannot pass |
-| Schema version in `[50,51]` | Yes | `SCHEMA_VERSION_INCOMPATIBLE` before listen |
+| Schema version in `[51,53]` | Yes | `SCHEMA_VERSION_INCOMPATIBLE` before listen |
 | Execution-plane row and provider policy | Yes in every posture | Boot fence refuses plane/flag/classification violations (`FATAL_PLANE_FENCE_VIOLATION`) |
-| Testing-server attestation | Only when `TESTING_SERVER=true` | Config/boot refuses missing/expired/forged attestation; production refuses the flag |
+| Testing-server attestation | Only when `TESTING_SERVER=true` | Config/boot refuses missing/expired/forged/wrong-fingerprint/wrong-key-id attestation; production refuses the flag |
 | Redis | No | Warning; memory cache/throttle/revocation with DB fallback |
 | Audit DB | No | Audit store is null; audit shipping is not started |
 | Log DB | No | Access logs are dropped; step logs remain in the core database |
@@ -345,7 +355,7 @@ The production worker runtime reads these in addition to the `core/config.rs` ke
 | `WORKER_OUTBOX_NOTIFICATION_INTERVAL_MS` / `_BATCH_SIZE` | `5000` / `50` | Outbox notification worker cadence/batch (Campaign v2 R2). |
 | `AUTH_MFA_CACHE_TTL_MS` | `5000` | Bounded (16k, ≤30 s) cache of `users.mfa_required` used by the staff/merchant MFA guard; `0` disables. |
 
-`migrate deploy` applies the 80 migrations; `seed base` loads the reference catalog. A fresh database that has not been migrated fails the schema gate before serving.
+`migrate deploy` applies the 82 migrations (schema 53); `seed base` loads the reference catalog; the Sandbox database additionally runs `seed sandbox-providers` (20 emulator families). A fresh database that has not been migrated fails the schema gate before serving.
 
 ### 6.2 Configure storage
 
@@ -376,14 +386,15 @@ The production worker runtime reads these in addition to the `core/config.rs` ke
 ### Implemented
 
 - Strict Rust env schema with PostgreSQL-only URL validation and systemd-credential support.
-- Schema-version boot gate, execution-plane fence and queue-drainability guard.
+- Schema-version boot gate, execution-plane fence, testing-server attestation/fingerprint/key-id checks and queue/lifecycle drain guard.
 - TLS material hot reload, loopback metrics, readiness/SO_REUSEPORT handoff.
-- Storage pools, replicas, audit/log/report pools, Redis fallback and leader election.
-- The production worker set with in-process runtime, claims, leases and advisory-lock leadership.
+- Storage pools, replicas, audit/log/report pools, Redis fallback, plane-neutral fail-closed revocation and leader election.
+- The production worker set with in-process runtime, claims, leases, advisory-lock leadership and lifecycle/compliance family gates.
 - Rich `/health` (queue, leader, workers, release/commit), `tracing` logs and an access-log sink.
 - Raw-body limits per route class and request-id propagation.
 - Local/Redis realtime bus and the Evolution config/flags/policies/worker-control/sandbox-sync surfaces.
 - Release identity (`APP_RELEASE`/`APP_COMMIT`) in every health payload.
+- Fake Rails dedicated PostgreSQL store mode and manifest-derived embedded contract tables; per-plane object-storage/vault env.
 
 ### Partial
 
@@ -437,6 +448,8 @@ The finalization run executed `cargo nextest run --workspace` against PostgreSQL
 - `backend-rs/crates/pg-redis/src/{bus,invalidation,auth_state,revocation,sliding_window}.rs`.
 - `backend-rs/crates/pg-http/src/{limits,metrics,trace,net,security}.rs`.
 - `backend-rs/bins/{admin-edge,merchant-edge,checkout-edge,fake-rails-rs,object-storage-daemon-rs,backup-daemon-rs}/src/config.rs`.
+- `backend-rs/bins/fake-rails-rs/src/{state,sql_compat,contracts,migrations}.rs` and `backend-rs/crates/pg-objstore/src/plane.rs`.
+- Campaign closure (2026-12-17): `core-rs` config/attestation tests (14), worker-runtime lifecycle-drain tests, `pg-deploy-config` 121, `pg-deploy-plan` 289 + 3, `pg-provider-policy` 7, `pgctl` 546 + 4, fake-rails lib 167 + `tests/postgres.rs` 12 real-PG + portal_postgres 1 + conformance 11 + http 46; `pg-objstore` 35+1/object-storage-daemon plane tests 18; root Vitest 681. Integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored); no live multi-host deploy or browser run (external certification `BLOCKED_EXTERNAL`).
 - `backend-rs/crates/pg-deploy-config/src/**` and `backend-rs/bins/pgctl/src/{commands_local,commands}.rs`.
 
 ### Generated appendices
@@ -454,6 +467,7 @@ The finalization run executed `cargo nextest run --workspace` against PostgreSQL
 - 2026-11-08: Pool wait budgets, raw SQL ledger switch, admin upload limits.
 - 2026-11-13/26: Sandbox keys and the communication-channel bootstrap.
 - 2026-12-17: Deployment identity/testing-server attestation env, mandatory Fake Rails/Sandbox limits, provider-policy boot fence, schema 51 contract and the `sandbox-providers` seed command.
+- 2026-12-17 (audit remediation): schema 53 / 82 migrations; testing-server attestation key-id/fingerprint/rotation-overlap delivery and runtime recheck; lifecycle/compliance worker family gates + drain guard; `AUTH_REVOCATION_REDIS_URL` plane-neutral fail-closed revocation; Fake Rails PostgreSQL store opens (dedicated DB/role config, `FAKE_RAILS_DB_POOL_SIZE`) with manifest-derived embedded runtime contract tables; per-plane object-storage roots/KEK env and per-plane backup config. Residuals: per-process edge limiters, unwired per-session CSRF binding, Fake Rails portal session pruning/row-level merchant filtering, external live certification BLOCKED_EXTERNAL, pre-schema-52 manual vault upgrade and live two-host vault drill unrecorded.
 - 2026-12-01/02: Rewritten for the Rust runtime: typed env loader, schema gate, plane fence, rustls reload, loopback metrics, readiness handoff, 28-worker runtime, worker health/leader health, Evolution config/flags/policies/worker controls, and the 48/59 migration contract.
 - 2026-12-06: **remote Fake Rails control plane (DC-07, deploy side).** A Fake Rails host that does not also run a core is now accepted by validation (a remote host with no core at all still fails `FAKE_RAILS_CONTROL_REQUIRES_CORE`, and `seed.run_synthetic` is refused with `FAKE_RAILS_REMOTE_SEED_UNSUPPORTED` because the seeder speaks plain HTTP). `pg-deploy-plan::fake_rails` owns the control port (`nginx_port + 1`), the remote-topology test and the per-core decision. A remote core receives `FAKE_RAILS_CONTROL_URL=https://<rails-peer>:<nginx_port+1>` in `config.env`; systemd exports `FAKE_RAILS_CONTROL_CA_PATH=%d/tls-ca`, `FAKE_RAILS_CONTROL_CLIENT_CERT_PATH=%d/fake-rails-client-cert` and `FAKE_RAILS_CONTROL_CLIENT_KEY_PATH=%d/fake-rails-client-key` from `LoadCredential`. The co-located path stays `http://127.0.0.1:<port>` with no client leaf. The synthetic seeder remains co-located-only.
 - 2026-12-06: external TLS database posture (`DATABASE_TLS_MODE`, `DATABASE_SSL_MODE`/`PG_SSL_MODE`, `DATABASE_CA_CERT`, `DATABASE_CLIENT_CERT`, `DATABASE_CLIENT_KEY`; `[database] tls_mode/ca_cert/client_cert/client_key/sslmode`) rendered into `DATABASE_SSLMODE` and the libpq certificate paths; managed clusters keep the internal CA.

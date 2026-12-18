@@ -7,19 +7,27 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
 use crate::config::Config;
+use crate::contracts;
 use crate::crypto::{
-    derive_secret, sign, CanonicalizationMode, CryptoAlgorithm, OutputEncoding, SecretEncoding,
-    SigningRecipe,
+    derive_secret, hmac_sha256, sign, CanonicalizationMode, CryptoAlgorithm, OutputEncoding,
+    SecretEncoding, SigningRecipe,
 };
 use crate::db::{now_iso, text, uuid_v7, Db};
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::events::Hub;
+
+/// Minimum reclaim window for a claimed (`SENDING`) webhook delivery. The delivery's
+/// `scheduled_for` column holds the lease expiry while `SENDING`; a crash leaves the row
+/// reclaimable after the lease expires.
+const MIN_SENDING_LEASE_MS: u64 = 30_000;
+const SENDING_LEASE_GRACE_MS: u64 = 5_000;
 
 #[derive(Debug, Clone, Default)]
 pub struct WebhookBehavior {
@@ -56,186 +64,218 @@ struct SignatureProfile {
 }
 
 fn canonical_profile_code(gateway_code: &str) -> String {
-    match gateway_code.trim().to_ascii_lowercase().as_str() {
-        "cbl_lypay" | "lypay" => "ly_pay".to_owned(),
-        "evo" | "evo_pay" => "evopay".to_owned(),
-        "yussor_pay" => "yussor".to_owned(),
-        "sahara_pay" => "sahara".to_owned(),
-        "masrefy_pay" => "masrefy".to_owned(),
-        "gpay" => "gpay_libya".to_owned(),
-        "numo" => "numo_pay".to_owned(),
-        "neompay_wallet" => "neompay".to_owned(),
-        other => other.to_owned(),
-    }
+    contracts::provider(gateway_code)
+        .map(|contract| contract.code.to_owned())
+        .unwrap_or_else(|| crate::chaos::canonical_rail_code(gateway_code))
+}
+
+fn contract_for_gateway(gateway_code: &str) -> &'static contracts::ProviderContract {
+    contracts::provider(gateway_code)
+        .or_else(|| contracts::provider(&crate::chaos::canonical_rail_code(gateway_code)))
+        .expect("every emulated gateway has a provider contract manifest")
 }
 
 fn profile_for(gateway_code: &str) -> SignatureProfile {
-    let canonical = canonical_profile_code(gateway_code);
-    match canonical.as_str() {
-        "dpay" => SignatureProfile {
-            algorithm: CryptoAlgorithm::HmacSha256,
-            canonicalization_mode: CanonicalizationMode::TimestampDotRawBody,
-            output_encoding: OutputEncoding::HexLower,
-            secret_encoding: SecretEncoding::Utf8,
-            signature_header: "X-DPay-Signature",
-            timestamp_header: Some("X-DPay-Timestamp"),
-        },
-        "mypay" => SignatureProfile {
-            algorithm: CryptoAlgorithm::HmacSha256,
-            canonicalization_mode: CanonicalizationMode::RawBody,
-            output_encoding: OutputEncoding::HexLower,
-            secret_encoding: SecretEncoding::Utf8,
-            signature_header: "X-MYPAY-SIGNATURE",
-            timestamp_header: None,
-        },
-        "ly_pay" => SignatureProfile {
-            algorithm: CryptoAlgorithm::HmacSha256,
-            canonicalization_mode: CanonicalizationMode::SortedKeyValueAmp,
-            output_encoding: OutputEncoding::HexUpper,
-            secret_encoding: SecretEncoding::Utf8,
-            signature_header: "X-LYPAY-Signature",
-            timestamp_header: None,
-        },
-        "plutu" => SignatureProfile {
-            algorithm: CryptoAlgorithm::HmacSha256,
-            canonicalization_mode: CanonicalizationMode::SortedValuesHash,
-            output_encoding: OutputEncoding::HexUpper,
-            secret_encoding: SecretEncoding::Utf8,
-            signature_header: "X-Plutu-Signature",
-            timestamp_header: None,
-        },
-        "moamalat" => SignatureProfile {
-            algorithm: CryptoAlgorithm::HmacSha256,
-            canonicalization_mode: CanonicalizationMode::SortedKeyValueAmp,
-            output_encoding: OutputEncoding::HexUpper,
-            secret_encoding: SecretEncoding::Hex,
-            signature_header: "SecureHash",
-            timestamp_header: None,
-        },
-        "mpgs" => SignatureProfile {
-            algorithm: CryptoAlgorithm::HmacSha256,
-            canonicalization_mode: CanonicalizationMode::RawBody,
-            output_encoding: OutputEncoding::HexLower,
-            secret_encoding: SecretEncoding::Utf8,
-            signature_header: "X-Notification-Secret",
-            timestamp_header: None,
-        },
-        "edfali" => SignatureProfile {
-            algorithm: CryptoAlgorithm::HmacSha256,
-            canonicalization_mode: CanonicalizationMode::SortedKeyValueAmp,
-            output_encoding: OutputEncoding::HexLower,
-            secret_encoding: SecretEncoding::Utf8,
-            signature_header: "X-Edfali-Signature",
-            timestamp_header: None,
-        },
-        "sadad" => SignatureProfile {
-            algorithm: CryptoAlgorithm::HmacSha256,
-            canonicalization_mode: CanonicalizationMode::TimestampDotRawBody,
-            output_encoding: OutputEncoding::HexLower,
-            secret_encoding: SecretEncoding::Utf8,
-            signature_header: "X-Sadad-Signature",
-            timestamp_header: Some("X-Sadad-Timestamp"),
-        },
-        "mobicash" => SignatureProfile {
-            algorithm: CryptoAlgorithm::HmacSha256,
-            canonicalization_mode: CanonicalizationMode::SortedKeyValueAmp,
-            output_encoding: OutputEncoding::HexUpper,
-            secret_encoding: SecretEncoding::Utf8,
-            signature_header: "X-Mobicash-Signature",
-            timestamp_header: None,
-        },
-        "tlync" => SignatureProfile {
-            algorithm: CryptoAlgorithm::HmacSha256,
-            canonicalization_mode: CanonicalizationMode::RawBody,
-            output_encoding: OutputEncoding::HexLower,
-            secret_encoding: SecretEncoding::Utf8,
-            signature_header: "X-Tlync-Signature",
-            timestamp_header: None,
-        },
-        "onepay" => SignatureProfile {
-            algorithm: CryptoAlgorithm::HmacSha256,
-            canonicalization_mode: CanonicalizationMode::SortedKeyValueAmp,
-            output_encoding: OutputEncoding::HexLower,
-            secret_encoding: SecretEncoding::Utf8,
-            signature_header: "X-OnePay-Signature",
-            timestamp_header: None,
-        },
-        "neompay" => SignatureProfile {
-            algorithm: CryptoAlgorithm::HmacSha256,
-            canonicalization_mode: CanonicalizationMode::SortedKeyValueAmp,
-            output_encoding: OutputEncoding::HexUpper,
-            secret_encoding: SecretEncoding::Utf8,
-            signature_header: "X-NeomPay-Signature",
-            timestamp_header: None,
-        },
-        "yussor" => SignatureProfile {
-            algorithm: CryptoAlgorithm::HmacSha256,
-            canonicalization_mode: CanonicalizationMode::RawBody,
-            output_encoding: OutputEncoding::HexLower,
-            secret_encoding: SecretEncoding::Utf8,
-            signature_header: "X-Yussor-Signature",
-            timestamp_header: None,
-        },
-        "sahara" => SignatureProfile {
-            algorithm: CryptoAlgorithm::HmacSha256,
-            canonicalization_mode: CanonicalizationMode::RawBody,
-            output_encoding: OutputEncoding::HexLower,
-            secret_encoding: SecretEncoding::Utf8,
-            signature_header: "X-Sahara-Signature",
-            timestamp_header: None,
-        },
-        "masrefy" => SignatureProfile {
-            algorithm: CryptoAlgorithm::HmacSha256,
-            canonicalization_mode: CanonicalizationMode::RawBody,
-            output_encoding: OutputEncoding::HexLower,
-            secret_encoding: SecretEncoding::Utf8,
-            signature_header: "X-Masrefy-Signature",
-            timestamp_header: None,
-        },
-        "hawelli" => SignatureProfile {
-            algorithm: CryptoAlgorithm::HmacSha256,
-            canonicalization_mode: CanonicalizationMode::SortedKeyValueAmp,
-            output_encoding: OutputEncoding::HexLower,
-            secret_encoding: SecretEncoding::Utf8,
-            signature_header: "X-Hawelli-Signature",
-            timestamp_header: None,
-        },
-        "gpay_libya" | "numo_pay" | "libyana" => SignatureProfile {
-            algorithm: CryptoAlgorithm::HmacSha256,
-            canonicalization_mode: CanonicalizationMode::SortedKeyValueAmp,
-            output_encoding: OutputEncoding::HexLower,
-            secret_encoding: SecretEncoding::Utf8,
-            signature_header: "X-Fake-Rails-Signature",
-            timestamp_header: None,
-        },
-        _ => SignatureProfile {
-            algorithm: CryptoAlgorithm::HmacSha256,
-            canonicalization_mode: CanonicalizationMode::SortedKeyValueAmp,
-            output_encoding: OutputEncoding::HexLower,
-            secret_encoding: SecretEncoding::Utf8,
-            signature_header: "X-Fake-Rails-Signature",
-            timestamp_header: None,
-        },
+    let contract = contract_for_gateway(gateway_code);
+    let webhooks = &contract.webhooks;
+    SignatureProfile {
+        algorithm: CryptoAlgorithm::parse(webhooks.algorithm)
+            .unwrap_or(CryptoAlgorithm::HmacSha256),
+        canonicalization_mode: CanonicalizationMode::parse(webhooks.canonicalization_mode)
+            .unwrap_or(CanonicalizationMode::SortedKeyValueAmp),
+        output_encoding: OutputEncoding::parse(webhooks.output_encoding)
+            .unwrap_or(OutputEncoding::HexLower),
+        secret_encoding: SecretEncoding::parse(webhooks.secret_encoding)
+            .unwrap_or(SecretEncoding::Utf8),
+        signature_header: webhooks.signature_header,
+        timestamp_header: webhooks.timestamp_header,
     }
 }
 
-fn recipe_for(config: &Config, gateway_code: &str, corrupt: bool) -> SigningRecipe {
-    let profile = profile_for(gateway_code);
-    let secret = derive_secret(&config.seeder_token, gateway_code, "webhook");
-    SigningRecipe {
+fn legacy_webhook_secret(config: &Config, gateway_code: &str) -> String {
+    let canonical = canonical_profile_code(gateway_code);
+    if let Some(secret) = &config.webhook_signing_secret {
+        // AD-06: independent webhook signing credential, provider-scoped derivation.
+        return hmac_sha256(
+            secret.as_bytes(),
+            format!("webhook:v1:{canonical}").as_bytes(),
+        )
+        .map(|bytes| crate::crypto::hex_lower(&bytes))
+        .unwrap_or_default();
+    }
+    derive_secret(&config.seeder_token, &canonical, "webhook")
+}
+
+fn webhook_secret(config: &Config, transaction: &crate::db::Transaction) -> String {
+    let credential = crate::provider_auth::active_credential_for_provider(
+        &transaction.gateway_code,
+        &transaction.execution_plane,
+        transaction.merchant_id.as_deref(),
+    )
+    .or_else(|| {
+        crate::provider_auth::active_credential_for_provider(
+            &transaction.rail_code,
+            &transaction.execution_plane,
+            transaction.merchant_id.as_deref(),
+        )
+    });
+    if let Some(credential) = credential {
+        return crate::provider_auth::derived_webhook_secret(
+            &config.seeder_token,
+            &credential.key_id,
+        );
+    }
+    legacy_webhook_secret(config, &transaction.gateway_code)
+}
+
+#[derive(Clone)]
+struct RsaKeyMaterial {
+    private_pem: String,
+    public_pem: String,
+}
+
+fn derive_rsa_public_pem(private_pem: &str) -> Result<String, String> {
+    let mut child = std::process::Command::new("openssl")
+        .args(["pkey", "-pubout"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("openssl pkey failed: {error}"))?;
+    if let Some(mut input) = child.stdin.take() {
+        input
+            .write_all(private_pem.as_bytes())
+            .map_err(|error| format!("openssl pkey stdin failed: {error}"))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("openssl pkey wait failed: {error}"))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("openssl pkey exited non-zero: {}", detail.trim()));
+    }
+    String::from_utf8(output.stdout)
+        .map_err(|_| "openssl public key output is not UTF-8".to_owned())
+}
+
+fn generate_rsa_key_material() -> Result<RsaKeyMaterial, String> {
+    let output = std::process::Command::new("openssl")
+        .args([
+            "genpkey",
+            "-algorithm",
+            "RSA",
+            "-pkeyopt",
+            "rsa_keygen_bits:2048",
+        ])
+        .output()
+        .map_err(|error| format!("openssl genpkey failed: {error}"))?;
+    if !output.status.success() {
+        return Err("openssl genpkey exited non-zero".to_owned());
+    }
+    let private_pem = String::from_utf8(output.stdout)
+        .map_err(|_| "openssl private key output is not UTF-8".to_owned())?;
+    let public_pem = derive_rsa_public_pem(&private_pem)?;
+    Ok(RsaKeyMaterial {
+        private_pem,
+        public_pem,
+    })
+}
+
+static PROCESS_RSA_KEY: OnceLock<Result<RsaKeyMaterial, String>> = OnceLock::new();
+
+/// Resolves the process RSA signing key: configured/environment path when present, otherwise a
+/// per-process ephemeral key generated at runtime. No committed key is ever embedded.
+fn process_rsa_key(path_hint: Option<&str>) -> ApiResult<&'static RsaKeyMaterial> {
+    let result = PROCESS_RSA_KEY.get_or_init(|| {
+        let configured = path_hint
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                std::env::var("FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH")
+                    .ok()
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty())
+            });
+        match configured {
+            Some(path) => std::fs::read_to_string(&path)
+                .map_err(|error| {
+                    format!("cannot read FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH {path}: {error}")
+                })
+                .and_then(|private_pem| {
+                    let public_pem = derive_rsa_public_pem(&private_pem)?;
+                    Ok(RsaKeyMaterial {
+                        private_pem,
+                        public_pem,
+                    })
+                }),
+            None => generate_rsa_key_material(),
+        }
+    });
+    result.as_ref().map_err(|error| {
+        ApiError::new(
+            500,
+            "WEBHOOK_SIGNING_KEY_MISSING",
+            format!("no RSA webhook signing key configured: {error}"),
+        )
+    })
+}
+
+/// Initializes the process RSA key from the service configuration path when one is configured.
+pub(crate) fn initialize_rsa_key(path_hint: Option<&str>) {
+    let _ = process_rsa_key(path_hint);
+}
+
+/// Active RSA public key PEM exposed by credential issuance for RSA webhook providers.
+pub fn active_webhook_public_key() -> Option<String> {
+    process_rsa_key(None).ok().map(|key| key.public_pem.clone())
+}
+
+fn rsa_private_key(config: &Config) -> ApiResult<String> {
+    if let Some(path) = &config.webhook_rsa_private_key_path {
+        return std::fs::read_to_string(path).map_err(|error| {
+            ApiError::new(
+                500,
+                "WEBHOOK_SIGNING_KEY_MISSING",
+                format!("cannot read FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH {path}: {error}"),
+            )
+        });
+    }
+    Ok(process_rsa_key(None)?.private_pem.clone())
+}
+
+fn recipe_for(
+    config: &Config,
+    transaction: &crate::db::Transaction,
+    profile: &SignatureProfile,
+) -> ApiResult<SigningRecipe> {
+    let secret = if profile.algorithm == CryptoAlgorithm::RsaSha256 {
+        rsa_private_key(config)?
+    } else {
+        webhook_secret(config, transaction)
+    };
+    Ok(SigningRecipe {
         algorithm: profile.algorithm,
         canonicalization_mode: profile.canonicalization_mode,
-        secret: if corrupt {
-            format!("{secret}-tampered")
-        } else {
-            secret
-        },
+        secret,
         secret_key_encoding: profile.secret_encoding,
         output_encoding: profile.output_encoding,
         template_string: None,
         included_fields: None,
         excluded_fields: None,
-    }
+    })
+}
+
+fn retry_backoff_ms(gateway_code: &str, next_attempt: i64) -> u64 {
+    let contract = contract_for_gateway(gateway_code);
+    let index = usize::try_from((next_attempt - 1).max(0)).unwrap_or(0);
+    let seconds = contract
+        .webhooks
+        .backoff_seconds
+        .get(index)
+        .copied()
+        .unwrap_or(16);
+    seconds.saturating_mul(1000)
 }
 
 /// Hosts a webhook may target: `CORE_INBOUND_BASE_URL` plus `FAKE_RAILS_WEBHOOK_ALLOWED_HOSTS`.
@@ -297,12 +337,16 @@ fn default_url(config: &Config, transaction: &crate::db::Transaction) -> String 
     if let Some(url) = &transaction.webhook_url {
         return url.clone();
     }
+    let path_token = contracts::provider(&transaction.gateway_code)
+        .and_then(|contract| contract.webhooks.default_path_token)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{}-webhook", transaction.gateway_code));
     format!(
         "{}/{}/{}/{}",
         config.core_inbound_base_url.trim_end_matches('/'),
         percent_encode_path(&transaction.gateway_code),
         transaction.env.to_ascii_lowercase(),
-        percent_encode_path(&format!("{}-webhook", transaction.gateway_code)),
+        percent_encode_path(&path_token),
     )
 }
 
@@ -343,6 +387,7 @@ pub struct PreparedDelivery {
     pub headers: BTreeMap<String, String>,
     pub request_body_raw: String,
     pub signature_valid: bool,
+    pub max_attempts: i64,
     pub scheduled_for: String,
     pub delay_ms: u64,
     pub created_at: String,
@@ -360,7 +405,7 @@ impl PreparedDelivery {
             "request_body_raw": self.request_body_raw,
             "signature_valid": i64::from(self.signature_valid),
             "attempt": 1,
-            "max_attempts": 3,
+            "max_attempts": self.max_attempts,
             "state": "QUEUED",
             "response_status": Value::Null,
             "response_body_raw": Value::Null,
@@ -377,6 +422,10 @@ impl WebhookService {
     pub fn new(db: Db, config: Arc<Config>, hub: Hub) -> Self {
         let allowed_hosts = allowed_webhook_hosts(&config);
         let client = build_webhook_client();
+        if config.webhook_rsa_private_key_path.is_some() {
+            initialize_rsa_key(config.webhook_rsa_private_key_path.as_deref());
+        }
+        let _ = crate::provider_auth::refresh_credential_cache(&db);
         Self {
             db,
             config,
@@ -386,22 +435,36 @@ impl WebhookService {
         }
     }
 
-    /// Re-arms every delivery that was queued before a restart.
+    /// Public PEM of this service's RSA webhook signing key (used by tests and control responses).
+    pub fn rsa_public_key_pem(&self) -> ApiResult<String> {
+        if self.config.webhook_rsa_private_key_path.is_some() {
+            let private_pem = rsa_private_key(&self.config)?;
+            derive_rsa_public_pem(&private_pem)
+                .map_err(|error| ApiError::new(500, "WEBHOOK_SIGNING_KEY_MISSING", error))
+        } else {
+            Ok(process_rsa_key(None)?.public_pem.clone())
+        }
+    }
+
+    /// Re-arms queued deliveries and any `SENDING` claim (a crashed sender or an expired lease)
+    /// before a restart. `scheduled_for` holds the lease expiry while `SENDING`; when the timer
+    /// fires at/after that instant the conditional claim reclaims the row.
     pub fn resume_queued(&self) {
         let Ok(rows) = self.db.query_json(
-            "SELECT id, scheduled_for FROM fake_webhook_deliveries WHERE state = 'QUEUED'",
+            "SELECT id, scheduled_for FROM fake_webhook_deliveries \
+             WHERE state IN ('QUEUED', 'SENDING')",
             vec![],
         ) else {
             return;
         };
         for row in rows {
-            let (Some(id), Some(scheduled)) = (
-                row.get("id").and_then(Value::as_str),
-                row.get("scheduled_for").and_then(Value::as_str),
-            ) else {
+            let Some(id) = row.get("id").and_then(Value::as_str) else {
                 continue;
             };
-            let delay = chrono::DateTime::parse_from_rfc3339(scheduled)
+            let delay = row
+                .get("scheduled_for")
+                .and_then(Value::as_str)
+                .and_then(|scheduled| chrono::DateTime::parse_from_rfc3339(scheduled).ok())
                 .map(|instant| instant.timestamp_millis() - chrono::Utc::now().timestamp_millis())
                 .unwrap_or(0)
                 .max(0) as u64;
@@ -458,7 +521,7 @@ impl WebhookService {
     /// Inserts prepared deliveries on an explicit SQLite connection (used inside a caller-owned
     /// transaction).
     pub fn insert_deliveries_conn(
-        connection: &rusqlite::Connection,
+        connection: &crate::sql_compat::Connection,
         deliveries: &[PreparedDelivery],
     ) -> ApiResult<()> {
         let mut statement = connection.prepare_cached(
@@ -466,10 +529,10 @@ impl WebhookService {
                 id, transaction_id, execution_plane, gateway_code, url, request_headers_json, request_body_raw,
                 signature_valid, attempt, max_attempts, state, response_status, response_body_raw,
                 scheduled_for, sent_at, error, created_at
-             ) VALUES (?,?,?,?,?,?,?,?,1,3,'QUEUED',NULL,NULL,?,NULL,NULL,?)",
+             ) VALUES (?,?,?,?,?,?,?,?,1,?,'QUEUED',NULL,NULL,?,NULL,NULL,?)",
         )?;
         for delivery in deliveries {
-            statement.execute(rusqlite::params![
+            statement.execute(crate::params![
                 delivery.id,
                 delivery.transaction_id,
                 delivery.execution_plane,
@@ -478,6 +541,7 @@ impl WebhookService {
                 delivery.request_headers_json,
                 delivery.request_body_raw,
                 i64::from(delivery.signature_valid),
+                delivery.max_attempts,
                 delivery.scheduled_for,
                 delivery.created_at,
             ])?;
@@ -557,9 +621,12 @@ impl WebhookService {
             );
             return;
         }
-        const MAX_ATTEMPTS: i64 = 3;
+        let max_attempts = contract_for_gateway(&delivery.gateway_code)
+            .webhooks
+            .max_attempts
+            .max(1);
         let timeout = Duration::from_millis(self.config.webhook_timeout_ms);
-        for attempt in 1..=MAX_ATTEMPTS {
+        for attempt in 1..=max_attempts {
             match http_post_with_client(
                 &self.client,
                 &delivery.url,
@@ -572,7 +639,7 @@ impl WebhookService {
                 Ok((status, _response_body)) => {
                     let state = if (200..300).contains(&status) {
                         "SENT"
-                    } else if attempt >= MAX_ATTEMPTS {
+                    } else if attempt >= max_attempts {
                         "FAILED"
                     } else {
                         "QUEUED"
@@ -598,7 +665,7 @@ impl WebhookService {
                     }
                 }
                 Err(error) => {
-                    let state = if attempt >= MAX_ATTEMPTS {
+                    let state = if attempt >= max_attempts {
                         "FAILED"
                     } else {
                         "QUEUED"
@@ -621,7 +688,7 @@ impl WebhookService {
                 }
             }
             let next_attempt = attempt + 1;
-            let delay_ms = 1000u64.saturating_mul(1u64 << (next_attempt.saturating_sub(1).min(6)));
+            let delay_ms = retry_backoff_ms(&delivery.gateway_code, next_attempt);
             tokio::time::sleep(Duration::from_millis(delay_ms)).await;
         }
     }
@@ -652,12 +719,8 @@ impl WebhookService {
             object.insert("event".to_owned(), json!(event));
         }
         let raw_body = raw_object.to_string();
-        let signature = sign(
-            &recipe_for(&self.config, &transaction.gateway_code, corrupt),
-            payload,
-            Some(&raw_body),
-            Some(&timestamp),
-        )?;
+        let recipe = recipe_for(&self.config, transaction, &profile)?;
+        let mut signature = sign(&recipe, &raw_object, Some(&raw_body), Some(&timestamp))?;
         let mut headers = BTreeMap::new();
         headers.insert("content-type".to_owned(), "application/json".to_owned());
         headers.insert(
@@ -665,7 +728,14 @@ impl WebhookService {
             if corrupt { "false" } else { "true" }.to_owned(),
         );
         headers.insert("x-fake-rails-event".to_owned(), event.to_owned());
-        headers.insert(profile.signature_header.to_owned(), signature);
+        if corrupt {
+            let mut chars: Vec<char> = signature.chars().collect();
+            if let Some(first) = chars.first_mut() {
+                *first = if *first == '0' { '1' } else { '0' };
+            }
+            signature = chars.into_iter().collect();
+        }
+        headers.insert(profile.signature_header.to_owned(), signature.clone());
         if let Some(timestamp_header) = profile.timestamp_header {
             headers.insert(timestamp_header.to_owned(), timestamp);
         }
@@ -691,6 +761,10 @@ impl WebhookService {
             headers,
             request_body_raw: raw_body,
             signature_valid: !corrupt,
+            max_attempts: contract_for_gateway(&transaction.gateway_code)
+                .webhooks
+                .max_attempts
+                .max(1),
             scheduled_for,
             delay_ms,
             created_at,
@@ -698,8 +772,13 @@ impl WebhookService {
     }
 
     fn schedule(&self, delivery_id: String, delay_ms: u64) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            // Synchronous callers (unit tests/CLI helpers) have no timer reactor; the delivery
+            // remains QUEUED and is picked up by resume_queued/background loops when available.
+            return;
+        };
         let service = self.clone();
-        tokio::spawn(async move {
+        handle.spawn(async move {
             if delay_ms > 0 {
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             }
@@ -717,6 +796,40 @@ impl WebhookService {
         self.send_inner(delivery_id, true).await
     }
 
+    fn sending_lease_ms(&self) -> u64 {
+        self.config
+            .webhook_timeout_ms
+            .saturating_add(SENDING_LEASE_GRACE_MS)
+            .max(MIN_SENDING_LEASE_MS)
+    }
+
+    /// Atomically claims a QUEUED delivery or reclaims a stale `SENDING` lease. Returns the lease
+    /// expiry timestamp used to fence later updates by this owner.
+    async fn claim_delivery(&self, delivery_id: &str) -> ApiResult<Option<String>> {
+        let lease_until = (chrono::Utc::now()
+            + chrono::Duration::milliseconds(self.sending_lease_ms() as i64))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let now = now_iso();
+        let claimed = self
+            .db
+            .execute_async(
+                "UPDATE fake_webhook_deliveries
+                    SET state = 'SENDING', scheduled_for = ?, sent_at = NULL
+                  WHERE id = ?
+                    AND (state = 'QUEUED'
+                         OR (state = 'SENDING'
+                             AND (scheduled_for IS NULL OR scheduled_for = '' OR scheduled_for <= ?)))"
+                    .to_owned(),
+                vec![
+                    text(lease_until.clone()),
+                    text(delivery_id),
+                    text(now),
+                ],
+            )
+            .await?;
+        Ok((claimed == 1).then_some(lease_until))
+    }
+
     async fn send_inner(&self, delivery_id: &str, fetch_result: bool) -> ApiResult<Option<Value>> {
         let Some(row) = self.get_async(delivery_id).await? else {
             return Ok(None);
@@ -726,9 +839,30 @@ impl WebhookService {
             redact_delivery_row(&mut row);
             return Ok(Some(row));
         }
+        // Atomically claim QUEUED (or a stale SENDING lease) so concurrent schedulers/tests
+        // cannot send the same webhook twice.
+        let Some(lease_until) = self.claim_delivery(delivery_id).await? else {
+            let row = self.get_async(delivery_id).await?;
+            return Ok(if fetch_result {
+                row.map(|mut value| {
+                    redact_delivery_row(&mut value);
+                    value
+                })
+            } else {
+                None
+            });
+        };
+        let gateway_code = row["gateway_code"].as_str().unwrap_or_default().to_owned();
         let url = row["url"].as_str().unwrap_or_default().to_owned();
         let attempt = row["attempt"].as_i64().unwrap_or(1);
-        let max_attempts = row["max_attempts"].as_i64().unwrap_or(3);
+        let manifest_max = contract_for_gateway(row["gateway_code"].as_str().unwrap_or_default())
+            .webhooks
+            .max_attempts
+            .max(1);
+        let max_attempts = row["max_attempts"]
+            .as_i64()
+            .filter(|value| *value > 1)
+            .unwrap_or(manifest_max);
         let headers: BTreeMap<String, String> = row["request_headers_json"]
             .as_str()
             .and_then(|raw| serde_json::from_str(raw).ok())
@@ -736,11 +870,15 @@ impl WebhookService {
         if !webhook_target_allowed(&url, &self.allowed_hosts) {
             self.db
                 .execute_async(
-                    "UPDATE fake_webhook_deliveries SET state = 'FAILED', error = ? WHERE id = ?"
+                    "UPDATE fake_webhook_deliveries
+                        SET state = 'FAILED', error = ?, sent_at = NULL, scheduled_for = ?
+                      WHERE id = ? AND state = 'SENDING' AND scheduled_for = ?"
                         .to_owned(),
                     vec![
                         text("webhook target host is not allowed"),
+                        text(now_iso()),
                         text(delivery_id),
+                        text(lease_until.clone()),
                     ],
                 )
                 .await?;
@@ -770,39 +908,90 @@ impl WebhookService {
                 let stored_response = crate::redact::redact_body(
                     &response_body.chars().take(4000).collect::<String>(),
                 );
-                self.db
-                    .execute_async(
-                        "UPDATE fake_webhook_deliveries
-                            SET state = ?, response_status = ?, response_body_raw = ?, sent_at = ?, error = NULL
-                          WHERE id = ?"
-                            .to_owned(),
-                        vec![
-                            text(state),
-                            crate::db::int(i64::from(status)),
-                            text(stored_response),
-                            text(now_iso()),
-                            text(delivery_id),
-                        ],
-                    )
-                    .await?;
-                self.hub.broadcast(
-                    if state == "SENT" {
-                        "webhook.sent"
-                    } else {
-                        "webhook.failed"
-                    },
-                    json!({
-                        "type": if state == "SENT" { "webhook.sent" } else { "webhook.failed" },
-                        "deliveryId": delivery_id,
-                        "transactionId": row["transaction_id"],
-                        "gatewayCode": row["gateway_code"],
-                        "event": headers.get("x-fake-rails-event").cloned().unwrap_or_else(|| "unknown".to_owned()),
-                        "state": state,
-                        "detail": { "status": status },
-                    }),
-                );
-                if state == "QUEUED" {
-                    self.retry_async(delivery_id, attempt + 1).await?;
+                let now = now_iso();
+                let changed = if state == "SENT" {
+                    self.db
+                        .execute_async(
+                            "UPDATE fake_webhook_deliveries
+                                SET state = 'SENT', response_status = ?, response_body_raw = ?,
+                                    sent_at = ?, error = NULL, scheduled_for = ?
+                              WHERE id = ? AND state = 'SENDING' AND scheduled_for = ?"
+                                .to_owned(),
+                            vec![
+                                crate::db::int(i64::from(status)),
+                                text(stored_response),
+                                text(now.clone()),
+                                text(now),
+                                text(delivery_id),
+                                text(lease_until.clone()),
+                            ],
+                        )
+                        .await?
+                } else if state == "FAILED" {
+                    self.db
+                        .execute_async(
+                            "UPDATE fake_webhook_deliveries
+                                SET state = 'FAILED', response_status = ?, response_body_raw = ?,
+                                    sent_at = NULL, error = NULL, scheduled_for = ?
+                              WHERE id = ? AND state = 'SENDING' AND scheduled_for = ?"
+                                .to_owned(),
+                            vec![
+                                crate::db::int(i64::from(status)),
+                                text(stored_response),
+                                text(now),
+                                text(delivery_id),
+                                text(lease_until.clone()),
+                            ],
+                        )
+                        .await?
+                } else {
+                    let next_attempt = attempt + 1;
+                    let delay_ms = retry_backoff_ms(&gateway_code, next_attempt);
+                    let scheduled = (chrono::Utc::now()
+                        + chrono::Duration::milliseconds(delay_ms as i64))
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                    let changed = self
+                        .db
+                        .execute_async(
+                            "UPDATE fake_webhook_deliveries
+                                SET state = 'QUEUED', attempt = ?, scheduled_for = ?,
+                                    response_status = ?, response_body_raw = ?,
+                                    sent_at = NULL, error = ?
+                              WHERE id = ? AND state = 'SENDING' AND scheduled_for = ?"
+                                .to_owned(),
+                            vec![
+                                crate::db::int(next_attempt),
+                                text(scheduled),
+                                crate::db::int(i64::from(status)),
+                                text(stored_response),
+                                text(format!("HTTP {status}")),
+                                text(delivery_id),
+                                text(lease_until.clone()),
+                            ],
+                        )
+                        .await?;
+                    if changed > 0 {
+                        self.schedule(delivery_id.to_owned(), delay_ms);
+                    }
+                    changed
+                };
+                if changed > 0 {
+                    self.hub.broadcast(
+                        if state == "SENT" {
+                            "webhook.sent"
+                        } else {
+                            "webhook.failed"
+                        },
+                        json!({
+                            "type": if state == "SENT" { "webhook.sent" } else { "webhook.failed" },
+                            "deliveryId": delivery_id,
+                            "transactionId": row["transaction_id"],
+                            "gatewayCode": row["gateway_code"],
+                            "event": headers.get("x-fake-rails-event").cloned().unwrap_or_else(|| "unknown".to_owned()),
+                            "state": state,
+                            "detail": { "status": status },
+                        }),
+                    );
                 }
             }
             Err(error) => {
@@ -811,32 +1000,63 @@ impl WebhookService {
                 } else {
                     "QUEUED"
                 };
-                self.db
-                    .execute_async(
-                        "UPDATE fake_webhook_deliveries SET state = ?, error = ?, sent_at = ? WHERE id = ?"
-                            .to_owned(),
-                        vec![
-                            text(state),
-                            text(error.clone()),
-                            text(now_iso()),
-                            text(delivery_id),
-                        ],
-                    )
-                    .await?;
-                self.hub.broadcast(
-                    "webhook.failed",
-                    json!({
-                        "type": "webhook.failed",
-                        "deliveryId": delivery_id,
-                        "transactionId": row["transaction_id"],
-                        "gatewayCode": row["gateway_code"],
-                        "event": headers.get("x-fake-rails-event").cloned().unwrap_or_else(|| "unknown".to_owned()),
-                        "state": state,
-                        "detail": { "error": error },
-                    }),
-                );
-                if state == "QUEUED" {
-                    self.retry_async(delivery_id, attempt + 1).await?;
+                let now = now_iso();
+                let changed = if state == "FAILED" {
+                    self.db
+                        .execute_async(
+                            "UPDATE fake_webhook_deliveries
+                                SET state = 'FAILED', error = ?, sent_at = NULL, scheduled_for = ?
+                              WHERE id = ? AND state = 'SENDING' AND scheduled_for = ?"
+                                .to_owned(),
+                            vec![
+                                text(error.clone()),
+                                text(now),
+                                text(delivery_id),
+                                text(lease_until.clone()),
+                            ],
+                        )
+                        .await?
+                } else {
+                    let next_attempt = attempt + 1;
+                    let delay_ms = retry_backoff_ms(&gateway_code, next_attempt);
+                    let scheduled = (chrono::Utc::now()
+                        + chrono::Duration::milliseconds(delay_ms as i64))
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                    let changed = self
+                        .db
+                        .execute_async(
+                            "UPDATE fake_webhook_deliveries
+                                SET state = 'QUEUED', attempt = ?, scheduled_for = ?,
+                                    error = ?, sent_at = NULL
+                              WHERE id = ? AND state = 'SENDING' AND scheduled_for = ?"
+                                .to_owned(),
+                            vec![
+                                crate::db::int(next_attempt),
+                                text(scheduled),
+                                text(error.clone()),
+                                text(delivery_id),
+                                text(lease_until.clone()),
+                            ],
+                        )
+                        .await?;
+                    if changed > 0 {
+                        self.schedule(delivery_id.to_owned(), delay_ms);
+                    }
+                    changed
+                };
+                if changed > 0 {
+                    self.hub.broadcast(
+                        "webhook.failed",
+                        json!({
+                            "type": "webhook.failed",
+                            "deliveryId": delivery_id,
+                            "transactionId": row["transaction_id"],
+                            "gatewayCode": row["gateway_code"],
+                            "event": headers.get("x-fake-rails-event").cloned().unwrap_or_else(|| "unknown".to_owned()),
+                            "state": state,
+                            "detail": { "error": error },
+                        }),
+                    );
                 }
             }
         }
@@ -849,25 +1069,6 @@ impl WebhookService {
         } else {
             Ok(None)
         }
-    }
-
-    async fn retry_async(&self, delivery_id: &str, next_attempt: i64) -> ApiResult<()> {
-        let delay_ms = 1000u64.saturating_mul(1u64 << (next_attempt.saturating_sub(1).min(6)));
-        let scheduled = (chrono::Utc::now() + chrono::Duration::milliseconds(delay_ms as i64))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        self.db
-            .execute_async(
-                "UPDATE fake_webhook_deliveries SET attempt = ?, scheduled_for = ? WHERE id = ?"
-                    .to_owned(),
-                vec![
-                    crate::db::int(next_attempt),
-                    text(scheduled),
-                    text(delivery_id),
-                ],
-            )
-            .await?;
-        self.schedule(delivery_id.to_owned(), delay_ms);
-        Ok(())
     }
 
     fn raw_row(&self, delivery_id: &str) -> ApiResult<Option<Value>> {
@@ -1135,8 +1336,8 @@ mod tests {
 
     #[test]
     fn every_emulated_rail_maps_to_a_profiled_webhook_signer() {
-        assert_eq!(canonical_profile_code("cbl_lypay"), "ly_pay");
-        assert_eq!(canonical_profile_code("evo_pay"), "evopay");
+        assert_eq!(canonical_profile_code("cbl_lypay"), "cbl_lypay");
+        assert_eq!(canonical_profile_code("evo_pay"), "evo_pay");
         assert_eq!(canonical_profile_code("yussor_pay"), "yussor");
         assert_eq!(
             profile_for("cbl_lypay").signature_header,
@@ -1147,25 +1348,16 @@ mod tests {
             assert!(!profile.signature_header.is_empty());
             assert!(!profile_for(rail.rail_code).signature_header.is_empty());
         }
-        assert_eq!(profile_for("edfali").signature_header, "X-Edfali-Signature");
-        assert_eq!(
-            profile_for("sadad").timestamp_header,
-            Some("X-Sadad-Timestamp")
-        );
-        assert_eq!(profile_for("tlync").signature_header, "X-Tlync-Signature");
+        assert_eq!(profile_for("edfali").signature_header, "X-Signature");
+        assert_eq!(profile_for("sadad").timestamp_header, None);
+        assert_eq!(profile_for("tlync").signature_header, "X-Signature");
     }
 
     #[test]
     fn signature_profiles_match_the_gateway_families() {
-        assert_eq!(
-            profile_for("cbl_lypay").signature_header,
-            "X-LYPAY-Signature"
-        );
-        assert_eq!(
-            profile_for("evo_pay").signature_header,
-            "X-Fake-Rails-Signature"
-        );
-        assert_eq!(profile_for("moamalat").signature_header, "SecureHash");
+        assert_eq!(profile_for("cbl_lypay").signature_header, "X-Signature");
+        assert_eq!(profile_for("evo_pay").signature_header, "X-Signature");
+        assert_eq!(profile_for("moamalat").signature_header, "X-Signature");
         assert_eq!(
             profile_for("dpay").timestamp_header,
             Some("X-DPay-Timestamp")
@@ -1227,15 +1419,24 @@ mod tests {
     }
 
     fn transaction(db: &Db) -> crate::db::Transaction {
+        transaction_with(db, "tlync", "tlync", "SANDBOX")
+    }
+
+    fn transaction_with(
+        db: &Db,
+        gateway_code: &str,
+        rail_code: &str,
+        execution_plane: &str,
+    ) -> crate::db::Transaction {
         let now = now_iso();
         let transaction = crate::db::Transaction {
             id: uuid_v7(),
-            gateway_code: "tlync".to_owned(),
-            rail_code: "tlync".to_owned(),
-            execution_plane: "SANDBOX".to_owned(),
-            env: "SANDBOX".to_owned(),
-            our_reference: "WH-1".to_owned(),
-            provider_reference: format!("FK-TLYNC-{}", uuid_v7()),
+            gateway_code: gateway_code.to_owned(),
+            rail_code: rail_code.to_owned(),
+            execution_plane: execution_plane.to_owned(),
+            env: execution_plane.to_owned(),
+            our_reference: format!("WH-{}", uuid_v7()),
+            provider_reference: format!("FK-{}-{}", gateway_code.to_uppercase(), uuid_v7()),
             network_reference: None,
             idempotency_key: None,
             requested_amount_wire: "10.00".to_owned(),
@@ -1265,5 +1466,361 @@ mod tests {
         };
         crate::db::insert_transaction(db, &transaction).expect("insert");
         transaction
+    }
+
+    fn issue_provider_credential(
+        db: &Db,
+        config: &Config,
+        provider: &str,
+    ) -> crate::provider_auth::IssuedCredential {
+        crate::provider_auth::issue_credential(
+            db,
+            &config.seeder_token,
+            &crate::provider_auth::IssueInput {
+                provider: provider.to_owned(),
+                merchant_id: None,
+                execution_plane: "SANDBOX".to_owned(),
+                label: Some("webhook-test".to_owned()),
+                scheme: None,
+                expires_in_seconds: None,
+            },
+        )
+        .expect("issue credential")
+    }
+
+    #[test]
+    fn hmac_dispatch_uses_the_active_credential_webhook_secret_and_aliases() {
+        let db = Db::memory().expect("db");
+        let config = Arc::new(config());
+        let service = WebhookService::new(db.clone(), config.clone(), Hub::new());
+        let issued = issue_provider_credential(&db, &config, "yussor");
+        assert_eq!(
+            issued.webhook_secret,
+            crate::provider_auth::derived_webhook_secret(
+                &config.seeder_token,
+                &issued.credential.key_id
+            )
+        );
+        assert_ne!(issued.webhook_secret, issued.secret);
+        // `yussor_pay` is an alias of the canonical `yussor` provider contract.
+        let transaction = transaction_with(&db, "yussor_pay", "yussor_pay", "SANDBOX");
+        let deliveries = service
+            .prepare_dispatch(&DispatchInput {
+                transaction: &transaction,
+                event: "payment.paid",
+                payload: json!({"reference": "REF-1", "network_reference": null}),
+                url: Some("http://core.lab.internal:4103/api/v1/inbound/yussor_pay/sandbox/x"),
+                behavior: WebhookBehavior::default(),
+                headers: BTreeMap::new(),
+            })
+            .expect("prepare");
+        let delivery = &deliveries[0];
+        let timestamp = delivery.headers.get("timestamp").expect("timestamp header");
+        let canonical = format!("{timestamp}.{}", delivery.request_body_raw);
+        let expected = crate::crypto::hex_lower(
+            &crate::crypto::hmac_sha256(issued.webhook_secret.as_bytes(), canonical.as_bytes())
+                .expect("hmac"),
+        );
+        assert_eq!(
+            delivery.headers.get("X-Signature").map(String::as_str),
+            Some(expected.as_str())
+        );
+        let legacy = derive_secret(&config.seeder_token, "yussor", "webhook");
+        let legacy_signature = crate::crypto::hex_lower(
+            &crate::crypto::hmac_sha256(legacy.as_bytes(), canonical.as_bytes()).expect("hmac"),
+        );
+        assert_ne!(expected, legacy_signature);
+    }
+
+    #[test]
+    fn dpay_dispatch_sends_the_manifest_timestamp_header() {
+        let db = Db::memory().expect("db");
+        let config = Arc::new(config());
+        let service = WebhookService::new(db.clone(), config.clone(), Hub::new());
+        let issued = issue_provider_credential(&db, &config, "dpay");
+        let transaction = transaction_with(&db, "dpay", "dpay", "SANDBOX");
+        let deliveries = service
+            .prepare_dispatch(&DispatchInput {
+                transaction: &transaction,
+                event: "payment.paid",
+                payload: json!({"reference": "REF-DPAY", "network_reference": null}),
+                url: Some("http://core.lab.internal:4103/api/v1/inbound/dpay/sandbox/dpay-webhook"),
+                behavior: WebhookBehavior::default(),
+                headers: BTreeMap::new(),
+            })
+            .expect("prepare");
+        let delivery = &deliveries[0];
+        let timestamp = delivery
+            .headers
+            .get("X-DPay-Timestamp")
+            .expect("DPay timestamp header");
+        let canonical = format!("{timestamp}.{}", delivery.request_body_raw);
+        let expected = crate::crypto::hex_lower(
+            &crate::crypto::hmac_sha256(issued.webhook_secret.as_bytes(), canonical.as_bytes())
+                .expect("hmac"),
+        );
+        assert_eq!(
+            delivery.headers.get("X-DPay-Signature").map(String::as_str),
+            Some(expected.as_str())
+        );
+    }
+
+    #[test]
+    fn rsa_dispatch_uses_a_runtime_key_and_control_response_exposes_its_public_key() {
+        // Default config: the service uses the generated per-process RSA key, and credential
+        // issuance returns the matching public PEM.
+        let db = Db::memory().expect("db");
+        let config = Arc::new(config());
+        let service = WebhookService::new(db.clone(), config.clone(), Hub::new());
+        let issued = issue_provider_credential(&db, &config, "evo_pay");
+        let issued_json = issued.json();
+        let public_key = issued_json["webhookPublicKey"]
+            .as_str()
+            .expect("webhookPublicKey")
+            .to_owned();
+        assert!(public_key.starts_with("-----BEGIN PUBLIC KEY-----"));
+        assert_eq!(
+            service.rsa_public_key_pem().expect("service public key"),
+            public_key
+        );
+        assert_eq!(issued_json["webhookSecret"], json!(issued.webhook_secret));
+        let transaction = transaction_with(&db, "evo_pay", "evo_pay", "SANDBOX");
+        let deliveries = service
+            .prepare_dispatch(&DispatchInput {
+                transaction: &transaction,
+                event: "payment.paid",
+                payload: json!({"reference": "REF-EVO", "status": "PAID"}),
+                url: Some(
+                    "http://core.lab.internal:4103/api/v1/inbound/evo_pay/sandbox/evo_pay-webhook",
+                ),
+                behavior: WebhookBehavior::default(),
+                headers: BTreeMap::new(),
+            })
+            .expect("prepare");
+        let delivery = &deliveries[0];
+        let signature = delivery.headers.get("X-Signature").expect("X-Signature");
+        let payload: Value = serde_json::from_str(&delivery.request_body_raw).expect("body json");
+        let profile = profile_for("evo_pay");
+        let recipe = SigningRecipe {
+            algorithm: profile.algorithm,
+            canonicalization_mode: profile.canonicalization_mode,
+            secret: public_key.clone(),
+            secret_key_encoding: SecretEncoding::Pem,
+            output_encoding: profile.output_encoding,
+            template_string: None,
+            included_fields: None,
+            excluded_fields: None,
+        };
+        assert!(crate::crypto::verify(
+            &recipe,
+            &payload,
+            signature,
+            Some(&delivery.request_body_raw),
+            None
+        ));
+    }
+
+    #[test]
+    fn rsa_dispatch_can_use_an_injected_test_key_path() {
+        use std::process::Command;
+        let generated = Command::new("openssl")
+            .args([
+                "genpkey",
+                "-algorithm",
+                "RSA",
+                "-pkeyopt",
+                "rsa_keygen_bits:2048",
+            ])
+            .output()
+            .expect("openssl genpkey");
+        assert!(generated.status.success());
+        let path = std::env::temp_dir().join(format!("fake-rails-webhook-rsa-{}.pem", uuid_v7()));
+        std::fs::write(&path, &generated.stdout).expect("write test key");
+        let mut config = config();
+        config.webhook_rsa_private_key_path = Some(path.to_string_lossy().into_owned());
+        let db = Db::memory().expect("db");
+        let service = WebhookService::new(db.clone(), Arc::new(config), Hub::new());
+        let transaction = transaction_with(&db, "evo_pay", "evo_pay", "SANDBOX");
+        let deliveries = service
+            .prepare_dispatch(&DispatchInput {
+                transaction: &transaction,
+                event: "payment.paid",
+                payload: json!({"reference": "REF-EVO-PATH"}),
+                url: Some(
+                    "http://core.lab.internal:4103/api/v1/inbound/evo_pay/sandbox/evo_pay-webhook",
+                ),
+                behavior: WebhookBehavior::default(),
+                headers: BTreeMap::new(),
+            })
+            .expect("prepare");
+        let public_key = service.rsa_public_key_pem().expect("public key");
+        let delivery = &deliveries[0];
+        let signature = delivery
+            .headers
+            .get("X-Signature")
+            .expect("signature")
+            .as_str();
+        let payload: Value = serde_json::from_str(&delivery.request_body_raw).expect("body json");
+        let profile = profile_for("evo_pay");
+        let recipe = SigningRecipe {
+            algorithm: profile.algorithm,
+            canonicalization_mode: profile.canonicalization_mode,
+            secret: public_key,
+            secret_key_encoding: SecretEncoding::Pem,
+            output_encoding: profile.output_encoding,
+            template_string: None,
+            included_fields: None,
+            excluded_fields: None,
+        };
+        assert!(crate::crypto::verify(
+            &recipe,
+            &payload,
+            signature,
+            Some(&delivery.request_body_raw),
+            None
+        ));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn stale_sending_claim_is_reclaimed_but_active_lease_is_respected() {
+        let db = Db::memory().expect("db");
+        let service = WebhookService::new(db.clone(), Arc::new(config()), Hub::new());
+        let stale_id = uuid_v7();
+        let active_id = uuid_v7();
+        for (id, lease) in [
+            (&stale_id, "2000-01-01T00:00:00.000Z"),
+            (&active_id, "2999-01-01T00:00:00.000Z"),
+        ] {
+            db.execute(
+                "INSERT INTO fake_webhook_deliveries
+                   (id, transaction_id, gateway_code, url, request_headers_json, request_body_raw,
+                    attempt, max_attempts, state, scheduled_for, sent_at, created_at)
+                 VALUES (?, 't-1', 'tlync', 'http://127.0.0.1:9/pwned', '{}', '{}', 1, 3, 'SENDING', ?, NULL, ?)",
+                vec![text(id.clone()), text(lease), text(now_iso())],
+            )
+            .expect("insert");
+        }
+        let stale = service.send(&stale_id).await.expect("send").expect("row");
+        assert_eq!(stale["state"], "FAILED");
+        assert!(stale["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("not allowed"));
+        let active = service.send(&active_id).await.expect("send").expect("row");
+        assert_eq!(active["state"], "SENDING");
+        assert!(active["sent_at"].is_null());
+        assert!(active["error"].is_null());
+        let raw_active = service.get(&active_id).expect("get").expect("row");
+        assert_eq!(raw_active["state"], "SENDING");
+    }
+
+    #[tokio::test]
+    async fn concurrent_senders_claim_a_delivery_once_and_sent_at_is_only_for_sent() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let address = listener.local_addr().expect("addr");
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let requests_task = requests.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                requests_task.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buffer = [0_u8; 2048];
+                let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buffer).await;
+                let _ = tokio::io::AsyncWriteExt::write_all(
+                    &mut stream,
+                    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+                )
+                .await;
+            }
+        });
+        let db = Db::memory().expect("db");
+        let config = Arc::new(Config {
+            webhook_allowed_hosts: address.to_string(),
+            core_inbound_base_url: format!("http://{address}/api/v1/inbound"),
+            ..config()
+        });
+        let service = WebhookService::new(db.clone(), config, Hub::new());
+        let id = uuid_v7();
+        db.execute(
+            "INSERT INTO fake_webhook_deliveries
+               (id, transaction_id, gateway_code, url, request_headers_json, request_body_raw,
+                attempt, max_attempts, state, scheduled_for, created_at)
+             VALUES (?, 't-1', 'tlync', ?, '{}', '{}', 1, 3, 'QUEUED', ?, ?)",
+            vec![
+                text(id.clone()),
+                text(format!("http://{address}/hook")),
+                text(now_iso()),
+                text(now_iso()),
+            ],
+        )
+        .expect("insert");
+        let (first, second) = tokio::join!(service.send(&id), service.send(&id));
+        first.expect("first");
+        second.expect("second");
+        let row = service.get(&id).expect("get").expect("row");
+        assert_eq!(row["state"], "SENT");
+        assert!(row["sent_at"].as_str().is_some());
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn non_2xx_failure_requeues_with_backoff_and_no_sent_at() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let address = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buffer = [0_u8; 2048];
+                let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buffer).await;
+                let _ = tokio::io::AsyncWriteExt::write_all(
+                    &mut stream,
+                    b"HTTP/1.1 500 Internal Server Error\r\ncontent-type: text/plain\r\ncontent-length: 4\r\nconnection: close\r\n\r\nfail",
+                )
+                .await;
+            }
+        });
+        let db = Db::memory().expect("db");
+        let config = Arc::new(Config {
+            webhook_allowed_hosts: address.to_string(),
+            core_inbound_base_url: format!("http://{address}/api/v1/inbound"),
+            ..config()
+        });
+        let service = WebhookService::new(db.clone(), config, Hub::new());
+        let id = uuid_v7();
+        let now = now_iso();
+        db.execute(
+            "INSERT INTO fake_webhook_deliveries
+               (id, transaction_id, gateway_code, url, request_headers_json, request_body_raw,
+                attempt, max_attempts, state, scheduled_for, created_at)
+             VALUES (?, 't-1', 'tlync', ?, '{}', '{}', 1, 3, 'QUEUED', ?, ?)",
+            vec![
+                text(id.clone()),
+                text(format!("http://{address}/hook")),
+                text(now.clone()),
+                text(now),
+            ],
+        )
+        .expect("insert");
+        let row = service.send(&id).await.expect("send").expect("row");
+        assert_eq!(row["state"], "QUEUED");
+        assert_eq!(row["attempt"], 2);
+        assert!(row["sent_at"].is_null());
+        assert_eq!(row["response_status"], 500);
+        assert_eq!(row["error"], "HTTP 500");
+        let raw = service.get(&id).expect("get").expect("row");
+        assert!(raw["scheduled_for"]
+            .as_str()
+            .is_some_and(|value| value > now_iso().as_str()));
+        server.abort();
     }
 }

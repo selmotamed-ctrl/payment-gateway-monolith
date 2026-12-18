@@ -662,6 +662,7 @@ async fn load_communication_configuration_uncached(
     let rows = sqlx::query(
         "SELECT key, version, value_json FROM platform_settings
           WHERE scope = 'PLATFORM' AND key = ANY($1::text[]) AND effective_from <= now()
+            AND (effective_to IS NULL OR effective_to > now())
           ORDER BY key ASC, version DESC",
     )
     .bind(vec![

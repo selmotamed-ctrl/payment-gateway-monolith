@@ -2692,6 +2692,17 @@ pub(crate) async fn reset_password_with_code(
     .execute(&mut *connection)
     .await
     .map_err(crate::routes::common::database_error)?;
+    // A password reset terminates every refresh-token family of the user as well as the access
+    // sessions cut off by `sessions_invalid_before`.
+    sqlx::query(
+        "UPDATE refresh_token_families SET revoked = TRUE, updated_at = $2
+          WHERE user_id = $1 AND revoked = FALSE",
+    )
+    .bind(user.id)
+    .bind(now.naive_utc())
+    .execute(&mut *connection)
+    .await
+    .map_err(crate::routes::common::database_error)?;
     // The notice is best effort; a failure must not undo the reset.
     let _ = queue_password_changed_notice(&mut connection, pool, &user, channel, now).await;
     Ok(user.id)
@@ -2817,14 +2828,29 @@ fn sign_channel_session(
     user: &AuthUser,
     mfa_completed: bool,
     channel: Channel,
+    family_id: Option<Uuid>,
 ) -> Result<String, ApiError> {
     let mut claims = SessionClaims::new(user.id.to_string(), user.role.clone())
         .with_authorities(authorities_from_map(&user.authorities_map))
         .with_app_scope_ids(app_scope_ids_from_value(user.app_scope_ids.as_ref()))
-        .with_mfa(mfa_completed);
+        .with_mfa(mfa_completed)
+        .with_user_flags(user.mfa_required, user.is_maker, user.is_checker);
     if let Some(merchant_id) = user.merchant_id {
         claims = claims.with_merchant(merchant_id.to_string());
     }
+    if let Some(family_id) = family_id {
+        claims = claims.with_family_id(family_id.to_string());
+    }
+    // Millisecond issue time: keep a newly minted session after a same-second security cutoff
+    // (the session was created after the cutoff by construction).
+    let now_ms = Utc::now().timestamp_millis();
+    let cutoff_ms = user
+        .sessions_invalid_before
+        .map(|cutoff| cutoff.timestamp_millis());
+    claims.issued_at_ms = Some(match cutoff_ms {
+        Some(cutoff) if now_ms <= cutoff => cutoff.saturating_add(1),
+        _ => now_ms,
+    });
     let claims = claims
         .with_channel(channel)
         .map_err(|_| ApiError::server_error())?;
@@ -2835,15 +2861,16 @@ fn sign_channel_session(
         .map_err(|_| ApiError::server_error())
 }
 
-/// `buildSession` for the merchant channel.
-pub(crate) fn build_merchant_session(
+/// Merchant session bound to its refresh-token family (`fam` claim) so logout revokes it.
+pub(crate) fn build_merchant_session_for_family(
     state: &AppState,
     user: &AuthUser,
     mfa_completed: bool,
+    family_id: Option<Uuid>,
 ) -> Result<Value, ApiError> {
     let authorities = authorities_from_map(&user.authorities_map);
     let app_scope_ids = app_scope_ids_from_value(user.app_scope_ids.as_ref());
-    let token = sign_channel_session(state, user, mfa_completed, Channel::Merchant)?;
+    let token = sign_channel_session(state, user, mfa_completed, Channel::Merchant, family_id)?;
     Ok(json!({
         "token": token,
         "expiresInSeconds": SESSION_TTL_SECONDS,
@@ -3024,14 +3051,15 @@ pub(crate) fn admin_user_info(user: &AuthUser, authorities: &[String]) -> Value 
     })
 }
 
-/// `signSession(... , "admin")` plus the handler's response body.
-pub(crate) fn build_admin_session(
+/// Admin session bound to its refresh-token family (`fam` claim).
+pub(crate) fn build_admin_session_for_family(
     state: &AppState,
     user: &AuthUser,
     mfa_completed: bool,
+    family_id: Option<Uuid>,
 ) -> Result<Value, ApiError> {
     let authorities = authorities_from_map(&user.authorities_map);
-    let token = sign_channel_session(state, user, mfa_completed, Channel::Admin)?;
+    let token = sign_channel_session(state, user, mfa_completed, Channel::Admin, family_id)?;
     Ok(json!({
         "token": token,
         "expiresInSeconds": SESSION_TTL_SECONDS,
@@ -3052,65 +3080,67 @@ pub(crate) async fn issue_merchant_session(
     mfa_completed: bool,
 ) -> Result<Value, ApiError> {
     state.auth.initialize_session_signing().await?;
-    let session = build_merchant_session(state, user, mfa_completed)?;
-    attach_refresh_token(state, user, session, mfa_completed).await
+    issue_session_with_family(state, user, mfa_completed, Channel::Merchant).await
 }
 
 /// Staff counterpart of [`issue_merchant_session`].
-///
-/// The admin login handler currently calls [`build_admin_session`] directly; changing those two
-/// call sites (`admin_writes/users.rs`) to this helper is the only step needed for the admin login
-/// response to return a refresh token. Until then the admin portal bootstraps a family through
-/// `POST /internal/admin/auth/refresh` with its session bearer token.
 pub(crate) async fn issue_admin_session(
     state: &AppState,
     user: &AuthUser,
     mfa_completed: bool,
 ) -> Result<Value, ApiError> {
     state.auth.initialize_session_signing().await?;
-    let session = build_admin_session(state, user, mfa_completed)?;
-    attach_refresh_token(state, user, session, mfa_completed).await
+    issue_session_with_family(state, user, mfa_completed, Channel::Admin).await
 }
 
-/// Start a refresh-token family and append its opaque token to a session response.
-///
-/// Only the SHA-256 digest is stored (`refresh_token_families.active_token_id`), so a database
-/// reader never holds a usable refresh credential. `device_hash` stays `NULL` because the session
-/// JWT does not carry a device fingerprint yet; [`pg_domain_auth::RefreshFamilyState`] enforces the
-/// binding as soon as one is recorded.
-pub(crate) async fn attach_refresh_token(
+/// Create the refresh family first so its id can be bound into the session (`fam` claim) before
+/// signing; only the SHA-256 digest of the opaque refresh token is stored.
+async fn issue_session_with_family(
     state: &AppState,
     user: &AuthUser,
-    mut session: Value,
     mfa_completed: bool,
+    channel: Channel,
 ) -> Result<Value, ApiError> {
-    if !state.auth.refresh_tokens_enabled() {
-        return Ok(session);
+    let refresh = if state.auth.refresh_tokens_enabled() {
+        let family_id = pg_types::new_v7();
+        let token = pg_domain_auth::generate_refresh_token(&family_id.to_string());
+        Some((family_id, token))
+    } else {
+        None
+    };
+    let family_id = refresh.as_ref().map(|(id, _)| *id);
+    let mut session = match channel {
+        Channel::Merchant => {
+            build_merchant_session_for_family(state, user, mfa_completed, family_id)?
+        }
+        _ => build_admin_session_for_family(state, user, mfa_completed, family_id)?,
+    };
+    if let Some((family_id, token)) = refresh {
+        let ttl = state.auth.refresh_ttl_seconds();
+        let now = Utc::now();
+        let token_hash = pg_domain_auth::hash_refresh_token(&token);
+        sqlx::query(
+            "INSERT INTO refresh_token_families
+               (id, user_id, active_token_id, retired_token_ids, device_hash, revoked,
+                expires_at, created_at, updated_at, mfa_completed)
+             VALUES ($1, $2, $3, '[]'::jsonb, NULL, FALSE, $4, $5, $5, $6)",
+        )
+        .bind(family_id)
+        .bind(user.id)
+        .bind(token_hash)
+        .bind((now + Duration::seconds(ttl)).naive_utc())
+        .bind(now.naive_utc())
+        .bind(mfa_completed)
+        .execute(&state.pools.main)
+        .await
+        .map_err(crate::routes::common::database_error)?;
+        if let Value::Object(map) = &mut session {
+            map.insert("refreshToken".to_owned(), Value::String(token));
+            map.insert("refreshTokenExpiresInSeconds".to_owned(), json!(ttl));
+        }
     }
-    let ttl = state.auth.refresh_ttl_seconds();
-    let now = Utc::now();
-    let family_id = pg_types::new_v7();
-    let token = pg_domain_auth::generate_refresh_token(&family_id.to_string());
-    let token_hash = pg_domain_auth::hash_refresh_token(&token);
-    sqlx::query(
-        "INSERT INTO refresh_token_families
-           (id, user_id, active_token_id, retired_token_ids, device_hash, revoked,
-            expires_at, created_at, updated_at, mfa_completed)
-         VALUES ($1, $2, $3, '[]'::jsonb, NULL, FALSE, $4, $5, $5, $6)",
-    )
-    .bind(family_id)
-    .bind(user.id)
-    .bind(token_hash)
-    .bind((now + Duration::seconds(ttl)).naive_utc())
-    .bind(now.naive_utc())
-    .bind(mfa_completed)
-    .execute(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    if let Value::Object(map) = &mut session {
-        map.insert("refreshToken".to_owned(), Value::String(token));
-        map.insert("refreshTokenExpiresInSeconds".to_owned(), json!(ttl));
-    }
+    // Publish the authoritative auth context for the Sandbox mirror (best effort).
+    state.auth.publish_user_context(user.id, Utc::now()).await;
     Ok(session)
 }
 
@@ -4468,6 +4498,7 @@ async fn password_reset(state: &AppState, body: Option<Value>) -> Result<Value, 
         Utc::now(),
     )
     .await?;
+    state.auth.publish_user_context(user_id, Utc::now()).await;
     let actor = actor_for_user(user_id, "MERCHANT_ADMIN", None);
     audit_standalone(
         state,
@@ -4672,7 +4703,15 @@ fn logout_handler<'a>(
                 ),
             );
         };
-        match crate::auth::revoke_principal_session(&state.auth, principal, Utc::now()).await {
+        let token = crate::auth::bearer_token(request.headers());
+        match crate::auth::revoke_principal_session_with_token(
+            &state.auth,
+            principal,
+            token.as_deref(),
+            Utc::now(),
+        )
+        .await
+        {
             Ok(()) => json_response(ntex::http::StatusCode::OK, &json!({ "revoked": true })),
             Err(error) => http::error_response(request, error),
         }

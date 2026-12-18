@@ -68,15 +68,15 @@ A path outside the mounted inventory returns the Express-compatible HTML 404 pag
 
 `routes::mounted_routes()` declares every route once with a `Policy` (method, path, channel, authentication, authorities, merchant-scope rule, body rule, origin). `core-rs routes export` writes `bins/core-rs/routes-policy.json`; `core-rs routes check` is the CI gate and fails on an unknown route, a missing mounted route, a duplicate or an empty origin.
 
-At verification time the registry mounts **653 routes**:
+At verification time the registry mounts **672 routes**:
 
 | Channel | Routes | Caller identity |
 | :--- | ---: | :--- |
-| `admin` | 437 | client certificate CN `admin-back` |
+| `admin` | 456 | client certificate CN `admin-back` |
 | `merchant` | 126 | client certificate CN `merchant-back` |
 | `sandbox` | 67 | `merchant-back` or `admin-back` (parallel Sandbox plane) |
-| `checkout` | 21 | client certificate CN `checkout-back` |
-| `internal` | 2 | `GET /health` and `GET /internal/auth/jwks.json` |
+| `checkout` | 20 | client certificate CN `checkout-back` |
+| `internal` | 3 | `GET /health`, `GET /internal/auth/jwks.json` and `POST /internal/auth/introspect` (mTLS CN allow-list) |
 
 The CN table (`pg_mtls::allowed_channel_cns`) matches whole path segments. `/internal/sandbox` accepts both edge identities; any unknown `/internal/*` path fails closed with an empty allow-list. `/health` accepts any valid client certificate but has no CN check. The CN strings keep the historical `*-back` names for certificate compatibility; the Rust binaries are `admin-edge`, `merchant-edge` and `checkout-edge`.
 
@@ -278,7 +278,7 @@ An optional readiness listener (`PGCTL_READINESS_PORT`) answers the release iden
 ### Implemented
 
 - ntex/Tokio server with the request pipeline, route registry and Express-compatible 404.
-- 653 mounted routes with a policy for each and a CI parity gate.
+- 672 mounted routes with a policy for each and a CI parity gate (schema 53, 82 migrations).
 - mTLS 1.3, CN channel binding, CRL-aware reloadable material.
 - Boot-time schema window [N−1, N] and execution-plane fence.
 - Session (HS256/Ed25519 v2), API token v1/v2, revocation, MFA and authority checks.
@@ -316,7 +316,7 @@ An optional readiness listener (`PGCTL_READINESS_PORT`) answers the release iden
 - `backend-rs/bins/core-rs/tests/migrate_pg.rs` covers the migrator the boot gate depends on.
 - The full workspace gate is `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace`, `cargo test --workspace --doc`, `core-rs migrate lint`, `core-rs routes check`, `sha256sum -c tests/golden-vectors/MANIFEST.sha256`.
 
-Verified 2026-12-02: 653 routes, 59 migrations, 5,301 tests passed / 3 skipped / 0 failed.
+Verified 2026-12-02: 653 routes, 59 migrations, 5,301 tests passed / 3 skipped / 0 failed. 2026-12-17 audit closure: 672 routes, schema 53 / 82 migrations, integrated fresh-PG18 + Redis workspace suite green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored), `migrate lint` 82/0, schema gates 544/0/0.
 
 ## 9. Source references
 
@@ -351,7 +351,7 @@ Verified 2026-12-02: 653 routes, 59 migrations, 5,301 tests passed / 3 skipped /
 
 This part maps the Rust core's internal HTTP surface: the channel namespaces, the route families, authentication and authority behaviour, the shared list/export/summary contract, the maker-checker subjects and execution, and the checkout/inbound paths. The generated `appendices/api-route-matrix.md` is the authoritative one-row-per-route inventory.
 
-At verification time `core-rs routes check` reports **653 mounted routes**. The registry is declared once in `routes::mounted_routes()` (modules under `bins/core-rs/src/routes/**`) and exported to `bins/core-rs/routes-policy.json`; a route cannot exist without a policy, and a policy cannot name a route the binary does not mount.
+At verification time `core-rs routes check` reports **672 mounted routes** (schema 53). The registry is declared once in `routes::mounted_routes()` (modules under `bins/core-rs/src/routes/**`) and exported to `bins/core-rs/routes-policy.json`; a route cannot exist without a policy, and a policy cannot name a route the binary does not mount. The 2026-12-17 audit campaign added `GET /internal/admin/provider-policy` and `POST /internal/auth/introspect` (plus per-plane/object-storage route scoping and route-policy entries for the new provider-identity enumeration), taking the inventory from 653 to 672.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
@@ -371,13 +371,13 @@ The design expects a stable error envelope, validation at the edge and in core, 
 
 | Channel | Prefix | Edge identity | Route count | Bearer behaviour |
 | :--- | :--- | :--- | ---: | :--- |
-| Admin | `/internal/admin` | `admin-back` | 437 | session after the auth routes; 434 routes declare explicit authorities |
+| Admin | `/internal/admin` | `admin-back` | 456 | session after the auth routes; 434 routes declare explicit authorities |
 | Merchant | `/internal/merchant` | `merchant-back` | 126 | session, except the public auth routes and the 14 `session_or_api_token` external routes |
 | Sandbox | `/internal/sandbox` | `merchant-back` or `admin-back` | 67 | session; the handler scopes the merchant from the principal |
-| Checkout | `/internal/checkout` | `checkout-back` | 21 | no bearer; link key/attempt token capability |
-| Internal | `/health`, `/internal/auth/jwks.json` | any valid certificate / none | 2 | none |
+| Checkout | `/internal/checkout` | `checkout-back` | 20 | no bearer; link key/attempt token capability |
+| Internal | `/health`, `/internal/auth/jwks.json`, `/internal/auth/introspect` | any valid certificate / none | 3 | `/health` none; introspect/JWKS mTLS CN allow-list |
 
-Only 50 routes have `authn: none` (health, channel health, admin/merchant auth entry points, JWKS and certificate verification). 589 are session-only and 14 accept a session or an API token. 106 routes require a merchant binding (`merchantScope: required`).
+Only 52 routes have `authn: none` (health, channel health, admin/merchant auth entry points, JWKS, introspection and certificate verification). 606 are session-only and 14 accept a session or an API token; API tokens are rejected on all session-only routes (`403 API_TOKEN_SCOPE_VIOLATION`). 106 routes require a merchant binding (`merchantScope: required`).
 
 The checkout edge maps `/api/v1/pay/* → /internal/checkout/pay/*`, `/api/v1/return/* → /internal/checkout/return/*` and `/api/v1/inbound/* → /internal/checkout/inbound/*`. The merchant edge maps `/api/v1/merchant/*` to the merchant channel and `/api/v1/external/*` to `/internal/merchant/external/*`; the admin edge maps `/api/v1/admin/*` to `/internal/admin/*`. Edge-specific behaviour belongs to `02-edge-services/**`.
 
@@ -524,15 +524,13 @@ The Evolution Phase adds route families that are part of the surface, not side t
 - `GET /internal/auth/jwks.json`, `POST /internal/{admin,merchant}/auth/refresh` — Ed25519 JWKS and refresh rotation.
 - `GET /internal/merchant/reports/bundles/:bundleId/assets/:assetKey/signed-url` — HMAC-signed, expiring report asset URLs.
 
-### 3.6 Provider identity and plane policy (schema 51, 2026-12-17)
+### 3.6 Provider identity, plane policy and auth introspection (schema 51–53, 2026-12-17)
 
-- `POST /internal/admin/gateways` accepts explicit `providerFamily` (defaults to `code`), `providerSource` (`EMULATED_FAKE_RAILS`/`OFFICIAL_PROVIDER`), `providerEnvironment` (`EMULATOR`/`SANDBOX`/`PRODUCTION`), `provenance`, `contractVersion`, `contractHash`. When source/environment are omitted the plane's legal default is applied (Sandbox: emulated/emulator; Live: official/production); an explicit forbidden class returns `400 PROVIDER_POLICY_VIOLATION` before insert and the DB trigger refuses it again. Classification is immutable: updates cannot change source/environment/family.
-- `GET /internal/admin/gateways`, gateway detail, credential list/detail, routes/route-health and attempts include the explicit provider fields (`providerSource`, `providerEnvironment`, plus family/provenance/contract fields on gateways and route/attempt snapshots) and accept equality filters for provider source/environment. `PUT` environment/auth and credential-set creation reject rows whose `env` differs from the core execution plane (`PROVIDER_ENVIRONMENT_MISMATCH`, `CREDENTIAL_ENV_MISMATCH`).
-- `confirmation_channels.execution_plane` is exposed/validated; inbound processing rejects a channel bound to another plane (`INBOUND_PLANE_MISMATCH`).
-- Checkout `GET /internal/checkout/pay/:linkKey` (and its edge/public projection) adds `executionPlane`, `provider` (`{providerSource, providerEnvironment}` of the selected visible route or null), `testMode` (true on Sandbox) and `sandboxInspectorEnabled`; visible rails include `providerSource`/`providerEnvironment`. The Sandbox inspector payload is only produced when the capability is true.
-- `GET /internal/sandbox/merchant/fake-rails/accounts/summary` is a server-side aggregate used by the merchant Studio (no client page-walking loop).
-- The Sandbox/admin and merchant Live Mirror edges resolve mirrored paths through their normal route tables and forward with an explicit Sandbox plane; they no longer raw-forward arbitrary bodies to `/internal/*`.
-- Seed commands: `seed base` (no blueprints), `seed sandbox-providers` (Sandbox DB only; alias `seed fake-rails`) provisions blueprints and binds only emulated gateways to Fake Rails.
+- `GET /internal/admin/provider-policy` returns the deployment/plane policy context: deployment environment, execution plane, testing-server/attestation state and `allowedProviderClasses` derived from `pg-provider-policy` (no secrets). `POST /internal/auth/introspect` is an mTLS-only Live endpoint (CN allow-list) that verifies a presented session/token and returns the authoritative user/merchant/plane/MFA/maker-checker/authority context for Sandbox mirroring; `/internal/auth/jwks.json` is also mTLS-gated.
+- Gateway/provider fields: `POST /internal/admin/gateways` accepts explicit `providerFamily` (defaults to `code`), `providerSource`, `providerEnvironment`, `provenance`, `contractVersion`, `contractHash`; omitted class defaults to the plane's legal pair (Sandbox emulated/emulator; Live official/production). Forbidden/illegal pairs return `400 PROVIDER_POLICY_VIOLATION` before insert and again at the DB trigger; classification is immutable (a change requires a new integration). `GET /internal/admin/gateways`, credentials, routes/route-health and attempts expose provider fields and accept equality filters. `PUT` env/auth and credential create reject a plane mismatch (`PROVIDER_ENVIRONMENT_MISMATCH`, `CREDENTIAL_ENV_MISMATCH`).
+- Checkout `GET /internal/checkout/pay/:linkKey` adds `executionPlane`, `provider` (selected route's source/environment or null), `testMode` and `sandboxInspectorEnabled`, with per-rail `providerSource`/`providerEnvironment`. Inbound processing validates the channel's `execution_plane`, correlates the reference within the channel gateway/version/route/provider snapshot, checks the attempt's pinned credential set belongs to the channel gateway/environment and evaluates IPv4/IPv6 allowlists.
+- Sandbox mirror requests (`admin`/`merchant`) resolve through normal route tables/schemas/mappers/authorities and forward on the Sandbox plane; the reconciliation summary/export aliases map to the core routes. `GET /internal/sandbox/merchant/fake-rails/accounts/summary` is a server-side aggregate. Per-route `sandbox:*` authorities separate reads/writes/secrets/global reset; the Sandbox admin vault-maintenance/backup routes are refused (403) and Sandbox reset cleans its plane's storage.
+- Seed commands: `seed base` seeds reference data only (no blueprints/credential sets); `seed sandbox-providers` (alias `seed fake-rails`) runs only against a SANDBOX database and provisions all 20 emulator families with independent vault-sealed credentials. Route inventory is **672** (admin 456, merchant 126, sandbox 67, checkout 20, internal 3; 352 GET, 248 POST, 30 PATCH, 28 PUT, 14 DELETE).
 
 ## 4. Contracts and invariants
 
@@ -553,14 +551,14 @@ The Evolution Phase adds route families that are part of the surface, not side t
 
 | Channel | Routes |
 | :--- | ---: |
-| Admin | 437 |
+| Admin | 456 |
 | Merchant | 126 |
 | Sandbox | 67 |
-| Checkout | 21 |
-| Internal | 2 |
-| **Total** | **653** |
+| Checkout | 20 |
+| Internal | 3 |
+| **Total** | **672** |
 
-Method distribution: 344 GET, 239 POST, 29 PATCH, 28 PUT, 13 DELETE.
+Method distribution: 352 GET, 248 POST, 30 PATCH, 28 PUT, 14 DELETE.
 
 ### 5.2 Edge mapping
 
@@ -609,27 +607,30 @@ A wrong channel certificate fails at the CN guard (`403 FORBIDDEN_SERVICE_IDENTI
 
 ### Implemented
 
-- 653 mounted routes with policy export/check and inventory parity.
-- Admin, merchant, sandbox and checkout namespaces with the documented auth model.
-- Session + API token v1/v2, merchant/application scoping, MFA re-check.
+- 672 mounted routes with policy export/check and inventory parity (schema 53, 82 migrations).
+- Admin, merchant, sandbox and checkout namespaces with the documented auth model; provider-policy and introspection endpoints; plane-neutral fail-closed session revocation, refresh-family/idle timeout and API-token rejection on session routes.
+- Session + API token v1/v2, merchant/application scoping, MFA re-check, channel-pinned audiences.
 - Keyset-capable list contract with adoption on the F3 route set.
-- Bounded/audited JSON exports and summaries.
+- Bounded/audited JSON exports and summaries with consolidated SQL summaries.
 - 27 executable approval subjects with domain checkers and atomic execution.
-- Evolution config/worker/flag/policy/sandbox-sync/event/OpenAPI routes.
-- Full checkout lifecycle including capture/settlement-fetch and the Sandbox inspector.
+- Evolution config/worker/flag/policy/sandbox-sync/event/OpenAPI routes; semantic sandbox sync rejects immutable `gateways` rather than materialising them.
+- Full checkout lifecycle including capture/settlement-fetch and the provider-aware server-gated Sandbox inspector.
+- 20-family Sandbox provider seed with independent vault-sealed credentials; per-plane object-storage route scoping and Sandbox vault-maintenance refusal.
 
 ### Partial
 
 - **Pagination adoption.** Keyset exists but the long tail of admin lists still uses offset + COUNT.
-- **Rate limiting.** `rateClass` is declared; enforcement lives in the edges.
+- **Rate limiting.** `rateClass` is declared; enforcement lives in the edges and is per-process.
 - **Report PDF.** Only the client Paged.js print path is supported; server PDF is a `501`.
 - **Direct-vs-approval creation.** Commission/velocity create supports both paths; only the approval path is four-eyes.
+- **Provider/edge residuals.** Official-provider sandbox/emulated Live external certification is `BLOCKED_EXTERNAL`; no live multi-host deploy or automated live-stack browser journey is recorded. Inbound async v2 is gated by the evaluated `async_inbound_v2` feature flag (the header cannot override it); Fake Rails `CREDENTIAL.*` profile refs and timestamp-selector headers are normalized during inbound verification; `crypto_profiles.tolerance_seconds` is persisted in schema 53; Sandbox clearing imports share the reconciliation worker path and Sandbox refunds use the provider flow transactionally.
 
 ### Missing / deferred
 
 - A `/api/public` namespace.
 - A server-side XLSX stream from the list/export routes (the portals export client-side).
 - Full keyset coverage for every admin list.
+- Per-session CSRF binding and shared edge rate-limit buckets.
 
 ### Known risks
 
@@ -645,7 +646,7 @@ A wrong channel certificate fails at the CN guard (`403 FORBIDDEN_SERVICE_IDENTI
 - `crates/pg-gov-exec/tests/cashout_netting_live.rs` — cash-out approval/execution against live PostgreSQL.
 - `routes check` (663) and `cargo nextest run --workspace` are the gates.
 
-Verified 2026-12-02: 653 routes; schema 48; 5,301 tests passed / 3 skipped / 0 failed.
+Verified 2026-12-02: schema 48; 5,301 tests passed / 3 skipped / 0 failed. 2026-12-17 campaign closure: `routes check` 672, schema/check-sql-objects 544, migration lint 82/0 failing; targeted core/edge/provider/flow tests pass, and the integrated fresh-PG18 + Redis `cargo test --workspace --no-fail-fast -- --test-threads=1` is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored; see `project-design/TRACKER.md`).
 
 ## 9. Source references
 
@@ -676,6 +677,7 @@ Verified 2026-12-02: 653 routes; schema 48; 5,301 tests passed / 3 skipped / 0 f
 - 2026-12-13 — v3opt 02: the `api_token_double_check_happy_path_and_failures` shell test now polls `access_tokens.last_used_at` for up to one second instead of racing the authenticator's spawned touch; the assertion and the negative cases are unchanged.
 - 2026-11-03: Initial canonical core API part written against the TypeScript tree.
 - 2026-12-10: Audited and exported the 10 `/internal/admin/roles/**` and `/internal/admin/authorities/:key/holders` routes (`routes-policy.json` 663 routes), added `roleId` list filtering on `GET /internal/admin/users`, added `hasAuthority` filtering and full archive/delete diff metadata on access roles, and added `ACCESS_ROLE` / RBAC user context to approvals.
+- 2026-12-17 (audit remediation): 672 routes (added `/internal/admin/provider-policy`, `/internal/auth/introspect` and per-plane/sandbox/provider-identity additions), schema 52, provider policy/gateway classification API validation and filters, inbound correlation/credential-binding validation, 20-family Sandbox seed, semantic sandbox sync, fail-closed session/API-token boundaries and Sandbox vault-maintenance 403.
 
 ## Core Engine
 
@@ -831,13 +833,20 @@ HTTP behaviour:
 
 The production compute registry has three operations: `MOAMALAT_LIGHTBOX_PAYLOAD`, `NEOMPAY_QR_PAYLOAD`, `LOCAL_SETTLEMENT_RECONCILE`. A missing operation is `UNKNOWN_COMPUTE_OPERATION`. A `RENDER` returns one of five client actions: `SHOW_OTP_FORM`, `HTTP_REDIRECT`, `RENDER_EMBEDDED`, `SHOW_QR_OR_CODE`, `SHOW_PUSH_OR_TRANSFER`.
 
+### 3.6a Audit remediation: egress policy, status contracts, inbound binding (2026-12-17)
+
+- **Egress policy.** `pg-flow-engine/src/policy.rs` resolves every outbound step's destination through `pg_provider_policy::evaluate_outbound_target` using the attempt's pinned provider snapshot and execution plane. The previous Fake Rails URL-substring/host heuristics and injected `x-pg-environment`/credential headers were removed. A missing/unknown attempt provider identity (`None`) fails closed on the Sandbox/Live policy path rather than falling back to legacy behavior; emulated providers are pinned to the scoped Fake Rails allowlist, official sandbox providers to normal HTTPS/public egress, and every outbound credential/path is host-pinned.
+- **Inbound correlation.** `checkout/inbound_writes.rs` resolves callbacks only inside the channel's gateway/pinned version/route/provider-classification binding, verifies the attempt's provider snapshot matches the gateway (when both exist), checks the attempt's pinned credential set belongs to the channel gateway/environment, resolves references against `reference`/`provider_reference`/`network_reference`/`gateway_reference` newest-first, and rejects unknown or ambiguous correlation. Channel allowlists evaluate both IPv4 and IPv6 client addresses.
+- **Gateway response contracts.** Canonical provider status mapping now reads provider-specific fields (Moamalat `ActionCode 09` is `VERIFYING`, not terminal failure); an unmatched 2xx on a `MOVES_MONEY` step with no mapping becomes `UNKNOWN`; a required output/path whose resolved value is null is rejected (not treated as present); refund requests include the pinned amount, adjustment/state-derived idempotency key and `adjustmentId`; `pg-guard` resolver parity tests pin the visible-route/provider policy decisions.
+- **Spec importer and simulator.** The admin AI importer and `pg-spec-importer` require explicit provider source/environment classification (or apply the legal plane context before materialisation), enforce plane filtering and classification immutability, map policy rejections to stable 400 error envelopes, and update golden fixture transcripts/vectors. The offline flow simulator reports `AWAITING_CUSTOMER` for INITIATE and uses the mock gateway (documented as offline).
+
 ### 3.7 Outbound auth, egress and SSRF
 
 `ApiConsumerAuth` has ten methods: `NONE`, `API_KEY` (header/query/body), `PERMANENT_TOKEN`, `TOKEN_ENDPOINT`, `REFRESH_TOKEN`, `USERNAME_PASSWORD`, `BASIC`, `REQUEST_SIGNATURE` (HMAC-SHA256/512), `OAUTH2_CLIENT_CREDENTIALS`, `MUTUAL_TLS`.
 
 The PostgreSQL egress adapter resolves the pinned `gateway_auth`/`gateway_environments` row. `gateway_auth.env` is `TEXT`, so it compares as `a.env = $2::text`; `gateway_environments.env` is the `GatewayEnvironmentType` enum, so it must be cast with `e.env = $2::text::"GatewayEnvironmentType"`. Casting the auth side to the enum made every live inquiry fail with `operator does not exist: text = "GatewayEnvironmentType"` (found on the 102.203.203.96 test deployment and fixed 2026-12-03).
 
-A Fake Rails target gets a narrow, explicit relaxation: the executor treats a host as Fake Rails only when it appears in both the gateway version's host list (when one exists; `allowed_hosts: None` defers to the egress adapter) and the resolved `fake_rails_hosts` set (`ALLOW_FAKE_RAILS_HOSTS` + `FAKE_RAILS_ALLOWED_HOSTS`). Only that scoped target may use plain HTTP (`FAKE_RAILS_ALLOW_INSECURE_HTTP`) and a private address; every other host keeps the full HTTPS/public-address/allowlist policy. A test deployment whose gateway version has no host list previously misclassified its HTTP Fake Rails host as a live endpoint and refused every initiate/confirm with `INSECURE_URL_BLOCKED` (fixed 2026-12-06).
+A Fake Rails target is resolved through `pg-provider-policy` and the attempt's provider snapshot (not URL/host guesses). Only an integration classified `EMULATED_FAKE_RAILS`/`EMULATOR` uses the scoped Fake Rails relaxation (`ALLOW_FAKE_RAILS_HOSTS`, exact host in both `FAKE_RAILS_ALLOWED_HOSTS` and the version's `allowed_hosts`), which is the only case allowed plain HTTP (`FAKE_RAILS_ALLOW_INSECURE_HTTP`) and a private address. `OFFICIAL_PROVIDER`/`SANDBOX` integrations use normal HTTPS/public egress and target Fake Rails is rejected (`PROVIDER_POLICY_VIOLATION`); official production providers are forbidden on Sandbox. The executor compares `gateway_auth.env` as `TEXT` (`a.env = $2::text`) and the environment enum with an explicit enum cast (`e.env = $2::text::"GatewayEnvironmentType"`); a wrong cast previously made every live inquiry fail with `operator does not exist: text = "GatewayEnvironmentType"` (fixed 2026-12-03).
 
 `pg-egress` enforces one validated destination per call:
 
@@ -890,8 +899,8 @@ Routes are ranked by `EFFECTIVE_COST` (default; effective cost then priority), `
 `pg-spec-importer` implements four verification layers:
 
 1. **Schema/version:** `IntegrationSpec` decoder for spec `1.0` and `1.1` (spec 1.1 adds `trusted_success_statuses`, `client_action_mapping`, `ack_mode`), with diagnostics that keep the path/code/message an external AI can fix.
-2. **Semantic/security guard:** closed vocabularies, URL templates, credential references, unsafe combinations, mobile/inquiry requirements, channel verification strength and PAN handling.
-3. **Offline simulation:** the real step executor runs the spec's `test_vectors` against synthetic secrets and an in-memory transport; no gateway is contacted.
+2. **Semantic/security guard:** closed vocabularies, URL templates, credential references, unsafe combinations, mobile/inquiry requirements, channel verification strength and PAN handling; explicit provider classification is required and filtered by execution plane (incompatible rows fail with stable 400 policy codes rather than 500s).
+3. **Offline simulation:** the real step executor runs the spec's `test_vectors` against synthetic secrets and an in-memory transport; no gateway is contacted. INITIATE maps to `AWAITING_CUSTOMER`; run-suite remains offline.
 4. **Collision check:** gateway/rail code and version count.
 
 `build_repair_prompt` turns the diagnostics into an AI repair prompt; `build_transcript_kit` emits the Markdown/schema kit with the closed vocabularies. `materialize_spec` re-runs verification in core (double-check rule) and in one transaction creates/reuses the gateway, a `DRAFT` `GatewayVersion` with a SHA-256 snapshot, environments, auth, settings, crypto profiles, rails/fields, flows/steps/parameters/outputs, status rules, error maps, confirmation channels, a route and an optional credential set. It encrypts supplied secrets and never marks the version live.
@@ -1004,20 +1013,22 @@ An attempt uses its pinned version, route, credential set and commission profile
 - Single-transaction finalize seam, slot commit/SUSPENSE and AML-held escrow.
 - Trusted-success facts, retryable OTP, conflicting signals, UNKNOWN resolution and inquiry.
 - Six step types, all parameter places/sources/output stores, idempotency and crypto signatures.
-- Ten auth methods, token refresh, SSRF/DNS pinning, redirect/size/XML limits.
+- Ten auth methods, token refresh, SSRF/DNS pinning, redirect/size/XML limits, egress policy evaluation through `pg-provider-policy` with fail-closed attempt provider identity.
 - 39 transforms and 3 compute operations with monetary-store validation.
 - Vault v1/v2, canonicalisation/signing and redaction.
 - Full visible-rails formula, all three routing strategies, daily caps, maintenance windows and canary health.
-- Four-layer spec importer, transcript/repair prompt, DRAFT materialisation.
+- Four-layer spec importer with explicit provider classification/plane filtering, transcript/repair prompt, DRAFT materialisation and offline simulator.
 - Twelve go-live gates, credential checks and the 15-scenario mock.
-- Sandbox-plane provider policy: emulated Fake Rails pinning, official-provider sandbox HTTPS path, and rejection of production/Fake Rails mismatches.
+- Sandbox-plane provider policy: emulated Fake Rails pinning through `evaluate_outbound_target`, official-provider sandbox HTTPS path, fail-closed identity and rejection of production/Fake Rails mismatches; inbound correlation/credential-binding and IPv4/IPv6 allowlists; canonical gateway status interpretation and required-output null rejection.
 
 ### Partial
 
-- **Native adapters.** The mock adapter and types exist; production does not register one.
+- **Native adapters.** The mock adapter and types exist; production does not register one; simulator/run-suite are offline.
 - **Credential probe.** A base-URL/auth-recipe probe when the version has no `CREDENTIAL_CHECK` flow proves connectivity/auth, not payment capability.
 - **Refund totality.** The engine prices one refund; the governance finalizer closes cumulative partial refunds.
 - **Environment fact.** A sync flow must explicitly map `environment`.
+- **Tolerance persistence.** `crypto_profiles.tolerance_seconds` is persisted on the profile (migration 82, schema 53, default 300 s, range 0–86400) and returned/forwarded through the admin API/wizard contract.
+- **External certification.** Official-provider sandbox and attested testing-server Live E2E are BLOCKED_EXTERNAL (no external credentials/hosts); controlled fixtures and HTTP/config policy tests pass.
 
 ### Missing / deferred
 
@@ -1033,15 +1044,18 @@ An attempt uses its pinned version, route, credential set and commission profile
 
 ## 8. Verification and tests
 
+- `crates/pg-flow-engine/tests/egress_policy.rs` (11) / `gateway_contract.rs` (12) — provider policy matrix, destination evaluation and gateway status/contract cases.
+- `crates/pg-guard/tests/resolver_parity.rs` — visible-route/resolver policy parity against PostgreSQL.
 - `crates/pg-flow-engine/tests/rails.rs` — state transitions, gates, finalize, visible routes and engine scenarios.
 - `step_executor.rs` — step types, HTTP/compute/render, retry boundaries, idempotency, assertions, branches.
 - `adapters_egress.rs` / `adapters_db.rs` — egress/auth/SSRF and the PostgreSQL adapters.
 - `golden_transforms.rs` / `transforms.rs` — 39 operations and monetary-store rejection.
-- `spec_materialize.rs` — four layers, repair prompt and atomic DRAFT materialisation.
+- `spec_materialize.rs` — four layers, explicit classification, repair prompt and atomic DRAFT materialisation.
 - `bins/core-rs/tests/evolution_e2e.rs` — capture/settlement/cancel and Evolution surfaces.
+- `bins/core-rs/src/routes/checkout/{service,inbound_writes}.rs` tests — inbound correlation/binding/allowlist and provider identity.
 - `crates/pg-gov-exec/src/gateway.rs` tests pin the twelve gate ids and failure reasons.
 
-Verified 2026-12-02: full workspace suite 5,301 passed / 3 skipped / 0 failed; sandbox payment journeys in the live-shadow harness.
+Verified 2026-12-17 campaign closure: `pg-flow-engine` lib/tests and `pg-guard` (114 lib + resolver_parity), `egress_policy`, `gateway_contract` and core checkout 127 lib tests pass; integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored). Historical baseline 2026-12-02: 5,301 passed / 3 skipped / 0 failed.
 
 ## 9. Source references
 
@@ -1071,6 +1085,7 @@ Verified 2026-12-02: full workspace suite 5,301 passed / 3 skipped / 0 failed; s
 
 - 2026-11-03: Initial canonical core engine part written against the TypeScript tree.
 - 2026-12-17: Provider snapshot-aware Sandbox flow execution: emulated Fake Rails pinning alongside official provider sandbox APIs, explicit environment/source validation, Fake Rails-target refusal and policy error codes.
+- 2026-12-17 (audit remediation): `pg-flow-engine/src/policy.rs` calls `evaluate_outbound_target` for every outbound step (URL/host heuristics and injected x-pg headers removed, fail-closed attempt provider identity); inbound correlation scoped to channel gateway/version/route/provider snapshot + credential-set binding + IPv4/IPv6 allowlists; canonical gateway status (Moamalat ActionCode 09 verifying, unmatched 2xx money step UNKNOWN), required-output/path null rejection, refund amount/adjustmentId/idempotency suffix; spec importer explicit classification/plane filtering/stable 400s and golden updates; simulator INITIATE -> AWAITING_CUSTOMER; `pg-guard` resolver parity. Residuals: external live official-sandbox/attested certification BLOCKED_EXTERNAL; no live multi-host deploy or automated live-stack browser journey recorded.
 - 2026-12-02: Rewritten for the Rust crates: ten phases including capture/settlement-fetch/cancel, compare-and-set transitions, one-transaction finalize seam, pg-egress SSRF/token model, 39 transforms, full visible-rails formula, spec importer v1.0/1.1, twelve gates and sandbox pinning. Resolved the stale "no CAPTURE/CANCEL executor" claims.
 - 2026-12-03: fixed the egress adapter's environment comparison; `gateway_auth.env` is `TEXT` and must not be cast to the `GatewayEnvironmentType` enum, while `gateway_environments.env` must. A live seeded poll inquiry had failed with `operator does not exist: text = "GatewayEnvironmentType"`.
 - 2026-12-06: scoped Fake Rails recognition when a gateway version has no host list (`allowed_hosts: None`), so an HTTP Fake Rails test endpoint is not refused as an insecure live URL. The AML `STRUCTURING` window query's amount-band predicate was also corrected: `QueryBuilder::separated(" OR ")` produced `... >= OR $n OR ...` (a PostgreSQL syntax error on every payment with structuring rules), now one parenthesized band predicate per operand; guard server errors also log SQLSTATE/constraint and the checkout route logs the refusal.
@@ -1083,7 +1098,7 @@ Verified 2026-12-02: full workspace suite 5,301 passed / 3 skipped / 0 failed; s
 
 ## Double-Entry Ledger
 
-> Status: `implemented` · Last verified: 2026-12-02
+> Status: `implemented` · Last verified: 2026-12-17
 
 ## 1. Purpose and scope
 
@@ -1250,6 +1265,10 @@ A shard is a projection of the immutable journal. A repair recomputes the projec
 
 `apply_shard_repair` takes `FOR UPDATE` on the shard (every line insert needs it first), re-plans under the lock, refuses when the plan hash changed (`SHARD_REPAIR_PLAN_CHANGED`), applies the change, appends `gl_shard_repairs`, audits `GL_SHARD_REPAIRED` and annotates the open per-shard case. Timeouts: `lock_timeout 10s`, `statement_timeout 120s`.
 
+### 3.6a Reconciliation ledger posting (2026-12-17)
+
+`core-rs/src/worker_ports/scenario_poster.rs` (`LedgerScenarioPoster`) replaces the no-op scenario poster: background reconciliation (`SETTLEMENT_SWEEP` and `FEE_VARIANCE_TRUE_UP`) posts through `pg_gov_exec::templates::build_ledger_template` and `pg_ledger::post_entry` on the worker's own transaction with `Decimal` amounts rounded half-away-from-zero to `NUMERIC(18,4)`, a posting context carrying gateway/environment/credential set/currency (so `GATEWAY_CLEARING`/`GATEWAY_FEE_ACCRUAL` resolve in the right scope), stable idempotency references (`settlement:<batch>:<gateway>:<env>:<credential>:<currency>`, `fee-variance:<attempt>:<run>`) and atomic journal-line/shard/daily-projection/outbox/system-audit writes. A replay returns the existing entry and writes no second audit/outbox row. Account resolution also fixes `owned_account` global-account matching so global accounts are never constrained by merchant/gateway dimensions.
+
 | | Automatic | Manual single user | Manual approved |
 | :--- | :--- | :--- | :--- |
 | PARITY, intact (RECOMPUTE) | yes, guarded | yes (`finance:write`, reason, preview hash) | yes |
@@ -1372,7 +1391,8 @@ Use `postScenario` for settlement sweeps, fee variance, suspense, AML and adjust
 - O(shards) invariant worker and on-demand verifier.
 - Inline daily-balance projection and rebuild command.
 - Database balanced-entry trigger, append-only guards and runtime roles.
-- Suspense, AML hold/release/void, adjustment, refund, chargeback, cash-out, settlement and fee-variance postings.
+- Suspense, AML hold/release/void, adjustment, refund, chargeback, cash-out, settlement and fee-variance postings; reconciliation sweeps/fee variances use the real transactional `LedgerScenarioPoster`.
+- Global-account (`owned_account`) resolution ignores merchant/gateway dimensions.
 
 ### Partial
 
@@ -1397,10 +1417,11 @@ Use `postScenario` for settlement sweeps, fee variance, suspense, AML and adjust
 - `crates/pg-ledger/tests/live_pg.rs` — posting, idempotency, shards, checkpoints, invariant and repair against PostgreSQL.
 - `crates/pg-flow-engine/tests/rails.rs` — confirmation/finalize/suspense/AML scenarios.
 - `bins/core-rs/tests/admin_ledger.rs` — finance/GL routes, checkpoints and repair endpoints.
-- `crates/pg-workers/tests/{db_workers,remaining_workers}.rs` — checkpoint/invariant/scaler workers and the retention guard.
+- `crates/pg-workers/tests/{db_workers,remaining_workers,worker_remediation}.rs` — checkpoint/invariant/scaler workers, reconciliation scenario poster, retention guard and worker remediation.
 - Golden/exhaustive template tests in `pg-domain-ledger` pin the 18 scenarios and the fee-bearer matrix.
+- `bins/core-rs/tests/worker_remediation.rs` / `pg-workers/tests/worker_remediation.rs` (2026-12-17) cover real settlement/fee-variance posting, idempotency and atomic audit/outbox in the worker transaction against PostgreSQL.
 
-Verified 2026-12-02: schema 48 with `journal_entry_balanced`, payload hash and append-only guards; full workspace suite 5,301 passed / 3 skipped / 0 failed.
+Verified 2026-12-17 campaign closure: `pg-ledger` lib + live DB tests and `worker_remediation` suites pass (including overlapping/revised statement-run and concurrent-worker idempotency tests); final fresh-PG18 + Redis workspace suite results are recorded in `project-design/TRACKER.md`. Historical baseline 2026-12-02: schema 48 with `journal_entry_balanced`, payload hash and append-only guards; full workspace suite 5,301 passed / 3 skipped / 0 failed.
 
 ## 9. Source references
 
@@ -1431,6 +1452,7 @@ Verified 2026-12-02: schema 48 with `journal_entry_balanced`, payload hash and a
 - 2026-11-03 — Initial canonical extraction.
 - 2026-12-02 — Rewritten for the Rust ledger: 18 scenarios, payload-hash idempotency, `journal_entry_balanced` deferred trigger, runtime roles, inline daily balances, per-shard checkpoint/repair workers and archive note. Resolved the stale "no database balance trigger" and "idempotent replay ignores the template" gaps.
 - 2026-12-06 — sharded the inline daily-balance projection by `shard_id` (migration `20261206150000_ledger_projection_shards_and_hot_indexes`) and added the summing `rm_ledger_daily_balances_summary` view. A single hot account no longer serialises every posting on one projection row; the benchmark showed ~63 ms → ~11 ms per projection call.
+- 2026-12-17 (audit remediation) — real transactional `LedgerScenarioPoster` wired for reconciliation settlement sweeps/fee variances (`worker_ports/scenario_poster.rs`), shard/currency posting context, stable idempotent references, atomic journal+outbox+audit; global/owned-account resolver fix. Schema 52 (81 migrations) adds object-storage plane isolation but does not alter ledger tables; residual settlement-worker scope in sandbox clearing import and archive/scale-down remain open.
 
 ## Governance and Compliance
 
@@ -1456,7 +1478,7 @@ The design also specifies the onboarding state machine, KYB controls, the seven-
 
 Authentication resolves a principal (session or API token) in `pg-domain-auth`. A staff session carries a role and a non-empty authority list; `require_authorities` is an OR check and `*` satisfies for staff. The merchant catalogue is closed (`17` authorities plus a v2 token scope catalogue of `7`); unknown strings and `*` are rejected for merchants, implications are applied (`merchant:read`/`merchant:write`, `link:write` → `link:read`/`payment:read`, etc.) and the UI projection is derived, not authoritative. The staff catalogue has 58 canonical keys including the four dedicated Sandbox control authorities (`sandbox:read`, `sandbox:write`, `sandbox:secrets`, `sandbox:global_reset`); Sandbox handlers enforce them per route (Fake Rails account secrets and destructive resets are separated from ordinary reads/writes, with wildcard-only escalation) and the gateway/security system roles receive them in the authority baseline.
 
-`actor_from_request` requires a human user, rejects `SYSTEM_AUTOMATION` as a human actor/checker and marks a checker only with `approval:check`. The admin routes declare authorities per policy; the edge/UI duplicates are advisory.
+`actor_from_request` requires a human user, rejects `SYSTEM_AUTOMATION` as a human actor/checker and marks a checker only with `approval:check`. Checker equality compares UUIDs canonically (upper-case/simple/braced forms are the same checker, malformed values mismatch), staff wildcard `*` satisfies the checker authority check, and the approval action/route requires `approval:write` + `approval:check`; the domain checker role is additionally enforced by the executor. The admin routes declare authorities per policy; the edge/UI duplicates are advisory. Executing `USER`, `MERCHANT` or `ACCESS_ROLE` approvals drops the process MFA-required cache, updates shared auth-context snapshots for the Sandbox mirror, advances `users.sessions_invalid_before`/revokes refresh families (and merchant-status USER/MERCHANT changes invalidate every affected staff/merchant user's sessions and refresh families in the same transaction); suspension/closure/reinstatement never removes the revocation cutoff.
 
 AML reads require `has_confidential_aml_access`: role `COMPLIANCE`/`MLRO`, or `aml:read`/`aml:write`. Reporting submit/acknowledge additionally requires `assert_reporting_authority` (MLRO/COMPLIANCE or the reporting authority list). The approval route also enforces the domain checker role, so `approval:check` alone cannot approve an AML case.
 
@@ -1466,7 +1488,7 @@ AML reads require `has_confidential_aml_access`: role `COMPLIANCE`/`MLRO`, or `a
 
 - `propose` creates `PENDING_REVIEW` (some producers may start from a draft);
 - `approve` requires a pending/approved request, a different checker, a valid base version, an unexpired request and the domain checker role; it executes the subject and sets `APPROVED` or `EXECUTED`;
-- `reject` requires a reason and sets `REJECTED`; a withdrawal sets `WITHDRAWN`; an undecided expired request is closed as `EXPIRED`;
+- `reject` requires a reason and sets `REJECTED`; a withdrawal (maker, or an authorised `approval:write` officer) sets `WITHDRAWN`; an undecided expired request is closed as `EXPIRED`; the withdrawal authority is enforced at core;
 - emergency execution records `EMERGENCY_RATIFICATION`, a deadline and a ratifier; the ratifier does not re-run the execution;
 - `extend-emergency` extends once with a second officer; unratified emergency actions escalate and lapse per D7.
 
@@ -1615,6 +1637,12 @@ AML reads are gated by `has_confidential_aml_access` on every `/admin/aml/*` rou
 
 Provider classification (`provider_source`/`provider_environment`) is immutable on a gateway and enforced by schema-51 triggers and the shared `pg-provider-policy` matrix; creating a forbidden class is rejected at the core API (`400 PROVIDER_POLICY_VIOLATION`) rather than via an approval, and changing classification requires a new integration row. The testing-server designation is a deployment/signed-attestation control (production refused), not an approval subject. Platform setting/provider-policy questions recorded in the deferred/known-gap list remain unchanged.
 
+### 3.x Session invalidation, maker-checker and flow-guard remediation (2026-12-17)
+
+- Merchant suspension/closure/session/role changes and executed `USER`/`ACCESS_ROLE` approvals revoke refresh token families and advance `sessions_invalid_before` inside the same governance transaction; refresh-token rotation binds an optional device hash (mismatch revokes the family), replay of a rotated token revokes all the user's refresh families and cuts off older access tokens, and `logout all sessions`/password reset revoke older families while preserving the replacement session.
+- The route resolver used by `pg-guard`/`pg-gov-exec` is shared (credential policy/owner binding, route health/canary, commission hierarchy with effective windows and currency), with parity tests against the core checkout resolver. Effective-dated settings readers now filter on `effective_from`/`effective_to` in worker and governance paths.
+- Approval subject context, one-open-per-record (`approval_requests_one_open_subject_idx`), canonical UUID checker comparison and wildcard checker authority are enforced with tests; `SYSTEM_AUTOMATION` remains unable to check.
+
 ## 4. Contracts and invariants
 
 1. Maker and checker are different users; the database enforces this on insert/update and the application re-checks.
@@ -1683,9 +1711,11 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 - Onboarding, KYB lifecycle/scanning and the four-eyes decision.
 - Screening, AML rules, daily monitoring, case resolution and hold escrow.
 - Dispute intake, chargeback/fee corrections and cash-out safeguards.
-- Format-aware reporting with XML/XLSX/DOCX outputs, schema promotions and a filing gate.
+- Format-aware reporting with XML/XLSX/DOCX outputs, schema promotions and a filing gate; strict regulatory/AML parsing.
 - Incidents, operator cases, inquiry schedules and source-cleared resolution.
 - Confidential AML access and tipping-off guards.
+- Canonical UUID maker-checker comparison, wildcard staff authority, explicit withdraw authority and immediate session/refresh-family cut-off on user/merchant/role approval execution.
+- Shared route-resolver parity in `pg-guard`/`pg-gov-exec` and effective-dated settings reads.
 
 ### Partial
 
@@ -1713,7 +1743,9 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 - `pg-guard` golden screening tests — Arabic normalisation, match classification, suppressions.
 - `pg-workers` tests — AML monitoring, KYB scan/expiry, regulatory drafts, deadline/expiry housekeeping.
 - `bins/core-rs/tests/evolution_e2e.rs` — worker/flag/config/setting/cash-out approvals end to end.
-- Full workspace gate: 5,301 passed / 3 skipped / 0 failed (2026-12-02).
+- `crates/pg-workers/tests/{worker_remediation,db_workers}.rs` and `bins/core-rs/tests/worker_remediation.rs` — strict statement/MT940/CAMT.053, reconciliation/chargeback/settlement follow-ups and effective-dated settings against PostgreSQL.
+- `crates/pg-guard/tests/resolver_parity.rs` — route-resolver parity with core checkout.
+- Campaign verification (2026-12-17 closure): `pg-gov-exec` and `pg-guard` tests pass; core `admin_operations` approval-action tests pass; final fresh-PG18 + Redis workspace suite results are recorded in `project-design/TRACKER.md`. Historical baseline 2026-12-02: 5,301 passed / 3 skipped / 0 failed.
 
 ## 9. Source references
 
@@ -1740,6 +1772,7 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 ## 10. Change history
 
 - 2026-12-17: provider classification immutability/policy enforcement in schema 51 and shared `pg-provider-policy`; testing-server designation is deployment attestation (production forbidden), not an approval subject.
+- 2026-12-17 (audit remediation): canonical UUID checker comparison, wildcard staff authority, explicit approval withdraw authority, session/refresh-family cut-off on user/merchant/role changes and approval execution, refresh-family device binding/reuse revocation, shared route-resolver parity in `pg-guard`/`pg-gov-exec`, effective-dated settings readers and strict statement parsing; `DISPUTED` transitions no longer emit payment events and `PARTIALLY_REFUNDED` maps to `payment.refunded`.
 
 - 2026-12-14 — v3opt 15: `pg-gov-exec` governance lifecycle notifications ensure the six rows (3 codes × IN_APP/EMAIL, EN) with one `jsonb_to_recordset` insert on the caller's connection before queueing, instead of one insert per row. The conflict clause is unchanged, and a failure still rolls back or retries with the caller's transaction.
 - 2026-12-14 — v3opt 14: the admin merchant lifecycle (six rows: 3 codes × IN_APP/EMAIL, EN) and KYB (twenty rows) notification helpers share an `ensure_templates` batch that inserts all rows with one `jsonb_to_recordset` statement on the caller's connection (`ON CONFLICT DO NOTHING` unchanged). The swallow-and-return behaviour on a seeding failure is preserved.
@@ -1760,7 +1793,7 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 
 ## Background Workers and Outboxes
 
-> Status: `implemented` · Last verified: 2026-12-14
+> Status: `implemented` · Last verified: 2026-12-17
 
 ## 1. Purpose and scope
 
@@ -1854,21 +1887,19 @@ The `PlatformMonitor` additionally registers certificate, backup-daemon, communi
 
 `ExpirySweeperWorker` selects attempts in `CREATED`, `INITIATING`, `AWAITING_CUSTOMER`, `AUTHORIZING` or `VERIFYING` past `COALESCE(grace_expires_at, expires_at)`, excluding `AML_HOLD`. It asks the gateway first when the route supports inquiry:
 
-- a definitive terminal outcome is applied with a conditional update;
+- a definitive terminal outcome is applied with a conditional update in the same transaction as the slot/terminal state write;
 - an inquiry error moves the attempt to `UNKNOWN` with a 60 s next check;
 - no definitive answer with money possibly moved (`point_of_no_return` and `AUTHORIZING`/`VERIFYING`) holds `UNKNOWN`/`next_check_at=now`, keeps the slot and writes `ATTEMPT_EXPIRY_HELD_UNKNOWN`;
-- otherwise it expires with one conditional statement repeating the whole rule (`terminal_at IS NULL AND status = observed AND NOT (point_of_no_return AND status IN ('AUTHORIZING','VERIFYING'))`), releases the slot and audits.
+- otherwise it expires with one conditional statement repeating the whole rule (`terminal_at IS NULL AND status = observed AND NOT (point_of_no_return AND status IN ('AUTHORIZING','VERIFYING'))`), releases the slot, writes the terminal transition/outbox and audits atomically.
 
-`PollWorker` selects due `next_check_at` rows including `UNKNOWN`, reconciles persisted inquiry schedules, applies backoff `[5,15,30,60,120,300]` s within a 900 s default window, applies terminal states with conditional writes, and releases the slot on `FAILED`/`CANCELLED` (not `EXPIRED`/`BLOCKED`). A route `stopOnStates` match completes the schedule.
+`PollWorker` selects due `next_check_at` rows including `UNKNOWN`, reconciles persisted inquiry schedules, applies backoff `[5,15,30,60,120,300]` s within a 900 s default window, applies terminal states with conditional writes (atomic with terminal transition/outbox/slot release), and releases the slot on `FAILED`/`CANCELLED` (not `EXPIRED`/`BLOCKED`). A route `stopOnStates` match completes the schedule. Effective-dated retry/SLA/calendar settings are filtered by `effective_from`/`effective_to`.
 
 ### 3.5 Inbound inbox and webhook delivery
 
 `InboundInboxWorker` drains both queues:
 
 - legacy `inbound_events` with a durable `claimed_at`/`claimed_by` lease (120 s) and conditional result writes;
-- v2 `inbound_events_v2` (partitioned) with the `inbound_event_dedupe` registry when `async_inbound_v2` evaluates on for the plane, a signature flag, backoff and a lease.
-
-Only transient errors retry (connection/timeout/lock/resource SQLSTATEs and our own 502/503/504); a deterministic 4xx/failed verification is `SKIPPED`. A terminal failure opens an `UNKNOWN` case with a 4 h SLA. The checkout route remains the synchronous producer; a transient route failure answers `503 Retry-After` and leaves the row for this worker, so a database blip cannot drop a "payment succeeded" webhook.
+- v2 `inbound_events_v2` (partitioned) with the `inbound_event_dedupe` registry, a durable claim/lease, per-tick dynamic feature-flag evaluation (not frozen at boot), signature/evidence updates on the v2 table, and retry backoff; a failed processing attempt releases the claim/lease so a gateway retry is not silently swallowed as a duplicate. Only transient errors retry (connection/timeout/lock/resource SQLSTATEs and our own 502/503/504); a deterministic 4xx/failed verification is `SKIPPED`. A terminal failure opens an `UNKNOWN` case with a 4 h SLA. The checkout route remains the synchronous producer; a transient route failure answers `503 Retry-After` and leaves the row for this worker, so a database blip cannot drop a "payment succeeded" webhook. The ingress route always evaluates the `async_inbound_v2` feature flag; the `x-pg-ack-mode: async` header cannot override a disabled flag.
 
 `MerchantWebhookWorker` delivers rows created by the outbox fan-out:
 
@@ -1898,25 +1929,25 @@ Only transient errors retry (connection/timeout/lock/resource SQLSTATEs and our 
 
 `BackgroundJobWorker` is the durable queue:
 
-- claims `QUEUED` jobs with `available_at <= now` and marks them `RUNNING` with a lease in one transaction;
+- claims `QUEUED` jobs with `available_at <= now` and marks them `RUNNING` with a lease/owner in one transaction; every transition is fenced by the lease owner so a stale worker cannot overwrite a recovered/reclaimed job, and a retry increments `attempts`;
 - recovers expired leases (default 300 s);
 - retries with exponential backoff (30 s base, 30 min cap) up to `max_attempts` (default 5), then `FAILED`;
 - on success sets `SUCCEEDED`, `completed_at` and clears the lease.
 
 Handlers:
 
-- `RECONCILIATION_RUN` — parse a statement (CSV/XLSX/MT940/CAMT.053), match, post settlement sweeps for batch sources and fee-variance true-ups;
+- `RECONCILIATION_RUN` — parse a statement (strict CSV/MT940/CAMT.053; optional XLSX parser unavailable by decision), match attempts constrained by gateway/environment/credential/currency with an explicit ambiguous-match case rather than global LIMIT 1, post settlement sweeps and fee-variance true-ups through the real transactional `LedgerScenarioPoster` (`worker_ports/scenario_poster.rs`), and hold chargeback follow-ups under a lock;
 - `ADJUSTMENT_EXECUTION` — `DISPUTE_INTAKE` opens the dispute/drafted adjustment/reserve; `ADJUSTMENT_EXECUTION` executes the approved adjustment with the recorded checker;
 - `REFUND_INQUIRY` — resolves a refund stuck in `EXECUTING`; dry run by default (audits and hands to an operator), with a definitive answer booking/rejecting as the canonical system principal when enabled.
 
-The job payload never carries an independent checker.
+The job payload never carries an independent checker. `WorkerRuntime` boot refuses disabling `WORKER_LIFECYCLE_ENABLED` while background jobs are enabled without an external drainer, and `AuditShipperWorker`/audit-outbox registration requires the lifecycle family + dedicated audit pool.
 
 ### 3.10 Outbox relay and audit shipper
 
 `OutboxRelayWorker` claims unprocessed `outbox_events` with `FOR UPDATE SKIP LOCKED`, runs consumers inside the transaction (batch savepoint first, then one-by-one so a poison event cannot block the batch), acknowledges with one `UPDATE … WHERE id = ANY(...)`, and:
 
 - `attempt.transitioned` → `rm_merchant_daily_stats`/`rm_route_daily_volumes`;
-- merchant-facing topics → `merchant_webhook_deliveries` via `MerchantWebhookFanout`;
+- merchant-facing topics → `merchant_webhook_deliveries` via `MerchantWebhookFanout`; `PARTIALLY_REFUNDED` maps to `payment.refunded`, `REFUNDED` to `payment.refunded`, `DISPUTED` emits only the dispute events (not a fake payment failure); `payment.authorized`/`payment.captured` direct producers remain absent and `payment.succeeded`/`failed`/`expired` derive from terminal attempt transitions;
 - unknown topic → acknowledged with `UNKNOWN_TOPIC` in `last_error` and counted;
 - failure → attempts++, `last_error`, park at `OUTBOX_MAX_ATTEMPTS` (10) with one `outbox.parked:<topic>` case and an `OUTBOX_EVENT_PARKED` audit per event;
 - processed rows pruned after `STORAGE_OUTBOX_RETENTION_MS` (default 1 h) strictly below the oldest unprocessed id.
@@ -1932,6 +1963,15 @@ Attempt transitions are published to `PgTransitionSink` and bridged to the Redis
 `/health` reports the queue (`enabled`, `queued`, oldest age, threshold, degraded) and a `workers` array from the registry. It degrades when workers/background jobs are disabled, the queue probe fails, or the oldest job exceeds `WORKER_BACKGROUND_JOBS_MAX_QUEUE_AGE_MS` (300 s). Worker records are informational and never change `status`.
 
 `METRICS_BIND` exposes `pg_core_workers_registered`, `pg_core_workers_unhealthy`, `pg_core_leader_held{key=…}`, the HTTP counters and pool gauges. Shutdown stops workers after the listener drains and releases leader keys.
+
+### 3.13 A14 audit remediation (2026-12-17)
+
+- Reconciliation settlement sweeps/fee-variance true-ups now post real ledger entries in the worker transaction through `worker_ports::scenario_poster::LedgerScenarioPoster` (stable per-attempt/batch/economic-event idempotency refs, advisory locks, durable `worker_cursors` posting state with ledger-derived fallback, incremental revised-fee deltas, sweepable/accrued context filtering, overlapping-run idempotency, gateway/env/credential/currency context, atomic ledger+outbox+audit); Sandbox clearing imports now use this shared worker path.
+- Strict statement/MT940/CAMT.053 parsers reject malformed/missing amounts rather than coercing to zero; statement attempt matching is scoped by gateway/environment/credential/currency and raises ambiguous-match cases; chargeback follow-up is lock-protected; duplicate/ambiguous clearing references are contained.
+- Inbound v2 uses durable dedupe leases, dynamic feature-flag drain evaluation, evidence updates on the correct row and failure release; background-job leases carry owner fencing and increment attempts on retry; expiry/poll terminal transitions are atomic with terminal/outbox writes; worker settings/policies honour `effective_from`/`effective_to`.
+- Lifecycle/compliance worker family env flags are typed (no direct `std::env`), the lifecycle queue-drain guard is enforced in `main` and the worker runtime, and `AuditShipperWorker`/audit-outbox mirror registration requires the lifecycle family + dedicated audit pool.
+- `pg-workers/src/webhook_fanout.rs` maps `PARTIALLY_REFUNDED` to `payment.refunded` and keeps `DISPUTED` out of payment webhook events; tests pin the mapping.
+- Residuals: direct `payment.authorized`/`payment.captured` outbox producers remain deferred; optional XLSX parsing remains unavailable; live 30–60 minute distributed soak/cross-host worker failover lab is unrecorded.
 
 ## 4. Contracts and invariants
 
@@ -1993,7 +2033,9 @@ Use `worker_controls` for a temporary cadence/batch/pause; use env for the durab
 - Expiry/poll inquiry-first behaviour and UNKNOWN protection.
 - Background jobs with leases, backoff, recovery and dispute/refund handlers.
 - Checkpoint/invariant/scaler, onboarding/KYB, screening, AML monitoring, regulatory drafts, webhook delivery, retention, partitions, statement schedule, consistency audit and platform monitor.
-- Merchant event fan-out and webhook attempt history.
+- Merchant event fan-out and webhook attempt history with partial-refund event mapping.
+- Real reconciliation settlement/fee-variance ledger posting, strict statement parsing, scoped matching and lease-fenced background jobs; atomic expiry/poll transitions; lifecycle/compliance family gates and audit-shipper registration guard.
+- Effective-dated retry/SLA/calendar/settings readers.
 
 ### Partial
 
@@ -2001,26 +2043,30 @@ Use `worker_controls` for a temporary cadence/batch/pause; use env for the durab
 - **Retention.** Opt-in only; coverage excludes legal-hold objects and the ledger.
 - **Commission netting.** Dry run by default until the target policy is confirmed.
 - **Refund inquiry.** Dry run by default.
+- **Inbound/clearing residuals.** Inbound async v2 is gated by the evaluated `async_inbound_v2` feature flag; sandbox clearing import uses its own path and does not yet invoke worker settlement follow-ups; direct authorized/captured outbox producers are absent.
 
 ### Missing / deferred
 
 - A fully automatic schema/partition retention policy beyond partition creation.
 - Cross-node singleton coverage for workers that are non-singletons by design (they rely on claims/leases).
 - A distributed scheduler for cron jobs outside the worker cadence.
+- XLSX statement parsing (documented unavailable).
 
 ### Known risks
 
 - A slow tick can delay the next tick of that worker (per-worker single-flight); the dedicated runtime protects HTTP only.
 - A database blip during a non-retryable webhook can lose a delivery; the attempt rows and monitor case make it visible.
 - Policy/worker-control changes are admin-approval controlled but take effect within the 60 s TTL.
+- Effective-dated policy rows are read on the worker path; an incorrect effective window silently selects the prior/default policy.
 
 ## 8. Verification and tests
 
 - `crates/pg-workers/tests/db_workers.rs` — outbox, inbox, checkpoint, scaler, background jobs and lifecycle against PostgreSQL.
 - `remaining_workers.rs` — retention, partitions, statement schedule, consistency, expiry housekeeping.
-- `golden_outbox_payloads.rs` / `golden_audit_hash.rs` — payload and audit-chain invariants.
+- `worker_remediation.rs` (pg-workers 14 cases, core-rs 3 cases, `core-rs --lib worker_runtime::tests` 19) — strict parsing, scoped matching, overlapping/revised statement settlement/fee-variance idempotency, inbound/outbox/expiry remediation against fresh PostgreSQL schema 53.
+- `golden_outbox_payloads.rs` / `golden_audit_hash.rs` — payload/audit-chain invariants, including PARTIALLY_REFUNDED/DISPUTED event mapping.
 - `bins/core-rs/tests/shell.rs` — health/worker snapshot and startup gate.
-- Full workspace gate 2026-12-02: 5,301 passed / 3 skipped / 0 failed.
+- Campaign verification (2026-12-17 closure): `pg-workers --lib` 347 pass; fresh PG `worker_remediation` suites (14) and runtime tests pass; final fresh-PG18 + Redis workspace suite results are recorded in `project-design/TRACKER.md`. Historical baseline 2026-12-02: 5,301 passed / 3 skipped / 0 failed.
 
 ## 9. Source references
 
@@ -2048,6 +2094,7 @@ Use `worker_controls` for a temporary cadence/batch/pause; use env for the durab
 - 2026-12-14 — v3opt 16: `ensure_notice_templates` inserts every template of every supplied definition with one `jsonb_to_recordset` statement on the caller's connection (audience class per row) instead of an insert per row. An empty definition list is a no-op, a duplicate row is absorbed by the unchanged conflict clause, and there is no process-global memo, so a rollback is retried on the next call.
 - 2026-11-03: Initial canonical worker part written against the TypeScript runtime.
 - 2026-12-02: Rewritten for the Rust runtime: 29 workers, `worker_controls` hot reload, policy registry, v2 inbox, outbox park/fan-out/attempts, daily AML monitoring, inline daily balances, platform monitor and the Evolution ops summary. Retired PM2/TS worker paths and stale "idle inbox/outbox" claims.
+- 2026-12-17 (audit remediation): real transactional settlement/fee-variance `LedgerScenarioPoster`; inbound v2 durable dedupe leases/dynamic flag drain/evidence updates; background-job lease fencing/attempt increment; lifecycle/compliance family env gates + drain guard + audit-shipper registration; `PARTIALLY_REFUNDED` webhook mapping; scoped statement matching/ambiguous cases/chargeback lock; atomic expiry/poll terminal transitions; effective-dated settings reads; strict statement/MT940/CAMT.053 parsing. Residuals: sandbox clearing import follow-up, authorized/captured producers, XLSX parsing unavailable.
 
 ## Storage Engine
 
@@ -2349,10 +2396,10 @@ This part owns the PostgreSQL 18 relational model, the committed migration histo
 
 As-built:
 
-- **schema version 51** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
-- **80 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
+- **schema version 53** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
+- **82 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
 - **158 tables/metadata entries** and **133 enums** (generated metadata and catalog agree);
-- **fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express; current count is regenerated in `sql-only-objects.allowlist.json`).
+- **544 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express; current count is regenerated in `sql-only-objects.allowlist.json`).
 
 The generated `appendices/schema-catalog.md` and `migration-catalog.md` are authoritative for the per-table and per-migration lists. The canonical DDL snapshot is `backend-rs/db/schema-snapshot.sql`.
 
@@ -2379,7 +2426,7 @@ There is no runtime Prisma schema/client. The source of truth is the SQL migrati
 | `backend-rs/db/migrations/**` | forward-only migration history (Prisma-shaped names/checksums) |
 | `backend-rs/db/migrations.sha256` | checksum manifest |
 | `backend-rs/db/schema-snapshot.sql` | canonical DDL snapshot; `core-rs schema snapshot --check` |
-| `backend-rs/db/sql-only-objects.allowlist.json` | reviewed fingerprints for objects not expressible in metadata (538) |
+| `backend-rs/db/sql-only-objects.allowlist.json` | reviewed fingerprints for objects not expressible in metadata (544) |
 | `backend-rs/db/lint-baseline.json` | allowed findings for the imported history (155) |
 | `backend-rs/crates/pg-types/src/generated/{meta,models,enums}.rs` | 158 table metadata entries, 158 model structs and 133 enums generated from the live catalog |
 | `backend-rs/db/schema/introspected.rs` | read-only catalog introspection (`schema codegen`) |
@@ -2388,14 +2435,14 @@ There is no runtime Prisma schema/client. The source of truth is the SQL migrati
 
 ### 3.2 Schema version and boot gate
 
-`REQUIRED_SCHEMA_VERSION = 51`. `schema_versions` is a single row (`id = 1`), updated by the migration that introduces a schema change. The boot gate (`pg_db::assert_schema_compatible`) accepts `[50, 51]`:
+`REQUIRED_SCHEMA_VERSION = 52`. `schema_versions` is a single row (`id = 1`), updated by the migration that introduces a schema change. The boot gate (`pg_db::assert_schema_compatible`) accepts `[51, 52]`:
 
 - N−1 is the rolling-deploy window: the new binary may run while the previous schema is still applied;
-- older/newer versions are refused with `SCHEMA_VERSION_INCOMPATIBLE have=X need=[50,51]` (or `have=missing`);
+- older/newer versions are refused with `SCHEMA_VERSION_INCOMPATIBLE have=X need=[51,53]` (or `have=missing`);
 - a missing table/row is refused, not treated as empty;
 - migrations run before a deploy starts the new binary; the seeders also call `ensure_schema_version`.
 
-Later migrations added objects inside the 48 window, then schema-49 access roles, schema-50 additions and finally schema 51: `20261217090000_provider_identity_and_plane_policy` adds explicit provider classification/immutability/plane-policy triggers, owner-only `system_execution_plane`, unconditional fences, channel execution-plane binding and attempt/wire-log/route snapshots and sets `schema_versions.version = 51`; `20261217091000_provider_identity_indexes` adds the supporting indexes.
+Later migrations added objects inside the 48 window, then schema-49 access roles, schema-50 additions, schema 51 (`20261217090000_provider_identity_and_plane_policy` adds explicit provider classification/immutability/plane-policy triggers, owner-only `system_execution_plane`, unconditional fences, channel execution-plane binding and attempt/wire-log/route snapshots and sets `schema_versions.version = 51`; `20261217091000_provider_identity_indexes` adds the supporting indexes) schema 52 (`20261217120000_object_storage_plane_isolation` adds `execution_plane` columns/defaults/immutable fence triggers and GC claim recovery to the object-storage control-plane tables and sets `schema_versions.version = 52`) and schema 53 (`20261217130000_crypto_profile_tolerance_seconds` adds `crypto_profiles.tolerance_seconds` with default 300 and a 0–86400 check; see §3.3 phase table).
 
 ### 3.3 Migration history in phases
 
@@ -2418,6 +2465,8 @@ The history is generated in the migration catalog; the phases are:
 | Campaign v2 hot paths (schema 48) | `20261207010000_r1_ledger_shards_trigger_hot_indexes` … `20261207080000_r9_outbox_autovacuum_and_index`, `20261207120000_v2_r1_created_keyset_index`, `20261207121000_v2_r1_merchant_read_indexes`, `20261207122000_v2_r1_search_recency_indexes` | ledger/shard trigger + route/AML/reporting-rules indexes, outbox autovacuum; `payment_attempts (created_at DESC, id DESC)` for the admin list/search recency window, `payment_attempts (merchant_id, rail_id)` and `adjustments (source_attempt_id)`, ordered-scan indexes for the secondary search providers; index-only 20k search window (covering index, replaces the plain created/id index); grace-expiry partial index; unused `created_at_tz` index dropped |
 | Access roles & schema 49 | `20261209120000_approval_single_open_subject`, `20261210000000_access_roles_and_direct_authorities`, `20261210010000_schema_version_49` | single-open-approval integrity index (schema 48); `access_roles`, `access_role_authorities`, `user_access_roles`, `users.{direct,denied}_authorities` + lossless backfill; forward `schema_versions.version = 49` bump |
 | Provider identity & plane policy (schema 51) | `20261217090000_provider_identity_and_plane_policy`, `20261217091000_provider_identity_indexes` | `ProviderSource`/`ProviderEnvironment` enums, gateway classification columns/check/immutability, `confirmation_channels.execution_plane`, attempt/wire-log/route snapshots, unconditional plane fences, owner-maintained `system_execution_plane`, backfill/cleanup and provider indexes |
+| Object storage plane isolation (schema 52) | `20261217120000_object_storage_plane_isolation` | `execution_plane` columns/defaults/immutable triggers on `storage_objects`, `storage_object_locks` and `storage_object_access_logs`; plane-aware indexes; GC claim-recovery lease; populated access-log backfill with trigger scoping; `schema_versions.version = 52` |
+| Crypto profile tolerance (schema 53) | `20261217130000_crypto_profile_tolerance_seconds` | `crypto_profiles.tolerance_seconds INTEGER NOT NULL DEFAULT 300` + 0–86400 check; `schema_versions.version = 53` |
 
 ### 3.4 Constraints and triggers
 
@@ -2471,7 +2520,7 @@ Evolution creates `pgw_core_rt` (BYPASSRLS), `pgw_merchant_rt` (NOBYPASSRLS), `p
 - bilingual notification templates, reporting rules and checkout support;
 - the Evolution policy/worker/flag seeds.
 
-Blueprints are seeded by `core-rs seed sandbox-providers` (alias `seed fake-rails`) only against a SANDBOX database (refuses Live): it seeds the current plane's blueprint rows with explicit `provider_family`/classification (`EMULATED_FAKE_RAILS`/`EMULATOR`, provenance `EMULATOR_FIXTURE`), creates only the plane's `gateway_environments`/`gateway_auth`/`credential_sets`, then points only emulated gateways at Fake Rails (base URLs, allowed hosts, widgets, webhook channels, derived demo credential sets). Official production/sandbox integrations are created through the normal admin integration flow; testing-server Live emulated integration uses the same normal flow. `core-rs seed synthetic` is the multi-year history seeder (see `10-synthetic-seeder.md`); it requires the testing-server/Fake Rails safety gate, uses the runtime system principal, writes a completed-run marker and filters credential sets by the database plane.
+Blueprints/provider integrations are seeded by `core-rs seed sandbox-providers` (alias `seed fake-rails`) only against a SANDBOX database (refuses Live): it provisionally seeds all **20 emulator provider families** from the generated fixture catalogue (`seed/data/emulator/providers.json`: 20 families, 100 flows, 60 channels, 80 status rules per gateway (1,600 total), emulator RSA/mTLS fixtures) in one advisory-lock transaction with explicit `provider_family`/classification (`EMULATED_FAKE_RAILS`/`EMULATOR`, provenance `EMULATOR_FIXTURE`), creates only the plane's `gateway_environments`/`gateway_auth`/`credential_sets` with independent Fake Rails credentials issued via the control API and sealed in the Vault as `VERIFIED`, reuses an unchanged fixture revision without churn, preserves operator edits and official integrations, and reports a collision instead of overwriting an official provider code. No credential is derived from `FAKE_RAILS_SEEDER_TOKEN`. Official production/sandbox integrations are created through the normal admin integration flow; testing-server Live emulated integration uses the same normal flow. `core-rs seed synthetic` is the multi-year history seeder (see `10-synthetic-seeder.md`); it requires the testing-server/Fake Rails safety gate, uses the runtime system principal, writes a completed-run marker and filters credential sets by the database plane.
 
 Seeders call `ensure_schema_version` first and refuse a mismatch.
 
@@ -2529,7 +2578,7 @@ To add a migration:
 
 ### Deployment
 
-Fresh install: `migrate deploy` runs the 80 migrations in order, then `seed base`; the Sandbox plane additionally runs `seed sandbox-providers` (wired in `pgctl up` and both local launchers; see `05-sandbox-execution-plane.md`). Update: `migrate status --check` → pre-migration dump (deploy) → `migrate deploy` → new binary passes the boot gate. A managed database must provision the runtime/append-only roles and RLS policies itself; the migration reports a notice when `CREATE ROLE` is forbidden.
+Fresh install: `migrate deploy` runs the 82 migrations in order, then `seed base`; the Sandbox plane additionally runs `seed sandbox-providers` (wired in `pgctl up` and both local launchers; see `05-sandbox-execution-plane.md`). Fake Rails maintains its own PostgreSQL schema (`fake-rails-rs db migrate`, schema version 1) in a dedicated database/role. Update: `migrate status --check` → pre-migration dump (deploy) → `migrate deploy` → new binary passes the boot gate. A managed database must provision the runtime/append-only roles and RLS policies itself; the migration reports a notice when `CREATE ROLE` is forbidden.
 
 ## 6. Operational usage
 
@@ -2559,15 +2608,16 @@ Fresh install: `migrate deploy` runs the 80 migrations in order, then `seed base
 
 ### Implemented
 
-- Schema 51 with 80 migrations and a boot gate.
+- Schema 53 with 82 migrations and the schema boot gate.
 - 158 tables/metadata entries and 133 enums.
 - Prisma-compatible migrator, checksums, lock, rehearse, lint, resolve, reset.
-- SQL-only object fingerprints (538) and DDL snapshot/codegen gates.
+- SQL-only object fingerprints (544) and DDL snapshot/codegen gates.
 - Alembic-style online-migration lint with an imported-history baseline (155).
 - Monthly journal partitions + worker, covering/BRIN/trigram indexes, insert autovacuum.
 - Balanced-entry trigger, append-only guards, maker-checker/slot/shard constraints, RLS roles.
 - Bundle/UUIDv7/timestamp conventions and a naive-timestamp report.
-- Idempotent base/Sandbox-providers/synthetic seeders with the schema gate; base no longer seeds provider blueprints.
+- Idempotent base/Sandbox-providers (20 families, independent credentials)/synthetic seeders with the schema gate; base no longer seeds provider blueprints or credential sets.
+- Object-storage execution-plane columns/triggers/GC claim recovery (migration 81).
 
 ### Partial
 
@@ -2590,11 +2640,11 @@ Fresh install: `migrate deploy` runs the 80 migrations in order, then `seed base
 ## 8. Verification and tests
 
 - `bins/core-rs/tests/migrate_pg.rs` — deploy/status/checksum/rehearse/reset against PostgreSQL.
-- `bins/core-rs/tests/seed_base_db.rs` — idempotent base seed and schema gate.
+- `bins/core-rs/tests/seed_base_db.rs` / `seed_sandbox_providers_db.rs` — idempotent base seed, Sandbox-only 20-family provider seed, credential issue/verify/seal, operator preservation and collision reporting.
 - `crates/pg-db/tests/live_pg.rs` — schema gate and catalog checks.
 - `crates/pg-ledger/tests/live_pg.rs` — balanced-trigger/payload-hash/shard constraints.
-- Gates: `migrate lint` (59 checked, 0 failing), `schema check-sql-objects --strict`, `schema snapshot --check`, `schema codegen --check`, `sha256sum -c migrations.sha256`.
-- Full workspace gate 2026-12-02: 5,301 passed / 3 skipped / 0 failed.
+- Gates (2026-12-17): `migrate lint` (82 checked, 0 failing), `schema check-sql-objects --strict` (544/0/0), `schema snapshot --check`, `schema codegen --check`, `sha256sum -c migrations.sha256`; fresh PG18.7 schema 53 (82 migrations) applied to Live+Sandbox scratch; `tests/unit/migrations-contracts.test.ts` updated.
+- Historical baseline 2026-12-02: 5,301 passed / 3 skipped / 0 failed.
 
 ## 9. Source references
 
@@ -2622,6 +2672,7 @@ Fresh install: `migrate deploy` runs the 80 migrations in order, then `seed base
 ## 10. Change history
 
 - 2026-12-17 — schema 51, 80 migrations, 158 models/tables, 133 enums: provider identity/plane policy migration and indexes, owner-maintained `system_execution_plane`, immutable provider classification, attempt/wire-log/route snapshots, unconditional fences and seed split (`base` no blueprints, `sandbox-providers` Sandbox-only).
+- 2026-12-17 (audit remediation) — schema 53 / 82 migrations: `20261217120000_object_storage_plane_isolation` adds execution-plane columns/defaults/immutable triggers and GC claim recovery to object-storage tables; 544 SQL-only fingerprints; 20-family emulator fixture seed with independent vault-sealed credentials, idempotent revision reuse, operator/official preservation; seed base no credential sets; Fake Rails dedicated PostgreSQL schema (v1) in its own database.
 
 - 2026-12-13 — migration contract test tail (v3opt 01): `tests/unit/migrations-contracts.test.ts` now asserts the current last migration directory `20261211140000_merchant_runtime_default_privileges` (the manifest, Rust history and directory already agreed); every other contract check is unchanged.
 - 2026-11-03: Initial canonical data part.
@@ -2634,7 +2685,7 @@ Fresh install: `migrate deploy` runs the 80 migrations in order, then `seed base
 
 ## Global Search
 
-> Status: `partial` · Last verified: 2026-12-12
+> Status: `partial` · Last verified: 2026-12-17
 
 ## 1. Purpose and scope
 
@@ -2772,6 +2823,7 @@ Examples:
 - `approval` searches subject type/id and related references.
 - `gateway`, `credential_set`, `rail` and `route` search codes/names/operator, with nested rail/gateway names for routes.
 - `user` searches id, email, phone and phone variants.
+- `provider_source`/`provider_environment` are selected and shown in subtitles/meta for payment attempts, gateways, routes and credential sets (with `provider_family` searchable on gateways); a provider-identity filter is not yet a first-class search facet.
 - `audit_log` reads the core `audit_log` table through the main pool.
 
 ### 3.7 Core route and BFF
@@ -2965,6 +3017,7 @@ Relevant test files:
 - `backend-rs/bins/core-rs/src/routes/search/tests.rs` — DB-gated provider/authority/route tests (skips when PostgreSQL is unreachable) and the request-contract unit tests.
 - `tests/unit/global-search.test.ts` — client target registry, local commands, recent-query storage, highlighting, access filtering.
 - `tests/e2e/admin/global-search.spec.ts` — app-bar trigger vs drawer guide search, `Ctrl+K` on every route (including the guide), `Ctrl+Shift+K` for the guide palette, debounce, Enter-to-open, one-character behaviour, mocked API.
+- 2026-12-17 campaign (audit closure): provider identity metadata added to search results (provider-fact catalog extension); `core-rs` search route/provider tests, root unit tests (62 files / 681 pass) and mocked Playwright (admin+merchant+checkout 176 pass / 11 live skips) passed; integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored). No scale benchmark was rerun.
 
 Commands:
 
@@ -3020,6 +3073,10 @@ The `pg-search` suite is pure. The core route suite needs PostgreSQL 18 and skip
 - The `arabic_fts_search` flag is read once per search request (was once per provider, up to 21
   flag queries); the payment-attempt fallback uses a `MATERIALIZED` GIN CTE for rare terms and a
   per-merchant covering-index `LATERAL` for merchant names (see the provider section).
+
+## 2026-12-17 audit remediation
+
+Search providers for payment attempts, gateways, routes and credential sets now select and expose the provider identity columns (`provider_source`, `provider_environment`, `provider_family`, `provenance`) in result subtitles and `meta` (`providerSource`/`providerEnvironment`/`providerFamily`/`provenance`); gateway `provider_family` is part of the text predicates. This accompanies the Fake Rails/Sandbox redesign provider-identity rollout; legacy rows show no badge rather than a guessed class.
 
 ## Backup Control
 
@@ -3341,7 +3398,7 @@ The scratch clusters use `--auth=trust` and listen only on loopback; the forced 
 - For a policy change, submit without an approval id, then have a different authorised checker submit with the returned id.
 - Watch `archiveLagSeconds` against `BACKUP_ALERT_LAG_SECONDS`. A non-zero lag with a healthy bucket usually means `archive_command`, credentials or the archive process is failing.
 - Inspect `backup_catalog_runs` and `backup_restore_drills` for the local copy and the daemon catalog for the in-process view. A failed drill's checks identify double-entry, parity, audit-chain or object-storage failure.
-- After a real restore, verify schema version 51, the ledger invariant, shard parity and the audit chain.
+- After a real restore, verify the current schema version (53), the ledger invariant, shard parity and the audit chain.
 - Do not rely on policy `fullRetentionDays` for WAL-G pruning; WAL-G uses `BACKUP_RETENTION_FULL_COUNT` and Barman uses its server-side policy.
 
 ## 7. Status and deviations
@@ -3442,13 +3499,13 @@ The implementation keeps the two-phase design, the safety gate and the audit. Di
 
 `synthetic_seed/safety.rs` implements five checks before any context is created:
 
-1. `IS_TEST_SERVER === "true"` — otherwise `SEEDER_BLOCKED_NOT_TEST_SERVER`.
-2. `FAKE_RAILS_ENABLED === "true"` and `FAKE_RAILS_PUBLIC_BASE_URL` is set — otherwise `SEEDER_BLOCKED_FAKE_RAILS_DISABLED`.
-3. When `NODE_ENV === "production"`, `FAKE_RAILS_ALLOW_IN_PRODUCTION === "true"` is required.
+1. `TESTING_SERVER === "true"` and the deployment environment is non-production (`DEPLOYMENT_ENV`/`ENVIRONMENT`, falling back to `NODE_ENV`) — otherwise `SEEDER_BLOCKED_PRODUCTION`/`SEEDER_BLOCKED_NOT_TEST_SERVER`. The legacy `IS_TEST_SERVER` alias is honoured only outside production and never unlocks production; `FAKE_RAILS_ALLOW_IN_PRODUCTION` is ignored.
+2. The shared provider policy allows `EMULATED` providers for the deployment environment + execution plane (`EXECUTION_PLANE`, default `LIVE`).
+3. `FAKE_RAILS_ENABLED === "true"` and `FAKE_RAILS_PUBLIC_BASE_URL` is set — otherwise `SEEDER_BLOCKED_FAKE_RAILS_DISABLED`.
 4. `FAKE_RAILS_ALLOWED_HOSTS` is non-empty and every configured gateway base URL host is in that set. Invalid URLs, empty gateway sets and external hosts fail closed.
 5. A live `POST /portal-api/internal/seeder-handshake` with `x-fake-rails-seeder-token` must succeed within 10 seconds.
 
-The CLI never exposes `IS_TEST_SERVER`, `NODE_ENV` or the Fake Rails variables as flags: a command line must not be able to declare a production host a test server. `--skip-fake-rails-sync` skips only layer 5 and the bulk sync; layers 1–4 stay mandatory.
+The CLI never exposes `TESTING_SERVER`, `IS_TEST_SERVER`, `NODE_ENV` or the Fake Rails variables as flags: a command line must not be able to declare a production host a test server. `--skip-fake-rails-sync` skips only layer 5 and the bulk sync; layers 1–4 stay mandatory.
 
 The gate does not inspect `DATABASE_URL`, the database host name or the presence of production data. A mis-pointed test flag against a production database is not blocked by code.
 
@@ -3621,7 +3678,7 @@ The console summary reports profile, span, phase timings, rows written, KYB/stat
 ## 4. Contracts and invariants
 
 - The seeder must never run unless `TESTING_SERVER=true` (non-production; legacy `IS_TEST_SERVER` is only a deploy/config alias), Fake Rails is enabled with a public URL, every gateway host is allowed and the live handshake succeeds.
-- The seeder requires the baseline seed (gateways, rails, routes, credential sets, GL accounts, statement sources) and Fake Rails blueprints. Empty gateways or rails abort.
+- The seeder requires the baseline seed (platform reference data, GL accounts, statement sources, settings) and the Sandbox provider seed (`seed sandbox-providers`, 20 emulator families on the Sandbox database) or normal admin-configured integrations on an attested testing Live server. Empty gateways or rails abort.
 - The dataset must be deterministic for a given `seedKey`, profile and current time. The PRNG and the chronological clock are seeded from the key.
 - The generated ledger must satisfy `SUM(DEBIT) = SUM(CREDIT)` per entry and system-wide, exactly.
 - Every SUCCEEDED attempt must have a journal entry; attempts in flight must match each link's `active_locked_count`.
@@ -3650,10 +3707,11 @@ The deploy engine runs the same command with environment-derived options.
 
 | Key | Purpose |
 | :--- | :--- |
-| `IS_TEST_SERVER` | Must be `true` |
+| `TESTING_SERVER` | Must be `true` (non-production designation; canonical key) |
+| `DEPLOYMENT_ENV` / `ENVIRONMENT` | Non-production deployment profile; production is always refused (legacy `IS_TEST_SERVER` alias only outside production) |
 | `FAKE_RAILS_ENABLED` | Must be `true` |
 | `FAKE_RAILS_PUBLIC_BASE_URL` | Public emulator base URL |
-| `FAKE_RAILS_ALLOW_IN_PRODUCTION` | Required when `NODE_ENV=production` |
+| `IS_TEST_SERVER` | Deprecated non-production alias; `FAKE_RAILS_ALLOW_IN_PRODUCTION` is ignored |
 | `FAKE_RAILS_ALLOWED_HOSTS` | Comma-separated allowed emulator hosts |
 | `FAKE_RAILS_SEEDER_TOKEN` | Shared handshake/bulk-seed token |
 | `SYNTHETIC_SEED_PROFILE` | `COMPACT`, `STANDARD`, `STRESS`; an unknown value is a typed error |
@@ -3667,7 +3725,7 @@ The deploy engine runs the same command with environment-derived options.
 
 ### Deploy surface
 
-`pg-deploy-config`/`pg-deploy-plan` define `RUN_SYNTHETIC_HISTORY_SEED`, `SYNTHETIC_SEED_PROFILE`, `SYNTHETIC_SEED_KEY` and `SYNTHETIC_YEARS_SPAN`, with validation that the run requires `IS_TEST_SERVER=true`, Fake Rails enabled and (in production) the production override. The values are imported into the deploy config (`seed.run_synthetic`, `seed.profile`, `seed.key`, `seed.years_span`), but the current `pgctl` release executor does not run the seeder; an operator runs `core-rs seed synthetic` after the release and migrations. The historical one-hour deploy timeout and “last lines” logging were part of the retired TypeScript deploy engine.
+`pg-deploy-config`/`pg-deploy-plan` define `RUN_SYNTHETIC_HISTORY_SEED`, `SYNTHETIC_SEED_PROFILE`, `SYNTHETIC_SEED_KEY` and `SYNTHETIC_YEARS_SPAN`, with validation that the run requires non-production `TESTING_SERVER=true`, shared policy allowance and Fake Rails enabled (production is always refused; no production override). The values are imported into the deploy config (`seed.run_synthetic`, `seed.profile`, `seed.key`, `seed.years_span`), but the current `pgctl` release executor does not run the seeder; an operator runs `core-rs seed synthetic` after the release and migrations. The historical one-hour deploy timeout and “last lines” logging were part of the retired TypeScript deploy engine.
 
 ### Fake Rails endpoints
 
@@ -3678,14 +3736,14 @@ Both require the seeder token and are implemented in `fake-rails-rs`.
 
 ## 6. Operational usage
 
-- Provision a test server, install Fake Rails, run the baseline seed and the Fake Rails blueprint seed first.
-- Set `IS_TEST_SERVER=true`, `FAKE_RAILS_ENABLED=true`, `FAKE_RAILS_PUBLIC_BASE_URL`, `FAKE_RAILS_ALLOWED_HOSTS`, a strong `FAKE_RAILS_SEEDER_TOKEN` and the `SYNTHETIC_*` controls.
+- Provision a test server, install Fake Rails (dedicated PostgreSQL store via the deploy or launcher), run the baseline seed and `seed sandbox-providers` (20 emulator families on the Sandbox database) or configure integrations normally on an attested testing Live server.
+- Set `TESTING_SERVER=true` on a non-production deployment, `FAKE_RAILS_ENABLED=true`, `FAKE_RAILS_PUBLIC_BASE_URL`, `FAKE_RAILS_ALLOWED_HOSTS`, a strong `FAKE_RAILS_SEEDER_TOKEN` and the `SYNTHETIC_*` controls.
 - Choose `COMPACT` for a laptop, `STANDARD` for a shared test host and `STRESS` only with enough disk, memory and time. The deploy step allows up to one hour.
 - Use a new `SYNTHETIC_SEED_KEY` for every intentionally distinct history. Reusing a key is a no-op; changing the key does not clean the previous synthetic rows.
 - Run `core-rs seed synthetic` (or the deploy). Watch the phase timings and the final audit line. A nonzero drift, unbalanced entries, succeeded-without-ledger count or slot violation aborts before the completion marker.
 - If Fake Rails sync or the object-storage enrichment fails after the database write, fix the dependency and rerun with `--finalize-existing` (or set `SYNTHETIC_SEED_FINALIZE_EXISTING=true` in the deployment document). The graph is already written; the seeder verifies it, removes any orphan attempt groups left by a retry, and records the marker. Without that flag it refuses to layer a second history.
 - To rebuild cleanly, recreate the database and rerun the baseline seed, the Sandbox provider/bootstrap stage (`seed sandbox-providers` on the Sandbox DB or normal admin configuration on a testing-server Live DB) and the synthetic seeder. Deleting only the marker is not a clean rebuild because the old synthetic rows remain.
-- The deploy `orchestrate.rs` seeding stage is not yet aligned with the Sandbox-only provider seed; verify the Sandbox DB has provider blueprints before a synthetic run on a fresh deploy.
+- The deploy `orchestrate.rs` seed stage and both local launchers are aligned with the Sandbox-only provider seed (`seed sandbox-providers` against the Sandbox database, never Live) and the Fake Rails dedicated PostgreSQL database; verify the Sandbox DB has the 20-family provider seed before a synthetic run on a fresh deploy.
 - Do not run the seeder against a production database or a non-Fake-Rails gateway set.
 - To give the Sandbox plane a copy of operator-customised reference data, use `pgctl sandbox sync` (Live → Sandbox, audited and plane-fenced). The seeder is for synthetic operational history, not for copying live reference configuration.
 
@@ -3772,12 +3830,13 @@ cd backend-rs && cargo run -p core-rs -- seed synthetic --dry-run
 - 2026-11-04 — Realism rework: engine-template ledger, lifecycle-valid attempts, profile volumes drive generation, Tripoli time, Vault-encrypted columns, approvals bound to real subjects, namespaced ids, derived route health, read models, full invariant suite and DB/dataset equality.
 - 2026-11-27 — Fixed the `approval_requests_maker_user_id_fkey` failure on a fresh deploy by reusing the runtime system-drafter id.
 - 2026-12-02 — Rewritten for the Rust seeder: `core-rs seed synthetic`, 56 collections / 48 write steps + 2 projection tables, daily-balance rebuild, object-vault statement/KYB enrichment, CLI safety and the opt-in DB fixture. Retired all `core-back/prisma/syntheticSeeder` paths.
-- 2026-12-17 — documentation updated for the provider redesign: testing-server naming, Sandbox-only provider seed, plane-scoped Fake Rails sync.
+- 2026-12-17 — documentation updated for the provider redesign: testing-server naming, Sandbox-only provider seed (`seed sandbox-providers`, 20 emulator families with independent Vault-sealed credentials), dedicated Fake Rails PostgreSQL store, plane-scoped Fake Rails sync; synthetic seeder itself unchanged and still requires the testing-server gate.
+- 2026-12-17 (audit remediation verification) — `seed sandbox-providers` verification: `core-rs --lib seed::` pass; fresh PG `seed_base_db` (2) and `seed_sandbox_providers_db` (1) pass covering 20 families, idempotency, credential issue/verify, operator preservation, collision skip, LIVE refusal and base credential safety; `provider-contracts build --check` pass; integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored).
 - 2026-12-03 — Plane-aware credentials (`credential_sets.env` filtered by `system_execution_plane`) and a single transaction for the `journal_lines` step so the deferred balanced-entry trigger accepts chunk boundaries. Verified a COMPACT run through the real object vault: 14,831 attempts, 62,047 journal lines, 0 drift, 0 unbalanced entries, 616 ACTIVE blobs, Fake Rails sync 14,197 transactions / 37,296 events.
 
 ## Tests and Benchmarks
 
-> Status: `partial` · Last verified: 2026-12-02
+> Status: `partial` · Last verified: 2026-12-17
 
 ## 1. Purpose and scope
 
@@ -3811,7 +3870,7 @@ The historical master exhaustive test plan targets roughly 38,500 test cases/ass
 10. full-surface Playwright UI, filter, dialog, RTL/LTR and geometry matrix;
 11. cross-service E2E journeys, synthetic seeder and deploy engine.
 
-The 2026-12-02 gate recorded **5,301 Rust tests** (plus 18 doc tests) on a fresh PostgreSQL 18 + Redis, 570 root Vitest tests, 437 `@pg/ui` package tests, 34 admin + 5 merchant + 3 checkout Playwright specs, 7 UAT Studio tests and the portal builds; the current tree adds the provider-redesign suites (including `fake-rails-front`'s 11 unit tests and `exhaustive-fake-rails-portal.spec.ts`) and the spec counts are now 41 admin / 8 merchant / 4 checkout / 6 exhaustive. The historical assertion target is not a meaningful comparison: the Rust suite is organised by crate and by binary route family, and a matrix loop can contain hundreds of assertions inside one `#[test]`.
+The 2026-12-02 gate recorded **5,301 Rust tests** (plus 18 doc tests) on a fresh PostgreSQL 18 + Redis, 570 root Vitest tests, 437 `@pg/ui` package tests, 34 admin + 5 merchant + 3 checkout Playwright specs, 7 UAT Studio tests and the portal builds. The 2026-12-17 audit-closure integrated run on fresh PostgreSQL 18.7 + Redis is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored; includes Fake Rails PostgreSQL 12, provider conformance 11, egress/gateway-contract/worker-remediation/seed DB tests), with 681 root Vitest tests (62 files), 459 `@pg/ui` tests, 31 library crates including `pg-provider-policy`, `fake-rails-front` 26 unit tests, and Playwright mocked admin+merchant+checkout 176 passed / 11 live skips plus fake-rails exhaustive 28 pass (spec counts 41 admin / 8 merchant / 4 checkout / 6 exhaustive). The historical assertion target is not a meaningful comparison: the Rust suite is organised by crate and by binary route family, and a matrix loop can contain hundreds of assertions inside one `#[test]`.
 
 The plan's `core-back/test/exhaustive/09-storage-backup/` directory no longer exists; storage and backup coverage lives in the real crates' `tests/` directories and the daemon suites.
 
@@ -3819,7 +3878,7 @@ The plan's `core-back/test/exhaustive/09-storage-backup/` directory no longer ex
 
 ### 3.1 Workspace test inventory
 
-`cargo nextest run --workspace --no-fail-fast` on a fresh PostgreSQL 18.6 + Redis reports **5,301 passed / 3 skipped / 0 failed**, plus `cargo test --workspace --doc` (18 doc tests). The 3 skips are opt-in live checks: the two backup pg-native PITR labs and the schema-check live catalog test (each is `#[ignore]`d and requires host PostgreSQL binaries or an explicit database).
+`cargo test --workspace --no-fail-fast -- --test-threads=1` on fresh PostgreSQL 18.7 + Redis (audit closure 2026-12-17) is green (**181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored**; includes `fake-rails-rs` PostgreSQL 12 tests, provider conformance 11, worker/seed/egress/gateway-contract/resolver-parity tests and the deploy crates); the 2026-12-02 historical baseline was 5,301 passed / 3 skipped / 0 failed across 133 test binaries. Doc tests were run historically (18 doc tests); opt-in lab/PITR tests are `#[ignore]`d and require host PostgreSQL binaries or an explicit database.
 
 | Area | Where | What it proves |
 | :--- | :--- | :--- |
@@ -3844,19 +3903,19 @@ The plan's `core-back/test/exhaustive/09-storage-backup/` directory no longer ex
 - `packages/ui` — 29 test files and a typecheck; includes the governance audit (forbidden raw controls, token usage, overlay ownership), provider-identity and Vapor reactivity regressions.
 - `admin-front` — `type-check`, 3 content tests + 38 Vitest tests and a production build.
 - `merchant-front` — `type-check`, 23 content tests and a build.
-- `checkout-front` — typecheck and build (payer flow covered by Playwright); `fake-rails-front` — typecheck, build, 11 unit tests (`bun run test:unit`: catalogue/helper coverage) and mocked-API Playwright specs.
-- `tests/unit` — 60 files (client registries, i18n catalogue, guide/academy content, report SDK mirror, UI authority/route maps, provider contracts, sandbox-provider UI and system finalization static contracts).
+- `checkout-front` — typecheck and build (payer flow covered by Playwright); `fake-rails-front` — typecheck, build, 26 unit tests (`bun run test:unit`: catalogue/helper coverage, readiness/deliveries/security), mocked-API Playwright 28 portal pass + surface geometry and a local live-backend browser smoke.
+- `tests/unit` — 62 files / 681 pass (client registries, i18n catalogue, guide/academy content, report SDK mirror, UI authority/route maps, provider contracts, sandbox-provider UI/seed-wiring, CI content/Playwright gates and system finalization static contracts).
 - `tests/e2e` — 41 admin, 8 merchant, 4 checkout and 6 exhaustive Playwright specs (including `exhaustive-fake-rails-portal.spec.ts`). `playwright.config.ts` starts the four portal preview servers and mocks the APIs; `playwright.exhaustive.config.ts` covers the admin/merchant/checkout/fake-rails surface matrix; `playwright.live.config.ts` targets a deployed stack.
-- `uat-studio` — tests over the 17-act/70-step/489-check catalogue, the 138 portal routes, the 27 Data Lab actions and the 9 Evolution features.
+- `uat-studio` — 10 tests / 6,418 assertions over the 17-act/70-step/489-check catalogue, the 145 portal routes, the 27 Data Lab actions and the 9 Evolution features.
 - `companion-app` — content check, typecheck, 72 tests and a build.
 
 ### 3.3 Schema, migration and route gates
 
 The deploy/CI gate runs:
 
-- `core-rs migrate lint` (80 migrations, 0 failing);
-- `core-rs routes check` (653 mounted routes against `routes-policy.json`);
-- `core-rs schema check-sql-objects --strict` (538 fingerprinted SQL-only objects), `schema snapshot --check`, `schema codegen --check`;
+- `core-rs migrate lint` (82 migrations, 0 failing);
+- `core-rs routes check` (672 mounted routes against `routes-policy.json`);
+- `core-rs schema check-sql-objects --strict` (544 fingerprinted SQL-only objects), `schema snapshot --check`, `schema codegen --check`;
 - `sha256sum -c tests/golden-vectors/MANIFEST.sha256`;
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check`.
 
@@ -4087,4 +4146,5 @@ Database-backed suites require PostgreSQL 18; Redis-backed suites require Redis.
 - 2026-11-03 — Initial canonical extraction. Records the actual TS test inventory, database/Redis/browser/live skip behaviour, the missing exhaustive storage suite, the benchmark scripts and thresholds, and the absent 1,000+ TPS, scale, deep-search and restore benchmarks.
 - 2026-11-05 — Security regression suites.
 - 2026-11-06 — Admin UI completion suites.
+- 2026-12-17 (audit closure) — Integrated fresh PG18.7 + Redis workspace run green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored; Fake Rails PostgreSQL 12, provider conformance 11, worker/seed/egress/gateway-contract/resolver-parity tests), deploy crates 121/289+3/7/546+4, root Vitest 62 files/681, `@pg/ui` 459, fake-rails 26 unit + 28 mocked Playwright, Playwright admin+merchant+checkout 176 passed/11 live skips, Companion 72, UAT 10 tests/6,418 assertions; external live certification `BLOCKED_EXTERNAL`.
 - 2026-12-02 — Rewritten for the Rust workspace: 5,301 tests, nextest serial-db groups, golden vectors, live-shadow runner, VM lab, allocator benchmark, Playwright/Vitest/UAT counts and the missing Rust ledger load harness. Retired every `core-back/test/**` path.

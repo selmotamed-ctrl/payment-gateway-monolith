@@ -89,6 +89,24 @@ pub use systemd::{
 };
 pub use verify::{verification_checks, CheckKind, VerificationCheck};
 
+/// Credential id / `LoadCredential=` env key of the Fake Rails webhook RSA private key.
+#[must_use]
+pub fn fake_rails_webhook_key_credential_id() -> &'static str {
+    pg_deploy_config::FAKE_RAILS_WEBHOOK_RSA_KEY_SECRET
+}
+
+/// Credential file name under `/etc/pg/credentials/pg-fake-rails-back/`.
+#[must_use]
+pub fn fake_rails_webhook_key_file() -> &'static str {
+    pg_deploy_config::FAKE_RAILS_WEBHOOK_RSA_KEY_FILE
+}
+
+/// Runtime environment variable Fake Rails reads for the PEM path.
+#[must_use]
+pub fn fake_rails_webhook_key_path_env() -> &'static str {
+    pg_deploy_config::FAKE_RAILS_WEBHOOK_RSA_KEY_PATH_ENV
+}
+
 /// Credentials a service needs, resolved against the document.
 ///
 /// Most services have a static list ([`credentials_for`]). Two lists are document-dependent and
@@ -190,26 +208,36 @@ pub fn credentials_for_config(
             ));
         }
         if config.services.object_storage.enabled && !config.object_storage.allow_insecure_http {
+            // Per-plane client leaves: the Live core only receives the LIVE identity and the
+            // Sandbox core only the SANDBOX identity (each CN is mapped to its own plane in the
+            // vault daemon ACL). The multi-plane `object-storage-client` leaf is reserved for
+            // backup/operator tooling.
+            let leaf = if sandbox {
+                "object-storage-sandbox-client"
+            } else {
+                "object-storage-live-client"
+            };
             credentials.push(Credential::new(
                 "obj-client-cert",
                 service_name,
-                "object-storage-client.crt",
+                &format!("{leaf}.crt"),
             ));
             credentials.push(Credential::new(
                 "obj-client-key",
                 service_name,
-                "object-storage-client.key",
+                &format!("{leaf}.key"),
             ));
         }
         if config.services.object_storage.enabled {
-            // The core reads/writes encrypted blobs directly and therefore needs the same KEK as
-            // the object-storage daemon. It is delivered as a LoadCredential and hydrated into
-            // `OBJECT_STORAGE_KEK_KEYRING` at startup (never written to `config.env`).
-            credentials.push(Credential::new(
-                "object_storage_kek_keyring",
-                service_name,
-                "object_storage_kek_keyring",
-            ));
+            // Each core receives ONLY its plane's KEK keyring credential file. The keyring is
+            // hydrated into `OBJECT_STORAGE_<PLANE>_KEK_KEYRING` at startup (never written to
+            // `config.env`); production refuses the legacy shared `OBJECT_STORAGE_KEK_KEYRING`.
+            let file = if sandbox {
+                crate::object_storage::SANDBOX_KEK_FILE
+            } else {
+                crate::object_storage::LIVE_KEK_FILE
+            };
+            credentials.push(Credential::new(file, service_name, file));
         }
         if config.services.backup.enabled {
             // The core's backup monitor and admin routes call the daemon control plane over mTLS
@@ -289,6 +317,17 @@ pub fn credentials_for_config(
                 service_name,
                 "testing_server_attestation_pubkey",
             ));
+            // Key-rotation overlap keyring and key-id allowlist (non-secret public metadata).
+            credentials.push(Credential::new(
+                "TESTING_SERVER_ATTESTATION_PUBKEYS",
+                service_name,
+                "testing_server_attestation_pubkeys",
+            ));
+            credentials.push(Credential::new(
+                "TESTING_SERVER_ATTESTATION_KEY_IDS",
+                service_name,
+                "testing_server_attestation_key_ids",
+            ));
         }
         // Communication bootstrap secrets are read from the process environment on first run.
         // Deliver them through LoadCredential so an authenticated SMTP/SMS/Google setup does not
@@ -341,19 +380,90 @@ pub fn credentials_for_config(
             ));
         }
     }
-    if service_name.starts_with("pg-fake-rails-back")
-        && config
+    if service_name.starts_with("pg-fake-rails-back") {
+        if config
             .services
             .fake_rails
             .control_token
             .as_deref()
             .is_some_and(|value| !value.trim().is_empty())
-    {
-        credentials.push(Credential::new(
-            "FAKE_RAILS_CONTROL_TOKEN",
-            service_name,
-            "fake_rails_control_token",
-        ));
+        {
+            credentials.push(Credential::new(
+                "FAKE_RAILS_CONTROL_TOKEN",
+                service_name,
+                "fake_rails_control_token",
+            ));
+        }
+        if config.services.fake_rails.store_mode == pg_deploy_config::FakeRailsStoreMode::Postgres
+            && (config
+                .services
+                .fake_rails
+                .database_url
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
+                || config
+                    .services
+                    .fake_rails
+                    .database_password
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty()))
+        {
+            credentials.push(Credential::new(
+                "FAKE_RAILS_DATABASE_URL",
+                service_name,
+                "fake_rails_database_url",
+            ));
+        }
+        if config
+            .services
+            .fake_rails
+            .provider_api_key
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            credentials.push(Credential::new(
+                "FAKE_RAILS_PROVIDER_API_KEY",
+                service_name,
+                "fake_rails_provider_api_key",
+            ));
+        }
+        if config
+            .services
+            .fake_rails
+            .provider_api_secret
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            credentials.push(Credential::new(
+                "FAKE_RAILS_PROVIDER_API_SECRET",
+                service_name,
+                "fake_rails_provider_api_secret",
+            ));
+        }
+        if config.database.is_managed()
+            && config.database.effective_tls_mode() == pg_deploy_config::DatabaseTlsMode::Managed
+            && config.services.fake_rails.store_mode
+                == pg_deploy_config::FakeRailsStoreMode::Postgres
+        {
+            let role = config
+                .services
+                .fake_rails
+                .database_user
+                .trim()
+                .to_ascii_lowercase()
+                .replace('_', "-");
+            credentials.push(Credential::new("db-ca", service_name, "ca-chain.crt"));
+            credentials.push(Credential::new(
+                "db-client-cert",
+                service_name,
+                &format!("db-role-{role}.crt"),
+            ));
+            credentials.push(Credential::new(
+                "db-client-key",
+                service_name,
+                &format!("db-role-{role}.key"),
+            ));
+        }
     }
     credentials
 }
@@ -392,6 +502,228 @@ mod tests {
         config.database.host = Some("10.0.0.21".to_owned());
         config.database.tls = true;
         config
+    }
+
+    #[test]
+    fn fake_rails_postgres_credentials_and_testing_server_keyring_are_delivered() {
+        let mut config = example();
+        config.deployment.environment = Environment::Development;
+        config.deployment.testing_server = true;
+        config.services.fake_rails.enabled = true;
+        config.services.fake_rails.database_password =
+            Some("secret:FAKE_RAILS_DB_PASSWORD".to_owned());
+        config.services.fake_rails.provider_api_key =
+            Some("secret:FAKE_RAILS_PROVIDER_API_KEY".to_owned());
+        config.services.fake_rails.provider_api_secret =
+            Some("secret:FAKE_RAILS_PROVIDER_API_SECRET".to_owned());
+        config.services.fake_rails.control_token =
+            Some("secret:FAKE_RAILS_CONTROL_TOKEN".to_owned());
+        config.services.fake_rails.seeder_token = Some("secret:FAKE_RAILS_SEEDER_TOKEN".to_owned());
+        config.services.fake_rails.webhook_rsa_private_key =
+            Some("secret:FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY".to_owned());
+
+        // Live core (even on a testing server) receives the attestation keyring metadata but no
+        // Fake Rails database/provider/control credentials.
+        let live_ids: Vec<String> = credentials_for_config(&config, "pg-core-back")
+            .into_iter()
+            .map(|credential| credential.id)
+            .collect();
+        assert!(live_ids.iter().any(|id| id == "TESTING_SERVER_ATTESTATION"));
+        assert!(live_ids
+            .iter()
+            .any(|id| id == "TESTING_SERVER_ATTESTATION_PUBKEYS"));
+        assert!(live_ids
+            .iter()
+            .any(|id| id == "TESTING_SERVER_ATTESTATION_KEY_IDS"));
+        for forbidden in [
+            "FAKE_RAILS_DATABASE_URL",
+            "FAKE_RAILS_PROVIDER_API_KEY",
+            "FAKE_RAILS_PROVIDER_API_SECRET",
+            "FAKE_RAILS_CONTROL_TOKEN",
+            "FAKE_RAILS_SEEDER_TOKEN",
+        ] {
+            assert!(
+                !live_ids.iter().any(|id| id == forbidden),
+                "Live core must not receive {forbidden}: {live_ids:?}"
+            );
+        }
+
+        let rails = credentials_for_config(&config, "pg-fake-rails-back");
+        let rails_ids: Vec<&str> = rails.iter().map(|c| c.id.as_str()).collect();
+        for required in [
+            "FAKE_RAILS_DATABASE_URL",
+            "FAKE_RAILS_PROVIDER_API_KEY",
+            "FAKE_RAILS_PROVIDER_API_SECRET",
+            "FAKE_RAILS_CONTROL_TOKEN",
+            "FAKE_RAILS_SEEDER_TOKEN",
+            "FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY",
+            "db-ca",
+            "db-client-cert",
+            "db-client-key",
+        ] {
+            assert!(
+                rails_ids.contains(&required),
+                "missing {required}: {rails_ids:?}"
+            );
+        }
+        let webhook_key = rails
+            .iter()
+            .find(|credential| credential.id == "FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY")
+            .expect("webhook RSA key credential");
+        assert!(
+            webhook_key
+                .path
+                .ends_with("fake_rails_webhook_rsa_private_key"),
+            "{webhook_key:?}"
+        );
+        let client = rails
+            .iter()
+            .find(|credential| credential.id == "db-client-cert")
+            .expect("db client cert");
+        assert!(
+            client.path.ends_with("db-role-gw-fake-rails.crt"),
+            "{client:?}"
+        );
+
+        let desired = plan(&config);
+        let resources =
+            crate::resources::ResourcePlan::compute(&config, &std::collections::BTreeMap::new());
+        let rails_service = desired
+            .service("pg-fake-rails-back")
+            .expect("planned Fake Rails service");
+        let rails_env = crate::service_env::render_service_env_map(
+            &config,
+            &desired,
+            rails_service,
+            &resources,
+            crate::service_env::EnvTargetMode::RemoteSystemd,
+            "0.1.0",
+            "deadbeef",
+        );
+        assert_eq!(
+            rails_env.get("FAKE_RAILS_STORE").map(String::as_str),
+            Some("postgres")
+        );
+        assert_eq!(
+            rails_env
+                .get("FAKE_RAILS_REQUIRE_PROVIDER_AUTH")
+                .map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            rails_env.get("FAKE_RAILS_DB_NAME").map(String::as_str),
+            Some("payment_gateway_fake_rails")
+        );
+        assert_eq!(
+            rails_env.get("FAKE_RAILS_DB_USER").map(String::as_str),
+            Some("gw_fake_rails")
+        );
+        assert!(
+            !rails_env.values().any(|value| value.contains("secret:")),
+            "secret references and plaintext values must not enter config.env: {rails_env:?}"
+        );
+        assert!(
+            !rails_env.contains_key("FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY"),
+            "the webhook RSA key must only arrive through LoadCredential: {rails_env:?}"
+        );
+        assert!(
+            !rails_env.contains_key("FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH"),
+            "the webhook key path is exported by the systemd unit: {rails_env:?}"
+        );
+        let rails_credentials = credentials_for_config(&config, "pg-fake-rails-back");
+        let rails_unit = render_systemd_unit_with_options(
+            rails_service,
+            &UnitOptions {
+                credentials: Some(rails_credentials.as_slice()),
+                ..UnitOptions::default()
+            },
+        );
+        assert!(
+            rails_unit.contains(
+                "Environment=FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY_PATH=%d/FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY"
+            ),
+            "{rails_unit}"
+        );
+        assert!(
+            rails_unit.contains(
+                "LoadCredential=FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY:/etc/pg/credentials/pg-fake-rails-back/fake_rails_webhook_rsa_private_key"
+            ),
+            "{rails_unit}"
+        );
+
+        let live_service = desired.service("pg-core-back").expect("planned Live core");
+        let live_env = crate::service_env::render_service_env_map(
+            &config,
+            &desired,
+            live_service,
+            &resources,
+            crate::service_env::EnvTargetMode::RemoteSystemd,
+            "0.1.0",
+            "deadbeef",
+        );
+        assert_eq!(
+            live_env.get("TESTING_SERVER").map(String::as_str),
+            Some("true")
+        );
+        let fingerprint = live_env
+            .get("TESTING_SERVER_CONFIG_FINGERPRINT")
+            .expect("fingerprint rendered for testing server");
+        assert_eq!(fingerprint.len(), 64);
+        assert!(!live_env.contains_key("FAKE_RAILS_ENABLED"));
+        assert!(!live_env.contains_key("FAKE_RAILS_CONTROL_URL"));
+        assert!(live_env.contains_key("FAKE_RAILS_ALLOWED_HOSTS"));
+    }
+
+    #[test]
+    fn live_and_sandbox_cores_receive_distinct_object_storage_credentials() {
+        let mut config = example();
+        config.services.object_storage.enabled = true;
+        config.object_storage.live_kek = Some("secret:object_storage_live_kek_keyring".to_owned());
+        config.object_storage.sandbox_kek =
+            Some("secret:object_storage_sandbox_kek_keyring".to_owned());
+
+        let live = credentials_for_config(&config, "pg-core-back");
+        let sandbox = credentials_for_config(&config, "pg-core-sandbox");
+        let live_cert = live
+            .iter()
+            .find(|credential| credential.id == "obj-client-cert")
+            .expect("live client cert");
+        let sandbox_cert = sandbox
+            .iter()
+            .find(|credential| credential.id == "obj-client-cert")
+            .expect("sandbox client cert");
+        assert!(
+            live_cert.path.ends_with("object-storage-live-client.crt"),
+            "{live_cert:?}"
+        );
+        assert!(
+            sandbox_cert
+                .path
+                .ends_with("object-storage-sandbox-client.crt"),
+            "{sandbox_cert:?}"
+        );
+        assert_eq!(
+            live.iter()
+                .filter(|credential| credential.path.ends_with("_kek_keyring"))
+                .map(|credential| credential.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["/etc/pg/credentials/pg-core-back/object_storage_live_kek_keyring"]
+        );
+        assert_eq!(
+            sandbox
+                .iter()
+                .filter(|credential| credential.path.ends_with("_kek_keyring"))
+                .map(|credential| credential.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["/etc/pg/credentials/pg-core-sandbox/object_storage_sandbox_kek_keyring"]
+        );
+        // No cross-plane key/cert material is delivered to the opposite core.
+        assert!(!live
+            .iter()
+            .any(|credential| credential.path.contains("sandbox")));
+        assert!(!sandbox
+            .iter()
+            .any(|credential| credential.path.contains("live")));
     }
 
     #[test]

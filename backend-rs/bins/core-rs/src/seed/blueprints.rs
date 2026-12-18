@@ -44,6 +44,9 @@ pub const PLATFORM_EXTERNAL_MERCHANT_ID: &str = "PLATFORM";
 pub struct Catalog {
     pub catalogue: Vec<BlueprintCatalogEntry>,
     pub rail_capabilities: Value,
+    /// Present in the emulator fixture catalogue (`seed/data/emulator/providers.json`).
+    #[serde(default)]
+    pub fixture_revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1527,77 +1530,48 @@ async fn seed_channels(
     Ok(())
 }
 
-/// Seeds one `PLATFORM`-owned `VERIFIED` credential set per live gateway and environment.
+/// Legacy helper retained for compatibility; it never creates empty credential sets and never
+/// touches official-provider or operator-owned rows.
 ///
-/// Returns the number of **created** sets (an existing set is refreshed and not counted), which is
-/// what the TypeScript seeder prints.
+/// Emulated Sandbox credentials are provisioned by [`crate::seed::sandbox_providers`] through the
+/// Fake Rails credential control plane. This function only reconciles `PLATFORM` rows belonging to
+/// seeded `EMULATOR_FIXTURE` gateways whose entries are already non-empty, and returns the number
+/// of rows it changed.
 ///
 /// # Errors
 /// Returns a [`SeedError`] on a database error.
 pub async fn seed_platform_credential_sets(pool: &PgPool) -> Result<u64, SeedError> {
-    let plane: String = sqlx::query_scalar("SELECT plane FROM system_execution_plane WHERE id = 1")
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| SeedError::Config("system_execution_plane row is missing".to_owned()))?;
     let rows = sqlx::query(
-        "SELECT v.id AS version_id, v.gateway_id, e.env::text AS env \
-         FROM gateway_versions v \
-         JOIN gateway_environments e ON e.gateway_version_id = v.id \
-         WHERE v.state = 'LIVE' AND e.env::text = $1",
+        "SELECT c.id, c.entries_ciphertext \
+           FROM credential_sets c \
+           JOIN gateways g ON g.id = c.gateway_id \
+          WHERE g.provider_source = 'EMULATED_FAKE_RAILS' \
+            AND g.provenance = 'EMULATOR_FIXTURE' \
+            AND c.owner_type = 'PLATFORM' \
+            AND c.external_merchant_id = $1 \
+            AND c.status <> 'VERIFIED' \
+            AND jsonb_typeof(c.entries_ciphertext) = 'array' \
+            AND jsonb_array_length(c.entries_ciphertext) > 0",
     )
-    .bind(&plane)
+    .bind(PLATFORM_EXTERNAL_MERCHANT_ID)
     .fetch_all(pool)
     .await?;
-    let mut seeded = 0_u64;
+    let mut changed = 0_u64;
     for row in rows {
-        let gateway_id: Uuid = row.try_get("gateway_id")?;
-        let env: String = row.try_get("env")?;
-        let existing: Option<(Uuid, Option<chrono::NaiveDateTime>)> = sqlx::query_as(
-            "SELECT id, last_verified_at FROM credential_sets \
-             WHERE gateway_id = $1 AND env = $2::\"GatewayEnvironmentType\" \
-               AND external_merchant_id = $3 LIMIT 1",
+        let id: Uuid = row.try_get("id")?;
+        let updated = sqlx::query(
+            "UPDATE credential_sets SET status = 'VERIFIED'::\"CredentialStatus\", \
+                    last_verified_at = COALESCE(last_verified_at, $2), updated_at = now() \
+              WHERE id = $1 AND jsonb_typeof(entries_ciphertext) = 'array' \
+                AND jsonb_array_length(entries_ciphertext) > 0",
         )
-        .bind(gateway_id)
-        .bind(&env)
-        .bind(PLATFORM_EXTERNAL_MERCHANT_ID)
-        .fetch_optional(pool)
-        .await?;
-        if let Some((id, last_verified_at)) = existing {
-            sqlx::query(
-                r#"UPDATE credential_sets SET
-                     owner_type = 'PLATFORM'::"CredentialOwnerType",
-                     owner_merchant_id = NULL,
-                     settlement_target = 'PLATFORM_CLEARING'::"SettlementTarget",
-                     status = 'VERIFIED'::"CredentialStatus",
-                     last_verified_at = $2,
-                     updated_at = now()
-                   WHERE id = $1"#,
-            )
-            .bind(id)
-            .bind(last_verified_at.unwrap_or_else(|| chrono::Utc::now().naive_utc()))
-            .execute(pool)
-            .await?;
-            continue;
-        }
-        sqlx::query(
-            r#"INSERT INTO credential_sets
-                 (id, updated_at, gateway_id, env, owner_type, owner_merchant_id,
-                  external_merchant_id, settlement_target, entries_ciphertext, status,
-                  last_verified_at)
-               VALUES ($1, now(), $2, $3::"GatewayEnvironmentType", 'PLATFORM'::"CredentialOwnerType",
-                       NULL, $4, 'PLATFORM_CLEARING'::"SettlementTarget", '[]'::jsonb,
-                       'VERIFIED'::"CredentialStatus", $5)"#,
-        )
-        .bind(Uuid::now_v7())
-        .bind(gateway_id)
-        .bind(&env)
-        .bind(PLATFORM_EXTERNAL_MERCHANT_ID)
+        .bind(id)
         .bind(chrono::Utc::now().naive_utc())
         .execute(pool)
         .await?;
-        seeded += 1;
+        changed += updated.rows_affected();
     }
-    Ok(seeded)
+    Ok(changed)
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@ import { dc } from "@/utils/dc";
 import { computed, ref, watch } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useRoute, useRouter } from "vue-router";
-import {PgAlert, PgButton} from "@pg/ui";
+import {PgAlert, PgButton, PgProviderBadge} from "@pg/ui";
 import { areChecklistsVisible } from "@/constants/env";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
@@ -109,6 +109,7 @@ const AdminSandboxMerchantDetailPage = dc(() => {
         { key: "status", label: "Status", Value: ({ row }) => <StatusBadge status={row.status} /> },
         { key: "totalChargedAmount", label: "Charged", Value: ({ row }) => <MoneyDisplay amount={row.totalChargedAmount} currency={row.currency} size="sm" /> },
         { key: "netMerchantAmount", label: "Net", Value: ({ row }) => <MoneyDisplay amount={row.netMerchantAmount} currency={row.currency} size="sm" /> },
+        { key: "provider", label: "Provider", Value: ({ row }) => row.providerSource || row.providerEnvironment ? <PgProviderBadge providerSource={row.providerSource ?? undefined} providerEnvironment={row.providerEnvironment ?? undefined} executionPlane="SANDBOX" showEnvironment={true} showPlane={true} size="sm" /> : "—" },
         { key: "createdAt", label: "Created", value: (row) => row.createdAt },
     ];
     const genericHeaders = (fields: string[]): TableHeader<Record<string, unknown>>[] => fields.map((field) => ({ key: field, label: field.replaceAll("_", " "), value: (row) => String(row[field] ?? "") }));

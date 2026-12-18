@@ -22,7 +22,7 @@ velocity/limit/route-health fixtures and the 1 Hz host/DB sampler. No production
   past the safe operating point.
 - With the full co-located service set restored (sandbox core, backup daemon, object vault), the
   clean peak is 6.53/s; the extra services cost about 5–8% on this 2-core box.
-- The box is CPU-bound in every final run: 96–100% host CPU, PostgreSQL 79–84% of one core, core
+- The box is CPU-bound in every final run: 96–100% host CPU, PostgreSQL 129–84% of one core, core
   ~30–35%, Fake Rails ~30%, edges ~5%.
 
 ## What was changed

@@ -90,6 +90,8 @@ const AdminFakeRailsPage = dc(() => {
     const exportLoading = ref(false);
     const showChecklists = areChecklistsVisible();
     const canGlobalReset = computed(() => hasOneOfAuthorities(["sandbox:global_reset"]));
+    const canSecrets = computed(() => hasOneOfAuthorities(["sandbox:secrets"]));
+    const canWrite = computed(() => hasOneOfAuthorities(["sandbox:write"]));
     const resetAccountsOpen = ref(false);
     const scenarioChecklist = ref<Record<string, boolean>>({});
     const scenarioChecklistComplete = computed(() => !showChecklists || SCENARIO_CHECKS.every((check) => scenarioChecklist.value[check.key] === true));
@@ -138,10 +140,21 @@ const AdminFakeRailsPage = dc(() => {
     };
 
     const load = () => {
-        if (tab.value === "ACCOUNTS") void loadAccountsSummary();
-        else if (tab.value === "CHAOS") void loadScenarios();
-        else if (tab.value === "CLEARING") void loadClearing();
-        else if (tab.value === "WEBHOOKS") void loadWebhooks();
+        error.value = null;
+        if (tab.value === "ACCOUNTS") {
+            if (!canSecrets.value) {
+                error.value = t("The sandbox:secrets authority is required to read Fake Rails test account secrets.");
+                return;
+            }
+            void loadAccountsSummary();
+        } else if (tab.value === "CHAOS") void loadScenarios();
+        else if (tab.value === "CLEARING") {
+            if (!canSecrets.value) {
+                error.value = t("The sandbox:secrets authority is required to read clearing pools and statements.");
+                return;
+            }
+            void loadClearing();
+        } else if (tab.value === "WEBHOOKS") void loadWebhooks();
         else void transactionsRefresh.value?.();
     };
     void load();
@@ -435,7 +448,7 @@ const AdminFakeRailsPage = dc(() => {
                     <SummaryExportCard title={t("Test account health")} metrics={accountMetrics.value} checks={[...EXPORT_CHECKS]} checklist={exportChecklist.value} onUpdate:checklist={(value: Record<string, boolean>) => (exportChecklist.value = value)} showChecklists={showChecklists} checklistComplete={exportChecklistComplete.value} exportLoading={exportLoading.value} exportDisabled={!exportChecklistComplete.value} exportLabel={t("Export summary")} onExport={() => void exportAccounts()}>
                         <div class="d-flex flex-wrap ga-2">
                             {canGlobalReset.value ? <PgButton variant="tonal" onClick={() => { resetChecklist.value = {}; resetAccountsOpen.value = true; }}>{t("Reset accounts to defaults")}</PgButton> : null}
-                            <PgButton color="primary" prependIcon="mdi-plus" onClick={() => { createError.value = ""; createOpen.value = true; }}>{t("Create test account")}</PgButton>
+                            {canSecrets.value ? <PgButton color="primary" prependIcon="mdi-plus" onClick={() => { createError.value = ""; createOpen.value = true; }}>{t("Create test account")}</PgButton> : null}
                         </div>
                     </SummaryExportCard>
                     <SandboxResourceTable<FakeRailsAccountRow> title={t("Fake Rails accounts")} url="/v1/admin/sandbox/fake-rails/accounts" listKey="accounts" headers={accountHeaders} filters={accountFilters()} pageSize={20} showNumber={true} onRefreshReady={(next) => (accountsRefresh.value = next)} />
@@ -446,8 +459,8 @@ const AdminFakeRailsPage = dc(() => {
                             <PgTextField density="compact" variant="outlined" hideDetails label={t("Gateway")} modelValue={statementGateway.value} onUpdate:modelValue={(v: string) => (statementGateway.value = v)} />
                             <PgTextField type="date" density="compact" variant="outlined" hideDetails label={t("From")} modelValue={statementFrom.value} onUpdate:modelValue={(v: string) => (statementFrom.value = v)} />
                             <PgTextField type="date" density="compact" variant="outlined" hideDetails label={t("To")} modelValue={statementTo.value} onUpdate:modelValue={(v: string) => (statementTo.value = v)} />
-                            <PgButton color="primary" loading={busy.value === "statement"} onClick={() => void generateClearing()}>{t("Generate")}</PgButton>
-                            <PgButton variant="tonal" loading={busy.value === "settle"} onClick={() => void settle()}>{t("Settle pools")}</PgButton>
+                            {canSecrets.value ? <PgButton color="primary" loading={busy.value === "statement"} onClick={() => void generateClearing()}>{t("Generate")}</PgButton> : null}
+                            {canSecrets.value ? <PgButton variant="tonal" loading={busy.value === "settle"} onClick={() => void settle()}>{t("Settle pools")}</PgButton> : null}
                         </div>
                         {clearingRows.value.length > 0 ? <div class="mt-3"><DataTable title={t("Generated settlement lines")} data={clearingRows.value} headers={[{ key: "ourReference", label: "Our reference", value: (row) => String(row.ourReference ?? "") }, { key: "providerReference", label: "Provider reference", value: (row) => String(row.providerReference ?? "") }, { key: "amountLyd", label: "Amount", value: (row) => String(row.amountLyd ?? "") }, { key: "gatewayFeeLyd", label: "Fee", value: (row) => String(row.gatewayFeeLyd ?? "") }]} loading={false} showNumber={false} xlsx={false} noElevation={true} numberOfItemsPerPage={10} /></div> : null}
                     </SurfaceCard>

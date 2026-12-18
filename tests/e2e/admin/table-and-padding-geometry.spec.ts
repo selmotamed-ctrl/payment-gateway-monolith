@@ -88,7 +88,8 @@ const expectCompactRows = async (table: Locator, label: string): Promise<void> =
   for (let index = 0; index < count; index += 1) {
     const box = await rows.nth(index).boundingBox();
     expect(box, `${label} row ${index} must be rendered`).not.toBeNull();
-    expect(box!.height, `${label} row ${index} height`).toBeLessThanOrEqual(48);
+    // 2026 comfortable table geometry is 56px (compact 48px is opt-in via `density`).
+    expect(box!.height, `${label} row ${index} height`).toBeLessThanOrEqual(56);
   }
 };
 
@@ -100,7 +101,7 @@ const expectDisciplinedActions = async (table: Locator, label: string): Promise<
     const buttonCount = await cell.locator("button:visible").count();
     const scrollHeight = await cell.evaluate((element) => element.scrollHeight);
     expect(buttonCount, `${label} action cell ${index} visible buttons`).toBeLessThanOrEqual(2);
-    expect(scrollHeight, `${label} action cell ${index} scrollHeight`).toBeLessThanOrEqual(48);
+    expect(scrollHeight, `${label} action cell ${index} scrollHeight`).toBeLessThanOrEqual(56);
   }
 };
 
