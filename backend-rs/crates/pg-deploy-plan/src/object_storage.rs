@@ -1352,6 +1352,11 @@ pub fn render_credential_check_script(credentials: &[CredentialPlacement]) -> St
 }
 
 /// Verify that the daemon refuses a TLS client without a certificate (mTLS is enforced).
+///
+/// Uses `curl --cacert` against `/v1/health` rather than `openssl s_client </dev/null` because in
+/// TLS 1.3 (rustls) the server sends its `certificate_required` alert after the client's
+/// `Finished` flight; `s_client -no_ign_eof </dev/null` closes on stdin EOF and exits 0 before
+/// reading the server's alert.
 #[must_use]
 pub fn render_mtls_refusal_check(settings: &ObjectStorageSettings) -> String {
     let ca = shell_quote(&format!("{}/tls-ca", settings.credentials_dir()));
@@ -1360,7 +1365,7 @@ pub fn render_mtls_refusal_check(settings: &ObjectStorageSettings) -> String {
         "set -u
 ca={ca}
 if [ ! -s \"$ca\" ]; then echo 'the credential directory is not populated; start the unit once through systemd' >&2; exit 1; fi
-if timeout 10 openssl s_client -quiet -no_ign_eof -verify_return_error -CAfile \"$ca\" -connect 127.0.0.1:{port} </dev/null >/dev/null 2>&1; then
+if curl -sf --max-time 10 --cacert \"$ca\" 'https://127.0.0.1:{port}/v1/health' >/dev/null 2>&1; then
   echo 'the daemon accepted a TLS client without a certificate; mTLS is not enforced' >&2
   exit 1
 fi
@@ -2451,7 +2456,8 @@ mod tests {
         let listener = render_listener_check(&settings);
         assert!(listener.contains("[:.]4095$"));
         let refusal = render_mtls_refusal_check(&settings);
-        assert!(refusal.contains("openssl s_client"));
+        assert!(refusal.contains("curl -sf"));
+        assert!(refusal.contains("https://127.0.0.1:4095/v1/health"));
         assert!(refusal.contains("/run/credentials/pg-object-storage-daemon.service/tls-ca"));
         let plaintext = render_plaintext_health_check(&settings);
         assert!(plaintext.contains("\"ok\":true"));

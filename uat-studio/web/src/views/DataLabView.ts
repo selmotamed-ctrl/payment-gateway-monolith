@@ -62,7 +62,7 @@ export function renderDataLabView(params: DataLabViewParams): string {
   const evolutionActionDocs = [
     {
       actionId: "cli-evolution-e2e",
-      stepId: "act17-s01",
+      stepId: "act16-s01",
       title: "Evolution v2 end-to-end suite",
       detail:
         "Runs the DB-gated core-rs evolution_e2e suite: JWKS, Config Registry v1 scope resolution/rollback, workers ops, approvals, flags, policies, sandbox sync, v2 tokens and the external event feed.",
@@ -71,7 +71,7 @@ export function renderDataLabView(params: DataLabViewParams): string {
     },
     {
       actionId: "cli-pgctl-sandbox-sync",
-      stepId: "act17-s04",
+      stepId: "act16-s04",
       title: "LIVE → SANDBOX reference sync",
       detail:
         "Plans (default) or executes `pgctl sandbox sync`. The catalogue excludes PII, ledger, journal and audit tables; `--tables` narrows the sync.",
@@ -264,7 +264,7 @@ export function renderDataLabView(params: DataLabViewParams): string {
         <div class="section-head">
           <div>
             <h2 class="section-title">🧬 Evolution v2 Data Lab Actions</h2>
-            <p class="section-sub">Runtime configuration, worker controls, sandbox reference sync, v2 tokens, event feed, statement formats and JWKS verification. Both actions are documented in Act 17.</p>
+            <p class="section-sub">Runtime configuration, worker controls, sandbox reference sync, v2 tokens, event feed, statement formats and JWKS verification. Both actions are documented in Act 16.</p>
           </div>
         </div>
         <div class="actions-grid">
@@ -288,7 +288,7 @@ export function renderDataLabView(params: DataLabViewParams): string {
                   </div>
                   <div style="display: flex; gap: 8px; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--border);">
                     <button class="btn btn-sm" data-action="open-data-action-modal" data-action-id="${esc(doc.actionId)}">Open Action</button>
-                    <button class="btn btn-sm btn-ghost" data-action="open-step" data-step-id="${esc(doc.stepId)}">Act 17 Step ↗</button>
+                    <button class="btn btn-sm btn-ghost" data-action="open-step" data-step-id="${esc(doc.stepId)}">Act 16 Step ↗</button>
                   </div>
                 </article>
               `;

@@ -23,7 +23,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Drains transactional outbox_events in batches, fans out merchant webhooks, projects attempt.transitioned into rm_merchant_daily_stats / rm_route_daily_volumes, and parks poisoned events after OUTBOX_MAX_ATTEMPTS.",
     rustStatus: "PARTIAL_DEVIATION",
-    stepIds: ["act02-s04", "act06-s02", "act06-s03", "act07-s03", "act07-s04", "act08-s04", "act16-s02"],
+    stepIds: ["act02-s04", "act06-s02", "act06-s03", "act08-s03", "act08-s04", "act09-s04", "act18-s02"],
   },
   {
     name: "AuditShipperWorker",
@@ -33,7 +33,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Claims audit_outbox rows with a lease, appends idempotently to the dedicated PostgreSQL audit hash-chain database under advisory xact lock, and marks shipped_at.",
     rustStatus: "PORTED",
-    stepIds: ["act02-s04", "act11-s04"],
+    stepIds: ["act02-s04", "act12-s04"],
   },
   {
     name: "LedgerInvariantWorker",
@@ -43,7 +43,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Runs O(shards) system-wide double-entry balance invariant verification across all gl_account_shards; opens one P1 MISMATCH operator case (ledger.invariant) on non-zero drift.",
     rustStatus: "PORTED",
-    stepIds: ["act01-s03", "act04-s04", "act09-s03"],
+    stepIds: ["act01-s03", "act03-s04", "act10-s03"],
   },
   {
     name: "LedgerCheckpointWorker",
@@ -53,7 +53,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Advances verified O(delta) shard checkpoints without table locks; raises per-shard P1 operator cases on proof failure and emits hourly LEDGER_CHECKPOINT_SWEEP audit summaries.",
     rustStatus: "PORTED",
-    stepIds: ["act02-s04", "act09-s03"],
+    stepIds: ["act02-s04", "act10-s03"],
   },
   {
     name: "LedgerShardScalerWorker",
@@ -63,7 +63,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Measures per-shard journal lines/sec and dynamically widens hot gl_accounts shard counts (audited GL_ACCOUNT_SHARDS_SCALED, or dry-run proposals).",
     rustStatus: "PORTED",
-    stepIds: ["act02-s04", "act09-s03"],
+    stepIds: ["act02-s04", "act10-s03"],
   },
   {
     name: "JournalPartitionWorker",
@@ -73,7 +73,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Ensures the next 6 monthly journal_lines partitions exist ahead of time and opens urgent cases (ledger.partition.default_rows / ensure_failed) on spillover or DDL failure.",
     rustStatus: "PORTED",
-    stepIds: ["act09-s02"],
+    stepIds: ["act10-s02"],
   },
   {
     name: "AuditChainAnchorWorker",
@@ -83,7 +83,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Verifies the dedicated audit database hash chain since the prior anchor and writes a Vault-signed cryptographic anchor (audit-anchor/v1|seq|hash|rows).",
     rustStatus: "PORTED",
-    stepIds: ["act11-s04"],
+    stepIds: ["act12-s04"],
   },
   {
     name: "ObjectStorageMaintenanceWorker",
@@ -93,7 +93,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Runs plane-scoped pgos2 vault housekeeping: AV fallback, staging garbage collection, orphan blob sweep, integrity scrub, lock reconciliation, and KEK DEK-rewrap passes.",
     rustStatus: "PORTED",
-    stepIds: ["act10-s04", "act14-s02"],
+    stepIds: ["act11-s04", "act15-s02"],
   },
 
   // ── CORE_BASE (20 workers) ────────────────────────────────────────────────
@@ -105,7 +105,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Sweeps overdue non-AML_HOLD payment attempts, inquires inquiry-capable routes first, holds post-point-of-no-return AUTHORIZING/VERIFYING attempts as UNKNOWN, and releases slots on terminal expiry.",
     rustStatus: "PORTED",
-    stepIds: ["act08-s02"],
+    stepIds: ["act09-s02"],
   },
   {
     name: "PollWorker",
@@ -115,7 +115,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Drains due payment_attempts inquiry schedules with route backoff [5,15,30,60,120,300]s, finalizes terminal outcomes atomically, and escalates exhausted UNKNOWN attempts to operator cases.",
     rustStatus: "PORTED",
-    stepIds: ["act07-s03", "act08-s02", "act08-s03"],
+    stepIds: ["act08-s03", "act09-s02", "act09-s03", "act07-s09"],
   },
   {
     name: "InboundInboxWorker",
@@ -125,7 +125,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Retries transiently failed inbound gateway callbacks (RETRY_PENDING) via engine.verifyCallback and opens an UNKNOWN operator case when retry attempts exhaust.",
     rustStatus: "PORTED",
-    stepIds: ["act07-s04", "act08-s01", "act08-s02"],
+    stepIds: ["act08-s04", "act09-s01", "act09-s02"],
   },
   {
     name: "OutboxNotificationWorker",
@@ -135,7 +135,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Drains queued notifications, enforces tipping-off prohibition and AML redaction, opens Vault-sealed MFA codes at send time, and dispatches via SMTP/SMS/webhook/log transports with backoff.",
     rustStatus: "PORTED",
-    stepIds: ["act01-s02", "act01-s04", "act02-s02", "act02-s04", "act05-s01", "act05-s03", "act08-s03"],
+    stepIds: ["act01-s02", "act01-s04", "act02-s02", "act02-s04", "act05-s01", "act05-s03", "act09-s03"],
   },
   {
     name: "JoinRequestExpiryWorker",
@@ -155,7 +155,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Re-screens active merchants and beneficial owners against refreshed watchlists (L2); auto-suspends and opens SCREENING_CONFIRMED_MATCH cases on confirmed hits.",
     rustStatus: "PORTED",
-    stepIds: ["act12-s01"],
+    stepIds: ["act13-s01"],
   },
   {
     name: "KybExpiryWorker",
@@ -175,7 +175,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Fetches plane-scoped pgos2 KYB blobs, scans PENDING documents (and periodic CLEAN rescans) via ClamAV clamd or built-in gate, promotes CLEAN blobs, and quarantines INFECTED uploads with P1 cases.",
     rustStatus: "PORTED",
-    stepIds: ["act05-s02", "act05-s04", "act14-s02"],
+    stepIds: ["act05-s02", "act05-s04", "act15-s02"],
   },
   {
     name: "RetentionWorker",
@@ -185,7 +185,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Purges aged notifications, inbound events, step logs, audit logs, and terminal attempts beyond the OD-4 / 5-year cutoff while strictly preserving journal_entries, journal_lines, and AML/KYB evidence.",
     rustStatus: "PORTED",
-    stepIds: ["act11-s04"],
+    stepIds: ["act12-s04"],
   },
   {
     name: "BackgroundJobWorker",
@@ -195,7 +195,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Drains durable background_jobs (RECONCILIATION_RUN, ADJUSTMENT_EXECUTION, REFUND_INQUIRY) with exponential backoff and expired-lease recovery.",
     rustStatus: "PORTED",
-    stepIds: ["act01-s01", "act02-s04", "act09-s04", "act10-s03", "act10-s04", "act16-s02"],
+    stepIds: ["act01-s01", "act02-s04", "act10-s04", "act11-s03", "act11-s04", "act18-s02"],
   },
   {
     name: "ExpiryNoticeWorker",
@@ -205,7 +205,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Emits exactly-once 30/7/1-day expiry alerts for API tokens and gateway credential sets, opens P1 cases before credential expiry, retires expired sets, and runs scheduled credential checks.",
     rustStatus: "PORTED",
-    stepIds: ["act03-s03"],
+    stepIds: ["act04-s03"],
   },
   {
     name: "DeadlineWorker",
@@ -215,7 +215,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Evaluates 6 isolated SLA deadline rules guarded by deadline_stages (operator cases, AML cases, join requests, D1 disputes, D2 cash-outs in Libyan business hours, D7 emergency ratification).",
     rustStatus: "PORTED",
-    stepIds: ["act08-s03", "act10-s02", "act10-s04", "act11-s03", "act12-s02", "act12-s04"],
+    stepIds: ["act09-s03", "act11-s02", "act11-s04", "act12-s03", "act13-s02", "act13-s04"],
   },
   {
     name: "ExpiryHousekeepingWorker",
@@ -225,7 +225,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Runs 6 bounded housekeeping passes: closes expired approvals, revokes stale staff invitations, expires payment links, prunes old MFA challenges and session revocations, and scrubs completed notification secrets.",
     rustStatus: "PORTED",
-    stepIds: ["act08-s04", "act11-s01", "act11-s03"],
+    stepIds: ["act09-s04", "act12-s01", "act12-s03"],
   },
   {
     name: "StatementScheduleWorker",
@@ -235,7 +235,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Monitors scheduled gateway statement arrival windows and opens/resolves keyed missing-statement operator cases per statement source slot.",
     rustStatus: "PORTED",
-    stepIds: ["act09-s04"],
+    stepIds: ["act10-s04"],
   },
   {
     name: "ConsistencyAuditWorker",
@@ -245,7 +245,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Audits payment_links active slot counter consistency against active attempts (report-only by default; repairs when CONSISTENCY_AUDIT_REPAIR is enabled).",
     rustStatus: "PORTED",
-    stepIds: ["act08-s04"],
+    stepIds: ["act09-s04"],
   },
   {
     name: "MerchantWebhookWorker",
@@ -255,7 +255,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Signs Standard Webhooks payloads with whsec_ HMAC-SHA256, dispatches to SSRF-pinned merchant URLs, retries up to 8 attempts with jitter, and auto-disables dead endpoints after 5 days.",
     rustStatus: "PORTED",
-    stepIds: ["act06-s02", "act06-s03", "act08-s04"],
+    stepIds: ["act06-s02", "act06-s03", "act09-s04"],
   },
   {
     name: "RegulatoryReportWorker",
@@ -265,7 +265,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Drafts periodic CBL returns (PSP-M, AML-Q, AML-A) and business-day LTR batches and generates sealed XML/XLSX output packages for human review and filing.",
     rustStatus: "PARTIAL_DEVIATION",
-    stepIds: ["act12-s04"],
+    stepIds: ["act13-s04"],
   },
   {
     name: "CommissionNettingWorker",
@@ -275,7 +275,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Nets merchant-direct commission receivables against merchant wallet balances after the Tripoli business-day close (dry-run by default).",
     rustStatus: "PORTED",
-    stepIds: ["act09-s03"],
+    stepIds: ["act10-s03"],
   },
   {
     name: "GatewayHealthWorker",
@@ -285,7 +285,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Rebuilds 5-minute route outcome buckets, advances circuit-breaker health states, executes read-only recovery probes, clears expired admin overrides, and opens keyed unhealthy-route cases.",
     rustStatus: "PORTED",
-    stepIds: ["act03-s01", "act03-s04"],
+    stepIds: ["act04-s01", "act04-s04", "act07-s06"],
   },
   {
     name: "PlatformMonitorWorker",
@@ -295,7 +295,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Evaluates all 14 autonomous infrastructure and money-path checks plus meta self-failure detection (platform.monitor_check_failed:<id>), opening and auto-resolving keyed operator cases.",
     rustStatus: "PARTIAL_DEVIATION",
-    stepIds: ["act01-s01", "act14-s03"],
+    stepIds: ["act01-s01", "act15-s03"],
   },
 
   // ── CORE_TIMER (2 in-process timers) ──────────────────────────────────────
@@ -307,7 +307,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Buffers structured request/access logs in memory and flushes batches asynchronously to the dedicated PostgreSQL log database without blocking HTTP handlers.",
     rustStatus: "N/A",
-    stepIds: ["act14-s03"],
+    stepIds: ["act15-s03"],
   },
   {
     name: "PostgresReplicaReadStore",
@@ -317,7 +317,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Monitors PostgreSQL read-replica replication lag and routes eligible read endpoints (emitting x-pg-served-by / x-pg-min-lsn) with automatic read-after-write primary fallback.",
     rustStatus: "N/A",
-    stepIds: ["act14-s03"],
+    stepIds: ["act15-s03"],
   },
 
   // ── FAKE_RAILS (3 emulator loops) ─────────────────────────────────────────
@@ -329,7 +329,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Advances pending async/push/QR Fake Payment Rails transactions to PAID on their configured delay and enqueues payment.paid webhooks.",
     rustStatus: "PORTED",
-    stepIds: ["act04-s02", "act04-s03"],
+    stepIds: ["act03-s02", "act03-s03"],
   },
   {
     name: "holdSweeper",
@@ -339,7 +339,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Releases expired authorization holds on simulated fake_accounts so emulator balances remain accurate across prolonged UAT sessions.",
     rustStatus: "PORTED",
-    stepIds: ["act04-s02", "act04-s03"],
+    stepIds: ["act03-s02", "act03-s03"],
   },
   {
     name: "WebhookDispatcher",
@@ -349,7 +349,7 @@ export const WORKER_COVERAGE: WorkerCoverageItem[] = [
     purpose:
       "Persists fake_webhook_deliveries, signs payloads per rail profile, applies chaos delay/corruption rules, and delivers callbacks to checkout-edge.",
     rustStatus: "PARTIAL_DEVIATION",
-    stepIds: ["act04-s02", "act04-s03"],
+    stepIds: ["act03-s02", "act03-s03"],
   },
 ];
 
@@ -367,7 +367,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Full and domain/model-filtered staff ReportDescriptorSpec v1.0 AI authoring transcript with optimization rules, forbidden columns, and bilingual EN/AR schema.",
     rustParity: "EXACT",
-    stepIds: ["act13-s01", "act13-s02", "act16-s01"],
+    stepIds: ["act14-s01", "act14-s02", "act18-s01"],
   },
   {
     id: "transcript-admin-chrome",
@@ -376,7 +376,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Institutional A4 header/footer ChromeDescriptorSpec AI authoring transcript with sanitized HTML/CSS/SVG margin box rules and runtime variables.",
     rustParity: "EXACT",
-    stepIds: ["act13-s02", "act13-s03", "act16-s01"],
+    stepIds: ["act14-s02", "act14-s03", "act18-s01"],
   },
   {
     id: "transcript-merchant-assets",
@@ -385,7 +385,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Merchant self-service Report AI transcript scoped to the 6 allow-listed models with .zip asset bundle instructions enabled.",
     rustParity: "EXACT",
-    stepIds: ["act13-s04", "act16-s01"],
+    stepIds: ["act14-s04", "act18-s01"],
   },
   {
     id: "transcript-merchant-no-assets",
@@ -394,7 +394,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Merchant self-service Report AI transcript scoped to the 6 allow-listed models with asset bundle uploads disabled.",
     rustParity: "EXACT",
-    stepIds: ["act13-s04", "act16-s01"],
+    stepIds: ["act14-s04", "act18-s01"],
   },
   {
     id: "transcript-merchant-chrome",
@@ -403,7 +403,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Merchant-owned A4 institutional chrome AI authoring transcript with platform chrome fallback rules.",
     rustParity: "EXACT",
-    stepIds: ["act13-s04", "act16-s01"],
+    stepIds: ["act14-s04", "act18-s01"],
   },
 
   // ── 6 Golden Migration Prompt Fixtures ────────────────────────────────────
@@ -414,7 +414,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Staff report upgrade migration prompt embedding compatibility diagnostics and target v1.1 schema instructions.",
     rustParity: "EXACT",
-    stepIds: ["act13-s03"],
+    stepIds: ["act14-s03"],
   },
   {
     id: "mig-report-merchant",
@@ -423,7 +423,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Merchant report upgrade migration prompt scoped to merchant 6-model catalog diagnostics.",
     rustParity: "EXACT",
-    stepIds: ["act13-s03"],
+    stepIds: ["act14-s03"],
   },
   {
     id: "mig-chrome",
@@ -432,7 +432,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Institutional chrome upgrade migration prompt with layout/variable compatibility issues.",
     rustParity: "EXACT",
-    stepIds: ["act13-s03"],
+    stepIds: ["act14-s03"],
   },
   {
     id: "mig-report-empty-version",
@@ -441,7 +441,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Report migration prompt edge fixture verifying empty target_transcript_version handling.",
     rustParity: "EXACT",
-    stepIds: ["act13-s03"],
+    stepIds: ["act14-s03"],
   },
   {
     id: "mig-chrome-no-issues",
@@ -450,7 +450,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Chrome migration prompt fixture when zero schema issues are reported.",
     rustParity: "EXACT",
-    stepIds: ["act13-s03"],
+    stepIds: ["act14-s03"],
   },
   {
     id: "mig-report-full-transcript",
@@ -459,7 +459,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "End-to-end report migration prompt embedding the complete released v1.1 staff transcript.",
     rustParity: "EXACT",
-    stepIds: ["act13-s03"],
+    stepIds: ["act14-s03"],
   },
 
   // ── 8 Gateway AI Spec Importer Transcripts ────────────────────────────────
@@ -470,7 +470,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Full generic Gateway IntegrationSpec AI onboarding transcript covering all collection modes, auth methods, and transform vocabulary.",
     rustParity: "EXACT",
-    stepIds: ["act03-s01"],
+    stepIds: ["act04-s01", "act07-s04"],
   },
   {
     id: "gateway-ai-otp",
@@ -479,7 +479,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Deterministic 4-layer Gateway AI Spec Importer repair prompt generated on structural/semantic/simulator/collision verification failure.",
     rustParity: "EXACT",
-    stepIds: ["act03-s01"],
+    stepIds: ["act04-s01"],
   },
   {
     id: "gateway-ai-otp_pull",
@@ -488,7 +488,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Gateway AI onboarding transcript tailored for OTP_PULL mobile wallet / voucher pull flows.",
     rustParity: "EXACT",
-    stepIds: ["act03-s01"],
+    stepIds: ["act04-s01", "act07-s04"],
   },
   {
     id: "gateway-ai-redirect",
@@ -497,7 +497,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Gateway AI onboarding transcript tailored for hosted REDIRECT / 3DS checkout flows.",
     rustParity: "EXACT",
-    stepIds: ["act03-s01"],
+    stepIds: ["act04-s01", "act07-s04"],
   },
   {
     id: "gateway-ai-embedded",
@@ -506,7 +506,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Gateway AI onboarding transcript tailored for EMBEDDED iframe / SDK widget rails.",
     rustParity: "EXACT",
-    stepIds: ["act03-s01"],
+    stepIds: ["act04-s01"],
   },
   {
     id: "gateway-ai-qr_display",
@@ -515,7 +515,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Gateway AI onboarding transcript tailored for dynamic QR_DISPLAY wallet payment rails.",
     rustParity: "EXACT",
-    stepIds: ["act03-s01"],
+    stepIds: ["act04-s01"],
   },
   {
     id: "gateway-ai-push_approval",
@@ -524,7 +524,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Gateway AI onboarding transcript tailored for async PUSH_APPROVAL mobile-app confirmation rails.",
     rustParity: "EXACT",
-    stepIds: ["act03-s01"],
+    stepIds: ["act04-s01"],
   },
   {
     id: "gateway-ai-hybrid",
@@ -533,7 +533,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Gateway AI onboarding transcript tailored for HYBRID multi-phase card/wallet rails.",
     rustParity: "EXACT",
-    stepIds: ["act03-s01"],
+    stepIds: ["act04-s01"],
   },
 
   // ── 7 Baseline CBL Regulatory Schemas ─────────────────────────────────────
@@ -544,7 +544,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Provisional CBL/FIU Libya goAML Suspicious Transaction Report XML schema and blueprint.",
     rustParity: "KNOWN_DEVIATION",
-    stepIds: ["act12-s03", "act12-s04"],
+    stepIds: ["act13-s03", "act13-s04"],
   },
   {
     id: "cbl-goaml-ltr-v1",
@@ -553,7 +553,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Provisional CBL/FIU Libya goAML Large Transaction Report XML schema and blueprint.",
     rustParity: "KNOWN_DEVIATION",
-    stepIds: ["act12-s03", "act12-s04"],
+    stepIds: ["act13-s03", "act13-s04"],
   },
   {
     id: "cbl-goaml-ltr-xlsx-v1",
@@ -562,7 +562,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Provisional CBL/FIU Libya Large Transaction Report supporting workbook XLSX template.",
     rustParity: "KNOWN_DEVIATION",
-    stepIds: ["act12-s03", "act12-s04"],
+    stepIds: ["act13-s03", "act13-s04"],
   },
   {
     id: "cbl-psp-m-v1",
@@ -571,7 +571,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Provisional Central Bank of Libya Monthly Payment Service Provider (PSP-M) statistical return XLSX.",
     rustParity: "KNOWN_DEVIATION",
-    stepIds: ["act12-s03", "act12-s04"],
+    stepIds: ["act13-s03", "act13-s04"],
   },
   {
     id: "cbl-aml-q-v1",
@@ -580,7 +580,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Provisional Central Bank of Libya Quarterly AML/CFT compliance return (AML-Q) XLSX.",
     rustParity: "KNOWN_DEVIATION",
-    stepIds: ["act12-s03", "act12-s04"],
+    stepIds: ["act13-s03", "act13-s04"],
   },
   {
     id: "cbl-aml-a-v1",
@@ -589,7 +589,7 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Provisional Central Bank of Libya Annual AML/CFT return (AML-A) XLSX with narrative risk/audit sheets.",
     rustParity: "KNOWN_DEVIATION",
-    stepIds: ["act12-s03", "act12-s04"],
+    stepIds: ["act13-s03", "act13-s04"],
   },
   {
     id: "cbl-incident-docx-v1",
@@ -598,40 +598,42 @@ export const TRANSCRIPT_COVERAGE: TranscriptCoverageItem[] = [
     description:
       "Provisional Central Bank of Libya Operational Incident Report DOCX template (summary, impact, root cause, timeline, remediation).",
     rustParity: "EXACT",
-    stepIds: ["act12-s03", "act12-s04"],
+    stepIds: ["act13-s03", "act13-s04"],
   },
 ];
 
 /**
  * All 27 Safeguard Cards from admin-front/src/content/guide/generated/cards.en.json
- * (24 currently wired via useSafeguard(), 1 catalog-only pending UI modal wiring).
+ * (all 27 wired in the Admin UI and cross-linked to UAT story steps).
  */
 export const SAFEGUARD_COVERAGE: SafeguardCoverageItem[] = [
-  { cardId: "sg-approve-request", actionName: "Approve a request from another person", wiredInUi: true, stepIds: ["act11-s01", "act11-s02", "act11-s03"] },
-  { cardId: "sg-reject-request", actionName: "Reject a request", wiredInUi: true, stepIds: ["act11-s01"] },
-  { cardId: "sg-propose-adjustment", actionName: "Propose an adjustment", wiredInUi: true, stepIds: ["act10-s03"] },
-  { cardId: "sg-process-cashout", actionName: "Process or approve a cash-out", wiredInUi: true, stepIds: ["act10-s02"] },
-  { cardId: "sg-reject-cashout", actionName: "Reject a cash-out", wiredInUi: true, stepIds: ["act10-s02"] },
-  { cardId: "sg-resolve-unknown", actionName: "Resolve an UNKNOWN payment by hand", wiredInUi: true, stepIds: ["act08-s03"] },
-  { cardId: "sg-release-reservation", actionName: "Release a link reservation", wiredInUi: false, stepIds: ["act08-s04", "act15-s01"] },
-  { cardId: "sg-bulk-inquiry", actionName: "Run a bulk inquiry", wiredInUi: true, stepIds: ["act08-s03"] },
+  { cardId: "sg-approve-request", actionName: "Approve a request from another person", wiredInUi: true, stepIds: ["act12-s01", "act12-s02", "act12-s03", "act07-s06"] },
+  { cardId: "sg-reject-request", actionName: "Reject a request", wiredInUi: true, stepIds: ["act12-s01"] },
+  { cardId: "sg-propose-adjustment", actionName: "Propose an adjustment", wiredInUi: true, stepIds: ["act11-s03"] },
+  { cardId: "sg-reverse-adjustment", actionName: "Reverse an executed adjustment", wiredInUi: true, stepIds: ["act11-s03", "act07-s10"] },
+  { cardId: "sg-process-cashout", actionName: "Process or approve a cash-out", wiredInUi: true, stepIds: ["act11-s02"] },
+  { cardId: "sg-reject-cashout", actionName: "Reject a cash-out", wiredInUi: true, stepIds: ["act11-s02"] },
+  { cardId: "sg-resolve-unknown", actionName: "Resolve an UNKNOWN payment by hand", wiredInUi: true, stepIds: ["act09-s03"] },
+  { cardId: "sg-release-reservation", actionName: "Release a link reservation", wiredInUi: false, stepIds: ["act09-s04", "act17-s01"] },
+  { cardId: "sg-bulk-inquiry", actionName: "Run a bulk inquiry", wiredInUi: true, stepIds: ["act09-s03"] },
   { cardId: "sg-approve-join-request", actionName: "Approve a join request", wiredInUi: true, stepIds: ["act05-s03"] },
   { cardId: "sg-reject-join-request", actionName: "Reject a join request", wiredInUi: true, stepIds: ["act05-s03"] },
-  { cardId: "sg-suspend-merchant", actionName: "Suspend a merchant", wiredInUi: true, stepIds: ["act06-s04", "act11-s03"] },
+  { cardId: "sg-suspend-merchant", actionName: "Suspend a merchant", wiredInUi: true, stepIds: ["act06-s04", "act12-s03"] },
   { cardId: "sg-reinstate-merchant", actionName: "Reinstate a merchant", wiredInUi: true, stepIds: ["act06-s04"] },
   { cardId: "sg-edit-merchant-sensitive", actionName: "Submit a sensitive merchant change", wiredInUi: true, stepIds: ["act06-s04"] },
-  { cardId: "sg-aml-propose-resolution", actionName: "Propose an AML case resolution", wiredInUi: true, stepIds: ["act12-s02"] },
-  { cardId: "sg-aml-disposition", actionName: "Decide a screening match", wiredInUi: true, stepIds: ["act12-s01"] },
-  { cardId: "sg-aml-rule-change", actionName: "Create or change an AML rule", wiredInUi: true, stepIds: ["act12-s02"] },
-  { cardId: "sg-aml-report", actionName: "Create or save a regulatory report", wiredInUi: true, stepIds: ["act12-s03", "act12-s04"] },
-  { cardId: "sg-submit-gateway-version", actionName: "Submit a gateway version for approval", wiredInUi: true, stepIds: ["act03-s02"] },
-  { cardId: "sg-edit-route", actionName: "Create or change a route", wiredInUi: true, stepIds: ["act03-s04"] },
-  { cardId: "sg-ai-import-draft", actionName: "Create a draft from an AI-generated spec", wiredInUi: true, stepIds: ["act03-s01"] },
-  { cardId: "sg-run-reconciliation", actionName: "Run a statement file", wiredInUi: true, stepIds: ["act09-s04"] },
-  { cardId: "sg-trigger-backup", actionName: "Run a backup now", wiredInUi: true, stepIds: ["act14-s01", "act15-s01"] },
-  { cardId: "sg-run-restore-drill", actionName: "Run a restore drill", wiredInUi: true, stepIds: ["act14-s01", "act15-s01"] },
-  { cardId: "sg-update-backup-policy", actionName: "Change the backup schedule or retention", wiredInUi: true, stepIds: ["act14-s01", "act15-s01"] },
-  { cardId: "sg-place-legal-hold", actionName: "Place or lift a storage legal hold", wiredInUi: true, stepIds: ["act14-s02", "act15-s01"] },
+  { cardId: "sg-aml-propose-resolution", actionName: "Propose an AML case resolution", wiredInUi: true, stepIds: ["act13-s02"] },
+  { cardId: "sg-aml-disposition", actionName: "Decide a screening match", wiredInUi: true, stepIds: ["act13-s01"] },
+  { cardId: "sg-aml-rule-change", actionName: "Create or change an AML rule", wiredInUi: true, stepIds: ["act13-s02"] },
+  { cardId: "sg-aml-report", actionName: "Create or save a regulatory report", wiredInUi: true, stepIds: ["act13-s03", "act13-s04"] },
+  { cardId: "sg-submit-gateway-version", actionName: "Submit a gateway version for approval", wiredInUi: true, stepIds: ["act04-s02", "act07-s06"] },
+  { cardId: "sg-edit-route", actionName: "Create or change a route", wiredInUi: true, stepIds: ["act04-s04", "act07-s06"] },
+  { cardId: "sg-ai-import-draft", actionName: "Create a draft from an AI-generated spec", wiredInUi: true, stepIds: ["act04-s01", "act07-s04"] },
+  { cardId: "sg-run-reconciliation", actionName: "Run a statement file", wiredInUi: true, stepIds: ["act10-s04"] },
+  { cardId: "sg-create-statement-source", actionName: "Create a statement source", wiredInUi: true, stepIds: ["act10-s04", "act07-s06"] },
+  { cardId: "sg-trigger-backup", actionName: "Run a backup now", wiredInUi: true, stepIds: ["act15-s01", "act17-s01"] },
+  { cardId: "sg-run-restore-drill", actionName: "Run a restore drill", wiredInUi: true, stepIds: ["act15-s01", "act17-s01"] },
+  { cardId: "sg-update-backup-policy", actionName: "Change the backup schedule or retention", wiredInUi: true, stepIds: ["act15-s01", "act17-s01"] },
+  { cardId: "sg-place-legal-hold", actionName: "Place or lift a storage legal hold", wiredInUi: true, stepIds: ["act15-s02", "act17-s01"] },
 ];
 
 /**
@@ -646,7 +648,7 @@ export const KNOWN_BUGS: KnownBugItem[] = [
     summary:
       "[Resolved] Merchant Wallets and Cashouts previously failed when loading application/wallet dropdown options; now routed and working.",
     affectsStacks: "BOTH",
-    stepIds: ["act06-s01", "act10-s01", "act16-s03"],
+    stepIds: ["act06-s01", "act11-s01", "act18-s03"],
   },
   {
     id: "BUG-02",
@@ -655,7 +657,7 @@ export const KNOWN_BUGS: KnownBugItem[] = [
     summary:
       "Some internal navigation links inside Merchant Sandbox Studio and Sandbox Mirror omit the `/portal` URL prefix, leading to a 404 page instead of the target screen.",
     affectsStacks: "BOTH",
-    stepIds: ["act06-s03", "act16-s03"],
+    stepIds: ["act06-s03", "act18-s03"],
   },
   {
     id: "BUG-03",
@@ -664,7 +666,7 @@ export const KNOWN_BUGS: KnownBugItem[] = [
     summary:
       "The timeframe selector on `/portal/dashboard` sends `period=today` vs `last_7d|30d|90d` in a format that can disagree with the backend summary filter.",
     affectsStacks: "BOTH",
-    stepIds: ["act06-s01", "act16-s03"],
+    stepIds: ["act06-s01", "act18-s03"],
   },
   {
     id: "BUG-04",
@@ -673,7 +675,7 @@ export const KNOWN_BUGS: KnownBugItem[] = [
     summary:
       "The create/edit payment link dialog on `/portal/links` sends field names (`title`, `maxUses`, `allowedRails`) that do not match the backend fields (`useCount`, `redirectUrl`, `railWhitelist`).",
     affectsStacks: "BOTH",
-    stepIds: ["act07-s01", "act16-s03"],
+    stepIds: ["act08-s01", "act18-s03"],
   },
   {
     id: "BUG-05",
@@ -682,7 +684,7 @@ export const KNOWN_BUGS: KnownBugItem[] = [
     summary:
       "The `/portal/developers/tokens` form is missing the IP allowlist enable toggle and shows dot-separated scope hints where the API expects colon-separated scopes.",
     affectsStacks: "BOTH",
-    stepIds: ["act06-s02", "act16-s03"],
+    stepIds: ["act06-s02", "act18-s03"],
   },
   {
     id: "BUG-06",
@@ -691,7 +693,7 @@ export const KNOWN_BUGS: KnownBugItem[] = [
     summary:
       "[Resolved] Step 4 (Bank Details) of `/portal/onboarding` now saves payout bank account fields reliably alongside draft progress.",
     affectsStacks: "BOTH",
-    stepIds: ["act05-s02", "act16-s03"],
+    stepIds: ["act05-s02", "act18-s03"],
   },
   {
     id: "BUG-07",
@@ -700,7 +702,7 @@ export const KNOWN_BUGS: KnownBugItem[] = [
     summary:
       "[Resolved] Opening `/portal/statements` directly by URL now passes permission checks cleanly.",
     affectsStacks: "BOTH",
-    stepIds: ["act10-s01", "act16-s03"],
+    stepIds: ["act11-s01", "act18-s03"],
   },
   {
     id: "BUG-08",
@@ -709,7 +711,7 @@ export const KNOWN_BUGS: KnownBugItem[] = [
     summary:
       "Visiting an unknown URL in Hosted Checkout can trigger a redirect loop, and the push/transfer payment screen lacks a Cancel or Back button while waiting for payment confirmation.",
     affectsStacks: "BOTH",
-    stepIds: ["act07-s02", "act07-s03", "act16-s03"],
+    stepIds: ["act08-s02", "act08-s03", "act18-s03"],
   },
   {
     id: "BUG-10",
@@ -718,7 +720,7 @@ export const KNOWN_BUGS: KnownBugItem[] = [
     summary:
       "Clicking a payment attempt result in Admin Global Search (`Ctrl+K`) opens the merchant's Transactions tab when a merchant ID is attached, or does nothing if no merchant ID is present, instead of opening `/transactions` directly.",
     affectsStacks: "BOTH",
-    stepIds: ["act01-s03", "act16-s03"],
+    stepIds: ["act01-s03", "act18-s03"],
   },
 ];
 
@@ -734,7 +736,7 @@ export const RUST_DEVIATIONS: RustDeviationItem[] = [
     surface: "pg-domain-flow · VisibleRailsResolver",
     summary:
       "The mounted checkout resolver implements EFFECTIVE_COST, STRICT_PRIORITY and WEIGHTED ordering; the pure domain crate keeps the weight + route-ID ordering used by its unit tests.",
-    stepIds: ["act03-s04", "act07-s02", "act16-s03"],
+    stepIds: ["act04-s04", "act08-s02", "act18-s03"],
   },
   {
     id: "DEV-037",
@@ -742,7 +744,7 @@ export const RUST_DEVIATIONS: RustDeviationItem[] = [
     surface: "pg-workers · OutboxRelayWorker",
     summary:
       "OutboxRelayWorker acknowledges attempt.transitioned events and writes the rm_merchant_daily_stats / rm_route_daily_volumes read-model projection in the same relay transaction.",
-    stepIds: ["act08-s04", "act16-s03"],
+    stepIds: ["act09-s04", "act18-s03"],
   },
   {
     id: "DEV-046",
@@ -750,7 +752,7 @@ export const RUST_DEVIATIONS: RustDeviationItem[] = [
     surface: "bins/fake-rails-rs · Transport & Chaos",
     summary:
       "Fake Rails supports real TCP reset, any IANA timezone, optional TLS/mTLS and HMAC control auth; webhook signing follows provider manifests (RSA_SHA256 for `evo_pay`, HMAC_SHA256 for the other 19 families) and SOCKET_RESET terminates the connection without an HTTP response.",
-    stepIds: ["act04-s02", "act04-s03", "act08-s02", "act16-s03"],
+    stepIds: ["act03-s02", "act03-s03", "act09-s02", "act18-s03"],
   },
   {
     id: "DEV-047",
@@ -758,7 +760,7 @@ export const RUST_DEVIATIONS: RustDeviationItem[] = [
     surface: "bins/fake-rails-rs · Statement XLSX",
     summary:
       "Fake Rails statement XLSX writes numeric amount and fee cells (inline strings elsewhere); CSV and JSON exports remain byte-exact.",
-    stepIds: ["act04-s02", "act04-s03", "act16-s03"],
+    stepIds: ["act03-s02", "act03-s03", "act18-s03"],
   },
   {
     id: "DEV-049",
@@ -766,7 +768,7 @@ export const RUST_DEVIATIONS: RustDeviationItem[] = [
     surface: "bins/backup-daemon-rs · Remote Tiers",
     summary:
       "The pg-native, WAL-G and Barman engines plus S3/SigV4 and SSH/rclone repository tiers are implemented; a live WAL-G/Barman host run remains a lab action.",
-    stepIds: ["act14-s01", "act16-s03"],
+    stepIds: ["act15-s01", "act18-s03"],
   },
   {
     id: "DEV-050",
@@ -774,7 +776,7 @@ export const RUST_DEVIATIONS: RustDeviationItem[] = [
     surface: "bins/backup-daemon-rs · Continuous WAL & Vault Copy",
     summary:
       "Archive push, wal-fetch, PITR restore of partial WAL segments, continuous pg_receivewal supervision, object blob copy, KEK escrow and drill decryption are implemented.",
-    stepIds: ["act14-s01", "act16-s03"],
+    stepIds: ["act15-s01", "act18-s03"],
   },
   {
     id: "DEV-053",
@@ -782,7 +784,7 @@ export const RUST_DEVIATIONS: RustDeviationItem[] = [
     surface: "bins/admin-edge · HTTP Relay & Parsing",
     summary:
       "admin-edge relays response bodies byte-for-byte, parses multipart after the LAN/auth limiters, uses flat query parsing (no qs brackets) and omits RateLimit-* headers.",
-    stepIds: ["act16-s03"],
+    stepIds: ["act18-s03"],
   },
   {
     id: "DEV-063",
@@ -790,7 +792,7 @@ export const RUST_DEVIATIONS: RustDeviationItem[] = [
     surface: "pg-ledger · Raw-SQL Posting & CAS Repair",
     summary:
       "Refuses LEDGER_RAW_SQL=false, always scopes GL account lookups by currency, generates UUIDv7 in Rust, reads shard widths per posting, and applies shard repairs via compare-and-set instead of FOR UPDATE + tail read.",
-    stepIds: ["act09-s02", "act09-s03", "act16-s03"],
+    stepIds: ["act10-s02", "act10-s03", "act18-s03"],
   },
   {
     id: "DEV-076",
@@ -798,7 +800,7 @@ export const RUST_DEVIATIONS: RustDeviationItem[] = [
     surface: "bins/core-rs · P4 Read Routes & Malformed UUIDs",
     summary:
       "Validates UUID path params up front and returns typed 404/400 instead of a generic 500 SERVER_ERROR; replica-safe reads use the read pool.",
-    stepIds: ["act06-s01", "act08-s01", "act14-s03", "act16-s03"],
+    stepIds: ["act06-s01", "act09-s01", "act15-s03", "act18-s03"],
   },
 
   // ── 1 intentional 501 boundary ────────────────────────────────────────────
@@ -808,7 +810,7 @@ export const RUST_DEVIATIONS: RustDeviationItem[] = [
     surface: "bins/core-rs · Report Engine SERVER_PDF",
     summary:
       "Server-side PDF rendering is intentionally deferred (`501 SERVER_PDF_NOT_CONFIGURED`); client Paged.js vector PDF is the supported renderer.",
-    stepIds: ["act13-s01", "act16-s03"],
+    stepIds: ["act14-s01", "act18-s03"],
   },
 ];
 
@@ -825,17 +827,17 @@ export const PORTAL_ROUTE_COVERAGE: PortalRouteCoverageItem[] = [
   { portal: "admin-front", route: "/dashboard", screenName: "Admin Executive Dashboard & Ctrl+K Search", stepIds: ["act01-s03"] },
   { portal: "admin-front", route: "/users", screenName: "Staff Users & RBAC Management", stepIds: ["act01-s04"] },
   { portal: "admin-front", route: "/users/:id", screenName: "Staff User Detail & Sessions", stepIds: ["act01-s04"] },
-  { portal: "admin-front", route: "/settings/platform", screenName: "Platform Settings, Dynamic Configuration, Flags & Policies", stepIds: ["act02-s01", "act02-s02", "act17-s01", "act17-s02"] },
+  { portal: "admin-front", route: "/settings/platform", screenName: "Platform Settings, Dynamic Configuration, Flags & Policies", stepIds: ["act02-s01", "act02-s02", "act16-s01", "act16-s02", "act07-s06"] },
   { portal: "admin-front", route: "/settings/checkout-help", screenName: "Checkout Help Content Editor", stepIds: ["act02-s03"] },
-  { portal: "admin-front", route: "/system/jobs-outbox", screenName: "Jobs, Outbox, Worker Telemetry & Workers Ops", stepIds: ["act02-s04", "act14-s03", "act17-s03"] },
-  { portal: "admin-front", route: "/system/backups", screenName: "Backup Control & Restore Drills", stepIds: ["act14-s01"] },
-  { portal: "admin-front", route: "/system/object-storage", screenName: "Object & Asset Storage Vault (pgos2)", stepIds: ["act14-s02"] },
-  { portal: "admin-front", route: "/gateways", screenName: "Payment Gateways Catalog", stepIds: ["act03-s01", "act03-s02"] },
-  { portal: "admin-front", route: "/gateways/ai-import", screenName: "Gateway AI Spec Importer", stepIds: ["act03-s01"] },
-  { portal: "admin-front", route: "/gateways/wizard/:id", screenName: "Gateway Version Flow Wizard & Simulator", stepIds: ["act03-s02"] },
-  { portal: "admin-front", route: "/credential-sets", screenName: "Vault Credential Sets & Rotation", stepIds: ["act03-s03"] },
-  { portal: "admin-front", route: "/rails", screenName: "Payment Rails & Customer Fields", stepIds: ["act03-s04"] },
-  { portal: "admin-front", route: "/routes", screenName: "Rail Routes, Weights & Circuit Breakers", stepIds: ["act03-s04"] },
+  { portal: "admin-front", route: "/system/jobs-outbox", screenName: "Jobs, Outbox, Worker Telemetry & Workers Ops", stepIds: ["act02-s04", "act15-s03", "act16-s03"] },
+  { portal: "admin-front", route: "/system/backups", screenName: "Backup Control & Restore Drills", stepIds: ["act15-s01"] },
+  { portal: "admin-front", route: "/system/object-storage", screenName: "Object & Asset Storage Vault (pgos2)", stepIds: ["act15-s02"] },
+  { portal: "admin-front", route: "/gateways", screenName: "Payment Gateways Catalog", stepIds: ["act04-s01", "act04-s02", "act07-s03"] },
+  { portal: "admin-front", route: "/gateways/ai-import", screenName: "Gateway AI Spec Importer", stepIds: ["act04-s01", "act07-s04"] },
+  { portal: "admin-front", route: "/gateways/wizard/:id", screenName: "Gateway Version Flow Wizard & Simulator", stepIds: ["act04-s02", "act07-s03", "act07-s06"] },
+  { portal: "admin-front", route: "/credential-sets", screenName: "Vault Credential Sets & Rotation", stepIds: ["act04-s03", "act07-s05", "act07-s06"] },
+  { portal: "admin-front", route: "/rails", screenName: "Payment Rails & Customer Fields", stepIds: ["act04-s04", "act07-s05"] },
+  { portal: "admin-front", route: "/routes", screenName: "Rail Routes, Weights & Circuit Breakers", stepIds: ["act04-s04", "act07-s05", "act07-s06"] },
   { portal: "admin-front", route: "/join-requests", screenName: "Merchant Join Requests Queue", stepIds: ["act05-s03"] },
   { portal: "admin-front", route: "/join-requests/new", screenName: "Assisted Staff Join Request", stepIds: ["act05-s03"] },
   { portal: "admin-front", route: "/join-requests/:id", screenName: "Join Request Review & 4-Eyes Activation", stepIds: ["act05-s03"] },
@@ -843,60 +845,60 @@ export const PORTAL_ROUTE_COVERAGE: PortalRouteCoverageItem[] = [
   { portal: "admin-front", route: "/kyb/:id", screenName: "KYB Document Detail & AV Verdict", stepIds: ["act05-s04"] },
   { portal: "admin-front", route: "/merchants", screenName: "Merchants Directory", stepIds: ["act06-s04"] },
   { portal: "admin-front", route: "/merchants/:id", screenName: "Merchant 360 Detail & Lifecycle Actions", stepIds: ["act06-s04"] },
-  { portal: "admin-front", route: "/wallets", screenName: "Platform & Merchant Wallets", stepIds: ["act06-s04", "act09-s02"] },
-  { portal: "admin-front", route: "/wallets/:id", screenName: "Wallet Detail & GL Shards", stepIds: ["act06-s04", "act09-s02"] },
+  { portal: "admin-front", route: "/wallets", screenName: "Platform & Merchant Wallets", stepIds: ["act06-s04", "act10-s02"] },
+  { portal: "admin-front", route: "/wallets/:id", screenName: "Wallet Detail & GL Shards", stepIds: ["act06-s04", "act10-s02"] },
   { portal: "admin-front", route: "/applications", screenName: "Merchant Applications Overview", stepIds: ["act06-s04"] },
-  { portal: "admin-front", route: "/transactions", screenName: "Transactions & Attempt Inspector", stepIds: ["act08-s01"] },
-  { portal: "admin-front", route: "/operator-cases", screenName: "Operator Cases Queue & Bulk Inquiry", stepIds: ["act08-s03", "act08-s04", "act14-s03"] },
-  { portal: "admin-front", route: "/operator-cases/inquiries", screenName: "Gateway Inquiry Schedules Monitor", stepIds: ["act08-s03"] },
-  { portal: "admin-front", route: "/operator-cases/:id", screenName: "Operator Case Detail & Manual Resolution", stepIds: ["act08-s03"] },
-  { portal: "admin-front", route: "/finance/pricing", screenName: "Commission Profiles & Fee Tiers", stepIds: ["act09-s01"] },
-  { portal: "admin-front", route: "/finance/profitability", screenName: "Platform & Rail Profitability", stepIds: ["act09-s01"] },
-  { portal: "admin-front", route: "/finance/liquidity", screenName: "Liquidity & Clearing Exposure", stepIds: ["act09-s01"] },
-  { portal: "admin-front", route: "/finance/journal-entries", screenName: "Double-Entry Journal Explorer", stepIds: ["act09-s02"] },
-  { portal: "admin-front", route: "/finance/invariant", screenName: "Ledger Invariant, Checkpoints & Shard Repair", stepIds: ["act09-s03"] },
-  { portal: "admin-front", route: "/reconciliation", screenName: "Statement Reconciliation, MT940/camt.053 & Settlement Sweeps", stepIds: ["act09-s04", "act17-s06"] },
-  { portal: "admin-front", route: "/cashouts", screenName: "Admin Cash-Out Processing & Payouts", stepIds: ["act10-s02"] },
-  { portal: "admin-front", route: "/adjustments", screenName: "Manual Adjustments & Refunds", stepIds: ["act10-s03"] },
-  { portal: "admin-front", route: "/disputes", screenName: "Disputes & Chargeback Reserves", stepIds: ["act10-s04"] },
-  { portal: "admin-front", route: "/approvals", screenName: "Four-Eyes Approvals & Emergency Ratification", stepIds: ["act11-s01", "act11-s02", "act11-s03"] },
-  { portal: "admin-front", route: "/audit-logs", screenName: "Immutable Audit Logs & Chain Verification", stepIds: ["act11-s04"] },
-  { portal: "admin-front", route: "/aml/screenings", screenName: "AML Watchlist Screenings & Dispositions", stepIds: ["act12-s01"] },
-  { portal: "admin-front", route: "/aml/cases", screenName: "Confidential AML Cases Queue", stepIds: ["act12-s02"] },
-  { portal: "admin-front", route: "/aml/rules", screenName: "AML Monitoring Rules Engine", stepIds: ["act12-s02"] },
-  { portal: "admin-front", route: "/aml/reporting-studio", screenName: "Regulatory Reporting Schema & Template Studio", stepIds: ["act12-s03"] },
-  { portal: "admin-front", route: "/aml/reports", screenName: "CBL / FIU Regulatory Reports Queue", stepIds: ["act12-s04"] },
-  { portal: "admin-front", route: "/incidents", screenName: "Operational Incidents & CBL Notices", stepIds: ["act12-s04"] },
-  { portal: "admin-front", route: "/filing-adapters", screenName: "Regulatory Filing Adapters", stepIds: ["act12-s04"] },
-  { portal: "admin-front", route: "/reports/catalog", screenName: "Dynamic Report Catalog & A4 Paged.js Runner", stepIds: ["act13-s01"] },
-  { portal: "admin-front", route: "/reports/studio", screenName: "Admin Report Studio (5-Layer Verify & AML Bypass)", stepIds: ["act13-s02"] },
-  { portal: "admin-front", route: "/reports/chrome", screenName: "Institutional Chrome Studio (Header/Footer)", stepIds: ["act13-s03"] },
-  { portal: "admin-front", route: "/reports/needs-migration", screenName: "Reports Needs-Migration Queue", stepIds: ["act13-s03"] },
-  { portal: "admin-front", route: "/reports/chrome/needs-migration", screenName: "Chrome Needs-Migration Queue", stepIds: ["act13-s03"] },
-  { portal: "admin-front", route: "/reports/merchant-reports", screenName: "Merchant Report Studio Oversight", stepIds: ["act13-s03"] },
-  { portal: "admin-front", route: "/guide", screenName: "Admin Interactive Guide v2 Home (14 Books)", stepIds: ["act15-s01"] },
-  { portal: "admin-front", route: "/guide/book/:bookId", screenName: "Guide Book Reader", stepIds: ["act15-s01"] },
-  { portal: "admin-front", route: "/guide/a/:articleId", screenName: "Guide Article Reader (148 Articles)", stepIds: ["act15-s01"] },
-  { portal: "admin-front", route: "/guide/glossary/:slug?", screenName: "Interactive Glossary (173 Terms)", stepIds: ["act15-s01"] },
-  { portal: "admin-front", route: "/guide/playbook/:id?", screenName: "Operational Playbooks (32 Situations)", stepIds: ["act15-s01"] },
-  { portal: "admin-front", route: "/guide/cards/:id?", screenName: "Safeguard Cards Library (25 Cards)", stepIds: ["act15-s01"] },
-  { portal: "admin-front", route: "/guide/edge-cases", screenName: "Edge Cases Encyclopedia (140 Cases A–I)", stepIds: ["act15-s01"] },
-  { portal: "admin-front", route: "/guide/tools/:tool?", screenName: "5 Interactive decimal.js Simulators", stepIds: ["act15-s01"] },
-  { portal: "admin-front", route: "/academy", screenName: "Employee Academy Home", stepIds: ["act15-s02"] },
-  { portal: "admin-front", route: "/academy/tracks", screenName: "Academy Tracks & Progress (8 Tracks)", stepIds: ["act15-s02"] },
-  { portal: "admin-front", route: "/academy/track/:trackId", screenName: "Academy Track Detail", stepIds: ["act15-s02"] },
-  { portal: "admin-front", route: "/academy/module/:moduleId", screenName: "Academy Module Detail (11 Modules)", stepIds: ["act15-s02"] },
-  { portal: "admin-front", route: "/academy/lesson/:lessonId", screenName: "Academy Lesson & Checks (58 Lessons)", stepIds: ["act15-s02"] },
-  { portal: "admin-front", route: "/academy/lab/:labId", screenName: "Browser-Graded Interactive Lab (16 Labs)", stepIds: ["act15-s02"] },
-  { portal: "admin-front", route: "/academy/exam/:examId", screenName: "Server-Graded Certification Exam (8 Exams)", stepIds: ["act15-s02"] },
-  { portal: "admin-front", route: "/academy/help", screenName: "Academy Staging Drills (11 Drills)", stepIds: ["act15-s02"] },
-  { portal: "admin-front", route: "/academy/certificate/:badgeId", screenName: "Printable Formal Staff Certificate", stepIds: ["act15-s03"] },
-  { portal: "admin-front", route: "/academy/team", screenName: "SECURITY_ADMIN Team Governance & Revocation", stepIds: ["act15-s03"] },
-  { portal: "admin-front", route: "/sandbox/overview", screenName: "Admin Sandbox Plane Overview", stepIds: ["act04-s01"] },
-  { portal: "admin-front", route: "/sandbox/merchants", screenName: "Admin Sandbox Merchants & Seeding", stepIds: ["act04-s01"] },
-  { portal: "admin-front", route: "/sandbox/merchants/:id", screenName: "Admin Sandbox Merchant Detail", stepIds: ["act04-s01"] },
-  { portal: "admin-front", route: "/sandbox/fake-rails", screenName: "Admin Embedded Fake Rails Control", stepIds: ["act04-s02"] },
-  { portal: "admin-front", route: "/sandbox/mirror/*", screenName: "Admin Sandbox Mirror Suite (35 Mirror Routes)", stepIds: ["act04-s04"] },
+  { portal: "admin-front", route: "/transactions", screenName: "Transactions & Attempt Inspector", stepIds: ["act09-s01"] },
+  { portal: "admin-front", route: "/operator-cases", screenName: "Operator Cases Queue & Bulk Inquiry", stepIds: ["act09-s03", "act09-s04", "act15-s03"] },
+  { portal: "admin-front", route: "/operator-cases/inquiries", screenName: "Gateway Inquiry Schedules Monitor", stepIds: ["act09-s03"] },
+  { portal: "admin-front", route: "/operator-cases/:id", screenName: "Operator Case Detail & Manual Resolution", stepIds: ["act09-s03"] },
+  { portal: "admin-front", route: "/finance/pricing", screenName: "Commission Profiles & Fee Tiers", stepIds: ["act10-s01", "act07-s06"] },
+  { portal: "admin-front", route: "/finance/profitability", screenName: "Platform & Rail Profitability", stepIds: ["act10-s01"] },
+  { portal: "admin-front", route: "/finance/liquidity", screenName: "Liquidity & Clearing Exposure", stepIds: ["act10-s01"] },
+  { portal: "admin-front", route: "/finance/journal-entries", screenName: "Double-Entry Journal Explorer", stepIds: ["act10-s02", "act07-s08"] },
+  { portal: "admin-front", route: "/finance/invariant", screenName: "Ledger Invariant, Checkpoints & Shard Repair", stepIds: ["act10-s03"] },
+  { portal: "admin-front", route: "/reconciliation", screenName: "Statement Reconciliation, MT940/camt.053 & Settlement Sweeps", stepIds: ["act10-s04", "act16-s06", "act07-s06", "act07-s10"] },
+  { portal: "admin-front", route: "/cashouts", screenName: "Admin Cash-Out Processing & Payouts", stepIds: ["act11-s02"] },
+  { portal: "admin-front", route: "/adjustments", screenName: "Manual Adjustments & Refunds", stepIds: ["act11-s03"] },
+  { portal: "admin-front", route: "/disputes", screenName: "Disputes & Chargeback Reserves", stepIds: ["act11-s04"] },
+  { portal: "admin-front", route: "/approvals", screenName: "Four-Eyes Approvals & Emergency Ratification", stepIds: ["act12-s01", "act12-s02", "act12-s03", "act07-s06"] },
+  { portal: "admin-front", route: "/audit-logs", screenName: "Immutable Audit Logs & Chain Verification", stepIds: ["act12-s04"] },
+  { portal: "admin-front", route: "/aml/screenings", screenName: "AML Watchlist Screenings & Dispositions", stepIds: ["act13-s01"] },
+  { portal: "admin-front", route: "/aml/cases", screenName: "Confidential AML Cases Queue", stepIds: ["act13-s02"] },
+  { portal: "admin-front", route: "/aml/rules", screenName: "AML Monitoring Rules Engine", stepIds: ["act13-s02"] },
+  { portal: "admin-front", route: "/aml/reporting-studio", screenName: "Regulatory Reporting Schema & Template Studio", stepIds: ["act13-s03"] },
+  { portal: "admin-front", route: "/aml/reports", screenName: "CBL / FIU Regulatory Reports Queue", stepIds: ["act13-s04"] },
+  { portal: "admin-front", route: "/incidents", screenName: "Operational Incidents & CBL Notices", stepIds: ["act13-s04"] },
+  { portal: "admin-front", route: "/filing-adapters", screenName: "Regulatory Filing Adapters", stepIds: ["act13-s04"] },
+  { portal: "admin-front", route: "/reports/catalog", screenName: "Dynamic Report Catalog & A4 Paged.js Runner", stepIds: ["act14-s01"] },
+  { portal: "admin-front", route: "/reports/studio", screenName: "Admin Report Studio (5-Layer Verify & AML Bypass)", stepIds: ["act14-s02"] },
+  { portal: "admin-front", route: "/reports/chrome", screenName: "Institutional Chrome Studio (Header/Footer)", stepIds: ["act14-s03"] },
+  { portal: "admin-front", route: "/reports/needs-migration", screenName: "Reports Needs-Migration Queue", stepIds: ["act14-s03"] },
+  { portal: "admin-front", route: "/reports/chrome/needs-migration", screenName: "Chrome Needs-Migration Queue", stepIds: ["act14-s03"] },
+  { portal: "admin-front", route: "/reports/merchant-reports", screenName: "Merchant Report Studio Oversight", stepIds: ["act14-s03"] },
+  { portal: "admin-front", route: "/guide", screenName: "Admin Interactive Guide v2 Home (14 Books)", stepIds: ["act17-s01"] },
+  { portal: "admin-front", route: "/guide/book/:bookId", screenName: "Guide Book Reader", stepIds: ["act17-s01"] },
+  { portal: "admin-front", route: "/guide/a/:articleId", screenName: "Guide Article Reader (148 Articles)", stepIds: ["act17-s01"] },
+  { portal: "admin-front", route: "/guide/glossary/:slug?", screenName: "Interactive Glossary (173 Terms)", stepIds: ["act17-s01"] },
+  { portal: "admin-front", route: "/guide/playbook/:id?", screenName: "Operational Playbooks (32 Situations)", stepIds: ["act17-s01"] },
+  { portal: "admin-front", route: "/guide/cards/:id?", screenName: "Safeguard Cards Library (27 Cards)", stepIds: ["act17-s01"] },
+  { portal: "admin-front", route: "/guide/edge-cases", screenName: "Edge Cases Encyclopedia (140 Cases A–I)", stepIds: ["act17-s01"] },
+  { portal: "admin-front", route: "/guide/tools/:tool?", screenName: "5 Interactive decimal.js Simulators", stepIds: ["act17-s01"] },
+  { portal: "admin-front", route: "/academy", screenName: "Employee Academy Home", stepIds: ["act17-s02"] },
+  { portal: "admin-front", route: "/academy/tracks", screenName: "Academy Tracks & Progress (8 Tracks)", stepIds: ["act17-s02"] },
+  { portal: "admin-front", route: "/academy/track/:trackId", screenName: "Academy Track Detail", stepIds: ["act17-s02"] },
+  { portal: "admin-front", route: "/academy/module/:moduleId", screenName: "Academy Module Detail (11 Modules)", stepIds: ["act17-s02"] },
+  { portal: "admin-front", route: "/academy/lesson/:lessonId", screenName: "Academy Lesson & Checks (58 Lessons)", stepIds: ["act17-s02"] },
+  { portal: "admin-front", route: "/academy/lab/:labId", screenName: "Browser-Graded Interactive Lab (16 Labs)", stepIds: ["act17-s02"] },
+  { portal: "admin-front", route: "/academy/exam/:examId", screenName: "Server-Graded Certification Exam (8 Exams)", stepIds: ["act17-s02"] },
+  { portal: "admin-front", route: "/academy/help", screenName: "Academy Staging Drills (11 Drills)", stepIds: ["act17-s02"] },
+  { portal: "admin-front", route: "/academy/certificate/:badgeId", screenName: "Printable Formal Staff Certificate", stepIds: ["act17-s03"] },
+  { portal: "admin-front", route: "/academy/team", screenName: "SECURITY_ADMIN Team Governance & Revocation", stepIds: ["act17-s03"] },
+  { portal: "admin-front", route: "/sandbox/overview", screenName: "Admin Sandbox Plane Overview", stepIds: ["act03-s01"] },
+  { portal: "admin-front", route: "/sandbox/merchants", screenName: "Admin Sandbox Merchants & Seeding", stepIds: ["act03-s01"] },
+  { portal: "admin-front", route: "/sandbox/merchants/:id", screenName: "Admin Sandbox Merchant Detail", stepIds: ["act03-s01"] },
+  { portal: "admin-front", route: "/sandbox/fake-rails", screenName: "Admin Embedded Fake Rails Control", stepIds: ["act03-s02"] },
+  { portal: "admin-front", route: "/sandbox/mirror/*", screenName: "Admin Sandbox Mirror Suite (35 Mirror Routes)", stepIds: ["act03-s04", "act07-s03", "act07-s05", "act07-s06", "act07-s08"] },
 
   // ── merchant-front (Public Auth, Live Portal, Sandbox Studio, Sandbox Mirror, Reports, Guide) ──
   { portal: "merchant-front", route: "/", screenName: "Merchant Public Landing Page", stepIds: ["act05-s01"] },
@@ -909,68 +911,68 @@ export const PORTAL_ROUTE_COVERAGE: PortalRouteCoverageItem[] = [
   { portal: "merchant-front", route: "/portal/dashboard", screenName: "Merchant Executive Dashboard", stepIds: ["act06-s01"] },
   { portal: "merchant-front", route: "/portal/onboarding", screenName: "Merchant 5-Step KYB Onboarding Wizard", stepIds: ["act05-s02"] },
   { portal: "merchant-front", route: "/portal/wallets", screenName: "Merchant Wallets & Balances", stepIds: ["act06-s01"] },
-  { portal: "merchant-front", route: "/portal/statements", screenName: "Merchant Statements & Ledger Export", stepIds: ["act10-s01"] },
+  { portal: "merchant-front", route: "/portal/statements", screenName: "Merchant Statements & Ledger Export", stepIds: ["act11-s01"] },
   { portal: "merchant-front", route: "/portal/applications", screenName: "Merchant Applications Management", stepIds: ["act06-s01"] },
-  { portal: "merchant-front", route: "/portal/links", screenName: "Merchant Payment Links Builder", stepIds: ["act07-s01"] },
-  { portal: "merchant-front", route: "/portal/pos", screenName: "Merchant POS Terminals Management", stepIds: ["act07-s01"] },
-  { portal: "merchant-front", route: "/portal/pos/screen/:code", screenName: "Live POS Customer Display (SSE)", stepIds: ["act07-s01"] },
-  { portal: "merchant-front", route: "/portal/payments", screenName: "Merchant Payments & Refund Requests", stepIds: ["act07-s01", "act10-s03"] },
-  { portal: "merchant-front", route: "/portal/disputes", screenName: "Merchant Dispute Evidence & Response", stepIds: ["act10-s04"] },
-  { portal: "merchant-front", route: "/portal/cashouts", screenName: "Merchant Cash-Out Requests", stepIds: ["act10-s01"] },
-  { portal: "merchant-front", route: "/portal/developers/tokens", screenName: "Merchant API Keys (v2) & IP Allowlist", stepIds: ["act06-s02", "act17-s05"] },
+  { portal: "merchant-front", route: "/portal/links", screenName: "Merchant Payment Links Builder", stepIds: ["act08-s01"] },
+  { portal: "merchant-front", route: "/portal/pos", screenName: "Merchant POS Terminals Management", stepIds: ["act08-s01"] },
+  { portal: "merchant-front", route: "/portal/pos/screen/:code", screenName: "Live POS Customer Display (SSE)", stepIds: ["act08-s01"] },
+  { portal: "merchant-front", route: "/portal/payments", screenName: "Merchant Payments & Refund Requests", stepIds: ["act08-s01", "act11-s03"] },
+  { portal: "merchant-front", route: "/portal/disputes", screenName: "Merchant Dispute Evidence & Response", stepIds: ["act11-s04"] },
+  { portal: "merchant-front", route: "/portal/cashouts", screenName: "Merchant Cash-Out Requests", stepIds: ["act11-s01"] },
+  { portal: "merchant-front", route: "/portal/developers/tokens", screenName: "Merchant API Keys (v2) & IP Allowlist", stepIds: ["act06-s02", "act16-s05"] },
   { portal: "merchant-front", route: "/portal/developers/webhooks", screenName: "Merchant Webhooks & Delivery Logs", stepIds: ["act06-s02"] },
-  { portal: "merchant-front", route: "/portal/developers/events", screenName: "Merchant Event Feed (cursor-paged)", stepIds: ["act17-s05"] },
+  { portal: "merchant-front", route: "/portal/developers/events", screenName: "Merchant Event Feed (cursor-paged)", stepIds: ["act16-s05"] },
   { portal: "merchant-front", route: "/portal/credentials", screenName: "Merchant-Owned Gateway Credentials", stepIds: ["act06-s02"] },
   { portal: "merchant-front", route: "/portal/team", screenName: "Merchant Team Members & Roles", stepIds: ["act06-s02"] },
-  { portal: "merchant-front", route: "/portal/reports", screenName: "Merchant Report Catalog & Runner", stepIds: ["act13-s04"] },
-  { portal: "merchant-front", route: "/portal/reports/studio", screenName: "Merchant Report Studio (6-Model Sandbox)", stepIds: ["act13-s04"] },
-  { portal: "merchant-front", route: "/portal/reports/chrome", screenName: "Merchant Chrome Templates", stepIds: ["act13-s04"] },
-  { portal: "merchant-front", route: "/portal/reports/needs-migration", screenName: "Merchant Reports Needs-Migration", stepIds: ["act13-s04"] },
-  { portal: "merchant-front", route: "/portal/reports/chrome/needs-migration", screenName: "Merchant Chrome Needs-Migration", stepIds: ["act13-s04"] },
-  { portal: "merchant-front", route: "/portal/guide", screenName: "Merchant Guide (First-5 & M-01..M-10)", stepIds: ["act15-s04"] },
-  { portal: "merchant-front", route: "/portal/guide/developers", screenName: "Merchant Developer Studio (D-01..D-05)", stepIds: ["act15-s04"] },
+  { portal: "merchant-front", route: "/portal/reports", screenName: "Merchant Report Catalog & Runner", stepIds: ["act14-s04"] },
+  { portal: "merchant-front", route: "/portal/reports/studio", screenName: "Merchant Report Studio (6-Model Sandbox)", stepIds: ["act14-s04"] },
+  { portal: "merchant-front", route: "/portal/reports/chrome", screenName: "Merchant Chrome Templates", stepIds: ["act14-s04"] },
+  { portal: "merchant-front", route: "/portal/reports/needs-migration", screenName: "Merchant Reports Needs-Migration", stepIds: ["act14-s04"] },
+  { portal: "merchant-front", route: "/portal/reports/chrome/needs-migration", screenName: "Merchant Chrome Needs-Migration", stepIds: ["act14-s04"] },
+  { portal: "merchant-front", route: "/portal/guide", screenName: "Merchant Guide (First-5 & M-01..M-10)", stepIds: ["act17-s04"] },
+  { portal: "merchant-front", route: "/portal/guide/developers", screenName: "Merchant Developer Studio (D-01..D-05)", stepIds: ["act17-s04"] },
   { portal: "merchant-front", route: "/portal/sandbox/overview", screenName: "Merchant Sandbox Studio Overview", stepIds: ["act06-s03"] },
   { portal: "merchant-front", route: "/portal/sandbox/wallets", screenName: "Merchant Sandbox Wallets", stepIds: ["act06-s03"] },
   { portal: "merchant-front", route: "/portal/sandbox/wallets/:id", screenName: "Merchant Sandbox Wallet Detail", stepIds: ["act06-s03"] },
   { portal: "merchant-front", route: "/portal/sandbox/applications", screenName: "Merchant Sandbox Applications", stepIds: ["act06-s03"] },
   { portal: "merchant-front", route: "/portal/sandbox/applications/:id", screenName: "Merchant Sandbox Application Detail", stepIds: ["act06-s03"] },
-  { portal: "merchant-front", route: "/portal/sandbox/links", screenName: "Merchant Sandbox Links", stepIds: ["act06-s03"] },
+  { portal: "merchant-front", route: "/portal/sandbox/links", screenName: "Merchant Sandbox Links", stepIds: ["act06-s03", "act07-s02", "act07-s07"] },
   { portal: "merchant-front", route: "/portal/sandbox/links/:id", screenName: "Merchant Sandbox Link Detail", stepIds: ["act06-s03"] },
-  { portal: "merchant-front", route: "/portal/sandbox/payments", screenName: "Merchant Sandbox Payments", stepIds: ["act06-s03"] },
-  { portal: "merchant-front", route: "/portal/sandbox/payments/:id", screenName: "Merchant Sandbox Payment Detail", stepIds: ["act06-s03"] },
-  { portal: "merchant-front", route: "/portal/sandbox/accounts", screenName: "Merchant Sandbox Test Accounts", stepIds: ["act06-s03"] },
+  { portal: "merchant-front", route: "/portal/sandbox/payments", screenName: "Merchant Sandbox Payments", stepIds: ["act06-s03", "act07-s02", "act07-s07", "act07-s08", "act07-s10"] },
+  { portal: "merchant-front", route: "/portal/sandbox/payments/:id", screenName: "Merchant Sandbox Payment Detail", stepIds: ["act06-s03", "act07-s07", "act07-s10"] },
+  { portal: "merchant-front", route: "/portal/sandbox/accounts", screenName: "Merchant Sandbox Test Accounts", stepIds: ["act06-s03", "act07-s09", "act07-s10"] },
   { portal: "merchant-front", route: "/portal/sandbox/tokens", screenName: "Merchant Sandbox API Tokens", stepIds: ["act06-s03"] },
   { portal: "merchant-front", route: "/portal/sandbox/mirror/*", screenName: "Merchant Sandbox Mirror Suite (14 Mirror Routes)", stepIds: ["act06-s03"] },
 
   // ── checkout-front (4 routes) ─────────────────────────────────────────────
-  { portal: "checkout-front", route: "/", screenName: "Checkout Landing / Health Fallback", stepIds: ["act07-s02"] },
-  { portal: "checkout-front", route: "/pay/:linkKey", screenName: "Hosted Checkout Experience (All 9 Modes + Sandbox Inspector)", stepIds: ["act07-s02", "act07-s03", "act07-s04"] },
-  { portal: "checkout-front", route: "/verify/certificate/:publicId", screenName: "Public Unauthenticated Certificate Verifier", stepIds: ["act15-s03"] },
-  { portal: "checkout-front", route: "/:pathMatch(.*)*", screenName: "Checkout Not-Found Guard (BUG-08 Watch)", stepIds: ["act07-s02"] },
+  { portal: "checkout-front", route: "/", screenName: "Checkout Landing / Health Fallback", stepIds: ["act08-s02"] },
+  { portal: "checkout-front", route: "/pay/:linkKey", screenName: "Hosted Checkout Experience (All 9 Modes + Sandbox Inspector)", stepIds: ["act08-s02", "act08-s03", "act08-s04", "act07-s02", "act07-s07"] },
+  { portal: "checkout-front", route: "/verify/certificate/:publicId", screenName: "Public Unauthenticated Certificate Verifier", stepIds: ["act17-s03"] },
+  { portal: "checkout-front", route: "/:pathMatch(.*)*", screenName: "Checkout Not-Found Guard (BUG-08 Watch)", stepIds: ["act08-s02"] },
 
   // ── fake-rails-front (14 routes; /chaos-matrix redirects to /scenarios) ───
-  { portal: "fake-rails-front", route: "/login", screenName: "Fake Rails Tester Portal Login", stepIds: ["act04-s03"] },
-  { portal: "fake-rails-front", route: "/dashboard", screenName: "Fake Rails Emulator Dashboard & SSE Stream", stepIds: ["act04-s03"] },
-  { portal: "fake-rails-front", route: "/providers", screenName: "Fake Rails Provider Contracts & Docs Index", stepIds: ["act04-s03"] },
-  { portal: "fake-rails-front", route: "/providers/:code", screenName: "Fake Rails Provider Contract Detail", stepIds: ["act04-s03"] },
-  { portal: "fake-rails-front", route: "/merchants", screenName: "Fake Rails Plane-Scoped Merchants", stepIds: ["act04-s03"] },
-  { portal: "fake-rails-front", route: "/transactions", screenName: "Fake Rails Simulated Transactions & Webhooks", stepIds: ["act04-s03"] },
-  { portal: "fake-rails-front", route: "/accounts", screenName: "Fake Rails Test Accounts & Clearing", stepIds: ["act04-s03"] },
-  { portal: "fake-rails-front", route: "/scenarios", screenName: "Fake Rails Scenarios & Chaos Fault Injection", stepIds: ["act04-s03", "act08-s02"] },
-  { portal: "fake-rails-front", route: "/webhooks", screenName: "Fake Rails Webhook Delivery Log", stepIds: ["act04-s03"] },
-  { portal: "fake-rails-front", route: "/statements", screenName: "Fake Rails Settlement & Statement Generator", stepIds: ["act04-s03", "act09-s04"] },
-  { portal: "fake-rails-front", route: "/diagnostics", screenName: "Fake Rails Health, Readiness & Diagnostics", stepIds: ["act04-s03"] },
-  { portal: "fake-rails-front", route: "/help", screenName: "Fake Rails Provider Docs Help", stepIds: ["act04-s03"] },
-  { portal: "fake-rails-front", route: "/hosted/redirect/:sessionId", screenName: "Fake Rails Hosted 3DS / Redirect Page", stepIds: ["act07-s03"] },
-  { portal: "fake-rails-front", route: "/hosted/widget-frame", screenName: "Fake Rails Embedded Widget Frame", stepIds: ["act07-s03"] },
+  { portal: "fake-rails-front", route: "/login", screenName: "Fake Rails Tester Portal Login", stepIds: ["act03-s03"] },
+  { portal: "fake-rails-front", route: "/dashboard", screenName: "Fake Rails Emulator Dashboard & SSE Stream", stepIds: ["act03-s03"] },
+  { portal: "fake-rails-front", route: "/providers", screenName: "Fake Rails Provider Contracts & Docs Index", stepIds: ["act03-s03"] },
+  { portal: "fake-rails-front", route: "/providers/:code", screenName: "Fake Rails Provider Contract Detail", stepIds: ["act03-s03", "act07-s01"] },
+  { portal: "fake-rails-front", route: "/merchants", screenName: "Fake Rails Plane-Scoped Merchants", stepIds: ["act03-s03", "act07-s05"] },
+  { portal: "fake-rails-front", route: "/transactions", screenName: "Fake Rails Simulated Transactions & Webhooks", stepIds: ["act03-s03", "act07-s01", "act07-s08", "act07-s09"] },
+  { portal: "fake-rails-front", route: "/accounts", screenName: "Fake Rails Test Accounts & Clearing", stepIds: ["act03-s03", "act07-s01"] },
+  { portal: "fake-rails-front", route: "/scenarios", screenName: "Fake Rails Scenarios & Chaos Fault Injection", stepIds: ["act03-s03", "act09-s02", "act07-s09"] },
+  { portal: "fake-rails-front", route: "/webhooks", screenName: "Fake Rails Webhook Delivery Log", stepIds: ["act03-s03", "act07-s09"] },
+  { portal: "fake-rails-front", route: "/statements", screenName: "Fake Rails Settlement & Statement Generator", stepIds: ["act03-s03", "act10-s04", "act07-s10"] },
+  { portal: "fake-rails-front", route: "/diagnostics", screenName: "Fake Rails Health, Readiness & Diagnostics", stepIds: ["act03-s03"] },
+  { portal: "fake-rails-front", route: "/help", screenName: "Fake Rails Provider Docs Help", stepIds: ["act03-s03"] },
+  { portal: "fake-rails-front", route: "/hosted/redirect/:sessionId", screenName: "Fake Rails Hosted 3DS / Redirect Page", stepIds: ["act08-s03"] },
+  { portal: "fake-rails-front", route: "/hosted/widget-frame", screenName: "Fake Rails Embedded Widget Frame", stepIds: ["act08-s03"] },
 
   // ── companion-app (6 route groups) ────────────────────────────────────────
-  { portal: "companion-app", route: "/today", screenName: "Companion Today & Daily Learning Feed", stepIds: ["act15-s04"] },
-  { portal: "companion-app", route: "/guide", screenName: "Offline Guide (Books, Glossary, Cards, Playbooks, Tools)", stepIds: ["act15-s04"] },
-  { portal: "companion-app", route: "/academy", screenName: "Offline Academy (Tracks, Modules, Lessons, Labs)", stepIds: ["act15-s04"] },
-  { portal: "companion-app", route: "/academy/practice-exam", screenName: "Offline Practice Exam (Zero Official Bank Leak)", stepIds: ["act15-s04"] },
-  { portal: "companion-app", route: "/search", screenName: "Offline Full-Text Guide & Glossary Search", stepIds: ["act15-s04"] },
-  { portal: "companion-app", route: "/settings", screenName: "Offline Bundle Status & Ed25519 OTA Updates", stepIds: ["act15-s04"] },
+  { portal: "companion-app", route: "/today", screenName: "Companion Today & Daily Learning Feed", stepIds: ["act17-s04"] },
+  { portal: "companion-app", route: "/guide", screenName: "Offline Guide (Books, Glossary, Cards, Playbooks, Tools)", stepIds: ["act17-s04"] },
+  { portal: "companion-app", route: "/academy", screenName: "Offline Academy (Tracks, Modules, Lessons, Labs)", stepIds: ["act17-s04"] },
+  { portal: "companion-app", route: "/academy/practice-exam", screenName: "Offline Practice Exam (Zero Official Bank Leak)", stepIds: ["act17-s04"] },
+  { portal: "companion-app", route: "/search", screenName: "Offline Full-Text Guide & Glossary Search", stepIds: ["act17-s04"] },
+  { portal: "companion-app", route: "/settings", screenName: "Offline Bundle Status & Ed25519 OTA Updates", stepIds: ["act17-s04"] },
 ];
 
 /**
@@ -989,7 +991,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     targetPlane: "BOTH",
     riskLevel: "SAFE",
     appendOnlyNote: "Safe to re-run (idempotent upsert); never deletes ledger or audit records.",
-    relatedActIds: ["act-01", "act-05", "act-11"],
+    relatedActIds: ["act-01", "act-05", "act-12"],
     previewCommands: ["cd backend-rs && cargo run -p core-rs -- admin dev-users"],
   },
   {
@@ -1001,7 +1003,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     targetPlane: "BOTH",
     riskLevel: "SAFE",
     appendOnlyNote: "Idempotent baseline seed; preserves append-only financial tables.",
-    relatedActIds: ["act-01", "act-02", "act-09", "act-12", "act-13"],
+    relatedActIds: ["act-01", "act-02", "act-10", "act-13", "act-14"],
     previewCommands: ["cd backend-rs && cargo run -p core-rs -- seed base"],
   },
   {
@@ -1013,7 +1015,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     targetPlane: "SANDBOX",
     riskLevel: "SAFE",
     appendOnlyNote: "Idempotent Sandbox-only provider bootstrap (`seed sandbox-providers`); never writes Live and never mutates provider classification of an existing integration.",
-    relatedActIds: ["act-03", "act-04", "act-07", "act-14"],
+    relatedActIds: ["act-04", "act-03", "act-08", "act-15", "act-07"],
     previewCommands: ["cd backend-rs && cargo run -p core-rs -- seed sandbox-providers"],
   },
   {
@@ -1021,11 +1023,11 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     category: "CLI_SEEDER",
     title: "Backfill Operator Cases",
     description:
-      "Backfills and verifies curated UNKNOWN, CONFLICT, late-success, and reconciliation-mismatch operator cases for Act 8 & Act 14 UAT walkthroughs.",
+      "Backfills and verifies curated UNKNOWN, CONFLICT, late-success, and reconciliation-mismatch operator cases for Act 9 & Act 15 UAT walkthroughs.",
     targetPlane: "SANDBOX",
     riskLevel: "SAFE",
     appendOnlyNote: "Appends showcase fixtures without modifying existing ledger entries.",
-    relatedActIds: ["act-08", "act-14"],
+    relatedActIds: ["act-09", "act-15"],
     previewCommands: ["cd backend-rs && cargo run -p core-rs -- cases backfill"],
   },
   {
@@ -1038,7 +1040,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     riskLevel: "MODERATE",
     appendOnlyNote:
       "Guarded by 5-layer SeederSafetyGate and platform_settings idempotency marker; writes synthetic history only on test servers.",
-    relatedActIds: ["act-09", "act-12", "act-13", "act-14"],
+    relatedActIds: ["act-10", "act-13", "act-14", "act-15"],
     previewCommands: [
       "cd backend-rs && SYNTHETIC_SEED_PROFILE=COMPACT cargo run -p core-rs -- seed synthetic",
     ],
@@ -1077,7 +1079,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     targetPlane: "LOCAL_CLI",
     riskLevel: "SAFE",
     appendOnlyNote: "Read-only verification command; modifies zero files or DB rows.",
-    relatedActIds: ["act-13", "act-16"],
+    relatedActIds: ["act-14", "act-18"],
     previewCommands: ["cd backend-rs && cargo test -p core-rs --test report_transcripts"],
   },
   {
@@ -1089,7 +1091,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     targetPlane: "LOCAL_CLI",
     riskLevel: "SAFE",
     appendOnlyNote: "Read-only verification command; modifies zero files or DB rows.",
-    relatedActIds: ["act-01", "act-16"],
+    relatedActIds: ["act-01", "act-18"],
     previewCommands: ["cd backend-rs && cargo run -p core-rs -- routes check"],
   },
   {
@@ -1101,7 +1103,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     targetPlane: "LOCAL_CLI",
     riskLevel: "SAFE",
     appendOnlyNote: "Read-only golden vector check; modifies zero files or DB rows.",
-    relatedActIds: ["act-09", "act-14", "act-16"],
+    relatedActIds: ["act-10", "act-15", "act-18"],
     previewCommands: ["cd backend-rs && sha256sum -c tests/golden-vectors/MANIFEST.sha256"],
   },
   {
@@ -1113,7 +1115,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     targetPlane: "LOCAL_CLI",
     riskLevel: "SAFE",
     appendOnlyNote: "Read-only verification command (--check); modifies zero files or DB rows.",
-    relatedActIds: ["act-16"],
+    relatedActIds: ["act-18"],
     previewCommands: ["cd backend-rs && cargo run -p core-rs -- schema codegen --check"],
   },
   {
@@ -1125,7 +1127,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     targetPlane: "LOCAL_CLI",
     riskLevel: "SAFE",
     appendOnlyNote: "Read-only verification command; modifies zero files or DB rows.",
-    relatedActIds: ["act-15"],
+    relatedActIds: ["act-17"],
     previewCommands: ["cd companion-app && bun run content:check"],
   },
   {
@@ -1137,7 +1139,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     targetPlane: "LOCAL_CLI",
     riskLevel: "SAFE",
     appendOnlyNote: "Creates and drops its own scratch pgw_shadow* databases; never targets production.",
-    relatedActIds: ["act-16"],
+    relatedActIds: ["act-18"],
     previewCommands: ["bun backend-rs/tools/live/run.ts"],
   },
   {
@@ -1150,7 +1152,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     riskLevel: "SAFE",
     appendOnlyNote:
       "Writes only into the test database (PG_TEST_DATABASE_URL / DATABASE_URL); prints SKIP when PostgreSQL is unreachable unless REQUIRE_DB_TESTS=1.",
-    relatedActIds: ["act-17"],
+    relatedActIds: ["act-16"],
     previewCommands: ["cd backend-rs && cargo test -p core-rs --test evolution_e2e"],
     params: [
       {
@@ -1172,7 +1174,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     requiresConfirmPhrase: "SYNC SANDBOX REFERENCE DATA",
     appendOnlyNote:
       "Plan mode is read-only. Execute mode writes reference tables in the SANDBOX database only; LIVE is read, never written.",
-    relatedActIds: ["act-17"],
+    relatedActIds: ["act-16"],
     previewCommands: ["cd backend-rs && cargo run -p pgctl -- sandbox sync [--tables a,b] [--execute]"],
     params: [
       {
@@ -1201,7 +1203,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     targetPlane: "SANDBOX",
     riskLevel: "SAFE",
     appendOnlyNote: "Scoped exclusively to the SANDBOX execution plane.",
-    relatedActIds: ["act-04", "act-06", "act-07"],
+    relatedActIds: ["act-03", "act-06", "act-08"],
     previewCommands: ["POST /api/v1/sandbox/merchants/:merchantId/seed-demo"],
     params: [
       {
@@ -1228,7 +1230,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     targetPlane: "SANDBOX",
     riskLevel: "SAFE",
     appendOnlyNote: "Appends synthetic sandbox history; never touches LIVE data.",
-    relatedActIds: ["act-04", "act-06", "act-09"],
+    relatedActIds: ["act-03", "act-06", "act-10"],
     previewCommands: ["POST /api/v1/sandbox/merchants/:merchantId/seed-history"],
     params: [
       {
@@ -1264,7 +1266,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     requiresConfirmPhrase: "RESET SANDBOX MERCHANT",
     appendOnlyNote:
       "Scoped strictly to one merchant in SANDBOX plane; uses API reset semantics without bypassing LIVE append-only triggers.",
-    relatedActIds: ["act-04", "act-06"],
+    relatedActIds: ["act-03", "act-06"],
     previewCommands: ["POST /api/v1/sandbox/merchants/:merchantId/reset"],
     params: [
       {
@@ -1293,7 +1295,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     requiresConfirmPhrase: "RESET GLOBAL SANDBOX",
     appendOnlyNote:
       "Affects SANDBOX database/plane only; LIVE ledger and audit tables are completely isolated.",
-    relatedActIds: ["act-04", "act-06"],
+    relatedActIds: ["act-03", "act-06"],
     previewCommands: ["POST /api/v1/sandbox/reset-global"],
     params: [
       {
@@ -1315,7 +1317,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     targetPlane: "FAKE_RAILS",
     riskLevel: "MODERATE",
     appendOnlyNote: "Operates solely on the Fake Rails emulator state (dedicated PostgreSQL store in deployed/local stack; reset is plane- and merchant-scoped).",
-    relatedActIds: ["act-04", "act-07", "act-08"],
+    relatedActIds: ["act-03", "act-08", "act-09"],
     previewCommands: ["POST http://127.0.0.1:4104/portal-api/accounts/reset"],
     params: [
       {
@@ -1335,7 +1337,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     targetPlane: "FAKE_RAILS",
     riskLevel: "SAFE",
     appendOnlyNote: "Modifies Fake Rails chaos/scenario rules only; zero DB impact on core-rs.",
-    relatedActIds: ["act-04", "act-08"],
+    relatedActIds: ["act-03", "act-09"],
     previewCommands: ["POST http://127.0.0.1:4104/portal-api/chaos"],
     params: [
       {
@@ -1372,11 +1374,11 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     category: "FAKE_RAILS",
     title: "Generate Fake Rails Clearing Statement",
     description:
-      "Generates a downloadable CSV/JSON/XLSX clearing statement from settled Fake Rails transactions for Act 9 Reconciliation testing.",
+      "Generates a downloadable CSV/JSON/XLSX clearing statement from settled Fake Rails transactions for Act 10 Reconciliation testing.",
     targetPlane: "FAKE_RAILS",
     riskLevel: "SAFE",
     appendOnlyNote: "Read-and-snapshot clearing statement generation inside Fake Rails emulator.",
-    relatedActIds: ["act-04", "act-09"],
+    relatedActIds: ["act-03", "act-10"],
     previewCommands: ["POST http://127.0.0.1:4104/portal-api/clearing/generate-statement"],
     params: [
       {
@@ -1404,7 +1406,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     targetPlane: "FAKE_RAILS",
     riskLevel: "SAFE",
     appendOnlyNote: "Advances simulated clearing state inside Fake Rails emulator only.",
-    relatedActIds: ["act-04", "act-09"],
+    relatedActIds: ["act-03", "act-10"],
     previewCommands: ["POST http://127.0.0.1:4104/portal-api/clearing/settle"],
     params: [
       {
@@ -1453,13 +1455,13 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     category: "PG_SCOPED_RESET",
     title: "Scoped Reset: Payment Links & POS Sessions",
     description:
-      "Clears draft/unused payment_links, pos_screens, and attempt_groups that have zero posted journal entries for a clean Act 7 re-run.",
+      "Clears draft/unused payment_links, pos_screens, and attempt_groups that have zero posted journal entries for a clean Act 8 re-run.",
     targetPlane: "SANDBOX",
     riskLevel: "MODERATE",
     requiresConfirmPhrase: "RESET LINKS POS",
     appendOnlyNote:
       "Strictly skips any attempt linked to a journal_entry; append-only ledger and audit_log remain untouched.",
-    relatedActIds: ["act-06", "act-07"],
+    relatedActIds: ["act-06", "act-08"],
     previewCommands: [
       "SQL scoped delete on sandbox DB: unused payment_links, pos_screens, unposted attempt_groups",
     ],
@@ -1483,13 +1485,13 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     category: "PG_SCOPED_RESET",
     title: "Scoped Reset: Webhook Deliveries & Notification Outbox",
     description:
-      "Clears merchant webhook delivery logs, queued notifications, and processed inbound_events in sandbox for clean Act 2 / Act 6 / Act 8 retries.",
+      "Clears merchant webhook delivery logs, queued notifications, and processed inbound_events in sandbox for clean Act 2 / Act 6 / Act 9 retries.",
     targetPlane: "SANDBOX",
     riskLevel: "MODERATE",
     requiresConfirmPhrase: "RESET WEBHOOKS NOTIFS",
     appendOnlyNote:
       "Deletes only operational delivery queues; never touches ledger, audit_log, or storage_objects.",
-    relatedActIds: ["act-02", "act-06", "act-08"],
+    relatedActIds: ["act-02", "act-06", "act-09"],
     previewCommands: [
       "SQL scoped delete on sandbox DB: merchant_webhook_deliveries, notifications, inbound_events",
     ],
@@ -1519,7 +1521,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     requiresConfirmPhrase: "RESET JOBS INQUIRIES",
     appendOnlyNote:
       "Operational queue tables only; never touches ledger, audit_log, or storage_object_locks.",
-    relatedActIds: ["act-02", "act-08", "act-09"],
+    relatedActIds: ["act-02", "act-09", "act-10"],
     previewCommands: [
       "SQL scoped delete on sandbox DB: background_jobs, gateway_inquiry_schedules, deadline_stages",
     ],
@@ -1537,13 +1539,13 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     category: "PG_SCOPED_RESET",
     title: "Scoped Reset: Academy Progress, Exams & Certificates",
     description:
-      "Resets Employee Academy user progress revisions, exam attempt cooldowns, and test certificates so Act 15 certification journeys can be replayed cleanly.",
+      "Resets Employee Academy user progress revisions, exam attempt cooldowns, and test certificates so Act 17 certification journeys can be replayed cleanly.",
     targetPlane: "SANDBOX",
     riskLevel: "MODERATE",
     requiresConfirmPhrase: "RESET ACADEMY PROGRESS",
     appendOnlyNote:
       "Touches only academy_* tables; financial ledger, compliance records, and audit_log remain untouched.",
-    relatedActIds: ["act-15"],
+    relatedActIds: ["act-17"],
     previewCommands: [
       "SQL scoped delete on sandbox DB: academy_exam_attempts, academy_certificates, academy_user_progress",
     ],
@@ -1573,7 +1575,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
     requiresConfirmPhrase: "REBUILD FULL SANDBOX DB",
     appendOnlyNote:
       "Destructive rebuild of local development/sandbox databases only; refuses LIVE plane unless explicitly overridden.",
-    relatedActIds: ["act-01", "act-04", "act-14", "act-16"],
+    relatedActIds: ["act-01", "act-03", "act-15", "act-18"],
     previewCommands: ["bash scripts/prepare-databases.sh"],
     params: [
       {
@@ -1589,7 +1591,7 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
 
 /**
  * Evolution v2 (Track E) coverage: each feature maps to the UI/API/CLI
- * surfaces that expose it and the Act 17 story steps that verify it.
+ * surfaces that expose it and the Act 16 story steps that verify it.
  */
 export const EVOLUTION_COVERAGE: EvolutionCoverageItem[] = [
   {
@@ -1598,7 +1600,7 @@ export const EVOLUTION_COVERAGE: EvolutionCoverageItem[] = [
     surfaces: ["admin-front /settings/platform (Dynamic Configuration)"],
     apis: ["/v1/admin/config/v1/definitions", "/v1/admin/config/v1/values", "/v1/admin/config/v1/history", "/v1/admin/config/v1/rollback"],
     verification: "evolution_e2e::jwks_and_config_v1_scope_resolution_and_rollback_work",
-    stepIds: ["act17-s01"],
+    stepIds: ["act16-s01"],
     dataActionIds: ["cli-evolution-e2e"],
   },
   {
@@ -1607,7 +1609,7 @@ export const EVOLUTION_COVERAGE: EvolutionCoverageItem[] = [
     surfaces: ["admin-front /settings/platform (Flags & Policies)"],
     apis: ["/v1/admin/feature-flags", "/v1/admin/feature-flags/:key"],
     verification: "evolution_e2e::workers_money_critical_approval_flags_policies_and_sandbox_sync_work",
-    stepIds: ["act17-s02"],
+    stepIds: ["act16-s02"],
     dataActionIds: ["cli-evolution-e2e"],
   },
   {
@@ -1616,7 +1618,7 @@ export const EVOLUTION_COVERAGE: EvolutionCoverageItem[] = [
     surfaces: ["admin-front /settings/platform (Flags & Policies)"],
     apis: ["/v1/admin/policies/v1", "/v1/admin/policies/v1/calendar", "/v1/admin/policies/v1/retry/:name"],
     verification: "evolution_e2e::workers_money_critical_approval_flags_policies_and_sandbox_sync_work",
-    stepIds: ["act17-s02"],
+    stepIds: ["act16-s02"],
     dataActionIds: ["cli-evolution-e2e"],
   },
   {
@@ -1625,7 +1627,7 @@ export const EVOLUTION_COVERAGE: EvolutionCoverageItem[] = [
     surfaces: ["admin-front /system/jobs-outbox?tab=workers"],
     apis: ["/v1/admin/workers/v1", "/v1/admin/workers/v1/:name", "/v1/admin/operations/metrics"],
     verification: "evolution_e2e::workers_money_critical_approval_flags_policies_and_sandbox_sync_work",
-    stepIds: ["act17-s03"],
+    stepIds: ["act16-s03"],
     dataActionIds: ["cli-evolution-e2e"],
   },
   {
@@ -1634,7 +1636,7 @@ export const EVOLUTION_COVERAGE: EvolutionCoverageItem[] = [
     surfaces: ["pgctl sandbox sync", "admin API /v1/admin/sandbox/sync"],
     apis: ["/v1/admin/sandbox/sync"],
     verification: "pgctl cli tests + evolution_e2e sandbox sync leg",
-    stepIds: ["act17-s04"],
+    stepIds: ["act16-s04"],
     dataActionIds: ["cli-pgctl-sandbox-sync", "cli-evolution-e2e"],
   },
   {
@@ -1643,7 +1645,7 @@ export const EVOLUTION_COVERAGE: EvolutionCoverageItem[] = [
     surfaces: ["merchant-front /portal/developers/tokens"],
     apis: ["/api/v1/merchant/tokens", "/api/v1/merchant/tokens/:id", "/api/v1/merchant/tokens/:id/ips"],
     verification: "evolution_e2e::merchant_api_token_v2_and_external_event_feed_work",
-    stepIds: ["act17-s05"],
+    stepIds: ["act16-s05"],
     dataActionIds: ["cli-evolution-e2e"],
   },
   {
@@ -1652,7 +1654,7 @@ export const EVOLUTION_COVERAGE: EvolutionCoverageItem[] = [
     surfaces: ["merchant-front /portal/developers/events", "external API /api/v1/external/events"],
     apis: ["/api/v1/merchant/events", "/api/v1/external/events", "/api/v1/external/events/schema"],
     verification: "evolution_e2e::merchant_api_token_v2_and_external_event_feed_work",
-    stepIds: ["act17-s05"],
+    stepIds: ["act16-s05"],
     dataActionIds: ["cli-evolution-e2e"],
   },
   {
@@ -1661,7 +1663,7 @@ export const EVOLUTION_COVERAGE: EvolutionCoverageItem[] = [
     surfaces: ["admin-front /reconciliation (Create Source, upload preview)"],
     apis: ["/v1/admin/reconciliation/sources", "/v1/admin/reconciliation/sources/:id"],
     verification: "core-rs reconciliation source routes + pg-domain-recon MT940/camt.053 parser tests",
-    stepIds: ["act17-s06"],
+    stepIds: ["act16-s06"],
     dataActionIds: ["cli-evolution-e2e"],
   },
   {
@@ -1670,7 +1672,7 @@ export const EVOLUTION_COVERAGE: EvolutionCoverageItem[] = [
     surfaces: ["core-rs internal mTLS listener"],
     apis: ["/internal/auth/jwks.json"],
     verification: "evolution_e2e::jwks_and_config_v1_scope_resolution_and_rollback_work",
-    stepIds: ["act17-s07"],
+    stepIds: ["act16-s07"],
     dataActionIds: ["cli-evolution-e2e"],
   },
 ];

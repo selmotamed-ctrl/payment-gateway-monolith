@@ -282,6 +282,7 @@ export function renderDashboardView(params: DashboardViewParams): string {
             </button>
             <button class="btn" data-action="open-new-run-modal">${esc(t(locale, "newRun"))}</button>
             <button class="btn" data-action="open-edit-run-modal">⚙ ${esc(t(locale, "runSettings"))}</button>
+            <button class="btn" data-action="open-step" data-step-id="act07-s01">${esc(t(locale, "integrationLab"))}</button>
             <button class="btn btn-ghost" data-action="open-defect-modal" data-step-id="">${esc(t(locale, "logDefect"))}</button>
           </div>
         </div>
@@ -342,7 +343,7 @@ export function renderDashboardView(params: DashboardViewParams): string {
               <div class="card-subtle">
                 <div class="orientation-heading">2. Active Target Environment (from Run Settings)</div>
                 <p class="brief-prose" style="margin-bottom: 8px;">
-                  All links, walkthrough steps, and <code class="inline-code">curl</code> commands across Acts 1–17 use the endpoints configured on this UAT run. Click <strong>Run Settings</strong> above to point at a different server at any time.
+                  All links, walkthrough steps, and <code class="inline-code">curl</code> commands across Acts 1–18 use the endpoints configured on this UAT run. Click <strong>Run Settings</strong> above to point at a different server at any time.
                 </p>
                 <ul class="brief-list" style="font-size: 12.5px; margin-bottom: 10px;">
                   <li><strong>Admin Portal / API:</strong> <code class="inline-code">${esc(urls.adminFront)}</code> · <code class="inline-code">${esc(urls.adminApi)}</code></li>
@@ -370,6 +371,9 @@ export function renderDashboardView(params: DashboardViewParams): string {
               </div>
               <div class="concept-chip">
                 <strong>Libyan Dinar (LYD) Precision:</strong> 1 LYD = 1,000 dirhams (3 decimal places, e.g. <code class="inline-code">125.750 LYD</code>). All money math uses exact decimals, never floating-point numbers.
+              </div>
+              <div class="concept-chip">
+                <strong>The Story Cast:</strong> <em>Platform</em> — Youssef (Gateway Architect / Maker), Salma (Security Admin / Checker), Nadia (Operations &amp; Fake Rails), Huda &amp; Omar (Finance), Noura &amp; Dr. Fathi (Compliance &amp; MLRO). <em>Merchant (Al-Noor Tech LLC)</em> — Tariq (Founder) &amp; Rami (Lead Developer).
               </div>
             </div>
           </div>
@@ -403,7 +407,7 @@ export function renderDashboardView(params: DashboardViewParams): string {
         ${healthGridHtml}
       </section>
 
-      <!-- 17-Act Story Roadmap Grid -->
+      <!-- Story Roadmap Grid -->
       <section class="card">
         <div class="section-head">
           <div>

@@ -924,8 +924,8 @@
 | `companion-app/tests/search.test.ts` | 36 | 5 |
 | `companion-app/tests/transform-parity.test.ts` | 175 | 14 |
 | `companion-app/tests/updates.test.ts` | 25 | 4 |
-| `uat-studio/test/catalog.test.ts` | 294 | 7 |
-| `uat-studio/test/server.test.ts` | 232 | 4 |
+| `uat-studio/test/catalog.test.ts` | 336 | 8 |
+| `uat-studio/test/server.test.ts` | 234 | 4 |
 | `tests/e2e/admin/a11y.spec.ts` | 37 | 2 |
 | `tests/e2e/admin/academy-a11y.spec.ts` | 118 | 6 |
 | `tests/e2e/admin/academy-exam.spec.ts` | 167 | 1 |
@@ -1023,7 +1023,7 @@
 | `tests/unit/frontend-security-checkout.test.ts` | 335 | 42 |
 | `tests/unit/frontend-security-merchant.test.ts` | 167 | 17 |
 | `tests/unit/global-search.test.ts` | 208 | 10 |
-| `tests/unit/guide-academy-contracts.test.ts` | 255 | 7 |
+| `tests/unit/guide-academy-contracts.test.ts` | 260 | 7 |
 | `tests/unit/guide-content.test.ts` | 187 | 10 |
 | `tests/unit/guide-markdown-refs.test.ts` | 70 | 6 |
 | `tests/unit/guide-screen-resolution.test.ts` | 159 | 6 |
@@ -1053,4 +1053,4 @@
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
 - Total files: **1047**
-- Total literal test declarations: **6989**
+- Total literal test declarations: **6990**

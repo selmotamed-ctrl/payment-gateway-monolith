@@ -198,17 +198,17 @@ describe("Finalized Guide, Academy and UAT catalogue contracts", () => {
         expect(table).toContain("Some(&[])");
     });
 
-    test("UAT Studio is the 17-act / 70-step / 489-check / 145-route / 27-action / 9-Evolution catalogue", () => {
+    test("UAT Studio is the 18-act / 80-step / 550-check / 145-route / 27-action / 9-Evolution catalogue", () => {
         const summary = getCatalogSummary();
-        expect(summary.totalActs).toBe(17);
-        expect(summary.totalSteps).toBe(70);
-        expect(summary.totalChecks).toBe(489);
+        expect(summary.totalActs).toBe(18);
+        expect(summary.totalSteps).toBe(80);
+        expect(summary.totalChecks).toBe(550);
         expect(summary.totalRoutes).toBe(145);
         expect(summary.totalDataActions).toBe(27);
         expect(summary.totalEvolutionFeatures).toBe(9);
 
-        expect(STORY_ACTS).toHaveLength(17);
-        expect(ALL_STEPS).toHaveLength(70);
+        expect(STORY_ACTS).toHaveLength(18);
+        expect(ALL_STEPS).toHaveLength(80);
         expect(PORTAL_ROUTE_COVERAGE).toHaveLength(145);
         expect(DATA_LAB_ACTIONS).toHaveLength(27);
         expect(EVOLUTION_COVERAGE).toHaveLength(9);
@@ -224,17 +224,22 @@ describe("Finalized Guide, Academy and UAT catalogue contracts", () => {
         expect(uatText).toContain("TESTING_SERVER_ATTESTATION");
         expect(uatText).toContain("provider-contracts");
         expect(KNOWN_BUGS.map((bug) => bug.id)).not.toContain("BUG-09");
-        const fakeRailsStep = STEP_BY_ID.get("act04-s03");
+        const fakeRailsStep = STEP_BY_ID.get("act03-s03");
         expect(fakeRailsStep?.apis).toContain("POST /portal-api/auth/login (Fake Rails)");
         expect(fakeRailsStep?.knownBugIds ?? []).toEqual([]);
         expect(JSON.stringify(fakeRailsStep)).not.toContain("BUG-09");
 
-        const act17 = STORY_ACTS.find((act) => act.id === "act-17");
-        expect(act17).toBeDefined();
-        expect(act17?.number).toBe(17);
-        expect(ALL_STEPS.filter((step) => step.actId === "act-17").length).toBe(act17?.steps.length);
+        const integrationAct = STORY_ACTS.find((act) => act.id === "act-07");
+        expect(integrationAct).toBeDefined();
+        expect(integrationAct?.number).toBe(7);
+        expect(integrationAct?.steps).toHaveLength(10);
 
-        // Evolution coverage points at real Act 17 steps and real Data Lab actions.
+        const act16 = STORY_ACTS.find((act) => act.id === "act-16");
+        expect(act16).toBeDefined();
+        expect(act16?.number).toBe(16);
+        expect(ALL_STEPS.filter((step) => step.actId === "act-16").length).toBe(act16?.steps.length);
+
+        // Evolution coverage points at real Act 16 steps and real Data Lab actions.
         const stepIds = new Set(ALL_STEPS.map((step) => step.id));
         const actionIds = new Set(DATA_LAB_ACTIONS.map((action) => action.id));
         for (const feature of EVOLUTION_COVERAGE) {
@@ -243,7 +248,7 @@ describe("Finalized Guide, Academy and UAT catalogue contracts", () => {
                 expect(stepIds.has(stepId), `${feature.feature} references ${stepId}`).toBe(true);
             }
         }
-        expect(EVOLUTION_COVERAGE.some((feature) => feature.stepIds.includes("act17-s01"))).toBe(true);
+        expect(EVOLUTION_COVERAGE.some((feature) => feature.stepIds.includes("act16-s01"))).toBe(true);
         for (const feature of EVOLUTION_COVERAGE) {
             expect(feature.dataActionIds.length).toBeGreaterThan(0);
             for (const actionId of feature.dataActionIds) {

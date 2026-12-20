@@ -1,8 +1,10 @@
 import { ACTS_01_04 } from "./acts-01-04.ts";
-import { ACTS_05_08 } from "./acts-05-08.ts";
-import { ACTS_09_12 } from "./acts-09-12.ts";
-import { ACTS_13_16 } from "./acts-13-16.ts";
-import { ACT_17_EVOLUTION } from "./acts-17-evolution.ts";
+import { ACTS_05_06 } from "./acts-05-06.ts";
+import { ACT_07_INTEGRATION } from "./act-07-integration.ts";
+import { ACTS_08_11 } from "./acts-08-11.ts";
+import { ACTS_12_15 } from "./acts-12-15.ts";
+import { ACT_16_EVOLUTION } from "./act-16-evolution.ts";
+import { ACTS_17_18 } from "./acts-17-18.ts";
 import {
   DATA_LAB_ACTIONS,
   EVOLUTION_COVERAGE,
@@ -22,10 +24,12 @@ import type {
 
 export * from "./types.ts";
 export { ACTS_01_04 } from "./acts-01-04.ts";
-export { ACTS_05_08 } from "./acts-05-08.ts";
-export { ACTS_09_12 } from "./acts-09-12.ts";
-export { ACTS_13_16 } from "./acts-13-16.ts";
-export { ACT_17_EVOLUTION } from "./acts-17-evolution.ts";
+export { ACTS_05_06 } from "./acts-05-06.ts";
+export { ACT_07_INTEGRATION } from "./act-07-integration.ts";
+export { ACTS_08_11 } from "./acts-08-11.ts";
+export { ACTS_12_15 } from "./acts-12-15.ts";
+export { ACT_16_EVOLUTION } from "./act-16-evolution.ts";
+export { ACTS_17_18 } from "./acts-17-18.ts";
 export {
   DATA_LAB_ACTIONS,
   EVOLUTION_COVERAGE,
@@ -39,10 +43,12 @@ export {
 
 export const STORY_ACTS: StoryAct[] = [
   ...ACTS_01_04,
-  ...ACTS_05_08,
-  ...ACTS_09_12,
-  ...ACTS_13_16,
-  ...ACT_17_EVOLUTION,
+  ...ACTS_05_06,
+  ACT_07_INTEGRATION,
+  ...ACTS_08_11,
+  ...ACTS_12_15,
+  ...ACT_16_EVOLUTION,
+  ...ACTS_17_18,
 ];
 
 export const ALL_STEPS: UatStep[] = STORY_ACTS.flatMap((act) => act.steps);

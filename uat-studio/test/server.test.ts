@@ -45,25 +45,27 @@ describe("UAT Studio Standalone Server API & SPA Serving", () => {
     expect(cssRes.headers.get("content-type")).toContain("text/css");
   });
 
-  test("GET /api/catalog returns the complete 17-Act story catalog, Evolution coverage, and LOCAL + STAGING starter runs", async () => {
+  test("GET /api/catalog serves the integration lab, Evolution coverage and starter runs", async () => {
     const catRes = await fetch(`${baseUrl}/api/catalog`);
     expect(catRes.status).toBe(200);
     const cat = (await catRes.json()) as {
-      acts: unknown[];
+      acts: Array<{ id: string; steps: Array<{ id: string }> }>;
       summary: { totalActs: number; totalSteps: number; totalChecks: number; totalEvolutionFeatures: number };
       dataActions: unknown[];
-      coverage: { evolution: unknown[] };
+      coverage: { evolution: Array<{ stepIds: string[] }> };
     };
-    expect(cat.acts.length).toBe(17);
-    expect(cat.summary.totalActs).toBe(17);
+    expect(cat.acts.length).toBe(18);
+    expect(cat.summary.totalActs).toBe(18);
+    expect(cat.acts[6].steps[0].id).toBe("act07-s01");
+    expect(cat.acts[17].id).toBe("act-18");
     expect(cat.summary.totalSteps).toBe(ALL_STEPS.length);
-    expect(cat.summary.totalChecks).toBe(489);
+    expect(cat.summary.totalChecks).toBe(550);
     expect(cat.summary.totalEvolutionFeatures).toBe(EVOLUTION_COVERAGE.length);
     expect(cat.dataActions.length).toBe(DATA_LAB_ACTIONS.length);
     expect(cat.coverage.evolution.length).toBe(EVOLUTION_COVERAGE.length);
 
     const evolutionPayload = cat.coverage.evolution as Array<{ stepIds: string[] }>;
-    expect(evolutionPayload.some((feature) => feature.stepIds.includes("act17-s01"))).toBe(true);
+    expect(evolutionPayload.some((feature) => feature.stepIds.includes("act16-s01"))).toBe(true);
 
     const runsRes = await fetch(`${baseUrl}/api/runs`);
     expect(runsRes.status).toBe(200);

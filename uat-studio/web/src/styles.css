@@ -785,7 +785,7 @@ pre,
   text-overflow: ellipsis;
 }
 
-/* 17-Act Roadmap Grid */
+/* Story Roadmap Grid */
 .acts-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
