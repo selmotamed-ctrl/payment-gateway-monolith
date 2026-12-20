@@ -3,8 +3,8 @@ id: platform.security
 title: Security and mTLS
 status: implemented
 confidence: high
-last_verified: 2026-12-18
-verified_against: round3-remediation-2026-12-18
+last_verified: 2026-12-19
+verified_against: round4-remediation-2026-12-19
 code:
   - backend-rs/bins/core-rs/src/**
   - backend-rs/bins/core-rs/src/auth.rs
@@ -72,7 +72,7 @@ gaps:
   - Raw-body PAN scanning (`security::pan::guard_bytes`) exists but no raw upload/inbound route calls it yet; card data is refused on the JSON path.
   - PostgreSQL/Redis client certificates are issued by `pgctl pki` but the runtime database connections use PgBouncer/`sslmode=no-verify`, not a verified client certificate (an external-TLS database can be configured with its own CA/leaf).
   - Provider policy/attestation enforcement is implemented in the shared crate, core boot/API/flow, DB triggers and deploy validation (attestation `config_fingerprint`/key-id/no-expiry-time runtime recheck, key rotation overlap, DB plane-flag convergence). Live official-provider sandbox, attested testing-server Live and multi-host PKI/attestation rotation certification remain BLOCKED_EXTERNAL (no external credentials/hosts).
-  - Fake Rails now has a dedicated PostgreSQL 18 runtime store (`sql_compat`, bounded multi-connection writer/read pools, row locks, readiness/schema reporting, 12 real-PG store tests plus a portal/session PG test; production refuses SQLite and SQLite is retained only for unit/dev), manifest-derived runtime tables/auth families, atomic auto-approval/webhook leases, per-credential webhook secrets/persistent RSA keys and plane-namespaced validation. Deploy delivers distinct per-plane Live/Sandbox object-storage client certificate leaves and fail-closed per-plane KEK keyrings; the Fake Rails tester portal uses revocable persisted cookie/CSRF sessions, multi-user roles, logout and durable login lockout (automated live-stack journey and row-level merchant scope/session pruning remain open).
+  - Fake Rails now has a dedicated PostgreSQL 18 runtime store (`sql_compat`, bounded multi-connection writer/read pools, row locks, readiness/schema reporting, schema v5 with credential-scheme constraints, 13 real-PG store tests plus a portal/session PG test; production refuses SQLite and SQLite is retained only for unit/dev), manifest-derived runtime tables/auth families, atomic auto-approval/webhook leases, per-credential webhook secrets/persistent RSA keys and plane-namespaced validation. Deploy delivers distinct per-plane Live/Sandbox object-storage client certificate leaves and fail-closed per-plane KEK keyrings; the Fake Rails tester portal uses revocable persisted cookie/CSRF sessions, multi-user roles, logout, durable login lockout, plane/merchant row scoping and session pruning; the Round 4 live four-portal Playwright matrix passed.
   - Cross-plane session revocation is plane-neutral (`AUTH_REVOCATION_REDIS_URL`/Redis DB0 with durable `session_revocations` fallback, fail-closed 503), and Sandbox now resolves an authoritative Live introspection/shared-Redis context. Edge fixed/sliding limiters now use shared Redis windows (`pg_redis::DistributedFixedWindow`) when `REDIS_URL`/`REDIS_NODES` is configured, with a bounded process-local fallback; admin/merchant cookie mode verifies the session-bound `x-pg-csrf` token (`SHA-256("pgw-csrf-v1:" || session)`) delivered in the readable `pg_csrf` cookie. `crypto_profiles.tolerance_seconds` is persisted (schema 53); schema 54 adds durable Sandbox refund operation state.
   - Pre-schema-52 object-vault on-disk layout migration requires the documented rebuild/copy procedure; a live two-host object-storage/backup isolation drill is not recorded.
 ---
@@ -424,6 +424,10 @@ The finalization run executed the workspace suite against PostgreSQL 18 + Redis 
 - `project-design/appendices/api-route-matrix.md`
 
 ## 10. Change history
+
+- 2026-12-19 (round-4 remediation): session-bound CSRF is now mandatory in all cookie helpers (legacy static `x-pg-csrf: 1` accepted nowhere); distributed edge limiters recheck reconnect backoff under the lock and use epoch-safe fixed-window undo with bounded, non-evicting sliding-window memory fallback and mirrored shared/local failure counting; Fake Rails rejects caller-supplied client-certificate headers and accepts `X-Ssl-Client-Cert` only from a configured trusted proxy with `FAKE_RAILS_TRUST_PROXY_CLIENT_CERT=true` (Nginx requests optional client certs and overwrites the header); Sandbox rebuilds its verifier from local+current shared Live JWKS so removed Live keys stop verifying; Fake Rails webhooks resolve/pin public addresses and reject non-public targets; egress caches are bounded by TTL/client fingerprint and evaluate the attestation policy provider on every bind/send; provider/portal credentials and portal sessions enforce merchant/plane scope.
+
+- 2026-12-19 (round-4 follow-up): Fake Rails provider request signing canonicalizes GET/DELETE query-only payloads and honors provider secret/output encodings; Nginx validates Fake Rails with the local PKI leaf and strips spoofed certificate headers; backup daemon provisioning installs PostgreSQL 18 client/server tools on dedicated backup hosts; core Sandbox emulator trust roots include the deployment internal CA (`MTLS_CA_CERT_PATH`) and rustls ring provider is installed at process start.
 
 - 2026-11-03: Initial canonical security part written against `5a24f6f+working-tree`.
 - 2026-11-05: Security hardening (MFA challenges, principal separation, cookie mode, shared throttles, PCI scope).

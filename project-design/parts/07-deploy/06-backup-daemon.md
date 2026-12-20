@@ -3,8 +3,8 @@ id: deploy.backup
 title: Backup Daemon
 status: implemented
 confidence: high
-last_verified: 2026-12-18
-verified_against: round3-remediation-2026-12-18
+last_verified: 2026-12-19
+verified_against: round4-remediation-2026-12-19
 code:
   - backend-rs/bins/backup-daemon-rs/src/**
   - backend-rs/crates/pg-deploy-plan/src/backup_daemon.rs
@@ -296,4 +296,5 @@ The daemon suite covers the HTTP contract and roles, queue/idempotency, restart 
   preallocation is capped at 8 MiB. Envelope/AAD/tag bytes are unchanged.
 
 - 2026-12-17 — Documentation clarified backup/reset semantics for mandatory Sandbox/Fake Rails; no daemon backup-target change.
+- 2026-12-19 (round-4 remediation): the backup-daemon provisioner now installs the pinned PostgreSQL 18 server/client toolchain (`postgresql-common`, disables Debian's implicit `main` cluster, `postgresql-18` + `postgresql-client-18`) and verifies `psql`, `pg_basebackup`, `pg_receivewal`, `pg_dump`, `pg_restore`, `initdb`, `pg_ctl` and `pg_controldata` exist before starting the daemon. Previously a dedicated backup guest had no PostgreSQL binaries and pre-deploy Stage 6c backups/drills failed with missing `/usr/lib/postgresql/18/bin/psql`/`pg_receivewal`. Verified on the three-guest lab: pre-deploy full backup and scratch restore drill PASSED, WAL streaming active with 0 bytes lag, and backup/object-storage services recovered after isolated crashes.
 - 2026-12-17 (audit closure) — D-27 per-plane object-storage backup: per-plane repository prefixes/blobs, v2 manifests (`object-storage/<plane>/active-manifest.json`, `executionPlane`), plane-separated escrow keys, `restore-objects` CLI and per-plane restore drills rejecting cross-plane metadata/envelopes; migration 81 plane columns/claim recovery applied; per-plane backup config/Sandbox guard wired. Residual: shared deploy vault client-certificate identity, pre-schema-52 repository layout not readable by plane-scoped drill, live two-host vault/backup drill unrecorded.

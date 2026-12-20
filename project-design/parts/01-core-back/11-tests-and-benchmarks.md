@@ -3,8 +3,8 @@ id: core.tests
 title: Tests and Benchmarks
 status: partial
 confidence: high
-last_verified: 2026-12-18
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-19
+verified_against: round4-remediation-2026-12-19
 code:
   - backend-rs/crates/**
   - backend-rs/bins/**
@@ -25,7 +25,7 @@ tests:
   - packages/ui/test/**
   - uat-studio/**
 gaps:
-  - There is no Rust equivalent of the historical TypeScript ledger load harness, so BL-1 (sustained ledger posting) is still the TS baseline in `backend-rs/BENCHMARKS.md`; BL-3…BL-9 are unmeasured.
+  - Round 4 (2026-12-19) measured the W4 direct ledger benchmark via `pg-bench ledger` (S1/S2 and D1–D5 pass), Fake Rails paired/sustained/mixed benchmarks and the live four-portal Playwright matrix; W1–W3 core checkout benchmarks, W5 SQL profile, W6 500k-row scale, W7 core soak/chaos/SIGKILL, a full W8 SIGKILL drill and co-located Sandbox/Live interference thresholds remain unmeasured.
   - The TypeScript codegen/route-inventory/parity/report-transcript generators were retired with the backend. Golden vectors are frozen and verified by SHA-256; regenerating one is a deliberate reference update, not a tool `--check`, and there is no generated per-route parity ledger any more.
   - Database and Redis suites skip or return early when the services are absent; only the CI job with `REQUIRE_DB_TESTS=1` fails instead of skipping.
   - The two-host object-storage/restore lab is manual; the automated drill uses an in-memory object repository for the object-storage leg.
@@ -67,7 +67,7 @@ The historical master exhaustive test plan targets roughly 38,500 test cases/ass
 10. full-surface Playwright UI, filter, dialog, RTL/LTR and geometry matrix;
 11. cross-service E2E journeys, synthetic seeder and deploy engine.
 
-The 2026-12-02 gate recorded **5,301 Rust tests** (plus 18 doc tests) on a fresh PostgreSQL 18 + Redis, 570 root Vitest tests, 437 `@pg/ui` package tests, 34 admin + 5 merchant + 3 checkout Playwright specs, 7 UAT Studio tests and the portal builds. The 2026-12-17 audit-closure integrated run on fresh PostgreSQL 18.7 + Redis is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored; includes Fake Rails PostgreSQL 12, provider conformance 11, egress/gateway-contract/worker-remediation/seed DB tests), with 681 root Vitest tests (62 files), 459 `@pg/ui` tests, 31 library crates including `pg-provider-policy`, `fake-rails-front` 26 unit tests, and Playwright mocked admin+merchant+checkout 176 passed / 11 live skips plus fake-rails exhaustive 28 pass (spec counts 41 admin / 8 merchant / 4 checkout / 6 exhaustive). The historical assertion target is not a meaningful comparison: the Rust suite is organised by crate and by binary route family, and a matrix loop can contain hundreds of assertions inside one `#[test]`.
+The 2026-12-02 gate recorded **5,301 Rust tests** (plus 18 doc tests) on a fresh PostgreSQL 18 + Redis, 570 root Vitest tests, 437 `@pg/ui` package tests, 34 admin + 5 merchant + 3 checkout Playwright specs, 7 UAT Studio tests and the portal builds. The 2026-12-19 Round 4 serial run on fresh PostgreSQL 18.7 + Redis is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), **5,949 passed / 0 failed / 10 ignored**; includes Fake Rails PostgreSQL 13, provider conformance 11/12, egress/gateway-contract/worker-remediation/seed DB tests), with 682 root Vitest tests (62 files), 459 `@pg/ui` tests, 31 library crates including `pg-provider-policy`, `fake-rails-front` 26 unit tests, live four-portal Playwright 5/5, and Playwright mocked admin+merchant+checkout 176 passed / 11 live skips plus fake-rails exhaustive 28 pass (spec counts 41 admin / 8 merchant / 4 checkout / 6 exhaustive). The historical assertion target is not a meaningful comparison: the Rust suite is organised by crate and by binary route family, and a matrix loop can contain hundreds of assertions inside one `#[test]`.
 
 The plan's `core-back/test/exhaustive/09-storage-backup/` directory no longer exists; storage and backup coverage lives in the real crates' `tests/` directories and the daemon suites.
 
@@ -75,7 +75,7 @@ The plan's `core-back/test/exhaustive/09-storage-backup/` directory no longer ex
 
 ### 3.1 Workspace test inventory
 
-`cargo test --workspace --no-fail-fast -- --test-threads=1` on fresh PostgreSQL 18.7 + Redis (audit closure 2026-12-17) is green (**181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored**; includes `fake-rails-rs` PostgreSQL 12 tests, provider conformance 11, worker/seed/egress/gateway-contract/resolver-parity tests and the deploy crates); the 2026-12-02 historical baseline was 5,301 passed / 3 skipped / 0 failed across 133 test binaries. Doc tests were run historically (18 doc tests); opt-in lab/PITR tests are `#[ignore]`d and require host PostgreSQL binaries or an explicit database.
+`cargo test --workspace --no-fail-fast -- --test-threads=1` on fresh PostgreSQL 18.7 + Redis (Round 4, 2026-12-19) is green (**181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,949 passed / 0 failed / 10 ignored**; includes `fake-rails-rs` PostgreSQL 13 tests, provider conformance 11, worker/seed/egress/gateway-contract/resolver-parity tests and the deploy crates); the 2026-12-02 historical baseline was 5,301 passed / 3 skipped / 0 failed across 133 test binaries. Doc tests were run historically (18 doc tests); opt-in lab/PITR tests are `#[ignore]`d and require host PostgreSQL binaries or an explicit database.
 
 | Area | Where | What it proves |
 | :--- | :--- | :--- |
@@ -101,8 +101,8 @@ The plan's `core-back/test/exhaustive/09-storage-backup/` directory no longer ex
 - `admin-front` — `type-check`, 3 content tests + 38 Vitest tests and a production build.
 - `merchant-front` — `type-check`, 23 content tests and a build.
 - `checkout-front` — typecheck and build (payer flow covered by Playwright); `fake-rails-front` — typecheck, build, 26 unit tests (`bun run test:unit`: catalogue/helper coverage, readiness/deliveries/security), mocked-API Playwright 28 portal pass + surface geometry and a local live-backend browser smoke.
-- `tests/unit` — 62 files / 681 pass (client registries, i18n catalogue, guide/academy content, report SDK mirror, UI authority/route maps, provider contracts, sandbox-provider UI/seed-wiring, CI content/Playwright gates and system finalization static contracts).
-- `tests/e2e` — 41 admin, 8 merchant, 4 checkout and 6 exhaustive Playwright specs (including `exhaustive-fake-rails-portal.spec.ts`). `playwright.config.ts` starts the four portal preview servers and mocks the APIs; `playwright.exhaustive.config.ts` covers the admin/merchant/checkout/fake-rails surface matrix; `playwright.live.config.ts` targets a deployed stack.
+- `tests/unit` — 62 files / 682 pass (client registries, i18n catalogue, guide/academy content, report SDK mirror, UI authority/route maps, provider contracts, sandbox-provider UI/seed-wiring, CI content/Playwright gates and system finalization static contracts).
+- `tests/e2e` — 41 admin, 8 merchant, 4 checkout and 6 exhaustive Playwright specs (including `exhaustive-fake-rails-portal.spec.ts`); `tests/e2e-live/round4-live.spec.ts` exercises the real deployed four portals (5/5 pass in Round 4, login/EN-AR/light-dark/mobile-desktop/no-overflow matrix). `playwright.config.ts` starts the four portal preview servers and mocks the APIs; `playwright.exhaustive.config.ts` covers the admin/merchant/checkout/fake-rails surface matrix; `playwright.live.config.ts` targets a deployed stack.
 - `uat-studio` — 10 tests / 6,418 assertions over the 17-act/70-step/489-check catalogue, the 145 portal routes, the 27 Data Lab actions and the 9 Evolution features.
 - `companion-app` — content check, typecheck, 72 tests and a build.
 
@@ -248,7 +248,7 @@ cd uat-studio && bun test
 
 ### Implemented
 
-- The 2026-12-02 gate recorded a 5,301-test Rust workspace across 30 crates and 9 binaries (now 31 library crates including `pg-provider-policy`), with live PostgreSQL 18 and Redis coverage.
+- The 2026-12-02 gate recorded a 5,301-test Rust workspace across 30 crates and 9 binaries; the 2026-12-19 Round 4 serial run recorded 5,949 passed / 0 failed / 10 ignored across 181 summaries (31 library crates including `pg-provider-policy`), with live PostgreSQL 18 and Redis coverage.
 - Route, schema, migration, SQL-only-object, codegen and golden-vector gates in CI.
 - Live-shadow release-binary smoke matrix (32/32 on 2026-12-01).
 - Backup daemon unit, mTLS, PGBKv2 and live PostgreSQL 18 PITR tests.
@@ -265,7 +265,7 @@ cd uat-studio && bun test
 - The exhaustive runner's `--deploy` path and the live Playwright matrix need a real stack and are not part of the default gate.
 - The backup restore drill is unit-tested with fake command runners; the pg-native live PITR test is real, but the two-host object-storage/restore drill is manual.
 - The `tools/live` runner is a smoke matrix, not a dual-database replay or a sustained load test.
-- Performance tests in `BENCHMARKS.md` are TS baselines except for the allocator benchmark; the Rust ledger target is unmeasured.
+- W4 direct ledger (`pg-bench ledger`) measured S1/S2 and D1–D5 in Round 4; W1–W3 checkout/edge benchmarks, W5 profiler export and W6–W7 scale/soak targets remain unmeasured. Fake Rails paired/sustained/mixed results are in `testing.benchmarks`.
 
 ### Missing / deferred
 
@@ -345,3 +345,5 @@ Database-backed suites require PostgreSQL 18; Redis-backed suites require Redis.
 - 2026-11-06 — Admin UI completion suites.
 - 2026-12-17 (audit closure) — Integrated fresh PG18.7 + Redis workspace run green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored; Fake Rails PostgreSQL 12, provider conformance 11, worker/seed/egress/gateway-contract/resolver-parity tests), deploy crates 121/289+3/7/546+4, root Vitest 62 files/681, `@pg/ui` 459, fake-rails 26 unit + 28 mocked Playwright, Playwright admin+merchant+checkout 176 passed/11 live skips, Companion 72, UAT 10 tests/6,418 assertions; external live certification `BLOCKED_EXTERNAL`.
 - 2026-12-02 — Rewritten for the Rust workspace: 5,301 tests, nextest serial-db groups, golden vectors, live-shadow runner, VM lab, allocator benchmark, Playwright/Vitest/UAT counts and the missing Rust ledger load harness. Retired every `core-back/test/**` path.
+
+- 2026-12-19 (round-4 remediation) — Serial PG18.7 + Redis workspace 5,949 passed / 0 failed / 10 ignored (181 summaries), Fake Rails PostgreSQL 13, root Vitest 682, live four-portal Playwright 5/5; W4 direct ledger benchmark measured; Fake Rails paired/sustained/mixed results tracked in `testing.benchmarks`; remaining W1–W3/W5–W7/DR gaps recorded.

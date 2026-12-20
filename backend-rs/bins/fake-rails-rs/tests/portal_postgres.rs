@@ -347,3 +347,46 @@ async fn portal_sessions_logout_and_lockout_persist_in_postgres() {
     drop(app3);
     db.cleanup().await;
 }
+
+#[ntex::test]
+async fn concurrent_login_failures_cannot_exceed_the_lockout_threshold() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let state_a = AppState::new(db.config()).expect("postgres state a");
+    let state_b = AppState::new(db.config()).expect("postgres state b");
+    let app_a = service(state_a).await;
+    let app_b = service(state_b).await;
+    let futures = (0..8).map(|index| {
+        let app = if index % 2 == 0 { &app_a } else { &app_b };
+        async move {
+            request(
+                app,
+                Method::POST,
+                "/portal-api/auth/login",
+                Some(json!({"username": "locked_race", "password": "wrong-password"})),
+                &[],
+            )
+            .await
+            .status
+        }
+    });
+    let statuses = futures_util::future::join_all(futures).await;
+    let invalid = statuses.iter().filter(|status| **status == 401).count();
+    let locked = statuses.iter().filter(|status| **status == 429).count();
+    assert_eq!(
+        invalid, 2,
+        "exactly the configured lockout threshold may evaluate: {statuses:?}"
+    );
+    assert_eq!(locked, 6, "the rest must be locked out: {statuses:?}");
+    assert_eq!(
+        db.query_count(
+            "SELECT count(*) FROM fake_portal_login_attempts WHERE bucket = 'acct:locked_race'"
+        )
+        .await,
+        2
+    );
+    drop(app_a);
+    drop(app_b);
+    db.cleanup().await;
+}

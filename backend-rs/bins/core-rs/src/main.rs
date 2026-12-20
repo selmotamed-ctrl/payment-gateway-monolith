@@ -174,6 +174,10 @@ fn hydrate_runtime_secrets() {
 
 #[ntex::main(name = "core-rs", signals = false)]
 async fn main() -> std::io::Result<()> {
+    // `reqwest` is built with `rustls-no-provider`; every process path that may build an HTTP
+    // client (including the Sandbox Live-introspection client built during `AppState::connect`)
+    // needs the ring provider installed before the first client.
+    pg_mtls::install_crypto_provider();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

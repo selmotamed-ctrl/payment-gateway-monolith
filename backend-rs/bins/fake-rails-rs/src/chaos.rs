@@ -723,18 +723,14 @@ pub fn auto_approval_delays(db: &Db) -> ApiResult<HashMap<String, f64>> {
 /// Returns a cached rail scenario without touching the database.
 #[must_use]
 pub fn peek_scenario_cached_in_plane(db: &Db, code: &str, plane: &str) -> Option<Arc<Scenario>> {
-    let canonical = canonical_rail_code(code);
-    let cache_key = scenario_cache_key(plane, &canonical);
-    db.cached_scenario(&cache_key)
+    get_scenario_cached_in_plane(db, code, plane).ok()
 }
 
-/// Reads one rail scenario for a plane into the in-memory `Arc<Scenario>` cache.
+/// Reads one rail scenario for a plane fresh from the authoritative store. Scenario updates and
+/// resets may happen on another replica, so there is no process-lifetime cache.
 pub fn get_scenario_cached_in_plane(db: &Db, code: &str, plane: &str) -> ApiResult<Arc<Scenario>> {
     let canonical = canonical_rail_code(code);
     let cache_key = scenario_cache_key(plane, &canonical);
-    if let Some(cached) = db.cached_scenario(&cache_key) {
-        return Ok(cached);
-    }
     let row = db.query_one_json(
         "SELECT config_json FROM fake_rail_scenarios WHERE rail_code = ? AND execution_plane = ?",
         vec![text(canonical.clone()), text(plane)],

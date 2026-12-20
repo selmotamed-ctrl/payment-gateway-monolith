@@ -34,9 +34,6 @@ pub const MERCHANT_SESSION_AUDIENCE: &str = "payment-gateway-merchant";
 pub const SESSION_COOKIE_MAX_AGE_SECONDS: u64 = 43_200;
 
 pub const CSRF_HEADER: &str = "x-pg-csrf";
-/// Legacy single-value marker still accepted only by callers with no session-bound token.
-/// Edge dispatch requires the per-session double-submit token value.
-pub const CSRF_REQUIRED_VALUE: &str = "1";
 pub const CSRF_COOKIE_NAME: &str = "pg_csrf";
 
 const SESSION_TYPE: &str = "session";
@@ -163,9 +160,55 @@ pub fn read_cookie_value(cookie_header: Option<&str>, name: &str) -> Option<Stri
     read_session_cookie(cookie_header, name)
 }
 
-/// Per-session double-submit cookie decision: like [`cookie_session_decision`] but unsafe methods
-/// must present `x-pg-csrf` equal to the expected token (from the `pg_csrf` cookie or session
-/// record). A legacy static `"1"` is accepted only when `expected_csrf` is `None`.
+#[allow(clippy::too_many_arguments)]
+fn cookie_session_decision_checked(
+    cookie_mode: bool,
+    authorization: Option<&str>,
+    method: &str,
+    path: &str,
+    cookie_header: Option<&str>,
+    csrf_header: Option<&str>,
+    expected_csrf: Option<&str>,
+    config: &SessionCookieConfig,
+) -> CookieDecision {
+    if let Some(header) = authorization
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return CookieDecision::Bearer(header.to_owned());
+    }
+    // A leftover cookie must not authenticate (or block a login) when the mode is off.
+    if !cookie_mode {
+        return CookieDecision::Skip;
+    }
+    // Login/MFA are not authenticated by the cookie; a stale cookie must not force CSRF there.
+    if is_auth_exempt_path(path) {
+        return CookieDecision::Skip;
+    }
+    let Some(token) = read_session_cookie(cookie_header, config.name) else {
+        return CookieDecision::Skip;
+    };
+    if !is_safe_method(method) {
+        let derived;
+        let expected = match expected_csrf {
+            Some(value) if !value.is_empty() => value,
+            _ => {
+                derived = session_csrf_token(&token);
+                derived.as_str()
+            }
+        };
+        let valid = csrf_header.is_some_and(|provided| csrf_token_matches(expected, provided));
+        if !valid {
+            return CookieDecision::CsrfRequired;
+        }
+    }
+    CookieDecision::Bearer(format!("Bearer {token}"))
+}
+
+/// Per-session double-submit cookie decision: unsafe methods must present `x-pg-csrf` equal to
+/// the expected per-session token (from the `pg_csrf` cookie or session record), or, when
+/// `expected_csrf` is `None`, equal to the token derived from the session cookie itself. A static
+/// marker is never accepted.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn cookie_session_decision_with_csrf(
@@ -178,24 +221,14 @@ pub fn cookie_session_decision_with_csrf(
     expected_csrf: Option<&str>,
     config: &SessionCookieConfig,
 ) -> CookieDecision {
-    let normalized = csrf_header.map(|value| {
-        let accepted = match expected_csrf {
-            Some(expected) => csrf_token_matches(expected, value),
-            None => value == CSRF_REQUIRED_VALUE,
-        };
-        if accepted {
-            CSRF_REQUIRED_VALUE
-        } else {
-            ""
-        }
-    });
-    cookie_session_decision(
+    cookie_session_decision_checked(
         cookie_mode,
         authorization,
         method,
         path,
         cookie_header,
-        normalized,
+        csrf_header,
+        expected_csrf,
         config,
     )
 }
@@ -296,26 +329,16 @@ pub fn cookie_session_decision_bound(
     csrf_header: Option<&str>,
     config: &SessionCookieConfig,
 ) -> CookieDecision {
-    if let Some(header) = authorization
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        return CookieDecision::Bearer(header.to_owned());
-    }
-    if !cookie_mode || is_auth_exempt_path(path) {
-        return CookieDecision::Skip;
-    }
-    let Some(token) = read_session_cookie(cookie_header, config.name) else {
-        return CookieDecision::Skip;
-    };
-    if !is_safe_method(method) {
-        let expected = session_csrf_token(&token);
-        let provided = csrf_header.unwrap_or_default();
-        if !csrf_token_matches(&expected, provided) {
-            return CookieDecision::CsrfRequired;
-        }
-    }
-    CookieDecision::Bearer(format!("Bearer {token}"))
+    cookie_session_decision_checked(
+        cookie_mode,
+        authorization,
+        method,
+        path,
+        cookie_header,
+        csrf_header,
+        None,
+        config,
+    )
 }
 
 /// Captures a session token AND the matching session-bound CSRF cookie on login/MFA/refresh.
@@ -365,7 +388,7 @@ pub fn clear_session_cookie_headers(config: &SessionCookieConfig) -> Vec<String>
 /// 2. Cookie mode off → no cookie credential, continue.
 /// 3. An auth route (`login`, `mfa`, …) → the cookie must not authenticate it, continue.
 /// 4. No valid session cookie → continue.
-/// 5. An unsafe method without the required `x-pg-csrf` token → refuse.
+/// 5. An unsafe method without the session-bound `x-pg-csrf` token → refuse.
 /// 6. Otherwise use the cookie as `Bearer <token>`.
 #[must_use]
 pub fn cookie_session_decision(
@@ -377,27 +400,15 @@ pub fn cookie_session_decision(
     csrf_header: Option<&str>,
     config: &SessionCookieConfig,
 ) -> CookieDecision {
-    if let Some(header) = authorization
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        return CookieDecision::Bearer(header.to_owned());
-    }
-    // A leftover cookie must not authenticate (or block a login) when the mode is off.
-    if !cookie_mode {
-        return CookieDecision::Skip;
-    }
-    // Login/MFA are not authenticated by the cookie; a stale cookie must not force CSRF there.
-    if is_auth_exempt_path(path) {
-        return CookieDecision::Skip;
-    }
-    let Some(token) = read_session_cookie(cookie_header, config.name) else {
-        return CookieDecision::Skip;
-    };
-    if !is_safe_method(method) && csrf_header != Some(CSRF_REQUIRED_VALUE) {
-        return CookieDecision::CsrfRequired;
-    }
-    CookieDecision::Bearer(format!("Bearer {token}"))
+    cookie_session_decision_bound(
+        cookie_mode,
+        authorization,
+        method,
+        path,
+        cookie_header,
+        csrf_header,
+        config,
+    )
 }
 
 /// Port of `captureSessionToken`: move `token` from a successful JSON body into the cookie.
@@ -635,8 +646,10 @@ mod tests {
     #[test]
     fn cookie_session_decisions() {
         let config = SessionCookieConfig::for_channel(SessionChannel::Admin, true);
-        let cookie = format!("{}={}", config.name, "b".repeat(24));
-        let cookie_bearer = CookieDecision::Bearer(format!("Bearer {}", "b".repeat(24)));
+        let session_token = "b".repeat(24);
+        let csrf = session_csrf_token(&session_token);
+        let cookie = format!("{}={session_token}", config.name);
+        let cookie_bearer = CookieDecision::Bearer(format!("Bearer {session_token}"));
 
         // Mode off and no header: a leftover cookie is ignored.
         assert_eq!(
@@ -707,10 +720,23 @@ mod tests {
                 "POST",
                 "/x",
                 Some(cookie.as_str()),
-                Some("1"),
+                Some(csrf.as_str()),
                 &config
             ),
             cookie_bearer
+        );
+        // Legacy static marker is never accepted.
+        assert_eq!(
+            cookie_session_decision(
+                true,
+                None,
+                "POST",
+                "/x",
+                Some(cookie.as_str()),
+                Some("1"),
+                &config
+            ),
+            CookieDecision::CsrfRequired
         );
         assert_eq!(
             cookie_session_decision(
@@ -826,7 +852,8 @@ mod tests {
             ),
             CookieDecision::CsrfRequired
         );
-        // Legacy caller without a bound token keeps the static value for compatibility.
+        // Without an explicit expected token the decision derives it from the session cookie;
+        // the static marker is still refused and the derived token is accepted.
         assert_eq!(
             cookie_session_decision_with_csrf(
                 true,
@@ -835,6 +862,20 @@ mod tests {
                 "/api/v1/merchant/payments",
                 Some(cookie.as_str()),
                 Some("1"),
+                None,
+                &config,
+            ),
+            CookieDecision::CsrfRequired
+        );
+        let derived = session_csrf_token(&"c".repeat(24));
+        assert_eq!(
+            cookie_session_decision_with_csrf(
+                true,
+                None,
+                "POST",
+                "/api/v1/merchant/payments",
+                Some(cookie.as_str()),
+                Some(derived.as_str()),
                 None,
                 &config,
             ),

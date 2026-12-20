@@ -64,6 +64,7 @@ pub const DEFAULT_KNOWN_TOPICS: &[&str] = &[
     "cashout.paid",
     "cashout.failed",
     "attempt.transitioned",
+    "payment.reversed",
 ];
 
 /// One relational outbox event, serialised with the TS field names.
@@ -1482,11 +1483,12 @@ mod tests {
             "cashout.paid",
             "cashout.failed",
             "attempt.transitioned",
+            "payment.reversed",
         ] {
             assert!(registry.is_known(topic), "{topic} must be known");
         }
         assert!(!registry.is_known("something.else"));
-        assert_eq!(DEFAULT_KNOWN_TOPICS.len(), 11);
+        assert_eq!(DEFAULT_KNOWN_TOPICS.len(), 12);
     }
 
     #[test]

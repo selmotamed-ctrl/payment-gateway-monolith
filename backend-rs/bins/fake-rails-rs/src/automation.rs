@@ -403,6 +403,8 @@ mod tests {
                 transaction_id: &transaction.id,
                 amount_lyd: "10.0000",
                 merchant_id: None,
+                currency: None,
+                execution_plane: None,
             },
         )
         .expect("reserve");
@@ -499,6 +501,8 @@ mod tests {
                 transaction_id: &transaction.id,
                 amount_lyd: "10.0000",
                 merchant_id: None,
+                currency: None,
+                execution_plane: None,
             },
         )
         .expect("reserve");

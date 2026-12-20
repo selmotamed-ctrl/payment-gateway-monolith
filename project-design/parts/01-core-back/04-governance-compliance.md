@@ -3,8 +3,8 @@ id: core.governance
 title: Governance and Compliance
 status: implemented
 confidence: high
-last_verified: 2026-12-18
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-19
+verified_against: round4-remediation-2026-12-19
 code:
   - backend-rs/crates/pg-domain-gov/src/**
   - backend-rs/crates/pg-gov-exec/src/**
@@ -374,6 +374,8 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 - `project-design/appendices/{schema-catalog,migration-catalog,api-route-matrix,test-inventory}.md`
 
 ## 10. Change history
+
+- 2026-12-19 (round-4 remediation): `pg-gov-exec` chargeback execution now enforces the cumulative refund+chargeback refundable cap, nets prior commission reversals proportionally, advances `DISPUTED` attempts to `PARTIALLY_REFUNDED`/`REFUNDED` and emits `attempt.transitioned` (chargeback) plus `payment.reversed`; refund finalization transitions a first full refund from `SUCCEEDED` to `REFUNDED`.
 
 - 2026-12-17: provider classification immutability/policy enforcement in schema 51 and shared `pg-provider-policy`; testing-server designation is deployment attestation (production forbidden), not an approval subject.
 - 2026-12-18 (round-3 remediation): login/MFA/scope throttles fail closed when the configured shared auth-state store is unavailable; session idle and 90-day absolute lifetimes and MFA-required state without a process cache are enforced; Fake Rails lifecycle events/currency isolation/observability gauges and signed backup manifests are covered in their owning parts.

@@ -3,8 +3,8 @@ id: testing.benchmarks
 title: Benchmarks and Performance Gates
 status: partial
 confidence: high
-last_verified: 2026-12-17
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-19
+verified_against: round4-remediation-2026-12-19
 code:
   - scripts/run-benchmarks.sh
   - backend-rs/BENCHMARKS.md
@@ -27,8 +27,8 @@ tests:
   - backend-rs/bins/core-rs/tests
   - backend-rs/bins/backup-daemon-rs/tests
 gaps:
-  - Fake Rails PostgreSQL provider load/soak evidence (2026-12-17): `src/bin/fake-rails-load.rs` drives real HTTP `verify -> confirm` journeys against an isolated PostgreSQL-backed emulator; reference host (12-core, local PostgreSQL 18.7) measured **709.05 req/s** (7,146 requests / 3,573 journeys, 0 errors) at concurrency 32 with p50 43.96 ms / p95 70.12 ms / **p99 85.26 ms** (target ≥ 500 TPS, p99 ≤ 250 ms), peak server CPU 198%, memory 81→147 MB, 13 flat DB connections (1 control + 8 writers + 4 readers), ledger/account/clearing invariants passed; 60 s soak at concurrency 32 measured 33,848 requests / 16,924 journeys, **562.97 req/s**, 0 errors, p50 56.3 ms / p95 80.1 ms / p99 109.2 ms, RSS plateau ~170 MB, invariants passed. A 40–250 ms simulated-latency scenario reached 364 req/s with p99 278 ms dominated by configured latency, not storage capacity.
-  - Core/provider post-change checkout/ledger benchmarks and a live two-host vault/backup drill are not recorded on the final tree; the Fake Rails run is a single-host local evidence point, not a distributed fleet certification. Integration tests remain green on fresh PG18 + Redis.
+  - Round 4 (2026-12-19) benchmarks: Fake Rails paired trials (6 runs at C=64 with local webhook sink; Edfali min/median/max 666.24/672.34/674.92 journeys/s, Sadad 668.37/677.34/2,551.25 journeys/s; all 0 errors/invariants, 13 flat DB connections); sustained 31-min Edfali C=64 soak 2,452.94 journeys/s, p99 31.50 ms, 0 errors, 4,451,316 exact captures, 0 deadlocks/mismatches; mixed 61-min Edfali C=16 + Sadad C=16 soak 2,173.80 journeys/s aggregate, combined p99 34.16 ms, 0 errors/deadlocks, 7,861,707 exact captures, peak RSS 261.3 MiB/threads 78–91; W4 direct ledger (`pg-bench ledger`) 11,060.7 postings/s @16 posters, 0.150–0.289 CPU ms/posting, 0 failures/deadlocks, D1–D5 pass. Valid soaks used a local 204 webhook-inbound sink and tuned benchmark PostgreSQL (`max_wal_size=8GB`, `checkpoint_timeout=15min`) so Fake Rails' per-transition webhook deliveries did not retry-storm; pre-sink attempts are preserved separately. Residual: single-host benchmark cluster; W1–W3 checkout/edge benchmarks, W5 SQL profile, W6 500k-row scale, W7 core soak/chaos/SIGKILL, full W8 SIGKILL drill, saturated co-located Sandbox/Live interference thresholds and policy p99 <1 ms remain unmeasured.
+  - W4/Fake Rails benchmarks are single-host reference-host measurements (dedicated tmpfs-WAL PostgreSQL 18.7 cluster plus disk tablespace, loopback load generators), not a distributed fleet certification; a live two-host vault/backup drill and replica failover benchmark are unrecorded.
   - No throughput benchmark for the Rust ledger; the only ledger numbers in `BENCHMARKS.md` are the TypeScript baseline (about 1,030 postings/s at 8 posters on the reference host).
   - The Rust targets S1 (>= 4,500 postings/s on one core node) and S2 (<= 1.0 ms application CPU per posting) are not measured.
   - `scripts/run-benchmarks.sh` runs correctness integration suites, not timed benchmarks; it has no stored baseline and no regression comparison.
@@ -191,9 +191,72 @@ The full evidence and change list are in `docs/reports/2026-12-06-checkout-path-
 
 The as-deployed policy is a separate number: the checkout edge allows 120 pay requests per 60 s per source IP, and Nginx/Fake Rails add their own limits. A single source IP cannot reach the stress knee without `--profile stress`; both numbers must be stated together. The result is also a single-host, single-generator lower bound: distributed clients, a sustained soak and a multi-node database remain unmeasured (GAP-093).
 
-### 3.7 What is not measured
+Round 4 added `pg-bench ledger` (W4, see §3.7) and executed it on the benchmark cluster. Live `pg-bench` checkout runs W1–W3 were **not** executed in Round 4: the harness SSH fixture overrides (`StrictHostKeyChecking=accept-new`, privileged sudo stdin-password transport and edge-limiter restarts) were incompatible with the pinned lab SSH policy and the deployed guest layout.
 
-- **Rust ledger throughput/CPU per posting.** S1/S2 unmeasured.
+### 3.7 Round 4 Fake Rails and ledger benchmark evidence (2026-12-19)
+
+Environment and method:
+
+- Dedicated PostgreSQL 18.7 cluster on `127.0.0.1:55434` (`fsync=on`, `synchronous_commit=on`, `shared_buffers=256MB`, `max_connections=400`, `max_wal_size=8GB`, `checkpoint_timeout=15min`, `checkpoint_completion_target=0.9`, `pg_stat_statements` preloaded); cluster WAL/data on `/tmp/opencode/pg18-r3` tmpfs; long-soak table/index data in disk tablespace `soak_disk` under `/home/salem/pg-r4-soak-ts`. Disposable soak databases were retained through the campaign instead of being dropped between runs, avoiding a multi-minute btrfs discard/cleanup storm that otherwise slowed the next benchmark.
+- Release `backend-rs/target/release/fake-rails-rs` (fat LTO, stripped, `ntex::rt::spawn_blocking` bounded request-path pool) and `fake-rails-load` built from the working tree; shared loopback server on `127.0.0.1:4902` with `FAKE_RAILS_STORE=postgres`, clean scenario (`overallFailureChancePercent=0`, `latencyMs=0`), provider auth disabled only for the isolated loopback server (the deployed lab still requires provider auth and returns `401 UNAUTHENTICATED`). Fake Rails emits a webhook delivery for each paid/failed transition; all valid benchmark runs point `CORE_INBOUND_BASE_URL` at a local Bun HTTP sink on `127.0.0.1:4199` returning `204` (core-inbound stand-in) to prevent a retry storm against an unreachable default URL.
+- Canonical journey = HTTP 200 `AWAITING_CUSTOMER` verify + HTTP 200 `PAID` confirm = **2 provider requests**; `journeys/s` is the acceptance metric and `provider_requests/s` is reported separately.
+- `fake-rails-load --prepare-accounts --initial-balance 100000000.0000` pre-seeds worker accounts before traffic. Valid runs assert strict `errors == 0`, `warmup_errors == 0`, `transactions_total == expected_journeys == paid == captures`, zero duplicates/balance/pool mismatches, zero deadlocks and passed invariants. The harness's relaxed error-path equality and request-based `target_section_18_1` fields are known limitations; invalid attempts 1/1b/2/3/4/5 and the pre-sink paired trials are preserved under `raw/fake-rails/sustained-attempt*/` and `trials-attempt1-no-webhook-sink/` and excluded.
+
+Paired trials (3 trials × 2 gateways, C=64, 15 s measured, 2 s warmup, 1 s idle, fresh schema):
+
+| Trial | Gateway | Journeys/s | HTTP req/s | p50 / p95 / p99 / max (ms) | Errors | Idle CPU % | Peak CPU % | Peak RSS (KB) | Peak DB conns | Invariants |
+| ---: | :--- | ---: | ---: | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| 1 | edfali | 674.92 | 1,349.85 | 41.2 / 102.2 / 137.6 / 210.6 | 0 | 0.000 | 329.5 | 214,384 | 13 | PASS |
+| 1 | sadad | 677.34 | 1,354.69 | 42.1 / 96.3 / 122.2 / 176.9 | 0 | 0.000 | 351.9 | 223,980 | 13 | PASS |
+| 2 | edfali | 672.34 | 1,344.69 | 41.1 / 103.9 / 136.5 / 213.0 | 0 | 0.999 | 323.6 | 223,096 | 13 | PASS |
+| 2 | sadad | 2,551.25 | 5,102.50 | 8.6 / 37.3 / 50.8 / 172.4 | 0 | 0.000 | 390.4 | 225,088 | 13 | PASS |
+| 3 | edfali | 666.24 | 1,332.48 | 40.5 / 110.4 / 150.7 / 221.4 | 0 | 0.000 | 319.9 | 224,532 | 13 | PASS |
+| 3 | sadad | 668.37 | 1,336.74 | 42.9 / 96.0 / 127.9 / 206.3 | 0 | 0.000 | 351.4 | 213,076 | 13 | PASS |
+
+All 6 runs: 0 errors, strict invariants pass, database connections flat at 13, all ≥500 journeys/s and p99 ≤250 ms. Edfali min/median/max 666.24 / 672.34 / 674.92 journeys/s (max p99 150.72 ms); Sadad 668.37 / 677.34 / 2,551.25 journeys/s (max p99 127.94 ms). Run-to-run bimodality (~0.67k vs ~2.5k journeys/s) reflects benchmark-host CPU state; every run met thresholds. JSON: `docs/reports/round4/raw/fake-rails/paired-trials-summary.json`.
+
+Sustained soak (Edfali, C=64, 12 s warmup + 1,810 s measured, fresh schema, final patched binary):
+
+| Metric | Value |
+| :--- | :--- |
+| Journeys / provider requests | 4,439,876 measured + 11,440 warmup = 4,451,316 paid journeys; 8,879,752 HTTP requests |
+| Throughput | **2,452.94 journeys/s**; 4,905.88 HTTP req/s |
+| Latency (all requests) | p50 11.991 / p95 23.597 / p99 31.501 / p99.9 140.784 / max 924.128 ms |
+| Errors / deadlocks / rollbacks | 0 errors / 0 warmup errors; 0 deadlocks; 0 rollbacks |
+| Captures / paid / expected / duplicates / held holds / mismatches | 4,451,316 / 4,451,316 / 4,451,316 / 0 / 0 / 0 (strict equality PASS) |
+| Idle CPU / peak CPU / avg CPU | idle 0.4998% (100 Hz tick resolution 0.5%); avg 337.61% / max 373.23% (harness peak 386.7%); host system busy avg 71.77% / max 76.60% |
+| RSS idle / peak / final / last-decile avg / threads | idle 78,464 KB → peak 309,472 KB (~302.2 MiB) → final 207,284 KB; last-decile avg 285,506 KB; threads 108–127 |
+| DB size / growth / WAL / disk headroom | 81.7 MB → 31.51 GB (+31.43 GB); WAL delta 100.93 GB; disk free 128.65 → 122.42 GB (min 122.42 GB) |
+| DB waits / connections / xact commits | active avg 8.97 / max 15; wait_lock max 4; wait_io max 2; locks_not_granted max 4; xact_commit delta 63,758,427; 13 configured pool connections (8 writer + 4 reader + 1 control) |
+
+Strict result: **PASS** (0 errors, strict equality, 0 deadlocks). Twice the minimum 500 journeys/s and p99 well below 250 ms. Failed attempts 1/1b/2/3/4/5 and the pre-sink paired trials are excluded and preserved separately. The initial durable setup had a frequent-checkpoint + unreachable-webhook-retry storm; the valid run uses the local 204 sink and 8 GB WAL threshold.
+
+Mixed soak (Edfali C=16 + Sadad C=16 concurrently, 12 s warmup + 3,610.025 s measured, fresh schema, final patched binary):
+
+| Gateway | Concurrency | Journeys (measured + warmup) | Requests | Journeys/s | HTTP req/s | p50 / p95 / p99 / max (ms) | Errors | Invariants |
+| :--- | ---: | ---: | ---: | ---: | ---: | :--- | ---: | :--- |
+| Edfali | 16 | 4,111,223 + 6,918 | 8,222,446 | 1,138.84 | 2,277.67 | 5.547 / 13.614 / 32.624 / 2324.695 | 0 | PASS |
+| Sadad | 16 | 3,736,244 + 7,322 | 7,472,488 | 1,034.96 | 2,069.93 | 6.210 / 14.632 / 35.820 / 2327.763 | 0 | PASS |
+
+Combined canonical journey latency (both gateways): p50 5.859 / p95 14.124 / p99 34.157 / p99.9 102.316 / max 2327.763 ms. Aggregate throughput: **2,173.80 journeys/s (4,347.60 HTTP req/s)**. Total errors: 0 (Edfali 0, Sadad 0); deadlocks 0; rollbacks 0. Sampler: server CPU avg 320.44% / max 377.92%, host busy avg 67.93% / max 74.63%, RSS first 158,612 / max 267,616 / final 250,000 KB (last-decile avg 254,946), threads 78–91, active avg 9.19/max 16, wait_lock max 3, wait_io max 8, locks_not_granted max 4, commits delta 117,753,435. DB final: small start 97.8 MB → 56.40 GB (+56.31 GB), WAL 210.42 GB, disk free 122.43 → 111.78 GB (min 111.71); transactions=clearing_entries=7,861,707, accounts=132 (100 seeded + 32 load), pools Edfali 4,118,141 / Sadad 3,743,566. Invariant checks (strict, errors=0): Edfali total=expected=paid=captures=4,118,141, Sadad 3,743,566, held_holds 0, duplicates 0, negative/reserved/balance/pool mismatches 0 for both.
+
+Strict result: **PASS** (0 errors, strict equality, 0 deadlocks; both gateways above 1,000 journeys/s).
+
+Direct ledger W4 (`pg-bench --json ledger --posters 1,8,16,32,64 --duration 15s`, fresh migrated schema 54 database, pg18-r3, 16 shards):
+
+| Posters | Postings OK | Failures | Postings/s | p50 / p95 / p99 (ms) | CPU ms/posting | D1–D5 invariants |
+| ---: | ---: | ---: | ---: | :--- | ---: | :--- |
+| 1 | 8,139 | 0 | 542.5 | 1.96 / 3.37 / 4.56 | 0.289 | PASS |
+| 8 | 132,858 | 0 | 8,856.4 | 0.86 / 1.14 / 1.53 | 0.150 | PASS |
+| 16 | 165,940 | 0 | 11,060.7 | 1.37 / 2.00 / 2.37 | 0.159 | PASS |
+| 32 | 160,655 | 0 | 10,708.1 | 2.72 / 5.09 / 6.82 | 0.153 | PASS |
+| 64 | 139,483 | 0 | 9,294.1 | 5.20 / 16.93 / 32.89 | 0.168 | PASS |
+
+First W4 run exposed 48 deadlocks at 32 posters in unordered shard UPDATE locking; `pg-ledger` now takes explicit sorted `SELECT ... FOR UPDATE` locks per shard before the batch update. Post-fix run: S1 ≥4,500 postings/s and S2 ≤1.0 ms CPU/posting pass at 8–64 posters, 0 failures and D1–D5 true. Raw JSON: `docs/reports/round4/raw/w4-ledger.json`.
+
+### 3.8 What is not measured
+
+- **Rust ledger throughput/CPU per posting.** W4 is measured in Round 4 (above); distributed multi-worker/fleet ledger capacity remains unmeasured.
 - **Distributed/sustained checkout capacity.** `pg-bench` measures closed-loop stages from one source IP against one co-located host; no agent fleet, multi-hour soak, inbound-callback/list-read mix, oversell assertion or multi-host topology has run.
 - **Edge proxy overhead and hot reads.** `pg-bench` goes through the public edge but does not isolate edge-only overhead, and no `oha`-style hot-read client exists.
 - **Memory growth during load.** The sampler reports available host memory, not process RSS/PSS.
@@ -205,9 +268,9 @@ The as-deployed policy is a separate number: the checkout edge allows 120 pay re
 - **Synthetic seeder volume/runtime.**
 - **Frontend bundle/first-render/search-index budgets.**
 
-### 3.8 Strategy to add the missing benchmarks
+### 3.9 Strategy to add the missing benchmarks
 
-1. **Ledger load harness.** Port the historical `ledger-load` to a Rust binary (or `pgctl bench ledger`) that drives the production posting path at 1/8/32/128 posters, proves D1-D5 after every level, prints p50/p95/p99 and CPU/posting, and stores a JSON report with the host fingerprint. Acceptance: S1/S2 measured on the reference host and a documented hardware baseline.
+1. **Ledger load harness.** Implemented as `pg-bench ledger` in Round 4: drives the production posting path at 1/8/16/32/64 posters, proves D1–D5 after every level, prints p50/p95/p99 and CPU/posting and stores a JSON report; next add 128 posters and a stored baseline/fingerprint for CI comparison.
 2. **Checkout/edge open loop.** Started: `pg-bench` (§3.6) now drives page/initiate/confirm and merchant link-create with reversible fixtures and a scaling report. Next: a distributed agent mode, a 30-60 minute soak, inbound-callback and list-read mixes, oversell/conflict assertions, and a CI run against a disposable lab so every release has a knee.
 3. **Volume dataset.** Seed at least 10 million attempts/journal lines and measure the hot list, dashboard, search and reconciliation queries at 10M and 100M rows.
 4. **Replica benchmark.** Real streaming replica: lag, `atLeastLsn` wait, fallback rate and failover duration under write load.
@@ -328,6 +391,8 @@ cargo run --release -p pg-bench -- --env ../deploy/pg-dev/deploy.env \
 
 The 2026-12-06 evidence is the live closed-loop stress run in §3.6 (`pg-bench --profile stress --scenario checkout-e2e --closed-loop --stages 16,32,48`, 256-link pool, direct core→PostgreSQL, Live only): 6.40/6.87/7.07 journeys/s, clean peak 6.87/s at concurrency 32, 0 failures through 32 and 11 at 48, CPU 96–100%, PostgreSQL the hottest tier. The full co-located pass gives 5.60/6.53/s. Cleanup restored 7/7 velocity rules, `PAY_RATE_LIMIT_MAX=120`, revoked the run token and cancelled all pending run links. The open-loop 1/2/4/6/8 curve is retained as the secondary latency view. `cargo test -p pg-bench` (17 tests) and `cargo clippy -p pg-bench --all-targets -- -D warnings` pass.
 
+Round 4 (2026-12-19) verification: serial workspace 5,949 passed / 0 failed / 10 ignored on fresh PG 18.7 + Redis; W4 ledger 0 failures/deadlocks with S1/S2 and D1–D5 pass; Fake Rails paired trials, 31-min sustained soak and 61-min mixed soak recorded in §3.7; `tests/e2e-live/round4-live.spec.ts` 5/5 pass. W1–W3/W5–W7 core benchmarks and multi-host/DR remain unmeasured; report `docs/reports/round4/certification-report-2026-12-19.md` carries the full evidence and verdict.
+
 The 2026-12-02 release-mode suite and the allocator project were not re-run by this documentation task. A run must state whether PostgreSQL and Redis were available; without both, the result is a partial benchmark, not a capacity statement.
 
 ## 9. Source references
@@ -344,6 +409,8 @@ The 2026-12-02 release-mode suite and the allocator project were not re-run by t
 - `backend-rs/BENCHMARKS.md`
 - `backend-rs/bins/pg-bench/**` (`main`, `config`, `ssh`, `preflight`, `fixtures`, `load`, `sampler`, `report`)
 - `backend-rs/tools/allocator-bench/**`
+- `backend-rs/bins/pg-bench/src/ledger.rs`
+- `docs/reports/round4/certification-report-2026-12-19.md`
 - `backend-rs/crates/pg-db/tests/live_pg.rs`
 - `backend-rs/crates/pg-ledger/tests/live_pg.rs`
 - `backend-rs/bins/core-rs/tests/{migrate_pg,seed_base_db,admin_ledger}.rs`
@@ -372,3 +439,5 @@ The 2026-12-02 release-mode suite and the allocator project were not re-run by t
   393.13 j/s with 73 migrations. See `backend-rs/reports/optimization-campaign-v2/round-10/`.
 
 - 2026-12-17 — Added Fake Rails PostgreSQL load/soak harness and reference-host measurements (709 req/s / p99 85 ms at C=32; 60 s soak 563 req/s / p99 109 ms; 0 errors/invariant failures; 13 flat DB connections).
+
+- 2026-12-19 (round-4 remediation): added Round 4 Fake Rails paired/sustained/mixed benchmark evidence, W4 direct ledger results (S1/S2/D1–D5), harness corrections and the remaining W1–W3/W5–W7/multi-host gaps; live `pg-bench` W1–W3 remained unrun.

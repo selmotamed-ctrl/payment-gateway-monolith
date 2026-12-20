@@ -259,7 +259,11 @@ ssh_vm() {
 
 ssh_vm_quiet() {
   local timeout_s="$1" idx="$2"; shift 2
-  timeout "$timeout_s" ssh_vm "$idx" "$@" 2>/dev/null || return $?
+  # `timeout` can only exec an external binary, not a shell function, so build the
+  # SSH invocation directly instead of calling `ssh_vm`.
+  [[ -f "$LAB_SSH_CONFIG" ]] || { warn "missing $LAB_SSH_CONFIG; run ./render-configs.sh"; return 1; }
+  ssh_opts
+  timeout "$timeout_s" ssh "${SSH_OPTS[@]}" "${VM_NAMES[$idx]}" "$@" 2>/dev/null || return $?
 }
 
 wait_ssh() {

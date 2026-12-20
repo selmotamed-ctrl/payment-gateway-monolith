@@ -108,6 +108,22 @@ pub fn plan_firewall(config: &PgctlConfig) -> Vec<FirewallPlan> {
                 comment: "ssh".to_owned(),
             });
         }
+        // Loopback SSH targets are tunnel/forward endpoints (for example the QEMU lab host
+        // forwards 127.0.0.11:22011 -> guest 10.77.0.11:22). The guest sshd still listens on 22,
+        // so permit the forwarded management allowlist to reach guest port 22 as well.
+        if host.ssh_port != 22
+            && host
+                .address
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_loopback())
+        {
+            rules.push(FirewallRule {
+                port: 22,
+                proto: Proto::Tcp,
+                from: management.clone(),
+                comment: "ssh (forwarded guest port)".to_owned(),
+            });
+        }
 
         let mut push = |port: u16, from: Vec<String>, comment: &str| {
             rules.push(FirewallRule {

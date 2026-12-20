@@ -92,7 +92,7 @@ use pg_domain_gov::{transition_cashout, CashoutDecision, CashoutState, CashoutTr
 use pg_domain_ledger::{AccountType, LedgerScenario, LedgerScenarioStage};
 use pg_flow_engine::ports::Attempt as FlowAttempt;
 use pg_flow_engine::{
-    CanonicalStepStatus, CredentialResolver, FlowPhase, StepContext, StepExecutor,
+    CanonicalStepStatus, CredentialResolver, FlowPhase, SideEffect, StepContext, StepExecutor,
 };
 use pg_gov_exec::finance::{
     net_commission_before_cashout, proportional_refund_commission, CashoutNettingInput,
@@ -520,6 +520,54 @@ fn audit_actor_id(id: Uuid, role: &str, merchant_id: Uuid, request: &HttpRequest
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned),
     }
+}
+
+/// Resolves the disabled system-automation user for background recovery audit rows, creating it
+/// on first use (the audit table references a real `users` row via its actor id).
+async fn system_audit_actor(connection: &mut PgConnection) -> Result<AuditActor, ApiError> {
+    let email = pg_gov_exec::common::SYSTEM_AUTOMATION_EMAIL;
+    if let Some(id) = sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE email = $1 LIMIT 1")
+        .bind(email)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(database)?
+    {
+        return Ok(AuditActor {
+            id,
+            role: "SYSTEM".to_owned(),
+            email: Some(email.to_owned()),
+            merchant_id: None,
+            request_id: None,
+            client_ip: None,
+            user_agent: None,
+        });
+    }
+    sqlx::query(
+        "INSERT INTO users (id, created_at, updated_at, email, role, authorities_map, app_scope_ids,
+                            is_maker, is_checker, mfa_required, status)
+         VALUES ($1, now(), now(), $2, 'OPERATOR', '{}'::jsonb, '[]'::jsonb,
+                 false, false, false, 'DISABLED')
+         ON CONFLICT (email) DO NOTHING",
+    )
+    .bind(pg_types::new_v7())
+    .bind(email)
+    .execute(&mut *connection)
+    .await
+    .map_err(database)?;
+    let id = sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE email = $1 LIMIT 1")
+        .bind(email)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(database)?;
+    Ok(AuditActor {
+        id,
+        role: "SYSTEM".to_owned(),
+        email: Some(email.to_owned()),
+        merchant_id: None,
+        request_id: None,
+        client_ip: None,
+        user_agent: None,
+    })
 }
 
 /// `now` as the JS `toISOString()` text.
@@ -3351,6 +3399,14 @@ enum RefundDecision {
         error_code: String,
         message: String,
     },
+    /// A resumed dispatch returned a rejection that cannot safely release the reservation because
+    /// an earlier attempt may already have moved money. Parked for operator/provider reconciliation.
+    ReconciliationRequired {
+        adjustment_id: Uuid,
+        attempt_id: Uuid,
+        error_code: String,
+        message: String,
+    },
 }
 
 async fn stored_refund_response(
@@ -3562,7 +3618,14 @@ async fn reserve_sandbox_refund_in_conn(
                     client_idempotency_key: Some(key.to_owned()),
                     request_hash,
                 },
-                (_, "RECONCILIATION_REQUIRED" | "FAILED") => RefundDecision::InFlight {
+                (_, "RECONCILIATION_REQUIRED") => RefundDecision::ReconciliationRequired {
+                    adjustment_id: existing.id,
+                    attempt_id,
+                    error_code: "REFUND_RECONCILIATION_REQUIRED".to_owned(),
+                    message: "The provider refund outcome requires operator reconciliation"
+                        .to_owned(),
+                },
+                (_, "FAILED") => RefundDecision::InFlight {
                     adjustment_id: existing.id,
                     state: operation_state,
                 },
@@ -3622,10 +3685,16 @@ async fn reserve_sandbox_refund_in_conn(
     // Reservations (`EXECUTING`) and committed adjustments count against the cap, so concurrent
     // requests serialize on the attempt lock and cannot over-reserve.
     let prior_rows: Vec<(Decimal, bool, String)> = sqlx::query_as(
-        "SELECT amount, reverse_commission, state::text FROM adjustments
-          WHERE source_attempt_id = $1 AND type = 'REFUND'::\"AdjustmentType\"
-            AND state IN ('PENDING_REVIEW', 'APPROVED', 'EXECUTING', 'EXECUTED')
-          ORDER BY created_at ASC, id ASC",
+        "SELECT a.amount, a.reverse_commission, a.state::text
+           FROM adjustments a
+           LEFT JOIN disputes d ON d.id = a.dispute_id
+          WHERE COALESCE(a.source_attempt_id, d.attempt_id) = $1
+            AND a.type IN ('REFUND'::\"AdjustmentType\", 'CHARGEBACK'::\"AdjustmentType\")
+            AND a.state IN ('PENDING_REVIEW', 'APPROVED', 'EXECUTING', 'EXECUTED')
+            AND (a.type = 'REFUND'::\"AdjustmentType\"
+                 OR a.dispute_id IS NULL OR d.status IS NULL
+                 OR d.status::text NOT IN ('WON', 'WITHDRAWN'))
+          ORDER BY a.created_at ASC, a.id ASC",
     )
     .bind(attempt_id)
     .fetch_all(&mut *connection)
@@ -4062,8 +4131,9 @@ async fn record_provider_refund_outcome_in_conn(
                         provider_error = NULL,
                         next_reconcile_at = NULL,
                         updated_at = now()
-                  WHERE id = $1 AND provider_operation_state = 'DISPATCHING'
-                    AND operation_attempts = $4",
+                  WHERE id = $1 AND state = 'EXECUTING'::\"AdjustmentState\"
+                    AND provider_operation_state IN ('DISPATCHING', 'AMBIGUOUS', 'RECONCILIATION_REQUIRED')
+                    AND operation_attempts >= $4",
             )
             .bind(adjustment_id)
             .bind(provider_refund_ref.as_deref())
@@ -4085,6 +4155,36 @@ async fn record_provider_refund_outcome_in_conn(
             error_code,
             message,
         } => {
+            // Only the initial attempt may conclusively reject and release capacity. A resumed
+            // dispatch (attempt >= 2) may be racing a slower original provider call, so a 4xx on
+            // the retry must never turn the operation REJECTED while money may already have moved.
+            if expected_attempt > 1 {
+                let parked = sqlx::query(
+                    "UPDATE adjustments
+                        SET provider_operation_state = 'RECONCILIATION_REQUIRED',
+                            provider_error = $2,
+                            next_reconcile_at = NULL,
+                            updated_at = now()
+                      WHERE id = $1 AND state = 'EXECUTING'::\"AdjustmentState\"
+                        AND provider_operation_state = 'DISPATCHING'
+                        AND operation_attempts = $3",
+                )
+                .bind(adjustment_id)
+                .bind(format!("{}: {}", error_code, message))
+                .bind(expected_attempt)
+                .execute(&mut *connection)
+                .await
+                .map_err(database)?;
+                if parked.rows_affected() != 1 {
+                    return fenced_outcome_decision(connection, adjustment_id).await;
+                }
+                return Ok(RefundDecision::ReconciliationRequired {
+                    adjustment_id,
+                    attempt_id,
+                    error_code: error_code.clone(),
+                    message: message.clone(),
+                });
+            }
             let rejected = sqlx::query(
                 "UPDATE adjustments
                     SET state = 'REJECTED'::\"AdjustmentState\",
@@ -4092,7 +4192,8 @@ async fn record_provider_refund_outcome_in_conn(
                         provider_error = $2,
                         next_reconcile_at = NULL,
                         updated_at = now()
-                  WHERE id = $1 AND provider_operation_state = 'DISPATCHING'
+                  WHERE id = $1 AND state = 'EXECUTING'::\"AdjustmentState\"
+                    AND provider_operation_state = 'DISPATCHING'
                     AND operation_attempts = $3",
             )
             .bind(adjustment_id)
@@ -4135,7 +4236,8 @@ async fn record_provider_refund_outcome_in_conn(
                         provider_error = $2,
                         next_reconcile_at = $3,
                         updated_at = now()
-                  WHERE id = $1 AND provider_operation_state = 'DISPATCHING'
+                  WHERE id = $1 AND state = 'EXECUTING'::\"AdjustmentState\"
+                    AND provider_operation_state = 'DISPATCHING'
                     AND operation_attempts = $4",
             )
             .bind(adjustment_id)
@@ -4318,10 +4420,16 @@ async fn finalize_sandbox_refund_in_conn(
     let refundable_base = settled_amount.unwrap_or(total_charged);
 
     let prior_rows: Vec<(Decimal, bool)> = sqlx::query_as(
-        "SELECT amount, reverse_commission FROM adjustments
-          WHERE source_attempt_id = $1 AND id <> $2 AND type = 'REFUND'::\"AdjustmentType\"
-            AND state IN ('PENDING_REVIEW', 'APPROVED', 'EXECUTING', 'EXECUTED')
-          ORDER BY created_at ASC, id ASC",
+        "SELECT a.amount, a.reverse_commission
+           FROM adjustments a
+           LEFT JOIN disputes d ON d.id = a.dispute_id
+          WHERE COALESCE(a.source_attempt_id, d.attempt_id) = $1 AND a.id <> $2
+            AND a.type IN ('REFUND'::\"AdjustmentType\", 'CHARGEBACK'::\"AdjustmentType\")
+            AND a.state IN ('PENDING_REVIEW', 'APPROVED', 'EXECUTING', 'EXECUTED')
+            AND (a.type = 'REFUND'::\"AdjustmentType\"
+                 OR a.dispute_id IS NULL OR d.status IS NULL
+                 OR d.status::text NOT IN ('WON', 'WITHDRAWN'))
+          ORDER BY a.created_at ASC, a.id ASC",
     )
     .bind(attempt_id)
     .bind(adjustment_id)
@@ -4481,9 +4589,15 @@ async fn finalize_sandbox_refund_in_conn(
         ));
     }
     let executed_refunds_text: String = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(amount), 0)::text FROM adjustments
-          WHERE source_attempt_id = $1 AND type = 'REFUND'::\"AdjustmentType\"
-            AND state = 'EXECUTED'::\"AdjustmentState\"",
+        "SELECT COALESCE(SUM(a.amount), 0)::text
+           FROM adjustments a
+           LEFT JOIN disputes d ON d.id = a.dispute_id
+          WHERE COALESCE(a.source_attempt_id, d.attempt_id) = $1
+            AND a.type IN ('REFUND'::\"AdjustmentType\", 'CHARGEBACK'::\"AdjustmentType\")
+            AND a.state = 'EXECUTED'::\"AdjustmentState\"
+            AND (a.type = 'REFUND'::\"AdjustmentType\"
+                 OR a.dispute_id IS NULL OR d.status IS NULL
+                 OR d.status::text NOT IN ('WON', 'WITHDRAWN'))",
     )
     .bind(attempt_id)
     .fetch_one(&mut *connection)
@@ -4533,7 +4647,12 @@ async fn finalize_sandbox_refund_in_conn(
         )
         .await?;
     }
-    if let Some(actor) = actor {
+    let system_actor = if actor.is_none() {
+        Some(system_audit_actor(&mut *connection).await?)
+    } else {
+        None
+    };
+    if let Some(actor) = actor.or(system_actor.as_ref()) {
         write_support::write_audit_on(
             &mut *connection,
             actor,
@@ -4604,9 +4723,11 @@ async fn finalize_sandbox_refund(
     Ok(response)
 }
 
-/// Whether the pinned provider REFUND flow declares an idempotency key (or has no provider steps).
-/// Only such providers may be safely re-dispatched after an ambiguous outcome; others require
-/// provider inquiry/operator reconciliation and are never blindly retried.
+/// Whether every monetary step of the pinned provider REFUND/VOID flow declares a usable
+/// idempotency recipe (header or body field with a non-empty key/source template). Only such
+/// providers may be safely re-dispatched after an ambiguous outcome; a flow with any monetary
+/// step lacking idempotency requires provider inquiry/operator reconciliation and is never
+/// blindly retried. Non-monetary read-only steps do not require a key.
 async fn flow_supports_refund_idempotency(state: &AppState, attempt_id: Uuid) -> bool {
     let attempt_string = attempt_id.to_string();
     let Ok(Some(attempt)) = state.checkout.load_attempt(&attempt_string).await else {
@@ -4619,14 +4740,28 @@ async fn flow_supports_refund_idempotency(state: &AppState, attempt_id: Uuid) ->
     };
     match state.checkout.flow.load_steps(phase, &attempt).await {
         Ok(steps) if steps.is_empty() => false,
-        Ok(steps) => steps.iter().any(|step| {
-            step.idempotency_config.mode != pg_flow_engine::schema::IdempotencyMode::None
-                || step
-                    .idempotency_config
-                    .source_template
-                    .as_deref()
-                    .is_some_and(|template| template.contains("adjustmentId"))
-        }),
+        Ok(steps) => {
+            let monetary: Vec<_> = steps
+                .iter()
+                .filter(|step| {
+                    step.side_effect == SideEffect::MovesMoney || step.point_of_no_return
+                })
+                .collect();
+            !monetary.is_empty()
+                && monetary.iter().all(|step| {
+                    step.idempotency_config.mode != pg_flow_engine::schema::IdempotencyMode::None
+                        && step
+                            .idempotency_config
+                            .key_name
+                            .as_deref()
+                            .is_some_and(|key| !key.trim().is_empty())
+                        && step
+                            .idempotency_config
+                            .source_template
+                            .as_deref()
+                            .is_some_and(|template| !template.trim().is_empty())
+                })
+        }
         Err(_) => false,
     }
 }
@@ -4646,6 +4781,7 @@ async fn claim_ambiguous_refund(
                 next_reconcile_at = now() + interval '60 seconds',
                 updated_at = now()
           WHERE id = $1 AND provider_operation_state = $2
+            AND state = 'EXECUTING'::\"AdjustmentState\"
             AND (next_reconcile_at IS NULL OR next_reconcile_at <= now())
           RETURNING amount, source_attempt_id, client_idempotency_key, client_request_hash,
                       operation_attempts",
@@ -4704,98 +4840,127 @@ where
         idempotency_key,
     )
     .await?;
-    let (dispatch_attempt_id, adjustment_id, client_key, request_hash, amount, expected_attempt) =
-        match decision {
-            RefundDecision::Replay { status, body } => {
-                let code = StatusCode::from_u16(status).unwrap_or(StatusCode::CREATED);
-                return Ok(json_response(code, &body));
-            }
-            RefundDecision::Finalize {
-                adjustment_id,
-                client_idempotency_key,
-                request_hash,
-            } => {
-                let (status, body) = finalize_sandbox_refund(
-                    state,
-                    merchant_id,
-                    attempt_id,
-                    adjustment_id,
-                    client_idempotency_key.as_deref(),
-                    &request_hash,
-                    actor,
-                )
-                .await?;
-                let code = StatusCode::from_u16(status).unwrap_or(StatusCode::CREATED);
-                return Ok(json_response(code, &body));
-            }
-            RefundDecision::Ambiguous {
-                adjustment_id,
+    let (
+        dispatch_attempt_id,
+        adjustment_id,
+        client_key,
+        request_hash,
+        amount,
+        expected_attempt,
+        was_resume,
+        previous_provider_state,
+    ) = match decision {
+        RefundDecision::Replay { status, body } => {
+            let code = StatusCode::from_u16(status).unwrap_or(StatusCode::CREATED);
+            return Ok(json_response(code, &body));
+        }
+        RefundDecision::Finalize {
+            adjustment_id,
+            client_idempotency_key,
+            request_hash,
+        } => {
+            let (status, body) = finalize_sandbox_refund(
+                state,
+                merchant_id,
                 attempt_id,
-                error_code,
-                message,
-            } => {
-                return Err(ApiError::new(
-                    504,
-                    error_code,
-                    format!(
-                        "The provider refund outcome is unknown; reconciliation is required: {message}"
-                    ),
-                )
-                .with_details(json!({
-                    "adjustmentId": adjustment_id,
-                    "attemptId": attempt_id,
-                    "state": "AMBIGUOUS",
-                    "reconciliationRequired": true,
-                    "retryable": true,
-                })));
-            }
-            RefundDecision::InFlight {
                 adjustment_id,
-                state: op_state,
-            } => {
+                client_idempotency_key.as_deref(),
+                &request_hash,
+                actor,
+            )
+            .await?;
+            let code = StatusCode::from_u16(status).unwrap_or(StatusCode::CREATED);
+            return Ok(json_response(code, &body));
+        }
+        RefundDecision::Ambiguous {
+            adjustment_id,
+            attempt_id,
+            error_code,
+            message,
+        } => {
+            return Err(ApiError::new(
+                504,
+                error_code,
+                format!(
+                    "The provider refund outcome is unknown; reconciliation is required: {message}"
+                ),
+            )
+            .with_details(json!({
+                "adjustmentId": adjustment_id,
+                "attemptId": attempt_id,
+                "state": "AMBIGUOUS",
+                "reconciliationRequired": true,
+                "retryable": true,
+            })));
+        }
+        RefundDecision::ReconciliationRequired {
+            adjustment_id,
+            attempt_id,
+            error_code,
+            message,
+        } => {
+            let _ = attempt_id;
+            return Err(ApiError::new(
+                409,
+                "REFUND_RECONCILIATION_REQUIRED",
+                format!("The provider refund requires operator reconciliation: {message}"),
+            )
+            .with_details(json!({
+                "adjustmentId": adjustment_id,
+                "state": "RECONCILIATION_REQUIRED",
+                "errorCode": error_code,
+                "reconciliationRequired": true,
+            })));
+        }
+        RefundDecision::InFlight {
+            adjustment_id,
+            state: op_state,
+        } => {
+            return Err(ApiError::new(
+                409,
+                "REFUND_IN_PROGRESS",
+                "A refund operation for this request is already in progress",
+            )
+            .with_details(json!({
+                "adjustmentId": adjustment_id,
+                "state": op_state,
+                "retryable": true,
+            })));
+        }
+        RefundDecision::Dispatch {
+            adjustment_id,
+            client_idempotency_key,
+            request_hash,
+            amount,
+        } => (
+            attempt_id,
+            adjustment_id,
+            client_idempotency_key,
+            request_hash,
+            amount,
+            1_i32,
+            false,
+            None,
+        ),
+        RefundDecision::Resume {
+            adjustment_id,
+            client_idempotency_key,
+            request_hash,
+            previous_state,
+        } => {
+            if previous_state == "RECONCILIATION_REQUIRED" || previous_state == "FAILED" {
                 return Err(ApiError::new(
                     409,
-                    "REFUND_IN_PROGRESS",
-                    "A refund operation for this request is already in progress",
+                    "REFUND_RECONCILIATION_REQUIRED",
+                    "The refund outcome requires operator or provider reconciliation",
                 )
                 .with_details(json!({
                     "adjustmentId": adjustment_id,
-                    "state": op_state,
-                    "retryable": true,
+                    "state": previous_state,
                 })));
             }
-            RefundDecision::Dispatch {
-                adjustment_id,
-                client_idempotency_key,
-                request_hash,
-                amount,
-            } => (
-                attempt_id,
-                adjustment_id,
-                client_idempotency_key,
-                request_hash,
-                amount,
-                1_i32,
-            ),
-            RefundDecision::Resume {
-                adjustment_id,
-                client_idempotency_key,
-                request_hash,
-                previous_state,
-            } => {
-                if previous_state == "RECONCILIATION_REQUIRED" || previous_state == "FAILED" {
-                    return Err(ApiError::new(
-                        409,
-                        "REFUND_RECONCILIATION_REQUIRED",
-                        "The refund outcome requires operator or provider reconciliation",
-                    )
-                    .with_details(json!({
-                        "adjustmentId": adjustment_id,
-                        "state": previous_state,
-                    })));
-                }
-                if !flow_supports_refund_idempotency(state, attempt_id).await {
-                    return Err(ApiError::new(
+            if !flow_supports_refund_idempotency(state, attempt_id).await {
+                return Err(ApiError::new(
                         409,
                         "REFUND_RECONCILIATION_REQUIRED",
                         "The provider contract has no refund idempotency support; the ambiguous refund cannot be retried automatically",
@@ -4804,57 +4969,85 @@ where
                         "adjustmentId": adjustment_id,
                         "state": previous_state,
                     })));
-                }
-                let Some((claimed_attempt, claimed_amount, claimed_key, claimed_hash, attempts)) =
-                    claim_ambiguous_refund(state, adjustment_id, &previous_state).await?
-                else {
-                    return Err(ApiError::new(
-                        409,
-                        "REFUND_IN_PROGRESS",
-                        "A refund operation for this request is already claimed",
-                    )
-                    .with_details(json!({
-                        "adjustmentId": adjustment_id,
-                        "state": previous_state,
-                        "retryable": true,
-                    })));
-                };
-                (
-                    claimed_attempt,
-                    adjustment_id,
-                    claimed_key.or(client_idempotency_key),
-                    if claimed_hash.is_empty() {
-                        request_hash
-                    } else {
-                        claimed_hash
-                    },
-                    claimed_amount,
-                    attempts,
-                )
             }
-        };
+            let Some((claimed_attempt, claimed_amount, claimed_key, claimed_hash, attempts)) =
+                claim_ambiguous_refund(state, adjustment_id, &previous_state).await?
+            else {
+                return Err(ApiError::new(
+                    409,
+                    "REFUND_IN_PROGRESS",
+                    "A refund operation for this request is already claimed",
+                )
+                .with_details(json!({
+                    "adjustmentId": adjustment_id,
+                    "state": previous_state,
+                    "retryable": true,
+                })));
+            };
+            (
+                claimed_attempt,
+                adjustment_id,
+                claimed_key.or(client_idempotency_key),
+                if claimed_hash.is_empty() {
+                    request_hash
+                } else {
+                    claimed_hash
+                },
+                claimed_amount,
+                attempts,
+                true,
+                Some(previous_state),
+            )
+        }
+    };
     let outcome = match dispatch(dispatch_attempt_id, amount, adjustment_id).await {
         Ok(outcome) => outcome,
         Err(error) => {
-            // Pre-dispatch failure (configuration/attempt load): no provider call was made, so
-            // release the reservation rather than leaving capacity stuck.
+            // Pre-dispatch failure (configuration/attempt load): the provider was never called.
+            // Only a brand-new intent may be rejected/released; a resumed attempt may still have
+            // an earlier in-flight provider call, so restore its durable unknown state and retry
+            // later rather than freeing the refundable capacity.
             if let Ok(mut tx) = state.pools.main.begin().await {
-                let _ = sqlx::query(
-                    "UPDATE adjustments
-                        SET state = 'REJECTED'::\"AdjustmentState\",
-                            provider_operation_state = 'PROVIDER_REJECTED',
-                            provider_error = $2,
-                            next_reconcile_at = NULL,
-                            updated_at = now()
-                      WHERE id = $1 AND state = 'EXECUTING'::\"AdjustmentState\"
-                        AND provider_operation_state = 'DISPATCHING'
-                        AND operation_attempts = $3",
-                )
-                .bind(adjustment_id)
-                .bind(format!("{}: {}", error.code, error.message))
-                .bind(expected_attempt)
-                .execute(&mut *tx)
-                .await;
+                let message = format!("{}: {}", error.code, error.message);
+                if was_resume {
+                    let restore_state = previous_provider_state
+                        .as_deref()
+                        .filter(|state| matches!(*state, "DISPATCHING" | "AMBIGUOUS" | "RESERVED"))
+                        .unwrap_or("AMBIGUOUS");
+                    let _ = sqlx::query(
+                        "UPDATE adjustments
+                            SET provider_operation_state = $2,
+                                provider_error = $3,
+                                next_reconcile_at = now() + interval '60 seconds',
+                                updated_at = now()
+                          WHERE id = $1 AND state = 'EXECUTING'::\"AdjustmentState\"
+                            AND provider_operation_state = 'DISPATCHING'
+                            AND operation_attempts = $4",
+                    )
+                    .bind(adjustment_id)
+                    .bind(restore_state)
+                    .bind(&message)
+                    .bind(expected_attempt)
+                    .execute(&mut *tx)
+                    .await;
+                } else {
+                    let _ = sqlx::query(
+                        "UPDATE adjustments
+                            SET state = 'REJECTED'::\"AdjustmentState\",
+                                provider_operation_state = 'PROVIDER_REJECTED',
+                                provider_error = $2,
+                                next_reconcile_at = NULL,
+                                updated_at = now()
+                          WHERE id = $1 AND state = 'EXECUTING'::\"AdjustmentState\"
+                            AND provider_operation_state = 'DISPATCHING'
+                            AND operation_attempts = $3",
+                    )
+                    .bind(adjustment_id)
+                    .bind(&message)
+                    .bind(expected_attempt)
+                    .execute(&mut *tx)
+                    .await;
+                }
                 let _ = tx.commit().await;
             }
             return Err(error);
@@ -4913,6 +5106,25 @@ where
             "reconciliationRequired": true,
             "retryable": true,
         }))),
+        RefundDecision::ReconciliationRequired {
+            adjustment_id,
+            attempt_id,
+            error_code,
+            message,
+        } => {
+            let _ = attempt_id;
+            Err(ApiError::new(
+                409,
+                "REFUND_RECONCILIATION_REQUIRED",
+                format!("The provider refund requires operator reconciliation: {message}"),
+            )
+            .with_details(json!({
+                "adjustmentId": adjustment_id,
+                "state": "RECONCILIATION_REQUIRED",
+                "errorCode": error_code,
+                "reconciliationRequired": true,
+            })))
+        }
         RefundDecision::InFlight {
             adjustment_id,
             state,
@@ -4935,16 +5147,61 @@ where
     }
 }
 
+/// Applies the bounded backoff and park policy when local finalization of a provider-confirmed
+/// refund fails. The update is fenced on the loaded provider state and operation-attempt
+/// generation so a concurrent successful finalization or newer claim is never clobbered.
+async fn record_refund_finalize_failure(
+    state: &AppState,
+    adjustment_id: Uuid,
+    expected_attempt: i32,
+    error: &ApiError,
+) -> Result<(), ApiError> {
+    let attempts = expected_attempt.saturating_add(1);
+    let backoff = i64::from(attempts.clamp(1, 15)) * 60;
+    let next_state = if attempts >= 5 {
+        "RECONCILIATION_REQUIRED"
+    } else {
+        "PROVIDER_CONFIRMED"
+    };
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    sqlx::query(
+        "UPDATE adjustments
+            SET provider_operation_state = $2,
+                provider_error = $3,
+                operation_attempts = $4,
+                next_reconcile_at = CASE
+                    WHEN $2 = 'RECONCILIATION_REQUIRED' THEN NULL
+                    ELSE now() + ($5::bigint * interval '1 second')
+                END,
+                updated_at = now()
+          WHERE id = $1
+            AND state = 'EXECUTING'::\"AdjustmentState\"
+            AND provider_operation_state = 'PROVIDER_CONFIRMED'
+            AND operation_attempts = $6",
+    )
+    .bind(adjustment_id)
+    .bind(next_state)
+    .bind(format!("{}: {}", error.code, error.message))
+    .bind(attempts)
+    .bind(backoff)
+    .bind(expected_attempt)
+    .execute(&mut *tx)
+    .await
+    .map_err(database)?;
+    tx.commit().await.map_err(database)?;
+    Ok(())
+}
+
 /// Background recovery sweep for durable Sandbox refund operations. It finalizes confirmed local
-/// failures, safely replays stale/ambiguous operations only when the provider contract declares an
-/// idempotency key, and parks non-idempotent unknown outcomes for operator reconciliation.
+/// failures, safely replays stale/ambiguous operations only when every monetary provider step
+/// declares idempotency, and parks non-idempotent/ambiguous outcomes for operator reconciliation.
 pub async fn recover_sandbox_refunds(state: &AppState) -> Result<u64, ApiError> {
     let candidates: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM adjustments
           WHERE operation_source = 'SANDBOX'
             AND type = 'REFUND'::\"AdjustmentType\"
             AND provider_operation_state IN
-                ('DISPATCHING', 'AMBIGUOUS', 'RECONCILIATION_REQUIRED', 'PROVIDER_CONFIRMED')
+                ('DISPATCHING', 'AMBIGUOUS', 'PROVIDER_CONFIRMED')
             AND (next_reconcile_at IS NULL OR next_reconcile_at <= now())
           ORDER BY updated_at ASC
           LIMIT 25",
@@ -4967,6 +5224,10 @@ pub async fn recover_sandbox_refunds(state: &AppState) -> Result<u64, ApiError> 
             .provider_operation_state
             .clone()
             .unwrap_or_default();
+        // Parked operations require an operator/provider inquiry; never re-dispatch them.
+        if provider_state == "RECONCILIATION_REQUIRED" {
+            continue;
+        }
         let Some(attempt_id) = operation.source_attempt_id else {
             continue;
         };
@@ -4994,32 +5255,13 @@ pub async fn recover_sandbox_refunds(state: &AppState) -> Result<u64, ApiError> 
             {
                 Ok(_) => processed += 1,
                 Err(error) => {
-                    let attempts = operation.operation_attempts.saturating_add(1);
-                    let backoff = i64::from(attempts.clamp(1, 15)) * 60;
-                    let mut tx = state.pools.main.begin().await.map_err(database)?;
-                    let next_state = if attempts >= 5 {
-                        "RECONCILIATION_REQUIRED"
-                    } else {
-                        "PROVIDER_CONFIRMED"
-                    };
-                    sqlx::query(
-                        "UPDATE adjustments
-                            SET provider_operation_state = $2,
-                                provider_error = $3,
-                                operation_attempts = $4,
-                                next_reconcile_at = now() + ($5::bigint * interval '1 second'),
-                                updated_at = now()
-                          WHERE id = $1",
+                    record_refund_finalize_failure(
+                        state,
+                        adjustment_id,
+                        operation.operation_attempts,
+                        &error,
                     )
-                    .bind(adjustment_id)
-                    .bind(next_state)
-                    .bind(format!("{}: {}", error.code, error.message))
-                    .bind(attempts)
-                    .bind(backoff)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(database)?;
-                    tx.commit().await.map_err(database)?;
+                    .await?;
                 }
             }
             continue;
@@ -5032,12 +5274,14 @@ pub async fn recover_sandbox_refunds(state: &AppState) -> Result<u64, ApiError> 
                     SET provider_operation_state = 'RECONCILIATION_REQUIRED',
                         provider_error = COALESCE(provider_error, '') ||
                             ' | Provider lacks refund idempotency support; manual inquiry required',
-                        next_reconcile_at = now() + interval '15 minutes',
+                        next_reconcile_at = NULL,
                         updated_at = now()
-                  WHERE id = $1 AND provider_operation_state = $2",
+                  WHERE id = $1 AND provider_operation_state = $2
+                    AND operation_attempts = $3",
             )
             .bind(adjustment_id)
             .bind(&provider_state)
+            .bind(operation.operation_attempts)
             .execute(&mut *tx)
             .await
             .map_err(database)?;
@@ -5068,7 +5312,7 @@ pub async fn recover_sandbox_refunds(state: &AppState) -> Result<u64, ApiError> 
                         client_idempotency_key,
                         request_hash,
                     }) => {
-                        if finalize_sandbox_refund(
+                        match finalize_sandbox_refund(
                             state,
                             merchant_id,
                             claimed_attempt_id,
@@ -5078,27 +5322,45 @@ pub async fn recover_sandbox_refunds(state: &AppState) -> Result<u64, ApiError> 
                             None,
                         )
                         .await
-                        .is_ok()
                         {
-                            processed += 1;
+                            Ok(_) => processed += 1,
+                            Err(error) => {
+                                record_refund_finalize_failure(
+                                    state,
+                                    adjustment_id,
+                                    attempts,
+                                    &error,
+                                )
+                                .await?;
+                            }
                         }
                     }
                     Ok(_) => processed += 1,
-                    Err(_) => {}
+                    Err(_) => {
+                        // A transient persistence failure leaves the claimed row with its
+                        // lease; the next sweep retries after the lease expires.
+                    }
                 }
             }
             Err(error) => {
+                let restore_state = match provider_state.as_str() {
+                    "DISPATCHING" | "AMBIGUOUS" => provider_state.as_str(),
+                    _ => "AMBIGUOUS",
+                };
                 let mut tx = state.pools.main.begin().await.map_err(database)?;
                 sqlx::query(
                     "UPDATE adjustments
-                        SET provider_operation_state = 'RECONCILIATION_REQUIRED',
-                            provider_error = $2,
+                        SET provider_operation_state = $2,
+                            provider_error = $3,
                             next_reconcile_at = now() + interval '5 minutes',
                             updated_at = now()
-                      WHERE id = $1",
+                      WHERE id = $1 AND provider_operation_state = 'DISPATCHING'
+                        AND operation_attempts = $4",
                 )
                 .bind(adjustment_id)
+                .bind(restore_state)
                 .bind(format!("{}: {}", error.code, error.message))
+                .bind(attempts)
                 .execute(&mut *tx)
                 .await
                 .map_err(database)?;
@@ -5246,6 +5508,27 @@ async fn simulate_dispute_inner(
             "DISPUTE_NOT_ALLOWED",
             "Only a successful sandbox payment can be disputed",
         ));
+    }
+    // A dispute cannot open while a refund is reserved or awaiting provider confirmation:
+    // finalize only books against a refundable attempt, so declaring the attempt DISPUTED
+    // here would strand a provider-confirmed refund with no ledger posting.
+    let active_refund: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM adjustments
+          WHERE source_attempt_id = $1 AND type = 'REFUND'::\"AdjustmentType\"
+            AND state IN ('PENDING_REVIEW', 'APPROVED', 'EXECUTING')
+          LIMIT 1",
+    )
+    .bind(attempt_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(database)?;
+    if let Some(adjustment_id) = active_refund {
+        return Err(ApiError::new(
+            409,
+            "REFUND_IN_PROGRESS",
+            "A refund is still in progress for this payment; resolve it before opening a dispute",
+        )
+        .with_details(json!({ "adjustmentId": adjustment_id })));
     }
     let existing: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM disputes WHERE attempt_id = $1
@@ -5409,12 +5692,16 @@ async fn execute_chargeback_on(
     // only non-rejected refunds/chargebacks consume the refundable base, and only rows marked
     // `reverse_commission` consume the remaining platform commission.
     let prior_rows: Vec<(Decimal, bool, String)> = sqlx::query_as(
-        "SELECT amount, reverse_commission, type::text AS type
-           FROM adjustments
-          WHERE source_attempt_id = $1 AND id <> $2
-            AND type IN ('REFUND'::\"AdjustmentType\", 'CHARGEBACK'::\"AdjustmentType\")
-            AND state IN ('PENDING_REVIEW', 'APPROVED', 'EXECUTING', 'EXECUTED')
-          ORDER BY created_at ASC, id ASC",
+        "SELECT a.amount, a.reverse_commission, a.type::text AS type
+           FROM adjustments a
+           LEFT JOIN disputes d ON d.id = a.dispute_id
+          WHERE COALESCE(a.source_attempt_id, d.attempt_id) = $1 AND a.id <> $2
+            AND a.type IN ('REFUND'::\"AdjustmentType\", 'CHARGEBACK'::\"AdjustmentType\")
+            AND a.state IN ('PENDING_REVIEW', 'APPROVED', 'EXECUTING', 'EXECUTED')
+            AND (a.type = 'REFUND'::\"AdjustmentType\"
+                 OR a.dispute_id IS NULL OR d.status IS NULL
+                 OR d.status::text NOT IN ('WON', 'WITHDRAWN'))
+          ORDER BY a.created_at ASC, a.id ASC",
     )
     .bind(attempt_id)
     .bind(adjustment_id)
@@ -5769,9 +6056,15 @@ async fn resolve_dispute_inner(
     let actor_uuid = actor_uuid(&principal, merchant_id);
     if outcome == "WON" {
         let refunds_text: String = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(amount), 0)::text FROM adjustments
-              WHERE source_attempt_id = $1 AND type = 'REFUND'::\"AdjustmentType\"
-                AND state = 'EXECUTED'::\"AdjustmentState\"",
+            "SELECT COALESCE(SUM(a.amount), 0)::text
+               FROM adjustments a
+               LEFT JOIN disputes d ON d.id = a.dispute_id
+              WHERE COALESCE(a.source_attempt_id, d.attempt_id) = $1
+                AND a.type IN ('REFUND'::\"AdjustmentType\", 'CHARGEBACK'::\"AdjustmentType\")
+                AND a.state = 'EXECUTED'::\"AdjustmentState\"
+                AND (a.type = 'REFUND'::\"AdjustmentType\"
+                     OR a.dispute_id IS NULL OR d.status IS NULL
+                     OR d.status::text NOT IN ('WON', 'WITHDRAWN'))",
         )
         .bind(attempt_id)
         .fetch_one(&mut *tx)
@@ -5844,10 +6137,15 @@ async fn resolve_dispute_inner(
 
     // LOST: cap the chargeback at the unrefunded principal (prior refunds and chargebacks).
     let prior_rows: Vec<(Decimal, String)> = sqlx::query_as(
-        "SELECT amount, type::text AS type FROM adjustments
-          WHERE source_attempt_id = $1
-            AND type IN ('REFUND'::\"AdjustmentType\", 'CHARGEBACK'::\"AdjustmentType\")
-            AND state IN ('PENDING_REVIEW', 'APPROVED', 'EXECUTING', 'EXECUTED')",
+        "SELECT a.amount, a.type::text AS type
+           FROM adjustments a
+           LEFT JOIN disputes d ON d.id = a.dispute_id
+          WHERE COALESCE(a.source_attempt_id, d.attempt_id) = $1
+            AND a.type IN ('REFUND'::\"AdjustmentType\", 'CHARGEBACK'::\"AdjustmentType\")
+            AND a.state IN ('PENDING_REVIEW', 'APPROVED', 'EXECUTING', 'EXECUTED')
+            AND (a.type = 'REFUND'::\"AdjustmentType\"
+                 OR a.dispute_id IS NULL OR d.status IS NULL
+                 OR d.status::text NOT IN ('WON', 'WITHDRAWN'))",
     )
     .bind(attempt_id)
     .fetch_all(&mut *tx)
@@ -5911,10 +6209,15 @@ async fn resolve_dispute_inner(
     let mut attempt_final = attempt_status.clone();
     if execution.status == "EXECUTED" {
         let recovered_text: String = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(amount), 0)::text FROM adjustments
-              WHERE source_attempt_id = $1
-                AND type IN ('REFUND'::\"AdjustmentType\", 'CHARGEBACK'::\"AdjustmentType\")
-                AND state = 'EXECUTED'::\"AdjustmentState\"",
+            "SELECT COALESCE(SUM(a.amount), 0)::text
+               FROM adjustments a
+               LEFT JOIN disputes d ON d.id = a.dispute_id
+              WHERE COALESCE(a.source_attempt_id, d.attempt_id) = $1
+                AND a.type IN ('REFUND'::\"AdjustmentType\", 'CHARGEBACK'::\"AdjustmentType\")
+                AND a.state = 'EXECUTED'::\"AdjustmentState\"
+                AND (a.type = 'REFUND'::\"AdjustmentType\"
+                     OR a.dispute_id IS NULL OR d.status IS NULL
+                     OR d.status::text NOT IN ('WON', 'WITHDRAWN'))",
         )
         .bind(attempt_id)
         .fetch_one(&mut *tx)

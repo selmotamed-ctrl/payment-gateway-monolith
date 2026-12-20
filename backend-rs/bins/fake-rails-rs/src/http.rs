@@ -95,7 +95,7 @@ pub enum ResponseBody {
     Text(String),
     Bytes(Vec<u8>),
     Empty,
-    Sse,
+    Sse { plane: String },
 }
 
 pub struct AppResponse {
@@ -180,6 +180,11 @@ impl AppResponse {
 
     #[must_use]
     pub fn sse() -> Self {
+        Self::sse_scoped("*")
+    }
+
+    #[must_use]
+    pub fn sse_scoped(plane: impl Into<String>) -> Self {
         Self {
             status: 200,
             content_type: Some("text/event-stream".to_owned()),
@@ -190,7 +195,9 @@ impl AppResponse {
                 ),
                 ("x-accel-buffering".to_owned(), "no".to_owned()),
             ],
-            body: ResponseBody::Sse,
+            body: ResponseBody::Sse {
+                plane: plane.into(),
+            },
             abort: false,
         }
     }
@@ -575,7 +582,7 @@ fn snapshot_from_response(response: &AppResponse) -> crate::idempotency::Snapsho
         ResponseBody::Json(value) => value.to_string().into_bytes(),
         ResponseBody::Text(text) => text.clone().into_bytes(),
         ResponseBody::Bytes(bytes) => bytes.clone(),
-        ResponseBody::Empty | ResponseBody::Sse => Vec::new(),
+        ResponseBody::Empty | ResponseBody::Sse { .. } => Vec::new(),
     };
     crate::idempotency::Snapshot {
         status: response.status,
@@ -738,18 +745,23 @@ async fn dispatch_request(
     // `$ssl_client_escaped_cert` header only when the TCP peer is a trusted proxy/loopback.
     headers.remove("x-fake-rails-client-cert");
     headers.remove("x-fake-rails-client-cert-der");
+    headers.remove("x-ssl-client-cert");
+    headers.remove("x-ssl-client-cert-der");
     let peer_trusted = match peer {
-        Some(address) => address.is_loopback() || state.trust_proxy.is_trusted(address, 0),
+        Some(address) => state.trust_proxy.is_trusted(address, 0),
         None => state.config.node_env != "production",
     };
     let peer_der = req
         .io()
         .and_then(|io| io.query::<ntex_tls::PeerCertDer>().into_inner())
         .map(|certificate| certificate.0.to_vec());
-    let proxy_der = if peer_trusted {
+    // Only the reverse proxy's verified client-certificate header is accepted, only when the
+    // deployment explicitly enables proxy-forwarded client certificates and the TCP peer is a
+    // configured trusted proxy. Callers can never spoof the legacy header or send the proxy
+    // header from an untrusted network; Nginx overwrites X-Ssl-Client-Cert on its vhost.
+    let proxy_der = if peer_trusted && state.config.trust_proxy_client_cert {
         req.headers()
-            .get("x-fake-rails-client-cert")
-            .or_else(|| req.headers().get("x-ssl-client-cert"))
+            .get("x-ssl-client-cert")
             .and_then(|value| value.to_str().ok())
             .and_then(decode_client_certificate_header)
     } else {
@@ -847,14 +859,14 @@ fn forwarded_for(headers: &HeaderMap) -> Option<String> {
 impl AppResponse {
     #[must_use]
     pub fn into_http(self, state: &AppState) -> HttpResponse {
-        if matches!(self.body, ResponseBody::Sse) {
+        if let ResponseBody::Sse { plane } = &self.body {
             let mut builder = HttpResponse::builder(StatusCode::OK);
             builder.content_type("text/event-stream");
             for (name, value) in &self.headers {
                 builder.header(name.as_str(), value.as_str());
             }
             builder.header("connection", "keep-alive");
-            return builder.streaming(state.hub.subscribe());
+            return builder.streaming(state.hub.subscribe_scoped(plane));
         }
         let status = StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         let mut builder = HttpResponse::builder(status);
@@ -899,7 +911,7 @@ impl AppResponse {
                 }
                 builder.build()
             }
-            ResponseBody::Sse => builder.build(),
+            ResponseBody::Sse { .. } => builder.build(),
         }
     }
 }

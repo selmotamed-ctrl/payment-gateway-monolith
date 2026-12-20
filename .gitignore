@@ -1,5 +1,5 @@
 **/*.ignore.*
-
+**/round4/raw/
 deploy/*/
 **/test-results
 **/reports2

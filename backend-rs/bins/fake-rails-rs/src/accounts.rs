@@ -7,7 +7,7 @@
 
 use crate::params;
 use crate::sql_compat::types::Value as SqlValue;
-use crate::sql_compat::{Connection, OptionalExtension};
+use crate::sql_compat::{params_from_iter, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 use crate::chaos::{resolve_rail, RailDescriptor, RAIL_DESCRIPTORS};
@@ -431,41 +431,55 @@ pub fn get_account(db: &Db, account_id: &str) -> ApiResult<Option<Account>> {
     get_account_in_plane(db, account_id, &plane)
 }
 
+pub(crate) fn normalized_currency(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| entry.to_ascii_uppercase())
+}
+
 fn by_rail_identifier(
     connection: &Connection,
     rail_code: &str,
     identifier: &str,
     merchant_id: Option<&str>,
+    currency: Option<&str>,
     execution_plane: &str,
 ) -> ApiResult<Option<Account>> {
-    let account = if let Some(merchant_id) = merchant_id {
-        connection
-            .prepare_cached(
-                "SELECT * FROM fake_accounts WHERE execution_plane = ? AND rail_code = ? AND identifier = ? AND merchant_id = ? LIMIT 1",
-            )?
+    let currency = normalized_currency(currency);
+    let query = |scope_merchant: Option<&str>, shared_only: bool| -> ApiResult<Option<Account>> {
+        let mut clauses = vec!["execution_plane = ?", "rail_code = ?", "identifier = ?"];
+        let mut values: Vec<SqlValue> =
+            vec![text(execution_plane), text(rail_code), text(identifier)];
+        if shared_only || scope_merchant.is_none() {
+            clauses.push("merchant_id IS NULL");
+        } else if let Some(merchant_id) = scope_merchant {
+            clauses.push("merchant_id = ?");
+            values.push(text(merchant_id));
+        }
+        if let Some(currency) = &currency {
+            clauses.push("UPPER(COALESCE(currency, 'LYD')) = ?");
+            values.push(text(currency.clone()));
+        }
+        let sql = format!(
+            "SELECT * FROM fake_accounts WHERE {} LIMIT 1",
+            clauses.join(" AND ")
+        );
+        Ok(connection
+            .prepare_cached(&sql)?
             .query_row(
-                params![execution_plane, rail_code, identifier, merchant_id],
+                crate::sql_compat::params_from_iter(values),
                 Account::from_row,
             )
-            .optional()?
-    } else {
-        None
+            .optional()?)
     };
-    if account.is_some() {
-        return Ok(account);
+    if let Some(merchant_id) = merchant_id {
+        if let Some(account) = query(Some(merchant_id), false)? {
+            return Ok(Some(account));
+        }
+        return query(None, true);
     }
-    let sql = if merchant_id.is_some() {
-        "SELECT * FROM fake_accounts WHERE execution_plane = ? AND rail_code = ? AND identifier = ? AND merchant_id IS NULL LIMIT 1"
-    } else {
-        "SELECT * FROM fake_accounts WHERE execution_plane = ? AND rail_code = ? AND identifier = ? LIMIT 1"
-    };
-    Ok(connection
-        .prepare_cached(sql)?
-        .query_row(
-            params![execution_plane, rail_code, identifier],
-            Account::from_row,
-        )
-        .optional()?)
+    query(None, false)
 }
 
 /// Creates the merchant-owned copies of the shared presets for one plane (idempotent).
@@ -533,6 +547,46 @@ fn materialize_global_for_merchant(
     merchant_id: &str,
     today: &str,
 ) -> ApiResult<Account> {
+    // The global preset is being materialized for this merchant. If the merchant already owns
+    // the same rail+identifier in a different currency, fail closed instead of returning or
+    // debiting the wrong-currency copy.
+    if let Some(existing) = connection
+        .prepare_cached(
+            "SELECT * FROM fake_accounts
+              WHERE execution_plane = ? AND rail_code = ? AND identifier = ? AND merchant_id = ?",
+        )?
+        .query_row(
+            params![
+                global.execution_plane,
+                global.rail_code,
+                global.identifier,
+                merchant_id
+            ],
+            Account::from_row,
+        )
+        .optional()?
+    {
+        if !existing
+            .currency
+            .trim()
+            .eq_ignore_ascii_case(global.currency.trim())
+        {
+            return Err(ApiError::new(
+                409,
+                "CURRENCY_MISMATCH",
+                format!(
+                    "The merchant account identifier '{}' is already {} but the shared preset is {}",
+                    global.identifier, existing.currency, global.currency
+                ),
+            )
+            .with_details(json!({
+                "identifier": global.identifier,
+                "accountCurrency": existing.currency,
+                "requestedCurrency": global.currency,
+            })));
+        }
+        return Ok(existing);
+    }
     let now = now_iso();
     connection
         .prepare_cached(
@@ -594,6 +648,9 @@ pub struct AutoCreate<'a> {
     pub gateway_code: &'a str,
     pub identifier: Option<&'a str>,
     pub merchant_id: Option<&'a str>,
+    /// Account currency requested by the transaction. Selection and auto-creation are
+    /// currency-isolated; `None` defaults to `LYD` for legacy callers.
+    pub currency: Option<&'a str>,
 }
 
 pub fn find_or_auto_create_account_conn_in_plane(
@@ -606,6 +663,7 @@ pub fn find_or_auto_create_account_conn_in_plane(
         .merchant_id
         .map(str::trim)
         .filter(|value| !value.is_empty());
+    let currency = normalized_currency(input.currency).unwrap_or_else(|| "LYD".to_owned());
     let clean: String = input
         .identifier
         .unwrap_or_default()
@@ -618,6 +676,7 @@ pub fn find_or_auto_create_account_conn_in_plane(
             input.rail_code,
             &clean,
             merchant_id,
+            Some(&currency),
             execution_plane,
         )? {
             if let Some(merchant_id) = merchant_id {
@@ -627,23 +686,94 @@ pub fn find_or_auto_create_account_conn_in_plane(
             }
             return Ok(exact);
         }
+        // The schema keeps one account row per rail/identifier/owner. If that identifier exists
+        // under a different currency, fail closed instead of debiting the wrong currency or
+        // silently reusing an unrelated account of the requested currency.
+        let existing_currency = if let Some(merchant_id) = merchant_id {
+            connection
+                .prepare_cached(
+                    "SELECT currency FROM fake_accounts
+                      WHERE execution_plane = ? AND rail_code = ? AND identifier = ?
+                        AND merchant_id = ? LIMIT 1",
+                )?
+                .query_row(
+                    params![execution_plane, input.rail_code, clean, merchant_id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .or_else(|| {
+                    connection
+                        .prepare_cached(
+                            "SELECT currency FROM fake_accounts
+                              WHERE execution_plane = ? AND rail_code = ? AND identifier = ?
+                                AND merchant_id IS NULL LIMIT 1",
+                        )
+                        .ok()
+                        .and_then(|mut stmt| {
+                            stmt.query_row(
+                                params![execution_plane, input.rail_code, clean],
+                                |row| row.get::<_, Option<String>>(0),
+                            )
+                            .optional()
+                            .ok()
+                            .flatten()
+                        })
+                })
+        } else {
+            connection
+                .prepare_cached(
+                    "SELECT currency FROM fake_accounts
+                      WHERE execution_plane = ? AND rail_code = ? AND identifier = ?
+                        AND merchant_id IS NULL LIMIT 1",
+                )?
+                .query_row(params![execution_plane, input.rail_code, clean], |row| {
+                    row.get::<_, Option<String>>(0)
+                })
+                .optional()?
+        };
+        if let Some(existing_currency) = existing_currency {
+            let existing_currency = normalized_currency(existing_currency.as_deref())
+                .unwrap_or_else(|| "LYD".to_owned());
+            return Err(ApiError::new(
+                409,
+                "CURRENCY_MISMATCH",
+                format!(
+                    "The account identifier '{clean}' belongs to a {existing_currency} account; refusing to use it for a {currency} transaction"
+                ),
+            )
+            .with_details(json!({
+                "identifier": clean,
+                "accountCurrency": existing_currency,
+                "requestedCurrency": currency,
+            })));
+        }
         let by_gateway = if let Some(merchant_id) = merchant_id {
             connection
                 .prepare_cached(
-                    "SELECT * FROM fake_accounts WHERE execution_plane = ? AND gateway_code = ? AND identifier = ? AND merchant_id = ? LIMIT 1",
+                    "SELECT * FROM fake_accounts
+                      WHERE execution_plane = ? AND gateway_code = ? AND identifier = ?
+                        AND merchant_id = ? AND UPPER(COALESCE(currency, 'LYD')) = ? LIMIT 1",
                 )?
                 .query_row(
-                    params![execution_plane, input.gateway_code, clean, merchant_id],
+                    params![
+                        execution_plane,
+                        input.gateway_code,
+                        clean,
+                        merchant_id,
+                        currency
+                    ],
                     Account::from_row,
                 )
                 .optional()?
         } else {
             connection
                 .prepare_cached(
-                    "SELECT * FROM fake_accounts WHERE execution_plane = ? AND gateway_code = ? AND identifier = ? LIMIT 1",
+                    "SELECT * FROM fake_accounts
+                      WHERE execution_plane = ? AND gateway_code = ? AND identifier = ?
+                        AND merchant_id IS NULL AND UPPER(COALESCE(currency, 'LYD')) = ? LIMIT 1",
                 )?
                 .query_row(
-                    params![execution_plane, input.gateway_code, clean],
+                    params![execution_plane, input.gateway_code, clean, currency],
                     Account::from_row,
                 )
                 .optional()?
@@ -654,10 +784,12 @@ pub fn find_or_auto_create_account_conn_in_plane(
         if let Some(merchant_id) = merchant_id {
             let shared = connection
                 .prepare_cached(
-                    "SELECT * FROM fake_accounts WHERE execution_plane = ? AND gateway_code = ? AND identifier = ? AND merchant_id IS NULL LIMIT 1",
+                    "SELECT * FROM fake_accounts
+                      WHERE execution_plane = ? AND gateway_code = ? AND identifier = ?
+                        AND merchant_id IS NULL AND UPPER(COALESCE(currency, 'LYD')) = ? LIMIT 1",
                 )?
                 .query_row(
-                    params![execution_plane, input.gateway_code, clean],
+                    params![execution_plane, input.gateway_code, clean, currency],
                     Account::from_row,
                 )
                 .optional()?;
@@ -672,10 +804,11 @@ pub fn find_or_auto_create_account_conn_in_plane(
                     .prepare_cached(
                         "SELECT * FROM fake_accounts
                          WHERE execution_plane = ? AND rail_code = ? AND status = 'ACTIVE' AND merchant_id = ?
+                           AND UPPER(COALESCE(currency, 'LYD')) = ?
                          ORDER BY created_at ASC, identifier ASC LIMIT 1",
                     )?
                     .query_row(
-                        params![execution_plane, input.rail_code, merchant_id],
+                        params![execution_plane, input.rail_code, merchant_id, currency],
                         Account::from_row,
                     )
                     .optional()?
@@ -684,9 +817,13 @@ pub fn find_or_auto_create_account_conn_in_plane(
                     .prepare_cached(
                         "SELECT * FROM fake_accounts
                          WHERE execution_plane = ? AND rail_code = ? AND status = 'ACTIVE'
+                           AND merchant_id IS NULL AND UPPER(COALESCE(currency, 'LYD')) = ?
                          ORDER BY created_at ASC, identifier ASC LIMIT 1",
                     )?
-                    .query_row(params![execution_plane, input.rail_code], Account::from_row)
+                    .query_row(
+                        params![execution_plane, input.rail_code, currency],
+                        Account::from_row,
+                    )
                     .optional()?
             };
             if let Some(account) = reused {
@@ -705,7 +842,7 @@ pub fn find_or_auto_create_account_conn_in_plane(
                     holder_name, secret_pin, expiry, currency, available_balance_lyd,
                     reserved_balance_lyd, daily_limit_lyd, daily_spent_lyd, daily_spent_date,
                     status, static_otp, preset_fault, notes, created_at, updated_at
-                 ) VALUES (?,?,?,?,?,?,?,?,?, '12/28', 'LYD', '2500.0000', '0.0000', '5000.0000', '0.0000', ?, 'ACTIVE', NULL, NULL, 'Auto-created on checkout', ?, ?)",
+                 ) VALUES (?,?,?,?,?,?,?,?,?, '12/28', ?, '2500.0000', '0.0000', '5000.0000', '0.0000', ?, 'ACTIVE', NULL, NULL, 'Auto-created on checkout', ?, ?)",
             )?
             .execute(params![
                 id,
@@ -717,6 +854,7 @@ pub fn find_or_auto_create_account_conn_in_plane(
                 clean,
                 format!("Ad-hoc Test Account ({clean})"),
                 spec.as_ref().map_or("1234", |s| s.pin),
+                currency,
                 today,
                 now,
                 now
@@ -729,6 +867,7 @@ pub fn find_or_auto_create_account_conn_in_plane(
             input.rail_code,
             &clean,
             merchant_id,
+            Some(&currency),
             execution_plane,
         )?
         .ok_or_else(|| ApiError::new(500, "FAKE_ACCOUNT_CREATE_FAILED", "account not created"));
@@ -738,11 +877,18 @@ pub fn find_or_auto_create_account_conn_in_plane(
         connection
             .prepare_cached(
                 "SELECT * FROM fake_accounts
-                 WHERE execution_plane = ? AND (rail_code = ? OR gateway_code = ?) AND status = 'ACTIVE' AND merchant_id = ?
+                 WHERE execution_plane = ? AND (rail_code = ? OR gateway_code = ?) AND status = 'ACTIVE'
+                   AND merchant_id = ? AND UPPER(COALESCE(currency, 'LYD')) = ?
                  ORDER BY created_at ASC, identifier ASC LIMIT 1",
             )?
             .query_row(
-                params![execution_plane, input.rail_code, input.gateway_code, merchant_id],
+                params![
+                    execution_plane,
+                    input.rail_code,
+                    input.gateway_code,
+                    merchant_id,
+                    currency
+                ],
                 Account::from_row,
             )
             .optional()?
@@ -751,10 +897,16 @@ pub fn find_or_auto_create_account_conn_in_plane(
             .prepare_cached(
                 "SELECT * FROM fake_accounts
                  WHERE execution_plane = ? AND (rail_code = ? OR gateway_code = ?) AND status = 'ACTIVE'
+                   AND merchant_id IS NULL AND UPPER(COALESCE(currency, 'LYD')) = ?
                  ORDER BY created_at ASC, identifier ASC LIMIT 1",
             )?
             .query_row(
-                params![execution_plane, input.rail_code, input.gateway_code],
+                params![
+                    execution_plane,
+                    input.rail_code,
+                    input.gateway_code,
+                    currency
+                ],
                 Account::from_row,
             )
             .optional()?
@@ -943,6 +1095,10 @@ pub struct Reserve<'a> {
     pub transaction_id: &'a str,
     pub amount_lyd: &'a str,
     pub merchant_id: Option<&'a str>,
+    /// Currency requested by the transaction; selection and auto-creation stay currency-isolated.
+    pub currency: Option<&'a str>,
+    /// Execution plane requested by the transaction; in-memory selection stays plane-isolated.
+    pub execution_plane: Option<&'a str>,
 }
 
 /// INITIATE: validates status/balance/daily limit and atomically moves the amount from available
@@ -952,14 +1108,23 @@ pub fn reserve_account_funds_conn(
     today: &str,
     input: &Reserve<'_>,
 ) -> ApiResult<HoldResult> {
-    let execution_plane: String = connection
+    let transaction_scope: Option<(String, Option<String>)> = connection
         .query_row(
-            "SELECT execution_plane FROM fake_transactions WHERE id = ?",
+            "SELECT execution_plane, currency FROM fake_transactions WHERE id = ?",
             params![input.transaction_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()?
-        .unwrap_or_else(|| "SANDBOX".to_owned());
+        .optional()?;
+    let (execution_plane, tx_currency) = transaction_scope.unwrap_or_else(|| {
+        (
+            input
+                .execution_plane
+                .map(str::to_owned)
+                .unwrap_or_else(|| "SANDBOX".to_owned()),
+            None,
+        )
+    });
+    let currency = tx_currency.or_else(|| input.currency.map(str::to_owned));
     let account = find_or_auto_create_account_conn_in_plane(
         connection,
         today,
@@ -969,6 +1134,7 @@ pub fn reserve_account_funds_conn(
             gateway_code: input.gateway_code,
             identifier: input.identifier,
             merchant_id: input.merchant_id,
+            currency: currency.as_deref(),
         },
     )?;
     let account = if connection.is_postgres() {
@@ -1150,7 +1316,7 @@ fn add_clearing_entry(
         // (immediately before COMMIT) so the single pool row is not locked while the rest of
         // the transaction (webhooks, step events) finishes, while still committing atomically
         // in the same WAL flush and rolling back with the transaction.
-        connection.defer_until_commit(
+        connection.defer_until_commit_ordered(
             "INSERT INTO fake_merchant_clearing_pools (
                 id, gateway_code, rail_code, execution_plane, currency, pending_settlement_lyd,
                 settled_lyd, accumulated_gateway_fee_lyd, tx_count, updated_at
@@ -1172,6 +1338,9 @@ fn add_clearing_entry(
                 i64::from(entry_type == "CAPTURE"),
                 now_iso()
             ],
+            format!(
+                "fake_merchant_clearing_pools\0{gateway_code}\0{rail_code}\0{execution_plane}\0{currency}"
+            ),
         )?;
         return Ok(());
     }
@@ -1478,7 +1647,21 @@ pub fn release_hold_conn(
         ));
     }
     if hold_state != "HELD" {
-        return Ok(Some(account));
+        if hold_state == "CAPTURED" {
+            return Err(ApiError::new(
+                409,
+                "HOLD_ALREADY_CAPTURED",
+                "The account hold was already captured and cannot be released",
+            ));
+        }
+        if hold_state == "RELEASED" || hold_state == "EXPIRED" {
+            return Ok(Some(account));
+        }
+        return Err(ApiError::new(
+            409,
+            "HOLD_STATE_INVALID",
+            format!("The account hold is in state {hold_state} and cannot be released"),
+        ));
     }
     let held = micros(&amount);
     let available = micros(&account.available_balance_lyd);
@@ -1497,7 +1680,7 @@ pub fn release_hold_conn(
         .execute(params![lyd(next_available), lyd(next_reserved), now, account.id])?;
     connection
         .prepare_cached(
-            "UPDATE fake_account_holds SET state = 'RELEASED', updated_at = ? WHERE id = ?",
+            "UPDATE fake_account_holds SET state = 'RELEASED', updated_at = ? WHERE id = ? AND state = 'HELD'",
         )?
         .execute(params![now, hold_id])?;
     insert_movement(
@@ -1581,6 +1764,20 @@ pub fn refund_transaction_conn(
             409,
             "PLANE_FENCE_VIOLATION",
             "The refund transaction and account belong to different execution planes",
+        ));
+    }
+    if !account
+        .currency
+        .trim()
+        .eq_ignore_ascii_case(currency.trim())
+    {
+        return Err(ApiError::new(
+            409,
+            "CURRENCY_MISMATCH",
+            format!(
+                "The refund account currency {} does not match the transaction currency {}",
+                account.currency, currency
+            ),
         ));
     }
     let mut captured = 0i64;
@@ -1939,6 +2136,7 @@ pub fn list_clearing_pools(db: &Db) -> ApiResult<Vec<Value>> {
     list_clearing_pools_in_plane(db, &plane)
 }
 
+#[derive(Debug, Clone)]
 pub struct ClearingStatement {
     pub rows: Vec<Value>,
     pub gross_lyd: String,
@@ -1955,13 +2153,15 @@ pub struct ClearingFilters<'a> {
     pub merchant_id: Option<&'a str>,
     pub include_settled: bool,
     pub include_included: bool,
+    /// Currency filter; clearing rows/totals never aggregate across currencies.
+    pub currency: Option<&'a str>,
 }
 
-pub fn generate_clearing_statement_in_plane(
+pub fn list_clearing_rows_in_plane(
     db: &Db,
     input: &ClearingFilters<'_>,
     plane: &str,
-) -> ApiResult<ClearingStatement> {
+) -> ApiResult<Vec<Value>> {
     let mut clauses: Vec<&str> = vec!["execution_plane = ?"];
     let mut params: Vec<SqlValue> = vec![text(plane)];
     if !input.include_settled {
@@ -1988,17 +2188,45 @@ pub fn generate_clearing_statement_in_plane(
         clauses.push("gateway_code = ?");
         params.push(text(gateway_code));
     }
-    let where_clause = if clauses.is_empty() {
-        "1 = 1".to_owned()
-    } else {
-        clauses.join(" AND ")
-    };
-    let rows = db.query_json(
+    if let Some(currency) = normalized_currency(input.currency) {
+        clauses.push("UPPER(COALESCE(currency, 'LYD')) = ?");
+        params.push(text(currency));
+    }
+    let where_clause = clauses.join(" AND ");
+    db.query_json(
         &format!(
             "SELECT * FROM fake_clearing_entries WHERE {where_clause} ORDER BY created_at ASC"
         ),
         params,
-    )?;
+    )
+}
+
+pub fn generate_clearing_statement_in_plane(
+    db: &Db,
+    input: &ClearingFilters<'_>,
+    plane: &str,
+) -> ApiResult<ClearingStatement> {
+    let rows = list_clearing_rows_in_plane(db, input, plane)?;
+    let mut currencies: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for row in &rows {
+        currencies.insert(
+            row.get("currency")
+                .and_then(Value::as_str)
+                .unwrap_or("LYD")
+                .trim()
+                .to_ascii_uppercase(),
+        );
+    }
+    if currencies.len() > 1 {
+        return Err(ApiError::new(
+            400,
+            "CURRENCY_FILTER_REQUIRED",
+            "Clearing totals cannot aggregate across currencies; supply a currency filter",
+        )
+        .with_details(json!({
+            "currencies": currencies.into_iter().collect::<Vec<_>>(),
+        })));
+    }
     let mut gross = 0i64;
     let mut refunds = 0i64;
     let mut fees = 0i64;
@@ -2165,51 +2393,51 @@ pub fn release_expired_holds(db: &Db, now: &str) -> ApiResult<i64> {
 pub fn mark_clearing_settled_in_plane(
     db: &Db,
     gateway_code: Option<&str>,
+    currency: Option<&str>,
     plane: &str,
 ) -> ApiResult<i64> {
+    let currency = normalized_currency(currency);
     db.transaction(|connection| {
-        let changed = if let Some(gateway_code) = gateway_code {
-            connection.execute(
-                "UPDATE fake_clearing_entries SET settled_at = ?
-                 WHERE settled_at IS NULL AND gateway_code = ? AND execution_plane = ?",
-                params![now_iso(), gateway_code, plane],
-            )?
-        } else {
-            connection.execute(
-                "UPDATE fake_clearing_entries SET settled_at = ?
-                 WHERE settled_at IS NULL AND execution_plane = ?",
-                params![now_iso(), plane],
-            )?
-        };
-        let mut pools = if let Some(gateway_code) = gateway_code {
-            connection
-                .prepare_cached(
-                    "SELECT id, settled_lyd, pending_settlement_lyd FROM fake_merchant_clearing_pools
-                     WHERE gateway_code = ? AND execution_plane = ?",
-                )?
-                .query_map(params![gateway_code, plane], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?
-        } else {
-            connection
-                .prepare_cached(
-                    "SELECT id, settled_lyd, pending_settlement_lyd FROM fake_merchant_clearing_pools
-                     WHERE execution_plane = ?",
-                )?
-                .query_map(params![plane], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?
-        };
+        let mut clauses: Vec<&str> = vec!["settled_at IS NULL", "execution_plane = ?"];
+        let mut update_params: Vec<SqlValue> = vec![text(now_iso()), text(plane)];
+        if let Some(gateway_code) = gateway_code {
+            clauses.push("gateway_code = ?");
+            update_params.push(text(gateway_code));
+        }
+        if let Some(currency) = &currency {
+            clauses.push("UPPER(COALESCE(currency, 'LYD')) = ?");
+            update_params.push(text(currency.clone()));
+        }
+        let changed = connection.execute(
+            &format!(
+                "UPDATE fake_clearing_entries SET settled_at = ? WHERE {}",
+                clauses.join(" AND ")
+            ),
+            params_from_iter(update_params),
+        )?;
+        let mut pool_clauses: Vec<&str> = vec!["execution_plane = ?"];
+        let mut pool_params: Vec<SqlValue> = vec![text(plane)];
+        if let Some(gateway_code) = gateway_code {
+            pool_clauses.push("gateway_code = ?");
+            pool_params.push(text(gateway_code));
+        }
+        if let Some(currency) = &currency {
+            pool_clauses.push("UPPER(COALESCE(currency, 'LYD')) = ?");
+            pool_params.push(text(currency.clone()));
+        }
+        let mut pools = connection
+            .prepare_cached(&format!(
+                "SELECT id, settled_lyd, pending_settlement_lyd FROM fake_merchant_clearing_pools WHERE {}",
+                pool_clauses.join(" AND ")
+            ))?
+            .query_map(params_from_iter(pool_params), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
         let now = now_iso();
         for (id, settled, pending) in pools.drain(..) {
             let next_settled = lyd(micros(&settled) + micros(&pending));
@@ -2217,17 +2445,21 @@ pub fn mark_clearing_settled_in_plane(
                 .prepare_cached(
                     "UPDATE fake_merchant_clearing_pools
                         SET settled_lyd = ?, pending_settlement_lyd = '0.0000', updated_at = ?
-                      WHERE id = ?",
+                      WHERE id = ? AND execution_plane = ?",
                 )?
-                .execute(params![next_settled, now, id])?;
+                .execute(params![next_settled, now, id, plane])?;
         }
         Ok(changed as i64)
     })
 }
 
-pub fn mark_clearing_settled(db: &Db, gateway_code: Option<&str>) -> ApiResult<i64> {
+pub fn mark_clearing_settled(
+    db: &Db,
+    gateway_code: Option<&str>,
+    currency: Option<&str>,
+) -> ApiResult<i64> {
     let plane = db.plane().to_owned();
-    mark_clearing_settled_in_plane(db, gateway_code, &plane)
+    mark_clearing_settled_in_plane(db, gateway_code, currency, &plane)
 }
 
 pub struct NewAccount<'a> {
@@ -2428,6 +2660,8 @@ mod tests {
                 transaction_id: "TX-CAPTURE-1",
                 amount_lyd: "200.0000",
                 merchant_id: None,
+                currency: None,
+                execution_plane: None,
             },
         )
         .expect("reserve");
@@ -2482,6 +2716,8 @@ mod tests {
                 transaction_id: "TX-LOW",
                 amount_lyd: "200.0000",
                 merchant_id: None,
+                currency: None,
+                execution_plane: None,
             },
         )
         .expect("reserve");
@@ -2496,6 +2732,8 @@ mod tests {
                 transaction_id: "TX-LIMIT",
                 amount_lyd: "10.0000",
                 merchant_id: None,
+                currency: None,
+                execution_plane: None,
             },
         )
         .expect("reserve");
@@ -2509,6 +2747,8 @@ mod tests {
                 transaction_id: "TX-FROZEN",
                 amount_lyd: "10.0000",
                 merchant_id: None,
+                currency: None,
+                execution_plane: None,
             },
         )
         .expect("reserve");
@@ -2536,6 +2776,8 @@ mod tests {
                 transaction_id: "TX-RELEASE-1",
                 amount_lyd: "125.0000",
                 merchant_id: None,
+                currency: None,
+                execution_plane: None,
             },
         )
         .expect("reserve");
@@ -2567,6 +2809,8 @@ mod tests {
                 transaction_id: "TX-REFUND-1",
                 amount_lyd: "100.0000",
                 merchant_id: None,
+                currency: None,
+                execution_plane: None,
             },
         )
         .expect("reserve");
@@ -2594,6 +2838,7 @@ mod tests {
                 gateway_code: "sadad",
                 identifier: Some("0915559999"),
                 merchant_id: None,
+                currency: None,
             },
         )
         .expect("account");
@@ -2664,6 +2909,7 @@ mod tests {
                 gateway_code: "sadad",
                 identifier: Some("0917770001"),
                 merchant_id: Some(merchant_a),
+                currency: None,
             },
         )
         .expect("a");
@@ -2674,6 +2920,7 @@ mod tests {
                 gateway_code: "sadad",
                 identifier: Some("0917770002"),
                 merchant_id: Some(merchant_b),
+                currency: None,
             },
         )
         .expect("b");
@@ -2686,6 +2933,174 @@ mod tests {
         assert!(remaining
             .iter()
             .any(|account| account["id"] == Value::String(account_b.id.clone())));
+    }
+
+    #[test]
+    fn accounts_reserve_and_refund_are_currency_isolated() {
+        let db = Db::memory().expect("db");
+        let usd = find_or_auto_create_account(
+            &db,
+            &AutoCreate {
+                rail_code: "sadad",
+                gateway_code: "sadad",
+                identifier: Some("CUR-ISO-1"),
+                merchant_id: None,
+                currency: Some("USD"),
+            },
+        )
+        .expect("usd account");
+        assert_eq!(usd.currency, "USD");
+        let conflict = find_or_auto_create_account(
+            &db,
+            &AutoCreate {
+                rail_code: "sadad",
+                gateway_code: "sadad",
+                identifier: Some("CUR-ISO-1"),
+                merchant_id: None,
+                currency: Some("LYD"),
+            },
+        )
+        .expect_err("other-currency identifier refused");
+        assert_eq!(conflict.status, 409);
+        assert_eq!(conflict.code, "CURRENCY_MISMATCH");
+        let lyd = find_or_auto_create_account(
+            &db,
+            &AutoCreate {
+                rail_code: "sadad",
+                gateway_code: "sadad",
+                identifier: Some("CUR-ISO-2"),
+                merchant_id: None,
+                currency: Some("LYD"),
+            },
+        )
+        .expect("lyd account");
+        assert_eq!(lyd.currency, "LYD");
+        assert_ne!(usd.id, lyd.id);
+
+        // A LYD transaction uses the LYD account, never the USD one with the same identifier.
+        insert_tx(
+            &db,
+            "TX-CUR-LYD",
+            "sadad",
+            "REF-CUR-LYD",
+            "100.0000",
+            "0.0000",
+        );
+        let hold = reserve_account_funds(
+            &db,
+            &Reserve {
+                rail_code: "sadad",
+                gateway_code: "sadad",
+                identifier: Some("CUR-ISO-2"),
+                transaction_id: "TX-CUR-LYD",
+                amount_lyd: "50.0000",
+                merchant_id: None,
+                currency: Some("LYD"),
+                execution_plane: Some("SANDBOX"),
+            },
+        )
+        .expect("lyd reserve");
+        assert!(hold.allowed);
+        assert_eq!(hold.account.id, lyd.id);
+        let usd_after = get_account(&db, &usd.id).expect("lookup").expect("usd");
+        assert_eq!(usd_after.available_balance_lyd, "2500.0000");
+
+        // A USD transaction selects the USD account.
+        insert_tx(
+            &db,
+            "TX-CUR-USD",
+            "sadad",
+            "REF-CUR-USD",
+            "100.0000",
+            "0.0000",
+        );
+        db.execute(
+            "UPDATE fake_transactions SET currency = 'USD' WHERE id = 'TX-CUR-USD'",
+            vec![],
+        )
+        .expect("usd tx currency");
+        let hold_usd = reserve_account_funds(
+            &db,
+            &Reserve {
+                rail_code: "sadad",
+                gateway_code: "sadad",
+                identifier: Some("CUR-ISO-1"),
+                transaction_id: "TX-CUR-USD",
+                amount_lyd: "25.0000",
+                merchant_id: None,
+                currency: Some("USD"),
+                execution_plane: Some("SANDBOX"),
+            },
+        )
+        .expect("usd reserve");
+        assert!(hold_usd.allowed);
+        assert_eq!(hold_usd.account.id, usd.id);
+
+        capture_hold(&db, "TX-CUR-USD", None).expect("capture usd");
+        // A legacy/mismatched transaction currency on the USD-bound account is refused at refund.
+        db.execute(
+            "UPDATE fake_transactions SET currency = 'LYD' WHERE id = 'TX-CUR-USD'",
+            vec![],
+        )
+        .expect("mismatch currency");
+        let error = refund_transaction(&db, "TX-CUR-USD", Some("5.0000"), "mismatch")
+            .expect_err("currency mismatch refused");
+        assert_eq!(error.status, 409);
+        assert_eq!(error.code, "CURRENCY_MISMATCH");
+    }
+
+    #[test]
+    fn clearing_statements_refuse_mixed_currencies_and_filter_one_currency() {
+        let db = Db::memory().expect("db");
+        let now = now_iso();
+        for (id, tx, currency, amount, fee) in [
+            ("cl-usd", "TX-CL-USD", "USD", "40.0000", "0.5000"),
+            ("cl-lyd", "TX-CL-LYD", "LYD", "100.0000", "1.5000"),
+        ] {
+            db.execute(
+                "INSERT INTO fake_clearing_entries (
+                    id, transaction_id, gateway_code, rail_code, execution_plane, account_id,
+                    our_reference, provider_reference, currency, status, entry_type,
+                    amount_lyd, gateway_fee_lyd, settled_at, created_at
+                 ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
+                params![
+                    id,
+                    tx,
+                    "edfali",
+                    "edfali",
+                    "SANDBOX",
+                    Option::<String>::None,
+                    format!("REF-{tx}"),
+                    format!("PRV-{tx}"),
+                    currency,
+                    "CAPTURED",
+                    "CAPTURE",
+                    amount,
+                    fee,
+                    now
+                ],
+            )
+            .expect("insert clearing entry");
+        }
+        fn filters(currency: Option<&str>) -> ClearingFilters<'_> {
+            ClearingFilters {
+                from: None,
+                to: None,
+                gateway_code: Some("edfali"),
+                merchant_id: None,
+                include_settled: false,
+                include_included: false,
+                currency,
+            }
+        }
+        let error = generate_clearing_statement(&db, &filters(None))
+            .expect_err("mixed currencies need a filter");
+        assert_eq!(error.status, 400);
+        assert_eq!(error.code, "CURRENCY_FILTER_REQUIRED");
+        let usd = generate_clearing_statement(&db, &filters(Some("USD"))).expect("usd statement");
+        assert_eq!(usd.rows.len(), 1);
+        assert_eq!(usd.gross_lyd, "40.0000");
+        assert_eq!(usd.fees_lyd, "0.5000");
     }
 
     #[test]
@@ -2709,6 +3124,8 @@ mod tests {
                 transaction_id: "TX-CLEARING-1",
                 amount_lyd: "100.0000",
                 merchant_id: None,
+                currency: None,
+                execution_plane: None,
             },
         )
         .expect("reserve");
@@ -2723,6 +3140,7 @@ mod tests {
                 merchant_id: None,
                 include_settled: false,
                 include_included: false,
+                currency: None,
             },
         )
         .expect("statement");
@@ -2731,7 +3149,7 @@ mod tests {
         assert_eq!(statement.net_lyd, "75.0000");
         assert_eq!(statement.fees_lyd, "1.5000");
         assert_eq!(statement.csv.split('\n').count(), 3);
-        let settled = mark_clearing_settled(&db, Some("mobicash")).expect("settle");
+        let settled = mark_clearing_settled(&db, Some("mobicash"), None).expect("settle");
         assert_eq!(settled, 2);
         let empty = generate_clearing_statement(
             &db,
@@ -2742,6 +3160,7 @@ mod tests {
                 merchant_id: None,
                 include_settled: false,
                 include_included: false,
+                currency: None,
             },
         )
         .expect("statement");

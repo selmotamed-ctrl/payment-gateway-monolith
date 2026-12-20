@@ -207,14 +207,33 @@ pub fn plan_postgres(
     let shares_primary =
         |tier: &HostRef| tier.private_ip == primary.private_ip && tier.port == primary.port;
     let mut extra_roles: Vec<String> = Vec::new();
+    // Database-scoped owner entries: audit/log migrations run on the core host and connect as
+    // the tier owner, but that role must only reach its own database on the shared primary.
+    let mut extra_db_roles: Vec<(String, String)> = Vec::new();
     if let Some(audit) = &topology.audit {
         if shares_primary(audit) {
             extra_roles.push(settings.audit.writer_role.clone());
+            if !settings.audit.owner_role.trim().is_empty()
+                && !settings.audit.database.trim().is_empty()
+            {
+                extra_db_roles.push((
+                    settings.audit.database.clone(),
+                    settings.audit.owner_role.clone(),
+                ));
+            }
         }
     }
     if let Some(log) = &topology.log {
         if shares_primary(log) {
             extra_roles.push(settings.log.writer_role.clone());
+            if !settings.log.owner_role.trim().is_empty()
+                && !settings.log.database.trim().is_empty()
+            {
+                extra_db_roles.push((
+                    settings.log.database.clone(),
+                    settings.log.owner_role.clone(),
+                ));
+            }
         }
     }
     if let (Some(database), Some(role)) = (
@@ -236,6 +255,7 @@ pub fn plan_postgres(
         &replica_slots,
         &sync_names,
         &extra_roles,
+        &extra_db_roles,
         mode,
     );
     plan.hosts.push(ProvisionHost {
@@ -350,6 +370,7 @@ fn primary_steps(
     replicas: &[(String, String)],
     sync_names: &[String],
     extra_roles: &[String],
+    extra_db_roles: &[(String, String)],
     mode: ProvisionMode,
 ) -> Vec<ProvisionStep> {
     let postgres = &settings.postgres;
@@ -458,6 +479,11 @@ fn primary_steps(
         for role in extra_roles {
             hba_text.push_str(&format!(
                 "hostssl all             {role:<15} {source}/{mask}            scram-sha-256 clientcert=verify-ca\n"
+            ));
+        }
+        for (database, role) in extra_db_roles {
+            hba_text.push_str(&format!(
+                "hostssl {database:<15} {role:<15} {source}/{mask}            scram-sha-256 clientcert=verify-ca\n"
             ));
         }
     }

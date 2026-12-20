@@ -410,6 +410,9 @@ struct SessionRuntime {
     registered: OnceLock<()>,
     verifier: StdRwLock<Option<SessionVerifier>>,
     jwks: StdRwLock<JsonWebKeySet>,
+    /// This plane's own + database-loaded keys, without the cross-plane Live shared set. Used to
+    /// rebuild the Sandbox verifier so removed Live keys are dropped instead of accumulating.
+    local_jwks: StdRwLock<JsonWebKeySet>,
     last_refresh: StdMutex<Option<Instant>>,
     refresh_enabled: bool,
     refresh_ttl_seconds: i64,
@@ -464,11 +467,16 @@ impl SessionRuntime {
                 None
             }
         };
+        let local_jwks = manager
+            .as_ref()
+            .map(SessionKeyManager::jwks)
+            .unwrap_or_default();
         Self {
             manager,
             registered: OnceLock::new(),
             verifier: StdRwLock::new(None),
-            jwks: StdRwLock::new(JsonWebKeySet::default()),
+            jwks: StdRwLock::new(local_jwks.clone()),
+            local_jwks: StdRwLock::new(local_jwks),
             last_refresh: StdMutex::new(None),
             refresh_enabled: settings.refresh_tokens_enabled(),
             refresh_ttl_seconds: settings.refresh_ttl_seconds(),
@@ -1160,30 +1168,39 @@ impl AuthService {
         if !state.supports_values() {
             return;
         }
-        let Ok(Some(raw)) = state.get_value(LIVE_SHARED_JWKS_KEY).await else {
-            return;
+        // Always rebuild from this plane's own keys and the current shared Live document. Keys
+        // that Live rotated away or removed are therefore dropped instead of staying trusted for
+        // the process lifetime. Shared-store read errors keep the previous cache (availability);
+        // a missing/expired or unreadable value removes stale cross-plane keys (fail shut).
+        let live = match state.get_value(LIVE_SHARED_JWKS_KEY).await {
+            Ok(Some(raw)) => serde_json::from_str::<JsonWebKeySet>(&raw).unwrap_or_default(),
+            Ok(None) => JsonWebKeySet::default(),
+            Err(_) => return,
         };
-        let Ok(mut live) = serde_json::from_str::<JsonWebKeySet>(&raw) else {
-            return;
-        };
-        if live.keys.is_empty() {
-            return;
+        let mut current = self
+            .session
+            .local_jwks
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        if let Some(manager) = &self.session.manager {
+            let own = manager.current_jwk();
+            if !current.keys.iter().any(|existing| existing.kid == own.kid) {
+                current.keys.insert(0, own);
+            }
         }
-        let mut current = self.session.cached_jwks();
-        for key in live.keys.drain(..) {
+        for key in live.keys {
             if !current.keys.iter().any(|existing| existing.kid == key.kid) {
                 current.keys.push(key);
             }
         }
-        if let Some(manager) = &self.session.manager {
-            manager.merge_public_jwks(current);
-            current = manager.jwks();
-        }
-        let verifier = SessionVerifier::new(
-            SessionVerifyMode::DualAccept,
-            Some(self.master_key.clone()),
-            current.clone(),
-        );
+        let verifier = (self.session.manager.is_some() || !current.keys.is_empty()).then(|| {
+            SessionVerifier::new(
+                SessionVerifyMode::DualAccept,
+                Some(self.master_key.clone()),
+                current.clone(),
+            )
+        });
         *self
             .session
             .jwks
@@ -1193,7 +1210,7 @@ impl AuthService {
             .session
             .verifier
             .write()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(verifier);
+            .unwrap_or_else(|poison| poison.into_inner()) = verifier;
     }
 
     /// Verify a session, refreshing the JWKS once when an `EdDSA` token names an unknown key.
@@ -2041,6 +2058,7 @@ fn resolve_mirror_mode(
 
 /// Build the mTLS HTTP client used by the Sandbox core to introspect Live sessions.
 fn build_introspection_client(env: &pg_config::Env) -> Option<reqwest::Client> {
+    pg_mtls::install_crypto_provider();
     let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
         .redirect(reqwest::redirect::Policy::none());
@@ -2287,6 +2305,10 @@ async fn load_jwks(
     } else {
         None
     };
+    *session
+        .local_jwks
+        .write()
+        .unwrap_or_else(|poison| poison.into_inner()) = jwks.clone();
     *session
         .jwks
         .write()
@@ -3555,7 +3577,7 @@ mod tests {
             )
             .await
             .expect("store live jwks");
-        let store: Arc<dyn AuthStateStore> = shared;
+        let store: Arc<dyn AuthStateStore> = shared.clone();
         let sandbox = AuthService::with_auth_state(
             unreachable_pool(),
             DB_MASTER.to_owned(),
@@ -3580,6 +3602,42 @@ mod tests {
             .verify_session_claims(&token, now)
             .expect("merged Live public key verifies Live EdDSA token");
         assert_eq!(verified.claims.plane.as_deref(), Some("LIVE"));
+
+        // Live rotates/removes its published JWKS: the removed key must stop verifying on
+        // Sandbox instead of remaining trusted for the process lifetime.
+        let replacement = Ed25519SessionKeyPair::generate(Some("live-test-key-2".to_owned()));
+        let next_jwks = JsonWebKeySet::from_pairs(std::slice::from_ref(&replacement));
+        shared
+            .set_value(
+                LIVE_SHARED_JWKS_KEY,
+                &serde_json::to_string(&next_jwks).expect("next jwks json"),
+                60_000,
+            )
+            .await
+            .expect("store rotated live jwks");
+        sandbox.merge_live_shared_jwks().await;
+        assert!(
+            sandbox.verify_session_claims(&token, now).is_err(),
+            "removed Live key must be dropped"
+        );
+        let mut next_claims = claims.clone();
+        next_claims.jti = Some(Uuid::new_v4().to_string());
+        let next_token = sign_session_eddsa(&next_claims, &replacement).expect("next token");
+        assert!(
+            sandbox.verify_session_claims(&next_token, now).is_ok(),
+            "replacement Live key verifies"
+        );
+        // An emptied shared document removes the cross-plane keys too.
+        shared
+            .set_value(
+                LIVE_SHARED_JWKS_KEY,
+                &serde_json::to_string(&JsonWebKeySet::default()).expect("empty jwks json"),
+                60_000,
+            )
+            .await
+            .expect("store empty live jwks");
+        sandbox.merge_live_shared_jwks().await;
+        assert!(sandbox.verify_session_claims(&next_token, now).is_err());
     }
 
     #[tokio::test]

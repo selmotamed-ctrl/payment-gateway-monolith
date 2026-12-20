@@ -3,8 +3,8 @@ id: deploy.firewall
 title: Firewall Policy and Application
 status: implemented
 confidence: high
-last_verified: 2026-12-18
-verified_against: round3-remediation-2026-12-18
+last_verified: 2026-12-19
+verified_against: round4-remediation-2026-12-19
 code:
   - backend-rs/crates/pg-deploy-plan/src/firewall.rs
   - backend-rs/bins/pgctl/src/commands_firewall.rs
@@ -256,3 +256,4 @@ Covered: base ruleset on every host, SSH allowlist restriction and the empty-all
 - 2026-12-03: an admin portal with `services.edges.admin.expose_public` opens `nginx_port` (and 80 for the redirect/ACME listener) to any source and reports a warning; otherwise it stays restricted to the LAN allowlist.
 
 - 2026-12-17 — Firewall planner handles mandatory Sandbox core (including a separate host without the core role), scopes the Fake Rails tester portal to configured Fake Rails CIDRs and `/control` to remote core-plane hosts.
+- 2026-12-19 (round-4 remediation): a loopback SSH target with a non-22 forwarded management port (QEMU socket lab) also allows guest port 22 from the configured SSH management allowlist, so the in-guest sshd remains reachable after the firewall stage.

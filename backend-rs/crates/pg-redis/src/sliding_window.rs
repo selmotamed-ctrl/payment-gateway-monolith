@@ -57,6 +57,8 @@ pub struct SlidingWindowDecision {
 
 /// Upper bound on in-memory fallback buckets so a Redis outage cannot exhaust process memory.
 const MAX_MEMORY_BUCKETS: usize = 16_384;
+/// Upper bound on one Redis sliding-window command before the caller degrades to its local window.
+const REDIS_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(800);
 
 static SLIDING_WINDOW_SCRIPT: OnceLock<redis::Script> = OnceLock::new();
 
@@ -88,13 +90,20 @@ impl MemorySlidingWindow {
         if !guard.contains_key(key) && guard.len() >= MAX_MEMORY_BUCKETS {
             guard.retain(|_, bucket| bucket.expires_at_ms > now_ms);
             if guard.len() >= MAX_MEMORY_BUCKETS {
-                if let Some(evict_key) = guard
-                    .iter()
-                    .min_by_key(|(_, bucket)| bucket.expires_at_ms)
-                    .map(|(bucket_key, _)| bucket_key.clone())
-                {
-                    guard.remove(&evict_key);
-                }
+                // Never evict a still-active quota bucket: key flooding could otherwise reset
+                // another caller's counter. New keys fail closed until expired buckets free room.
+                let retry_after_ms = guard
+                    .values()
+                    .map(|bucket| bucket.expires_at_ms.saturating_sub(now_ms).max(1))
+                    .min()
+                    .unwrap_or_else(|| window_ms.max(1))
+                    as u64;
+                return SlidingWindowDecision {
+                    allowed: false,
+                    remaining: 0,
+                    retry_after_ms: retry_after_ms.max(1),
+                    used_fallback: true,
+                };
             }
         }
         let entry = guard.entry(key.to_owned()).or_default();
@@ -155,8 +164,11 @@ impl GlobalRateLimiter {
     pub async fn check(&self, key: &str, window_ms: i64, limit: u64) -> SlidingWindowDecision {
         let now_ms = Utc::now().timestamp_millis();
         if let Some(conn) = &self.redis {
-            if let Ok(decision) =
-                eval_redis_sliding_window(conn.clone(), key, now_ms, window_ms, limit).await
+            if let Ok(Ok(decision)) = tokio::time::timeout(
+                REDIS_COMMAND_TIMEOUT,
+                eval_redis_sliding_window(conn.clone(), key, now_ms, window_ms, limit),
+            )
+            .await
             {
                 return decision;
             }
@@ -232,13 +244,26 @@ mod tests {
         assert!(guard.contains_key("ratelimit:fresh"));
         drop(guard);
 
-        // Even with non-expired buckets, the map never exceeds MAX_MEMORY_BUCKETS.
+        // Even with non-expired buckets, the map never exceeds MAX_MEMORY_BUCKETS and a flood of
+        // new keys cannot evict an active caller's quota counter.
         for i in 0..(MAX_MEMORY_BUCKETS + 32) {
             let key = format!("ratelimit:active:{i}");
-            let decision = win.check_at(&key, 2_100, 60_000, 5);
-            assert!(decision.allowed);
+            let decision = win.check_at(&key, 2_100 + i as i64, 60_000, 5);
+            if i < MAX_MEMORY_BUCKETS {
+                assert!(decision.allowed, "key {i} should fit before the cap");
+            } else {
+                assert!(!decision.allowed, "new key over the cap must fail closed");
+            }
         }
         let guard = win.buckets.lock().unwrap_or_else(PoisonError::into_inner);
         assert_eq!(guard.len(), MAX_MEMORY_BUCKETS);
+        // The `fresh` bucket expired before the flood finished; active buckets are all retained.
+        assert!(!guard.contains_key("ratelimit:fresh"));
+        assert!(guard.contains_key("ratelimit:active:0"));
+        assert!(guard.contains_key(&format!("ratelimit:active:{}", MAX_MEMORY_BUCKETS - 1)));
+        drop(guard);
+        // An existing key at the cap still gets its own exact quota.
+        let existing = win.check_at("ratelimit:active:0", 2_150, 60_000, 5);
+        assert!(existing.allowed);
     }
 }

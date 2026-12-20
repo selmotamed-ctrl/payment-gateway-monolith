@@ -68,11 +68,12 @@ pub const MERCHANT_DOMAIN_EVENT_TYPES: [&str; 9] = [
 ];
 
 /// The outbox topics that describe one `payment_attempts` row.
-pub const ATTEMPT_TOPICS: [&str; 4] = [
+pub const ATTEMPT_TOPICS: [&str; 5] = [
     "attempt.transitioned",
     "payment.authorized",
     "payment.captured",
     "payment.refunded",
+    "payment.reversed",
 ];
 
 /// The outbox topics that describe one `payment_links` row.
@@ -116,6 +117,13 @@ pub fn webhook_event_type_of(topic: &str, payload: &Value) -> Option<&'static st
             let voided = substatus.is_some_and(|value| value.eq_ignore_ascii_case("VOIDED"));
             let reversed =
                 substatus.is_some_and(|value| value.to_ascii_uppercase().contains("REVERS"));
+            // A chargeback transition is reported by the dedicated `payment.reversed` topic, not
+            // as a merchant refund; mapping both would emit a spurious `payment.refunded` event.
+            let chargeback = payload
+                .get("reason")
+                .and_then(Value::as_str)
+                .is_some_and(|value| value.eq_ignore_ascii_case("CHARGEBACK"))
+                || substatus.is_some_and(|value| value.eq_ignore_ascii_case("CHARGEBACK"));
             match payload.get("event").and_then(Value::as_str) {
                 // The creation transition always means "the payer has a payment to complete",
                 // even when the row no longer carries a status.
@@ -127,6 +135,8 @@ pub fn webhook_event_type_of(topic: &str, payload: &Value) -> Option<&'static st
                         Some("payment.voided")
                     } else if reversed {
                         Some("payment.reversed")
+                    } else if chargeback {
+                        None
                     } else {
                         status
                             .and_then(attempt_status_event)
@@ -781,7 +791,7 @@ mod tests {
                 "{topic}"
             );
         }
-        assert_eq!(ATTEMPT_TOPICS.len() + LINK_TOPICS.len(), 7);
+        assert_eq!(ATTEMPT_TOPICS.len() + LINK_TOPICS.len(), 8);
     }
 
     #[test]

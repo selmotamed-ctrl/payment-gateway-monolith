@@ -206,7 +206,8 @@ pub fn proportional_refund_commission(
         .min(refund_amount)
 }
 
-/// `sumGovernanceRefunds`: the refunds of an attempt in the given states.
+/// `sumGovernanceRefunds`: every refund and chargeback of an attempt in the given states. Both
+/// adjustments reduce the refundable captured base and count toward full-refund completion.
 pub async fn sum_governance_refunds(
     connection: &mut PgConnection,
     attempt_id: Uuid,
@@ -214,14 +215,52 @@ pub async fn sum_governance_refunds(
 ) -> Result<Decimal, GovExecError> {
     let states: Vec<String> = states.iter().map(|state| (*state).to_owned()).collect();
     let total: Decimal = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(amount), 0) FROM adjustments
-          WHERE source_attempt_id = $1::uuid AND type = 'REFUND' AND state::text = ANY($2::text[])",
+        "SELECT COALESCE(SUM(a.amount), 0)
+           FROM adjustments a
+           LEFT JOIN disputes d ON d.id = a.dispute_id
+          WHERE COALESCE(a.source_attempt_id, d.attempt_id) = $1::uuid
+            AND a.type IN ('REFUND', 'CHARGEBACK')
+            AND a.state::text = ANY($2::text[])
+            AND (a.type = 'REFUND'
+                 OR a.dispute_id IS NULL OR d.status IS NULL
+                 OR d.status::text NOT IN ('WON', 'WITHDRAWN'))",
     )
     .bind(attempt_id)
     .bind(&states)
     .fetch_one(&mut *connection)
     .await?;
     Ok(total)
+}
+
+/// Commission already reversed by prior non-rejected, non-WON refunds/chargebacks of an attempt.
+async fn prior_commission_reversed(
+    connection: &mut PgConnection,
+    attempt_id: Uuid,
+    exclude_adjustment_id: Option<Uuid>,
+    total_commission: Decimal,
+    refundable_base: Decimal,
+) -> Result<Decimal, GovExecError> {
+    let rows: Vec<(Decimal,)> = sqlx::query_as(
+        "SELECT a.amount
+           FROM adjustments a
+           LEFT JOIN disputes d ON d.id = a.dispute_id
+          WHERE COALESCE(a.source_attempt_id, d.attempt_id) = $1::uuid
+            AND a.type IN ('REFUND', 'CHARGEBACK')
+            AND a.state IN ('PENDING_REVIEW', 'APPROVED', 'EXECUTING', 'EXECUTED')
+            AND a.reverse_commission = TRUE
+            AND ($2::uuid IS NULL OR a.id <> $2::uuid)
+            AND (a.type = 'REFUND'
+                 OR a.dispute_id IS NULL OR d.status IS NULL
+                 OR d.status::text NOT IN ('WON', 'WITHDRAWN'))",
+    )
+    .bind(attempt_id)
+    .bind(exclude_adjustment_id)
+    .fetch_all(&mut *connection)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|(amount,)| proportional_refund_commission(total_commission, *amount, refundable_base))
+        .sum())
 }
 
 /// `assertFinanceChecker`: a chargeback may only be authorised by an active FINANCE user.
@@ -343,6 +382,13 @@ async fn execute_adjustment(
         "ADJUSTMENT_NOT_FOUND",
         "The adjustment does not exist",
     )?;
+    // Serialize concurrent executions/finalizations of one adjustment and the attempt it
+    // charges or refunds. The adjustment lock is taken before loading state; the attempt lock
+    // is taken before loading the attempt so cap and commission reads see a stable row.
+    sqlx::query("SELECT id FROM adjustments WHERE id = $1::uuid FOR UPDATE")
+        .bind(adjustment_id)
+        .fetch_optional(&mut *connection)
+        .await?;
     let Some(adjustment) = load_adjustment(connection, adjustment_id).await? else {
         return Err(GovExecError::not_found(
             "ADJUSTMENT_NOT_FOUND",
@@ -383,6 +429,24 @@ async fn execute_adjustment(
         ));
     }
     let merchant_id = resolve_adjustment_merchant_id(connection, &adjustment).await?;
+    let target_attempt_id: Option<Uuid> = match adjustment.source_attempt_id {
+        Some(attempt_id) => Some(attempt_id),
+        None => match adjustment.dispute_id {
+            Some(dispute_id) => {
+                sqlx::query_scalar("SELECT attempt_id FROM disputes WHERE id = $1::uuid")
+                    .bind(dispute_id)
+                    .fetch_optional(&mut *connection)
+                    .await?
+            }
+            None => None,
+        },
+    };
+    if let Some(attempt_id) = target_attempt_id {
+        sqlx::query("SELECT id FROM payment_attempts WHERE id = $1::uuid FOR UPDATE")
+            .bind(attempt_id)
+            .fetch_optional(&mut *connection)
+            .await?;
+    }
     let source_attempt = match adjustment.source_attempt_id {
         Some(attempt_id) => load_attempt(connection, attempt_id).await?,
         None => None,
@@ -406,13 +470,97 @@ async fn execute_adjustment(
         None
     };
     let effective_attempt = source_attempt.as_ref().or(dispute_attempt.as_ref());
-    let commission = if adjustment.type_name == "CHARGEBACK" || adjustment.reverse_commission {
+    let refundable_base = effective_attempt
+        .map(|attempt| {
+            attempt
+                .settled_amount
+                .unwrap_or(attempt.total_charged_amount)
+                .max(Decimal::ZERO)
+        })
+        .unwrap_or(Decimal::ZERO);
+    let mut commission = if adjustment.reverse_commission {
         effective_attempt
-            .map(|attempt| attempt.platform_commission_amount.min(amount))
+            .map(|attempt| {
+                proportional_refund_commission(
+                    attempt.platform_commission_amount,
+                    amount,
+                    refundable_base,
+                )
+            })
             .unwrap_or_default()
     } else {
         Decimal::ZERO
     };
+    if adjustment.type_name == "CHARGEBACK" {
+        if let Some(attempt) = effective_attempt {
+            let early_dispute_status: Option<String> = match adjustment.dispute_id {
+                Some(dispute_id) => {
+                    sqlx::query_scalar("SELECT status::text FROM disputes WHERE id = $1::uuid")
+                        .bind(dispute_id)
+                        .fetch_optional(&mut *connection)
+                        .await?
+                }
+                None => None,
+            };
+            let chargeback_won = input
+                .outcome
+                .map(|value| value.trim().eq_ignore_ascii_case("WON"))
+                .unwrap_or(false)
+                || early_dispute_status
+                    .as_deref()
+                    .is_some_and(|status| matches!(status, "WON" | "WITHDRAWN"));
+            let prior_rows: Vec<(Decimal,)> = sqlx::query_as(
+                "SELECT a.amount
+                   FROM adjustments a
+                   LEFT JOIN disputes d ON d.id = a.dispute_id
+                  WHERE COALESCE(a.source_attempt_id, d.attempt_id) = $1::uuid
+                    AND a.id <> $2::uuid
+                    AND a.type IN ('REFUND', 'CHARGEBACK')
+                    AND a.state IN ('PENDING_REVIEW', 'APPROVED', 'EXECUTING', 'EXECUTED')
+                    AND (a.type = 'REFUND'
+                         OR a.dispute_id IS NULL OR d.status IS NULL
+                         OR d.status::text NOT IN ('WON', 'WITHDRAWN'))
+                  ORDER BY a.created_at ASC, a.id ASC",
+            )
+            .bind(attempt.id)
+            .bind(adjustment.id)
+            .fetch_all(&mut *connection)
+            .await?;
+            let prior_recovered: Decimal = prior_rows.iter().map(|(prior,)| *prior).sum();
+            if !chargeback_won
+                && refundable_base > Decimal::ZERO
+                && prior_recovered + amount > refundable_base
+            {
+                return Err(GovExecError::new(
+                    409,
+                    "ADJUSTMENT_EXCEEDS_REFUNDABLE_AMOUNT",
+                    format!(
+                        "The chargeback of {} exceeds the remaining unrefunded amount of {}",
+                        money_fixed_4(amount),
+                        money_fixed_4((refundable_base - prior_recovered).max(Decimal::ZERO))
+                    ),
+                ));
+            }
+            if adjustment.reverse_commission {
+                let prior_commission = prior_commission_reversed(
+                    &mut *connection,
+                    attempt.id,
+                    Some(adjustment.id),
+                    attempt.platform_commission_amount,
+                    refundable_base,
+                )
+                .await?;
+                let remaining_commission =
+                    (attempt.platform_commission_amount - prior_commission).max(Decimal::ZERO);
+                commission = proportional_refund_commission(
+                    attempt.platform_commission_amount,
+                    amount,
+                    refundable_base,
+                )
+                .min(remaining_commission);
+            }
+        }
+    }
     let merchant_amount = amount - commission;
     if merchant_amount < Decimal::ZERO {
         return Err(GovExecError::conflict(
@@ -707,15 +855,78 @@ async fn execute_adjustment(
     let context = post_context(merchant_id, &currency, wallet_override);
     let posted = post_template(connection, &template, context).await?;
 
-    sqlx::query(
+    let transitioned = sqlx::query(
         "UPDATE adjustments SET state = 'EXECUTED', journal_entry_id = $2::uuid, updated_at = $3
-          WHERE id = $1::uuid",
+          WHERE id = $1::uuid AND state = $4::\"AdjustmentState\"",
     )
     .bind(adjustment.id)
     .bind(posted.entry.id)
     .bind(input.now.naive_utc())
+    .bind(&adjustment.state)
     .execute(&mut *connection)
     .await?;
+    if transitioned.rows_affected() != 1 {
+        return Err(GovExecError::conflict(
+            "ADJUSTMENT_STATE_CHANGED",
+            "The adjustment changed state concurrently",
+        ));
+    }
+
+    // A lost chargeback approved through the governance path must advance the attempt out of
+    // DISPUTED and emit the same lifecycle/reversal events as the Sandbox chargeback path.
+    if adjustment.type_name == "CHARGEBACK" && dispute_outcome == Some("LOST") {
+        if let (Some(attempt), Some(dispute_id)) = (effective_attempt, adjustment.dispute_id) {
+            let base = attempt
+                .settled_amount
+                .unwrap_or(attempt.total_charged_amount)
+                .max(Decimal::ZERO);
+            let recovered = sum_governance_refunds(connection, attempt.id, &["EXECUTED"]).await?;
+            let next_status = if base > Decimal::ZERO && recovered >= base {
+                "REFUNDED"
+            } else {
+                "PARTIALLY_REFUNDED"
+            };
+            sqlx::query(
+                "UPDATE payment_attempts
+                    SET status = $2::\"AttemptStatus\",
+                        terminal_at = CASE WHEN $2 = 'REFUNDED' THEN COALESCE(terminal_at, $3)
+                                           ELSE terminal_at END,
+                        next_check_at = CASE WHEN $2 = 'REFUNDED' THEN NULL ELSE next_check_at END,
+                        updated_at = $3
+                  WHERE id = $1::uuid",
+            )
+            .bind(attempt.id)
+            .bind(next_status)
+            .bind(input.now.naive_utc())
+            .execute(&mut *connection)
+            .await?;
+            enqueue_attempt_terminal_outbox(
+                connection,
+                attempt,
+                next_status,
+                "CHARGEBACK",
+                input.now,
+            )
+            .await?;
+            enqueue_outbox(
+                connection,
+                "payment.reversed",
+                "DISPUTE",
+                &dispute_id.to_string(),
+                Some(attempt.merchant_id),
+                json!({
+                    "attemptId": attempt.id.to_string(),
+                    "disputeId": dispute_id.to_string(),
+                    "merchantId": attempt.merchant_id.to_string(),
+                    "amount": money_fixed_4(amount),
+                    "currency": attempt.currency,
+                    "occurredAt": crate::support::iso_millis(input.now),
+                    "dedupeKey": format!("payment.reversed:{dispute_id}"),
+                }),
+            )
+            .await?;
+        }
+    }
 
     if let (Some(outcome), Some(dispute_id)) = (dispute_outcome, adjustment.dispute_id) {
         sqlx::query(
@@ -1064,11 +1275,22 @@ pub async fn claim_refund_adjustment(
         == Some("MERCHANT_WALLET")
     {
         let commission = if adjustment.reverse_commission {
+            let prior_commission = prior_commission_reversed(
+                &mut *connection,
+                attempt.id,
+                Some(adjustment.id),
+                attempt.platform_commission_amount,
+                refundable_amount,
+            )
+            .await?;
+            let remaining =
+                (attempt.platform_commission_amount - prior_commission).max(Decimal::ZERO);
             proportional_refund_commission(
                 attempt.platform_commission_amount,
                 amount,
                 refundable_amount,
             )
+            .min(remaining)
         } else {
             Decimal::ZERO
         };
@@ -1208,6 +1430,10 @@ pub(crate) async fn finalize_refund_adjustment_with_approval(
     gateway_ownership_mode: Option<&str>,
     approval_request_id: Option<Uuid>,
 ) -> Result<GovExecResult, GovExecError> {
+    sqlx::query("SELECT id FROM adjustments WHERE id = $1::uuid FOR UPDATE")
+        .bind(claim.adjustment_id)
+        .fetch_optional(&mut *connection)
+        .await?;
     let Some(adjustment) = load_adjustment(connection, claim.adjustment_id).await? else {
         return Err(GovExecError::not_found(
             "ADJUSTMENT_NOT_FOUND",
@@ -1221,6 +1447,10 @@ pub(crate) async fn finalize_refund_adjustment_with_approval(
         return Ok(refund_skipped(&adjustment, "ADJUSTMENT_REJECTED"));
     }
     let amount = adjustment.amount;
+    sqlx::query("SELECT id FROM payment_attempts WHERE id = $1::uuid FOR UPDATE")
+        .bind(claim.attempt.id)
+        .fetch_optional(&mut *connection)
+        .await?;
     let attempt = load_attempt(connection, claim.attempt.id)
         .await?
         .unwrap_or_else(|| claim.attempt.clone());
@@ -1232,7 +1462,17 @@ pub(crate) async fn finalize_refund_adjustment_with_approval(
         .unwrap_or(attempt.total_charged_amount);
     let is_partial_refund = amount < refundable_gross;
     let commission = if adjustment.reverse_commission {
+        let prior_commission = prior_commission_reversed(
+            &mut *connection,
+            attempt.id,
+            Some(adjustment.id),
+            attempt.platform_commission_amount,
+            refundable_gross,
+        )
+        .await?;
+        let remaining = (attempt.platform_commission_amount - prior_commission).max(Decimal::ZERO);
         proportional_refund_commission(attempt.platform_commission_amount, amount, refundable_gross)
+            .min(remaining)
     } else {
         Decimal::ZERO
     };
@@ -1323,31 +1563,51 @@ pub(crate) async fn finalize_refund_adjustment_with_approval(
         }
     };
     let journal_entry_id = posted.as_ref().map(|posted| posted.entry.id);
-    sqlx::query(
+    let transitioned = sqlx::query(
         "UPDATE adjustments SET state = 'EXECUTED', journal_entry_id = $2::uuid, updated_at = $3
-          WHERE id = $1::uuid",
+          WHERE id = $1::uuid AND state = $4::\"AdjustmentState\"",
     )
     .bind(adjustment.id)
     .bind(journal_entry_id)
     .bind(input.now.naive_utc())
+    .bind(&adjustment.state)
     .execute(&mut *connection)
     .await?;
+    if transitioned.rows_affected() != 1 {
+        return Err(GovExecError::conflict(
+            "ADJUSTMENT_STATE_CHANGED",
+            "The adjustment changed state concurrently",
+        ));
+    }
 
-    if attempt.status == "PARTIALLY_REFUNDED" {
+    if matches!(attempt.status.as_str(), "SUCCEEDED" | "PARTIALLY_REFUNDED") {
         let refundable = attempt
             .settled_amount
-            .unwrap_or(attempt.total_charged_amount);
+            .unwrap_or(attempt.total_charged_amount)
+            .max(Decimal::ZERO);
         let executed = sum_governance_refunds(connection, attempt.id, &["EXECUTED"]).await?;
-        if executed >= refundable {
-            sqlx::query(
-                "UPDATE payment_attempts
-                    SET status = 'REFUNDED', terminal_at = $2, next_check_at = NULL, updated_at = $2
-                  WHERE id = $1::uuid",
-            )
-            .bind(attempt.id)
-            .bind(input.now.naive_utc())
-            .execute(&mut *connection)
-            .await?;
+        let next_status = if refundable > Decimal::ZERO && executed >= refundable {
+            "REFUNDED"
+        } else {
+            "PARTIALLY_REFUNDED"
+        };
+        sqlx::query(
+            "UPDATE payment_attempts
+                SET status = $2::\"AttemptStatus\",
+                    terminal_at = CASE WHEN $2 = 'REFUNDED' THEN COALESCE(terminal_at, $3)
+                                       ELSE terminal_at END,
+                    next_check_at = CASE WHEN $2 = 'REFUNDED' THEN NULL ELSE next_check_at END,
+                    updated_at = $3
+              WHERE id = $1::uuid",
+        )
+        .bind(attempt.id)
+        .bind(next_status)
+        .bind(input.now.naive_utc())
+        .execute(&mut *connection)
+        .await?;
+        if next_status != attempt.status.as_str() {
+            enqueue_attempt_terminal_outbox(connection, &attempt, next_status, "REFUND", input.now)
+                .await?;
         }
     }
 
@@ -1440,7 +1700,30 @@ pub async fn reject_adjustment_on(
                     .fetch_optional(&mut *connection)
                     .await?;
                     let amount = adjustment.amount;
-                    let commission = attempt.platform_commission_amount.min(amount);
+                    let refundable_gross = attempt
+                        .settled_amount
+                        .unwrap_or(attempt.total_charged_amount)
+                        .max(Decimal::ZERO);
+                    let commission = if adjustment.reverse_commission {
+                        let prior_commission = prior_commission_reversed(
+                            &mut *connection,
+                            attempt.id,
+                            Some(adjustment.id),
+                            attempt.platform_commission_amount,
+                            refundable_gross,
+                        )
+                        .await?;
+                        let remaining = (attempt.platform_commission_amount - prior_commission)
+                            .max(Decimal::ZERO);
+                        proportional_refund_commission(
+                            attempt.platform_commission_amount,
+                            amount,
+                            refundable_gross,
+                        )
+                        .min(remaining)
+                    } else {
+                        Decimal::ZERO
+                    };
                     let merchant_amount = amount - commission;
                     let currency = attempt.currency().to_owned();
                     let mut template = build_ledger_template(

@@ -261,7 +261,14 @@ impl StubFakeRails {
                             .to_owned();
                         let n = issued.fetch_add(1, Ordering::SeqCst) + 1;
                         let key_id = format!("frk_stub_{provider}_{n}");
-                        let secret = format!("frs_stub_secret_{provider}_{n}");
+                        // Real Fake Rails derives a lowercase-hex HMAC secret for REQUEST_SIGNATURE
+                        // credentials; mirror that shape so the manifest's HEX secret encoding is
+                        // exercised by Moamalat's credential verification check.
+                        let secret = if provider == "moamalat" {
+                            format!("{n:064x}")
+                        } else {
+                            format!("frs_stub_secret_{provider}_{n}")
+                        };
                         let webhook_secret = format!("frs_wh_stub_{provider}_{n}");
                         let mut body = json!({
                             "credential": {

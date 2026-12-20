@@ -33,9 +33,12 @@ use crate::storage::model::{
     ProvisionFinding, ProvisionHost, ProvisionMode, ProvisionPlan, ProvisionStep, ProvisionTarget,
     RestartPolicy, ScriptSpec, StepApply, StepKind, VerifyExpect, PROVISION_PLAN_SCHEMA,
 };
+use crate::storage::postgres::{
+    disable_main_cluster_script, pgdg_repository_script, postgres_common_packages,
+};
 use crate::storage::render::shell_quote;
 use crate::storage::sha256_hex;
-use crate::storage::steps::{file_step, probe_step, script_step, verify_step};
+use crate::storage::steps::{file_step, packages_step, probe_step, script_step, verify_step};
 use crate::systemd::{credentials_for, render_systemd_unit_with_options, Credential, UnitOptions};
 
 /// JSON schema id of a rendered backup-daemon plan.
@@ -620,6 +623,57 @@ pub fn plan_backup_daemon(config: &PgctlConfig, mode: ProvisionMode) -> BackupDa
                 "id -u {} >/dev/null 2>&1 && echo present || echo absent",
                 shell_quote(user)
             ),
+        ),
+        // The backup daemon shells out to the PostgreSQL 18 tools on its own host: continuous
+        // WAL streaming (`pg_receivewal`), physical/logical backups (`pg_basebackup`, `psql`,
+        // `pg_dump`, `pg_restore`, `pg_verifybackup`) and the scratch restore drill (`initdb`,
+        // `pg_ctl`, `pg_controldata`). Install the pinned PGDG server/client packages, but
+        // disable the implicit `main` cluster so the backup host never runs a stray database.
+        script_step(
+            "pgdg-repository",
+            "configure the PGDG apt repository for PostgreSQL 18 tools",
+            StepKind::Repository,
+            true,
+            pgdg_repository_script(),
+            RestartPolicy::None,
+            Vec::new(),
+        ),
+        {
+            let (debian, arch) = postgres_common_packages();
+            packages_step(
+                "install-postgresql-common",
+                "install postgresql-common so the implicit main cluster can be disabled",
+                debian,
+                arch,
+            )
+        },
+        script_step(
+            "disable-main-cluster",
+            "disable Debian's automatic main cluster on the backup host",
+            StepKind::Cluster,
+            true,
+            disable_main_cluster_script(),
+            RestartPolicy::None,
+            Vec::new(),
+        ),
+        packages_step(
+            "install-postgresql-tools",
+            "install PostgreSQL 18 server/client binaries for backup, WAL streaming and restore drills",
+            &["postgresql-18", "postgresql-client-18"],
+            &["postgresql"],
+        ),
+        verify_step(
+            "verify-postgresql-tools",
+            "PostgreSQL 18 backup/restore tools are installed",
+            "test -x /usr/lib/postgresql/18/bin/psql \
+             && test -x /usr/lib/postgresql/18/bin/pg_basebackup \
+             && test -x /usr/lib/postgresql/18/bin/pg_receivewal \
+             && test -x /usr/lib/postgresql/18/bin/pg_dump \
+             && test -x /usr/lib/postgresql/18/bin/pg_restore \
+             && test -x /usr/lib/postgresql/18/bin/initdb \
+             && test -x /usr/lib/postgresql/18/bin/pg_ctl \
+             && test -x /usr/lib/postgresql/18/bin/pg_controldata",
+            VerifyExpect::ExitZero,
         ),
         script_step(
             "service-account",

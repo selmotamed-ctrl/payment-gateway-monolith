@@ -80,6 +80,9 @@ pub struct Config {
     pub seeder_token: String,
     pub control_token: Option<String>,
     pub trust_proxy: String,
+    /// Only trust the Nginx-forwarded `X-Ssl-Client-Cert` header for mTLS fingerprint auth
+    /// when the peer is a trusted proxy and deployment explicitly enabled this boundary.
+    pub trust_proxy_client_cert: bool,
     pub portal_account_lockout: u32,
     pub allowed_cidrs: String,
     pub webhook_allowed_hosts: String,
@@ -296,6 +299,9 @@ impl Config {
                 .get_non_empty("FAKE_RAILS_TRUST_PROXY")
                 .or_else(|| env.get_non_empty("TRUSTED_PROXY_CIDRS"))
                 .unwrap_or_else(|| "loopback".to_owned()),
+            trust_proxy_client_cert: env
+                .bool("FAKE_RAILS_TRUST_PROXY_CLIENT_CERT", false)
+                .map_err(config_error)?,
             portal_account_lockout: env
                 .u64("FAKE_RAILS_PORTAL_ACCOUNT_LOCKOUT", 5)
                 .map_err(config_error)?
@@ -631,6 +637,7 @@ impl Config {
             seeder_token: "seed-Hv3Tn8Yq1Dz6Mk4Pw9Xc2Lb7Rg5Fj0Ua".to_owned(),
             control_token: None,
             trust_proxy: "loopback".to_owned(),
+            trust_proxy_client_cert: false,
             portal_account_lockout: 5,
             allowed_cidrs: "127.0.0.1/32,10.0.0.0/8,192.168.0.0/16".to_owned(),
             webhook_allowed_hosts: "receiver.lab.internal, hook.lab.internal:9443".to_owned(),

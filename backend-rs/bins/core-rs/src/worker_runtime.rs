@@ -1550,6 +1550,7 @@ async fn start_inner(
             "payment.authorized",
             "payment.captured",
             "payment.refunded",
+            "payment.reversed",
             "link.expired",
             "link.created",
             "link.cancelled",

@@ -370,6 +370,9 @@ pub struct Failures {
     window: Duration,
     max_keys: usize,
     entries: DashMap<String, Mutex<FailureWindow>>,
+    /// When the bounded map is full of unexpired buckets, fail closed for new keys until the
+    /// shortest active window can expire instead of silently dropping recorded failures.
+    overflow_until: Mutex<Option<Instant>>,
     shared: Option<(String, pg_redis::DistributedFixedWindow)>,
 }
 
@@ -385,6 +388,7 @@ impl Failures {
             window,
             max_keys: 20_000,
             entries: DashMap::new(),
+            overflow_until: Mutex::new(None),
             shared: None,
         }
     }
@@ -400,33 +404,47 @@ impl Failures {
     }
 
     pub async fn peek_shared(&self, key: &str, limit: u64) -> Decision {
+        // Always inspect the local mirror as well. Failures are mirrored into both stores so a
+        // Redis transition (peek in Redis, record locally, or vice versa) can only be stricter,
+        // never lose an observed failure.
+        let local = self.peek(key, limit);
         if let Some((namespace, distributed)) = &self.shared {
             if let Some(decision) = distributed.peek(&format!("{namespace}:{key}"), limit).await {
+                let allowed = decision.allowed && local.allowed;
+                let retry_after_seconds = if allowed {
+                    0
+                } else {
+                    decision
+                        .retry_after_seconds
+                        .max(local.retry_after_seconds)
+                        .max(1)
+                };
                 return Decision {
-                    allowed: decision.allowed,
+                    allowed,
                     limit,
-                    remaining: decision.remaining,
-                    retry_after_seconds: decision.retry_after_seconds.max(1),
+                    remaining: if allowed {
+                        decision.remaining.min(local.remaining)
+                    } else {
+                        0
+                    },
+                    retry_after_seconds,
                 };
             }
         }
-        self.peek(key, limit)
+        local
     }
 
     pub async fn record_failure_shared(&self, key: &str) {
+        // Mirror first so a Redis failure never drops the failure from this process's view.
+        self.record_failure(key);
         if let Some((namespace, distributed)) = &self.shared {
             let window_ms = u64::try_from(self.window.as_millis())
                 .unwrap_or(u64::MAX)
                 .max(1);
-            if distributed
+            let _ = distributed
                 .hit(&format!("{namespace}:{key}"), window_ms, u64::MAX)
-                .await
-                .is_some()
-            {
-                return;
-            }
+                .await;
         }
-        self.record_failure(key);
     }
 
     /// The window in whole seconds (only used to describe the limiter; the TS account limiters
@@ -440,6 +458,15 @@ impl Failures {
     pub fn peek(&self, key: &str, limit: u64) -> Decision {
         let now = Instant::now();
         let Some(entry) = self.entries.get(key) else {
+            if let Some(until) = *self.overflow_until.lock() {
+                if until > now {
+                    let wait = until.saturating_duration_since(now);
+                    return Decision::denied(
+                        limit,
+                        wait.as_secs() + u64::from(wait.subsec_nanos() > 0),
+                    );
+                }
+            }
             return Decision::allowed(limit, limit);
         };
         let window = entry.lock();
@@ -460,6 +487,7 @@ impl Failures {
             self.entries
                 .retain(|_, window| window.lock().reset_at > now);
             if self.entries.len() >= self.max_keys {
+                *self.overflow_until.lock() = Some(now + self.window);
                 return;
             }
         }
@@ -581,6 +609,36 @@ mod tests {
         assert!(denied.retry_after_seconds >= 1);
         std::thread::sleep(Duration::from_millis(40));
         assert!(limiter.check("u").allowed);
+    }
+
+    #[tokio::test]
+    async fn shared_failure_fallback_mirrors_every_recorded_failure_locally() {
+        let distributed =
+            pg_redis::DistributedFixedWindow::new(Some("redis://127.0.0.1:1".to_owned()), None);
+        let limiter =
+            Failures::new(Duration::from_secs(60)).with_distributed(distributed, "test:failures");
+        for _ in 0..3 {
+            limiter.record_failure_shared("acct").await;
+        }
+        // Even though Redis is unavailable, the local mirror observes every failure.
+        assert!(!limiter.peek_shared("acct", 3).await.allowed);
+        assert!(!limiter.peek("acct", 3).allowed);
+    }
+
+    #[tokio::test]
+    async fn fixed_and_sliding_shared_limiters_degrade_to_their_local_budget() {
+        let distributed =
+            pg_redis::DistributedFixedWindow::new(Some("redis://127.0.0.1:1".to_owned()), None);
+        let fixed = Fixed::new(2, Duration::from_millis(60))
+            .with_distributed(distributed.clone(), "test:fixed");
+        assert!(fixed.check_async("k").await.allowed);
+        assert!(fixed.check_async("k").await.allowed);
+        assert!(!fixed.check_async("k").await.allowed);
+        let sliding = Sliding::new(2, Duration::from_millis(60))
+            .with_distributed(distributed, "test:sliding");
+        assert!(sliding.check_async("k").await.allowed);
+        assert!(sliding.check_async("k").await.allowed);
+        assert!(!sliding.check_async("k").await.allowed);
     }
 
     #[test]

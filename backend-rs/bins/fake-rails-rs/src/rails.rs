@@ -1938,7 +1938,8 @@ fn broadcast_rail_event(
     event_id: Option<String>,
     duration_ms: i64,
 ) {
-    context.state.hub.broadcast(
+    context.state.hub.broadcast_in_plane(
+        &context.transaction.execution_plane,
         "rail.request",
         json!({
             "eventId": event_id,
@@ -2220,16 +2221,74 @@ async fn commit_rail_outcome(
     );
 
     if let Some(store) = &context.state.tx_store {
-        if !patch.is_empty() {
-            store.apply_patch(
-                &context.transaction.gateway_code,
-                &context.transaction.execution_plane,
-                &context.transaction.our_reference,
-                &patch,
-            )?;
-        }
-        store.apply_account_outcome(&today, &context.transaction.id, &outcome_status);
-        if !prepared_deliveries.is_empty() {
+        let mut refund_guard = if context.refund_scope.is_some() {
+            Some(store.lock_refund_mutation()?)
+        } else {
+            None
+        };
+        let replayed = match (context.refund_scope.as_ref(), refund_guard.as_mut()) {
+            (Some(scope), Some(guard)) => crate::tx_store::replay_refund_in(
+                guard,
+                &scope.execution_plane,
+                &scope.gateway_code,
+                &scope.transaction_id,
+                &scope.request,
+            )?,
+            _ => None,
+        };
+        let replay_detected = replayed.is_some();
+        let response = if let Some(stored) = replayed {
+            stored_refund_response(stored)?
+        } else {
+            if let (Some(scope), Some(guard)) =
+                (context.refund_scope.as_ref(), refund_guard.as_mut())
+            {
+                crate::tx_store::ensure_refund_capacity(guard, scope)?;
+            }
+            if !patch.is_empty() {
+                store.apply_patch_checked(
+                    &context.transaction.gateway_code,
+                    &context.transaction.execution_plane,
+                    &context.transaction.our_reference,
+                    Some(expected_status),
+                    context.pre_settled_amount_lyd.as_deref(),
+                    &patch,
+                )?;
+            }
+            match &effect {
+                AccountEffect::Capture { .. } => {
+                    store.apply_account_outcome(&today, &context.transaction.id, "PAID")
+                }
+                AccountEffect::Release => {
+                    store.apply_account_outcome(&today, &context.transaction.id, "FAILED")
+                }
+                AccountEffect::Refund { amount } => {
+                    store.apply_account_refund(&context.transaction.id, amount)
+                }
+                AccountEffect::None => {}
+            }
+            if let (Some(scope), Some(guard)) =
+                (context.refund_scope.as_ref(), refund_guard.as_mut())
+            {
+                if response.status == 200 {
+                    if let Some(provider_ref) = response
+                        .body
+                        .get("provider_refund_ref")
+                        .and_then(Value::as_str)
+                    {
+                        let stored = StoredRefund {
+                            request_hash: scope.request.request_hash.clone(),
+                            response_status: i64::from(response.status),
+                            response_json: response.body_text(),
+                            provider_refund_ref: provider_ref.to_owned(),
+                        };
+                        crate::tx_store::persist_refund_in(guard, scope, stored)?;
+                    }
+                }
+            }
+            response
+        };
+        if !replay_detected && !prepared_deliveries.is_empty() {
             context
                 .state
                 .webhooks
@@ -2270,6 +2329,9 @@ async fn commit_rail_outcome(
         .state
         .db
         .transaction_async(move |connection| {
+            if refund_scope.is_some() {
+                crate::refunds::lock_transaction_for_refund(connection, &tx_id)?;
+            }
             if let Some(scope) = &refund_scope {
                 if let Some(stored) = scope.replay(connection)? {
                     return Ok((Some(stored), None, Vec::new()));
@@ -2523,7 +2585,7 @@ fn account_effect_for_transition(
                 settled: Some(settled),
             }
         }
-        "REFUNDED" | "PARTIALLY_REFUNDED" | "CHARGEBACK_REVERSED" => {
+        "REFUNDED" | "PARTIALLY_REFUNDED" | "CHARGEBACK_REVERSED" | "REVERSED" => {
             let old_remaining = previous_settled
                 .map(str::to_owned)
                 .or_else(|| transaction.settled_amount_lyd.clone())
@@ -2532,7 +2594,10 @@ fn account_effect_for_transition(
                 .and_then(Value::as_str)
                 .map(str::to_owned)
                 .unwrap_or_else(|| {
-                    if matches!(status.as_str(), "REFUNDED" | "CHARGEBACK_REVERSED") {
+                    if matches!(
+                        status.as_str(),
+                        "REFUNDED" | "CHARGEBACK_REVERSED" | "REVERSED"
+                    ) {
                         "0.0000".to_owned()
                     } else {
                         old_remaining.clone()
@@ -2542,7 +2607,10 @@ fn account_effect_for_transition(
             let new_micros = micros(&new_remaining);
             let amount = if new_micros < old_micros {
                 old_micros - new_micros
-            } else if matches!(status.as_str(), "REFUNDED" | "CHARGEBACK_REVERSED") {
+            } else if matches!(
+                status.as_str(),
+                "REFUNDED" | "CHARGEBACK_REVERSED" | "REVERSED"
+            ) {
                 old_micros
             } else {
                 0
@@ -2764,6 +2832,9 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
         &execution_plane,
         &auth_ctx,
     )?;
+    let provider_merchant_scope = authenticated_provider
+        .as_ref()
+        .and_then(|provider| provider.merchant_id.clone());
     // Endpoints that do not operate on a single transaction (ledger export, statements) are
     // served directly; they must not fabricate transaction rows.
     match route.handler {
@@ -2778,26 +2849,32 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
             return pre_initiate_response(descriptor, contract, request, &execution_plane, &params)
         }
         Handler::Statement => {
-            return statement_direct(state, request, descriptor.gateway_code, &execution_plane)
-                .await
+            return statement_direct(
+                state,
+                request,
+                descriptor.gateway_code,
+                &execution_plane,
+                provider_merchant_scope.as_deref(),
+            )
+            .await
         }
         Handler::LedgerExport => {
-            return ledger_export_direct(state, request, descriptor.gateway_code, &execution_plane)
-                .await
+            return ledger_export_direct(
+                state,
+                request,
+                descriptor.gateway_code,
+                &execution_plane,
+                provider_merchant_scope.as_deref(),
+            )
+            .await
         }
         _ => {}
     }
-    let scenario = if let Some(cached) = crate::chaos::peek_scenario_cached_in_plane(
-        &state.db,
-        descriptor.rail_code,
-        &execution_plane,
-    ) {
-        cached
-    } else {
+    let scenario = {
         let db = state.db.clone();
         let rail_code = descriptor.rail_code.to_owned();
         let plane_for_scenario = execution_plane.clone();
-        tokio::task::spawn_blocking(move || {
+        ntex::rt::spawn_blocking(move || {
             get_scenario_cached_in_plane(&db, &rail_code, &plane_for_scenario)
         })
         .await
@@ -2872,7 +2949,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                 let db = state.db.clone();
                 let merchant_id = merchant_id.to_owned();
                 let plane_for_presets = execution_plane.clone();
-                tokio::task::spawn_blocking(move || {
+                ntex::rt::spawn_blocking(move || {
                     ensure_merchant_presets_in_plane(&db, &merchant_id, &plane_for_presets)
                 })
                 .await
@@ -2944,21 +3021,35 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                 ),
             )
         })?;
+        enforce_provider_merchant_scope(&tx, provider_merchant_scope.as_deref())?;
         // Durable refund replay is checked before lifecycle validation so a retry after a full
         // refund reaches the stored success response even though the transaction is terminal.
-        if matches!(route_handler, Handler::Refund) && state.tx_store.is_none() {
+        if matches!(route_handler, Handler::Refund) {
             let identity = refund_request_identity(request)?;
-            let stored = state.db.with(|connection| {
-                crate::refunds::replay_or_conflict_conn(
-                    connection,
+            if let Some(store) = &state.tx_store {
+                let mut guard = store.lock_refund_mutation()?;
+                if let Some(stored) = crate::tx_store::replay_refund_in(
+                    &mut guard,
                     &tx.execution_plane,
                     descriptor.gateway_code,
                     &tx.id,
                     &identity,
-                )
-            })?;
-            if let Some(stored) = stored {
-                return stored_refund_response(stored);
+                )? {
+                    return stored_refund_response(stored);
+                }
+            } else {
+                let stored = state.db.with(|connection| {
+                    crate::refunds::replay_or_conflict_conn(
+                        connection,
+                        &tx.execution_plane,
+                        descriptor.gateway_code,
+                        &tx.id,
+                        &identity,
+                    )
+                })?;
+                if let Some(stored) = stored {
+                    return stored_refund_response(stored);
+                }
             }
         }
         if let Some(operation) = handler_operation(route_handler) {
@@ -3110,25 +3201,94 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                         .unwrap_or_default()
                         .to_ascii_uppercase();
                     if let Some(store) = &state.tx_store {
-                        if !patch.is_empty() {
-                            store.apply_patch(
-                                &context.transaction.gateway_code,
-                                &context.transaction.execution_plane,
-                                &context.transaction.our_reference,
+                        let mut refund_guard = if context.refund_scope.is_some() {
+                            Some(store.lock_refund_mutation()?)
+                        } else {
+                            None
+                        };
+                        let replayed = match (context.refund_scope.as_ref(), refund_guard.as_mut())
+                        {
+                            (Some(scope), Some(guard)) => crate::tx_store::replay_refund_in(
+                                guard,
+                                &scope.execution_plane,
+                                &scope.gateway_code,
+                                &scope.transaction_id,
+                                &scope.request,
+                            )?,
+                            _ => None,
+                        };
+                        let replay_detected = replayed.is_some();
+                        let response = if let Some(stored) = replayed {
+                            stored_refund_response(stored)?
+                        } else {
+                            if let (Some(scope), Some(guard)) =
+                                (context.refund_scope.as_ref(), refund_guard.as_mut())
+                            {
+                                crate::tx_store::ensure_refund_capacity(guard, scope)?;
+                            }
+                            let effect = account_effect_for_transition(
+                                &context.transaction,
+                                context.pre_settled_amount_lyd.as_deref(),
+                                &outcome_status,
                                 &patch,
-                            )?;
-                        }
-                        store.apply_account_outcome(
-                            &today,
-                            &context.transaction.id,
-                            &outcome_status,
-                        );
+                            );
+                            if !patch.is_empty() {
+                                store.apply_patch_checked(
+                                    &context.transaction.gateway_code,
+                                    &context.transaction.execution_plane,
+                                    &context.transaction.our_reference,
+                                    Some(expected_status.as_str()),
+                                    context.pre_settled_amount_lyd.as_deref(),
+                                    &patch,
+                                )?;
+                            }
+                            match &effect {
+                                AccountEffect::Capture { .. } => store.apply_account_outcome(
+                                    &today,
+                                    &context.transaction.id,
+                                    "PAID",
+                                ),
+                                AccountEffect::Release => store.apply_account_outcome(
+                                    &today,
+                                    &context.transaction.id,
+                                    "FAILED",
+                                ),
+                                AccountEffect::Refund { amount } => {
+                                    store.apply_account_refund(&context.transaction.id, amount)
+                                }
+                                AccountEffect::None => {}
+                            }
+                            if let (Some(scope), Some(guard)) =
+                                (context.refund_scope.as_ref(), refund_guard.as_mut())
+                            {
+                                if response.status == 200 {
+                                    if let Some(provider_ref) = response
+                                        .body
+                                        .get("provider_refund_ref")
+                                        .and_then(Value::as_str)
+                                    {
+                                        let stored = StoredRefund {
+                                            request_hash: scope.request.request_hash.clone(),
+                                            response_status: i64::from(response.status),
+                                            response_json: response.body_text(),
+                                            provider_refund_ref: provider_ref.to_owned(),
+                                        };
+                                        crate::tx_store::persist_refund_in(guard, scope, stored)?;
+                                    }
+                                }
+                            }
+                            response
+                        };
                         CoalescedStep::Done {
                             transaction: context.transaction,
                             fault: context.fault,
                             response,
                             event_id: None,
-                            deliveries: prepared_deliveries,
+                            deliveries: if replay_detected {
+                                Vec::new()
+                            } else {
+                                prepared_deliveries
+                            },
                             duration_ms,
                         }
                     } else {
@@ -3163,6 +3323,11 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                         let (replayed, event_id, deliveries) = state
                             .db
                             .transaction_async(move |connection| {
+                                if refund_scope.is_some() {
+                                    crate::refunds::lock_transaction_for_refund(
+                                        connection, &tx_id,
+                                    )?;
+                                }
                                 if let Some(scope) = &refund_scope {
                                     if let Some(stored) = scope.replay(connection)? {
                                         return Ok((Some(stored), None, Vec::new()));
@@ -3259,6 +3424,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                     &currency,
                 )?,
             };
+        enforce_provider_merchant_scope(&tx, provider_merchant_scope.as_deref())?;
         let mut declined_hold = None;
         if is_initiate && tx.account_id.is_none() {
             let identifier =
@@ -3276,6 +3442,8 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                     transaction_id: &tx.id,
                     amount_lyd: &tx.normalized_amount_lyd,
                     merchant_id: merchant_id.as_deref(),
+                    currency: Some(tx.currency.as_str()),
+                    execution_plane: Some(tx.execution_plane.as_str()),
                 },
             )?;
             if !hold.allowed {
@@ -3431,6 +3599,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
         let request_owned = request.clone();
         let scenario_for_tx = scenario.clone();
         let plane_for_tx = execution_plane.clone();
+        let provider_scope_for_tx = provider_merchant_scope.clone();
         state
             .db
             .transaction_async(move |connection| {
@@ -3472,6 +3641,41 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                         created
                     }
                 };
+                enforce_provider_merchant_scope(&tx, provider_scope_for_tx.as_deref())?;
+                if !is_initiate {
+                    // Serialize concurrent mutations for this transaction row across PostgreSQL
+                    // writer connections, then re-read the row at READ COMMITTED after the lock
+                    // so a raced mutation is observed before handler validation and the status CAS.
+                    crate::refunds::lock_transaction_for_refund(connection, &tx.id)?;
+                    if let Some(refreshed) = find_transaction_by_reference_in_plane_conn(
+                        connection,
+                        descriptor.gateway_code,
+                        &reference,
+                        &plane_for_tx,
+                    )? {
+                        tx = refreshed;
+                    }
+                    if matches!(route_handler, Handler::Refund) {
+                        let identity = refund_request_identity(&request_owned)?;
+                        if let Some(stored) = crate::refunds::replay_or_conflict_conn(
+                            connection,
+                            &plane_for_tx,
+                            descriptor.gateway_code,
+                            &tx.id,
+                            &identity,
+                        )? {
+                            let response = stored_refund_response(stored)?;
+                            return Ok(CoalescedStep::Done {
+                                transaction: tx,
+                                fault: None,
+                                response,
+                                event_id: None,
+                                deliveries: Vec::new(),
+                                duration_ms: started_at.elapsed().as_millis() as i64,
+                            });
+                        }
+                    }
+                }
                 let mut declined_hold = None;
                 if is_initiate && tx.account_id.is_none() {
                     let identifier = extract_customer(&request_owned.body)
@@ -3490,6 +3694,8 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                             transaction_id: &tx.id,
                             amount_lyd: &tx.normalized_amount_lyd,
                             merchant_id: merchant_id.as_deref(),
+                            currency: Some(tx.currency.as_str()),
+                            execution_plane: Some(tx.execution_plane.as_str()),
                         },
                     )?;
                     if !hold.allowed {
@@ -4264,6 +4470,32 @@ fn refund_request_identity(request: &RailRequest) -> ApiResult<RefundRequestIden
 }
 
 fn refund(context: &mut RailContext<'_>) -> RailAction {
+    // Durable idempotency identity (canonical adjustment_id / Idempotency-Key value) is
+    // established before any validation so the commit transaction can always replay an already
+    // stored refund response, even when the transaction is now terminal (`NOT_REFUNDABLE`).
+    let request_identity = match refund_request_identity(context.request) {
+        Ok(identity) => identity,
+        Err(error) => {
+            return RailAction {
+                response: RailResponse::json(
+                    error.status,
+                    json!({"code": error.code, "message": error.message}),
+                ),
+                patch: Vec::new(),
+                webhook_event: None,
+            };
+        }
+    };
+    context.refund_scope = Some(RefundScope {
+        transaction_id: context.transaction.id.clone(),
+        execution_plane: context.transaction.execution_plane.clone(),
+        gateway_code: context.descriptor.gateway_code.to_owned(),
+        rail_code: context.descriptor.rail_code.to_owned(),
+        our_reference: context.transaction.our_reference.clone(),
+        provider_reference: context.transaction.provider_reference.clone(),
+        currency: context.transaction.currency.clone(),
+        request: request_identity,
+    });
     let remaining_str = context
         .pre_settled_amount_lyd
         .clone()
@@ -4342,30 +4574,6 @@ fn refund(context: &mut RailContext<'_>) -> RailAction {
     let status = crate::lifecycle::refund_result_status(next_remaining).to_owned();
     let next_remaining_lyd = lyd(next_remaining);
     let refunded_lyd = lyd(requested);
-    // Durable idempotency identity (canonical adjustment_id / Idempotency-Key value).
-    let request_identity = match refund_request_identity(context.request) {
-        Ok(identity) => identity,
-        Err(error) => {
-            return RailAction {
-                response: RailResponse::json(
-                    error.status,
-                    json!({"code": error.code, "message": error.message}),
-                ),
-                patch: Vec::new(),
-                webhook_event: None,
-            };
-        }
-    };
-    context.refund_scope = Some(RefundScope {
-        transaction_id: context.transaction.id.clone(),
-        execution_plane: context.transaction.execution_plane.clone(),
-        gateway_code: context.descriptor.gateway_code.to_owned(),
-        rail_code: context.descriptor.rail_code.to_owned(),
-        our_reference: context.transaction.our_reference.clone(),
-        provider_reference: context.transaction.provider_reference.clone(),
-        currency: context.transaction.currency.clone(),
-        request: request_identity,
-    });
     // Provider references use the random v4 tail; the durable row + unique constraint guarantee
     // uniqueness across retries, restarts and partial-refund slots.
     let random_suffix = uuid::Uuid::new_v4().simple().to_string();
@@ -4815,6 +5023,7 @@ async fn ledger_export_direct(
     request: &RailRequest,
     gateway_code: &str,
     execution_plane: &str,
+    merchant_scope: Option<&str>,
 ) -> ApiResult<RailResponse> {
     let contract = provider_contract(
         resolve_rail(gateway_code)
@@ -4856,12 +5065,17 @@ async fn ledger_export_direct(
     let gateway = gateway_code.to_owned();
     let plane = execution_plane.to_owned();
     let filter_for_query = reference_filter.clone();
-    let (rows, total) = tokio::task::spawn_blocking(move || -> ApiResult<(Vec<Value>, i64)> {
+    let merchant_for_query = merchant_scope.map(str::to_owned);
+    let (rows, total) = ntex::rt::spawn_blocking(move || -> ApiResult<(Vec<Value>, i64)> {
         let mut clauses = vec![
             "gateway_code = ?".to_owned(),
             "execution_plane = ?".to_owned(),
         ];
         let mut params = vec![crate::db::text(gateway.clone()), crate::db::text(plane.clone())];
+        if let Some(merchant) = &merchant_for_query {
+            clauses.push("merchant_id = ?".to_owned());
+            params.push(crate::db::text(merchant.clone()));
+        }
         if let Some(reference) = &filter_for_query {
             clauses.push("(provider_reference LIKE ? OR our_reference LIKE ?)".to_owned());
             let pattern = format!("%{reference}%");
@@ -4934,6 +5148,7 @@ async fn statement_direct(
     request: &RailRequest,
     gateway_code: &str,
     execution_plane: &str,
+    merchant_scope: Option<&str>,
 ) -> ApiResult<RailResponse> {
     let format = request.query.get("format").map(String::as_str);
     let accept = request.header("accept");
@@ -4962,12 +5177,14 @@ async fn statement_direct(
     let options_format = format.map(str::to_owned);
     let options_accept = accept.map(str::to_owned);
     let options_cursor = cursor.map(str::to_owned);
-    let page = tokio::task::spawn_blocking(move || {
+    let options_merchant = merchant_scope.map(str::to_owned);
+    let page = ntex::rt::spawn_blocking(move || {
         crate::statements::gateway_statement_page_in_plane(
             &db,
             &crate::statements::StatementRequestOptions {
                 gateway_code: &gateway_for_query,
                 execution_plane: &plane,
+                merchant_scope: options_merchant.as_deref(),
                 from: options_from.as_deref(),
                 to: options_to.as_deref(),
                 format: options_format.as_deref(),
@@ -5017,6 +5234,26 @@ pub fn route_is_public(gateway_code: &str, method: &str, path: &str) -> bool {
         .or_else(|| match_route(table, &codes, method, path.trim_end_matches('/')))
         .or_else(|| match_generic_route(method, path));
     matches!(route, Some((route, _)) if matches!(route.handler, Handler::Token))
+}
+
+/// A provider credential scoped to one merchant may only operate on that merchant's
+/// transactions. Unscoped platform credentials retain gateway-wide access.
+pub(crate) fn enforce_provider_merchant_scope(
+    transaction: &Transaction,
+    provider_scope: Option<&str>,
+) -> ApiResult<()> {
+    let Some(scope) = provider_scope else {
+        return Ok(());
+    };
+    if transaction.merchant_id.as_deref() != Some(scope) {
+        return Err(ApiError::new(
+            403,
+            "FORBIDDEN_CREDENTIAL",
+            "The provider credential is not valid for this merchant's transaction",
+        )
+        .with_details(json!({"reason": "PROVIDER_CREDENTIAL_SCOPE_DENIED"})));
+    }
+    Ok(())
 }
 
 /// Public entry point used by the HTTP dispatcher.

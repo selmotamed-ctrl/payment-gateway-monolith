@@ -43,6 +43,21 @@ pub struct StoredRefund {
     pub provider_refund_ref: String,
 }
 
+/// Serializes refund mutations of one transaction row across PostgreSQL writer connections.
+/// The row lock is acquired before the durable-refund replay check so the second of two
+/// concurrent identical refunds observes the first committed `fake_refunds` row and replays it
+/// instead of racing the status CAS (`409 INVALID_STATE`) or the unique refund identity index.
+pub fn lock_transaction_for_refund(connection: &Connection, transaction_id: &str) -> ApiResult<()> {
+    if !connection.is_postgres() {
+        return Ok(());
+    }
+    let mut statement =
+        connection.prepare_cached("SELECT id FROM fake_transactions WHERE id = ? FOR UPDATE")?;
+    let mut rows = statement.query(crate::params![text(transaction_id)])?;
+    let _ = rows.next()?;
+    Ok(())
+}
+
 /// Looks up one refund by its durable identity within the caller's transaction/connection.
 pub fn find_refund_conn(
     connection: &Connection,

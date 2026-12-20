@@ -59,6 +59,9 @@ struct Args {
     /// Gateway code to exercise (edfali is the OTP_PULL family).
     #[arg(long, default_value = "edfali")]
     gateway: String,
+    /// Phone number prefix for generated customer numbers (sadad requires `091`, edfali `098`).
+    #[arg(long, default_value = "098")]
+    phone_prefix: String,
     /// Concurrent workers issuing verify -> confirm journeys.
     #[arg(long, default_value_t = 64)]
     concurrency: usize,
@@ -77,6 +80,14 @@ struct Args {
     /// Amount sent to verify/confirm for each journey.
     #[arg(long, default_value = "1.00")]
     amount: String,
+    /// Starting LYD balance expected for each generated account in the invariant check.
+    #[arg(long, default_value = "2500.0000")]
+    initial_balance: String,
+    /// Pre-seed the generated worker accounts in PostgreSQL with `initial_balance` as both the
+    /// available balance and the daily limit before traffic starts. This keeps long soak runs
+    /// within their balance/limit invariants without mutating accounts mid-flight.
+    #[arg(long)]
+    prepare_accounts: bool,
     /// Skip persisting step events when spawning (server-side FAKE_RAILS_SKIP_STEP_EVENTS).
     #[arg(long)]
     skip_step_events: bool,
@@ -524,6 +535,7 @@ async fn run_phase(
     let started = Arc::new(tokio::sync::Notify::new());
     let mut handles = Vec::with_capacity(args.concurrency);
     let gateway = args.gateway.clone();
+    let phone_prefix = args.phone_prefix.clone();
     let amount = args.amount.clone();
     let verify_url = format!("{url}/providers/{gateway}/v1/verify");
     let confirm_url = format!("{url}/providers/{gateway}/v1/confirm");
@@ -541,7 +553,8 @@ async fn run_phase(
         let confirm_url = confirm_url.clone();
         let amount = amount.clone();
         let run_id = run_id.to_owned();
-        let identifier = format!("098{:07}", base + worker as u64);
+        let phone_prefix = phone_prefix.clone();
+        let identifier = format!("{phone_prefix}{:07}", base + worker as u64);
         handles.push(tokio::spawn(async move {
             started.notified().await;
             while !stop.load(Ordering::Relaxed) {
@@ -628,6 +641,65 @@ async fn run_phase(
     phase_started.elapsed()
 }
 
+async fn prepare_accounts(
+    meta: &mut Meta,
+    args: &Args,
+    account_base: &u64,
+    run_id: &str,
+) -> Result<(), String> {
+    let initial = Decimal::from_str_exact(&args.initial_balance)
+        .map_err(|error| format!("invalid --initial-balance: {error}"))?;
+    if initial <= Decimal::ZERO {
+        return Err("--initial-balance must be positive".to_owned());
+    }
+    let now = chrono::Utc::now();
+    let today = now.format("%Y-%m-%d").to_string();
+    let timestamp = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let conn = &mut meta.connection;
+    for worker in 0..args.concurrency {
+        let identifier = format!("{}{:07}", args.phone_prefix, account_base + worker as u64);
+        let id = format!("load-{run_id}-{worker:04}");
+        sqlx::query(
+            "INSERT INTO fake_accounts (
+                id, rail_code, gateway_code, execution_plane, merchant_id, instrument_type,
+                identifier, holder_name, secret_pin, expiry, currency, available_balance_lyd,
+                reserved_balance_lyd, daily_limit_lyd, daily_spent_lyd, daily_spent_date,
+                status, static_otp, preset_fault, notes, created_at, updated_at
+             ) VALUES ($1,$2,$3,'SANDBOX',NULL,'MOBILE_WALLET',$4,$5,'1234','12/28','LYD',$6,
+               0,$6,0,$7,'ACTIVE',NULL,NULL,'Prepared for load/soak harness',$8,$8)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&id)
+        .bind(&args.gateway)
+        .bind(&args.gateway)
+        .bind(&identifier)
+        .bind(format!("Load Account {identifier}"))
+        .bind(initial)
+        .bind(&today)
+        .bind(&timestamp)
+        .execute(&mut *conn)
+        .await
+        .map_err(|error| format!("prepare account {identifier}: {error}"))?;
+        sqlx::query(
+            "UPDATE fake_accounts
+                SET available_balance_lyd = $1, reserved_balance_lyd = 0, daily_limit_lyd = $1,
+                    daily_spent_lyd = 0, daily_spent_date = $2, status = 'ACTIVE',
+                    updated_at = $3
+              WHERE rail_code = $4 AND execution_plane = 'SANDBOX' AND identifier = $5
+                AND merchant_id IS NULL",
+        )
+        .bind(initial)
+        .bind(&today)
+        .bind(&timestamp)
+        .bind(&args.gateway)
+        .bind(&identifier)
+        .execute(&mut *conn)
+        .await
+        .map_err(|error| format!("fund prepared account {identifier}: {error}"))?;
+    }
+    Ok(())
+}
+
 async fn wait_ready(url: &str) -> Result<(), String> {
     let client = reqwest::Client::new();
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -671,6 +743,7 @@ async fn scalar_i64(conn: &mut PgConnection, sql: &str, bind: &str) -> Result<i6
 struct InvariantSpec<'a> {
     run_id: &'a str,
     gateway: &'a str,
+    phone_prefix: &'a str,
     expected_journeys: u64,
     errors: u64,
     initial_balance: &'a str,
@@ -682,6 +755,7 @@ async fn check_invariants(meta: &mut Meta, spec: &InvariantSpec<'_>) -> Result<V
     let InvariantSpec {
         run_id,
         gateway,
+        phone_prefix,
         expected_journeys,
         errors,
         initial_balance,
@@ -690,8 +764,8 @@ async fn check_invariants(meta: &mut Meta, spec: &InvariantSpec<'_>) -> Result<V
     } = *spec;
     let conn = &mut meta.connection;
     let reference_pattern = format!("LOAD-{run_id}-%");
-    let first_account = format!("098{:07}", account_base);
-    let last_account = format!("098{:07}", account_base + concurrency as u64 - 1);
+    let first_account = format!("{phone_prefix}{:07}", account_base);
+    let last_account = format!("{phone_prefix}{:07}", account_base + concurrency as u64 - 1);
 
     let tx_row = sqlx::query(
         "SELECT count(*)::int8 AS total,
@@ -844,6 +918,10 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         eprintln!("--concurrency must be 1..=1024");
         std::process::exit(2);
     }
+    if args.phone_prefix.len() != 3 || !args.phone_prefix.chars().all(|ch| ch.is_ascii_digit()) {
+        eprintln!("--phone-prefix must be exactly 3 ASCII digits (for example 098 or 091)");
+        std::process::exit(2);
+    }
     let run_id = args.run_id.clone().unwrap_or_else(|| {
         format!(
             "{:x}",
@@ -978,6 +1056,14 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    let account_base = safe_account_base(&run_id, args.concurrency);
+    if args.prepare_accounts {
+        let meta = meta
+            .as_mut()
+            .ok_or("--prepare-accounts requires --database-url")?;
+        prepare_accounts(meta, &args, &account_base, &run_id).await?;
+    }
+
     let connections_baseline = match meta.as_mut() {
         Some(meta) => query_connection_count(meta, &app_name).await?,
         None => -1,
@@ -1009,7 +1095,6 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         ))
     };
 
-    let account_base = safe_account_base(&run_id, args.concurrency);
     let counter = Arc::new(AtomicU64::new(1));
     let warmup_stats = Arc::new(Stats::new());
     let _ = run_phase(
@@ -1092,9 +1177,10 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 &InvariantSpec {
                     run_id: &run_id,
                     gateway: &args.gateway,
+                    phone_prefix: &args.phone_prefix,
                     expected_journeys: total_journeys,
                     errors: total_errors,
-                    initial_balance: "2500.0000",
+                    initial_balance: &args.initial_balance,
                     account_base,
                     concurrency: args.concurrency,
                 },

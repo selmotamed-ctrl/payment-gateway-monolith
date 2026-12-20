@@ -318,7 +318,12 @@ fn verify_host_with_runner_mode(
             .or_else(|| check.address.clone())
             .unwrap_or_else(|| check.service.clone());
         let needs_privilege = matches!(check.kind, CheckKind::MtlsHealth)
-            || (matches!(check.kind, CheckKind::TcpConnect) && is_postgres_service(&check.service));
+            || (matches!(check.kind, CheckKind::TcpConnect) && is_postgres_service(&check.service))
+            // The Fake Rails health probe reads root-only LoadCredential files
+            // (`/etc/pg/credentials/pg-fake-rails-back/*`, mode 0700/0400) to authenticate
+            // `/control/` and verify the webhook key; it must run through sudo, never downgrade.
+            || (matches!(check.kind, CheckKind::HttpHealth)
+                && check.service.starts_with("pg-fake-rails-back"));
         let cmd_result = if needs_privilege {
             runner.run_privileged(&script, timeout)
         } else {

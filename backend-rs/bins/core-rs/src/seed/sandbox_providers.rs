@@ -1005,6 +1005,72 @@ fn emulator_refresh_config(
     Some(refresh)
 }
 
+/// Merge the manifest's declared request-signature parameters into the fixture auth recipe.
+///
+/// The emulator catalog fixture carries the header names, algorithm and canonicalization mode,
+/// but provider manifests are authoritative for secret/output encodings (for example Moamalat's
+/// HEX key and HEX_UPPER output). Stored `gateway_auth.refresh_config_json` and the seed-time
+/// credential check use the same merged recipe.
+fn merge_manifest_signature_auth(auth: &mut BlueprintAuth, manifest: &Value) {
+    let Some(signature) = manifest["auth"]["profiles"]
+        .as_array()
+        .and_then(|profiles| profiles.first())
+        .and_then(|profile| profile.get("signature"))
+    else {
+        return;
+    };
+    if !signature.is_object() {
+        return;
+    }
+    let map = auth
+        .refresh_config_json
+        .get_or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut();
+    let Some(map) = map else {
+        return;
+    };
+    let mut insert = |key: &str, value: Value| {
+        if !value.is_null() {
+            map.entry(key.to_owned()).or_insert(value);
+        }
+    };
+    if let Some(value) = signature.get("secretEncoding").and_then(Value::as_str) {
+        insert("secret_key_encoding", Value::String(value.to_owned()));
+    }
+    if let Some(value) = signature.get("outputEncoding").and_then(Value::as_str) {
+        insert("output_encoding", Value::String(value.to_owned()));
+    }
+    if let Some(value) = signature.get("algorithm").and_then(Value::as_str) {
+        insert("signature_algorithm", Value::String(value.to_owned()));
+    }
+    if let Some(value) = signature
+        .get("canonicalizationMode")
+        .and_then(Value::as_str)
+    {
+        insert("canonicalization_mode", Value::String(value.to_owned()));
+    }
+    if let Some(value) = signature.get("signatureHeader").and_then(Value::as_str) {
+        insert("signature_header", Value::String(value.to_owned()));
+    }
+    if let Some(value) = signature.get("timestampHeader").and_then(Value::as_str) {
+        insert("timestamp_header", Value::String(value.to_owned()));
+    }
+    if let Some(value) = signature
+        .get("includedFields")
+        .and_then(Value::as_array)
+        .cloned()
+    {
+        insert("included_fields", Value::Array(value));
+    }
+    if let Some(value) = signature
+        .get("excludedFields")
+        .and_then(Value::as_array)
+        .cloned()
+    {
+        insert("excluded_fields", Value::Array(value));
+    }
+}
+
 fn auth_json_for_storage(
     auth: &BlueprintAuth,
     environment: &BlueprintEnvironment,
@@ -2245,7 +2311,8 @@ pub async fn seed_sandbox_providers(
             .to_owned();
         let provider_base = provider_base_url(&options.public_base_url, provider);
         let environment = resolved_environment(gateway, &provider_base, &allowed_hosts);
-        let auth = gateway.typed_auth()?;
+        let mut auth = gateway.typed_auth()?;
+        merge_manifest_signature_auth(&mut auth, manifest);
         let gateway_auth_json = auth_json_for_storage(&auth, &environment)?;
 
         // Collision checks before any write: an official/operator gateway with the same code is
@@ -2787,6 +2854,36 @@ mod tests {
         assert_eq!(legacy.webhook_secret, "frs_legacy");
         assert!(legacy.webhook_public_key.is_none());
         assert_eq!(legacy.token, "frk_2.frs_legacy");
+    }
+
+    #[test]
+    fn manifest_signature_encodings_merge_into_emulator_auth_refresh_config() {
+        let catalog = fixture_catalog().expect("fixture");
+        let manifests = manifest_map().expect("manifests");
+        let blueprint = catalog
+            .catalogue
+            .iter()
+            .find(|entry| {
+                entry
+                    .gateways
+                    .iter()
+                    .any(|gateway| gateway.code == "moamalat")
+            })
+            .expect("moamalat blueprint");
+        let gateway = blueprint
+            .gateways
+            .iter()
+            .find(|gateway| gateway.code == "moamalat")
+            .expect("moamalat gateway");
+        let mut auth = gateway.typed_auth().expect("typed auth");
+        let (_, manifest) = manifests.get("moamalat").expect("manifest");
+        merge_manifest_signature_auth(&mut auth, manifest);
+        let refresh = auth.refresh_config_json.as_ref().expect("refresh config");
+        assert_eq!(refresh["secret_key_encoding"], "HEX");
+        assert_eq!(refresh["output_encoding"], "HEX_UPPER");
+        // Existing fixture fields remain authoritative.
+        assert_eq!(refresh["signature_header"], "X-SecureHash");
+        assert_eq!(refresh["canonicalization_mode"], "SORTED_KEY_VALUE_AMP");
     }
 
     #[test]

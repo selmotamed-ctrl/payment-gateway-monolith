@@ -674,6 +674,13 @@ pub fn render_service_env_map(
                 config.network.trusted_proxies.join(","),
             );
         }
+        // Nginx overwrites X-Ssl-Client-Cert from verified (optional_no_ca, app-pinned) TLS
+        // handshakes and strips caller-supplied cert headers; Fake Rails trusts that header
+        // only from the configured trusted proxy peers.
+        env.insert(
+            "FAKE_RAILS_TRUST_PROXY_CLIENT_CERT".to_owned(),
+            "true".to_owned(),
+        );
         if let Some(checkout_svc) = plan
             .services
             .iter()

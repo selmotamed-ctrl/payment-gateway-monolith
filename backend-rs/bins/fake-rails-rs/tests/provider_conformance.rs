@@ -53,6 +53,7 @@ type Pipeline =
 fn state() -> AppState {
     let config = Config {
         portal_rate_limit: 100_000,
+        trust_proxy_client_cert: true,
         ..Config::test_config(":memory:")
     };
     AppState::new(config).expect("state")
@@ -1428,7 +1429,7 @@ async fn manifest_basic_bearer_and_mutual_tls_profiles_enforce_credentials() {
             "POST",
             "/providers/neompay/v1/payments/requests",
             Some(&neo_body),
-            &[("x-fake-rails-client-cert", &encoded)],
+            &[("x-ssl-client-cert", &encoded)],
         )
         .await;
         assert_eq!(ok.status, 200, "{}", ok.text());
@@ -1439,13 +1440,25 @@ async fn manifest_basic_bearer_and_mutual_tls_profiles_enforce_credentials() {
             "/providers/neompay/v1/payments/requests",
             Some(&neo_body),
             &[(
-                "x-fake-rails-client-cert",
+                "x-ssl-client-cert",
                 &base64::engine::general_purpose::STANDARD
                     .encode("-----BEGIN CERTIFICATE-----\nWRONG\n-----END CERTIFICATE-----"),
             )],
         )
         .await;
         assert_eq!(spoofed.status, 401, "{}", spoofed.text());
+        let legacy_spoof = send_with_headers(
+            &app,
+            "POST",
+            "/providers/neompay/v1/payments/requests",
+            Some(&neo_body),
+            &[("x-fake-rails-client-cert", &encoded)],
+        )
+        .await;
+        assert_eq!(
+            legacy_spoof.status, 401,
+            "the legacy header must never authenticate a caller"
+        );
     }
 }
 
@@ -2299,4 +2312,117 @@ async fn statements_pagination_checksum_xlsx_and_idempotency_controls() {
     .await;
     assert_eq!(retried.status, 200, "{}", retried.text());
     assert!(!retried.headers.contains_key("idempotent-replayed"));
+}
+
+#[ntex::test]
+async fn provider_credential_merchant_scope_denies_other_merchant_transactions_and_statements() {
+    let config = Config {
+        require_provider_auth: true,
+        ..Config::test_config(":memory:")
+    };
+    let state = AppState::new(config).expect("state");
+    let issued = fake_rails_rs::provider_auth::issue_credential(
+        &state.db,
+        &state.config.seeder_token,
+        &fake_rails_rs::provider_auth::IssueInput {
+            provider: "edfali".to_owned(),
+            merchant_id: Some("merchant-a".to_owned()),
+            execution_plane: "SANDBOX".to_owned(),
+            label: Some("scope-test".to_owned()),
+            scheme: Some("API_KEY".to_owned()),
+            expires_in_seconds: None,
+        },
+    )
+    .expect("issue");
+    let stamp = fake_rails_rs::db::now_iso();
+    for (id, reference, merchant) in [
+        ("tx-scope-a", "REF-SCOPE-A", "merchant-a"),
+        ("tx-scope-b", "REF-SCOPE-B", "merchant-b"),
+    ] {
+        fake_rails_rs::db::insert_transaction(
+            &state.db,
+            &fake_rails_rs::db::Transaction {
+                id: id.to_owned(),
+                gateway_code: "edfali".to_owned(),
+                rail_code: "edfali".to_owned(),
+                execution_plane: "SANDBOX".to_owned(),
+                env: "SANDBOX".to_owned(),
+                our_reference: reference.to_owned(),
+                provider_reference: format!("PRV-{reference}"),
+                network_reference: None,
+                idempotency_key: None,
+                requested_amount_wire: "10.0000".to_owned(),
+                normalized_amount_lyd: "10.0000".to_owned(),
+                settled_amount_lyd: Some("10.0000".to_owned()),
+                gateway_fee_lyd: "0.1000".to_owned(),
+                currency: "LYD".to_owned(),
+                collection_mode: "OTP_PULL".to_owned(),
+                customer_identifier_masked: None,
+                expected_otp: None,
+                merchant_id: Some(merchant.to_owned()),
+                qr_payload: None,
+                deep_link_url: None,
+                redirect_url: None,
+                account_id: None,
+                held_amount_lyd: None,
+                status: "PAID".to_owned(),
+                assigned_fail_phase: None,
+                assigned_failure_mode: None,
+                inquiry_override_status: None,
+                return_url: None,
+                cancel_url: None,
+                webhook_url: None,
+                is_seeded_historical: 0,
+                created_at: stamp.clone(),
+                updated_at: stamp.clone(),
+            },
+        )
+        .expect("insert transaction");
+    }
+    let app = service(state).await;
+    let bearer = format!("Bearer {}", issued.token);
+    let headers = [
+        ("authorization", bearer.as_str()),
+        ("x-pg-merchant-id", "merchant-a"),
+    ];
+    let denied = send_with_headers(
+        &app,
+        "GET",
+        "/providers/edfali/v1/status/REF-SCOPE-B",
+        None,
+        &headers,
+    )
+    .await;
+    assert_eq!(denied.status, 403, "{}", denied.text());
+    assert_eq!(denied.json()["code"], "FORBIDDEN_CREDENTIAL");
+
+    let denied_refund = send_with_headers(
+        &app,
+        "POST",
+        "/providers/edfali/v1/refund",
+        Some(&json!({"reference": "REF-SCOPE-B", "amount": "5.00", "currency": "LYD"})),
+        &headers,
+    )
+    .await;
+    assert_eq!(denied_refund.status, 403, "{}", denied_refund.text());
+    assert_eq!(denied_refund.json()["code"], "FORBIDDEN_CREDENTIAL");
+
+    let statement = send_with_headers(
+        &app,
+        "GET",
+        "/providers/edfali/v1/statement?format=json",
+        None,
+        &headers,
+    )
+    .await;
+    assert_eq!(statement.status, 200, "{}", statement.text());
+    let text = statement.text();
+    assert!(
+        text.contains("REF-SCOPE-A"),
+        "own transaction appears: {text}"
+    );
+    assert!(
+        !text.contains("REF-SCOPE-B"),
+        "other merchant transaction leaked: {text}"
+    );
 }

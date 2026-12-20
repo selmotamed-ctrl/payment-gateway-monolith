@@ -966,24 +966,28 @@ fn prepare_seed_fake_rails_control(
     });
     let control_url = fake_rails_seed_control_url(config, core_host);
     sandbox_env.push(("FAKE_RAILS_CONTROL_URL".to_owned(), control_url));
-    if remote_fake_rails_host(config, &core_host.name).is_none() {
-        return Ok(None);
-    }
+    let remote = remote_fake_rails_host(config, &core_host.name).is_some();
     let pki = crate::util::expand_tilde(Path::new(&config.tls.pki_dir));
     let directory = format!("/run/pgctl-sandbox-seed-{}", std::process::id());
-    for (source_file, remote_file, env_key) in [
-        ("internal-ca.crt", "ca.crt", "FAKE_RAILS_CONTROL_CA_PATH"),
-        (
+    // The provider credential check talks HTTPS to `FAKE_RAILS_PUBLIC_BASE_URL` even when the
+    // control API is the co-located loopback listener, so the internal CA must always be
+    // available to the seed process. A remote Fake Rails host also needs the `/control/` client
+    // certificate; a co-located seed does not.
+    let mut uploads: Vec<(&str, &str, &str)> =
+        vec![("internal-ca.crt", "ca.crt", "FAKE_RAILS_CONTROL_CA_PATH")];
+    if remote {
+        uploads.push((
             "fake-rails-client.crt",
             "client.crt",
             "FAKE_RAILS_CONTROL_CLIENT_CERT_PATH",
-        ),
-        (
+        ));
+        uploads.push((
             "fake-rails-client.key",
             "client.key",
             "FAKE_RAILS_CONTROL_CLIENT_KEY_PATH",
-        ),
-    ] {
+        ));
+    }
+    for (source_file, remote_file, env_key) in uploads {
         let source = pki.join(source_file);
         let bytes = std::fs::read(&source).map_err(|error| {
             format!(
@@ -3320,7 +3324,25 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     })
                     .unwrap_or_default()
             };
-            let live_env = match crate::db_urls::migration_env(
+            let inject_testing_attestation = |env: &mut Vec<(String, String)>| {
+                if loaded.config.is_testing_server() && !loaded.config.is_production() {
+                    for key in [
+                        "TESTING_SERVER_ATTESTATION",
+                        "TESTING_SERVER_ATTESTATION_PUBKEY",
+                        "TESTING_SERVER_ATTESTATION_PUBKEYS",
+                        "TESTING_SERVER_ATTESTATION_KEY_IDS",
+                    ] {
+                        let reference = format!("secret:{key}");
+                        if let Some(value) =
+                            crate::db_urls::SecretLookup::value(&secret_map, &reference)
+                        {
+                            env.retain(|(existing, _)| existing != key);
+                            env.push((key.to_owned(), value));
+                        }
+                    }
+                }
+            };
+            let mut live_env = match crate::db_urls::migration_env(
                 &loaded.config,
                 &core_host.name,
                 false,
@@ -3333,6 +3355,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 }
                 Err(err) => return Report::failure(format!("migration environment: {err}")),
             };
+            inject_testing_attestation(&mut live_env);
             let release_q = shell_quote(&remote_release_root);
             let bin = format!("{release_q}/bin/core-rs");
             let run_remote = |runner: &mut crate::ssh::RemoteRunner,
@@ -3425,6 +3448,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             if let Some(keys) = secret(loaded.config.services.core.kms_keys_json.as_ref()) {
                 sandbox_env.push(("KMS_KEYS_JSON".to_owned(), keys));
             }
+            inject_testing_attestation(&mut sandbox_env);
             // Only migrate + base-seed the Sandbox database here. Fake Rails is installed and
             // started in Stage 11 and its internal `/control` proxy in Stage 13, so the provider
             // seed runs after Stage 13 (Stage 13a).
@@ -3473,6 +3497,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             // Stage 13 (co-located idempotent data bootstrapping on the primary core host).
             // Each command is reported on failure; the required ones stop the deploy.
             let mut seed_env = live_env.clone();
+            inject_testing_attestation(&mut seed_env);
             if let Some(kms) = secret(loaded.config.services.core.kms_master_key.as_ref()) {
                 seed_env.push(("KMS_MASTER_KEY".to_owned(), kms));
             }

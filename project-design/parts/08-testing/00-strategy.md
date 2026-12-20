@@ -3,8 +3,8 @@ id: testing.strategy
 title: Testing Strategy
 status: partial
 confidence: high
-last_verified: 2026-12-18
-verified_against: round3-remediation-2026-12-18
+last_verified: 2026-12-19
+verified_against: round4-remediation-2026-12-19
 code:
   - backend-rs/Cargo.toml
   - backend-rs/.config/nextest.toml
@@ -33,8 +33,8 @@ tests:
   - uat-studio/test
   - companion-app/tests
 gaps:
-  - The 2026-12-17 audit closure ran the integrated workspace suite on fresh PostgreSQL 18 + Redis: `cargo fmt --all --check`, workspace clippy `-D warnings`, `cargo test --workspace --no-fail-fast -- --test-threads=1` exit 0 (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored), including Fake Rails PostgreSQL 12 tests, all-20-manifest conformance 11, egress/gateway-contract/worker-remediation/seed DB tests, and deploy/provider-policy suites; no live multi-host deploy, attended external testing-server/official-provider sandbox certification (`BLOCKED_EXTERNAL`) or automated live-stack browser journey is recorded.
-  - Fake Rails runtime has dedicated PostgreSQL store tests (12 real-PG + 1 portal/session PG), bounded writer/read pools/row locks/queue cap, atomic auto-approval/webhook leases and generated manifest contract tables with all-20-manifest HTTP conformance (12); the rebuilt `fake-rails-front` has 26 unit tests across 3 files, 28 mocked Playwright pass and a local live-backend smoke with revocable cookie/CSRF sessions/multi-user roles, but no automated live-stack portal journey; Playwright has no live provider/Sandbox provider-source journey. Fake Rails load harness: 709 req/s / p99 85 ms at concurrency 32, 60 s soak 563 req/s / p99 109 ms, 0 errors/invariant failures.
+  - Round 4 (2026-12-19) serial workspace on fresh PostgreSQL 18.7 + Redis: `cargo fmt --all --check`, clippy `-D warnings`, `cargo test --workspace --no-fail-fast -- --test-threads=1` exit 0 (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,949 passed / 0 failed / 10 ignored), including Fake Rails PostgreSQL 13 tests, all-20-manifest conformance, egress/gateway-contract/worker-remediation/seed DB tests and deploy/provider-policy suites. `tests/e2e-live/round4-live.spec.ts` passed 5/5 against the real three-guest lab (admin maker/checker, merchant, fake-rails tester portal and checkout payer surface in EN/AR × light/dark × desktop/mobile). External official-provider sandbox and attested testing-server Live certification remain `BLOCKED_EXTERNAL`; W1–W3/W5–W7 benchmarks, replica failover, two-host DR and scale-out topologies remain unrun.
+  - Fake Rails runtime has a dedicated PostgreSQL 18 store (schema v5, 13 real-PG + 1 portal/session PG tests), bounded writer/read pools/row locks/queue cap, bounded `ntex::rt::spawn_blocking` request-path pool, atomic auto-approval/webhook leases and generated manifest contract tables with all-20-manifest HTTP conformance (12); the rebuilt `fake-rails-front` has 26 unit tests across 3 files, 28 mocked Playwright pass and a live four-portal Playwright matrix. Round 4 Fake Rails paired trials, 30-min sustained and 60-min mixed soaks plus W4 ledger evidence are recorded in `testing.benchmarks`; full live core-to-provider money movements for all 20 families and multi-host/DR runs remain unrecorded.
   - The exhaustive runner (and CI) does not fail on skipped Playwright/live suites; only the Rust DB layers have an explicit `REQUIRE_DB_TESTS=1` guard.
   - Playwright suites still intercept every API with `tests/e2e/fixtures.ts`; they prove rendering, navigation and geometry, not permissions, persistence or payment state.
   - No Playwright journey covers the F1–F5 admin/merchant/checkout write flows end to end; the new coverage is Rust HTTP tests, live-shadow and UAT.
@@ -94,6 +94,8 @@ The rules that still apply:
 | Portals | admin 71+3 unit, merchant 23 content, fake-rails 26 unit, checkout type-check/build |
 | Playwright | Mocked admin+merchant+checkout 176 passed / 11 live skips; fake-rails exhaustive 28 pass; 46 specs across admin/merchant/checkout/exhaustive |
 | Golden/frozen artefacts | 55 entries in `MANIFEST.sha256`, including 18 report-transcript files and the route/env/schema inventories |
+
+**Round 4 extended verification (2026-12-19):** serial workspace on fresh PostgreSQL 18.7 + Redis: **181 test-result summaries, 5,949 passed / 0 failed / 10 ignored**; `@pg/ui` 459, root Vitest 62 files / 682, admin 71 + 3 content, merchant 23 content, fake-rails 26 unit, Companion 72, UAT 10 tests / 6,418 assertions; four-portal live Playwright `tests/e2e-live/round4-live.spec.ts` 5/5 passed. W4 ledger and Fake Rails paired/sustained/mixed benchmark evidence is in `testing.benchmarks`.
 
 The Rust suite includes the live-database families (`pg-db`, `pg-ledger`, `pg-workers`, `core-rs` migration/seed/worker/evolution tests, `fake-rails-rs` PostgreSQL tests) when the CI service containers are present. `backend-rs/.config/nextest.toml` serialises the heavy DB families (`remaining_workers`, `db_workers`, `audit_shipper`, the 1,000-concurrent-confirm test) so the suite is deterministic on one shared test database. Historical 2026-12-02 counts (5,301 Rust tests / 570 root Vitest / 437 `@pg/ui` / 7 UAT) are superseded by this run.
 
@@ -207,7 +209,7 @@ Report skipped suites explicitly. A run without PostgreSQL 18 and Redis is not e
 - Deterministic nextest serial groups for the heavy DB families.
 - Backend HTTP and worker tests through real routers and services.
 - Shared `@pg/ui` component and governance tests.
-- Mocked Playwright surface walkers and a deployed-stack smoke spec.
+- Mocked Playwright surface walkers and a real-backend four-portal live smoke/matrix (`tests/e2e-live/round4-live.spec.ts`).
 - Live-shadow runner and a KVM lab harness (manual).
 - UAT Studio and Companion test suites.
 
@@ -215,13 +217,13 @@ Report skipped suites explicitly. A run without PostgreSQL 18 and Redis is not e
 
 - UI coverage remains geometry-heavy and API-mocked; it is not backend integration evidence.
 - Live journeys are opt-in and require a seeded link.
-- The KVM lab and `pgctl stress` have unit coverage but no recorded live run in this tree.
+- The KVM lab has a recorded Round 4 single-host three-guest campaign; `pgctl stress` still has no recorded live run in this tree.
 - `tests/e2e-live/live.spec.ts` still commits default credentials.
 
 ### Missing / deferred
 
 - Fail-on-skip policy for Playwright and live jobs.
-- A browser journey through checkout, Fake Rails, admin and merchant without mocks.
+- Full write-flow browser journeys through checkout, Fake Rails, admin and merchant without mocks beyond the Round 4 login/theme/direction/overflow matrix.
 - A CI restore-drill job.
 - A deep-search latency/relevance suite.
 - A seeded-volume/throughput benchmark (see `testing.benchmarks`).
@@ -235,7 +237,7 @@ Report skipped suites explicitly. A run without PostgreSQL 18 and Redis is not e
 
 ## 8. Verification and tests
 
-This part is verified by inspecting the runner, CI workflow, configs and suite files; it has no tests of its own. The commands are in section 6. The counts in section 3.2 come from the 2026-12-02 finalization run recorded in `project-design/TRACKER.md`.
+This part is verified by inspecting the runner, CI workflow, configs and suite files; it has no tests of its own. The commands are in section 6. The 2026-12-17 audit-closure counts and Round 4 (2026-12-19) extended counts in section 3.2 come from the runs recorded in `project-design/TRACKER.md`.
 
 ## 9. Source references
 
@@ -267,3 +269,5 @@ This part is verified by inspecting the runner, CI workflow, configs and suite f
 - 2026-12-02: rewritten for the Rust-only tree; TypeScript test roots removed; executed counts and the current gate/CI sequence recorded.
 
 - 2026-12-17 — Provider redesign test layers/gaps recorded; execution baseline remains the 2026-12-02 run until a new workspace/DB run is recorded.
+
+- 2026-12-19 (round-4 remediation) — Fresh PG18.7 + Redis workspace 5,949 passed / 0 failed / 10 ignored (181 summaries), Fake Rails PostgreSQL 13, root Vitest 682, live four-portal Playwright 5/5; remaining unrun benchmarks/topologies and external blockers recorded above.

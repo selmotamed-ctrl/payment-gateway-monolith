@@ -77,10 +77,9 @@ pub use channel::{
 };
 pub use cookie::{
     clear_cookie_header, cookie_for, is_auth_entry_path, is_safe_method, is_valid_cookie_value,
-    read_session_cookie, require_csrf, set_cookie_header, SessionCookieSpec, ADMIN_COOKIE,
-    ADMIN_SESSION_COOKIE, ADMIN_SESSION_COOKIE_PATH, CSRF_HEADER, CSRF_HEADER_VALUE,
-    MERCHANT_COOKIE, MERCHANT_SESSION_COOKIE, MERCHANT_SESSION_COOKIE_PATH,
-    SESSION_COOKIE_MAX_AGE_SECONDS,
+    read_session_cookie, require_csrf, session_csrf_token, set_cookie_header, SessionCookieSpec,
+    ADMIN_COOKIE, ADMIN_SESSION_COOKIE, ADMIN_SESSION_COOKIE_PATH, CSRF_HEADER, MERCHANT_COOKIE,
+    MERCHANT_SESSION_COOKIE, MERCHANT_SESSION_COOKIE_PATH, SESSION_COOKIE_MAX_AGE_SECONDS,
 };
 pub use error::{codes, AuthError, AuthErrorEnvelope};
 pub use mfa::{

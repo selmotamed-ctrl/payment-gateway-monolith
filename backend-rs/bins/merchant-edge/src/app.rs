@@ -469,7 +469,7 @@ pub struct Prepared {
     pub content_type: Option<String>,
     pub content_length: Option<u64>,
     pub upload_admitted: bool,
-    pub undo: Vec<(UndoBucket, String, bool)>,
+    pub undo: Vec<(UndoBucket, String, Option<i64>)>,
 }
 
 impl Prepared {
@@ -604,7 +604,7 @@ async fn prepare_with_request_id(
         .effective_authorization(&req.method, &req.path, &req.headers)
         .map_err(|error| EdgeResponse::from_error(&error))?;
 
-    let mut undo: Vec<(UndoBucket, String, bool)> = Vec::new();
+    let mut undo: Vec<(UndoBucket, String, Option<i64>)> = Vec::new();
     // `cookieSession` / `requireMerchantAudience` run for the whole `/api/v1` router.
     if req.path.starts_with("/api/v1") {
         match route.group {
@@ -664,7 +664,11 @@ async fn prepare_with_request_id(
                                     "Too many authentication attempts, please retry later",
                                 ));
                             }
-                            undo.push((UndoBucket::Account, address_key, account_hit.shared));
+                            undo.push((
+                                UndoBucket::Account,
+                                address_key,
+                                account_hit.shared_epoch(),
+                            ));
                             if let Some(ceiling_key) = ceiling_key {
                                 let ceiling_hit =
                                     app.limiters.auth_ceiling.hit_async(&ceiling_key).await;
@@ -676,7 +680,11 @@ async fn prepare_with_request_id(
                                         "Too many authentication attempts, please retry later",
                                     ));
                                 }
-                                undo.push((UndoBucket::Ceiling, ceiling_key, ceiling_hit.shared));
+                                undo.push((
+                                    UndoBucket::Ceiling,
+                                    ceiling_key,
+                                    ceiling_hit.shared_epoch(),
+                                ));
                             }
                         }
                     }
@@ -792,10 +800,20 @@ pub async fn serve_with_request_id(
     };
     let mut response = execute(app, &prepared, &req).await;
     if response.status < 400 {
-        for (bucket, key, shared) in &prepared.undo {
+        for (bucket, key, shared_epoch) in &prepared.undo {
             match bucket {
-                UndoBucket::Account => app.limiters.auth_account.undo_async(key, *shared).await,
-                UndoBucket::Ceiling => app.limiters.auth_ceiling.undo_async(key, *shared).await,
+                UndoBucket::Account => {
+                    app.limiters
+                        .auth_account
+                        .undo_async(key, *shared_epoch)
+                        .await;
+                }
+                UndoBucket::Ceiling => {
+                    app.limiters
+                        .auth_ceiling
+                        .undo_async(key, *shared_epoch)
+                        .await;
+                }
             }
         }
     }

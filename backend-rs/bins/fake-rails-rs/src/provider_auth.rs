@@ -617,13 +617,34 @@ pub fn revoke_credential(
             ));
         }
     }
-    if current.status != STATUS_REVOKED {
-        let now = now_iso();
-        db.execute(
-            "UPDATE fake_provider_credentials SET status = ?, revoked_at = ?, updated_at = ? WHERE id = ?",
-            vec![text(STATUS_REVOKED), text(now.clone()), text(now), text(id)],
+    let now = now_iso();
+    db.transaction(|connection| {
+        // Always update the row inside the transaction to acquire the row lock (races with
+        // rotate_credential serialize here) and preserve an earlier revoked_at timestamp.
+        connection.execute(
+            "UPDATE fake_provider_credentials
+                SET status = ?, revoked_at = CASE WHEN status = ? THEN revoked_at ELSE ? END,
+                    updated_at = ?
+              WHERE id = ? AND execution_plane = ?",
+            crate::params![
+                STATUS_REVOKED,
+                STATUS_REVOKED,
+                now.clone(),
+                now.clone(),
+                id,
+                current.execution_plane.clone(),
+            ],
         )?;
-    }
+        // Explicit revocation of a rotation-revoked credential must end overlap grace now:
+        // detach every replacement row that would otherwise keep the old credential usable.
+        connection.execute(
+            "UPDATE fake_provider_credentials
+                SET rotated_from = NULL
+              WHERE rotated_from = ? AND execution_plane = ?",
+            crate::params![id, current.execution_plane.clone()],
+        )?;
+        Ok(())
+    })?;
     let credential = find_credential(db, id)?.ok_or_else(|| {
         ApiError::new(
             404,
@@ -647,7 +668,7 @@ pub fn ensure_bootstrap_credential(db: &Db, config: &Config) -> ApiResult<()> {
     let now = now_iso();
     let hash = secret_hash(&config.seeder_token, key_id, secret);
     if let Some(existing) = db.query_one_json(
-        "SELECT id, provider, execution_plane FROM fake_provider_credentials WHERE key_id = ?",
+        "SELECT id, provider, execution_plane, status FROM fake_provider_credentials WHERE key_id = ?",
         vec![text(key_id)],
     )? {
         let existing_plane = existing
@@ -661,9 +682,16 @@ pub fn ensure_bootstrap_credential(db: &Db, config: &Config) -> ApiResult<()> {
                 "FAKE_RAILS_PROVIDER_API_KEY is already bound to another execution plane",
             ));
         }
+        // An explicitly/administratively revoked bootstrap credential stays revoked across
+        // restarts; startup must never resurrect it.
+        if existing.get("status").and_then(Value::as_str) == Some(STATUS_REVOKED) {
+            return Ok(());
+        }
         // Keep the deterministic bootstrap secret authoritative for this key id.
         db.execute(
-            "UPDATE fake_provider_credentials SET secret_hash = ?, status = ?, updated_at = ? WHERE key_id = ?",
+            "UPDATE fake_provider_credentials
+                SET secret_hash = ?, status = ?, updated_at = ?, revoked_at = NULL
+              WHERE key_id = ?",
             vec![text(hash), text(STATUS_ACTIVE), text(now), text(key_id)],
         )?;
         return Ok(());
@@ -953,9 +981,23 @@ fn rotation_grace_active(
     if chrono::Utc::now() >= revoked_instant + chrono::Duration::seconds(overlap) {
         return Ok(false);
     }
+    let now = now_iso();
     let child = state.db.count(
-        "SELECT COUNT(*) FROM fake_provider_credentials WHERE rotated_from = ?",
-        vec![text(credential.id.clone())],
+        "SELECT COUNT(*) FROM fake_provider_credentials
+          WHERE rotated_from = ?
+            AND execution_plane = ?
+            AND provider = ?
+            AND COALESCE(merchant_id, '') = ?
+            AND status = ?
+            AND (expires_at IS NULL OR expires_at > ?)",
+        vec![
+            text(credential.id.clone()),
+            text(credential.execution_plane.clone()),
+            text(credential.provider.clone()),
+            text(credential.merchant_id.clone().unwrap_or_default()),
+            text(STATUS_ACTIVE),
+            text(now),
+        ],
     )?;
     Ok(child > 0)
 }
@@ -1696,17 +1738,11 @@ fn request_signature_payload(
             }
         }
     }
+    // GET/DELETE requests carry no body: sign the decoded query fields (possibly none). Both
+    // sides canonicalize the transmitted request fields only; method/path are transport context,
+    // not signed fields.
     let mut query = serde_json::Map::new();
-    for (key, value) in request.query.iter().chain(
-        [
-            ("method", request.method.to_owned()),
-            ("path", request.path.to_owned()),
-        ]
-        .iter()
-        .map(|(key, value)| ((*key).to_owned(), value.clone()))
-        .collect::<BTreeMap<_, _>>()
-        .iter(),
-    ) {
+    for (key, value) in request.query {
         query.insert(key.clone(), Value::String(value.clone()));
     }
     Value::Object(query)
@@ -2428,6 +2464,141 @@ mod tests {
     }
 
     #[test]
+    fn explicit_revoke_ends_grace_and_bootstrap_revocation_survives_restart() {
+        let mut config = Config::test_config(":memory:");
+        config.require_provider_auth = true;
+        config.provider_rotation_overlap_seconds = None;
+        let state = state_with_config(config);
+        let issue = || {
+            issue_credential(
+                &state.db,
+                &state.config.seeder_token,
+                &IssueInput {
+                    provider: "edfali".to_owned(),
+                    merchant_id: None,
+                    execution_plane: "SANDBOX".to_owned(),
+                    label: None,
+                    scheme: None,
+                    expires_in_seconds: None,
+                },
+            )
+            .expect("issue")
+        };
+        // Revoking the already-REVOKED old credential ends rotation overlap immediately.
+        let old = issue();
+        let old_bearer = headers(&[("authorization", &format!("Bearer {}", old.token))]);
+        let rotated = rotate_credential(
+            &state.db,
+            &state.config.seeder_token,
+            &old.credential.id,
+            Some("SANDBOX"),
+        )
+        .expect("rotate");
+        assert!(
+            authenticate_provider_request(&state, "edfali", "SANDBOX", &old_bearer)
+                .expect("grace")
+                .is_some()
+        );
+        revoke_credential(&state.db, &old.credential.id, Some("SANDBOX")).expect("revoke old");
+        let denied = authenticate_provider_request(&state, "edfali", "SANDBOX", &old_bearer)
+            .expect_err("explicit revoke ends grace");
+        assert_eq!(denied.code, "FORBIDDEN_CREDENTIAL");
+        let rotated_bearer = headers(&[("authorization", &format!("Bearer {}", rotated.token))]);
+        assert!(
+            authenticate_provider_request(&state, "edfali", "SANDBOX", &rotated_bearer)
+                .expect("child still active")
+                .is_some()
+        );
+
+        // Revoking the replacement child also cancels the old credential's grace.
+        let old2 = issue();
+        let old2_bearer = headers(&[("authorization", &format!("Bearer {}", old2.token))]);
+        let child2 = rotate_credential(
+            &state.db,
+            &state.config.seeder_token,
+            &old2.credential.id,
+            Some("SANDBOX"),
+        )
+        .expect("rotate 2");
+        assert!(
+            authenticate_provider_request(&state, "edfali", "SANDBOX", &old2_bearer)
+                .expect("grace 2")
+                .is_some()
+        );
+        revoke_credential(&state.db, &child2.credential.id, Some("SANDBOX")).expect("revoke child");
+        let denied2 = authenticate_provider_request(&state, "edfali", "SANDBOX", &old2_bearer)
+            .expect_err("revoked child cancels grace");
+        assert_eq!(denied2.code, "FORBIDDEN_CREDENTIAL");
+
+        // The bootstrap credential never resurrects on restart after explicit revocation.
+        let mut bootstrap = Config::test_config(":memory:");
+        bootstrap.provider_api_key = Some("frk_bootstrap_revoke".to_owned());
+        bootstrap.provider_api_secret = Some("bootstrap-secret-M9x2Qp7Lm4Tz8Rv3".to_owned());
+        bootstrap.require_provider_auth = false;
+        let boot_state = state_with_config(bootstrap);
+        let row = boot_state
+            .db
+            .query_one_json("SELECT id FROM fake_provider_credentials", vec![])
+            .expect("bootstrap row")
+            .expect("exists");
+        let id = row["id"].as_str().expect("id").to_owned();
+        revoke_credential(&boot_state.db, &id, Some("SANDBOX")).expect("revoke bootstrap");
+        ensure_bootstrap_credential(&boot_state.db, &boot_state.config).expect("rerun bootstrap");
+        let after = find_credential(&boot_state.db, &id)
+            .expect("lookup")
+            .expect("exists");
+        assert_eq!(after.status, STATUS_REVOKED);
+        assert!(after.revoked_at.is_some());
+    }
+
+    #[test]
+    fn provider_credential_merchant_scope_is_enforced() {
+        use crate::db::Transaction;
+        let stamp = "2026-06-01T10:00:00.000Z".to_owned();
+        let tx = Transaction {
+            id: "tx-scope".to_owned(),
+            gateway_code: "edfali".to_owned(),
+            rail_code: "edfali".to_owned(),
+            execution_plane: "SANDBOX".to_owned(),
+            env: "SANDBOX".to_owned(),
+            our_reference: "SCOPE-1".to_owned(),
+            provider_reference: "PRV-SCOPE-1".to_owned(),
+            network_reference: None,
+            idempotency_key: None,
+            requested_amount_wire: "10.0000".to_owned(),
+            normalized_amount_lyd: "10.0000".to_owned(),
+            settled_amount_lyd: None,
+            gateway_fee_lyd: "0.1000".to_owned(),
+            currency: "LYD".to_owned(),
+            collection_mode: "OTP_PULL".to_owned(),
+            customer_identifier_masked: None,
+            expected_otp: Some("123456".to_owned()),
+            merchant_id: Some("merchant-a".to_owned()),
+            qr_payload: None,
+            deep_link_url: None,
+            redirect_url: None,
+            account_id: None,
+            held_amount_lyd: None,
+            status: "INITIATED".to_owned(),
+            assigned_fail_phase: None,
+            assigned_failure_mode: None,
+            inquiry_override_status: None,
+            return_url: None,
+            cancel_url: None,
+            webhook_url: None,
+            is_seeded_historical: 0,
+            created_at: stamp.clone(),
+            updated_at: stamp,
+        };
+        assert!(crate::rails::enforce_provider_merchant_scope(&tx, None).is_ok());
+        assert!(crate::rails::enforce_provider_merchant_scope(&tx, Some("merchant-a")).is_ok());
+        let error = crate::rails::enforce_provider_merchant_scope(&tx, Some("merchant-b"))
+            .expect_err("other merchant denied");
+        assert_eq!(error.status, 403);
+        assert_eq!(error.code, "FORBIDDEN_CREDENTIAL");
+    }
+
+    #[test]
     fn request_signature_profile_checks_timestamp_body_and_signature() {
         let mut config = Config::test_config(":memory:");
         config.require_provider_auth = true;
@@ -2502,7 +2673,7 @@ mod tests {
         assert_eq!(missing.status, 401);
 
         // Tampered body/signature is rejected.
-        current.insert("x-timestamp".to_owned(), now);
+        current.insert("x-timestamp".to_owned(), now.clone());
         current.insert("x-signature".to_owned(), "00".repeat(32));
         let request = ProviderAuthRequest {
             headers: &current,
@@ -2516,5 +2687,58 @@ mod tests {
             authenticate_provider_request_http(&state, "gpay_libya", "SANDBOX", &request)
                 .expect_err("tampered");
         assert_eq!(tampered.status, 401);
+
+        // Signed GET requests transmit no body: the canonical payload is the query fields
+        // (empty when there is no query), never synthetic method/path fields.
+        let get_signature = crate::crypto::hex_lower(
+            &crate::crypto::hmac_sha256(issued.secret.as_bytes(), b"").expect("hmac"),
+        );
+        let get_headers = headers(&[
+            ("x-api-key", &issued.credential.key_id),
+            ("x-timestamp", &now),
+            ("x-signature", &get_signature),
+        ]);
+        let empty_query = BTreeMap::new();
+        let empty_body = Value::Null;
+        let get_request = ProviderAuthRequest {
+            headers: &get_headers,
+            method: "GET",
+            path: "/credential/check",
+            query: &empty_query,
+            body: &empty_body,
+            raw_body: "",
+        };
+        assert!(
+            authenticate_provider_request_http(&state, "gpay_libya", "SANDBOX", &get_request)
+                .expect("empty query signed GET")
+                .is_some()
+        );
+
+        let mut query = BTreeMap::new();
+        query.insert("reference".to_owned(), "R-1".to_owned());
+        let query_signature = crate::crypto::hex_lower(
+            &crate::crypto::hmac_sha256(issued.secret.as_bytes(), b"reference=R-1").expect("hmac"),
+        );
+        let query_headers = headers(&[
+            ("x-api-key", &issued.credential.key_id),
+            ("x-timestamp", &now),
+            ("x-signature", &query_signature),
+        ]);
+        let query_request = ProviderAuthRequest {
+            headers: &query_headers,
+            method: "GET",
+            path: "/status/R-1",
+            query: &query,
+            body: &empty_body,
+            raw_body: "",
+        };
+        assert!(authenticate_provider_request_http(
+            &state,
+            "gpay_libya",
+            "SANDBOX",
+            &query_request
+        )
+        .expect("query signed GET")
+        .is_some());
     }
 }

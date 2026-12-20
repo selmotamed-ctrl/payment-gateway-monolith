@@ -27,8 +27,6 @@ pub const MERCHANT_SESSION_COOKIE_PATH: &str = "/api/v1/merchant";
 
 /// The CSRF header a cookie-authenticated write must carry.
 pub const CSRF_HEADER: &str = "x-pg-csrf";
-/// The CSRF header value that satisfies the check.
-pub const CSRF_HEADER_VALUE: &str = "1";
 
 /// Cookie lifetime, equal to the session TTL.
 pub const SESSION_COOKIE_MAX_AGE_SECONDS: i64 = 43_200;
@@ -138,17 +136,37 @@ pub fn is_safe_method(method: &str) -> bool {
     )
 }
 
-/// The CSRF rule of `cookieSession`: an unsafe method authenticated by the cookie must send
-/// the session-bound `x-pg-csrf` token, else `403 CSRF_HEADER_REQUIRED`.
+/// Per-session CSRF token: `hex(SHA-256("pgw-csrf-v1:" || session_token))`. It is bound to the
+/// session token, so a static marker or a token copied from another session cannot satisfy the
+/// double-submit check.
+#[must_use]
+pub fn session_csrf_token(session_token: &str) -> String {
+    let mut input = Vec::with_capacity("pgw-csrf-v1:".len() + session_token.len());
+    input.extend_from_slice(b"pgw-csrf-v1:");
+    input.extend_from_slice(session_token.as_bytes());
+    pg_crypto::sha256_hex(&input)
+}
+
+/// The CSRF rule of `cookieSession`: an unsafe method authenticated by the cookie must send the
+/// session-bound `x-pg-csrf` token for the authenticated session, else
+/// `403 CSRF_HEADER_REQUIRED`. A static marker is never accepted.
 pub fn require_csrf(
     method: &str,
     cookie_authenticated: bool,
     csrf_header: Option<&str>,
+    session_token: Option<&str>,
 ) -> Result<(), AuthError> {
     if !cookie_authenticated || is_safe_method(method) {
         return Ok(());
     }
-    if csrf_header == Some(CSRF_HEADER_VALUE) {
+    let Some(session_token) = session_token.filter(|value| !value.is_empty()) else {
+        return Err(AuthError::csrf_header_required());
+    };
+    let Some(provided) = csrf_header else {
+        return Err(AuthError::csrf_header_required());
+    };
+    let expected = session_csrf_token(session_token);
+    if pg_crypto::timing_safe_string_equal(expected.as_bytes(), provided.as_bytes()) {
         Ok(())
     } else {
         Err(AuthError::csrf_header_required())
@@ -261,24 +279,48 @@ mod tests {
 
     #[test]
     fn csrf_is_required_only_for_unsafe_cookie_writes() {
-        assert!(require_csrf("GET", true, None).is_ok());
-        assert!(require_csrf("HEAD", true, None).is_ok());
-        assert!(require_csrf("OPTIONS", true, None).is_ok());
+        let csrf = session_csrf_token(TOKEN);
+        assert_eq!(csrf.len(), 64);
+        assert_ne!(csrf, "1");
+        assert!(require_csrf("GET", true, None, None).is_ok());
+        assert!(require_csrf("HEAD", true, None, Some(TOKEN)).is_ok());
+        assert!(require_csrf("OPTIONS", true, None, None).is_ok());
         // Bearer-authenticated requests never need the header.
-        assert!(require_csrf("POST", false, None).is_ok());
-        assert!(require_csrf("POST", true, Some("1")).is_ok());
-        assert!(require_csrf("post", true, Some("1")).is_ok());
-        let error = require_csrf("POST", true, None).expect_err("csrf");
+        assert!(require_csrf("POST", false, None, None).is_ok());
+        assert!(require_csrf("POST", true, Some(&csrf), Some(TOKEN)).is_ok());
+        assert!(require_csrf("post", true, Some(&csrf), Some(TOKEN)).is_ok());
+        // Static markers, missing tokens, and tokens from another session are refused.
+        let error = require_csrf("POST", true, None, Some(TOKEN)).expect_err("csrf");
         assert_eq!(error.status, 403);
         assert_eq!(error.code, "CSRF_HEADER_REQUIRED");
         assert_eq!(
-            require_csrf("DELETE", true, Some("true"))
-                .expect_err("not 1")
+            require_csrf("POST", true, Some("1"), Some(TOKEN))
+                .expect_err("static marker")
                 .code,
             "CSRF_HEADER_REQUIRED"
         );
         assert_eq!(
-            require_csrf("PUT", true, None).expect_err("csrf").code,
+            require_csrf("POST", true, Some(&csrf), None)
+                .expect_err("missing session token")
+                .code,
+            "CSRF_HEADER_REQUIRED"
+        );
+        assert_eq!(
+            require_csrf("POST", true, Some(&csrf), Some(&"x".repeat(24)))
+                .expect_err("wrong session")
+                .code,
+            "CSRF_HEADER_REQUIRED"
+        );
+        assert_eq!(
+            require_csrf("DELETE", true, Some("true"), Some(TOKEN))
+                .expect_err("not the csrf token")
+                .code,
+            "CSRF_HEADER_REQUIRED"
+        );
+        assert_eq!(
+            require_csrf("PUT", true, None, Some(TOKEN))
+                .expect_err("csrf")
+                .code,
             "CSRF_HEADER_REQUIRED"
         );
     }

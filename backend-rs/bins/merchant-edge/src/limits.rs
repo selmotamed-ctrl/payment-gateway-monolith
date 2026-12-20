@@ -30,6 +30,18 @@ pub struct LimitHit {
     /// `true` when the decision came from the shared Redis counter (so `undo_async` releases it
     /// there instead of in the process-local map).
     pub shared: bool,
+    /// Redis fixed-window epoch of a shared hit (`0` for local hits); undo only releases the same
+    /// window so a late success cannot decrement a newer window's counter.
+    pub window_epoch: i64,
+}
+
+impl LimitHit {
+    /// The shared-window epoch to pass to [`WindowLimiter::undo_async`], when this hit was served
+    /// by Redis.
+    #[must_use]
+    pub fn shared_epoch(&self) -> Option<i64> {
+        (self.shared && self.window_epoch > 0).then_some(self.window_epoch)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -86,6 +98,7 @@ impl WindowLimiter {
                     remaining: decision.remaining,
                     retry_after_seconds: decision.retry_after_seconds,
                     shared: true,
+                    window_epoch: decision.window_epoch,
                 };
             }
         }
@@ -93,10 +106,12 @@ impl WindowLimiter {
     }
 
     /// Release one successful request's hit (`skipSuccessfulRequests`).
-    pub async fn undo_async(&self, key: &str, shared_used: bool) {
-        if shared_used {
+    pub async fn undo_async(&self, key: &str, shared_epoch: Option<i64>) {
+        if let Some(window_epoch) = shared_epoch {
             if let Some((namespace, distributed)) = &self.shared {
-                distributed.undo(&format!("{namespace}:{key}")).await;
+                distributed
+                    .undo(&format!("{namespace}:{key}"), window_epoch)
+                    .await;
             }
             return;
         }
@@ -121,6 +136,7 @@ impl WindowLimiter {
                     remaining: 0,
                     retry_after_seconds: self.window.as_secs().max(1),
                     shared: false,
+                    window_epoch: 0,
                 };
             }
         }
@@ -150,6 +166,7 @@ impl WindowLimiter {
             remaining,
             retry_after_seconds,
             shared: false,
+            window_epoch: 0,
         }
     }
 
@@ -250,6 +267,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn local_hits_never_carry_a_shared_undo_epoch() {
+        let limiter = WindowLimiter::new(60_000, 2, 100);
+        let hit = limiter.hit("a");
+        assert_eq!(hit.shared_epoch(), None);
+    }
+
+    #[test]
     fn a_window_allows_the_budget_then_refuses() {
         let limiter = WindowLimiter::new(60_000, 2, 100);
         assert!(limiter.hit("a").allowed);
@@ -305,6 +329,7 @@ mod tests {
                 remaining: 0,
                 retry_after_seconds: 42,
                 shared: false,
+                window_epoch: 0,
             },
             900,
             true,
@@ -327,6 +352,7 @@ mod tests {
                 remaining: 19,
                 retry_after_seconds: 0,
                 shared: false,
+                window_epoch: 0,
             },
             900,
             true,
@@ -341,6 +367,7 @@ mod tests {
                 remaining: 0,
                 retry_after_seconds: 5,
                 shared: false,
+                window_epoch: 0,
             },
             900,
             false,

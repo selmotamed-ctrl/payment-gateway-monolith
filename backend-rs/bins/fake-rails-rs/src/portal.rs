@@ -10,12 +10,12 @@ use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{json, Value};
 
 use crate::accounts::{
-    adjust_account_in_plane, capture_hold_conn, create_account_in_plane,
-    generate_clearing_statement_in_plane, get_account_in_plane, list_account_holds,
-    list_account_movements, list_accounts_in_plane, list_accounts_page_in_plane,
-    list_clearing_pools_in_plane, mark_statement_included_in_plane, refund_transaction_conn,
-    release_hold_conn, reset_accounts_in_plane, restore_preset_account_in_plane, AccountFilters,
-    AdjustAccount, ClearingFilters, NewAccount,
+    adjust_account_in_plane, capture_hold_conn, create_account_in_plane, get_account_in_plane,
+    list_account_holds, list_account_movements, list_accounts_in_plane,
+    list_accounts_page_in_plane, list_clearing_pools_in_plane, list_clearing_rows_in_plane,
+    mark_statement_included_in_plane, refund_transaction_conn, release_hold_conn,
+    reset_accounts_in_plane, restore_preset_account_in_plane, AccountFilters, AdjustAccount,
+    ClearingFilters, NewAccount,
 };
 use crate::chaos::{
     apply_preset, default_scenario, descriptor_json, get_scenario_in_plane,
@@ -26,14 +26,14 @@ use crate::crypto::{
     constant_time_eq, hex_lower, hmac_sha256, sha256_hex, sign_jwt, verify_jwt, JWT_TTL_SECONDS,
 };
 use crate::db::{
-    find_transaction_any_in_plane, list_step_events, list_transactions, now_iso,
-    update_transaction, update_transaction_conn, uuid_v7, SeedStepEvent, Transaction,
-    TransactionFilters,
+    find_transaction_any_in_plane, list_step_events, list_transactions, now_iso, uuid_v7,
+    SeedStepEvent, Transaction, TransactionFilters,
 };
 use crate::error::{invalid_body_details, ApiError, ApiResult};
 use crate::http::{AppResponse, IncomingRequest};
 use crate::money::{lyd, micros};
 use crate::refunds::RefundRequestIdentity;
+use crate::sql_compat::OptionalExtension;
 use crate::state::AppState;
 use crate::statements::{
     apply_anomalies, csv_row, statement_xlsx, to_csv, Anomalies, StatementLine, SETTLED_STATUSES,
@@ -596,7 +596,7 @@ pub fn prune_portal_state(state: &AppState, now_ms: i64) -> ApiResult<(i64, i64,
                  WHERE attempted_at <= ?
                  ORDER BY attempted_at ASC LIMIT 200
               )",
-            crate::params![now_ms.saturating_sub(15 * 60 * 1000)],
+            crate::params![now_ms.saturating_sub(state.config.portal_rate_window_ms.max(0))],
         )? as i64;
         let hosted = connection.execute(
             "DELETE FROM fake_hosted_action_uses
@@ -754,21 +754,17 @@ pub async fn handle_portal(state: &AppState, request: &IncomingRequest) -> ApiRe
     }
     if path == "/transactions/stream" {
         if let Some(ticket) = request.query.get("ticket") {
-            if !consume_sse_ticket(state, ticket) {
+            let Some(claims) = consume_sse_ticket(state, ticket) else {
                 return Err(ApiError::new(
                     401,
                     "UNAUTHENTICATED",
                     "The stream ticket is invalid, expired or already used",
                 ));
-            }
-            return handle_authenticated(
-                state,
-                request,
-                AuthContext::service("tester"),
-                false,
-                "portal",
-            )
-            .await;
+            };
+            let mut auth = AuthContext::service(&claims.username);
+            auth.execution_plane_scope = Some(claims.plane);
+            auth.merchant_scope = claims.merchant_scope;
+            return handle_authenticated(state, request, auth, false, "portal").await;
         }
     }
     let (token, via_cookie) = extract_session_token(request);
@@ -961,6 +957,32 @@ fn environment_label(state: &AppState) -> &'static str {
     }
 }
 
+fn advisory_lock_bucket_conn(
+    connection: &crate::sql_compat::Connection,
+    bucket: &str,
+) -> ApiResult<()> {
+    if connection.is_postgres() {
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for byte in format!("portal-login:{bucket}").bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        let key = hash as i64;
+        connection.query_row(
+            "SELECT count(*)::int8 FROM (SELECT pg_advisory_xact_lock(?)) locked",
+            crate::params![key],
+            |row| row.get::<_, i64>(0),
+        )?;
+    }
+    Ok(())
+}
+
+enum LoginAttempt {
+    Locked,
+    Invalid,
+    Authenticated(PortalPrincipal),
+}
+
 fn login(state: &AppState, request: &IncomingRequest) -> ApiResult<AppResponse> {
     let body = request.parse_json_strict()?;
     let attempted_user = body
@@ -975,41 +997,91 @@ fn login(state: &AppState, request: &IncomingRequest) -> ApiResult<AppResponse> 
             .map_or_else(|| "unknown".to_owned(), |client_ip| client_ip.to_string())
     );
     let account_bucket = format!("acct:{}", attempted_user.trim().to_ascii_lowercase());
-    if is_rate_limited(state, &ip_bucket, state.config.portal_rate_limit)?
-        || (!attempted_user.is_empty()
-            && is_rate_limited(state, &account_bucket, state.config.portal_account_lockout)?)
-    {
-        return Err(ApiError::new(
-            429,
-            "TOO_MANY_ATTEMPTS",
-            "Too many failed login attempts; try again later",
-        ));
-    }
-    let username = body
-        .get("username")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && value.len() <= 128)
-        .ok_or_else(|| invalid_body_details("username", "must be 1-128 characters"))?
-        .to_owned();
-    let password = body
-        .get("password")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty() && value.len() <= 512)
-        .ok_or_else(|| invalid_body_details("password", "must be 1-512 characters"))?;
     let configured = load_portal_users(&state.config)?;
-    let Some(principal) = authenticate_portal_user(&state.config, &configured, &username, password)
-    else {
-        record_failure(state, &ip_bucket)?;
-        record_failure(state, &account_bucket)?;
-        return Err(ApiError::new(
-            401,
-            "INVALID_CREDENTIALS",
-            "Invalid username or password",
-        ));
+    let attempt = state.db.transaction(|connection| {
+        let now = AppState::now_ms();
+        let cutoff = now.saturating_sub(state.config.portal_rate_window_ms.max(0));
+        let mut locks = vec![ip_bucket.as_str()];
+        if !attempted_user.is_empty() {
+            locks.push(account_bucket.as_str());
+        }
+        locks.sort_unstable();
+        locks.dedup();
+        for bucket in locks {
+            advisory_lock_bucket_conn(connection, bucket)?;
+        }
+        let ip_failures: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM fake_portal_login_attempts WHERE bucket = ? AND attempted_at > ?",
+            crate::params![ip_bucket.as_str(), cutoff],
+            |row| row.get(0),
+        )?;
+        let account_failures: i64 = if attempted_user.is_empty() {
+            0
+        } else {
+            connection.query_row(
+                "SELECT COUNT(*) FROM fake_portal_login_attempts WHERE bucket = ? AND attempted_at > ?",
+                crate::params![account_bucket.as_str(), cutoff],
+                |row| row.get(0),
+            )?
+        };
+        if ip_failures >= i64::from(state.config.portal_rate_limit)
+            || (!attempted_user.is_empty()
+                && account_failures >= i64::from(state.config.portal_account_lockout))
+        {
+            return Ok(LoginAttempt::Locked);
+        }
+        let username = body
+            .get("username")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && value.len() <= 128)
+            .ok_or_else(|| invalid_body_details("username", "must be 1-128 characters"))?
+            .to_owned();
+        let password = body
+            .get("password")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty() && value.len() <= 512)
+            .ok_or_else(|| invalid_body_details("password", "must be 1-512 characters"))?;
+        let Some(principal) =
+            authenticate_portal_user(&state.config, &configured, &username, password)
+        else {
+            for bucket in [&ip_bucket, &account_bucket] {
+                connection.execute(
+                    "DELETE FROM fake_portal_login_attempts WHERE bucket = ? AND attempted_at <= ?",
+                    crate::params![bucket.as_str(), cutoff],
+                )?;
+                connection.execute(
+                    "INSERT INTO fake_portal_login_attempts (id, bucket, attempted_at) VALUES (?, ?, ?)",
+                    crate::params![uuid_v7(), bucket.as_str(), now],
+                )?;
+            }
+            return Ok(LoginAttempt::Invalid);
+        };
+        for bucket in [&ip_bucket, &account_bucket] {
+            connection.execute(
+                "DELETE FROM fake_portal_login_attempts WHERE bucket = ?",
+                crate::params![bucket.as_str()],
+            )?;
+        }
+        Ok(LoginAttempt::Authenticated(principal))
+    })?;
+    let principal = match attempt {
+        LoginAttempt::Locked => {
+            return Err(ApiError::new(
+                429,
+                "TOO_MANY_ATTEMPTS",
+                "Too many failed login attempts; try again later",
+            ))
+        }
+        LoginAttempt::Invalid => {
+            return Err(ApiError::new(
+                401,
+                "INVALID_CREDENTIALS",
+                "Invalid username or password",
+            ))
+        }
+        LoginAttempt::Authenticated(principal) => principal,
     };
-    clear_failures(state, &ip_bucket)?;
-    clear_failures(state, &account_bucket)?;
     let now = AppState::now_ms();
     let fingerprint = portal_user_fingerprint(&state.config, &configured, &principal);
     let (jti, csrf_token) = create_portal_session(state, &principal, &fingerprint, now)?;
@@ -1051,54 +1123,24 @@ fn login(state: &AppState, request: &IncomingRequest) -> ApiResult<AppResponse> 
     .with_header("set-cookie", session_cookie_header(state, &token)))
 }
 
-fn is_rate_limited(state: &AppState, bucket: &str, limit: u32) -> ApiResult<bool> {
-    let now = AppState::now_ms();
-    let cutoff = now.saturating_sub(state.config.portal_rate_window_ms.max(0));
-    let failures = state.db.count(
-        "SELECT COUNT(*) FROM fake_portal_login_attempts WHERE bucket = ? AND attempted_at > ?",
-        crate::params![bucket, cutoff],
-    )?;
-    Ok(failures >= i64::from(limit))
+struct SseTicketClaims {
+    username: String,
+    plane: String,
+    merchant_scope: Option<String>,
 }
 
-fn record_failure(state: &AppState, bucket: &str) -> ApiResult<()> {
-    let now = AppState::now_ms();
-    let cutoff = now.saturating_sub(state.config.portal_rate_window_ms.max(0));
-    state.db.execute(
-        "DELETE FROM fake_portal_login_attempts WHERE bucket = ? AND attempted_at <= ?",
-        crate::params![bucket, cutoff],
-    )?;
-    state.db.execute(
-        "INSERT INTO fake_portal_login_attempts (id, bucket, attempted_at) VALUES (?, ?, ?)",
-        crate::params![uuid_v7(), bucket, now],
-    )?;
-    Ok(())
-}
-
-fn clear_failures(state: &AppState, bucket: &str) -> ApiResult<()> {
-    state.db.execute(
-        "DELETE FROM fake_portal_login_attempts WHERE bucket = ?",
-        crate::params![bucket],
-    )?;
-    Ok(())
-}
-
-fn consume_sse_ticket(state: &AppState, ticket: &str) -> bool {
-    let Some(payload) = verify_jwt(ticket, &state.config.jwt_secret) else {
-        return false;
-    };
+fn consume_sse_ticket(state: &AppState, ticket: &str) -> Option<SseTicketClaims> {
+    let payload = verify_jwt(ticket, &state.config.jwt_secret)?;
     if payload.get("role").and_then(Value::as_str) != Some(SSE_TICKET_ROLE) {
-        return false;
+        return None;
     }
-    let (Some(jti), Some(exp)) = (
-        payload.get("jti").and_then(Value::as_str),
-        payload.get("exp").and_then(Value::as_i64),
-    ) else {
-        return false;
-    };
+    let (jti, exp) = (
+        payload.get("jti").and_then(Value::as_str)?,
+        payload.get("exp").and_then(Value::as_i64)?,
+    );
     let now = AppState::now_ms();
     if exp.saturating_mul(1000) <= now {
-        return false;
+        return None;
     }
     let plane = payload
         .get("executionPlane")
@@ -1114,7 +1156,7 @@ fn consume_sse_ticket(state: &AppState, ticket: &str) -> bool {
         .get("merchantScope")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    state
+    let inserted = state
         .db
         .transaction(|connection| {
             let inserted = connection.execute(
@@ -1123,16 +1165,24 @@ fn consume_sse_ticket(state: &AppState, ticket: &str) -> bool {
                  VALUES (?,?,?,?,?,?)",
                 crate::params![
                     jti.to_owned(),
-                    plane,
-                    username,
-                    merchant_scope,
+                    plane.clone(),
+                    username.clone(),
+                    merchant_scope.clone(),
                     exp.saturating_mul(1000),
                     now,
                 ],
             )?;
             Ok(inserted == 1)
         })
-        .unwrap_or(false)
+        .unwrap_or(false);
+    if !inserted {
+        return None;
+    }
+    Some(SseTicketClaims {
+        username,
+        plane,
+        merchant_scope,
+    })
 }
 
 fn verify_hosted_action_token(
@@ -1159,34 +1209,6 @@ fn verify_hosted_action_token(
     // Replay protection is authoritative in the database table (`fake_hosted_action_uses`),
     // checked atomically when the action is consumed, so every replica sees the single use.
     Some((jti, expires_ms))
-}
-
-fn hosted_action_already_used(state: &AppState, jti: &str) -> bool {
-    state
-        .db
-        .query_one_json(
-            "SELECT jti FROM fake_hosted_action_uses WHERE jti = ?",
-            crate::params![jti.to_owned()],
-        )
-        .ok()
-        .flatten()
-        .is_some()
-}
-
-fn mark_hosted_action_used(state: &AppState, jti: &str, expires_ms: i64, plane: &str) -> bool {
-    let now = AppState::now_ms();
-    state
-        .db
-        .transaction(|connection| {
-            let inserted = connection.execute(
-                "INSERT OR IGNORE INTO fake_hosted_action_uses
-                   (jti, execution_plane, expires_at, created_at)
-                 VALUES (?,?,?,?)",
-                crate::params![jti.to_owned(), plane.to_owned(), expires_ms, now],
-            )?;
-            Ok(inserted == 1)
-        })
-        .unwrap_or(false)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1316,7 +1338,7 @@ async fn handle_authenticated_inner(
     }
     let state = state.clone();
     let request = request.clone();
-    tokio::task::spawn_blocking(move || {
+    ntex::rt::spawn_blocking(move || {
         handle_authenticated_sync(&state, &request, &auth, allow_auth_routes, &plane)
     })
     .await
@@ -1463,8 +1485,10 @@ fn handle_authenticated_sync(
                 return Err(unauthorized_session());
             };
             state.db.execute(
-                "UPDATE fake_portal_sessions SET revoked_at = ? WHERE jti = ? AND revoked_at IS NULL",
-                crate::params![AppState::now_ms(), jti],
+                "UPDATE fake_portal_sessions SET revoked_at = ?
+                  WHERE jti = ? AND revoked_at IS NULL
+                    AND (execution_plane_scope IS NULL OR execution_plane_scope = ?)",
+                crate::params![AppState::now_ms(), jti, plane],
             )?;
             write_portal_audit(
                 state,
@@ -1503,15 +1527,33 @@ fn handle_authenticated_sync(
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned);
             let now = AppState::now_ms();
-            let revoked = match &username {
-                Some(target) => state.db.execute(
+            // A plane-scoped administrator may only revoke sessions restricted to that same
+            // plane; unscoped (global) administrators acting in a plane may also revoke
+            // unscoped sessions. Sessions scoped to the other plane are never touched.
+            let plane_scoped = auth.execution_plane_scope.is_some();
+            let revoked = match (&username, plane_scoped) {
+                (Some(target), true) => state.db.execute(
                     "UPDATE fake_portal_sessions SET revoked_at = ?
-                      WHERE username = ? AND revoked_at IS NULL",
-                    crate::params![now, target.clone()],
+                      WHERE username = ? AND revoked_at IS NULL
+                        AND execution_plane_scope = ?",
+                    crate::params![now, target.clone(), plane],
                 )?,
-                None => state.db.execute(
-                    "UPDATE fake_portal_sessions SET revoked_at = ? WHERE revoked_at IS NULL",
-                    crate::params![now],
+                (Some(target), false) => state.db.execute(
+                    "UPDATE fake_portal_sessions SET revoked_at = ?
+                      WHERE username = ? AND revoked_at IS NULL
+                        AND (execution_plane_scope IS NULL OR execution_plane_scope = ?)",
+                    crate::params![now, target.clone(), plane],
+                )?,
+                (None, true) => state.db.execute(
+                    "UPDATE fake_portal_sessions SET revoked_at = ?
+                      WHERE revoked_at IS NULL AND execution_plane_scope = ?",
+                    crate::params![now, plane],
+                )?,
+                (None, false) => state.db.execute(
+                    "UPDATE fake_portal_sessions SET revoked_at = ?
+                      WHERE revoked_at IS NULL
+                        AND (execution_plane_scope IS NULL OR execution_plane_scope = ?)",
+                    crate::params![now, plane],
                 )?,
             };
             write_portal_audit(
@@ -1618,7 +1660,8 @@ fn handle_authenticated_sync(
                     "expiresAt": issued.credential.expires_at,
                 }),
             )?;
-            state.hub.broadcast(
+            state.hub.broadcast_in_plane(
+                plane,
                 "credential.issued",
                 json!({"id": issued.credential.id, "keyId": issued.credential.key_id, "plane": plane, "provider": issued.credential.provider}),
             );
@@ -1640,7 +1683,8 @@ fn handle_authenticated_sync(
                 &issued.credential.id,
                 &json!({"rotatedFrom": id, "provider": issued.credential.provider, "expiresAt": issued.credential.expires_at}),
             )?;
-            state.hub.broadcast(
+            state.hub.broadcast_in_plane(
+                plane,
                 "credential.rotated",
                 json!({"id": issued.credential.id, "rotatedFrom": id, "plane": plane}),
             );
@@ -1657,7 +1701,8 @@ fn handle_authenticated_sync(
                 &revoked.id,
                 &json!({"provider": revoked.provider, "keyId": revoked.key_id}),
             )?;
-            state.hub.broadcast(
+            state.hub.broadcast_in_plane(
+                plane,
                 "credential.revoked",
                 json!({"id": revoked.id, "plane": plane}),
             );
@@ -1863,7 +1908,16 @@ fn handle_authenticated_sync(
                 json!({"ticket": ticket, "expiresInSeconds": SSE_TICKET_TTL_SECONDS}),
             ))
         }
-        ["transactions", "stream"] => Ok(AppResponse::sse()),
+        ["transactions", "stream"] => {
+            if auth.merchant_scope.is_some() {
+                return Err(ApiError::new(
+                    403,
+                    "MERCHANT_SCOPE_FORBIDDEN",
+                    "Merchant-scoped testers must use the scoped transaction APIs rather than the global event stream",
+                ));
+            }
+            Ok(AppResponse::sse_scoped(plane))
+        }
         ["transactions", "summary"] => transaction_summary(state, plane, scope),
         ["transactions", id] => transaction_detail(state, id, plane, scope),
         ["transactions", id, "action"] if request.method == "POST" => {
@@ -1895,9 +1949,11 @@ fn handle_authenticated_sync(
                     &json!({"source": "reset_all"}),
                 )?;
             }
-            state
-                .hub
-                .broadcast("scenario.reset", json!({"count": scenarios.len()}));
+            state.hub.broadcast_in_plane(
+                plane,
+                "scenario.reset",
+                json!({"count": scenarios.len()}),
+            );
             Ok(AppResponse::json(200, json!({"scenarios": scenarios})))
         }
         ["scenarios", "global", preset] if request.method == "POST" => {
@@ -1917,7 +1973,8 @@ fn handle_authenticated_sync(
                 )?;
                 scenarios.push(saved);
             }
-            state.hub.broadcast(
+            state.hub.broadcast_in_plane(
+                plane,
                 "scenario.reset",
                 json!({"preset": preset, "count": scenarios.len()}),
             );
@@ -1938,7 +1995,8 @@ fn handle_authenticated_sync(
                 &saved.rail_code,
                 &json!({"source": "rail", "preset": preset}),
             )?;
-            state.hub.broadcast(
+            state.hub.broadcast_in_plane(
+                plane,
                 "scenario.updated",
                 json!({"railCode": saved.rail_code, "scenario": saved, "plane": plane}),
             );
@@ -1999,7 +2057,8 @@ fn handle_authenticated_sync(
                 id,
                 &json!({"deliveryId": delivery.get("id"), "tamper": tamper}),
             )?;
-            state.hub.broadcast(
+            state.hub.broadcast_in_plane(
+                plane,
                 "webhook.replayed",
                 json!({"deliveryId": delivery["id"], "tamper": tamper}),
             );
@@ -2094,7 +2153,8 @@ fn handle_authenticated_sync(
                 &restored.id,
                 &json!({"identifier": restored.identifier, "merchantId": restored.merchant_id}),
             )?;
-            state.hub.broadcast(
+            state.hub.broadcast_in_plane(
+                plane,
                 "account.updated",
                 json!({"account": account_broadcast_json(&restored)}),
             );
@@ -2245,11 +2305,11 @@ fn transaction_summary(
     }
     let rows = state.db.query_json(
         &format!(
-            "SELECT status, normalized_amount_lyd FROM fake_transactions WHERE execution_plane = ?{scope_sql}"
+            "SELECT status, currency, normalized_amount_lyd FROM fake_transactions WHERE execution_plane = ?{scope_sql}"
         ),
         params.clone(),
     )?;
-    let mut grouped: std::collections::BTreeMap<String, (i64, i64)> =
+    let mut grouped: std::collections::BTreeMap<(String, String), (i64, i64)> =
         std::collections::BTreeMap::new();
     for row in rows {
         let status = row
@@ -2257,19 +2317,30 @@ fn transaction_summary(
             .and_then(serde_json::Value::as_str)
             .unwrap_or("UNKNOWN")
             .to_owned();
+        let currency = row
+            .get("currency")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("LYD")
+            .trim()
+            .to_ascii_uppercase();
         let amount = row
             .get("normalized_amount_lyd")
             .and_then(serde_json::Value::as_str)
             .map(crate::money::micros)
             .unwrap_or(0);
-        let entry = grouped.entry(status).or_insert((0, 0));
+        let entry = grouped.entry((currency, status)).or_insert((0, 0));
         entry.0 += 1;
         entry.1 += amount;
     }
     let totals: Vec<serde_json::Value> = grouped
         .into_iter()
-        .map(|(status, (count, amount))| {
-            json!({"status": status, "count": count, "amount": crate::money::lyd(amount)})
+        .map(|((currency, status), (count, amount))| {
+            json!({
+                "currency": currency,
+                "status": status,
+                "count": count,
+                "amount": crate::money::lyd(amount),
+            })
         })
         .collect();
     let rails = state.db.query_json(
@@ -2344,6 +2415,43 @@ fn transaction_detail(
     ))
 }
 
+fn locked_transaction_for_action(
+    connection: &crate::sql_compat::Connection,
+    id: &str,
+    plane: &str,
+    scope: Option<&str>,
+    action: &str,
+) -> ApiResult<Transaction> {
+    let transaction = crate::db::lock_transaction_in_plane_conn(connection, id, plane)?
+        .ok_or_else(|| {
+            ApiError::new(
+                404,
+                "TRANSACTION_NOT_FOUND",
+                format!("No fake transaction '{id}'"),
+            )
+        })?;
+    if let Some(scope) = scope {
+        if transaction.merchant_id.as_deref() != Some(scope) {
+            return Err(ApiError::new(
+                404,
+                "TRANSACTION_NOT_FOUND",
+                format!("No fake transaction '{id}'"),
+            ));
+        }
+    }
+    assert_open(&transaction, action)?;
+    Ok(transaction)
+}
+
+fn cas_update_transaction_conn(
+    connection: &crate::sql_compat::Connection,
+    plane: &str,
+    locked: &Transaction,
+    patch: &[(&str, Value)],
+) -> ApiResult<()> {
+    crate::db::update_transaction_cas_conn(connection, &locked.id, plane, &locked.status, patch)
+}
+
 fn transaction_action(
     state: &AppState,
     request: &IncomingRequest,
@@ -2380,10 +2488,18 @@ fn transaction_action(
         "APPROVE" => {
             let settled = transaction.normalized_amount_lyd.clone();
             state.db.transaction(|connection| {
-                let _ = capture_hold_conn(connection, &today, &transaction.id, None)?;
-                update_transaction_conn(
+                let locked = locked_transaction_for_action(
                     connection,
                     &transaction.id,
+                    plane,
+                    scope,
+                    &action,
+                )?;
+                let _ = capture_hold_conn(connection, &today, &locked.id, None)?;
+                cas_update_transaction_conn(
+                    connection,
+                    plane,
+                    &locked,
                     &[
                         ("status", json!("PAID")),
                         ("settled_amount_lyd", json!(settled)),
@@ -2408,10 +2524,18 @@ fn transaction_action(
             let settled = lyd(micros(&transaction.normalized_amount_lyd) + 500);
             let settled_for_tx = settled.clone();
             state.db.transaction(|connection| {
-                let _ = capture_hold_conn(connection, &today, &transaction.id, Some(&settled))?;
-                update_transaction_conn(
+                let locked = locked_transaction_for_action(
                     connection,
                     &transaction.id,
+                    plane,
+                    scope,
+                    &action,
+                )?;
+                let _ = capture_hold_conn(connection, &today, &locked.id, Some(&settled))?;
+                cas_update_transaction_conn(
+                    connection,
+                    plane,
+                    &locked,
                     &[
                         ("status", json!("PAID")),
                         ("settled_amount_lyd", json!(settled_for_tx)),
@@ -2435,10 +2559,18 @@ fn transaction_action(
         "APPROVE_LATE" => {
             let settled = transaction.normalized_amount_lyd.clone();
             state.db.transaction(|connection| {
-                let _ = capture_hold_conn(connection, &today, &transaction.id, None)?;
-                update_transaction_conn(
+                let locked = locked_transaction_for_action(
                     connection,
                     &transaction.id,
+                    plane,
+                    scope,
+                    &action,
+                )?;
+                let _ = capture_hold_conn(connection, &today, &locked.id, None)?;
+                cas_update_transaction_conn(
+                    connection,
+                    plane,
+                    &locked,
                     &[
                         ("status", json!("PAID")),
                         ("settled_amount_lyd", json!(settled)),
@@ -2465,12 +2597,21 @@ fn transaction_action(
         }
         "REJECT" => {
             state.db.transaction(|connection| {
-                let _ = release_hold_conn(
+                let locked = locked_transaction_for_action(
                     connection,
                     &transaction.id,
-                    "Rejected by the Fake Rails tester",
+                    plane,
+                    scope,
+                    &action,
                 )?;
-                update_transaction_conn(connection, &transaction.id, &[("status", json!("FAILED"))])
+                let _ =
+                    release_hold_conn(connection, &locked.id, "Rejected by the Fake Rails tester")?;
+                cas_update_transaction_conn(
+                    connection,
+                    plane,
+                    &locked,
+                    &[("status", json!("FAILED"))],
+                )
             })?;
             dispatch_action_webhook(
                 state,
@@ -2487,14 +2628,22 @@ fn transaction_action(
         }
         "CANCEL" => {
             state.db.transaction(|connection| {
+                let locked = locked_transaction_for_action(
+                    connection,
+                    &transaction.id,
+                    plane,
+                    scope,
+                    &action,
+                )?;
                 let _ = release_hold_conn(
                     connection,
-                    &transaction.id,
+                    &locked.id,
                     "Cancelled by the Fake Rails tester",
                 )?;
-                update_transaction_conn(
+                cas_update_transaction_conn(
                     connection,
-                    &transaction.id,
+                    plane,
+                    &locked,
                     &[("status", json!("CANCELLED"))],
                 )
             })?;
@@ -2515,10 +2664,18 @@ fn transaction_action(
         "CAPTURE" => {
             let settled = transaction.normalized_amount_lyd.clone();
             state.db.transaction(|connection| {
-                let _ = capture_hold_conn(connection, &today, &transaction.id, None)?;
-                update_transaction_conn(
+                let locked = locked_transaction_for_action(
                     connection,
                     &transaction.id,
+                    plane,
+                    scope,
+                    &action,
+                )?;
+                let _ = capture_hold_conn(connection, &today, &locked.id, None)?;
+                cas_update_transaction_conn(
+                    connection,
+                    plane,
+                    &locked,
                     &[
                         ("status", json!("PAID")),
                         ("settled_amount_lyd", json!(settled)),
@@ -2541,14 +2698,19 @@ fn transaction_action(
         }
         "VOID" => {
             state.db.transaction(|connection| {
-                let _ = release_hold_conn(
+                let locked = locked_transaction_for_action(
                     connection,
                     &transaction.id,
-                    "Voided by the Fake Rails tester",
+                    plane,
+                    scope,
+                    &action,
                 )?;
-                update_transaction_conn(
+                let _ =
+                    release_hold_conn(connection, &locked.id, "Voided by the Fake Rails tester")?;
+                cas_update_transaction_conn(
                     connection,
-                    &transaction.id,
+                    plane,
+                    &locked,
                     &[
                         ("status", json!("VOIDED")),
                         ("settled_amount_lyd", Value::Null),
@@ -2630,6 +2792,30 @@ fn transaction_action(
             let mut replayed: Option<(i64, String)> = None;
             let mut outcome: Option<(String, String, String, String, String)> = None;
             state.db.transaction(|connection| {
+                // Lock the transaction row first so a concurrent same-key refund completes and
+                // commits before replay is checked; losers then return the stored response
+                // instead of re-running the mutation or observing a terminal status first.
+                let locked = crate::db::lock_transaction_in_plane_conn(
+                    connection,
+                    &transaction_id,
+                    &execution_plane,
+                )?
+                .ok_or_else(|| {
+                    ApiError::new(
+                        404,
+                        "TRANSACTION_NOT_FOUND",
+                        format!("No fake transaction '{transaction_id}'"),
+                    )
+                })?;
+                if let Some(scope) = scope {
+                    if locked.merchant_id.as_deref() != Some(scope) {
+                        return Err(ApiError::new(
+                            404,
+                            "TRANSACTION_NOT_FOUND",
+                            format!("No fake transaction '{transaction_id}'"),
+                        ));
+                    }
+                }
                 if let Some(stored) = crate::refunds::replay_or_conflict_conn(
                     connection,
                     &execution_plane,
@@ -2640,33 +2826,9 @@ fn transaction_action(
                     replayed = Some((stored.response_status, stored.response_json));
                     return Ok(());
                 }
-                let locked_sql = if connection.is_postgres() {
-                    "SELECT settled_amount_lyd, normalized_amount_lyd, status
-                       FROM fake_transactions
-                      WHERE id = ? AND execution_plane = ? FOR UPDATE"
-                } else {
-                    "SELECT settled_amount_lyd, normalized_amount_lyd, status
-                       FROM fake_transactions
-                      WHERE id = ? AND execution_plane = ?"
-                };
-                let (settled, normalized, locked_status): (Option<String>, String, String) =
-                    connection.query_row(
-                        locked_sql,
-                        crate::params![transaction_id.clone(), execution_plane.clone()],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                    )?;
-                crate::lifecycle::validate_operation(
-                    &locked_status,
-                    crate::lifecycle::Operation::Refund,
-                )
-                .map_err(|error| {
-                    ApiError::new(
-                        409,
-                        "TRANSACTION_STATE_INVALID",
-                        format!("Cannot refund a transaction in status {}", locked_status),
-                    )
-                    .with_details(json!({"cause": error.message}))
-                })?;
+                assert_open(&locked, "REFUND")?;
+                let settled = locked.settled_amount_lyd.clone();
+                let normalized = locked.normalized_amount_lyd.clone();
                 let remaining = micros(settled.as_deref().unwrap_or(&normalized));
                 if remaining <= 0 {
                     return Err(ApiError::new(
@@ -2829,14 +2991,24 @@ fn transaction_action(
                 .get("failureMode")
                 .and_then(Value::as_str)
                 .unwrap_or("TERMINAL_DECLINE_INSUFFICIENT_FUNDS");
-            update_transaction(
-                &state.db,
-                &transaction.id,
-                &[
-                    ("assigned_fail_phase", json!(phase)),
-                    ("assigned_failure_mode", json!(mode)),
-                ],
-            )?;
+            state.db.transaction(|connection| {
+                let locked = locked_transaction_for_action(
+                    connection,
+                    &transaction.id,
+                    plane,
+                    scope,
+                    &action,
+                )?;
+                cas_update_transaction_conn(
+                    connection,
+                    plane,
+                    &locked,
+                    &[
+                        ("assigned_fail_phase", json!(phase)),
+                        ("assigned_failure_mode", json!(mode)),
+                    ],
+                )
+            })?;
         }
         _ => {}
     }
@@ -2853,7 +3025,8 @@ fn transaction_action(
             crate::db::text(now_iso()),
         ],
     )?;
-    state.hub.broadcast(
+    state.hub.broadcast_in_plane(
+        plane,
         "transaction.action",
         json!({"transactionId": transaction.id, "action": action, "actor": actor, "plane": plane}),
     );
@@ -2940,7 +3113,8 @@ fn scenario_route(
                     "patch": body,
                 }),
             )?;
-            state.hub.broadcast(
+            state.hub.broadcast_in_plane(
+                plane,
                 "scenario.updated",
                 json!({"railCode": saved.rail_code, "scenario": saved, "plane": plane}),
             );
@@ -3013,7 +3187,8 @@ fn fire_webhook(
         &transaction.id,
         &json!({"event": event, "status": status, "deliveries": deliveries.len(), "delaySeconds": body.get("delaySeconds"), "duplicateCount": body.get("duplicateCount"), "outOfOrderPendingAfterPaid": body.get("outOfOrderPendingAfterPaid"), "corruptSignatureChancePercent": body.get("corruptSignatureChancePercent")}),
     )?;
-    state.hub.broadcast(
+    state.hub.broadcast_in_plane(
+        plane,
         "webhook.queued",
         json!({"transactionId": transaction.id, "count": deliveries.len()}),
     );
@@ -3053,7 +3228,8 @@ fn dispute_webhook(
         &transaction.id,
         &json!({"event": "DISPUTE_OPENED", "deliveries": deliveries.len()}),
     )?;
-    state.hub.broadcast(
+    state.hub.broadcast_in_plane(
+        plane,
         "webhook.dispute",
         json!({"transactionId": transaction.id, "count": deliveries.len()}),
     );
@@ -3417,7 +3593,8 @@ fn generate_statement_route(
             "to": request.to,
         }),
     )?;
-    state.hub.broadcast(
+    state.hub.broadcast_in_plane(
+        plane,
         "statement.generated",
         json!({
             "id": id,
@@ -3746,7 +3923,8 @@ fn create_account_route(
             "dailyLimitLyd": account.daily_limit_lyd,
         }),
     )?;
-    state.hub.broadcast(
+    state.hub.broadcast_in_plane(
+        plane,
         "account.updated",
         json!({"account": account_broadcast_json(&account), "created": true}),
     );
@@ -3878,7 +4056,8 @@ fn patch_account_route(
             "presetFault": updated.preset_fault,
         }),
     )?;
-    state.hub.broadcast(
+    state.hub.broadcast_in_plane(
+        plane,
         "account.updated",
         json!({"account": account_broadcast_json(&updated)}),
     );
@@ -4040,16 +4219,33 @@ fn checkout_simulate(
     let today = state.db.business_date();
     match action {
         "APPROVE_PUSH_OR_QR" => {
-            crate::lifecycle::validate_operation(
-                &transaction.status,
-                crate::lifecycle::Operation::Confirm,
-            )?;
             let settled = transaction.normalized_amount_lyd.clone();
             state.db.transaction(|connection| {
-                let _ = capture_hold_conn(connection, &today, &transaction.id, None)?;
-                crate::db::update_transaction_conn(
+                let locked =
+                    crate::db::lock_transaction_in_plane_conn(connection, &transaction.id, plane)?
+                        .ok_or_else(|| {
+                            ApiError::new(
+                                404,
+                                "FAKE_TX_NOT_FOUND",
+                                format!("Transaction {} not found", transaction.id),
+                            )
+                        })?;
+                if scope.is_some_and(|scope| locked.merchant_id.as_deref() != Some(scope)) {
+                    return Err(ApiError::new(
+                        404,
+                        "FAKE_TX_NOT_FOUND",
+                        format!("Transaction {} not found", transaction.id),
+                    ));
+                }
+                crate::lifecycle::validate_operation(
+                    &locked.status,
+                    crate::lifecycle::Operation::Confirm,
+                )?;
+                let _ = capture_hold_conn(connection, &today, &locked.id, None)?;
+                cas_update_transaction_conn(
                     connection,
-                    &transaction.id,
+                    plane,
+                    &locked,
                     &[
                         ("status", json!("PAID")),
                         ("settled_amount_lyd", json!(settled)),
@@ -4067,17 +4263,34 @@ fn checkout_simulate(
             )?;
         }
         "APPROVE_WITH_VARIANCE" => {
-            crate::lifecycle::validate_operation(
-                &transaction.status,
-                crate::lifecycle::Operation::Confirm,
-            )?;
             let settled = lyd(micros(&transaction.normalized_amount_lyd) + 500);
             let settled_for_tx = settled.clone();
             state.db.transaction(|connection| {
-                let _ = capture_hold_conn(connection, &today, &transaction.id, Some(&settled))?;
-                crate::db::update_transaction_conn(
+                let locked =
+                    crate::db::lock_transaction_in_plane_conn(connection, &transaction.id, plane)?
+                        .ok_or_else(|| {
+                            ApiError::new(
+                                404,
+                                "FAKE_TX_NOT_FOUND",
+                                format!("Transaction {} not found", transaction.id),
+                            )
+                        })?;
+                if scope.is_some_and(|scope| locked.merchant_id.as_deref() != Some(scope)) {
+                    return Err(ApiError::new(
+                        404,
+                        "FAKE_TX_NOT_FOUND",
+                        format!("Transaction {} not found", transaction.id),
+                    ));
+                }
+                crate::lifecycle::validate_operation(
+                    &locked.status,
+                    crate::lifecycle::Operation::Confirm,
+                )?;
+                let _ = capture_hold_conn(connection, &today, &locked.id, Some(&settled))?;
+                cas_update_transaction_conn(
                     connection,
-                    &transaction.id,
+                    plane,
+                    &locked,
                     &[
                         ("status", json!("PAID")),
                         ("settled_amount_lyd", json!(settled_for_tx)),
@@ -4097,19 +4310,36 @@ fn checkout_simulate(
             )?;
         }
         "DECLINE_PUSH_OR_QR" => {
-            crate::lifecycle::validate_operation(
-                &transaction.status,
-                crate::lifecycle::Operation::Cancel,
-            )?;
             state.db.transaction(|connection| {
+                let locked =
+                    crate::db::lock_transaction_in_plane_conn(connection, &transaction.id, plane)?
+                        .ok_or_else(|| {
+                            ApiError::new(
+                                404,
+                                "FAKE_TX_NOT_FOUND",
+                                format!("Transaction {} not found", transaction.id),
+                            )
+                        })?;
+                if scope.is_some_and(|scope| locked.merchant_id.as_deref() != Some(scope)) {
+                    return Err(ApiError::new(
+                        404,
+                        "FAKE_TX_NOT_FOUND",
+                        format!("Transaction {} not found", transaction.id),
+                    ));
+                }
+                crate::lifecycle::validate_operation(
+                    &locked.status,
+                    crate::lifecycle::Operation::Cancel,
+                )?;
                 let _ = release_hold_conn(
                     connection,
-                    &transaction.id,
+                    &locked.id,
                     "Customer rejected push/QR on the simulated mobile app",
                 )?;
-                crate::db::update_transaction_conn(
+                cas_update_transaction_conn(
                     connection,
-                    &transaction.id,
+                    plane,
+                    &locked,
                     &[("status", json!("FAILED"))],
                 )
             })?;
@@ -4194,7 +4424,9 @@ fn clearing_statement(
     plane: &str,
 ) -> ApiResult<AppResponse> {
     let body = request.json_body();
-    let statement = generate_clearing_statement_in_plane(
+    let requested_currency =
+        parse_currency(body.get("currency").and_then(Value::as_str), "currency")?;
+    let statement_rows: Vec<Value> = list_clearing_rows_in_plane(
         &state.db,
         &ClearingFilters {
             from: body.get("from").and_then(Value::as_str),
@@ -4209,13 +4441,32 @@ fn clearing_statement(
                 .get("includeIncluded")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            // Group `byCurrency` across all currencies; `rows`/`totals` stay filtered below.
+            currency: None,
         },
         plane,
-    )?;
-    let requested_currency =
-        parse_currency(body.get("currency").and_then(Value::as_str), "currency")?;
+    )?
+    .into_iter()
+    .map(|row| {
+        json!({
+            "id": row.get("id").cloned().unwrap_or(Value::Null),
+            "transactionId": row.get("transaction_id").cloned().unwrap_or(Value::Null),
+            "gatewayCode": row.get("gateway_code").cloned().unwrap_or(Value::Null),
+            "railCode": row.get("rail_code").cloned().unwrap_or(Value::Null),
+            "accountId": row.get("account_id").cloned().unwrap_or(Value::Null),
+            "ourReference": row.get("our_reference").cloned().unwrap_or(Value::Null),
+            "providerReference": row.get("provider_reference").cloned().unwrap_or(Value::Null),
+            "currency": row.get("currency").cloned().unwrap_or(Value::Null),
+            "status": row.get("status").cloned().unwrap_or(Value::Null),
+            "entryType": row.get("entry_type").cloned().unwrap_or(Value::Null),
+            "amountLyd": row.get("amount_lyd").cloned().unwrap_or(Value::Null),
+            "gatewayFeeLyd": row.get("gateway_fee_lyd").cloned().unwrap_or(Value::Null),
+            "createdAt": row.get("created_at").cloned().unwrap_or(Value::Null),
+        })
+    })
+    .collect();
     let mut grouped: BTreeMap<String, (i64, i64, i64)> = BTreeMap::new();
-    for row in &statement.rows {
+    for row in &statement_rows {
         let entry_type = row.get("entryType").and_then(Value::as_str).unwrap_or("");
         let amount = row
             .get("amountLyd")
@@ -4225,8 +4476,13 @@ fn clearing_statement(
             .get("gatewayFeeLyd")
             .and_then(Value::as_str)
             .unwrap_or("0.0000");
-        let currency = row.get("currency").and_then(Value::as_str).unwrap_or("LYD");
-        let totals = grouped.entry(currency.to_owned()).or_insert((0, 0, 0));
+        let currency = row
+            .get("currency")
+            .and_then(Value::as_str)
+            .unwrap_or("LYD")
+            .trim()
+            .to_ascii_uppercase();
+        let totals = grouped.entry(currency).or_insert((0, 0, 0));
         match entry_type {
             "CAPTURE" => {
                 totals.0 += micros(amount);
@@ -4236,8 +4492,17 @@ fn clearing_statement(
             _ => {}
         }
     }
-    let rows: Vec<Value> = statement
-        .rows
+    if requested_currency.is_none() && grouped.len() > 1 {
+        return Err(ApiError::new(
+            400,
+            "CURRENCY_FILTER_REQUIRED",
+            "Clearing totals cannot aggregate across currencies; supply a currency filter",
+        )
+        .with_details(json!({
+            "currencies": grouped.keys().cloned().collect::<Vec<_>>(),
+        })));
+    }
+    let rows: Vec<Value> = statement_rows
         .into_iter()
         .filter(|row| {
             requested_currency.as_deref().is_none_or(|wanted| {
@@ -4301,7 +4566,12 @@ fn clearing_statement(
     };
     let top_totals = requested_currency
         .as_deref()
-        .map(|currency| grouped.get(currency).copied().unwrap_or((0, 0, 0)))
+        .map(|currency| {
+            grouped
+                .get(&currency.to_ascii_uppercase())
+                .copied()
+                .unwrap_or((0, 0, 0))
+        })
         .unwrap_or(overall);
     let by_currency: serde_json::Map<String, Value> = grouped
         .into_iter()
@@ -4449,6 +4719,59 @@ fn public_hosted_transaction(transaction: &Transaction) -> Value {
     object
 }
 
+fn begin_hosted_action_tx(
+    connection: &crate::sql_compat::Connection,
+    transaction_id: &str,
+    plane: &str,
+    jti: &str,
+    expires_ms: i64,
+    operation: crate::lifecycle::Operation,
+) -> ApiResult<Transaction> {
+    let locked = crate::db::lock_transaction_in_plane_conn(connection, transaction_id, plane)?
+        .ok_or_else(|| {
+            ApiError::new(
+                404,
+                "TRANSACTION_NOT_FOUND",
+                format!("No fake transaction '{transaction_id}'"),
+            )
+        })?;
+    let used = connection
+        .query_row(
+            "SELECT jti FROM fake_hosted_action_uses WHERE jti = ?",
+            crate::params![jti.to_owned()],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .is_some();
+    if used {
+        return Err(ApiError::new(
+            401,
+            "HOSTED_ACTION_TOKEN_REQUIRED",
+            "A valid single-use X-Hosted-Action-Token for this session is required",
+        ));
+    }
+    crate::lifecycle::validate_operation(&locked.status, operation)?;
+    let inserted = connection.execute(
+        "INSERT OR IGNORE INTO fake_hosted_action_uses
+           (jti, execution_plane, expires_at, created_at)
+         VALUES (?,?,?,?)",
+        crate::params![
+            jti.to_owned(),
+            plane.to_owned(),
+            expires_ms,
+            AppState::now_ms(),
+        ],
+    )?;
+    if inserted != 1 {
+        return Err(ApiError::new(
+            401,
+            "HOSTED_ACTION_TOKEN_REQUIRED",
+            "A valid single-use X-Hosted-Action-Token for this session is required",
+        ));
+    }
+    Ok(locked)
+}
+
 fn hosted_action(
     state: &AppState,
     request: &IncomingRequest,
@@ -4481,24 +4804,6 @@ fn hosted_action(
         "DECLINE" | "CANCEL" => crate::lifecycle::Operation::Cancel,
         _ => return Err(invalid_body_details("action", "unknown action")),
     };
-    // A token already consumed (on this or another replica) is rejected before lifecycle
-    // validation; a fresh token is consumed atomically only after lifecycle validation passes, so
-    // a rejected action (409/400) leaves the hosted page usable for a valid action.
-    if hosted_action_already_used(state, &jti) {
-        return Err(ApiError::new(
-            401,
-            "HOSTED_ACTION_TOKEN_REQUIRED",
-            "A valid single-use X-Hosted-Action-Token for this session is required",
-        ));
-    }
-    crate::lifecycle::validate_operation(&transaction.status, operation)?;
-    if !mark_hosted_action_used(state, &jti, expires_ms, plane) {
-        return Err(ApiError::new(
-            401,
-            "HOSTED_ACTION_TOKEN_REQUIRED",
-            "A valid single-use X-Hosted-Action-Token for this session is required",
-        ));
-    }
     let base = state.config.public_origin();
     let payload = json!({
         "reference": transaction.our_reference,
@@ -4517,10 +4822,19 @@ fn hosted_action(
         "APPROVE" | "APPROVE_TAMPERED" => {
             let settled = transaction.normalized_amount_lyd.clone();
             state.db.transaction(|connection| {
-                let _ = capture_hold_conn(connection, &today, &transaction.id, None)?;
-                crate::db::update_transaction_conn(
+                let locked = begin_hosted_action_tx(
                     connection,
                     &transaction.id,
+                    plane,
+                    &jti,
+                    expires_ms,
+                    operation,
+                )?;
+                let _ = capture_hold_conn(connection, &today, &locked.id, None)?;
+                cas_update_transaction_conn(
+                    connection,
+                    plane,
+                    &locked,
                     &[
                         ("status", json!("PAID")),
                         ("settled_amount_lyd", json!(settled)),
@@ -4540,11 +4854,22 @@ fn hosted_action(
             }
         }
         "DROP_WEBHOOK" | "ABANDON" => {
-            update_transaction(
-                &state.db,
-                &transaction.id,
-                &[("status", json!("AWAITING_ACTION"))],
-            )?;
+            state.db.transaction(|connection| {
+                let locked = begin_hosted_action_tx(
+                    connection,
+                    &transaction.id,
+                    plane,
+                    &jti,
+                    expires_ms,
+                    operation,
+                )?;
+                cas_update_transaction_conn(
+                    connection,
+                    plane,
+                    &locked,
+                    &[("status", json!("AWAITING_ACTION"))],
+                )
+            })?;
             if action == "ABANDON" {
                 dispatch_action_webhook(
                     state,
@@ -4560,14 +4885,23 @@ fn hosted_action(
         }
         "DECLINE" => {
             state.db.transaction(|connection| {
+                let locked = begin_hosted_action_tx(
+                    connection,
+                    &transaction.id,
+                    plane,
+                    &jti,
+                    expires_ms,
+                    operation,
+                )?;
                 let _ = release_hold_conn(
                     connection,
-                    &transaction.id,
+                    &locked.id,
                     "Customer declined on the hosted page",
                 )?;
-                crate::db::update_transaction_conn(
+                cas_update_transaction_conn(
                     connection,
-                    &transaction.id,
+                    plane,
+                    &locked,
                     &[("status", json!("FAILED"))],
                 )
             })?;
@@ -4585,14 +4919,23 @@ fn hosted_action(
         }
         "CANCEL" => {
             state.db.transaction(|connection| {
+                let locked = begin_hosted_action_tx(
+                    connection,
+                    &transaction.id,
+                    plane,
+                    &jti,
+                    expires_ms,
+                    operation,
+                )?;
                 let _ = release_hold_conn(
                     connection,
-                    &transaction.id,
+                    &locked.id,
                     "Customer cancelled on the hosted page",
                 )?;
-                crate::db::update_transaction_conn(
+                cas_update_transaction_conn(
                     connection,
-                    &transaction.id,
+                    plane,
+                    &locked,
                     &[("status", json!("CANCELLED"))],
                 )
             })?;
@@ -4608,7 +4951,8 @@ fn hosted_action(
         &transaction.id,
         &json!({"action": action, "statusBefore": transaction.status}),
     )?;
-    state.hub.broadcast(
+    state.hub.broadcast_in_plane(
+        plane,
         "hosted.action",
         json!({"transactionId": transaction.id, "action": action, "plane": plane}),
     );
@@ -4677,7 +5021,8 @@ fn bulk_seed(state: &AppState, request: &IncomingRequest, plane: &str) -> ApiRes
         }
         Ok((transactions.len(), events.len()))
     })?;
-    state.hub.broadcast(
+    state.hub.broadcast_in_plane(
+        plane,
         "seeder.bulk",
         json!({"transactions": inserted.0, "events": inserted.1}),
     );
@@ -5816,6 +6161,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn concurrent_approve_and_cancel_keep_status_hold_and_clearing_consistent() {
+        let state = AppState::new(crate::config::Config::test_config(":memory:")).expect("state");
+        let token = tester_token(&state);
+        seed_transaction(
+            &state,
+            "race-tx",
+            "RACE-REF-1",
+            "edfali",
+            "edfali",
+            None,
+            "LYD",
+            "OTP_PULL",
+            "AWAITING_ACTION",
+            "25.0000",
+            "0.2500",
+            None,
+        );
+        seed_hold(&state, "race-tx", "25.0000", "LYD");
+        let approve = authed_request(
+            "POST",
+            "/transactions/race-tx/action",
+            &json!({"action": "APPROVE"}).to_string(),
+            &token,
+        );
+        let cancel = authed_request(
+            "POST",
+            "/transactions/race-tx/action",
+            &json!({"action": "CANCEL"}).to_string(),
+            &token,
+        );
+        let (approve_result, cancel_result) = tokio::join!(
+            handle_portal(&state, &approve),
+            handle_portal(&state, &cancel)
+        );
+        let successes = [&approve_result, &cancel_result]
+            .iter()
+            .filter(|result| matches!(result, Ok(response) if response.status == 200))
+            .count();
+        assert_eq!(
+            successes, 1,
+            "exactly one transition may win: {approve_result:?} {cancel_result:?}"
+        );
+        let loser = if approve_result.is_ok() {
+            cancel_result.as_ref().expect_err("cancel must lose")
+        } else {
+            approve_result.as_ref().expect_err("approve must lose")
+        };
+        assert_eq!(
+            loser.status, 409,
+            "loser observes state conflict: {loser:?}"
+        );
+        let final_tx = crate::db::find_transaction_any_in_plane(&state.db, "race-tx", "SANDBOX")
+            .expect("lookup")
+            .expect("transaction");
+        let hold_state = state
+            .db
+            .query_one_json(
+                "SELECT state FROM fake_account_holds WHERE transaction_id = 'race-tx'",
+                vec![],
+            )
+            .expect("hold query")
+            .expect("hold")["state"]
+            .as_str()
+            .expect("state")
+            .to_owned();
+        let clearing = state
+            .db
+            .count(
+                "SELECT COUNT(*) FROM fake_clearing_entries WHERE transaction_id = 'race-tx' AND entry_type = 'CAPTURE'",
+                vec![],
+            )
+            .expect("clearing count");
+        match final_tx.status.as_str() {
+            "PAID" => {
+                assert_eq!(hold_state, "CAPTURED");
+                assert_eq!(clearing, 1);
+            }
+            "CANCELLED" => {
+                assert_eq!(hold_state, "RELEASED");
+                assert_eq!(clearing, 0);
+            }
+            other => panic!("unexpected final transaction status {other}"),
+        }
+    }
+
+    #[tokio::test]
     async fn hosted_action_validation_precedes_single_use_token_consumption() {
         let state = AppState::new(crate::config::Config::test_config(":memory:")).expect("state");
         seed_transaction(
@@ -6040,6 +6471,19 @@ mod tests {
             .expect("count");
         assert_eq!(unsettled_usd, 1);
 
+        let mixed = handle_portal(
+            &state,
+            &authed_request(
+                "POST",
+                "/clearing/generate-statement",
+                &json!({"gatewayCode": "cbl_lypay", "includeSettled": true}).to_string(),
+                &token,
+            ),
+        )
+        .await
+        .expect_err("mixed currencies require an explicit currency filter");
+        assert_eq!(mixed.status, 400);
+        assert_eq!(mixed.code, "CURRENCY_FILTER_REQUIRED");
         let statement = handle_portal(
             &state,
             &authed_request(
@@ -6113,6 +6557,174 @@ mod tests {
         let payload = row["payload_json"].as_str().unwrap_or_default();
         assert!(payload.contains("QA audit note"));
         assert!(payload.contains("12345.0000"));
+    }
+
+    fn scoped_session_token(state: &AppState, scope: Option<&str>, jti: &str) -> String {
+        let now = AppState::now_ms();
+        let fingerprint = legacy_test_fingerprint(state);
+        state
+            .db
+            .execute(
+                "INSERT INTO fake_portal_sessions (jti, username, role, execution_plane_scope, merchant_scope, csrf_token, legacy_admin, created_at, last_seen_at, expires_at, revoked_at, user_fingerprint) VALUES (?,?,?,?,?,?,?,?,?,?,NULL,?)",
+                params![
+                    jti.to_owned(),
+                    "tester_admin",
+                    TESTER_ROLE,
+                    scope.map(str::to_owned),
+                    Option::<String>::None,
+                    "test-csrf-token",
+                    1_i64,
+                    now,
+                    now,
+                    now + 3_600_000_i64,
+                    fingerprint,
+                ],
+            )
+            .expect("insert scoped session");
+        sign_jwt(
+            &[
+                ("sub", json!("tester_admin")),
+                ("role", json!(TESTER_ROLE)),
+                ("jti", json!(jti)),
+                ("legacyAdmin", json!(true)),
+            ],
+            &state.config.jwt_secret,
+            3600,
+        )
+    }
+
+    #[tokio::test]
+    async fn merchant_scoped_tester_cannot_open_global_streams_or_other_merchants() {
+        let mut config = crate::config::Config::test_config(":memory:");
+        config.portal_users = Some(
+            json!([{
+                "username": "merchant_tester",
+                "password": "Strong-Merchant-Pass-2026!",
+                "role": ADMIN_ROLE,
+                "executionPlane": "SANDBOX",
+                "merchantScope": "merchant-a"
+            }])
+            .to_string(),
+        );
+        let state = AppState::new(config).expect("state");
+        let login = handle_portal(
+            &state,
+            &request(
+                "POST",
+                "/auth/login",
+                &login_body("merchant_tester", "Strong-Merchant-Pass-2026!"),
+            ),
+        )
+        .await
+        .expect("login");
+        assert_eq!(login.status, 200);
+        let token = response_json(&login)["token"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+
+        let stream = handle_portal(
+            &state,
+            &authed_request("GET", "/transactions/stream", "", &token),
+        )
+        .await
+        .expect_err("merchant-scoped direct stream refused");
+        assert_eq!(stream.status, 403);
+        assert_eq!(stream.code, "MERCHANT_SCOPE_FORBIDDEN");
+        let ticket = handle_portal(
+            &state,
+            &authed_request("POST", "/transactions/stream-ticket", "{}", &token),
+        )
+        .await
+        .expect_err("merchant-scoped ticket refused");
+        assert_eq!(ticket.status, 403);
+        assert_eq!(ticket.code, "MERCHANT_SCOPE_FORBIDDEN");
+        let other = handle_portal(
+            &state,
+            &with_query(
+                authed_request("GET", "/transactions", "", &token),
+                &[("merchantId", "merchant-b")],
+            ),
+        )
+        .await
+        .expect_err("other merchant refused");
+        assert_eq!(other.status, 403);
+        assert_eq!(other.code, "MERCHANT_SCOPE_FORBIDDEN");
+    }
+
+    #[tokio::test]
+    async fn plane_scoped_admin_cannot_revoke_other_plane_or_global_sessions() {
+        let state = AppState::new(crate::config::Config::test_config(":memory:")).expect("state");
+        let sandbox_token = scoped_session_token(&state, Some("SANDBOX"), "sbx-admin");
+        let _live_token = scoped_session_token(&state, Some("LIVE"), "live-admin");
+        let _global_token = scoped_session_token(&state, None, "global-admin");
+        let response = handle_portal(
+            &state,
+            &authed_request("POST", "/sessions/revoke", "{}", &sandbox_token),
+        )
+        .await
+        .expect("revoke sandbox");
+        assert_eq!(response.status, 200);
+        let revoked = response_json(&response)["revoked"].as_i64().unwrap_or(-1);
+        assert_eq!(revoked, 1, "only the sandbox-scoped session is revoked");
+        let live_revoked = state
+            .db
+            .query_one_json(
+                "SELECT revoked_at FROM fake_portal_sessions WHERE jti = ?",
+                params!["live-admin"],
+            )
+            .expect("live query")
+            .expect("live row");
+        assert!(live_revoked["revoked_at"].is_null());
+        let global_revoked = state
+            .db
+            .query_one_json(
+                "SELECT revoked_at FROM fake_portal_sessions WHERE jti = ?",
+                params!["global-admin"],
+            )
+            .expect("global query")
+            .expect("global row");
+        assert!(global_revoked["revoked_at"].is_null());
+    }
+
+    #[tokio::test]
+    async fn login_prune_honors_configured_rate_windows_longer_than_fifteen_minutes() {
+        let mut config = crate::config::Config::test_config(":memory:");
+        config.portal_rate_window_ms = 60 * 60 * 1000;
+        let state = AppState::new(config).expect("state");
+        let now = 10_000_000_i64;
+        // 20 minutes old: inside the configured 60-minute window, must be retained.
+        let keep = now - 20 * 60 * 1000;
+        // 90 minutes old: outside the configured window, must be pruned.
+        let drop_at = now - 90 * 60 * 1000;
+        for (id, at) in [("attempt-keep", keep), ("attempt-drop", drop_at)] {
+            state
+                .db
+                .execute(
+                    "INSERT INTO fake_portal_login_attempts (id, bucket, attempted_at) VALUES (?,?,?)",
+                    params![id, "acct:alice", at],
+                )
+                .expect("insert attempt");
+        }
+        let (_, attempts, _, _) = prune_portal_state(&state, now).expect("prune");
+        assert_eq!(attempts, 1);
+        let remaining = state
+            .db
+            .count(
+                "SELECT COUNT(*) FROM fake_portal_login_attempts WHERE bucket = 'acct:alice'",
+                vec![],
+            )
+            .expect("count");
+        assert_eq!(remaining, 1);
+        let kept = state
+            .db
+            .query_one_json(
+                "SELECT id FROM fake_portal_login_attempts WHERE bucket = 'acct:alice'",
+                vec![],
+            )
+            .expect("row query")
+            .expect("row");
+        assert_eq!(kept["id"], "attempt-keep");
     }
 
     #[test]

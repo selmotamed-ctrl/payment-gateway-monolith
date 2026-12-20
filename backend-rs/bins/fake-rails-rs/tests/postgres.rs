@@ -1390,6 +1390,92 @@ async fn deferred_aggregate_updates_commit_and_roll_back_with_the_transaction() 
 // ---------------------------------------------------------------------------------------------
 
 #[ntex::test]
+async fn multi_gateway_concurrent_writer_batches_do_not_deadlock_on_clearing_pools() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let app = service(AppState::new(db.config("SANDBOX")).expect("postgres state")).await;
+    let providers = [("edfali", "098"), ("sadad", "091")];
+
+    // Interleave two provider families so a single group-commit batch queues clearing-pool
+    // updates for more than one aggregate row. Each worker has its own phone/account so the
+    // only shared aggregate is the clearing pool; transactions must acquire those rows in a
+    // deterministic order or concurrent batches deadlock before COMMIT.
+    let app_ref = &app;
+    let mut verify_futures = Vec::new();
+    for round in 0..12usize {
+        for (gateway, prefix) in providers {
+            let gateway = gateway.to_owned();
+            let reference = format!("PG-MIXED-{gateway}-{round}");
+            let path = format!("/providers/{gateway}/v1/verify");
+            let phone = format!("{prefix}{:07}", 4_000_000 + round);
+            let body = json!({
+                "reference": reference,
+                "amount": "1.00",
+                "phone": phone,
+                "currency": "LYD"
+            });
+            verify_futures.push(async move {
+                let reply = request(app_ref, Method::POST, &path, Some(body), &[]).await;
+                (gateway, reference, reply)
+            });
+        }
+    }
+    let mut confirms = Vec::new();
+    for (gateway, reference, reply) in futures_util::future::join_all(verify_futures).await {
+        assert_eq!(
+            reply.status,
+            200,
+            "initiate {gateway} {reference}: {}",
+            reply.text()
+        );
+        let otp = reply.json()["otp"].as_str().expect("otp").to_owned();
+        confirms.push((gateway, reference, otp));
+    }
+
+    let mut confirm_futures = Vec::new();
+    for (gateway, reference, otp) in confirms {
+        let path = format!("/providers/{gateway}/v1/confirm");
+        let body = json!({"reference": reference, "otp": otp});
+        confirm_futures.push(async move {
+            let reply = request(app_ref, Method::POST, &path, Some(body), &[]).await;
+            (gateway, reference, reply)
+        });
+    }
+    for (gateway, reference, reply) in futures_util::future::join_all(confirm_futures).await {
+        assert_eq!(
+            reply.status,
+            200,
+            "confirm {gateway} {reference}: {}",
+            reply.text()
+        );
+        assert_eq!(reply.json()["status"], "PAID");
+    }
+
+    // Both clearing pools absorbed their provider's captures with no duplicate or lost entry.
+    let mut meta = db.meta_connection().await;
+    for (gateway, expected) in [("edfali", 12_i64), ("sadad", 12_i64)] {
+        let row = sqlx::query(
+            "SELECT p.tx_count::int8 AS tx_count,
+                    p.pending_settlement_lyd::text AS pending,
+                    (SELECT count(*)::int8 FROM fake_clearing_entries e
+                      WHERE e.gateway_code = $1 AND e.entry_type = 'CAPTURE') AS captures
+             FROM fake_merchant_clearing_pools p
+             WHERE p.gateway_code = $1 AND p.execution_plane = 'SANDBOX'",
+        )
+        .bind(gateway)
+        .fetch_one(&mut meta)
+        .await
+        .expect("clearing pool row");
+        assert_eq!(row.try_get::<i64, _>("tx_count").unwrap(), expected);
+        assert_eq!(row.try_get::<i64, _>("captures").unwrap(), expected);
+        assert_eq!(row.try_get::<String, _>("pending").unwrap(), "12.0000");
+    }
+    drop(app);
+    db.cleanup().await;
+}
+
+#[ntex::test]
 async fn multi_instance_concurrent_lifecycle_and_64_way_single_use_confirms_hold_invariants() {
     let Some(db) = TestDb::new().await else {
         return;

@@ -3,8 +3,8 @@ id: edge.merchant
 title: Merchant Edge BFF
 status: partial
 confidence: high
-last_verified: 2026-12-18
-verified_against: round3-remediation-2026-12-18
+last_verified: 2026-12-19
+verified_against: round4-remediation-2026-12-19
 code:
   - backend-rs/bins/merchant-edge/src/**
   - backend-rs/crates/pg-edge/src/**
@@ -304,6 +304,8 @@ Key suites:
 - `project-design/appendices/env-and-config-matrix.md`
 
 ## 10. Change history
+
+- 2026-12-19 (round-4 remediation): account/ceiling shared limiter undo carries the Redis fixed-window epoch so a late successful request cannot decrement a newer window; local hits never carry a shared undo token.
 
 - 2026-11-03: initial canonical part (TypeScript `merchant-back`).
 - 2026-12-02: rewritten for `merchant-edge` (Rust/ntex): 125-route table, strict Rust schemas/contract, shared `pg-upstream` client, external v2 tokens, POS cancel/stream, webhook/report/Evolution/sandbox routes, real Rust tests and current gaps.

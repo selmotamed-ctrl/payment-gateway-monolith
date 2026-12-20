@@ -6,7 +6,7 @@ Generated from: `fake-rails.chaos`, `fake-rails.integration`.
 
 ## Fake Rails Chaos Engine and Tester Portal
 
-> Status: `partial` · Last verified: 2026-12-18
+> Status: `partial` · Last verified: 2026-12-19
 
 ## 1. Purpose and scope
 
@@ -95,7 +95,7 @@ local copy dropped router injection on `rerender: true` provider detail and is g
 (`exhaustive-fake-rails-portal.spec.ts` 28 pass + surface geometry) and a local live-backend
 browser smoke covering all primary routes (20 providers, docs, accounts, transactions,
 diagnostics 8/8, scenarios, statements, webhooks, help) with zero page errors. Residual: the
-tester session uses revocable cookie/CSRF persistence with legacy bearer compatibility, and no automated live-stack portal journey is recorded yet.
+tester session uses revocable cookie/CSRF persistence with legacy bearer compatibility; the Round 4 live four-portal Playwright matrix covers tester portal login and EN/AR light/dark mobile/desktop rendering.
 
 ## 3. Contracts and invariants
 
@@ -110,7 +110,7 @@ tester session uses revocable cookie/CSRF persistence with legacy bearer compati
 
 Unit tests in `chaos.rs`, `portal.rs`, `provider_auth.rs`, `plane.rs`, `redact.rs`, `statements.rs`
 and `webhook.rs`; HTTP tests in `tests/http.rs` (47 pass); `tests/provider_conformance.rs` (12
-pass), `tests/postgres.rs` (12 real-PG pass) and `tests/portal_postgres.rs` (1 pass) in `fake-rails-rs`; `fake-rails-front` unit tests
+pass), `tests/postgres.rs` (13 real-PG pass) and `tests/portal_postgres.rs` (1 pass) in `fake-rails-rs`; `fake-rails-front` unit tests
 in `fake-rails-front/tests` (26 pass across 3 files including `session-auth.test.ts`); mocked-API Playwright specs
 in `tests/e2e/exhaustive/exhaustive-fake-rails-surface.spec.ts` (login geometry) and
 `tests/e2e/exhaustive/exhaustive-fake-rails-portal.spec.ts` (28 pass: dashboard, providers/docs,
@@ -138,9 +138,11 @@ passed / 11 live skips.
 - 2026-12-05: idle auto-approval CPU burn fix.
 - 2026-11-13/14: accounts/holds/clearing/statements and Sandbox Studio controls.
 
+- 2026-12-19 (round-4 remediation): tester portal streams are plane-scoped and merchant-scoped sessions cannot open global streams or tickets; session revoke is scoped to the caller plane (plane-scoped admins cannot revoke global/LIVE sessions); login failure counting is transactional/atomic across replicas and pruning uses `FAKE_RAILS_PORTAL_RATE_WINDOW_MS`; portal clearing grouping returns `byCurrency` while `rows`/`totals` honor the requested currency; transaction detail/actions, hosted actions and checkout simulation use row locks + status CAS; login accounts/currency endpoints reject cross-currency identifier conflicts.
+
 ## Core Integration and Deployment
 
-> Status: `partial` · Last verified: 2026-12-18
+> Status: `partial` · Last verified: 2026-12-19
 
 ## 1. Purpose and scope
 
@@ -268,7 +270,7 @@ embedded Rust runtime contract tables (`contracts.rs`/`contracts_data.rs`) used 
 endpoint/alias resolution, auth profiles, validation/errors, canonical responses, transitions,
 statements and webhook signing; `fake-rails-front` bundles the docs for the tester console.
 `fake-rails-rs/tests/provider_conformance.rs` (12 pass) loads all 20 manifests and exercises every
-endpoint over HTTP through `/providers/{provider}/v1/*`; `tests/postgres.rs` (12 pass) and
+endpoint over HTTP through `/providers/{provider}/v1/*`; `tests/postgres.rs` (13 pass) and
 `tests/portal_postgres.rs` (1 pass) prove the dedicated PostgreSQL store and revocable portal sessions. Provider docs include Arabic overview/getting-started/authentication/errors for all 20 providers; endpoint/lifecycle/reconciliation manuals remain English. Optional XLSX statement parsing is unavailable (UI/API reject it), and external official-provider certification is `BLOCKED_EXTERNAL`.
 
 ## 6. Edge and portal integration
@@ -297,7 +299,7 @@ attestation tests (14) and HTTP gateway-policy test (`shell.rs`), checkout/servi
 correlation and credential/IP-binding tests, `pg-flow-engine` `egress_policy` (11),
 `gateway_contract` (12) and step tests, `pg-guard::resolver_parity`, `core-rs`/`pg-workers`
 `worker_remediation`, `pg-deploy-config` 121, `pg-deploy-plan` 289 + 3, `pg-provider-policy` 7,
-`pgctl` 546 + 4, `fake-rails-rs` lib 168 / `tests/postgres.rs` 12 real-PG / `tests/portal_postgres.rs` 1 / `provider_conformance` 12 /
+`pgctl` 546 + 4, `fake-rails-rs` lib 168 / `tests/postgres.rs` 13 real-PG / `tests/portal_postgres.rs` 1 / `provider_conformance` 12 /
 `http` 47, `tests/unit/provider-contracts.test.ts`, `tests/unit/sandbox-provider-ui.test.ts`,
 `tests/unit/sandbox-provider-seed-wiring.test.ts`, `tests/unit/ci-content-playwright-gates.test.ts`,
 `tests/e2e/checkout/pay.spec.ts`, `admin-front` provider identity tests and
@@ -326,3 +328,6 @@ official-provider sandbox journey is recorded (`BLOCKED_EXTERNAL`).
   were closed in the final integration pass with schema 53/82 migrations.
 - 2026-12-06: scoped Fake Rails recognition without a version host list (`allowed_hosts: None`).
 - 2026-11-13/14: Sandbox plane/Fake Rails v2 accounts/clearing and Studio integration.
+
+- 2026-12-19 (round-4 follow-up): Sandbox provider seeding merges manifest profile `secretEncoding`/`outputEncoding` and signature metadata into stored fixture auth (`gateway_auth.refresh_config_json`) so HEX/encoded credentials such as Moamalat request signing verify end-to-end; `core-rs` installs the rustls ring crypto provider at process start and adds `MTLS_CA_CERT_PATH` to emulator trust roots (fixing Sandbox core startup and HTTPS egress to the Fake Rails TLS vhost), and Fake Rails Nginx serves `/providers/` over the internal PKI leaf.
+- 2026-12-19 (round-4 remediation): Nginx forwards `$ssl_client_escaped_cert` to Fake Rails and strips spoofed certificate headers; service env enables `FAKE_RAILS_TRUST_PROXY_CLIENT_CERT` only for deployed trusted proxies; provider webhook egress resolves and pins public addresses; core recovery/chargeback outbox integration emits `payment.reversed` and maps chargeback transitions without a spurious merchant refund.

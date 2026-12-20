@@ -70,6 +70,8 @@ pub const STATE_DIR: &str = "/var/lib/pg-object-storage";
 
 /// Vault sub-directories the daemon creates and needs writable.
 pub const VAULT_SUBDIRS: [&str; 5] = ["hot", "cold", "quarantine", "tmp", ".trash"];
+/// Per-plane subtrees (`<root>/live`, `<root>/sandbox`); the daemon isolates every plane.
+pub const VAULT_PLANES: [&str; 2] = ["live", "sandbox"];
 
 /// Directory of the environment file (TS `OBJECT_STORAGE_ENV_PATH`).
 pub const ENV_DIR: &str = "/etc/pg-object-storage";
@@ -1279,8 +1281,12 @@ pub fn render_state_dirs_script(settings: &ObjectStorageSettings) -> String {
     let group = shell_quote(&settings.service_group);
     let root = shell_quote(&settings.root_dir);
     let mut dirs = vec![root.clone()];
-    for sub in VAULT_SUBDIRS {
-        dirs.push(shell_quote(&format!("{}/{}", settings.root_dir, sub)));
+    for plane in VAULT_PLANES {
+        let plane_root = format!("{}/{}", settings.root_dir, plane);
+        dirs.push(shell_quote(&plane_root));
+        for sub in VAULT_SUBDIRS {
+            dirs.push(shell_quote(&format!("{plane_root}/{sub}")));
+        }
     }
     format!(
         "set -eu\ninstall -d -m 0750 -o {user} -g {group} {dirs}",
@@ -1606,11 +1612,13 @@ pub fn daemon_steps(
         "verify-vault-writable",
         format!("{} can write the vault tree", settings.service_user),
         format!(
-            "sudo -u {} test -w {} && sudo -u {} test -w {}",
+            "sudo -u {} test -w {} && sudo -u {} test -w {}/live/hot && sudo -u {} test -w {}/sandbox/hot",
             shell_quote(&settings.service_user),
             shell_quote(&settings.root_dir),
             shell_quote(&settings.service_user),
-            shell_quote(&format!("{}/hot", settings.root_dir))
+            shell_quote(&settings.root_dir),
+            shell_quote(&settings.service_user),
+            shell_quote(&settings.root_dir)
         ),
         VerifyExpect::ExitZero,
     ));
@@ -2454,11 +2462,14 @@ mod tests {
     fn the_state_tree_is_created_under_the_vault_root() {
         let script = render_state_dirs_script(&settings());
         for part in [
-            "'/var/lib/pg-object-storage/vault/hot'",
-            "'/var/lib/pg-object-storage/vault/cold'",
-            "'/var/lib/pg-object-storage/vault/quarantine'",
-            "'/var/lib/pg-object-storage/vault/tmp'",
-            "'/var/lib/pg-object-storage/vault/.trash'",
+            "'/var/lib/pg-object-storage/vault/live'",
+            "'/var/lib/pg-object-storage/vault/live/hot'",
+            "'/var/lib/pg-object-storage/vault/live/cold'",
+            "'/var/lib/pg-object-storage/vault/live/quarantine'",
+            "'/var/lib/pg-object-storage/vault/live/tmp'",
+            "'/var/lib/pg-object-storage/vault/live/.trash'",
+            "'/var/lib/pg-object-storage/vault/sandbox'",
+            "'/var/lib/pg-object-storage/vault/sandbox/hot'",
         ] {
             assert!(script.contains(part), "{part} missing from {script}");
         }

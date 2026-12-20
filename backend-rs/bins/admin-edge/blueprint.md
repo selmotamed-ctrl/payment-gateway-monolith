@@ -326,7 +326,7 @@ Coverage:
 
 ## Admin Edge BFF
 
-> Status: `partial` · Last verified: 2026-12-18
+> Status: `partial` · Last verified: 2026-12-19
 
 ## 1. Purpose and scope
 
@@ -584,6 +584,8 @@ There is no live PostgreSQL/Redis requirement; a live mTLS check is part of the 
 - `project-design/appendices/env-and-config-matrix.md`
 
 ## 10. Change history
+
+- 2026-12-19 (round-4 remediation): shared failure limiters mirror failures into local state and intersect shared/local peek results; fixed/sliding shared checks degrade consistently to bounded local budgets; static CSRF helpers removed.
 
 - 2026-11-03: initial canonical part (TypeScript `admin-back`).
 - 2026-12-02: rewritten for `admin-edge` (Rust/ntex): 433-route table, strict Rust schemas/contract, shared `pg-upstream` client, sandbox/Evolution/report/storage forwards, real Rust tests, and the admin-channel settlement-fetch route.

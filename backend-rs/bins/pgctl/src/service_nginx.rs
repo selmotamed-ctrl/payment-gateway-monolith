@@ -119,7 +119,7 @@ pub fn run(
         };
     }
 
-    let bindings = match control_tls_bindings(&config, &plan) {
+    let bindings = match nginx_tls_bindings(&config, &plan) {
         Ok(bindings) => bindings,
         Err(message) => {
             return Report {
@@ -144,66 +144,141 @@ pub fn run(
     )
 }
 
-/// Upload the internal-TLS material of the Fake Rails `/control/` vhost before `nginx -t`.
+/// Upload the TLS material of the Fake Rails vhosts before `nginx -t`.
 ///
-/// The plan is pure and never carries certificate bytes. One binding per Fake Rails host writes
-/// the server leaf, key, internal CA and the client leaf used by the readiness probe and by the
-/// core. A missing local leaf fails closed before the first SSH connection.
-fn control_tls_bindings(
+/// The plan is pure and never carries certificate bytes. The default self-signed/PKI posture gets
+/// the deployment-issued `fake-rails.crt`/`.key` written to the vhost's certificate path. When a
+/// remote core exists, one binding per Fake Rails host also writes the `/control/` server leaf,
+/// key, internal CA and client leaf used by the readiness probe and by the core. A missing local
+/// leaf fails closed before the first SSH connection; custom certificates are operator-supplied
+/// and never read from the control host.
+fn nginx_tls_bindings(
     config: &PgctlConfig,
     plan: &NginxPlan,
 ) -> Result<BTreeMap<String, Vec<CredentialBinding>>, String> {
-    let hosts: Vec<&str> = {
-        let mut names: Vec<&str> = plan
-            .sites
-            .iter()
-            .filter(|site| site.site == NginxSiteKind::FakeRailsControl)
-            .map(|site| site.host.as_str())
-            .collect();
-        names.sort_unstable();
-        names.dedup();
-        names
-    };
-    if hosts.is_empty() {
-        return Ok(BTreeMap::new());
-    }
     let pki = util::expand_tilde(Path::new(&config.tls.pki_dir));
-    let mut bindings = BTreeMap::new();
-    for host in hosts {
+    let mut bindings: BTreeMap<String, Vec<CredentialBinding>> = BTreeMap::new();
+
+    // The main Fake Rails vhost (tester portal + emulated provider APIs) is served with the
+    // PKI-issued leaf unless the operator configured custom paths. Match the planned paths so a
+    // custom `FAKE_RAILS_SSL_CERT_PATH`/`KEY_PATH` is never overwritten by the internal leaf.
+    let remote_dir = config.services.fake_rails.remote_dir.trim_end_matches('/');
+    let default_cert = format!("{remote_dir}/shared/certs/fake-rails.crt");
+    let default_key = format!("{remote_dir}/shared/certs/fake-rails.key");
+    let mut fake_hosts: Vec<&str> = plan
+        .sites
+        .iter()
+        .filter(|site| {
+            site.site == NginxSiteKind::FakeRails
+                && site.ssl
+                && site.cert_path.as_deref() == Some(default_cert.as_str())
+                && site.key_path.as_deref() == Some(default_key.as_str())
+        })
+        .map(|site| site.host.as_str())
+        .collect();
+    fake_hosts.sort_unstable();
+    fake_hosts.dedup();
+    for host in fake_hosts {
         let credentials = vec![
-            read_control_material(&pki, "server.crt", "fake-rails.crt", 0o644)?,
-            read_control_material(&pki, "server.key", "fake-rails.key", 0o400)?,
-            read_control_material(&pki, "ca.crt", "internal-ca.crt", 0o644)?,
-            read_control_material(&pki, "client.crt", "fake-rails-client.crt", 0o644)?,
-            read_control_material(&pki, "client.key", "fake-rails-client.key", 0o400)?,
+            read_pki_material(
+                &pki,
+                "fake-rails.crt",
+                &default_cert,
+                0o644,
+                "Fake Rails TLS",
+            )?,
+            read_pki_material(
+                &pki,
+                "fake-rails.key",
+                &default_key,
+                0o400,
+                "Fake Rails TLS",
+            )?,
         ];
-        bindings.insert(
-            host.to_owned(),
-            vec![CredentialBinding::new(
+        bindings
+            .entry(host.to_owned())
+            .or_default()
+            .push(CredentialBinding::new(&["fake-rails-tls"], credentials));
+    }
+
+    let mut control_hosts: Vec<&str> = plan
+        .sites
+        .iter()
+        .filter(|site| site.site == NginxSiteKind::FakeRailsControl)
+        .map(|site| site.host.as_str())
+        .collect();
+    control_hosts.sort_unstable();
+    control_hosts.dedup();
+    for host in control_hosts {
+        let credentials = vec![
+            read_pki_material(
+                &pki,
+                "fake-rails.crt",
+                &format!("{FAKE_RAILS_CONTROL_DIR}/server.crt"),
+                0o644,
+                "Fake Rails /control",
+            )?,
+            read_pki_material(
+                &pki,
+                "fake-rails.key",
+                &format!("{FAKE_RAILS_CONTROL_DIR}/server.key"),
+                0o400,
+                "Fake Rails /control",
+            )?,
+            read_pki_material(
+                &pki,
+                "internal-ca.crt",
+                &format!("{FAKE_RAILS_CONTROL_DIR}/ca.crt"),
+                0o644,
+                "Fake Rails /control",
+            )?,
+            read_pki_material(
+                &pki,
+                "fake-rails-client.crt",
+                &format!("{FAKE_RAILS_CONTROL_DIR}/client.crt"),
+                0o644,
+                "Fake Rails /control",
+            )?,
+            read_pki_material(
+                &pki,
+                "fake-rails-client.key",
+                &format!("{FAKE_RAILS_CONTROL_DIR}/client.key"),
+                0o400,
+                "Fake Rails /control",
+            )?,
+        ];
+        bindings
+            .entry(host.to_owned())
+            .or_default()
+            .push(CredentialBinding::new(
                 &["fake-rails-control-tls"],
                 credentials,
-            )],
-        );
+            ));
     }
     Ok(bindings)
 }
 
-fn read_control_material(
+fn read_pki_material(
     pki: &Path,
-    remote_name: &str,
     local_name: &str,
+    remote_path: &str,
     mode: u32,
+    purpose: &str,
 ) -> Result<ResolvedCredential, String> {
     let path = pki.join(local_name);
     let data = std::fs::read(&path).map_err(|error| {
         format!(
-            "Fake Rails /control needs {}: {error} (run `pgctl pki issue` first)",
+            "{purpose} needs {}: {error} (run `pgctl pki issue` first)",
             path.display()
         )
     })?;
     Ok(ResolvedCredential {
-        id: remote_name.to_owned(),
-        path: format!("{FAKE_RAILS_CONTROL_DIR}/{remote_name}"),
+        id: remote_path
+            .rsplit('/')
+            .next()
+            .unwrap_or(remote_path)
+            .to_owned(),
+        path: remote_path.to_owned(),
         mode,
         data,
     })
@@ -310,7 +385,7 @@ mod tests {
                 .any(|site| site.site == NginxSiteKind::FakeRailsControl),
             "the remote core must get the /control vhost"
         );
-        let bindings = control_tls_bindings(&config, &plan).expect("bindings");
+        let bindings = nginx_tls_bindings(&config, &plan).expect("bindings");
         let host = bindings.get("rails-1").expect("rails host binding");
         assert_eq!(host[0].credentials.len(), 5);
         assert_eq!(host[0].step_ids, vec!["fake-rails-control-tls"]);
@@ -389,9 +464,169 @@ mod tests {
             ..Host::default()
         });
         let plan = plan_nginx(&config, ProvisionMode::Update);
-        let error = control_tls_bindings(&config, &plan).expect_err("missing leaf");
+        let error = nginx_tls_bindings(&config, &plan).expect_err("missing leaf");
         assert!(error.contains("fake-rails-client.key"), "{error}");
         assert!(error.contains("pgctl pki issue"), "{error}");
+    }
+
+    #[test]
+    fn self_signed_fake_rails_tls_uploads_pki_material_to_vhost_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pki = dir.path().join("pki");
+        std::fs::create_dir_all(&pki).expect("pki");
+        std::fs::write(pki.join("fake-rails.crt"), b"rails-cert").expect("cert");
+        std::fs::write(pki.join("fake-rails.key"), b"rails-key").expect("key");
+
+        let mut config = PgctlConfig::new(Environment::Development);
+        config.tls.pki_dir = pki.display().to_string();
+        config.services.edges.enabled = false;
+        config.services.fake_rails.enabled = true;
+        config.services.fake_rails.allow_in_production = true;
+        config.services.fake_rails.ssl = true;
+        config.services.fake_rails.ssl_mode = pg_deploy_config::TlsMode::SelfSigned;
+        config.services.fake_rails.public_host = Some("fakerails.internal".to_owned());
+        config.services.fake_rails.public_base_url = "https://fakerails.internal:8444".to_owned();
+        config.hosts.push(Host {
+            name: "app-1".to_owned(),
+            address: "10.0.0.11".to_owned(),
+            private_ip: "10.0.0.11".to_owned(),
+            roles: vec![Role::Core, Role::FakeRails],
+            ..Host::default()
+        });
+
+        let plan = plan_nginx(&config, ProvisionMode::Update);
+        let site = plan
+            .site(NginxSiteKind::FakeRails)
+            .expect("fake-rails site");
+        let cert_path = "/var/www/pg-fake-rails/shared/certs/fake-rails.crt";
+        let key_path = "/var/www/pg-fake-rails/shared/certs/fake-rails.key";
+        assert_eq!(site.cert_path.as_deref(), Some(cert_path));
+        assert_eq!(site.key_path.as_deref(), Some(key_path));
+
+        let host_plan = plan
+            .hosts
+            .iter()
+            .find(|host| host.id == "app-1")
+            .expect("host plan");
+        let dirs = host_plan
+            .steps
+            .iter()
+            .find(|step| step.id == "nginx-dirs")
+            .expect("nginx-dirs");
+        match &dirs.apply {
+            pg_deploy_plan::storage::StepApply::RunScript(script) => assert!(
+                script
+                    .script
+                    .contains("/var/www/pg-fake-rails/shared/certs"),
+                "{}",
+                script.script
+            ),
+            other => panic!("expected RunScript, got {other:?}"),
+        }
+        let verify_pos = host_plan
+            .steps
+            .iter()
+            .position(|step| step.id == "fake-rails-tls")
+            .expect("fake-rails-tls verify step");
+        let apply_pos = host_plan
+            .steps
+            .iter()
+            .position(|step| step.id == "apply-nginx")
+            .expect("apply-nginx");
+        assert!(
+            verify_pos < apply_pos,
+            "certificate check must precede nginx -t"
+        );
+
+        let bindings = nginx_tls_bindings(&config, &plan).expect("bindings");
+        let host = bindings.get("app-1").expect("app-1 binding");
+        assert_eq!(host.len(), 1);
+        assert_eq!(host[0].step_ids, vec!["fake-rails-tls"]);
+        assert_eq!(host[0].credentials.len(), 2);
+        let cert = host[0]
+            .credentials
+            .iter()
+            .find(|credential| credential.path == cert_path)
+            .expect("cert credential");
+        assert_eq!(cert.mode, 0o644);
+        assert_eq!(cert.data, b"rails-cert");
+        let key = host[0]
+            .credentials
+            .iter()
+            .find(|credential| credential.path == key_path)
+            .expect("key credential");
+        assert_eq!(key.mode, 0o400);
+        assert_eq!(key.data, b"rails-key");
+    }
+
+    #[test]
+    fn missing_fake_rails_tls_material_fails_closed_before_any_connection() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pki = dir.path().join("pki");
+        std::fs::create_dir_all(&pki).expect("pki");
+        std::fs::write(pki.join("fake-rails.crt"), b"rails-cert").expect("cert");
+
+        let mut config = PgctlConfig::new(Environment::Development);
+        config.tls.pki_dir = pki.display().to_string();
+        config.services.edges.enabled = false;
+        config.services.fake_rails.enabled = true;
+        config.services.fake_rails.allow_in_production = true;
+        config.services.fake_rails.ssl = true;
+        config.services.fake_rails.ssl_mode = pg_deploy_config::TlsMode::SelfSigned;
+        config.services.fake_rails.public_host = Some("fakerails.internal".to_owned());
+        config.hosts.push(Host {
+            name: "app-1".to_owned(),
+            address: "10.0.0.11".to_owned(),
+            private_ip: "10.0.0.11".to_owned(),
+            roles: vec![Role::Core, Role::FakeRails],
+            ..Host::default()
+        });
+
+        let plan = plan_nginx(&config, ProvisionMode::Update);
+        let error = nginx_tls_bindings(&config, &plan).expect_err("missing key");
+        assert!(error.contains("fake-rails.key"), "{error}");
+        assert!(error.contains("pgctl pki issue"), "{error}");
+    }
+
+    #[test]
+    fn custom_fake_rails_cert_paths_are_not_overwritten_by_pki_binding() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pki = dir.path().join("pki");
+        std::fs::create_dir_all(&pki).expect("pki");
+
+        let mut config = PgctlConfig::new(Environment::Development);
+        config.tls.pki_dir = pki.display().to_string();
+        config.services.edges.enabled = false;
+        config.services.fake_rails.enabled = true;
+        config.services.fake_rails.allow_in_production = true;
+        config.services.fake_rails.ssl = true;
+        config.services.fake_rails.ssl_mode = pg_deploy_config::TlsMode::Custom;
+        config.services.fake_rails.public_host = Some("fakerails.internal".to_owned());
+        config.services.fake_rails.ssl_cert_path = Some("/etc/ssl/custom/fakerails.crt".to_owned());
+        config.services.fake_rails.ssl_key_path = Some("/etc/ssl/custom/fakerails.key".to_owned());
+        config.hosts.push(Host {
+            name: "app-1".to_owned(),
+            address: "10.0.0.11".to_owned(),
+            private_ip: "10.0.0.11".to_owned(),
+            roles: vec![Role::Core, Role::FakeRails],
+            ..Host::default()
+        });
+
+        let plan = plan_nginx(&config, ProvisionMode::Update);
+        let site = plan
+            .site(NginxSiteKind::FakeRails)
+            .expect("fake-rails site");
+        assert_eq!(
+            site.cert_path.as_deref(),
+            Some("/etc/ssl/custom/fakerails.crt")
+        );
+        assert_eq!(
+            site.key_path.as_deref(),
+            Some("/etc/ssl/custom/fakerails.key")
+        );
+        assert!(nginx_tls_bindings(&config, &plan)
+            .expect("bindings")
+            .is_empty());
     }
 
     #[test]
@@ -412,7 +647,7 @@ mod tests {
             .sites
             .iter()
             .any(|site| site.site == NginxSiteKind::FakeRailsControl));
-        assert!(control_tls_bindings(&config, &plan)
+        assert!(nginx_tls_bindings(&config, &plan)
             .expect("bindings")
             .is_empty());
     }

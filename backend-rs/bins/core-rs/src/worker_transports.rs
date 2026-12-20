@@ -19,6 +19,7 @@ use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::Client;
 
 fn client() -> Result<Client, TransportFailure> {
+    pg_mtls::install_crypto_provider();
     Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(30))
@@ -147,6 +148,7 @@ impl PinnedWebhookSender for HttpPinnedWebhookSender {
             .host_str()
             .ok_or_else(|| "webhook URL has no host".to_owned())?
             .to_owned();
+        pg_mtls::install_crypto_provider();
         let mut builder = Client::builder()
             .connect_timeout(Duration::from_millis(request.timeout_ms.max(1)))
             .timeout(Duration::from_millis(

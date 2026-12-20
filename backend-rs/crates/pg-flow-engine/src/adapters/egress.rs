@@ -18,8 +18,9 @@
 //! cached [`PgCredentialResolver`]).
 
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use pg_egress::body::{MultipartBody, RequestBody};
@@ -68,6 +69,15 @@ pub struct EgressAdapterConfig {
     /// allowlist and TLS/private rules from the gateway classification instead of applying the
     /// global relaxations above to every integration.
     pub policy_context: Option<pg_provider_policy::PolicyContext>,
+    /// Optional runtime provider-policy refresher. When present it is evaluated on every bind
+    /// and every outbound send so an expired testing-server attestation takes effect immediately
+    /// on all egress paths (including direct credential probes) without a restart.
+    pub policy_context_provider:
+        Option<Arc<dyn Fn() -> pg_provider_policy::PolicyContext + Send + Sync>>,
+    /// Maximum age of the credential/version/client resolution caches. Bounded so credential
+    /// rotation and `allowed_hosts` edits converge in a running process/replica even without an
+    /// invalidation event.
+    pub cache_ttl: Duration,
     /// The scoped emulator (Fake Rails) host allowlist, used only for emulated gateways.
     pub emulator_hosts: Vec<String>,
     /// Extra ports permitted only for emulated gateways.
@@ -85,6 +95,11 @@ impl std::fmt::Debug for EgressAdapterConfig {
             .field("trust_roots", &self.trust_roots_pem.len())
             .field("emulator_trust_roots", &self.emulator_trust_roots_pem.len())
             .field("policy_context", &self.policy_context.is_some())
+            .field(
+                "policy_context_provider",
+                &self.policy_context_provider.is_some(),
+            )
+            .field("cache_ttl", &self.cache_ttl)
             .field("emulator_hosts", &self.emulator_hosts.len())
             .finish_non_exhaustive()
     }
@@ -104,6 +119,8 @@ impl Default for EgressAdapterConfig {
             read_timeout: Duration::from_millis(pg_egress::DEFAULT_TIMEOUT_MS),
             total_timeout: Duration::from_millis(pg_egress::DEFAULT_TIMEOUT_MS),
             policy_context: None,
+            policy_context_provider: None,
+            cache_ttl: Duration::from_secs(1),
             emulator_hosts: Vec::new(),
             emulator_extra_ports: Vec::new(),
         }
@@ -115,15 +132,23 @@ type CredentialMap = Arc<Map<String, Value>>;
 /// The shared, bounded credential cache the sync [`CredentialResolver`] reads.
 #[derive(Clone, Default)]
 struct CredentialCache {
-    entries: Arc<RwLock<HashMap<String, CredentialMap>>>,
+    entries: Arc<RwLock<HashMap<String, CachedCredential>>>,
+}
+
+#[derive(Clone)]
+struct CachedCredential {
+    loaded_at: Instant,
+    values: CredentialMap,
 }
 
 impl CredentialCache {
-    fn get(&self, credential_set_id: &str) -> Option<CredentialMap> {
-        self.entries
-            .read()
-            .ok()
-            .and_then(|entries| entries.get(credential_set_id).cloned())
+    fn get_with_ttl(&self, credential_set_id: &str, ttl: Duration) -> Option<CredentialMap> {
+        self.entries.read().ok().and_then(|entries| {
+            entries
+                .get(credential_set_id)
+                .filter(|entry| entry.loaded_at.elapsed() < ttl)
+                .map(|entry| entry.values.clone())
+        })
     }
 
     fn insert(&self, credential_set_id: &str, values: CredentialMap) {
@@ -131,7 +156,13 @@ impl CredentialCache {
             if entries.len() > 4096 {
                 entries.clear();
             }
-            entries.insert(credential_set_id.to_owned(), values);
+            entries.insert(
+                credential_set_id.to_owned(),
+                CachedCredential {
+                    loaded_at: Instant::now(),
+                    values,
+                },
+            );
         }
     }
 }
@@ -141,9 +172,28 @@ impl CredentialCache {
 /// The port is synchronous, so a miss returns an empty map instead of blocking the runtime. The
 /// route layer must call `prefetch` before the engine runs a step (the bind path does it
 /// automatically for the egress call itself).
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct PgCredentialResolver {
     cache: CredentialCache,
+    ttl: Duration,
+}
+
+impl Default for PgCredentialResolver {
+    fn default() -> Self {
+        Self {
+            cache: CredentialCache::default(),
+            ttl: Duration::from_secs(1),
+        }
+    }
+}
+
+impl PgCredentialResolver {
+    fn with_ttl(ttl: Duration) -> Self {
+        Self {
+            cache: CredentialCache::default(),
+            ttl,
+        }
+    }
 }
 
 impl std::fmt::Debug for PgCredentialResolver {
@@ -159,10 +209,16 @@ impl CredentialResolver for PgCredentialResolver {
         attempt
             .credential_set_id
             .as_deref()
-            .and_then(|credential_set_id| self.cache.get(credential_set_id))
+            .and_then(|credential_set_id| self.cache.get_with_ttl(credential_set_id, self.ttl))
             .map(|values| values.as_ref().clone())
             .unwrap_or_default()
     }
+}
+
+#[derive(Clone)]
+struct CachedVersionRow {
+    loaded_at: Instant,
+    row: VersionRow,
 }
 
 /// The resolved per-attempt gateway configuration.
@@ -182,7 +238,7 @@ pub struct PgEgressAdapter {
     vault: Arc<PgVaultAdapter>,
     config: EgressAdapterConfig,
     clients: RwLock<HashMap<String, Arc<EgressClient>>>,
-    version_configs: RwLock<HashMap<(String, String), VersionRow>>,
+    version_configs: RwLock<HashMap<(String, String), CachedVersionRow>>,
     credentials: PgCredentialResolver,
 }
 
@@ -214,13 +270,14 @@ impl std::fmt::Debug for PgEgressAdapter {
 impl PgEgressAdapter {
     #[must_use]
     pub fn new(pool: PgPool, vault: Arc<PgVaultAdapter>, config: EgressAdapterConfig) -> Self {
+        let credentials = PgCredentialResolver::with_ttl(config.cache_ttl);
         Self {
             pool,
             vault,
             config,
             clients: RwLock::new(HashMap::new()),
             version_configs: RwLock::new(HashMap::new()),
-            credentials: PgCredentialResolver::default(),
+            credentials,
         }
     }
 
@@ -272,6 +329,7 @@ impl PgEgressAdapter {
             timeout_ms: loaded.timeout_ms,
             attempt_id: attempt.id.clone(),
             policy: loaded.policy,
+            policy_context_provider: self.config.policy_context_provider.clone(),
         })
     }
 
@@ -339,6 +397,16 @@ impl PgEgressAdapter {
         })
     }
 
+    /// The current runtime policy context. A configured provider is re-evaluated on every call
+    /// (attestation expiry/keyring checks); otherwise the static configuration is used.
+    fn current_policy_context(&self) -> Option<pg_provider_policy::PolicyContext> {
+        self.config
+            .policy_context_provider
+            .as_ref()
+            .map(|provider| provider())
+            .or(self.config.policy_context)
+    }
+
     /// Derives the provider-policy egress options for one gateway version when a policy context
     /// is configured. Missing/invalid classification fails closed.
     fn policy_for_row(
@@ -346,7 +414,7 @@ impl PgEgressAdapter {
         row: &VersionRow,
         gateway_allowed_hosts: &[String],
     ) -> Result<Option<crate::policy::OutboundPolicyOptions>, EngineError> {
-        let Some(context) = self.config.policy_context else {
+        let Some(context) = self.current_policy_context() else {
             return Ok(None);
         };
         let source = row
@@ -415,8 +483,11 @@ impl PgEgressAdapter {
     ) -> Result<VersionRow, EngineError> {
         let key = (gateway_version_id.to_owned(), env.to_owned());
         if let Ok(configs) = self.version_configs.read() {
-            if let Some(cached) = configs.get(&key) {
-                return Ok(cached.clone());
+            if let Some(cached) = configs
+                .get(&key)
+                .filter(|cached| cached.loaded_at.elapsed() < self.config.cache_ttl)
+            {
+                return Ok(cached.row.clone());
             }
         }
         let row = sqlx::query_as::<_, VersionRow>(
@@ -468,7 +539,13 @@ SELECT gv.gateway_id::text                       AS gateway_id,
             if configs.len() > 4096 {
                 configs.clear();
             }
-            configs.insert(key, row.clone());
+            configs.insert(
+                key,
+                CachedVersionRow {
+                    loaded_at: Instant::now(),
+                    row: row.clone(),
+                },
+            );
         }
         Ok(row)
     }
@@ -499,12 +576,6 @@ SELECT gv.gateway_id::text                       AS gateway_id,
         row: &VersionRow,
         policy: Option<&crate::policy::OutboundPolicyOptions>,
     ) -> Result<Arc<EgressClient>, EngineError> {
-        let key = format!("{gateway_version_id}|{env}");
-        if let Ok(clients) = self.clients.read() {
-            if let Some(client) = clients.get(&key) {
-                return Ok(client.clone());
-            }
-        }
         let (hosts, allow_any, allow_insecure_http, allow_private_hosts, extra_ports) =
             if let Some(policy) = policy {
                 let source = policy
@@ -542,6 +613,33 @@ SELECT gv.gateway_id::text                       AS gateway_id,
                     self.config.extra_ports.clone(),
                 )
             };
+        // The client embeds the derived allowlist/TLS policy, so its cache key includes a
+        // fingerprint of every policy input. A changed `allowed_hosts` or classification gets a
+        // fresh client even while the version-row cache entry is still alive.
+        let mut fingerprinter = std::collections::hash_map::DefaultHasher::new();
+        hosts.hash(&mut fingerprinter);
+        allow_any.hash(&mut fingerprinter);
+        allow_insecure_http.hash(&mut fingerprinter);
+        allow_private_hosts.hash(&mut fingerprinter);
+        let mut extra_sorted = extra_ports.clone();
+        extra_sorted.sort_unstable();
+        extra_sorted.hash(&mut fingerprinter);
+        let policy_tag = policy.is_some_and(|policy| {
+            matches!(
+                policy
+                    .provider_source
+                    .as_deref()
+                    .and_then(pg_provider_policy::ProviderSource::parse),
+                Some(pg_provider_policy::ProviderSource::EmulatedFakeRails)
+            )
+        });
+        policy_tag.hash(&mut fingerprinter);
+        let key = format!("{gateway_version_id}|{env}|{:016x}", fingerprinter.finish());
+        if let Ok(clients) = self.clients.read() {
+            if let Some(client) = clients.get(&key) {
+                return Ok(client.clone());
+            }
+        }
         let hosts_refs: Vec<&str> = hosts.iter().map(String::as_str).collect();
         let mut allowlist = HostAllowlist::new(&hosts_refs);
         if allow_any {
@@ -602,7 +700,11 @@ SELECT gv.gateway_id::text                       AS gateway_id,
                 "The attempt has no credential set",
             )
         })?;
-        if let Some(cached) = self.credentials.cache.get(credential_set_id) {
+        if let Some(cached) = self
+            .credentials
+            .cache
+            .get_with_ttl(credential_set_id, self.config.cache_ttl)
+        {
             let mut credentials = GatewayCredentials::new();
             for (key, value) in cached.iter() {
                 if let Some(plaintext) = value.as_str() {
@@ -681,6 +783,8 @@ pub struct BoundEgress {
     timeout_ms: u64,
     attempt_id: String,
     policy: Option<crate::policy::OutboundPolicyOptions>,
+    policy_context_provider:
+        Option<Arc<dyn Fn() -> pg_provider_policy::PolicyContext + Send + Sync>>,
 }
 
 impl BoundEgress {
@@ -705,6 +809,7 @@ impl BoundEgress {
             timeout_ms,
             attempt_id: attempt_id.into(),
             policy: None,
+            policy_context_provider: None,
         }
     }
 }
@@ -730,7 +835,11 @@ impl EgressPort for BoundEgress {
     async fn send(&self, request: EgressRequest) -> Result<EgressResponse, EgressError> {
         // Defense in depth: re-evaluate the provider destination policy for every request.
         if let Some(policy) = &self.policy {
-            crate::policy::resolve_outbound_target(policy, &request.url)
+            let mut current = policy.clone();
+            if let Some(provider) = &self.policy_context_provider {
+                current.policy_context = provider();
+            }
+            crate::policy::resolve_outbound_target(&current, &request.url)
                 .map_err(|error| EgressError::blocked(error.message))?;
         }
         let method = request
@@ -1043,14 +1152,21 @@ mod tests {
         };
         {
             let mut configs = adapter.version_configs.write().expect("write lock");
+            let cache = |row: VersionRow| CachedVersionRow {
+                loaded_at: Instant::now(),
+                row,
+            };
             configs.insert(
                 ("v1".to_owned(), "SANDBOX".to_owned()),
-                sample("v1", "SANDBOX"),
+                cache(sample("v1", "SANDBOX")),
             );
-            configs.insert(("v1".to_owned(), "LIVE".to_owned()), sample("v1", "LIVE"));
+            configs.insert(
+                ("v1".to_owned(), "LIVE".to_owned()),
+                cache(sample("v1", "LIVE")),
+            );
             configs.insert(
                 ("v2".to_owned(), "SANDBOX".to_owned()),
-                sample("v2", "SANDBOX"),
+                cache(sample("v2", "SANDBOX")),
             );
         }
         adapter.invalidate_version("v1");
@@ -1065,6 +1181,49 @@ mod tests {
             .read()
             .expect("read lock")
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn policy_context_provider_is_re_evaluated_and_credentials_cache_expires() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/postgres")
+            .expect("lazy pool");
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_for_provider = calls.clone();
+        let provider: Arc<dyn Fn() -> pg_provider_policy::PolicyContext + Send + Sync> =
+            Arc::new(move || {
+                let call = calls_for_provider.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                pg_provider_policy::PolicyContext::new(
+                    pg_provider_policy::DeploymentEnvironment::Test,
+                    pg_provider_policy::ExecutionPlane::Live,
+                )
+                .with_testing_server(call == 0)
+            });
+        let adapter = PgEgressAdapter::new(
+            pool,
+            Arc::new(PgVaultAdapter::from_process_env()),
+            EgressAdapterConfig {
+                policy_context_provider: Some(provider),
+                cache_ttl: Duration::from_millis(1),
+                ..EgressAdapterConfig::default()
+            },
+        );
+        let first = adapter.current_policy_context().expect("first context");
+        assert!(first.testing_server_attested);
+        let second = adapter.current_policy_context().expect("second context");
+        assert!(
+            !second.testing_server_attested,
+            "provider must be re-evaluated, not captured once"
+        );
+        assert!(calls.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+
+        let cache = CredentialCache::default();
+        let mut map = Map::new();
+        map.insert("apiKey".to_owned(), Value::String("k".to_owned()));
+        let values = Arc::new(map);
+        cache.insert("cs", values.clone());
+        assert!(cache.get_with_ttl("cs", Duration::from_secs(60)).is_some());
+        assert!(cache.get_with_ttl("cs", Duration::ZERO).is_none());
     }
 
     #[tokio::test]

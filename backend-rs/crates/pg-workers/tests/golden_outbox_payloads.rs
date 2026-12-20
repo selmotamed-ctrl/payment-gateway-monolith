@@ -418,12 +418,14 @@ fn envelope_contract_matches_the_typescript_producers() {
     }
 
     // The six merchant-webhook topics are covered; the other five known topics are internal.
-    const INTERNAL_TOPICS: [&str; 5] = [
+    const INTERNAL_TOPICS: [&str; 6] = [
         "ledger.entry_posted",
         "merchant.updated",
         "kyb.document_uploaded",
         "reconciliation.completed",
         "config.invalidated",
+        // Rust-side chargeback reversal topic (no TypeScript producer vector).
+        "payment.reversed",
     ];
     for topic in DEFAULT_KNOWN_TOPICS {
         assert!(

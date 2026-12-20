@@ -7,18 +7,107 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, RwLock};
 
 use serde_json::Value;
 
-use crate::accounts::{adhoc_instrument_spec, decline_for_status, Account, HoldResult, Reserve};
+use crate::accounts::{
+    adhoc_instrument_spec, decline_for_status, normalized_currency, Account, HoldResult, Reserve,
+};
 use crate::db::{now_iso, uuid_v7, Transaction};
 use crate::error::{ApiError, ApiResult};
 use crate::money::{lyd, micros};
+use crate::refunds::{RefundRequestIdentity, RefundScope, StoredRefund};
 
 pub const NUM_SHARDS: usize = 64;
 pub const MAX_SHARD_ENTRIES: usize = 4096;
 const MAX_IN_MEMORY_HOLDS: usize = 65_536;
+const MAX_IN_MEMORY_REFUNDS: usize = 65_536;
+
+fn refund_map_key(
+    execution_plane: &str,
+    gateway_code: &str,
+    transaction_id: &str,
+    request: &RefundRequestIdentity,
+) -> String {
+    format!(
+        "{execution_plane}\0{gateway_code}\0{transaction_id}\0{}",
+        request.identity
+    )
+}
+
+/// Replays or rejects a memory-mode refund identity before the transaction/account mutation.
+pub fn replay_refund_in(
+    refunds: &mut HashMap<String, StoredRefund>,
+    execution_plane: &str,
+    gateway_code: &str,
+    transaction_id: &str,
+    request: &RefundRequestIdentity,
+) -> ApiResult<Option<StoredRefund>> {
+    let key = refund_map_key(execution_plane, gateway_code, transaction_id, request);
+    let Some(stored) = refunds.get(&key) else {
+        return Ok(None);
+    };
+    if stored.request_hash != request.request_hash {
+        return Err(ApiError::new(
+            409,
+            "IDEMPOTENCY_CONFLICT",
+            "The refund identity was already used with a different request",
+        )
+        .with_details(serde_json::json!({
+            "providerRefundRef": stored.provider_refund_ref,
+        })));
+    }
+    Ok(Some(stored.clone()))
+}
+
+/// Fails before any transaction/account mutation when the bounded in-memory refund table is full.
+pub fn ensure_refund_capacity(
+    refunds: &HashMap<String, StoredRefund>,
+    scope: &RefundScope,
+) -> ApiResult<()> {
+    let key = refund_map_key(
+        &scope.execution_plane,
+        &scope.gateway_code,
+        &scope.transaction_id,
+        &scope.request,
+    );
+    if !refunds.contains_key(&key) && refunds.len() >= MAX_IN_MEMORY_REFUNDS {
+        return Err(ApiError::new(
+            503,
+            "FAKE_REFUND_CACHE_FULL",
+            "The in-memory refund idempotency store is full; use the PostgreSQL store for production-like tests",
+        ));
+    }
+    Ok(())
+}
+
+/// Persists one completed memory-mode refund response keyed by the same identity as the durable
+/// PostgreSQL `fake_refunds` table.
+pub fn persist_refund_in(
+    refunds: &mut HashMap<String, StoredRefund>,
+    scope: &RefundScope,
+    stored: StoredRefund,
+) -> ApiResult<()> {
+    let key = refund_map_key(
+        &scope.execution_plane,
+        &scope.gateway_code,
+        &scope.transaction_id,
+        &scope.request,
+    );
+    if refunds.contains_key(&key) {
+        return Ok(());
+    }
+    if refunds.len() >= MAX_IN_MEMORY_REFUNDS {
+        return Err(ApiError::new(
+            503,
+            "FAKE_REFUND_CACHE_FULL",
+            "The in-memory refund idempotency store is full; use the PostgreSQL store for production-like tests",
+        ));
+    }
+    refunds.insert(key, stored);
+    Ok(())
+}
 
 fn fast_accounts_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -145,6 +234,7 @@ enum HoldState {
 struct InMemoryHold {
     account_id: String,
     amount_micros: i64,
+    refunded_micros: i64,
     state: HoldState,
 }
 
@@ -155,8 +245,8 @@ pub struct AccountCache {
 struct AccountCacheInner {
     accounts_by_id: HashMap<String, Account>,
     id_order: Vec<String>,
-    by_rail_ident: HashMap<(String, String, Option<String>), String>,
-    by_gateway_ident: HashMap<(String, String, Option<String>), String>,
+    by_rail_ident: HashMap<(String, String, Option<String>, String, String), String>,
+    by_gateway_ident: HashMap<(String, String, Option<String>, String, String), String>,
     holds: HashMap<String, InMemoryHold>,
 }
 
@@ -245,6 +335,7 @@ impl AccountCache {
                 InMemoryHold {
                     account_id: account.id.clone(),
                     amount_micros: requested,
+                    refunded_micros: 0,
                     state: HoldState::Held,
                 },
             );
@@ -302,14 +393,54 @@ impl AccountCache {
                 if hold.state != HoldState::Captured {
                     return;
                 }
+                let credit = (held_micros - hold.refunded_micros).max(0);
+                if credit <= 0 {
+                    return;
+                }
+                hold.refunded_micros += credit;
                 hold.state = HoldState::Refunded;
                 if let Some(account) = inner.accounts_by_id.get_mut(&account_id) {
                     let available = micros(&account.available_balance_lyd);
-                    account.available_balance_lyd = lyd(available + held_micros);
+                    account.available_balance_lyd = lyd(available + credit);
                     account.updated_at = now_iso();
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Credits one partial or full refund to the captured test-customer account without
+    /// exceeding the original captured hold amount. `FAKE_RAILS_IN_MEMORY_TX=true` mode uses
+    /// this for every refund outcome, matching `refund_transaction_conn`'s clearing-ledger math.
+    pub fn apply_account_refund(&self, transaction_id: &str, amount_lyd: &str) {
+        let Ok(mut inner) = self.inner.write() else {
+            return;
+        };
+        let requested = micros(amount_lyd).max(0);
+        if requested <= 0 {
+            return;
+        }
+        let Some(hold) = inner.holds.get(transaction_id) else {
+            return;
+        };
+        if hold.state != HoldState::Captured {
+            return;
+        }
+        let credit = requested.min((hold.amount_micros - hold.refunded_micros).max(0));
+        if credit <= 0 {
+            return;
+        }
+        let account_id = hold.account_id.clone();
+        if let Some(hold) = inner.holds.get_mut(transaction_id) {
+            hold.refunded_micros += credit;
+            if hold.refunded_micros >= hold.amount_micros {
+                hold.state = HoldState::Refunded;
+            }
+        }
+        if let Some(account) = inner.accounts_by_id.get_mut(&account_id) {
+            let available = micros(&account.available_balance_lyd);
+            account.available_balance_lyd = lyd(available + credit);
+            account.updated_at = now_iso();
         }
     }
 }
@@ -317,11 +448,16 @@ impl AccountCache {
 impl AccountCacheInner {
     fn insert_account(&mut self, account: Account) {
         let id = account.id.clone();
+        let plane = account.execution_plane.clone();
+        let currency =
+            normalized_currency(Some(&account.currency)).unwrap_or_else(|| "LYD".to_owned());
         self.by_rail_ident.insert(
             (
                 account.rail_code.clone(),
                 account.identifier.clone(),
                 account.merchant_id.clone(),
+                plane.clone(),
+                currency.clone(),
             ),
             id.clone(),
         );
@@ -330,6 +466,8 @@ impl AccountCacheInner {
                 account.gateway_code.clone(),
                 account.identifier.clone(),
                 account.merchant_id.clone(),
+                plane,
+                currency,
             ),
             id.clone(),
         );
@@ -370,6 +508,8 @@ impl AccountCacheInner {
             .chars()
             .filter(|ch| !ch.is_whitespace())
             .collect();
+        let plane = input.execution_plane.unwrap_or("SANDBOX").to_owned();
+        let currency = normalized_currency(input.currency).unwrap_or_else(|| "LYD".to_owned());
         if !clean.is_empty() {
             if let Some(id) = self
                 .by_rail_ident
@@ -377,15 +517,45 @@ impl AccountCacheInner {
                     input.rail_code.to_owned(),
                     clean.clone(),
                     merchant_id.clone(),
+                    plane.clone(),
+                    currency.clone(),
                 ))
                 .cloned()
             {
                 return Ok(id);
             }
+            let wrong_currency = self.accounts_by_id.values().any(|acc| {
+                acc.rail_code == input.rail_code
+                    && acc.identifier == clean
+                    && acc.execution_plane == plane
+                    && normalized_currency(Some(&acc.currency)).unwrap_or_else(|| "LYD".to_owned())
+                        != currency
+                    && (acc.merchant_id == merchant_id
+                        || (merchant_id.is_some() && acc.merchant_id.is_none()))
+            });
+            if wrong_currency {
+                return Err(ApiError::new(
+                    409,
+                    "CURRENCY_MISMATCH",
+                    format!(
+                        "The account identifier '{clean}' belongs to a different currency account"
+                    ),
+                )
+                .with_details(serde_json::json!({
+                    "identifier": clean,
+                    "requestedCurrency": currency,
+                })));
+            }
             if let Some(ref m_id) = merchant_id {
                 if let Some(global_id) = self
                     .by_rail_ident
-                    .get(&(input.rail_code.to_owned(), clean.clone(), None))
+                    .get(&(
+                        input.rail_code.to_owned(),
+                        clean.clone(),
+                        None,
+                        plane.clone(),
+                        currency.clone(),
+                    ))
                     .cloned()
                 {
                     if let Some(new_id) = self.materialize_for_merchant(&global_id, m_id) {
@@ -399,6 +569,8 @@ impl AccountCacheInner {
                     input.gateway_code.to_owned(),
                     clean.clone(),
                     merchant_id.clone(),
+                    plane.clone(),
+                    currency.clone(),
                 ))
                 .cloned()
             {
@@ -407,7 +579,13 @@ impl AccountCacheInner {
             if let Some(ref m_id) = merchant_id {
                 if let Some(global_id) = self
                     .by_gateway_ident
-                    .get(&(input.gateway_code.to_owned(), clean.clone(), None))
+                    .get(&(
+                        input.gateway_code.to_owned(),
+                        clean.clone(),
+                        None,
+                        plane.clone(),
+                        currency.clone(),
+                    ))
                     .cloned()
                 {
                     if let Some(new_id) = self.materialize_for_merchant(&global_id, m_id) {
@@ -422,6 +600,10 @@ impl AccountCacheInner {
                     .find(|id| {
                         self.accounts_by_id.get(*id).is_some_and(|acc| {
                             acc.rail_code == input.rail_code
+                                && acc.execution_plane == plane
+                                && normalized_currency(Some(&acc.currency))
+                                    .unwrap_or_else(|| "LYD".to_owned())
+                                    == currency
                                 && acc.status == "ACTIVE"
                                 && acc.merchant_id == merchant_id
                         })
@@ -434,6 +616,10 @@ impl AccountCacheInner {
                                 .find(|id| {
                                     self.accounts_by_id.get(*id).is_some_and(|acc| {
                                         acc.rail_code == input.rail_code
+                                            && acc.execution_plane == plane
+                                            && normalized_currency(Some(&acc.currency))
+                                                .unwrap_or_else(|| "LYD".to_owned())
+                                                == currency
                                             && acc.status == "ACTIVE"
                                             && acc.merchant_id.is_none()
                                     })
@@ -451,7 +637,7 @@ impl AccountCacheInner {
             let created = Account {
                 id: id.clone(),
                 rail_code: input.rail_code.to_owned(),
-                execution_plane: "SANDBOX".to_owned(),
+                execution_plane: plane.clone(),
                 gateway_code: input.gateway_code.to_owned(),
                 merchant_id,
                 instrument_type: instrument_type.to_owned(),
@@ -459,7 +645,7 @@ impl AccountCacheInner {
                 holder_name: format!("Ad-hoc Test Account ({clean})"),
                 secret_pin: pin.to_owned(),
                 expiry: Some("12/28".to_owned()),
-                currency: "LYD".to_owned(),
+                currency: currency.clone(),
                 available_balance_lyd: "2500.0000".to_owned(),
                 reserved_balance_lyd: "0.0000".to_owned(),
                 daily_limit_lyd: "5000.0000".to_owned(),
@@ -482,6 +668,10 @@ impl AccountCacheInner {
             .find(|id| {
                 self.accounts_by_id.get(*id).is_some_and(|acc| {
                     (acc.rail_code == input.rail_code || acc.gateway_code == input.gateway_code)
+                        && acc.execution_plane == plane
+                        && normalized_currency(Some(&acc.currency))
+                            .unwrap_or_else(|| "LYD".to_owned())
+                            == currency
                         && acc.status == "ACTIVE"
                         && acc.merchant_id == merchant_id
                 })
@@ -495,6 +685,10 @@ impl AccountCacheInner {
                             self.accounts_by_id.get(*id).is_some_and(|acc| {
                                 (acc.rail_code == input.rail_code
                                     || acc.gateway_code == input.gateway_code)
+                                    && acc.execution_plane == plane
+                                    && normalized_currency(Some(&acc.currency))
+                                        .unwrap_or_else(|| "LYD".to_owned())
+                                        == currency
                                     && acc.status == "ACTIVE"
                                     && acc.merchant_id.is_none()
                             })
@@ -517,6 +711,7 @@ pub struct ShardedTxStore {
     by_provider_ref: Vec<RwLock<HashMap<String, String>>>,
     by_network_ref: Vec<RwLock<HashMap<String, String>>>,
     by_id: Vec<RwLock<HashMap<String, String>>>,
+    refunds: Mutex<HashMap<String, StoredRefund>>,
     pub in_memory_accounts: AccountCache,
 }
 
@@ -538,8 +733,22 @@ impl ShardedTxStore {
             by_provider_ref,
             by_network_ref,
             by_id,
+            refunds: Mutex::new(HashMap::new()),
             in_memory_accounts: AccountCache::from_accounts(accounts),
         }
+    }
+
+    /// Locks the in-memory refund identity table. Holding this guard while checking replay,
+    /// applying the transaction patch/account effect and persisting the refund response makes
+    /// memory-mode idempotency atomic like the PostgreSQL `fake_refunds` transaction.
+    pub fn lock_refund_mutation(&self) -> ApiResult<MutexGuard<'_, HashMap<String, StoredRefund>>> {
+        self.refunds.lock().map_err(|_| {
+            ApiError::new(
+                500,
+                "REFUND_STORE_LOCK_POISONED",
+                "The in-memory refund store lock is poisoned",
+            )
+        })
     }
 
     pub fn get_by_reference(
@@ -624,6 +833,28 @@ impl ShardedTxStore {
         our_reference: &str,
         patch: &[(&str, Value)],
     ) -> ApiResult<Option<Transaction>> {
+        self.apply_patch_checked(
+            gateway_code,
+            execution_plane,
+            our_reference,
+            None,
+            None,
+            patch,
+        )
+    }
+
+    /// Compare-and-swap variant of [`Self::apply_patch`]: when the patch updates `status`, the
+    /// current status (and, for status+settled patches, the current settled amount) must match
+    /// the values read before handler execution, mirroring `apply_patch_conn` on PostgreSQL.
+    pub fn apply_patch_checked(
+        &self,
+        gateway_code: &str,
+        execution_plane: &str,
+        our_reference: &str,
+        expected_status: Option<&str>,
+        expected_settled: Option<&str>,
+        patch: &[(&str, Value)],
+    ) -> ApiResult<Option<Transaction>> {
         if patch.is_empty() {
             return Ok(self.get_by_reference(gateway_code, execution_plane, our_reference));
         }
@@ -642,6 +873,23 @@ impl ShardedTxStore {
             let Some(tx) = shard.by_our_ref.get_mut(&our_key) else {
                 return Ok(None);
             };
+            if let Some(expected) = expected_status {
+                let updates_status = patch.iter().any(|(name, _)| *name == "status");
+                if updates_status {
+                    let includes_settled =
+                        patch.iter().any(|(name, _)| *name == "settled_amount_lyd");
+                    if tx.status != expected
+                        || (includes_settled
+                            && tx.settled_amount_lyd.as_deref() != expected_settled)
+                    {
+                        return Err(ApiError::new(
+                            409,
+                            "INVALID_STATE",
+                            "Concurrent transaction state transition rejected; refresh the transaction status",
+                        ));
+                    }
+                }
+            }
             apply_patch_to_tx(tx, patch)?;
             for &(column, _) in patch {
                 if column == "provider_reference" {
@@ -680,6 +928,11 @@ impl ShardedTxStore {
     pub fn apply_account_outcome(&self, today: &str, transaction_id: &str, status: &str) {
         self.in_memory_accounts
             .apply_account_outcome(today, transaction_id, status);
+    }
+
+    pub fn apply_account_refund(&self, transaction_id: &str, amount_lyd: &str) {
+        self.in_memory_accounts
+            .apply_account_refund(transaction_id, amount_lyd);
     }
 
     fn cleanup_evicted(&self, evicted: Vec<EvictedRefs>) {
@@ -933,6 +1186,8 @@ mod tests {
                     transaction_id: "tx-frz",
                     amount_lyd: "10.0000",
                     merchant_id: None,
+                    currency: None,
+                    execution_plane: None,
                 },
             )
             .expect("frozen");
@@ -949,6 +1204,8 @@ mod tests {
                     transaction_id: "tx-lim",
                     amount_lyd: "60.0000",
                     merchant_id: None,
+                    currency: None,
+                    execution_plane: None,
                 },
             )
             .expect("limit");
@@ -965,6 +1222,8 @@ mod tests {
                     transaction_id: "tx-ok",
                     amount_lyd: "30.0000",
                     merchant_id: None,
+                    currency: None,
+                    execution_plane: None,
                 },
             )
             .expect("ok");
@@ -985,6 +1244,8 @@ mod tests {
                     transaction_id: "tx-ok-2",
                     amount_lyd: "25.0000",
                     merchant_id: None,
+                    currency: None,
+                    execution_plane: None,
                 },
             )
             .expect("next");

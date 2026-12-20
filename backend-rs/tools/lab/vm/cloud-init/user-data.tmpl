@@ -5,7 +5,7 @@ fqdn: @FQDN@
 manage_etc_hosts: true
 preserve_hostname: false
 timezone: UTC
-locale: en_US.UTF-8
+locale: C.UTF-8
 ssh_pwauth: false
 disable_root: true
 growpart:
@@ -72,6 +72,7 @@ runcmd:
   - [ sh, -c, "systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || true" ]
   - [ sh, -c, "grep -q '@HOSTNAME@' /etc/hosts || echo '@IP@ @HOSTNAME@ @FQDN@' >> /etc/hosts" ]
   - [ sh, -c, "grep -q 'pg-lab-store' /etc/hosts || printf '%s\n' '10.77.0.11 pg-lab-store pg-lab-store.pg-lab.internal' '10.77.0.12 pg-lab-core pg-lab-core.pg-lab.internal' '10.77.0.13 pg-lab-backup pg-lab-backup.pg-lab.internal' >> /etc/hosts" ]
+  - [ sh, -c, "grep -q 'fakerails.internal' /etc/hosts || echo '10.77.0.12 fakerails.internal' >> /etc/hosts" ]
   - [ sh, -c, "date -u > /var/log/pg-lab-first-boot" ]
 
 final_message: "PG lab @HOSTNAME@ ready after $UPTIME seconds"

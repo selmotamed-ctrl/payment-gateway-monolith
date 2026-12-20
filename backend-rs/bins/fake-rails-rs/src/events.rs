@@ -30,7 +30,7 @@ impl PortalEvent {
     }
 }
 
-type Client = (u64, mpsc::Sender<PortalEvent>);
+type Client = (u64, mpsc::Sender<PortalEvent>, String);
 
 #[derive(Clone)]
 pub struct Hub {
@@ -63,7 +63,19 @@ impl Hub {
         }
     }
 
+    /// Broadcasts to every connected client (used by unscoped internal/test events).
     pub fn broadcast(&self, event_type: &str, payload: Value) {
+        self.send(None, event_type, payload);
+    }
+
+    /// Broadcasts only to stream subscribers scoped to the same execution plane. Every runtime
+    /// rail/portal/webhook event must use this entry point so the two planes cannot leak events
+    /// into each other's SSE dashboard stream.
+    pub fn broadcast_in_plane(&self, plane: &str, event_type: &str, payload: Value) {
+        self.send(Some(plane), event_type, payload);
+    }
+
+    fn send(&self, plane: Option<&str>, event_type: &str, payload: Value) {
         let event = PortalEvent {
             event_type: event_type.to_owned(),
             at: crate::db::now_iso(),
@@ -72,19 +84,30 @@ impl Hub {
         let Ok(mut clients) = self.clients.lock() else {
             return;
         };
-        clients.retain(|(_, sender)| match sender.try_send(event.clone()) {
-            Ok(()) => true,
-            Err(mpsc::error::TrySendError::Full(_)) => true,
-            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        clients.retain(|(_, sender, client_plane)| {
+            if plane.is_some_and(|scope| client_plane != scope && client_plane != "*") {
+                return true;
+            }
+            match sender.try_send(event.clone()) {
+                Ok(()) => true,
+                Err(mpsc::error::TrySendError::Full(_)) => true,
+                Err(mpsc::error::TrySendError::Closed(_)) => false,
+            }
         });
     }
 
     #[must_use]
     pub fn subscribe(&self) -> SseStream {
+        self.subscribe_scoped("*")
+    }
+
+    /// Subscribes to events for one execution plane (`SANDBOX` or `LIVE`).
+    #[must_use]
+    pub fn subscribe_scoped(&self, plane: &str) -> SseStream {
         let (sender, receiver) = mpsc::channel(256);
         let id = self.counter.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut clients) = self.clients.lock() {
-            clients.push((id, sender));
+            clients.push((id, sender, plane.to_owned()));
         }
         self.client_count.fetch_add(1, Ordering::SeqCst);
         SseStream {
@@ -148,7 +171,7 @@ impl Stream for SseStream {
 impl Drop for SseStream {
     fn drop(&mut self) {
         if let Ok(mut clients) = self.clients.lock() {
-            clients.retain(|(id, _)| *id != self.id);
+            clients.retain(|(id, _, _)| *id != self.id);
         }
         self.client_count.fetch_sub(1, Ordering::SeqCst);
     }
@@ -191,6 +214,39 @@ mod tests {
         assert!(text.contains("\"type\":\"scenario.updated\""));
         assert!(text.contains("\"at\":\""));
         assert!(text.ends_with("\n\n"));
+    }
+
+    #[tokio::test]
+    async fn plane_scoped_broadcasts_never_leak_to_the_other_plane() {
+        let hub = Hub::new();
+        let mut sandbox = hub.subscribe_scoped("SANDBOX");
+        let mut live = hub.subscribe_scoped("LIVE");
+        let _ = poll_once(&mut sandbox);
+        let _ = poll_once(&mut live);
+
+        hub.broadcast_in_plane("SANDBOX", "rail.request", json!({"phase": "INITIATE"}));
+        let sandbox_frame = poll_once(&mut sandbox)
+            .expect("sandbox frame")
+            .expect("bytes");
+        assert!(String::from_utf8_lossy(&sandbox_frame).contains("rail.request"));
+        assert!(
+            poll_once(&mut live).is_none(),
+            "LIVE must not see SANDBOX events"
+        );
+
+        hub.broadcast_in_plane("LIVE", "account.updated", json!({"id": "a1"}));
+        let live_frame = poll_once(&mut live).expect("live frame").expect("bytes");
+        assert!(String::from_utf8_lossy(&live_frame).contains("account.updated"));
+        assert!(
+            poll_once(&mut sandbox).is_none(),
+            "SANDBOX must not see LIVE events"
+        );
+
+        // An unscoped wildcard subscription (internal testing) still receives both planes.
+        let mut wildcard = hub.subscribe();
+        let _ = poll_once(&mut wildcard);
+        hub.broadcast_in_plane("LIVE", "webhook.sent", json!({}));
+        assert!(poll_once(&mut wildcard).is_some());
     }
 
     #[tokio::test]

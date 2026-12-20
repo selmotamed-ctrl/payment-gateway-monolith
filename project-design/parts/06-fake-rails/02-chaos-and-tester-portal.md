@@ -3,8 +3,8 @@ id: fake-rails.chaos
 title: Fake Rails Chaos Engine and Tester Portal
 status: partial
 confidence: high
-last_verified: 2026-12-18
-verified_against: round3-remediation-2026-12-18
+last_verified: 2026-12-19
+verified_against: round4-remediation-2026-12-19
 code:
   - backend-rs/bins/fake-rails-rs/src/chaos.rs
   - backend-rs/bins/fake-rails-rs/src/portal.rs
@@ -43,7 +43,7 @@ gaps:
   - The SSE hub has no persisted replay cursor/resume and no multi-instance fan-out; a reconnect can lose events while disconnected.
   - The webhook dispatcher does not consult a transaction's pinned `WEBHOOK` failure fate (webhook anomalies are controlled separately); outbound signing uses manifest profiles but delivery claims are process-local rather than a cross-instance lease.
   - Statement generation remains download-only (filtered server-side by merchant/currency/window/amount); no automated server-side delivery into core reconciliation.
-  - Multi-instance PostgreSQL concurrency is covered by real-PG tests (bounded writer/read pools, row locks, atomic duplicate confirmation and clearing rollback), and the reference-host load harness reaches 709 req/s / p99 85 ms at concurrency 32 plus 563 req/s / p99 109 ms over a 60 s soak with 0 errors; one process/database still serves both plane namespaces. Optional XLSX statement parsing remains unavailable by decision (UI/API reject it); provider docs now include Arabic overview/quick-start/authentication/errors for all 20 providers.
+  - Multi-instance PostgreSQL concurrency is covered by real-PG tests (bounded writer/read pools, row locks, atomic duplicate confirmation and clearing rollback), and Round 4 final benchmarks reach 666–675 journeys/s in paired C=64 trials (one 2,551 burst; max p99 150.72 ms) plus 2,452.94 journeys/s at p99 31.50 ms, 0 errors/deadlocks and 4,451,316 exact captures over a 31-min C=64 soak (peak RSS 302 MiB, threads 108–127); one process/database still serves both plane namespaces. Optional XLSX statement parsing remains unavailable by decision (UI/API reject it); provider docs now include Arabic overview/quick-start/authentication/errors for all 20 providers.
 ---
 
 # Fake Rails Chaos Engine and Tester Portal
@@ -135,7 +135,7 @@ local copy dropped router injection on `rerender: true` provider detail and is g
 (`exhaustive-fake-rails-portal.spec.ts` 28 pass + surface geometry) and a local live-backend
 browser smoke covering all primary routes (20 providers, docs, accounts, transactions,
 diagnostics 8/8, scenarios, statements, webhooks, help) with zero page errors. Residual: the
-tester session uses revocable cookie/CSRF persistence with legacy bearer compatibility, and no automated live-stack portal journey is recorded yet.
+tester session uses revocable cookie/CSRF persistence with legacy bearer compatibility; the Round 4 live four-portal Playwright matrix covers tester portal login and EN/AR light/dark mobile/desktop rendering.
 
 ## 3. Contracts and invariants
 
@@ -150,7 +150,7 @@ tester session uses revocable cookie/CSRF persistence with legacy bearer compati
 
 Unit tests in `chaos.rs`, `portal.rs`, `provider_auth.rs`, `plane.rs`, `redact.rs`, `statements.rs`
 and `webhook.rs`; HTTP tests in `tests/http.rs` (47 pass); `tests/provider_conformance.rs` (12
-pass), `tests/postgres.rs` (12 real-PG pass) and `tests/portal_postgres.rs` (1 pass) in `fake-rails-rs`; `fake-rails-front` unit tests
+pass), `tests/postgres.rs` (13 real-PG pass) and `tests/portal_postgres.rs` (1 pass) in `fake-rails-rs`; `fake-rails-front` unit tests
 in `fake-rails-front/tests` (26 pass across 3 files including `session-auth.test.ts`); mocked-API Playwright specs
 in `tests/e2e/exhaustive/exhaustive-fake-rails-surface.spec.ts` (login geometry) and
 `tests/e2e/exhaustive/exhaustive-fake-rails-portal.spec.ts` (28 pass: dashboard, providers/docs,
@@ -177,3 +177,5 @@ passed / 11 live skips.
   journey pending.
 - 2026-12-05: idle auto-approval CPU burn fix.
 - 2026-11-13/14: accounts/holds/clearing/statements and Sandbox Studio controls.
+
+- 2026-12-19 (round-4 remediation): tester portal streams are plane-scoped and merchant-scoped sessions cannot open global streams or tickets; session revoke is scoped to the caller plane (plane-scoped admins cannot revoke global/LIVE sessions); login failure counting is transactional/atomic across replicas and pruning uses `FAKE_RAILS_PORTAL_RATE_WINDOW_MS`; portal clearing grouping returns `byCurrency` while `rows`/`totals` honor the requested currency; transaction detail/actions, hosted actions and checkout simulation use row locks + status CAS; login accounts/currency endpoints reject cross-currency identifier conflicts.

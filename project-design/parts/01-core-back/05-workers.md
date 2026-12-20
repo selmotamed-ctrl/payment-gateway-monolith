@@ -3,8 +3,8 @@ id: core.workers
 title: Background Workers and Outboxes
 status: implemented
 confidence: high
-last_verified: 2026-12-18
-verified_against: round3-remediation-2026-12-18
+last_verified: 2026-12-19
+verified_against: round4-remediation-2026-12-19
 code:
   - backend-rs/crates/pg-workers/src/**
   - backend-rs/bins/core-rs/src/worker_runtime.rs
@@ -340,6 +340,8 @@ Use `worker_controls` for a temporary cadence/batch/pause; use env for the durab
 - `project-design/appendices/{schema-catalog,env-and-config-matrix,test-inventory}.md`
 
 ## 10. Change history
+
+- 2026-12-19 (round-4 remediation): Sandbox refund recovery parks `RECONCILIATION_REQUIRED` instead of re-dispatching, fences confirmed/rejected outcome updates on attempt generation, records bounded finalize backoff/park and writes recovery audit rows through the system automation actor; `payment.reversed` is a known outbox/fanout topic and chargeback `attempt.transitioned` events no longer map to merchant `payment.refunded`; default known-topic test updated (12 baseline topics).
 
 - 2026-12-14 — v3opt 17: `queue_prefixed_merchant_notice` loads the merchant and its earliest active `MERCHANT_ADMIN` in one `LEFT JOIN LATERAL` statement (fallible `try_get` decoding) instead of two reads. A missing merchant returns no notice, an inactive-only admin leaves the recipient null for the merchant-contact fallback, and the per-channel writes, caller connection and replay-safe event ids are unchanged.
 - 2026-12-14 — v3opt 16: `ensure_notice_templates` inserts every template of every supplied definition with one `jsonb_to_recordset` statement on the caller's connection (audience class per row) instead of an insert per row. An empty definition list is a no-op, a duplicate row is absorbed by the unchanged conflict clause, and there is no process-global memo, so a rollback is retried on the next call.

@@ -93,15 +93,28 @@ struct StatementRow {
     line: StatementLine,
 }
 
-fn query_statement_rows(
-    db: &Db,
-    gateway_code: &str,
-    from: &str,
-    to: &str,
-    execution_plane: &str,
-    cursor: Option<&(String, String)>,
+struct StatementQuery<'a> {
+    db: &'a Db,
+    gateway_code: &'a str,
+    from: &'a str,
+    to: &'a str,
+    execution_plane: &'a str,
+    merchant_scope: Option<&'a str>,
+    cursor: Option<&'a (String, String)>,
     limit: Option<i64>,
-) -> ApiResult<(Vec<StatementRow>, i64)> {
+}
+
+fn query_statement_rows(query: StatementQuery<'_>) -> ApiResult<(Vec<StatementRow>, i64)> {
+    let StatementQuery {
+        db,
+        gateway_code,
+        from,
+        to,
+        execution_plane,
+        merchant_scope,
+        cursor,
+        limit,
+    } = query;
     let statuses = statement_statuses(gateway_code);
     let placeholders = std::iter::repeat_n("?", statuses.len())
         .collect::<Vec<_>>()
@@ -119,6 +132,10 @@ fn query_statement_rows(
     }
     params.push(text(from));
     params.push(text(to));
+    if let Some(scope) = merchant_scope {
+        clauses.push("merchant_id = ?".to_owned());
+        params.push(text(scope));
+    }
     if let Some((settled_at, row_id)) = cursor {
         clauses.push(
             "(COALESCE(updated_at, created_at) > ? OR (COALESCE(updated_at, created_at) = ? AND id > ?))"
@@ -129,23 +146,30 @@ fn query_statement_rows(
         params.push(text(row_id.clone()));
     }
     let where_clause = clauses.join(" AND ");
+    let mut total_clauses = vec![
+        "execution_plane = ?".to_owned(),
+        "gateway_code = ?".to_owned(),
+        format!("status IN ({placeholders})"),
+        "COALESCE(updated_at, created_at) >= ?".to_owned(),
+        "COALESCE(updated_at, created_at) <= ?".to_owned(),
+    ];
+    let mut total_params = vec![text(execution_plane), text(gateway_code)];
+    for status in &statuses {
+        total_params.push(text(status.clone()));
+    }
+    total_params.push(text(from));
+    total_params.push(text(to));
+    if let Some(scope) = merchant_scope {
+        total_clauses.push("merchant_id = ?".to_owned());
+        total_params.push(text(scope));
+    }
     let total: i64 = db
         .query_one_json(
             &format!(
-                "SELECT COUNT(*) AS count FROM fake_transactions WHERE execution_plane = ? AND gateway_code = ? AND status IN ({placeholders}) AND COALESCE(updated_at, created_at) >= ? AND COALESCE(updated_at, created_at) <= ?"
+                "SELECT COUNT(*) AS count FROM fake_transactions WHERE {}",
+                total_clauses.join(" AND ")
             ),
-            {
-                let mut total_params = vec![
-                    text(execution_plane),
-                    text(gateway_code),
-                ];
-                for status in &statuses {
-                    total_params.push(text(status.clone()));
-                }
-                total_params.push(text(from));
-                total_params.push(text(to));
-                total_params
-            },
+            total_params,
         )?
         .and_then(|row| row.get("count").and_then(Value::as_i64))
         .unwrap_or(0);
@@ -227,15 +251,16 @@ fn lines_for(
     _statuses: &[&str],
     execution_plane: &str,
 ) -> ApiResult<Vec<StatementLine>> {
-    let (rows, _) = query_statement_rows(
+    let (rows, _) = query_statement_rows(StatementQuery {
         db,
         gateway_code,
         from,
         to,
         execution_plane,
-        None,
-        Some(100_000),
-    )?;
+        merchant_scope: None,
+        cursor: None,
+        limit: Some(100_000),
+    })?;
     Ok(rows.into_iter().map(|row| row.line).collect())
 }
 
@@ -415,6 +440,7 @@ pub struct GatewayStatementPage {
 pub struct StatementRequestOptions<'a> {
     pub gateway_code: &'a str,
     pub execution_plane: &'a str,
+    pub merchant_scope: Option<&'a str>,
     pub from: Option<&'a str>,
     pub to: Option<&'a str>,
     pub format: Option<&'a str>,
@@ -519,15 +545,16 @@ pub fn gateway_statement_page_in_plane(
         .filter(|value| *value > 0)
         .unwrap_or(1000);
     let effective_limit = options.limit.unwrap_or(default_page);
-    let (mut rows, total_count) = query_statement_rows(
+    let (mut rows, total_count) = query_statement_rows(StatementQuery {
         db,
-        options.gateway_code,
-        &from,
-        &to,
-        options.execution_plane,
-        cursor.as_ref(),
-        Some(effective_limit),
-    )?;
+        gateway_code: options.gateway_code,
+        from: &from,
+        to: &to,
+        execution_plane: options.execution_plane,
+        merchant_scope: options.merchant_scope,
+        cursor: cursor.as_ref(),
+        limit: Some(effective_limit),
+    })?;
     let truncated = rows.len() as i64 > effective_limit;
     if truncated {
         rows.truncate(effective_limit as usize);
@@ -642,6 +669,7 @@ pub fn gateway_statement_in_plane(
         &StatementRequestOptions {
             gateway_code,
             execution_plane,
+            merchant_scope: None,
             from,
             to,
             format: Some(format),

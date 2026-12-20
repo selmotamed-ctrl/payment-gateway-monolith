@@ -7,7 +7,7 @@
 #![forbid(unsafe_code)]
 
 use std::any::Any;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, RwLock};
@@ -15,7 +15,7 @@ use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, RwLock};
 use crate::sql_compat::types::Value as SqlValue;
 use crate::sql_compat::{params_from_iter, Connection, OpenFlags};
 use chrono::{SecondsFormat, Utc};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::chaos::Scenario;
@@ -515,10 +515,6 @@ pub struct Db {
     default_plane: String,
     /// In-memory scenario cache keyed by canonical rail code, invalidated on save/reset.
     scenario_cache: Arc<RwLock<HashMap<String, Arc<Scenario>>>>,
-    /// Guards default account seeding per execution plane (cleared after a plane-scoped reset).
-    default_accounts_seeded: Arc<RwLock<HashSet<String>>>,
-    /// Guards `ensure_merchant_presets` per (plane, merchant_id).
-    seeded_merchants: Arc<RwLock<HashSet<String>>>,
     /// True when the store is a PostgreSQL backend.
     postgres: bool,
 }
@@ -638,8 +634,6 @@ impl Db {
             business_zone,
             default_plane,
             scenario_cache: Arc::new(RwLock::new(HashMap::new())),
-            default_accounts_seeded: Arc::new(RwLock::new(HashSet::new())),
-            seeded_merchants: Arc::new(RwLock::new(HashSet::new())),
             postgres: false,
         };
         if path != ":memory:" {
@@ -720,8 +714,6 @@ impl Db {
             business_zone,
             default_plane,
             scenario_cache: Arc::new(RwLock::new(HashMap::new())),
-            default_accounts_seeded: Arc::new(RwLock::new(HashSet::new())),
-            seeded_merchants: Arc::new(RwLock::new(HashSet::new())),
             postgres: true,
         })
     }
@@ -799,13 +791,6 @@ impl Db {
         }
     }
 
-    pub(crate) fn cached_scenario(&self, canonical_code: &str) -> Option<Arc<Scenario>> {
-        self.scenario_cache
-            .read()
-            .ok()
-            .and_then(|guard| guard.get(canonical_code).cloned())
-    }
-
     pub(crate) fn cache_scenario(&self, canonical_code: String, scenario: Arc<Scenario>) {
         if let Ok(mut guard) = self.scenario_cache.write() {
             guard.insert(canonical_code, scenario);
@@ -819,47 +804,48 @@ impl Db {
     }
 
     pub(crate) fn default_accounts_seeded(&self, plane: &str) -> bool {
-        self.default_accounts_seeded
-            .read()
-            .ok()
-            .is_some_and(|guard| guard.contains(plane))
+        let expected = (crate::chaos::RAIL_DESCRIPTORS.len() * 5) as i64;
+        self.count(
+            "SELECT COUNT(*) FROM fake_accounts WHERE execution_plane = ? AND merchant_id IS NULL",
+            vec![text(plane)],
+        )
+        .is_ok_and(|count| count >= expected)
     }
 
-    pub(crate) fn mark_default_accounts_seeded(&self, plane: &str) {
-        if let Ok(mut guard) = self.default_accounts_seeded.write() {
-            guard.insert(plane.to_owned());
-        }
-    }
+    pub(crate) fn mark_default_accounts_seeded(&self, _plane: &str) {}
 
-    pub(crate) fn clear_default_accounts_seeded(&self, plane: &str) {
-        if let Ok(mut guard) = self.default_accounts_seeded.write() {
-            guard.remove(plane);
-        }
-        let prefix = format!("{plane}\0");
-        if let Ok(mut guard) = self.seeded_merchants.write() {
-            guard.retain(|key| !key.starts_with(&prefix));
-        }
-    }
+    pub(crate) fn clear_default_accounts_seeded(&self, _plane: &str) {}
 
     pub(crate) fn is_merchant_seeded(&self, plane: &str, merchant_id: &str) -> bool {
-        let key = format!("{plane}\0{merchant_id}");
-        self.seeded_merchants
-            .read()
-            .ok()
-            .is_some_and(|guard| guard.contains(&key))
+        let globals = self
+            .count(
+                "SELECT COUNT(*) FROM fake_accounts WHERE execution_plane = ? AND merchant_id IS NULL",
+                vec![text(plane)],
+            )
+            .unwrap_or(0);
+        if globals <= 0 {
+            return false;
+        }
+        let copies = self
+            .count(
+                "SELECT COUNT(*) FROM fake_accounts m
+                  WHERE m.execution_plane = ? AND m.merchant_id = ?
+                    AND EXISTS (
+                        SELECT 1 FROM fake_accounts g
+                         WHERE g.execution_plane = m.execution_plane
+                           AND g.merchant_id IS NULL
+                           AND g.rail_code = m.rail_code
+                           AND g.identifier = m.identifier
+                    )",
+                vec![text(plane), text(merchant_id.to_owned())],
+            )
+            .unwrap_or(0);
+        copies >= globals
     }
 
-    pub(crate) fn mark_merchant_seeded(&self, plane: &str, merchant_id: String) {
-        if let Ok(mut guard) = self.seeded_merchants.write() {
-            guard.insert(format!("{plane}\0{merchant_id}"));
-        }
-    }
+    pub(crate) fn mark_merchant_seeded(&self, _plane: &str, _merchant_id: String) {}
 
-    pub(crate) fn clear_merchant_seeded(&self, plane: &str, merchant_id: &str) {
-        if let Ok(mut guard) = self.seeded_merchants.write() {
-            guard.remove(&format!("{plane}\0{merchant_id}"));
-        }
-    }
+    pub(crate) fn clear_merchant_seeded(&self, _plane: &str, _merchant_id: &str) {}
 
     pub fn execute(&self, sql: &str, params: Vec<SqlValue>) -> ApiResult<usize> {
         self.with(|connection| {
@@ -1016,7 +1002,7 @@ impl Db {
         T: Send + 'static,
     {
         let db = self.clone();
-        tokio::task::spawn_blocking(move || db.with_read(f))
+        ntex::rt::spawn_blocking(move || db.with_read(f))
             .await
             .map_err(|error| {
                 ApiError::new(
@@ -1534,6 +1520,73 @@ pub fn update_transaction_conn(
 /// against the table's own allowlist, so no caller can inject SQL.
 pub fn update_transaction(db: &Db, id: &str, patch: &[(&str, Value)]) -> ApiResult<()> {
     db.with(|connection| update_transaction_conn(connection, id, patch))
+}
+
+/// Locks one transaction row inside a caller-owned transaction (PostgreSQL `FOR UPDATE`;
+/// SQLite is serialized by its single writer) and scopes it to the execution plane.
+pub fn lock_transaction_in_plane_conn(
+    connection: &Connection,
+    id: &str,
+    execution_plane: &str,
+) -> ApiResult<Option<Transaction>> {
+    let sql = if connection.is_postgres() {
+        "SELECT * FROM fake_transactions WHERE id = ? AND execution_plane = ? FOR UPDATE"
+    } else {
+        "SELECT * FROM fake_transactions WHERE id = ? AND execution_plane = ?"
+    };
+    find_transaction_conn(connection, sql, vec![text(id), text(execution_plane)])
+}
+
+/// Compare-and-set update of one transaction row: succeeds only when the row is still in
+/// `expected_status` in `execution_plane`. Concurrent portal/hosted/checkout-simulate actions
+/// therefore cannot overwrite each other's state or duplicate ledger effects.
+pub fn update_transaction_cas_conn(
+    connection: &Connection,
+    id: &str,
+    execution_plane: &str,
+    expected_status: &str,
+    patch: &[(&str, Value)],
+) -> ApiResult<()> {
+    let mut assignments = Vec::new();
+    let mut params = Vec::new();
+    for (column, value) in patch {
+        if !TRANSACTION_COLUMNS.contains(column) {
+            return Err(ApiError::new(
+                500,
+                "INVALID_UPDATE_COLUMN",
+                format!("unknown transaction column '{column}'"),
+            ));
+        }
+        assignments.push(format!("{column} = ?"));
+        params.push(json_to_sql(value));
+    }
+    if assignments.is_empty() {
+        return Ok(());
+    }
+    assignments.push("updated_at = ?".to_owned());
+    params.push(text(now_iso()));
+    params.push(text(id));
+    params.push(text(execution_plane));
+    params.push(text(expected_status));
+    let sql = format!(
+        "UPDATE fake_transactions SET {} WHERE id = ? AND execution_plane = ? AND status = ?",
+        assignments.join(", ")
+    );
+    let changed = connection
+        .prepare_cached(&sql)?
+        .execute(params_from_iter(params))?;
+    if changed != 1 {
+        return Err(ApiError::new(
+            409,
+            "TRANSACTION_STATE_INVALID",
+            "The transaction state changed concurrently; reload and retry",
+        )
+        .with_details(json!({
+            "expectedStatus": expected_status,
+            "cause": "concurrent state transition",
+        })));
+    }
+    Ok(())
 }
 
 pub struct NewStepEvent<'a> {

@@ -526,6 +526,7 @@
 | `backend-rs/bins/fake-rails-rs/src/config.rs` | `FAKE_RAILS_TLS_CERT_PATH` |
 | `backend-rs/bins/fake-rails-rs/src/config.rs` | `FAKE_RAILS_TLS_KEY_PATH` |
 | `backend-rs/bins/fake-rails-rs/src/config.rs` | `FAKE_RAILS_TRUST_PROXY` |
+| `backend-rs/bins/fake-rails-rs/src/config.rs` | `FAKE_RAILS_TRUST_PROXY_CLIENT_CERT` |
 | `backend-rs/bins/fake-rails-rs/src/config.rs` | `FAKE_RAILS_WEAK_CREDENTIALS` |
 | `backend-rs/bins/fake-rails-rs/src/config.rs` | `FAKE_RAILS_WEBHOOK_ALLOWED_HOSTS` |
 | `backend-rs/bins/fake-rails-rs/src/config.rs` | `FAKE_RAILS_WEBHOOK_DELIVERY_RETENTION_DAYS` |

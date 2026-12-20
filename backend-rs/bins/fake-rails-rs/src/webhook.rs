@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -324,6 +325,95 @@ pub fn webhook_target_allowed(value: &str, allowed: &[String]) -> bool {
         .any(|entry| *entry == host || (!entry.contains(':') && *entry == hostname))
 }
 
+/// Returns true when an address is in a private, loopback, link-local, CGNAT,
+/// documentation, multicast, unspecified or reserved range that must never be
+/// reached by a hostname-based webhook target.
+fn is_non_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_non_public_ipv4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_non_public_ipv4(mapped);
+            }
+            let segments = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (segments[0] & 0xfe00) == 0xfc00 // unique local
+                || (segments[0] & 0xffc0) == 0xfe80 // link-local
+                || (segments[0] == 0x2001 && segments[1] == 0x0db8) // documentation
+                || (segments[0] == 0x0064 && segments[1] == 0xff9b) // NAT64
+                || segments[0] == 0x2002 // 6to4
+                || (segments[0] == 0x2001 && segments[1] == 0x0000) // Teredo
+                || segments[..6].iter().all(|segment| *segment == 0) // IPv4-compatible ::/96
+                || (segments[0] & 0xffc0) == 0xfec0 // deprecated site-local fec0::/10
+                || (segments[0] == 0x2001 && segments[1] == 0x0002 && segments[2] == 0) // 2001:2::/48
+                || (segments[0] == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0) // 100::/64
+                || ((segments[0] & 0xfff0) == 0x3ff0 && (segments[1] & 0xf000) == 0)
+            // 3fff::/20
+        }
+    }
+}
+
+fn is_non_public_ipv4(v4: Ipv4Addr) -> bool {
+    let o = v4.octets();
+    v4.is_private()
+        || v4.is_loopback()
+        || v4.is_link_local()
+        || v4.is_broadcast()
+        || v4.is_documentation()
+        || v4.is_unspecified()
+        || v4.is_multicast()
+        || (o[0] == 100 && (64..=127).contains(&o[1])) // CGNAT 100.64.0.0/10
+        || (o[0] == 0) // 0.0.0.0/8
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // benchmarking
+        || o[0] >= 240 // reserved/broadcast
+}
+
+/// Resolves a hostname target and rejects any non-public resolution result. Returns the
+/// validated socket addresses so the request can be pinned to the exact resolved address
+/// (preventing DNS-rebinding between validation and connect). Literal IP targets explicitly
+/// placed on the allowlist are returned as `None` and connect directly.
+async fn resolve_webhook_target(url: &url::Url) -> Result<Option<Vec<SocketAddr>>, String> {
+    let host = url
+        .host_str()
+        .ok_or_else(|| "webhook URL has no host".to_owned())?;
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if bare.parse::<IpAddr>().is_ok() {
+        return Ok(None);
+    }
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| "webhook URL has no port".to_owned())?;
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((bare, port))
+        .await
+        .map_err(|error| format!("webhook target resolution failed: {error}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err("webhook target did not resolve to any address".to_owned());
+    }
+    if let Some(blocked) = addrs.iter().find(|addr| is_non_public_ip(addr.ip())) {
+        return Err(format!(
+            "webhook target resolves to non-public address {}",
+            blocked.ip()
+        ));
+    }
+    Ok(Some(addrs))
+}
+
+fn build_webhook_client_pinned(host: &str, addrs: &[SocketAddr]) -> reqwest::Client {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .https_only(false)
+        .pool_max_idle_per_host(64)
+        .pool_idle_timeout(Duration::from_secs(30))
+        .tcp_nodelay(true)
+        .resolve_to_addrs(host, addrs)
+        .build()
+        .expect("pinned webhook reqwest::Client")
+}
+
 fn percent_encode_path(value: &str) -> String {
     let mut output = String::new();
     for byte in value.bytes() {
@@ -569,7 +659,8 @@ impl WebhookService {
     pub fn finalize_dispatch(&self, deliveries: &[PreparedDelivery]) -> Vec<Value> {
         let mut values = Vec::with_capacity(deliveries.len());
         for delivery in deliveries {
-            self.hub.broadcast(
+            self.hub.broadcast_in_plane(
+                &delivery.execution_plane,
                 "webhook.queued",
                 json!({
                     "type": "webhook.queued",
@@ -594,7 +685,8 @@ impl WebhookService {
     pub fn finalize_dispatch_in_memory(&self, deliveries: Vec<PreparedDelivery>) -> Vec<Value> {
         let mut values = Vec::with_capacity(deliveries.len());
         for delivery in deliveries {
-            self.hub.broadcast(
+            self.hub.broadcast_in_plane(
+                &delivery.execution_plane,
                 "webhook.queued",
                 json!({
                     "type": "webhook.queued",
@@ -623,7 +715,8 @@ impl WebhookService {
             tokio::time::sleep(Duration::from_millis(delivery.delay_ms)).await;
         }
         if !webhook_target_allowed(&delivery.url, &self.allowed_hosts) {
-            self.hub.broadcast(
+            self.hub.broadcast_in_plane(
+                &delivery.execution_plane,
                 "webhook.failed",
                 json!({
                     "type": "webhook.failed",
@@ -637,6 +730,53 @@ impl WebhookService {
             );
             return;
         }
+        let parsed_url = match url::Url::parse(&delivery.url) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                self.hub.broadcast_in_plane(
+                    &delivery.execution_plane,
+                    "webhook.failed",
+                    json!({
+                        "type": "webhook.failed",
+                        "deliveryId": delivery.id,
+                        "transactionId": delivery.transaction_id,
+                        "gatewayCode": delivery.gateway_code,
+                        "event": delivery.event,
+                        "state": "FAILED",
+                        "detail": { "error": "webhook target URL is invalid" },
+                    }),
+                );
+                return;
+            }
+        };
+        let resolved_addrs = match resolve_webhook_target(&parsed_url).await {
+            Ok(addrs) => addrs,
+            Err(error) => {
+                self.hub.broadcast_in_plane(
+                    &delivery.execution_plane,
+                    "webhook.failed",
+                    json!({
+                        "type": "webhook.failed",
+                        "deliveryId": delivery.id,
+                        "transactionId": delivery.transaction_id,
+                        "gatewayCode": delivery.gateway_code,
+                        "event": delivery.event,
+                        "state": "FAILED",
+                        "detail": { "error": error },
+                    }),
+                );
+                return;
+            }
+        };
+        let pinned_client = if let (Some(addrs), Some(host)) = (
+            resolved_addrs.as_deref(),
+            parsed_url.host_str().map(str::to_owned),
+        ) {
+            Some(build_webhook_client_pinned(&host, addrs))
+        } else {
+            None
+        };
+        let client = pinned_client.as_ref().unwrap_or(&self.client);
         let max_attempts = contract_for_gateway(&delivery.gateway_code)
             .webhooks
             .max_attempts
@@ -644,7 +784,7 @@ impl WebhookService {
         let timeout = Duration::from_millis(self.config.webhook_timeout_ms);
         for attempt in 1..=max_attempts {
             match http_post_with_client(
-                &self.client,
+                client,
                 &delivery.url,
                 &delivery.headers,
                 &delivery.request_body_raw,
@@ -660,7 +800,8 @@ impl WebhookService {
                     } else {
                         "QUEUED"
                     };
-                    self.hub.broadcast(
+                    self.hub.broadcast_in_plane(
+                        &delivery.execution_plane,
                         if state == "SENT" {
                             "webhook.sent"
                         } else {
@@ -686,7 +827,8 @@ impl WebhookService {
                     } else {
                         "QUEUED"
                     };
-                    self.hub.broadcast(
+                    self.hub.broadcast_in_plane(
+                        &delivery.execution_plane,
                         "webhook.failed",
                         json!({
                             "type": "webhook.failed",
@@ -871,6 +1013,10 @@ impl WebhookService {
             });
         };
         let gateway_code = row["gateway_code"].as_str().unwrap_or_default().to_owned();
+        let plane = row["execution_plane"]
+            .as_str()
+            .unwrap_or("SANDBOX")
+            .to_owned();
         let url = row["url"].as_str().unwrap_or_default().to_owned();
         let attempt = row["attempt"].as_i64().unwrap_or(1);
         let manifest_max = contract_for_gateway(row["gateway_code"].as_str().unwrap_or_default())
@@ -885,7 +1031,18 @@ impl WebhookService {
             .as_str()
             .and_then(|raw| serde_json::from_str(raw).ok())
             .unwrap_or_default();
-        if !webhook_target_allowed(&url, &self.allowed_hosts) {
+        let (target_error, resolved_addrs) = if !webhook_target_allowed(&url, &self.allowed_hosts) {
+            (Some("webhook target host is not allowed".to_owned()), None)
+        } else {
+            match url::Url::parse(&url) {
+                Ok(parsed) => match resolve_webhook_target(&parsed).await {
+                    Ok(addrs) => (None, addrs),
+                    Err(error) => (Some(error), None),
+                },
+                Err(_) => (Some("webhook target URL is invalid".to_owned()), None),
+            }
+        };
+        if let Some(error) = target_error {
             self.db
                 .execute_async(
                     "UPDATE fake_webhook_deliveries
@@ -893,7 +1050,7 @@ impl WebhookService {
                       WHERE id = ? AND state = 'SENDING' AND scheduled_for = ?"
                         .to_owned(),
                     vec![
-                        text("webhook target host is not allowed"),
+                        text(error),
                         text(now_iso()),
                         text(delivery_id),
                         text(lease_until.clone()),
@@ -914,7 +1071,18 @@ impl WebhookService {
             .unwrap_or_default()
             .to_owned();
         let timeout = Duration::from_millis(self.config.webhook_timeout_ms);
-        match http_post_with_client(&self.client, &url, &headers, &body, timeout).await {
+        let pinned_client = if let (Some(addrs), Some(host)) = (
+            resolved_addrs.as_deref(),
+            url::Url::parse(&url)
+                .ok()
+                .and_then(|parsed| parsed.host_str().map(str::to_owned)),
+        ) {
+            Some(build_webhook_client_pinned(&host, addrs))
+        } else {
+            None
+        };
+        let client = pinned_client.as_ref().unwrap_or(&self.client);
+        match http_post_with_client(client, &url, &headers, &body, timeout).await {
             Ok((status, response_body)) => {
                 let state = if (200..300).contains(&status) {
                     "SENT"
@@ -994,7 +1162,8 @@ impl WebhookService {
                     changed
                 };
                 if changed > 0 {
-                    self.hub.broadcast(
+                    self.hub.broadcast_in_plane(
+                        &plane,
                         if state == "SENT" {
                             "webhook.sent"
                         } else {
@@ -1063,7 +1232,8 @@ impl WebhookService {
                     changed
                 };
                 if changed > 0 {
-                    self.hub.broadcast(
+                    self.hub.broadcast_in_plane(
+                        &plane,
                         "webhook.failed",
                         json!({
                             "type": "webhook.failed",
@@ -1350,6 +1520,54 @@ mod tests {
         .await
         .expect_err("header injection");
         assert!(error.contains("invalid webhook header"), "{error}");
+    }
+
+    #[test]
+    fn webhook_ssrf_guard_rejects_non_public_addresses() {
+        for blocked in [
+            "127.0.0.1",
+            "10.0.0.5",
+            "172.16.1.1",
+            "192.168.1.108",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "198.18.0.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "fc00::1",
+            "fe80::1",
+            "ff02::1",
+            "::ffff:127.0.0.1",
+        ] {
+            let ip: IpAddr = blocked.parse().expect("ip");
+            assert!(is_non_public_ip(ip), "{blocked} must be non-public");
+        }
+        for public in [
+            "8.8.8.8",
+            "1.1.1.1",
+            "93.184.216.34",
+            "2606:4700:4700::1111",
+        ] {
+            let ip: IpAddr = public.parse().expect("ip");
+            assert!(!is_non_public_ip(ip), "{public} should be public");
+        }
+    }
+
+    #[tokio::test]
+    async fn webhook_resolution_rejects_localhost_and_literal_targets_skip_dns() {
+        let parsed = url::Url::parse("http://localhost/hook").expect("url");
+        let error = resolve_webhook_target(&parsed)
+            .await
+            .expect_err("localhost resolves to loopback");
+        assert!(error.contains("non-public"), "{error}");
+        let literal = url::Url::parse("http://10.0.0.1/hook").expect("url");
+        assert!(resolve_webhook_target(&literal)
+            .await
+            .expect("literal")
+            .is_none());
     }
 
     #[test]

@@ -489,9 +489,24 @@ async fn bump_shards(
     if folds.is_empty() {
         return Ok(HashMap::new());
     }
-    // `folds` is already sorted by `(gl_account_id, shard_id)` from `fold_lines` to avoid
-    // lock-order deadlocks. Try the fast UPDATE path first; only fall back to `SHARD_UPSERT`
-    // for any shards that do not yet exist in `gl_account_shards`.
+    // Acquire the shard row locks explicitly in one global `(gl_account_id, shard_id)` order.
+    // A single `UPDATE ... FROM unnest(...)` does not guarantee row-lock acquisition follows the
+    // array order (the planner may hash-join), which lets simultaneous postings lock two shared
+    // shard rows in opposite orders and deadlock. Defensive sorting also keeps callers safe.
+    let mut ordered: Vec<&ShardFold> = folds.iter().collect();
+    ordered.sort_by_key(|fold| (fold.gl_account_id, fold.shard_id));
+    for fold in ordered {
+        sqlx::query(
+            "SELECT 1 FROM gl_account_shards               WHERE gl_account_id = $1::uuid AND shard_id = $2::smallint               FOR UPDATE",
+        )
+        .bind(fold.gl_account_id)
+        .bind(fold.shard_id as i16)
+        .fetch_optional(&mut *conn)
+        .await?;
+    }
+    // Try the fast UPDATE path first; only fall back to `SHARD_UPSERT` for any shards that do
+    // not yet exist in `gl_account_shards` (the explicit lock above is a no-op for missing rows;
+    // the sorted upsert handles concurrent creation).
     let rows = exec_shard_batch(conn, SHARD_UPDATE, folds.iter()).await?;
     let mut result: HashMap<(Uuid, i32), i64> = rows
         .into_iter()

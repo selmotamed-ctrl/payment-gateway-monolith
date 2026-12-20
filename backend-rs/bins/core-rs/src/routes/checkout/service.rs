@@ -156,7 +156,8 @@ pub struct CheckoutPorts {
     allow_insecure_http: bool,
     /// Runtime provider-policy context (deployment × plane × attestation × opt-in).
     policy_context: PolicyContext,
-    attestation_watch: Option<AttestationWatch>,
+    /// Re-evaluates the attestation expiry on every egress bind/send and policy read.
+    policy_context_provider: Arc<dyn Fn() -> PolicyContext + Send + Sync>,
     /// Scoped emulator (Fake Rails) host allowlist. Used only for EMULATED_FAKE_RAILS attempts.
     emulator_hosts: Vec<String>,
     /// Extra ports permitted only for emulated endpoints.
@@ -186,6 +187,21 @@ impl CheckoutPorts {
 
     fn build(pool: PgPool, policy_context: PolicyContext, env: &pg_config::Env) -> Arc<Self> {
         let attestation_watch = AttestationWatch::capture(env);
+        let base_policy_context = policy_context;
+        let watch_for_policy = attestation_watch.clone();
+        let policy_context_provider: Arc<dyn Fn() -> PolicyContext + Send + Sync> =
+            Arc::new(move || {
+                let mut context = base_policy_context;
+                if context.testing_server_attested
+                    && !watch_for_policy
+                        .as_ref()
+                        .is_some_and(AttestationWatch::verify_now)
+                {
+                    context.testing_server_attested = false;
+                    context.allow_official_sandbox_on_live = false;
+                }
+                context
+            });
         let allow_insecure_http = env_truthy_env(env, "FAKE_RAILS_ALLOW_INSECURE_HTTP")
             || env_truthy_env(env, "PROVIDER_EMULATOR_ALLOW_INSECURE_HTTP");
         let allow_private_hosts = env_truthy_env(env, "ALLOW_PRIVATE_OUTBOUND_HOSTS");
@@ -229,6 +245,10 @@ impl CheckoutPorts {
             read_timeout: Duration::from_millis(30_000),
             total_timeout: Duration::from_millis(30_000),
             policy_context: Some(policy_context),
+            policy_context_provider: Some(policy_context_provider.clone()),
+            // A short bounded TTL keeps credential rotations and gateway allowlist changes
+            // visible across replicas without a restart while preserving hot-path caching.
+            cache_ttl: Duration::from_secs(1),
             emulator_hosts: emulator_hosts.clone(),
             emulator_extra_ports: emulator_extra_ports.clone(),
         };
@@ -274,7 +294,7 @@ impl CheckoutPorts {
             pool,
             allow_insecure_http,
             policy_context,
-            attestation_watch,
+            policy_context_provider,
             emulator_hosts,
             emulator_extra_ports,
         })
@@ -397,17 +417,7 @@ impl CheckoutPorts {
     /// expired testing-server attestation stops permitting emulated providers immediately.
     #[must_use]
     fn current_policy_context(&self) -> PolicyContext {
-        let mut context = self.policy_context;
-        if context.testing_server_attested
-            && !self
-                .attestation_watch
-                .as_ref()
-                .is_some_and(AttestationWatch::verify_now)
-        {
-            context.testing_server_attested = false;
-            context.allow_official_sandbox_on_live = false;
-        }
-        context
+        (self.policy_context_provider)()
     }
 
     /// The runtime provider-policy context of this process.
@@ -698,7 +708,12 @@ fn emulator_hosts_from_env(env: &pg_config::Env) -> Vec<String> {
 /// Internal CA trust roots for emulated provider endpoints configured over HTTPS. Official
 /// provider calls keep the system trust store (trust roots are never disabled or bypassed).
 fn emulator_trust_roots(env: &pg_config::Env) -> Vec<String> {
-    for key in ["PROVIDER_EGRESS_CA_PATH", "FAKE_RAILS_CA_CERT_PATH"] {
+    for key in [
+        "PROVIDER_EGRESS_CA_PATH",
+        "FAKE_RAILS_CA_CERT_PATH",
+        // Deployment internal CA delivered through systemd `LoadCredential` (`MTLS_CA_CERT_PATH`).
+        "MTLS_CA_CERT_PATH",
+    ] {
         if let Some(path) = env.get_non_empty(key) {
             match std::fs::read_to_string(path.trim()) {
                 Ok(pem) if !pem.trim().is_empty() => return vec![pem],
@@ -910,5 +925,23 @@ mod tests {
         assert_eq!(context.execution_plane, ProviderExecutionPlane::Sandbox);
         assert!(!context.testing_server_attested);
         assert!(!context.allow_official_sandbox_on_live);
+    }
+
+    #[test]
+    fn emulator_trust_roots_default_to_the_deployment_internal_ca() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ca = dir.path().join("internal-ca.crt");
+        let pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+        std::fs::write(&ca, pem).expect("write ca");
+        let env =
+            pg_config::Env::default().with_value("MTLS_CA_CERT_PATH", ca.display().to_string());
+        assert_eq!(emulator_trust_roots(&env), vec![pem.to_owned()]);
+
+        // An explicit emulator CA still wins over the deployment CA fallback.
+        let explicit = dir.path().join("explicit-ca.crt");
+        let explicit_pem = "-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----\n";
+        std::fs::write(&explicit, explicit_pem).expect("write explicit ca");
+        let env = env.with_value("FAKE_RAILS_CA_CERT_PATH", explicit.display().to_string());
+        assert_eq!(emulator_trust_roots(&env), vec![explicit_pem.to_owned()]);
     }
 }

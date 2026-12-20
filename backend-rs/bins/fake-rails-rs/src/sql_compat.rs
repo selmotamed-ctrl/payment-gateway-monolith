@@ -2232,8 +2232,18 @@ impl PostgresHandle {
 pub type OpenFlags = rusqlite::OpenFlags;
 
 #[derive(Default)]
+struct DeferredStatement {
+    sql: String,
+    params: Vec<SqlValue>,
+    /// Deterministic lock order for derived aggregate updates. Transactions that queue
+    /// updates for several aggregate rows must acquire row locks in the same order, or two
+    /// group-commit batches touching the same rows in opposite orders deadlock.
+    order_key: String,
+}
+
+#[derive(Default)]
 struct DeferredState {
-    statements: Vec<(String, Vec<SqlValue>)>,
+    statements: Vec<DeferredStatement>,
 }
 
 pub struct Connection {
@@ -2304,12 +2314,28 @@ impl Connection {
     /// statements (webhooks, step events) finish. Outside a PostgreSQL transaction the update
     /// runs synchronously.
     pub fn defer_until_commit(&self, sql: &str, params: Vec<SqlValue>) -> Result<()> {
+        self.defer_until_commit_ordered(sql, params, String::new())
+    }
+
+    /// Queues a derived aggregate update with an explicit lock-order key. Deferred updates are
+    /// flushed in ascending key order immediately before COMMIT so a writer batch spanning
+    /// several aggregate rows always locks those rows in the same global order.
+    pub fn defer_until_commit_ordered(
+        &self,
+        sql: &str,
+        params: Vec<SqlValue>,
+        order_key: String,
+    ) -> Result<()> {
         if self.is_postgres() && self.is_postgres_transaction_active() {
             let mut state = self
                 .deferred
                 .lock()
                 .map_err(|_| Error::new("deferred statement lock is poisoned"))?;
-            state.statements.push((sql.to_owned(), params));
+            state.statements.push(DeferredStatement {
+                sql: sql.to_owned(),
+                params,
+                order_key,
+            });
             return Ok(());
         }
         self.execute(sql, params)?;
@@ -2341,14 +2367,16 @@ impl Connection {
     /// interrupted by a lost connection is retried on a fresh connection; each statement is a
     /// single atomic upsert so a retry cannot double-apply.
     pub fn flush_deferred(&self) -> Result<()> {
-        let statements = {
+        let mut statements = {
             let mut state = self
                 .deferred
                 .lock()
                 .map_err(|_| Error::new("deferred statement lock is poisoned"))?;
             std::mem::take(&mut state.statements)
         };
-        for (sql, params) in statements {
+        // `sort_by` is stable: equal keys keep their enqueue order.
+        statements.sort_by(|left, right| left.order_key.cmp(&right.order_key));
+        for DeferredStatement { sql, params, .. } in statements {
             let mut attempt = 0usize;
             loop {
                 match self.execute(&sql, params.clone()) {

@@ -3,14 +3,15 @@ id: testing.fixtures
 title: Fixtures, Mock API and Live Stack
 status: partial
 confidence: high
-last_verified: 2026-12-17
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-19
+verified_against: round4-remediation-2026-12-19
 code:
   - tests/e2e/fixtures.ts
   - tests/playwright.config.ts
   - tests/playwright.exhaustive.config.ts
   - tests/playwright.live.config.ts
   - tests/e2e-live/live.spec.ts
+  - tests/e2e-live/round4-live.spec.ts
   - tests/e2e/exhaustive/full-platform-lifecycle-journeys.spec.ts
   - scripts/deploy-localhost.sh
   - scripts/codespaces-start.sh
@@ -25,15 +26,16 @@ design_sources:
 tests:
   - tests/e2e/fixtures.ts
   - tests/e2e-live/live.spec.ts
+  - tests/e2e-live/round4-live.spec.ts
   - tests/e2e/exhaustive/full-platform-lifecycle-journeys.spec.ts
   - scripts/codespaces-smoke.ts
   - backend-rs/tools/live
   - backend-rs/crates/pg-db/tests
 gaps:
-  - The launchers create/migrate the dedicated Fake Rails PostgreSQL 18 database and seed the Sandbox database with the 20-family `seed sandbox-providers` (independent Vault-sealed credentials); live fixtures still lack official-provider sandbox and attested-testing-server Live scenarios (`BLOCKED_EXTERNAL`).
+  - The launchers create/migrate the dedicated Fake Rails PostgreSQL 18 database and seed the Sandbox database with the 20-family `seed sandbox-providers` (independent Vault-sealed credentials); Round 4 (`tests/e2e-live/round4-live.spec.ts`) passed 5/5 against the real three-guest lab for admin maker/checker, merchant, fake-rails tester portal and checkout payer surface login/EN-AR/light-dark/mobile-desktop/no-overflow. Live fixtures still lack official-provider sandbox, attested-testing-server Live scenarios (`BLOCKED_EXTERNAL`) and full merchant-onboarding-to-cash-out browser journeys.
   - `tests/e2e-live/live.spec.ts` still contains committed default hosts, internal e-mail addresses and a password; treat them as compromised test credentials and always override them.
   - The live stack has no automated provisioning for that external host and creates records (gateway) without cleanup.
-  - The cross-service journey suite is health/link probes; it is not a merchant-onboarding-to-cash-out browser journey.
+  - The cross-service journey suite is health/link probes and the Round 4 live spec is a login/theme/direction/overflow matrix; neither is a full merchant-onboarding-to-cash-out browser journey.
   - Most UI fixtures intercept every API and do not exercise real permissions, validation or persistence.
   - `scripts/codespaces-smoke.ts` needs a running launcher stack and is only exercised by the CI `codespaces` job for the `core` profile; the Sandbox-payment smoke is not in CI.
 ---
@@ -324,3 +326,5 @@ No test in this part verifies the fixture itself; the fixture is exercised indir
 
 - 2026-12-17 — Provider redesign documentation audit; local fixtures/launcher seed steps remain to be updated and live provider-source scenarios are unrecorded.
 - 2026-12-17 (audit closure) — Launchers create/migrate the dedicated Fake Rails PostgreSQL 18 database, configure KMS/attestation/provider credentials and seed all 20 emulator families on Sandbox only; live external official-provider/attested testing-server scenarios remain `BLOCKED_EXTERNAL`, and no automated live-stack browser run is recorded.
+
+- 2026-12-19 (round-4 remediation) — Added real-backend `tests/e2e-live/round4-live.spec.ts` four-portal live Playwright matrix (5/5 pass) against the isolated three-guest lab; recorded remaining official-provider/attested-testing-server and full write-flow gaps.

@@ -39,8 +39,8 @@ use pg_mtls::ClientTlsPaths;
 use crate::auth::ApiConsumerAuth;
 use crate::body::{PreparedBody, RequestBody};
 use crate::credentials::{
-    apply_auth, assert_no_control_characters, place_body_api_key, AuthError, GatewayAuthConfig,
-    GatewayCredentials,
+    apply_auth_with_context, assert_no_control_characters, place_body_api_key, AuthError,
+    GatewayAuthConfig, GatewayCredentials, RequestAuthContext,
 };
 use crate::error::{EgressError, GatewayError};
 use crate::ip_rules::{is_ip_literal, normalize_host};
@@ -885,7 +885,17 @@ impl EgressClient {
             set_header(&mut headers, name, value)?;
         }
         let mut query = request.query.clone();
-        apply_auth(
+        let mut signed_query: Vec<(String, String)> = target
+            .url
+            .query_pairs()
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect();
+        signed_query.extend(request.query.iter().cloned());
+        let auth_context = RequestAuthContext {
+            sends_body: request.method != Method::GET && request.method != Method::DELETE,
+            query: &signed_query,
+        };
+        apply_auth_with_context(
             context.auth,
             context.credentials,
             access_token.as_deref(),
@@ -893,6 +903,7 @@ impl EgressClient {
             &mut headers,
             &mut query,
             &prepared,
+            Some(&auth_context),
         )?;
 
         let url = compose_url(&target.url, &query)?;

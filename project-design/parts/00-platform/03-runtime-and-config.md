@@ -3,8 +3,8 @@ id: platform.runtime
 title: Runtime and Configuration
 status: implemented
 confidence: high
-last_verified: 2026-12-18
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-19
+verified_against: round4-remediation-2026-12-19
 code:
   - backend-rs/bins/core-rs/src/main.rs
   - backend-rs/bins/core-rs/src/config.rs
@@ -61,7 +61,7 @@ gaps:
   - The runtime does not reload process env; every non-dynamic setting needs a restart (the Evolution registry, flags, policies and worker controls are the dynamic surface).
   - Step-log persistence runs in the flow-engine error path: an insert failure can fail the step, unlike the best-effort access/wire sinks.
   - `runtime-config.js` is rendered by `pg-deploy-plan::portal` for the portals (including checkout), but `pgctl` still does not inject `VITE_*` build constants; portals use runtime-config plus committed build defaults.
-  - Fake Rails opens its dedicated PostgreSQL 18 store when `FAKE_RAILS_STORE=postgres` (bounded writer/read pools with `FAKE_RAILS_DB_POOL_SIZE`/`FAKE_RAILS_PG_WRITER_QUEUE_MAX`, row locks, readiness/schema reporting, PostgreSQL migrations 0001–0004 to schema v4 including portal sessions/refunds/lifecycle, 12 real-PG store tests plus portal PG test); production refuses SQLite at the service boundary and embedded SQLite is unit/dev only. Runtime auth/route/validation tables are generated from the 20 provider manifests into embedded Rust tables by `scripts/provider-contracts/runtime.ts`; no filesystem manifest load is required at runtime. Deploy delivers distinct per-plane Live/Sandbox vault client certificates, fail-closed per-plane KEK keyrings, and Redis URL/client material to edges for shared rate limiting, and `crypto_profiles.tolerance_seconds` is persisted in schema 53.
+  - Fake Rails opens its dedicated PostgreSQL 18 store when `FAKE_RAILS_STORE=postgres` (bounded writer/read pools with `FAKE_RAILS_DB_POOL_SIZE`/`FAKE_RAILS_PG_WRITER_QUEUE_MAX`, row locks, readiness/schema reporting, PostgreSQL migrations 0001–0005 to schema v5 including portal sessions/refunds/lifecycle/credential schemes, 13 real-PG store tests plus portal PG test); production refuses SQLite at the service boundary and embedded SQLite is unit/dev only. Runtime auth/route/validation tables are generated from the 20 provider manifests into embedded Rust tables by `scripts/provider-contracts/runtime.ts`; no filesystem manifest load is required at runtime. Deploy delivers distinct per-plane Live/Sandbox vault client certificates, fail-closed per-plane KEK keyrings, and Redis URL/client material to edges for shared rate limiting, and `crypto_profiles.tolerance_seconds` is persisted in schema 53.
   - `DEPLOYMENT_ENV`/`DEPLOYMENT_NAME` and testing-server variables are rendered by the deploy engine and read by core; the legacy `IS_TEST_SERVER` remains parseable as a non-production deprecated alias (synthetic-seeder safety uses canonical `TESTING_SERVER` and ignores `FAKE_RAILS_ALLOW_IN_PRODUCTION`), and the `services.core.is_test_server` model field still exists. Attestation checks the deployment config fingerprint, allowed key ids and rotation-overlap public keys; deploy renders Sandbox Live auth introspection, converges `system_execution_plane` flags for managed databases only and refuses external policy convergence.
   - Edge limiters use shared Redis fixed/sliding windows when `REDIS_URL`/`REDIS_NODES` is configured with bounded local fallback; admin/merchant cookie mode validates the session-bound `x-pg-csrf` token delivered in `pg_csrf`; admin/merchant portal session storage remains browser JWT (the Fake Rails tester portal uses revocable cookie/CSRF sessions and multi-user roles).
   - Inbound async v2 is gated by the evaluated `async_inbound_v2` feature flag; the `x-pg-ack-mode: async` header cannot override a disabled flag.
@@ -459,6 +459,8 @@ The finalization run executed `cargo nextest run --workspace` against PostgreSQL
 - `project-design/appendices/stale-claims-register.md`
 
 ## 10. Change history
+
+- 2026-12-19 (round-4 remediation): the Fake Rails service environment sets `FAKE_RAILS_TRUST_PROXY_CLIENT_CERT=true` so only configured trusted proxies may forward `X-Ssl-Client-Cert` from the Nginx TLS listener; `ADMIN_SHOW_CHECKLISTS`/`ADMIN_SHOW_HELP_PANELS` runtime flags remain unchanged. Distributed edge limiter/Redis reconnect settings are unchanged.
 
 - 2026-12-14 — v3opt 12: `ensure_communication_templates` inserts all sixteen auth templates (four codes × EMAIL/SMS × EN/AR) with one `jsonb_to_recordset` statement instead of one insert per row; `ON CONFLICT DO NOTHING` is unchanged, so a second or concurrent seeding and an operator-edited row are preserved.
 - 2026-12-14 — v3opt 10: `ensure_evolution_seeded` batches the on-demand defaults: registry `config_definitions` (one `jsonb_to_recordset` upsert, `COALESCE(...,'null')` so a missing schema/default stays JSON null), `worker_controls` (`ON CONFLICT DO NOTHING`, operator edits win) and the four built-in `feature_flags` (`ON CONFLICT DO NOTHING`) each take one statement instead of one per row. The legacy worker-slug migration and the retry/SLA policy statements are unchanged.

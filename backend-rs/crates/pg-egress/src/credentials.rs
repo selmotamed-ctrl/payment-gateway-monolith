@@ -18,13 +18,13 @@ use serde_json::{Map, Value};
 use pg_crypto::canonical::{
     canonicalize, CanonicalError, CanonicalizationInput, CanonicalizationMode,
 };
+use pg_crypto::{decode_key, encode_output, hmac_sha256, hmac_sha512, KeyEncoding, OutputEncoding};
 
 use crate::auth::{
-    sign_payload, sign_request, ApiConsumerAuth, AuthPlacement, SignatureAlgorithm,
-    DEFAULT_API_KEY_HEADER, DEFAULT_BODY_NAME, DEFAULT_QUERY_NAME, DEFAULT_SIGNATURE_HEADER,
-    DEFAULT_TIMESTAMP_HEADER,
+    ApiConsumerAuth, AuthPlacement, SignatureAlgorithm, DEFAULT_API_KEY_HEADER, DEFAULT_BODY_NAME,
+    DEFAULT_QUERY_NAME, DEFAULT_SIGNATURE_HEADER, DEFAULT_TIMESTAMP_HEADER,
 };
-use crate::body::PreparedBody;
+use crate::body::{BodyKind, PreparedBody, RequestBody};
 
 /// Credential names tried for `API_KEY`, in TS order (`ApiConsumer.ts:651`).
 pub const API_KEY_NAMES: [&str; 3] = ["apiKey", "api_key", "key"];
@@ -206,6 +206,8 @@ pub struct GatewayAuthConfig {
     pub timestamp_header: Option<String>,
     pub signature_algorithm: SignatureAlgorithm,
     pub canonicalization_mode: Option<CanonicalizationMode>,
+    pub secret_key_encoding: KeyEncoding,
+    pub output_encoding: OutputEncoding,
     pub template_string: Option<String>,
     pub included_fields: Option<Vec<String>>,
     pub excluded_fields: Option<Vec<String>>,
@@ -238,6 +240,8 @@ impl GatewayAuthConfig {
             timestamp_header: None,
             signature_algorithm: SignatureAlgorithm::HmacSha256,
             canonicalization_mode: None,
+            secret_key_encoding: KeyEncoding::Utf8,
+            output_encoding: OutputEncoding::HexLower,
             template_string: None,
             included_fields: None,
             excluded_fields: None,
@@ -283,6 +287,40 @@ impl GatewayAuthConfig {
                 })?),
                 None => None,
             };
+        let secret_key_encoding = match object
+            .get("secret_key_encoding")
+            .or_else(|| object.get("secretEncoding"))
+            .and_then(Value::as_str)
+        {
+            Some(raw) => match raw.trim().to_ascii_uppercase().as_str() {
+                "UTF8" => KeyEncoding::Utf8,
+                "HEX" => KeyEncoding::Hex,
+                "BASE64" => KeyEncoding::Base64,
+                _ => {
+                    return Err(AuthError::InvalidConfig(format!(
+                        "unsupported secret_key_encoding '{raw}'"
+                    )));
+                }
+            },
+            None => KeyEncoding::Utf8,
+        };
+        let output_encoding = match object
+            .get("output_encoding")
+            .or_else(|| object.get("outputEncoding"))
+            .and_then(Value::as_str)
+        {
+            Some(raw) => match raw.trim().to_ascii_uppercase().as_str() {
+                "HEX_LOWER" => OutputEncoding::HexLower,
+                "HEX_UPPER" => OutputEncoding::HexUpper,
+                "BASE64" => OutputEncoding::Base64,
+                _ => {
+                    return Err(AuthError::InvalidConfig(format!(
+                        "unsupported output_encoding '{raw}'"
+                    )));
+                }
+            },
+            None => OutputEncoding::HexLower,
+        };
         Ok(Self {
             method: method.with_placement(placement),
             placement,
@@ -306,6 +344,8 @@ impl GatewayAuthConfig {
             timestamp_header: string_field(object, "timestamp_header"),
             signature_algorithm,
             canonicalization_mode,
+            secret_key_encoding,
+            output_encoding,
             template_string: string_field(object, "template_string"),
             included_fields: list_field(object, "included_fields"),
             excluded_fields: list_field(object, "excluded_fields"),
@@ -393,6 +433,16 @@ pub fn assert_no_control_characters(value: &str, label: &'static str) -> Result<
 ///
 /// `access_token` is the cached/fetched token for the four token methods. `api_key` body placement
 /// is applied *before* serialization by [`place_body_api_key`].
+/// Shape of the outgoing HTTP request used to canonicalize signed requests when no JSON body
+/// is transmitted (GET/DELETE). Those requests sign their decoded query fields.
+#[derive(Debug, Clone, Copy)]
+pub struct RequestAuthContext<'a> {
+    /// Whether the HTTP method transmits the prepared body (false for GET/DELETE).
+    pub sends_body: bool,
+    /// Query fields on the wire, in order (already decoded).
+    pub query: &'a [(String, String)],
+}
+
 pub fn apply_auth(
     config: &GatewayAuthConfig,
     credentials: &GatewayCredentials,
@@ -401,6 +451,31 @@ pub fn apply_auth(
     headers: &mut HeaderMap,
     query: &mut Vec<(String, String)>,
     body: &PreparedBody,
+) -> Result<(), AuthError> {
+    apply_auth_with_context(
+        config,
+        credentials,
+        access_token,
+        now_seconds,
+        headers,
+        query,
+        body,
+        None,
+    )
+}
+
+/// Apply authentication with the outgoing request context for signed requests that do not carry
+/// a JSON body. [`apply_auth`] keeps the historical body-only behaviour for embedders/tests.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_auth_with_context(
+    config: &GatewayAuthConfig,
+    credentials: &GatewayCredentials,
+    access_token: Option<&str>,
+    now_seconds: i64,
+    headers: &mut HeaderMap,
+    query: &mut Vec<(String, String)>,
+    body: &PreparedBody,
+    request: Option<&RequestAuthContext<'_>>,
 ) -> Result<(), AuthError> {
     match config.method {
         ApiConsumerAuth::None => Ok(()),
@@ -443,23 +518,27 @@ pub fn apply_auth(
             let secret = credentials
                 .first(&["secret", "signingSecret", "signatureSecret", "apiSecret"])
                 .ok_or(AuthError::SignatureSecretMissing)?;
-            if body.kind == crate::body::BodyKind::Multipart {
+            let transmitted_kind = match request {
+                Some(context) if !context.sends_body => BodyKind::None,
+                _ => body.kind,
+            };
+            if transmitted_kind == BodyKind::Multipart {
                 // TS refuses a FormData body instead of signing "{}".
                 return Err(AuthError::SignatureBodyUnsupported {
-                    kind: body.kind.as_str(),
+                    kind: transmitted_kind.as_str(),
                 });
             }
-            let canonical = signed_payload(config, body, now_seconds)?;
-            let signature = match config.canonicalization_mode {
-                // The default mode is that same string; signing it directly is identical.
-                None | Some(CanonicalizationMode::TimestampDotRawBody) => sign_request(
-                    secret,
-                    now_seconds,
-                    &body.payload_text(),
-                    config.signature_algorithm,
-                ),
-                Some(_) => sign_payload(secret, &canonical, config.signature_algorithm),
+            let canonical = signed_payload(config, body, transmitted_kind, request, now_seconds)?;
+            let key = decode_key(secret, config.secret_key_encoding).map_err(|_| {
+                AuthError::InvalidConfig(
+                    "REQUEST_SIGNATURE secret does not match secret_key_encoding".to_owned(),
+                )
+            })?;
+            let digest = match config.signature_algorithm {
+                SignatureAlgorithm::HmacSha256 => hmac_sha256(&key, canonical.as_bytes()),
+                SignatureAlgorithm::HmacSha512 => hmac_sha512(&key, canonical.as_bytes()),
             };
+            let signature = encode_output(&digest, config.output_encoding);
             set_config_header(headers, config.timestamp_header(), &now_seconds.to_string())?;
             set_config_header(headers, config.signature_header(), &signature)?;
             if let Some(api_key) = credentials.first(&["apiKey", "api_key"]) {
@@ -500,7 +579,6 @@ pub fn place_body_api_key(
         .first(&API_KEY_NAMES)
         .ok_or(AuthError::ApiKeyMissing)?;
     let name = config.body_name().to_owned();
-    use crate::body::RequestBody;
     match body {
         RequestBody::Json(Value::Object(map)) => {
             map.insert(name, Value::String(value.to_owned()));
@@ -519,16 +597,32 @@ pub fn place_body_api_key(
     }
 }
 
+fn query_fields_map(query: &[(String, String)]) -> Map<String, Value> {
+    let mut map = Map::new();
+    for (key, value) in query {
+        map.insert(key.clone(), Value::String(value.clone()));
+    }
+    map
+}
+
 fn signed_payload(
     config: &GatewayAuthConfig,
     body: &PreparedBody,
+    transmitted_kind: BodyKind,
+    request: Option<&RequestAuthContext<'_>>,
     timestamp_seconds: i64,
 ) -> Result<String, AuthError> {
     let mode = config
         .canonicalization_mode
         .unwrap_or(CanonicalizationMode::TimestampDotRawBody);
     let timestamp = timestamp_seconds.to_string();
-    let raw = body.payload_text();
+    // GET/DELETE drop the body on the wire, so the transmitted payload is empty and canonical
+    // field modes fall back to the query fields (matching Fake Rails/HTTP signing semantics).
+    let raw = if transmitted_kind == BodyKind::None {
+        String::new()
+    } else {
+        body.payload_text()
+    };
     match mode {
         CanonicalizationMode::TimestampDotRawBody => Ok(format!("{timestamp}.{raw}")),
         CanonicalizationMode::RawBody | CanonicalizationMode::MypayRawBody => Ok(raw),
@@ -539,19 +633,43 @@ fn signed_payload(
         | CanonicalizationMode::JsonCanonical
         | CanonicalizationMode::TemplateString
         | CanonicalizationMode::DpayWebhookVerify => {
-            if !body.kind.is_json_object() {
-                return Err(AuthError::SignatureBodyUnsupported {
-                    kind: body.kind.as_str(),
-                });
-            }
-            let parsed: Value =
-                serde_json::from_str(&raw).map_err(|_| AuthError::SignatureBodyUnsupported {
-                    kind: body.kind.as_str(),
+            let (fields, raw_body) = if transmitted_kind == BodyKind::None {
+                let query = request.map_or(&[][..], |context| context.query);
+                (query_fields_map(query), None)
+            } else if transmitted_kind.is_json_object() {
+                let parsed: Value = serde_json::from_str(&raw).map_err(|_| {
+                    AuthError::SignatureBodyUnsupported {
+                        kind: transmitted_kind.as_str(),
+                    }
                 })?;
-            let fields = parsed.as_object().cloned().unwrap_or_default();
+                let fields =
+                    parsed
+                        .as_object()
+                        .cloned()
+                        .ok_or(AuthError::SignatureBodyUnsupported {
+                            kind: transmitted_kind.as_str(),
+                        })?;
+                (fields, Some(raw.clone().into_bytes()))
+            } else if matches!(transmitted_kind, BodyKind::Text | BodyKind::Binary) {
+                // The flow engine serializes JSON steps as text/binary with an
+                // `application/json` content-type. Treat any payload that parses as a JSON
+                // object like a structured JSON body.
+                match serde_json::from_str::<Value>(&raw) {
+                    Ok(Value::Object(fields)) => (fields, Some(raw.clone().into_bytes())),
+                    _ => {
+                        return Err(AuthError::SignatureBodyUnsupported {
+                            kind: transmitted_kind.as_str(),
+                        });
+                    }
+                }
+            } else {
+                return Err(AuthError::SignatureBodyUnsupported {
+                    kind: transmitted_kind.as_str(),
+                });
+            };
             let input = CanonicalizationInput {
                 fields,
-                raw_body: Some(raw.into_bytes()),
+                raw_body,
                 timestamp: Some(timestamp),
                 included_fields: config.included_fields.clone(),
                 excluded_fields: config.excluded_fields.clone(),
@@ -897,6 +1015,139 @@ mod tests {
             crate::auth::sign_payload("signing-secret", "a=1&b=2", SignatureAlgorithm::HmacSha256);
         assert_eq!(header(&headers, "x-signature"), canonical);
         assert_eq!(header(&headers, "x-timestamp"), "1700000000");
+    }
+
+    #[test]
+    fn sorted_signature_signs_query_fields_when_no_body_is_transmitted() {
+        let mut config = GatewayAuthConfig::new(ApiConsumerAuth::RequestSignature {
+            algorithm: SignatureAlgorithm::HmacSha256,
+        });
+        config.canonicalization_mode = Some(CanonicalizationMode::SortedKeyValueAmp);
+        config.signature_header = Some("X-Signature".to_owned());
+        config.timestamp_header = Some("X-Timestamp".to_owned());
+
+        let empty = RequestBody::None.prepare().expect("none");
+        let query_fields = vec![
+            ("b".to_owned(), "2".to_owned()),
+            ("a".to_owned(), "1".to_owned()),
+        ];
+        let context = RequestAuthContext {
+            sends_body: false,
+            query: &query_fields,
+        };
+        let mut headers = HeaderMap::new();
+        let mut query = Vec::new();
+        apply_auth_with_context(
+            &config,
+            &credentials(),
+            None,
+            1_700_000_000,
+            &mut headers,
+            &mut query,
+            &empty,
+            Some(&context),
+        )
+        .expect("query signature");
+        let expected =
+            crate::auth::sign_payload("signing-secret", "a=1&b=2", SignatureAlgorithm::HmacSha256);
+        assert_eq!(header(&headers, "x-signature"), expected);
+        assert_eq!(header(&headers, "x-timestamp"), "1700000000");
+
+        // A GET body is dropped on the wire, so even a prepared JSON object signs no body fields.
+        let json = RequestBody::Json(serde_json::json!({"ignored": "value"}))
+            .prepare()
+            .expect("json");
+        let no_query = RequestAuthContext {
+            sends_body: false,
+            query: &[],
+        };
+        let mut headers = HeaderMap::new();
+        apply_auth_with_context(
+            &config,
+            &credentials(),
+            None,
+            1_700_000_000,
+            &mut headers,
+            &mut Vec::new(),
+            &json,
+            Some(&no_query),
+        )
+        .expect("empty signature");
+        let expected =
+            crate::auth::sign_payload("signing-secret", "", SignatureAlgorithm::HmacSha256);
+        assert_eq!(header(&headers, "x-signature"), expected);
+
+        // Flow-engine JSON bodies are serialized as text/binary; signed sorted canonicalization
+        // must still parse and sign the JSON object fields.
+        let text_json = RequestBody::Text("{\"b\":\"2\",\"a\":\"1\"}".to_owned())
+            .prepare()
+            .expect("text json");
+        let sends_body = RequestAuthContext {
+            sends_body: true,
+            query: &[],
+        };
+        let mut headers = HeaderMap::new();
+        apply_auth_with_context(
+            &config,
+            &credentials(),
+            None,
+            1_700_000_000,
+            &mut headers,
+            &mut Vec::new(),
+            &text_json,
+            Some(&sends_body),
+        )
+        .expect("text json signature");
+        let expected =
+            crate::auth::sign_payload("signing-secret", "a=1&b=2", SignatureAlgorithm::HmacSha256);
+        assert_eq!(header(&headers, "x-signature"), expected);
+    }
+
+    #[test]
+    fn signature_honours_provider_secret_and_output_encodings() {
+        let mut config = GatewayAuthConfig::new(ApiConsumerAuth::RequestSignature {
+            algorithm: SignatureAlgorithm::HmacSha256,
+        });
+        config.canonicalization_mode = Some(CanonicalizationMode::SortedKeyValueAmp);
+        config.signature_header = Some("X-SecureHash".to_owned());
+        config.timestamp_header = Some("X-Timestamp".to_owned());
+        config.secret_key_encoding = KeyEncoding::Hex;
+        config.output_encoding = OutputEncoding::HexUpper;
+        let credentials = GatewayCredentials::from_pairs([("secret", "01020304")]);
+        let body = RequestBody::Json(serde_json::json!({ "Reference": "R-1", "Amount": "10.00" }))
+            .prepare()
+            .expect("json");
+        let mut headers = HeaderMap::new();
+        apply_auth(
+            &config,
+            &credentials,
+            None,
+            1_700_000_000,
+            &mut headers,
+            &mut Vec::new(),
+            &body,
+        )
+        .expect("hex signature");
+        let expected = encode_output(
+            &hmac_sha256(&[1, 2, 3, 4], b"Amount=10.00&Reference=R-1"),
+            OutputEncoding::HexUpper,
+        );
+        assert_eq!(header(&headers, "x-securehash"), expected);
+        assert!(expected.chars().all(|ch| !ch.is_ascii_lowercase()));
+
+        // Invalid hex material is a configuration error, never a silent UTF-8 fallback.
+        let invalid = GatewayCredentials::from_pairs([("secret", "not-hex")]);
+        let error = apply_auth(
+            &config,
+            &invalid,
+            None,
+            1_700_000_000,
+            &mut HeaderMap::new(),
+            &mut Vec::new(),
+            &body,
+        )
+        .expect_err("invalid hex");
+        assert!(matches!(error, AuthError::InvalidConfig(_)));
     }
 
     #[test]

@@ -978,22 +978,48 @@ fn plan_fake_rails_sites(
             continue;
         }
 
+        let custom_cert = fake_rails
+            .ssl_cert_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let custom_key = fake_rails
+            .ssl_key_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if custom_cert.is_some() != custom_key.is_some() {
+            findings.push(ProvisionFinding::error(
+                codes::CUSTOM_CERT_MISSING,
+                "services.fake_rails.ssl_cert_path",
+                "services.fake_rails.ssl_cert_path and ssl_key_path must be set together",
+            ));
+            continue;
+        }
         let (cert_path, key_path) = if fake_rails.ssl {
-            match fake_rails.ssl_mode {
-                TlsMode::Certbot => (
-                    Some(format!("/etc/letsencrypt/live/{server_name}/fullchain.pem")),
-                    Some(format!("/etc/letsencrypt/live/{server_name}/privkey.pem")),
-                ),
-                _ => (
-                    Some(format!(
-                        "{}/shared/certs/fake-rails.crt",
-                        fake_rails.remote_dir
-                    )),
-                    Some(format!(
-                        "{}/shared/certs/fake-rails.key",
-                        fake_rails.remote_dir
-                    )),
-                ),
+            match (custom_cert, custom_key) {
+                (Some(cert), Some(key)) => {
+                    if !check_cert_key_paths(cert, key, "services.fake_rails", findings) {
+                        continue;
+                    }
+                    (Some(cert.to_owned()), Some(key.to_owned()))
+                }
+                _ => match fake_rails.ssl_mode {
+                    TlsMode::Certbot => (
+                        Some(format!("/etc/letsencrypt/live/{server_name}/fullchain.pem")),
+                        Some(format!("/etc/letsencrypt/live/{server_name}/privkey.pem")),
+                    ),
+                    _ => (
+                        Some(format!(
+                            "{}/shared/certs/fake-rails.crt",
+                            fake_rails.remote_dir.trim_end_matches('/')
+                        )),
+                        Some(format!(
+                            "{}/shared/certs/fake-rails.key",
+                            fake_rails.remote_dir.trim_end_matches('/')
+                        )),
+                    ),
+                },
             }
         } else {
             (None, None)
@@ -2036,6 +2062,13 @@ fn render_fake_rails_vhost(input: &FakeRailsVhostInput<'_>) -> String {
         if let (Some(cert), Some(key)) = (input.cert_path, input.key_path) {
             write_tls_directives(&mut out, cert, key, input.ocsp_stapling, false, true);
         }
+        // Request an optional TLS client certificate for provider mTLS credentials. Fake Rails
+        // pins the certificate fingerprint, so Nginx does not need a provider-specific CA.
+        let _ = writeln!(out, "    ssl_verify_client optional_no_ca;");
+        let _ = writeln!(
+            out,
+            "    ssl_client_certificate /etc/ssl/certs/ca-certificates.crt;"
+        );
     }
     let _ = writeln!(
         out,
@@ -2071,7 +2104,7 @@ fn render_fake_rails_vhost(input: &FakeRailsVhostInput<'_>) -> String {
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out);
 
-    for prefix in ["/rails/", "/portal-api/"] {
+    for prefix in ["/rails/", "/providers/", "/portal-api/"] {
         let _ = writeln!(out, "    location {prefix} {{");
         let _ = writeln!(out, "        proxy_pass http://{};", input.upstream_name);
         let _ = writeln!(out, "        proxy_http_version 1.1;");
@@ -2082,6 +2115,20 @@ fn render_fake_rails_vhost(input: &FakeRailsVhostInput<'_>) -> String {
             "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;"
         );
         let _ = writeln!(out, "        proxy_set_header X-Forwarded-Proto $scheme;");
+        // Never forward caller-supplied client-cert headers. Only the certificate observed by
+        // this TLS listener (app-pinned by Fake Rails) reaches the upstream.
+        let _ = writeln!(
+            out,
+            "        proxy_set_header X-Fake-Rails-Client-Cert \"\";"
+        );
+        let _ = writeln!(
+            out,
+            "        proxy_set_header X-Fake-Rails-Client-Cert-Der \"\";"
+        );
+        let _ = writeln!(
+            out,
+            "        proxy_set_header X-Ssl-Client-Cert $ssl_client_escaped_cert;"
+        );
         let _ = writeln!(out, "        proxy_read_timeout 60s;");
         let _ = writeln!(out, "    }}");
         let _ = writeln!(out);
@@ -2093,6 +2140,18 @@ fn render_fake_rails_vhost(input: &FakeRailsVhostInput<'_>) -> String {
     let _ = writeln!(out, "        proxy_set_header Host $host;");
     let _ = writeln!(out, "        proxy_set_header X-Real-IP $remote_addr;");
     let _ = writeln!(out, "        proxy_set_header X-Forwarded-Proto $scheme;");
+    let _ = writeln!(
+        out,
+        "        proxy_set_header X-Fake-Rails-Client-Cert \"\";"
+    );
+    let _ = writeln!(
+        out,
+        "        proxy_set_header X-Fake-Rails-Client-Cert-Der \"\";"
+    );
+    let _ = writeln!(
+        out,
+        "        proxy_set_header X-Ssl-Client-Cert $ssl_client_escaped_cert;"
+    );
     let _ = writeln!(
         out,
         "        add_header Cache-Control \"public, max-age=300\";"
@@ -2111,6 +2170,18 @@ fn render_fake_rails_vhost(input: &FakeRailsVhostInput<'_>) -> String {
     let _ = writeln!(out, "        proxy_set_header Connection \"\";");
     let _ = writeln!(out, "        proxy_set_header X-Real-IP $remote_addr;");
     let _ = writeln!(out, "        proxy_set_header X-Forwarded-Proto $scheme;");
+    let _ = writeln!(
+        out,
+        "        proxy_set_header X-Fake-Rails-Client-Cert \"\";"
+    );
+    let _ = writeln!(
+        out,
+        "        proxy_set_header X-Fake-Rails-Client-Cert-Der \"\";"
+    );
+    let _ = writeln!(
+        out,
+        "        proxy_set_header X-Ssl-Client-Cert $ssl_client_escaped_cert;"
+    );
     let _ = writeln!(out, "        proxy_buffering off;");
     let _ = writeln!(out, "        proxy_cache off;");
     let _ = writeln!(out, "        proxy_read_timeout 3600s;");
@@ -2222,6 +2293,23 @@ fn build_host_steps(
     }
     if sites.iter().any(site_needs_self_signed_file) || mode == ProvisionMode::Fresh {
         let _ = write!(dirs_script, " {SELF_SIGNED_SSL_DIR}");
+    }
+    let mut fake_rails_cert_dirs: Vec<String> = Vec::new();
+    for site in sites {
+        if site.site != NginxSiteKind::FakeRails || !site.ssl || site.tls_mode == TlsMode::Certbot {
+            continue;
+        }
+        let Some(cert_path) = site.cert_path.as_deref() else {
+            continue;
+        };
+        let Some((dir, _)) = cert_path.rsplit_once('/') else {
+            continue;
+        };
+        if dir.is_empty() || dir == "/" || fake_rails_cert_dirs.iter().any(|d| d == dir) {
+            continue;
+        }
+        fake_rails_cert_dirs.push(dir.to_owned());
+        let _ = write!(dirs_script, " {}", shell_quote(dir));
     }
     dirs_script.push('\n');
     dirs_script.push_str(
@@ -2383,6 +2471,31 @@ PGACME\n\
             ),
             VerifyExpect::ExitZero,
         ));
+    }
+
+    // 3d. The Fake Rails tester/provider vhost needs its leaf and key at the configured paths
+    // before `nginx -t`. The default PKI-issued leaf is uploaded by `pgctl provision --target
+    // nginx` as a credential binding; custom paths are operator-supplied. Fail closed either way.
+    for site in sites {
+        if site.site != NginxSiteKind::FakeRails || !site.ssl || site.tls_mode == TlsMode::Certbot {
+            continue;
+        }
+        let (Some(cert_path), Some(key_path)) =
+            (site.cert_path.as_deref(), site.key_path.as_deref())
+        else {
+            continue;
+        };
+        steps.push(verify_step(
+            "fake-rails-tls",
+            "verify the Fake Rails TLS certificate and private key",
+            format!(
+                "test -s {} && test -s {}",
+                shell_quote(cert_path),
+                shell_quote(key_path)
+            ),
+            VerifyExpect::ExitZero,
+        ));
+        break;
     }
 
     // 4. Write each rendered vhost config file.
@@ -3003,6 +3116,9 @@ mod tests {
         assert!(rails
             .rendered_config
             .contains("location /portal-api/transactions/stream"));
+        assert!(rails.rendered_config.contains("location /rails/ {"));
+        assert!(rails.rendered_config.contains("location /providers/ {"));
+        assert!(rails.rendered_config.contains("location /portal-api/ {"));
         assert!(rails.rendered_config.contains("proxy_buffering off;"));
         assert!(rails.rendered_config.contains("client_max_body_size 25m;"));
         assert!(rails.rendered_config.contains("Permissions-Policy"));

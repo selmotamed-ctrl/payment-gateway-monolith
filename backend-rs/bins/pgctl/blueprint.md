@@ -783,7 +783,7 @@ Covered: CA/leaf shape, SAN sets per topology, idempotent issue, renewal window,
 
 ## Firewall Policy and Application
 
-> Status: `implemented` · Last verified: 2026-12-18
+> Status: `implemented` · Last verified: 2026-12-19
 
 ## 1. Purpose and scope
 
@@ -1010,10 +1010,11 @@ Covered: base ruleset on every host, SSH allowlist restriction and the empty-all
 - 2026-12-03: an admin portal with `services.edges.admin.expose_public` opens `nginx_port` (and 80 for the redirect/ACME listener) to any source and reports a warning; otherwise it stays restricted to the LAN allowlist.
 
 - 2026-12-17 — Firewall planner handles mandatory Sandbox core (including a separate host without the core role), scopes the Fake Rails tester portal to configured Fake Rails CIDRs and `/control` to remote core-plane hosts.
+- 2026-12-19 (round-4 remediation): a loopback SSH target with a non-22 forwarded management port (QEMU socket lab) also allows guest port 22 from the configured SSH management allowlist, so the in-guest sshd remains reachable after the firewall stage.
 
 ## Deployment Pipeline
 
-> Status: `implemented` · Last verified: 2026-12-18
+> Status: `implemented` · Last verified: 2026-12-19
 
 ## 1. Purpose and scope
 
@@ -1533,6 +1534,7 @@ Covered: release build determinism, manifest/checksum validation, sidecar loadin
 - 2026-12-06: **Fake Rails egress and route recovery.** `service_env` now renders `FAKE_RAILS_ALLOWED_HOSTS` on every core service from `fake_rails.allowed_hosts` (falling back to the public base URL host) and, when that base URL is plain HTTP and the core is a test server / the deployment is non-production / `allow_in_production` is set, `FAKE_RAILS_ALLOW_IN_SECURE_HTTP=true` -> `FAKE_RAILS_ALLOW_INSECURE_HTTP=true`.
 - 2026-12-14 (portal transfer compression): the generated admin-LAN, merchant-public, checkout-public, LAN-portal and Fake Rails vhosts now render `gzip on`, `gzip_vary`, `gzip_proxied any`, level 5 and explicit JS/JSON/SVG/CSS/WASM/XML types. `text/event-stream` is deliberately absent so SSE stays unbuffered and uncompressed. Before this the merchant landing transferred 1.94 MB of JS and 510 KB of CSS uncompressed; the initial merchant set now transfers roughly 345 KB gzip JS/CSS plus 100 KB WOFF2 (~463 KB total) (cold slow-4G + 4× CPU LCP 3.34 s). `nginx::tests::content_vhosts_compress_assets_and_never_compress_sse` covers all content vhosts.
 - 2026-12-14 (`D-22` mandatory control-host state backup, Google Drive mirror, pre-deploy restore drills & agent anti-bypass lock): added `pgctl/src/state_backup/` (`bundle.rs` deterministic `.tar.zst` + `age::scrypt`, `gdrive.rs` dual Service Account RS256 / OAuth 2.0 Drive API v3 client, `gdrive_auth.rs` PKCE loopback auth, `drill.rs` 8-point scratch restore drill, `server_drill.rs` live `backup-daemon-rs` pre-deploy drill), `pgctl state {gdrive-auth,backup,drill,list,restore}`, Stage 6b (control-host bundle upload + Drive download + 8-point drill; `--fast` reuses `<24h` verified receipt on unchanged fingerprint) and Stage 6c (pre-deploy `backup-daemon-rs` full backup + scratch drill on `update`), hard production refusals for `--skip-state-backup`, `DEPLOY_STATE_BACKUP_ENABLED=false`, `--skip-pre-deploy-drill`, and `AUTO_GENERATE_MISSING_SECRETS=true`, plus `[INPUT_REQUIRED]` + `AGENT_BYPASS_FORBIDDEN` in `agent_guard.rs` and `.github/workflows/fresh.yml` `restore_state_from_gdrive`.
+- 2026-12-19 (round-4 remediation): `plan_fake_rails_sites` now binds the Fake Rails Nginx vhost to the local PKI leaf (`fake-rails.crt`/`fake-rails.key`) uploaded by `pgctl provision --target nginx` as a `fake-rails-tls` credential binding (custom cert paths are honored), proxies `/providers/` in addition to `/rails/`, `/portal-api/` and `/sdk/`, and health checks in `commands_verify` read the root-only Fake Rails control-token credential with privileged access. `plan_backup_daemon` adds the PostgreSQL 18 toolchain install/verify steps for backup hosts. Populated lab update after these changes passed 17/17 verify checks and the Stage 6b/6c state + server backup/restore drills.
 
 ## Storage Provisioners
 
@@ -1858,7 +1860,7 @@ Not covered: a real PostgreSQL install/replica stream, a live Patroni/etcd clust
 
 ## Backup Daemon
 
-> Status: `implemented` · Last verified: 2026-12-18
+> Status: `implemented` · Last verified: 2026-12-19
 
 ## 1. Purpose and scope
 
@@ -2111,6 +2113,7 @@ The daemon suite covers the HTTP contract and roles, queue/idempotency, restart 
   preallocation is capped at 8 MiB. Envelope/AAD/tag bytes are unchanged.
 
 - 2026-12-17 — Documentation clarified backup/reset semantics for mandatory Sandbox/Fake Rails; no daemon backup-target change.
+- 2026-12-19 (round-4 remediation): the backup-daemon provisioner now installs the pinned PostgreSQL 18 server/client toolchain (`postgresql-common`, disables Debian's implicit `main` cluster, `postgresql-18` + `postgresql-client-18`) and verifies `psql`, `pg_basebackup`, `pg_receivewal`, `pg_dump`, `pg_restore`, `initdb`, `pg_ctl` and `pg_controldata` exist before starting the daemon. Previously a dedicated backup guest had no PostgreSQL binaries and pre-deploy Stage 6c backups/drills failed with missing `/usr/lib/postgresql/18/bin/psql`/`pg_receivewal`. Verified on the three-guest lab: pre-deploy full backup and scratch restore drill PASSED, WAL streaming active with 0 bytes lag, and backup/object-storage services recovered after isolated crashes.
 - 2026-12-17 (audit closure) — D-27 per-plane object-storage backup: per-plane repository prefixes/blobs, v2 manifests (`object-storage/<plane>/active-manifest.json`, `executionPlane`), plane-separated escrow keys, `restore-objects` CLI and per-plane restore drills rejecting cross-plane metadata/envelopes; migration 81 plane columns/claim recovery applied; per-plane backup config/Sandbox guard wired. Residual: shared deploy vault client-certificate identity, pre-schema-52 repository layout not readable by plane-scoped drill, live two-host vault/backup drill unrecorded.
 
 ## Health Verification, Rollback and Recovery

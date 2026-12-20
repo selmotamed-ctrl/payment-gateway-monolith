@@ -16,7 +16,7 @@ use crate::error::{ApiError, ApiResult};
 /// Latest SQLite schema version known to this binary.
 pub const LATEST_SQLITE_VERSION: i64 = 9;
 /// Latest PostgreSQL schema version known to this binary.
-pub const LATEST_POSTGRES_VERSION: i64 = 4;
+pub const LATEST_POSTGRES_VERSION: i64 = 5;
 /// Backward-compatible alias used by readiness/health reporting.
 pub const SCHEMA_VERSION: i64 = LATEST_SQLITE_VERSION;
 
@@ -41,6 +41,10 @@ pub const POSTGRES_REFUNDS_AND_MTLS_SQL: &str =
 /// Forward PostgreSQL migration v4: portal session idle/expiry/fingerprint and shared replay tables.
 pub const POSTGRES_PORTAL_SECURITY_SQL: &str =
     include_str!("../migrations/postgres/0004_portal_security_lifecycle.sql");
+/// Forward PostgreSQL migration v5: widen the provider credential scheme CHECK constraint to the
+/// normalized runtime schemes (token endpoint, signed request, mTLS, basic, permanent token).
+pub const POSTGRES_CREDENTIAL_SCHEMES_SQL: &str =
+    include_str!("../migrations/postgres/0005_credential_schemes.sql");
 
 const MIGRATION_0001_TABLES: &str = include_str!("../migrations/sqlite/0001_core_tables.sql");
 const MIGRATION_0002_INDEXES: &str = include_str!("../migrations/sqlite/0002_indexes.sql");
@@ -398,6 +402,17 @@ pub fn apply_postgres_migrations(connection: &Connection) -> ApiResult<()> {
                     params![4_i64, now_iso()],
                 )
                 .map_err(|error| migration_error(4, error))?;
+        }
+        if current < 5 {
+            connection
+                .execute_batch(POSTGRES_CREDENTIAL_SCHEMES_SQL)
+                .map_err(|error| migration_error(5, error))?;
+            connection
+                .execute(
+                    "INSERT INTO fake_schema_version (version, applied_at) VALUES (?, ?) ON CONFLICT (version) DO NOTHING",
+                    params![5_i64, now_iso()],
+                )
+                .map_err(|error| migration_error(5, error))?;
         }
         Ok(())
     })();
@@ -856,7 +871,12 @@ mod tests {
 
     #[test]
     fn postgres_portal_session_migration_is_committed_and_versioned() {
-        assert_eq!(LATEST_POSTGRES_VERSION, 4);
+        assert_eq!(LATEST_POSTGRES_VERSION, 5);
+        assert!(POSTGRES_CREDENTIAL_SCHEMES_SQL
+            .contains("DROP CONSTRAINT IF EXISTS fake_provider_credentials_scheme_check"));
+        assert!(POSTGRES_CREDENTIAL_SCHEMES_SQL.contains("'TOKEN_ENDPOINT'"));
+        assert!(POSTGRES_CREDENTIAL_SCHEMES_SQL.contains("'REQUEST_SIGNATURE'"));
+        assert!(POSTGRES_CREDENTIAL_SCHEMES_SQL.contains("'MUTUAL_TLS'"));
         assert!(POSTGRES_PORTAL_SESSIONS_SQL
             .contains("CREATE TABLE IF NOT EXISTS fake_portal_sessions"));
         assert!(POSTGRES_PORTAL_SESSIONS_SQL
@@ -868,8 +888,8 @@ mod tests {
         assert!(POSTGRES_REFUNDS_AND_MTLS_SQL.contains("provider_refund_ref TEXT NOT NULL UNIQUE"));
         assert!(POSTGRES_REFUNDS_AND_MTLS_SQL.contains("client_certificate_sha256"));
         let report = support_report("postgres");
-        assert_eq!(report["latestSchemaVersion"], 4);
-        assert_eq!(latest_schema_version("postgres"), 4);
+        assert_eq!(report["latestSchemaVersion"], 5);
+        assert_eq!(latest_schema_version("postgres"), 5);
         assert_eq!(latest_schema_version("sqlite"), LATEST_SQLITE_VERSION);
     }
 }
