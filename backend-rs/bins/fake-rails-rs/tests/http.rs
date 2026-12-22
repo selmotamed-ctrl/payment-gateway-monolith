@@ -125,6 +125,21 @@ async fn request(
     send(app, builder.to_request()).await
 }
 
+async fn seeder_handshake(app: &Pipeline, plane: &str) -> Reply {
+    let headers = [
+        ("x-fake-rails-seeder-token", SEEDER_TOKEN),
+        ("x-pg-plane", plane),
+    ];
+    request(
+        app,
+        Method::POST,
+        "/portal-api/internal/seeder-handshake",
+        Some(json!({"check": "PRE_FLIGHT_SEEDER_SYNC"})),
+        &headers,
+    )
+    .await
+}
+
 async fn login(app: &Pipeline) -> String {
     let reply = request(
         app,
@@ -236,14 +251,19 @@ async fn seeder_handshake_authenticates_with_the_shared_token() {
         &app,
         Method::POST,
         "/portal-api/internal/seeder-handshake",
-        Some(json!({"check": "PRE_FLIGHT_SEEDER_SYNC"})),
-        &[("x-fake-rails-seeder-token", SEEDER_TOKEN)],
+        Some(json!({"check": "PRE_FLIGHT_SEEDER_SYNC", "executionPlane": "LIVE", "plane": "LIVE"})),
+        &[
+            ("x-fake-rails-seeder-token", SEEDER_TOKEN),
+            ("x-pg-plane", "LIVE"),
+        ],
     )
     .await;
     assert_eq!(reply.status, 200);
     assert_eq!(reply.json()["ok"], true);
     assert_eq!(reply.json()["rails"], 20);
     assert_eq!(reply.json()["check"], "PRE_FLIGHT_SEEDER_SYNC");
+    assert_eq!(reply.json()["executionPlane"], "LIVE");
+    assert_eq!(reply.json()["transactionCount"], 0);
 }
 
 #[ntex::test]
@@ -1153,6 +1173,69 @@ async fn bulk_seed_inserts_historical_transactions_and_events() {
     let ndjson_reply = send(&app, builder.to_request()).await;
     assert_eq!(ndjson_reply.status, 200);
     assert_eq!(ndjson_reply.json()["insertedTransactions"], 1);
+
+    // The handshake count and bulk seed are plane-scoped; the default plane is SANDBOX.
+    let live_empty = seeder_handshake(&app, "LIVE").await;
+    assert_eq!(live_empty.json()["executionPlane"], "LIVE");
+    assert_eq!(live_empty.json()["transactionCount"], 0);
+    let sandbox = seeder_handshake(&app, "SANDBOX").await;
+    assert_eq!(sandbox.json()["executionPlane"], "SANDBOX");
+    assert_eq!(sandbox.json()["transactionCount"], 2);
+
+    let live_seed = request(
+        &app,
+        Method::POST,
+        "/portal-api/internal/bulk-seed",
+        Some(json!({
+            "transactions": [{
+                "id": "00000000-0000-7000-8000-000000000004",
+                "gateway_code": "edfali",
+                "rail_code": "edfali",
+                "our_reference": "SEED-LIVE-1",
+                "provider_reference": "FK-SEED-LIVE-1",
+                "requested_amount_wire": "5",
+                "normalized_amount_lyd": "5.0000",
+                "collection_mode": "OTP_PULL",
+                "status": "PAID",
+                "created_at": "2024-01-01T10:00:00.000Z",
+                "updated_at": "2024-01-01T10:01:00.000Z"
+            }]
+        })),
+        &[
+            ("x-fake-rails-seeder-token", SEEDER_TOKEN),
+            ("x-pg-plane", "LIVE"),
+        ],
+    )
+    .await;
+    assert_eq!(live_seed.status, 200);
+    assert_eq!(live_seed.json()["insertedTransactions"], 1);
+    assert_eq!(
+        seeder_handshake(&app, "LIVE").await.json()["transactionCount"],
+        1
+    );
+    assert_eq!(
+        seeder_handshake(&app, "SANDBOX").await.json()["transactionCount"],
+        2
+    );
+    let sandbox_list = authed(
+        &app,
+        Method::GET,
+        "/portal-api/transactions?reference=SEED-LIVE-1",
+        None,
+        &token,
+    )
+    .await;
+    assert_eq!(sandbox_list.json()["total"], 0);
+    let live_list = request(
+        &app,
+        Method::GET,
+        "/portal-api/transactions?plane=LIVE&reference=SEED-LIVE-1",
+        None,
+        &[("authorization", &format!("Bearer {token}"))],
+    )
+    .await;
+    assert_eq!(live_list.json()["total"], 1);
+    assert_eq!(live_list.json()["rows"][0]["execution_plane"], "LIVE");
 }
 
 // ---------------------------------------------------------------------------------------------

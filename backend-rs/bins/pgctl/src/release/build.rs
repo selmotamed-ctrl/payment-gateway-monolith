@@ -488,8 +488,24 @@ fn create_archive(staging: &Path, archive: &Path, mtime: u64) -> Result<(), Rele
             status: None,
             stderr: "no stdout pipe".to_owned(),
         })?;
+    // Level -19 on the 280 MB binary payload took ~2 minutes on the 12-vCPU dev host and
+    // dominated every regular update; level 6 keeps most of the size benefit at a few seconds.
+    // Keep one compression worker so byte-identical archives remain reproducible across hosts.
+    let level = std::env::var("PGCTL_RELEASE_ZSTD_LEVEL")
+        .ok()
+        .and_then(|value| value.trim().parse::<u8>().ok())
+        .filter(|value| (1..=19).contains(value))
+        .unwrap_or(6);
+    let level_flag = format!("-{level}");
     let zstd_status = Command::new("zstd")
-        .args(["-q", "-19", "-f", "--no-progress", "-o"])
+        .args([
+            "-q",
+            level_flag.as_str(),
+            "-T1",
+            "-f",
+            "--no-progress",
+            "-o",
+        ])
         .arg(archive)
         .stdin(Stdio::from(stdout))
         .status()

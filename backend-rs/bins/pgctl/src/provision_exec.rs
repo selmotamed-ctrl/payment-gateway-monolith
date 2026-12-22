@@ -434,13 +434,26 @@ impl ApplyInputs {
     }
 
     /// Record a step after it ran (`ran = true`) or was skipped.
-    pub(crate) fn observe(&mut self, step: &ProvisionStep, expected: &str, ran: bool) {
+    ///
+    /// `credential_bound` marks a step whose effective marker includes uploaded credential bytes
+    /// (for example the Fake Rails TLS verify step). Its marker must feed the dependent daemon's
+    /// input digest even when the step itself has `RestartPolicy::None`, otherwise rotated TLS
+    /// certificates would be written to disk but Nginx would never reload them.
+    pub(crate) fn observe(
+        &mut self,
+        step: &ProvisionStep,
+        expected: &str,
+        ran: bool,
+        credential_bound: bool,
+    ) {
         if is_daemon_apply(step) {
             self.digest.clear();
             if ran {
                 self.changed_this_run = false;
             }
-        } else if step.restart != RestartPolicy::None && step.kind != StepKind::Service {
+        } else if (step.restart != RestartPolicy::None && step.kind != StepKind::Service)
+            || credential_bound
+        {
             self.digest.push_str(expected);
             self.digest.push('\n');
             if ran {
@@ -473,7 +486,7 @@ pub fn apply_host(
             .map_err(|message| failure(host, step, message))?;
         let forced = inputs.forced(step);
         if current.trim() == expected && !forced {
-            inputs.observe(step, &expected, false);
+            inputs.observe(step, &expected, false, false);
             report.skipped.push(step.id.clone());
             continue;
         }
@@ -504,7 +517,7 @@ pub fn apply_host(
                 .restarts
                 .push(format!("{}: {}", step.id, restart_label(step.restart)));
         }
-        inputs.observe(step, &expected, true);
+        inputs.observe(step, &expected, true, false);
         report.changed.push(step.id.clone());
     }
     Ok(report)

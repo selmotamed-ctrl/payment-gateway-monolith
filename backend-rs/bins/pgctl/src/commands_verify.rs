@@ -713,17 +713,50 @@ pub fn build_check_script(config: &PgctlConfig, plan: &Plan, check: &Verificatio
                             cmd = shell_quote(&cmd),
                         ));
                     }
-                    // The Live database must contain no emulated provider rows.
-                    let live_emulated_sql = "SELECT count(*) FROM gateways WHERE provider_source = 'EMULATED_FAKE_RAILS'";
-                    let live_emulated_cmd = format!(
-                        "psql -p {port} -d {} -Atqc \"{}\"",
-                        config.database.name, live_emulated_sql
-                    );
-                    script.push_str(&format!(
-                        "live_emulated=$(su - postgres -c {cmd})\n\
-                         if [ \"$live_emulated\" != '0' ]; then echo 'Live database contains emulated provider rows (plane isolation violation)' >&2; exit 1; fi\n",
-                        cmd = shell_quote(&live_emulated_cmd),
-                    ));
+                    // The Live database must contain no emulated provider rows unless the
+                    // operator explicitly opted into the attested testing-server Live emulator
+                    // bootstrap (`SEED_TESTING_LIVE_EMULATORS=true` / `--with-testing-live-emulator`).
+                    let testing_live_emulators = config.seed.testing_live_emulators
+                        && config.is_testing_server()
+                        && !config.is_production();
+                    if testing_live_emulators {
+                        for (label, sql) in [
+                            (
+                                "testing-live emulated provider gateways",
+                                "SELECT count(*) FROM gateways WHERE provider_source = 'EMULATED_FAKE_RAILS' AND provider_environment = 'EMULATOR'",
+                            ),
+                            (
+                                "testing-live emulated provider rail routes",
+                                "SELECT count(*) FROM rail_routes r JOIN gateways g ON g.id = r.gateway_id WHERE g.provider_source = 'EMULATED_FAKE_RAILS'",
+                            ),
+                            (
+                                "testing-live emulated provider credential sets",
+                                "SELECT count(*) FROM credential_sets c JOIN gateways g ON g.id = c.gateway_id WHERE g.provider_source = 'EMULATED_FAKE_RAILS' AND c.env::text = 'LIVE'",
+                            ),
+                        ] {
+                            let cmd = format!(
+                                "psql -p {port} -d {} -Atqc \"{}\"",
+                                config.database.name,
+                                sql.replace('"', "\\\"")
+                            );
+                            script.push_str(&format!(
+                                "count=$(su - postgres -c {cmd})\n\
+                                 if [ -z \"$count\" ] || [ \"$count\" -lt 20 ] 2>/dev/null; then echo 'Testing-live emulator provider seed is incomplete (expected 20): {label}' >&2; exit 1; fi\n",
+                                cmd = shell_quote(&cmd),
+                            ));
+                        }
+                    } else {
+                        let live_emulated_sql = "SELECT count(*) FROM gateways WHERE provider_source = 'EMULATED_FAKE_RAILS'";
+                        let live_emulated_cmd = format!(
+                            "psql -p {port} -d {} -Atqc \"{}\"",
+                            config.database.name, live_emulated_sql
+                        );
+                        script.push_str(&format!(
+                            "live_emulated=$(su - postgres -c {cmd})\n\
+                             if [ \"$live_emulated\" != '0' ]; then echo 'Live database contains emulated provider rows (plane isolation violation)' >&2; exit 1; fi\n",
+                            cmd = shell_quote(&live_emulated_cmd),
+                        ));
+                    }
                 }
                 script.push_str("echo 'postgres-ready'");
                 script
@@ -954,6 +987,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn testing_live_emulator_verify_requires_live_emulated_provider_seed() {
+        let mut cfg = single_host_config();
+        cfg.deployment.environment = Environment::Development;
+        cfg.deployment.testing_server = true;
+        cfg.seed.testing_live_emulators = true;
+        let plan = pg_deploy_plan::plan(&cfg);
+        let check = verification_checks(&plan)
+            .into_iter()
+            .find(|check| check.service == "pg-postgres-primary")
+            .expect("postgres check");
+        let script = build_check_script(&cfg, &plan, &check);
+        assert!(
+            script.contains("testing-live emulated provider gateways")
+                && script.contains("c.env::text")
+                && script.contains("LIVE")
+                && script.contains("-lt 20")
+                && !script.contains("Live database contains emulated provider rows"),
+            "{script}"
+        );
+
+        cfg.deployment.testing_server = false;
+        let script = build_check_script(&cfg, &plan, &check);
+        assert!(
+            script.contains("Live database contains emulated provider rows"),
+            "{script}"
+        );
     }
 
     #[test]

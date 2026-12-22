@@ -330,6 +330,43 @@ async fn oauth2_client_credentials_reuses_the_cached_token() {
 }
 
 #[tokio::test]
+async fn context_extra_headers_reach_the_token_endpoint_and_the_gateway_request() {
+    let server = TestServer::http(handler(move |request| {
+        if request.path.starts_with("/token") {
+            return TestResponse::json(
+                200,
+                &serde_json::json!({ "access_token": "tok-1", "expires_in": 3600 }),
+            );
+        }
+        ok_json()
+    }))
+    .await;
+    let client = client_for(&server);
+    let credentials = GatewayCredentials::from_pairs([("clientId", "c1"), ("clientSecret", "s1")]);
+    let mut auth = GatewayAuthConfig::new(ApiConsumerAuth::TokenEndpoint);
+    auth.token_endpoint = Some(server.url("/token"));
+    let ctx = context(&auth, &credentials).with_header("x-pg-plane", "LIVE");
+
+    let response = client
+        .request(&ctx, EgressRequest::new(Method::GET, server.url("/pay")))
+        .await
+        .expect("request");
+    assert_eq!(response.status, 200);
+    let requests = server.requests();
+    let token_request = requests
+        .iter()
+        .find(|request| request.path == "/token")
+        .expect("token request");
+    assert_eq!(token_request.header("x-pg-plane"), Some("LIVE"));
+    let pay_request = requests
+        .iter()
+        .find(|request| request.path == "/pay")
+        .expect("pay request");
+    assert_eq!(pay_request.header("x-pg-plane"), Some("LIVE"));
+    assert_eq!(pay_request.header("authorization"), Some("Bearer tok-1"));
+}
+
+#[tokio::test]
 async fn a_401_refreshes_the_token_exactly_once() {
     let token_calls = Arc::new(AtomicUsize::new(0));
     let token_counter = token_calls.clone();

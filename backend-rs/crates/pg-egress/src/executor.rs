@@ -345,6 +345,9 @@ pub struct CallContext<'a> {
     pub token_key: TokenKey,
     /// Optional deploy-managed mutual-TLS material; the credential values win when both exist.
     pub tls_paths: Option<&'a ClientTlsPaths>,
+    /// Extra request headers for this gateway call. Applied to the token endpoint and the
+    /// gateway request (for example the Fake Rails execution-plane selector), never persisted.
+    pub extra_headers: Vec<(String, String)>,
 }
 
 impl<'a> CallContext<'a> {
@@ -359,12 +362,20 @@ impl<'a> CallContext<'a> {
             credentials,
             token_key,
             tls_paths: None,
+            extra_headers: Vec::new(),
         }
     }
 
     #[must_use]
     pub fn with_tls_paths(mut self, paths: &'a ClientTlsPaths) -> Self {
         self.tls_paths = Some(paths);
+        self
+    }
+
+    /// Adds a header sent with both the token endpoint exchange and the gateway request.
+    #[must_use]
+    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.extra_headers.push((name.into(), value.into()));
         self
     }
 }
@@ -881,6 +892,9 @@ impl EgressClient {
         let prepared = body.prepare()?;
 
         let mut headers = HeaderMap::new();
+        for (name, value) in &context.extra_headers {
+            set_header(&mut headers, name, value)?;
+        }
         for (name, value) in &request.headers {
             set_header(&mut headers, name, value)?;
         }
@@ -1170,6 +1184,9 @@ impl EgressClient {
         }
 
         let mut headers = HeaderMap::new();
+        for (name, value) in &context.extra_headers {
+            set_header(&mut headers, name, value)?;
+        }
         set_header(&mut headers, "content-type", crate::body::FORM_CONTENT_TYPE)?;
         if let (Some(client_id), Some(client_secret)) = (client_id, client_secret) {
             set_header(

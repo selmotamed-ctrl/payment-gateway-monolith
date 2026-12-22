@@ -288,6 +288,7 @@
 | `deploy.env.example` | `FAKE_RAILS_PROVIDER_API_SECRET` |
 | `deploy.env.example` | `FAKE_RAILS_WEBHOOK_RSA_PRIVATE_KEY` |
 | `deploy.env.example` | `RUN_SYNTHETIC_HISTORY_SEED` |
+| `deploy.env.example` | `SEED_TESTING_LIVE_EMULATORS` |
 | `deploy.env.example` | `SYNTHETIC_SEED_PROFILE` |
 | `deploy.env.example` | `SYNTHETIC_SEED_KEY` |
 | `deploy.env.example` | `SYNTHETIC_YEARS_SPAN` |

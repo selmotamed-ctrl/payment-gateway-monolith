@@ -3,8 +3,8 @@ id: fake-rails.integration
 title: Core Integration and Deployment
 status: partial
 confidence: high
-last_verified: 2026-12-19
-verified_against: round4-remediation-2026-12-19
+last_verified: 2026-12-20
+verified_against: testing-live-emulator-synthetic-seed-2026-12-20
 code:
   - backend-rs/bins/core-rs/src/seed/**
   - backend-rs/bins/core-rs/src/seed/sandbox_providers.rs
@@ -32,6 +32,7 @@ code:
   - scripts/codespaces-smoke.ts
 design_sources:
   - design/13-sandbox/fake_rails_engine_and_sandbox_execution_plane_redesign_plan.md
+  - design/13-sandbox/testing_live_emulator_and_synthetic_seed_plan.md
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md#2-deployment-engine-integration-production-guardrails
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md#7-core-back-pre-seeded-fake-gateway-blueprints-seedfakerails-ts
 tests:
@@ -56,10 +57,10 @@ tests:
   - docs/providers/**
   - scripts/codespaces-smoke.ts
 gaps:
-  - The Sandbox database stage in `pgctl up` and both local launchers run `seed sandbox-providers` (20 emulator families, Sandbox-only locked transaction, independent credentials issued via the Fake Rails control API and sealed in the Vault); `seed base` no longer seeds blueprints or provider credential sets. Deploy also provisions a dedicated Fake Rails PostgreSQL 18 database/role/store (`FAKE_RAILS_STORE=postgres` required in production) with provider auth/SSL config and runs strict verification of Live/Sandbox/Fake Rails `/ready`, control auth, DB plane flags and seed presence. Residual: a live multi-host/fresh deploy of this full stage is not recorded.
+  - `pgctl up` runs `seed sandbox-providers` in Stage 13a and, behind explicit `SEED_TESTING_LIVE_EMULATORS=true`/`--with-testing-live-emulator` on an attested non-production testing server, runs `seed testing-live-providers` against the Live database in Stage 13b (both 20 emulator families, independent plane-bound control-API/Vault credentials, locked transaction); `seed base` seeds no blueprints or provider credentials. Deploy provisions the dedicated Fake Rails PostgreSQL 18 store (`FAKE_RAILS_STORE=postgres` required in production) with provider auth/SSL and runs strict verification of Live/Sandbox/Fake Rails `/ready`, control auth, DB plane flags and seed presence (20 Live emulated rows/routes/LIVE credential sets only when explicitly enabled; otherwise zero). A local single-host update deploy run is recorded in `TRACKER.md`; destructive fresh/`--force-fresh` verification remains pending explicit approval and a live multi-host deploy remains unrecorded.
   - Official provider sandbox integrations and testing-server Live emulator integration are wired through policy/API/flow and deploy flags; config attestation (signed/tampered/missing/fingerprint/key-id/production refusal, rotation overlap) and HTTP gateway-policy tests pass, but live external certification against real official sandbox endpoints or an attested testing host is `BLOCKED_EXTERNAL`.
   - Provider contract runtime tables are generated from the 20 manifests into embedded Rust and conformance exercises every manifest endpoint over HTTP; provider docs include Arabic overview/getting-started/authentication/errors for all 20 (full manuals remain English), and optional XLSX statement parsing remains unavailable by decision.
-  - The synthetic seeder remains co-located/test-server gated (`TESTING_SERVER`) and refuses production; its Fake Rails bulk sync speaks the plane header over HTTP and has no dedicated multi-host soak evidence.
+  - The synthetic seeder now derives its safety gate from the verified `CoreConfig` testing-server attestation, checks `system_execution_plane`/`allow_fake_rails` and an emulated provider baseline, and syncs to Fake Rails over HTTP or internal-CA HTTPS with explicit `x-pg-plane`; production remains refused. No dedicated multi-host soak evidence is recorded.
   - `pgctl sandbox sync` is a semantic merge that excludes immutable `gateways` classification (returns a stable rejection code instead of a silent warning) and fails closed on invalid input; external database policy convergence runs `core-rs migrate plane-policy` through the owner connection and fails closed when that owner DSN is missing.
   - Statement channels exist and manifest statement generation/filtering works, but no automated scheduled `SETTLEMENT_FETCH` flow or server-side delivery into core reconciliation is recorded; reconciliation remains an uploaded statement.
   - Inbound async v2 is gated by the evaluated `async_inbound_v2` feature flag (the `x-pg-ack-mode: async` header cannot override a disabled flag); embedded widget loading policy/CSP is unchanged from the earlier port (loopback HTTP exempt in development).
@@ -127,27 +128,46 @@ It does not repeat emulator internals (`fake-rails.backend`), the rail protocol/
   rules per gateway (1,600 total), emulator RSA/mTLS fixtures) in one advisory-lock transaction:
   - creates/updates emulated gateway integrations (`EMULATED_FAKE_RAILS`/`EMULATOR`, provenance
     `EMULATOR_FIXTURE`), flows, routes and confirmation channels (`WEBHOOK` tokens);
-  - rewrites emulated gateway base URLs to `${FAKE_RAILS_PUBLIC_BASE_URL}/rails/<gateway>` and
+  - rewrites emulated gateway base URLs to `${FAKE_RAILS_PUBLIC_BASE_URL}/providers/<gateway>/v1` (fixture placeholders are replaced) and
     unions allowed hosts (`FAKE_RAILS_ALLOWED_HOSTS`, loopback); widgets point at the browser-facing
     Fake Rails base;
   - reuses an unchanged fixture revision/hash without churn, preserves operator-edited rows and
     official integrations, and skips/reports collisions where an official provider owns the code;
-  - issues independent provider credentials through the Fake Rails control API, verifies them
-    against the credential-check contract, seals them in the Vault (`credential-set` key) and
-    stores them as `VERIFIED` credential sets. No credential or config is derived from or rewritten
-    by `FAKE_RAILS_SEEDER_TOKEN`.
+  - issues independent provider credentials through the Fake Rails control API (body
+    `executionPlane`/`plane` plus `x-pg-plane` header), verifies them against the credential-check
+    contract with `x-pg-plane` and the internal CA for HTTPS, seals them in the Vault
+    (`credential-set` key) and stores them as `VERIFIED` credential sets. No credential or config
+    is derived from or rewritten by `FAKE_RAILS_SEEDER_TOKEN`.
   The command refuses a Live database and uses the seeder token read from the core process
   environment (not CLI flags).
+- `core-rs seed testing-live-providers` (visible alias `seed testing-live-emulators`) runs the
+  same 20-family bootstrap against the LIVE database of an attested non-production testing server
+  only. It requires `CoreConfig::runtime_policy_context` with a valid signed testing-server
+  attestation, `EXECUTION_PLANE=LIVE`, `system_execution_plane.plane='LIVE'` with
+  `allow_fake_rails=true`, optional `TESTING_LIVE_DB_NAME` equality and an allowed emulated
+  provider class; child rows use `env='LIVE'` / `execution_plane='LIVE'`, audit action
+  `TESTING_LIVE_EMULATOR_PROVIDERS_PROVISIONED` (entity `TESTING_LIVE_EMULATOR_PROVIDERS`) and
+  preserve idempotency/collision behavior. Production is refused before DB mutation
+  (`TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN`); missing/invalid attestation fails
+  `TESTING_LIVE_EMULATOR_ATTESTATION_REQUIRED`. Deploy opt-in is explicit:
+  `SEED_TESTING_LIVE_EMULATORS=true` (`seed.testing_live_emulators`) or
+  `pgctl up --with-testing-live-emulator`; validation refuses production and requires a testing
+  server (`TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN`,
+  `TESTING_LIVE_EMULATOR_REQUIRES_TESTING_SERVER`).
 - On a normal Live database, `seed base` seeds no provider rows; operators create official
-  production integrations (and, on an attested testing server, emulated Live integrations through
-  the normal admin integration flow) with their own base URLs, credentials and routes. On a
-  Sandbox database, official sandbox integrations are configured the same normal way; they are
-  never seeded from Live.
-- **Deploy wiring:** the Sandbox database stage in `orchestrate.rs` runs
-  `migrate deploy`, `seed base` and `seed sandbox-providers`; the Live bootstrap no longer seeds
-  Fake Rails. Both launchers create/migrate the dedicated Fake Rails PostgreSQL database, export
-  KMS/attestation/Fake Rails provider credentials and run the same Sandbox-only seed. A live
-  multi-host fresh-deploy run of this stage remains unrecorded.
+  production integrations (and, on an attested testing server, optional emulated Live integrations
+  through the explicit bootstrap or normal admin integration flow) with their own base URLs,
+  credentials and routes. On a Sandbox database, official sandbox integrations are configured the
+  same normal way; they are never seeded from Live.
+- **Fake Rails control/seeder plane scoping:** credential issue/verify, `seeder-handshake` and
+  `bulk-seed` resolve the explicit target plane (query/header/body; never a silent cross-plane
+  fallback). The handshake returns `executionPlane` and counts `fake_transactions WHERE
+  execution_plane = ?`; bulk seed stores transactions/events under the resolved plane.
+- **Deploy wiring:** `pgctl up` Stage 12 migrates/bases; Stage 13 sets up Nginx/Fake Rails public
+  and control endpoints; Stage 13a runs `seed sandbox-providers` on Sandbox; Stage 13b runs
+  `seed testing-live-providers` on Live when enabled; Stage 13c runs `seed synthetic`; Stage 13d
+  runs UAT Studio. Both local launchers create/migrate the Fake Rails PostgreSQL store and seed
+  Sandbox; a live multi-host deploy remains unrecorded.
 
 ## 4. Deploy integration
 
@@ -254,3 +274,5 @@ official-provider sandbox journey is recorded (`BLOCKED_EXTERNAL`).
 
 - 2026-12-19 (round-4 follow-up): Sandbox provider seeding merges manifest profile `secretEncoding`/`outputEncoding` and signature metadata into stored fixture auth (`gateway_auth.refresh_config_json`) so HEX/encoded credentials such as Moamalat request signing verify end-to-end; `core-rs` installs the rustls ring crypto provider at process start and adds `MTLS_CA_CERT_PATH` to emulator trust roots (fixing Sandbox core startup and HTTPS egress to the Fake Rails TLS vhost), and Fake Rails Nginx serves `/providers/` over the internal PKI leaf.
 - 2026-12-19 (round-4 remediation): Nginx forwards `$ssl_client_escaped_cert` to Fake Rails and strips spoofed certificate headers; service env enables `FAKE_RAILS_TRUST_PROXY_CLIENT_CERT` only for deployed trusted proxies; provider webhook egress resolves and pins public addresses; core recovery/chargeback outbox integration emits `payment.reversed` and maps chargeback transitions without a spurious merchant refund.
+
+- 2026-12-20 (testing-live emulator & synthetic seed): added plane-neutral emulated provider bootstrap (`seed testing-live-providers` alias `testing-live-emulators`) for attested non-production testing-server Live databases, explicit deploy flag/CLI opt-in `SEED_TESTING_LIVE_EMULATORS`/`--with-testing-live-emulator`, plane-scoped Fake Rails credential issue/verify/handshake/bulk-seed (`x-pg-plane`, per-plane handshake count and `executionPlane`), HTTP/internal-CA HTTPS synthetic sync, and egress extra-header propagation to token endpoints/gateway requests for emulated providers. Verified `seed_sandbox_providers_db` (Live + Sandbox 20-family/idempotency/guards), `fake-rails-rs` handshake/bulk-seed plane tests, `pg-deploy-config` 123, `pgctl` 553, `core-rs synthetic_seed` 116 + DB fixture and `pg-egress`/`pg-flow-engine` emulated-plane tests.

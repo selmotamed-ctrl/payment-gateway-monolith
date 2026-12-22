@@ -6,7 +6,7 @@ Generated from: `deploy.topology`, `deploy.planner`, `deploy.pki`, `deploy.firew
 
 ## Deploy Topology and Configuration
 
-> Status: `implemented` · Last verified: 2026-12-18
+> Status: `implemented` · Last verified: 2026-12-20
 
 ## 1. Purpose and scope
 
@@ -111,7 +111,7 @@ Schema 54 (83 migrations) is applied by `core-rs migrate deploy`; the deploy eng
 
 **UAT Studio and mail sink** (`[uat_studio]`, `[mail_sink]`, non-production only). `enabled`, `host` (default first core host), `port` (5299, loopback), `nginx_port` (443), `domain`, `ssl`, `allowed_cidrs`, `basic_auth_user` + `basic_auth_password` (`secret:` reference; required when `domain` is a public FQDN because UAT Studio has no login and its data lab runs actions) and `tracks` (UAT runs created idempotently per tester name). Env keys: `UAT_STUDIO_*` incl. `UAT_STUDIO_BASIC_AUTH_USER`, `UAT_STUDIO_BASIC_AUTH_PASSWORD`, `UAT_STUDIO_TRACKS`; `LOCAL_MAIL_SINK_ENABLED` runs the loopback SMTP sink whose inbox is published under `/mail/` of the UAT vhost.
 
-**Seed** (`[seed]`). `profile` (`compact`/`standard`/`stress`), `run_base`, `run_synthetic`, `fake_rails_blueprints`, `key`, `years_span`. Synthetic seeding is refused in production (`SEED_PRODUCTION_GUARD`).
+**Seed** (`[seed]`). `profile` (`compact`/`standard`/`stress`), `run_base`, `run_synthetic`, `testing_live_emulators` (`SEED_TESTING_LIVE_EMULATORS`, default false), `fake_rails_blueprints` (deprecated/ignored), `key`, `years_span`. Synthetic seeding is refused in production (`SEED_PRODUCTION_GUARD`) and requires a non-production testing server. `testing_live_emulators` is refused in production (`TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN`) and without `deployment.testing_server=true` (`TESTING_LIVE_EMULATOR_REQUIRES_TESTING_SERVER`); `pgctl up --with-testing-live-emulator` sets the same effective field after the same guards.
 
 ### 3.6 Secrets
 
@@ -142,7 +142,7 @@ Notable cross-field rules:
 - the same host may not expose two compute roles on one port, and a storage listener may not collide with a compute listener;
 - `database.mode = "managed"` requires `host`, and `tls = true` because the generated `pg_hba.conf` is `hostssl`-only with `clientcert=verify-full`;
 - `pgbouncer` on an external database needs an explicit `url`/`leader_election_url` that already provides the session route; a managed pooler without TLS produces a warning (production requires encrypted database traffic);
-- production accepts Fake Rails with hardening (no `allow_in_production` opt-in) and refuses `testing_server=true` (`TESTING_SERVER_PRODUCTION_FORBIDDEN`), `allow_official_sandbox_on_live=true` (`PROVIDER_POLICY_VIOLATION`), weak/broad production Fake Rails settings, and the synthetic seed in production (`SEED_PRODUCTION_GUARD`); the synthetic seed requires a non-production attested `testing_server`;
+- production accepts Fake Rails with hardening (no `allow_in_production` opt-in) and refuses `testing_server=true` (`TESTING_SERVER_PRODUCTION_FORBIDDEN`), `allow_official_sandbox_on_live=true` (`PROVIDER_POLICY_VIOLATION`), weak/broad production Fake Rails settings, the synthetic seed in production (`SEED_PRODUCTION_GUARD`), and `seed.testing_live_emulators=true` (`TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN`); the synthetic seed and testing-live emulator bootstrap require a non-production attested `testing_server` (`TESTING_LIVE_EMULATOR_REQUIRES_TESTING_SERVER`);
 - the `PAN_RAIL_GUARD` rejects a key naming a PAN/CVV/card rail and a Luhn-valid 13-19 digit value anywhere in the document;
 - `object_storage` and `backup` certificate directories must differ and neither may be nested under the other.
 
@@ -164,7 +164,7 @@ The model no longer has separate legacy single-host fields: `hosts[]` is authori
 - A secret value never appears in `pgctl.toml`, a plan, a rendered file or a log; only `secret:<name>` references do.
 - Validation and secret resolution happen before the first SSH connection.
 - A database is `managed` only when pgctl owns the cluster; `external` never gets provisioned.
-- Production refuses `testing_server`/`allow_official_sandbox_on_live`, synthetic seeding, insecure HTTP, weak/broad Fake Rails exposure or secrets at validation time; Fake Rails itself is mandatory with hardening.
+- Production refuses `testing_server`/`allow_official_sandbox_on_live`, synthetic seeding, `seed.testing_live_emulators`, insecure HTTP, weak/broad Fake Rails exposure or secrets at validation time; Fake Rails itself is mandatory with hardening.
 - The private address set drives SANs, firewall sources and peer URLs from one place.
 - `[extra]` never carries a secret value.
 
@@ -231,14 +231,14 @@ Start with `pgctl plan` and `pgctl provision plan`; `pgctl provision apply --exe
 - Lossless one-off import of the retired `deploy.env` (secrets reported, never copied).
 - Standalone/co-located/multi-host topology, including mandatory Sandbox/Fake Rails and observability; dedicated Sandbox host without the core role; testing-server designation/attestation policy (fingerprint/key id/rotation overlap) and managed-DB plane-flag convergence; strict verification.
 - KMS key ring and Ed25519 session seed delivery through `LoadCredential`.
-- Fake Rails dedicated PostgreSQL store/provider-auth/env validation; 20-family Sandbox provider seed wiring in `pgctl up` and launchers.
+- Fake Rails dedicated PostgreSQL store/provider-auth/env validation; Stage 13a Sandbox provider seed wiring in `pgctl up`/launchers and opt-in Stage 13b testing-server Live provider seed (`SEED_TESTING_LIVE_EMULATORS`, config fingerprint participation).
 - Sandbox LIVE→SANDBOX semantic sync with plane fencing, immutable `gateways` exclusion, upsert merge and audit.
 - Per-plane object-storage env (`OBJECT_STORAGE_PLANES`/`CLIENT_PLANES`, fail-closed per-plane KEK keyrings, distinct Live/Sandbox client leaves, per-plane backup config, Sandbox Live auth introspection URL) and persistent Fake Rails webhook RSA key delivery; pre-schema-52 vault layout and a live two-host vault drill remain recorded residuals.
 
 ### Partial
 
 - The importer leaves unmapped keys in `[extra]`; they are preserved but inactive.
-- Lab/stress execution against real machines is manual (`pgctl lab`, `pgctl stress`), not CI; a live multi-host fresh deploy with the Fake Rails PG store and all-20 Sandbox seed is unrecorded.
+- Lab/stress execution against real machines is manual (`pgctl lab`, `pgctl stress`), not CI; a live multi-host fresh deploy with the Fake Rails PG store, all-20 Sandbox seed and opt-in Live testing-server emulator seed is unrecorded.
 - External official-provider sandbox/attested testing-server certification is `BLOCKED_EXTERNAL`.
 
 ### Missing / deferred
@@ -297,6 +297,8 @@ The config crate covers parsing, every validation rule, the JSON Schema, port co
 - 2026-12-17 — Mandatory Fake Rails/Sandbox config defaults/validation (no opt-in in production, hardening checks, placeholder secret rejection, auto-generation in non-production), `testing_server`/`allow_official_sandbox_on_live` fields and import (`TESTING_SERVER`/`ALLOW_OFFICIAL_SANDBOX_ON_LIVE`, legacy `IS_TEST_SERVER` alias), provider policy validation export and shared `core_provider_policy`.
 - 2026-12-18 (round-3 remediation) — edge Redis URL/client material and Redis firewall access for edges (shared rate limiting); external PostgreSQL policy convergence runs `core-rs migrate plane-policy`; Fake Rails latest PostgreSQL schema verification; schema 54 / 83 migrations; provider docs Arabic coverage.
 - 2026-12-17 (audit closure) — Fake Rails dedicated PG store/provider-auth/SSL fields and production SQLite refusal; per-plane vault KEK/plane-list config and per-plane backup settings; semantic sandbox sync excludes immutable `gateways`; testing-server attestation fingerprint/key-id/rotation-overlap delivery; schema 53 / 82 migrations; deploy crates tests (`pg-deploy-config` 121, `pg-deploy-plan` 289 + 3, `pg-provider-policy` 7, `pgctl` 546 + 4) and workspace green; live multi-host deploy, two-host vault drill and manual pre-schema-52 vault upgrade remain residuals (distinct per-plane client leaves and fail-closed KEK keyrings are implemented).
+
+- 2026-12-20 — Added `seed.testing_live_emulators` (`SEED_TESTING_LIVE_EMULATORS`) and `pgctl up --with-testing-live-emulator`, validation codes `TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN`/`TESTING_LIVE_EMULATOR_REQUIRES_TESTING_SERVER`, and `run_fingerprint` participation; supports the explicit attested testing-server Live emulated provider bootstrap without changing production refusal. Verified `pg-deploy-config` 123 tests and `pgctl` 553 tests.
 
 ## Host Planner
 
@@ -1014,7 +1016,7 @@ Covered: base ruleset on every host, SSH allowlist restriction and the empty-all
 
 ## Deployment Pipeline
 
-> Status: `implemented` · Last verified: 2026-12-19
+> Status: `implemented` · Last verified: 2026-12-20
 
 ## 1. Purpose and scope
 
@@ -1055,7 +1057,7 @@ A deployment is composed of these commands. Each prints what it will do and only
 | 7 | Nginx | `pgctl provision apply --target nginx` | edge hosts |
 | 8 | Monitoring | `pgctl provision apply --target observability` | monitor host |
 | 9 | Migrate | `core-rs migrate deploy` (owner/session URL) | core host |
-| 10 | Seed | `core-rs seed base` (no blueprints) on Live, Sandbox `seed base` + `seed sandbox-providers`, `seed synthetic` (testing server only) | core host |
+| 10 | Seed | `core-rs seed base` (no blueprints) on Live/Sandbox; Stage 13a `seed sandbox-providers`, Stage 13b opt-in `seed testing-live-providers` (attested non-production testing server Live), Stage 13c `seed synthetic` (testing server only), Stage 13d UAT | core host |
 | 11 | Release | `pgctl release build --out <dir> --bin-dir target/release --file pgctl.toml`; `pgctl release sign` | build host |
 | 12 | Distribute | `pgctl deploy --strategy local-build` (default) builds locally and copies; `--strategy remote-build` builds on the host; `--archive` keeps the staged-release path | build host / each host |
 | 13 | Install | `pgctl service install <service> --file pgctl.toml --execute` (dependency order) | each host |
@@ -1067,7 +1069,7 @@ A deployment is composed of these commands. Each prints what it will do and only
 
 `pgctl provision plan --target all` prints every storage and service plan in one document; it is plan-only because each target keeps its own apply path (secret resolution, credential uploads, health probes), so converging them from one command would hide which target failed after a partial run.
 
-The `pgctl up` orchestrator wraps these commands in 16 stages and prepares the testing-server attestation before services; **Fake Rails and the Sandbox plane are mandatory** (validation refuses disabled). Production Fake Rails hardening is validated and non-production secrets auto-generate. The step summary below records the Sandbox-only provider seed (`seed base` seeds no blueprints; `seed sandbox-providers` runs on the Sandbox database only). Portals are built and rolled out automatically for every enabled edge/fake-rails role (no `--with-portals` required). A `fresh`/`--force-fresh` run refuses an `--only` selection that omits both the storage and migration tiers, writes a mandatory custom-format `pg_dump` for every existing database (Live, Sandbox, audit, log and the dedicated Fake Rails PostgreSQL database) plus a tar snapshot of the shared object vault to `/var/lib/pgctl/pre-wipe-backups/`, aborts if any dump or snapshot cannot be written, and removes only the data-bearing provisioning markers (PostgreSQL role/database creation and the audit/log DDL/partition/verify steps) for every configured host id while keeping package, TLS and service-configuration markers converged. The pre-wipe marker glob is host-name agnostic; a hardcoded `node-*` previously missed deployments whose hosts are named `core-live`/`admin-edge`, leaving a stopped object-storage daemon skipped as "unchanged". The final report includes per-stage timings. An update run triggers a full backup through the daemon and polls the catalog until it passes before applying migrations (see `deploy.backup`).
+The `pgctl up` orchestrator wraps these commands in 16 stages and prepares the testing-server attestation before services; **Fake Rails and the Sandbox plane are mandatory** (validation refuses disabled). Production Fake Rails hardening is validated and non-production secrets auto-generate. The step summary records provider bootstrap after Nginx/Fake Rails: Stage 13a `seed sandbox-providers` on Sandbox, Stage 13b `seed testing-live-providers` on Live only with explicit `SEED_TESTING_LIVE_EMULATORS=true` on an attested non-production testing server, then Stage 13c `seed synthetic` and Stage 13d UAT Studio. Portals are built and rolled out automatically for every enabled edge/fake-rails role (no `--with-portals` required). A `fresh`/`--force-fresh` run refuses an `--only` selection that omits both the storage and migration tiers, writes a mandatory custom-format `pg_dump` for every existing database (Live, Sandbox, audit, log and the dedicated Fake Rails PostgreSQL database) plus a tar snapshot of the shared object vault to `/var/lib/pgctl/pre-wipe-backups/`, aborts if any dump or snapshot cannot be written, and removes only the data-bearing provisioning markers (PostgreSQL role/database creation and the audit/log DDL/partition/verify steps) for every configured host id while keeping package, TLS and service-configuration markers converged. The pre-wipe marker glob is host-name agnostic; a hardcoded `node-*` previously missed deployments whose hosts are named `core-live`/`admin-edge`, leaving a stopped object-storage daemon skipped as "unchanged". The final report includes per-stage timings. An update run triggers a full backup through the daemon and polls the catalog until it passes before applying migrations (see `deploy.backup`).
 
 ### 3.1a Read-only preflight
 
@@ -1280,15 +1282,16 @@ The update path is backed by the daemon, not a second logical dump: it POSTs `/v
 | Command | Effect |
 | :--- | :--- |
 | `core-rs seed base` | Platform reference data: settings, accounts, templates, guides/chrome, Evolution seeds; **no provider blueprints** since 2026-12-17. |
-| `core-rs seed sandbox-providers` (alias `seed fake-rails`) | Sandbox DB only: provisions all 20 emulator provider families from `seed/data/emulator/providers.json` with explicit classification, pointing emulated gateways at Fake Rails (base URLs, widgets, webhook channels) and issuing independent provider credentials via the Fake Rails control API sealed in the Vault; idempotent revision reuse, preserves operator/official integrations, reports collisions, refuses non-SANDBOX planes. |
-| `core-rs seed synthetic --profile compact\|standard\|stress` | Multi-year synthetic history (test server only). |
+| `core-rs seed sandbox-providers` (alias `seed fake-rails`) | Sandbox DB only: provisions all 20 emulator provider families from `seed/data/emulator/providers.json` with explicit classification, pointing emulated gateways at Fake Rails (base URLs, widgets, webhook channels) and issuing independent plane-scoped provider credentials via the Fake Rails control API sealed in the Vault; idempotent revision reuse, preserves operator/official integrations, reports collisions, refuses non-SANDBOX planes. |
+| `core-rs seed testing-live-providers` (alias `seed testing-live-emulators`) | Attested non-production testing server LIVE DB only (valid signed attestation, `EXECUTION_PLANE=LIVE`, DB plane LIVE + `allow_fake_rails=true`, optional `TESTING_LIVE_DB_NAME`): same 20-family bootstrap with `env='LIVE'` child rows and audit `TESTING_LIVE_EMULATOR_PROVIDERS_PROVISIONED`; production/attestation/flag guards fail closed. |
+| `core-rs seed synthetic --profile compact\|standard\|stress` | Multi-year synthetic history (test server only) after an emulated provider baseline exists; requires verified testing-server attestation, DB plane check and emulated baseline pre-flight; plane-aware HTTP/internal-CA HTTPS Fake Rails sync. |
 | `core-rs admin create` | First administrator (password/phone rules apply; MFA aware). |
 | `core-rs admin dev-users` | Development users with the documented authorities. |
 | `core-rs cases backfill` | Operator-case metadata and append-only timeline backfill. |
 | `core-rs comms bootstrap` | Copy the deployment communication settings into Platform Settings on first run. |
 | `core-rs audit legacy-evidence` / `currency-mismatch` / `spec-hashes` / `scrub-legacy-notifications` | Read-only audits and the one-off notification payload scrub. |
 
-Seeding is idempotent per command and refuses production for the synthetic profile. `SEED_PRODUCTION_GUARD` is validated before `pgctl plan`, so a production document cannot request it. `SYNTHETIC_SEED_FINALIZE_EXISTING=true` (or `core-rs seed synthetic --finalize-existing`) verifies a graph written by an interrupted seed, removes orphan attempt groups and records the completed-run marker instead of layering a second history; see `core.seeder` §3.7/§3.11. The `up` synthetic-seed stage resolves `KMS_MASTER_KEY`, `OBJECT_STORAGE_KEK_KEYRING` and the core service's object-storage mTLS client files explicitly (the service env map deliberately drops `%d/` paths), and a requested synthetic seed that fails now fails the deploy instead of being reported as a warning.
+Seeding is idempotent per command and refuses production for the synthetic profile and the testing-live emulator bootstrap. `SEED_PRODUCTION_GUARD` and `TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN`/`TESTING_LIVE_EMULATOR_REQUIRES_TESTING_SERVER` are validated before `pgctl plan`, and the CLI rejects `--with-testing-live-emulator` in production or without a testing server. `SYNTHETIC_SEED_FINALIZE_EXISTING=true` (or `core-rs seed synthetic --finalize-existing`) verifies a graph written by an interrupted seed, removes orphan attempt groups and records the completed-run marker instead of layering a second history; see `core.seeder` §3.7/§3.11. Stage 13b/13c deliver the Fake Rails control/public URL, seeder/control/provider tokens, internal CA/client TLS material, KMS, signed attestation keys and the Live object-storage KEK/mTLS client paths explicitly (the service env map deliberately drops `%d/` paths); a requested seed that fails fails the deploy. `pgctl verify` requires 20 emulated gateways/routes/LIVE credential sets when Live emulator bootstrap is enabled and zero Live emulated rows otherwise.
 
 ### 3.7 Sandbox sync
 
@@ -1535,6 +1538,8 @@ Covered: release build determinism, manifest/checksum validation, sidecar loadin
 - 2026-12-14 (portal transfer compression): the generated admin-LAN, merchant-public, checkout-public, LAN-portal and Fake Rails vhosts now render `gzip on`, `gzip_vary`, `gzip_proxied any`, level 5 and explicit JS/JSON/SVG/CSS/WASM/XML types. `text/event-stream` is deliberately absent so SSE stays unbuffered and uncompressed. Before this the merchant landing transferred 1.94 MB of JS and 510 KB of CSS uncompressed; the initial merchant set now transfers roughly 345 KB gzip JS/CSS plus 100 KB WOFF2 (~463 KB total) (cold slow-4G + 4× CPU LCP 3.34 s). `nginx::tests::content_vhosts_compress_assets_and_never_compress_sse` covers all content vhosts.
 - 2026-12-14 (`D-22` mandatory control-host state backup, Google Drive mirror, pre-deploy restore drills & agent anti-bypass lock): added `pgctl/src/state_backup/` (`bundle.rs` deterministic `.tar.zst` + `age::scrypt`, `gdrive.rs` dual Service Account RS256 / OAuth 2.0 Drive API v3 client, `gdrive_auth.rs` PKCE loopback auth, `drill.rs` 8-point scratch restore drill, `server_drill.rs` live `backup-daemon-rs` pre-deploy drill), `pgctl state {gdrive-auth,backup,drill,list,restore}`, Stage 6b (control-host bundle upload + Drive download + 8-point drill; `--fast` reuses `<24h` verified receipt on unchanged fingerprint) and Stage 6c (pre-deploy `backup-daemon-rs` full backup + scratch drill on `update`), hard production refusals for `--skip-state-backup`, `DEPLOY_STATE_BACKUP_ENABLED=false`, `--skip-pre-deploy-drill`, and `AUTO_GENERATE_MISSING_SECRETS=true`, plus `[INPUT_REQUIRED]` + `AGENT_BYPASS_FORBIDDEN` in `agent_guard.rs` and `.github/workflows/fresh.yml` `restore_state_from_gdrive`.
 - 2026-12-19 (round-4 remediation): `plan_fake_rails_sites` now binds the Fake Rails Nginx vhost to the local PKI leaf (`fake-rails.crt`/`fake-rails.key`) uploaded by `pgctl provision --target nginx` as a `fake-rails-tls` credential binding (custom cert paths are honored), proxies `/providers/` in addition to `/rails/`, `/portal-api/` and `/sdk/`, and health checks in `commands_verify` read the root-only Fake Rails control-token credential with privileged access. `plan_backup_daemon` adds the PostgreSQL 18 toolchain install/verify steps for backup hosts. Populated lab update after these changes passed 17/17 verify checks and the Stage 6b/6c state + server backup/restore drills.
+
+- 2026-12-20 — `pgctl up` stages reordered after Nginx: Stage 13a Sandbox provider seed, Stage 13b testing-server Live provider seed behind explicit `SEED_TESTING_LIVE_EMULATORS=true`/`--with-testing-live-emulator`, Stage 13c synthetic seed (verified attestation, DB plane check, emulated baseline pre-flight, plane-aware HTTP/internal-CA HTTPS sync) and Stage 13d UAT. `pgctl verify` validates 20 Live emulated gateways/routes/LIVE credential sets when enabled and zero otherwise. Verified `pgctl` 553 tests and local single-host update deployment evidence in `TRACKER.md`; destructive fresh/`--force-fresh` verification remains pending explicit approval and multi-host deploy remains unrecorded.
 
 ## Storage Provisioners
 

@@ -712,6 +712,13 @@ pub fn drill_runner(outputs: DrillOutputs, start_fails: bool) -> RecordingRunner
                 };
             }
             if query == "SELECT pg_is_in_recovery();" {
+                if let Some((code, stderr)) = &outputs.recovery_error {
+                    return CommandResult {
+                        code: *code,
+                        stdout: String::new(),
+                        stderr: stderr.clone(),
+                    };
+                }
                 let mut states = recovery_states
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -761,6 +768,7 @@ pub struct DrillOutputs {
     pub audit: String,
     pub replayed_lsn: String,
     pub recovery_states: Vec<String>,
+    pub recovery_error: Option<(i32, String)>,
     pub audit_database_present: bool,
 }
 
@@ -773,6 +781,7 @@ impl Default for DrillOutputs {
             audit: serde_json::Value::Array(Vec::new()).to_string(),
             replayed_lsn: String::new(),
             recovery_states: vec!["f".to_owned()],
+            recovery_error: None,
             audit_database_present: true,
         }
     }

@@ -10,10 +10,15 @@ describe("Sandbox provider seed wiring", () => {
   const codespaces = read("scripts/codespaces-start.sh");
   const localhost = read("scripts/deploy-localhost.sh");
 
-  test("pgctl up seeds emulated providers on the Sandbox database, never Live", () => {
-    expect(orchestrate).toContain("{bin} seed sandbox-providers");
+  test("pgctl up seeds emulated providers on Sandbox, and on Live only behind the explicit attested testing-server opt-in", () => {
+    expect(orchestrate).toContain("sandbox-providers");
+    expect(orchestrate).toContain("testing-live-providers");
+    expect(orchestrate).toContain("seed {command}");
     expect(orchestrate).toContain("sandbox_commands");
-    // The old Live bootstrap command must be gone; only the Sandbox stage may seed providers.
+    expect(orchestrate).toContain("loaded.config.seed.testing_live_emulators");
+    expect(orchestrate).toContain("TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN");
+    expect(orchestrate).toContain("TESTING_LIVE_EMULATOR_REQUIRES_TESTING_SERVER");
+    // The legacy Live bootstrap command must stay gone.
     expect(orchestrate).not.toMatch(/seed fake-rails/);
     expect(orchestrate).not.toMatch(/bootstrap\.push\(\(\s*"seed (?:sandbox-providers|fake-rails)"/);
   });

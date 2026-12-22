@@ -35,6 +35,9 @@ use pg_egress::{
     CallContext, EgressClient, EgressConfig, EgressPolicy, EgressRequest, GatewayAuthConfig,
     GatewayCredentials, HostAllowlist, RequestBody, SystemResolver, TokenKey,
 };
+use pg_provider_policy::{
+    allowed_provider_classes, ExecutionPlane as PolicyExecutionPlane, PolicyContext, ProviderClass,
+};
 use pg_types::generated::enums;
 
 use crate::routes::fake_rails_control::ControlEndpoint;
@@ -141,55 +144,129 @@ const MANIFESTS: [(&str, &str); 20] = [
     ),
 ];
 
-/// Options for [`seed_sandbox_providers`].
+/// Target execution plane of the emulated provider bootstrap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderSeedPlane {
+    Sandbox,
+    Live,
+}
+
+impl ProviderSeedPlane {
+    /// Wire/SQL database plane value.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sandbox => "SANDBOX",
+            Self::Live => "LIVE",
+        }
+    }
+
+    /// The `GatewayEnvironmentType` used by child rows (`gateway_environments`, `gateway_auth`,
+    /// `credential_sets`, `confirmation_channels.execution_plane`).
+    #[must_use]
+    pub fn gateway_environment(self) -> enums::GatewayEnvironmentType {
+        match self {
+            Self::Sandbox => enums::GatewayEnvironmentType::Sandbox,
+            Self::Live => enums::GatewayEnvironmentType::Live,
+        }
+    }
+
+    /// Environment variable holding the optional expected database name.
+    #[must_use]
+    pub fn db_name_env(self) -> &'static str {
+        match self {
+            Self::Sandbox => "SANDBOX_DB_NAME",
+            Self::Live => "TESTING_LIVE_DB_NAME",
+        }
+    }
+
+    /// Credential label suffix / audit identifiers.
+    #[must_use]
+    pub fn audit_action(self) -> &'static str {
+        match self {
+            Self::Sandbox => "SANDBOX_PROVIDERS_PROVISIONED",
+            Self::Live => "TESTING_LIVE_EMULATOR_PROVIDERS_PROVISIONED",
+        }
+    }
+
+    #[must_use]
+    pub fn audit_entity(self) -> &'static str {
+        match self {
+            Self::Sandbox => "SANDBOX_PROVIDERS",
+            Self::Live => "TESTING_LIVE_EMULATOR_PROVIDERS",
+        }
+    }
+
+    #[must_use]
+    pub fn summary_label(self) -> &'static str {
+        match self {
+            Self::Sandbox => "Sandbox providers",
+            Self::Live => "Testing-Live emulator providers",
+        }
+    }
+}
+
+/// Options for the emulated provider bootstrap ([`seed_sandbox_providers`] or
+/// [`seed_testing_live_providers`]).
 #[derive(Clone)]
-pub struct SandboxProviderSeedOptions {
+pub struct EmulatorProviderSeedOptions {
     /// Fake Rails public base URL used for provider endpoint base URLs.
     pub public_base_url: String,
     /// Browser-facing Fake Rails origin used for widget SDK URLs; defaults to the public base URL.
     pub browser_base_url: Option<String>,
     /// Additional allowed hosts for provider egress.
     pub allowed_hosts: Vec<String>,
-    /// Optional guard: the database name must equal this value (`SANDBOX_DB_NAME`).
-    pub sandbox_db_name: Option<String>,
+    /// Optional guard: the database name must equal this value (`SANDBOX_DB_NAME` for Sandbox,
+    /// `TESTING_LIVE_DB_NAME` for the testing-server Live bootstrap).
+    pub target_db_name: Option<String>,
     /// Explicit Fake Rails control endpoint; defaults to the environment (`ControlEndpoint::from_env`).
     pub control: Option<ControlEndpoint>,
     /// Injectable credential provisioner (tests/stubs). Defaults to the Fake Rails HTTP client.
     pub provisioner: Option<Arc<dyn EmulatorCredentialProvisioner>>,
 }
 
-impl std::fmt::Debug for SandboxProviderSeedOptions {
+impl std::fmt::Debug for EmulatorProviderSeedOptions {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("SandboxProviderSeedOptions")
+            .debug_struct("EmulatorProviderSeedOptions")
             .field("public_base_url", &self.public_base_url)
             .field("browser_base_url", &self.browser_base_url)
             .field("allowed_hosts", &self.allowed_hosts)
-            .field("sandbox_db_name", &self.sandbox_db_name)
+            .field("target_db_name", &self.target_db_name)
             .field("has_control_endpoint", &self.control.is_some())
             .field("has_custom_provisioner", &self.provisioner.is_some())
             .finish()
     }
 }
 
-impl Default for SandboxProviderSeedOptions {
+/// Backwards-compatible alias for the Sandbox-plane provider bootstrap options.
+pub type SandboxProviderSeedOptions = EmulatorProviderSeedOptions;
+
+impl Default for EmulatorProviderSeedOptions {
     fn default() -> Self {
         Self {
             public_base_url: "http://127.0.0.1:8444".to_owned(),
             browser_base_url: None,
             allowed_hosts: Vec::new(),
-            sandbox_db_name: None,
+            target_db_name: None,
             control: None,
             provisioner: None,
         }
     }
 }
 
-impl SandboxProviderSeedOptions {
+impl EmulatorProviderSeedOptions {
     /// Reads `FAKE_RAILS_PUBLIC_BASE_URL`, `FAKE_RAILS_BROWSER_BASE_URL`,
-    /// `FAKE_RAILS_ALLOWED_HOSTS` and `SANDBOX_DB_NAME`.
+    /// `FAKE_RAILS_ALLOWED_HOSTS` and the Sandbox target database guard (`SANDBOX_DB_NAME`).
     #[must_use]
     pub fn from_env() -> Self {
+        Self::from_env_for_plane(ProviderSeedPlane::Sandbox)
+    }
+
+    /// Reads the shared environment and the target database-name guard for `plane`
+    /// (`SANDBOX_DB_NAME` or `TESTING_LIVE_DB_NAME`).
+    #[must_use]
+    pub fn from_env_for_plane(plane: ProviderSeedPlane) -> Self {
         let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
         let public_base_url =
             var("FAKE_RAILS_PUBLIC_BASE_URL").unwrap_or_else(|| "http://127.0.0.1:8444".to_owned());
@@ -208,7 +285,7 @@ impl SandboxProviderSeedOptions {
             public_base_url,
             browser_base_url,
             allowed_hosts,
-            sandbox_db_name: var("SANDBOX_DB_NAME"),
+            target_db_name: var(plane.db_name_env()),
             control: None,
             provisioner: None,
         }
@@ -259,15 +336,16 @@ pub trait EmulatorCredentialProvisioner: Send + Sync {
 /// Default HTTP provisioner that uses the Fake Rails control API and the shared egress client.
 pub struct FakeRailsControlProvisioner {
     endpoint: ControlEndpoint,
+    plane: ProviderSeedPlane,
 }
 
 impl FakeRailsControlProvisioner {
     #[must_use]
-    pub fn new(endpoint: ControlEndpoint) -> Self {
-        Self { endpoint }
+    pub fn new(endpoint: ControlEndpoint, plane: ProviderSeedPlane) -> Self {
+        Self { endpoint, plane }
     }
 
-    fn endpoint_for(options: &SandboxProviderSeedOptions) -> ControlEndpoint {
+    fn endpoint_for(options: &EmulatorProviderSeedOptions) -> ControlEndpoint {
         options
             .control
             .clone()
@@ -334,12 +412,12 @@ impl EmulatorCredentialProvisioner for FakeRailsControlProvisioner {
             "provider": provider,
             "label": label,
             "scheme": scheme,
-            "executionPlane": "SANDBOX",
-            "plane": "SANDBOX"
+            "executionPlane": self.plane.as_str(),
+            "plane": self.plane.as_str()
         });
         let response = self
             .endpoint
-            .request_json("POST", &path, Some(&body))
+            .request_json_with_plane("POST", &path, Some(&body), Some(self.plane.as_str()))
             .await
             .map_err(|error| format!("{}: {}", error.code, error.message))?;
         let issued = parse_issue_response(&response)?;
@@ -410,7 +488,15 @@ impl EmulatorCredentialProvisioner for FakeRailsControlProvisioner {
             Duration::from_secs(10),
             Duration::from_secs(15),
         );
-        if let Ok(ca_path) = std::env::var("FAKE_RAILS_CONTROL_CA_PATH") {
+        if let Some(ca_path) = std::env::var("FAKE_RAILS_CA_CERT_PATH")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                std::env::var("FAKE_RAILS_CONTROL_CA_PATH")
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+            })
+        {
             if let Ok(ca) = std::fs::read_to_string(ca_path) {
                 if !ca.trim().is_empty() {
                     config = config.with_trust_root(ca);
@@ -423,14 +509,20 @@ impl EmulatorCredentialProvisioner for FakeRailsControlProvisioner {
         let mut request = EgressRequest::new(reqwest::Method::GET, url)
             .with_timeout(Duration::from_secs(10))
             .with_body(RequestBody::Json(json!({})));
+        request = request.with_header("x-pg-plane", self.plane.as_str());
         for (name, value) in extra_provider_headers(provider, credentials) {
             request = request.with_header(name, value);
         }
         let context = CallContext::new(
             &auth_config,
             &creds,
-            TokenKey::new(format!("emulator-{provider}"), "emulator", "SANDBOX"),
-        );
+            TokenKey::new(
+                format!("emulator-{provider}"),
+                "emulator",
+                self.plane.as_str(),
+            ),
+        )
+        .with_header("x-pg-plane", self.plane.as_str());
         match client.request(&context, request).await {
             Ok(response) => Ok((200..300).contains(&response.status)),
             Err(error) => {
@@ -519,7 +611,7 @@ fn parse_issue_response(response: &Value) -> Result<IssuedEmulatorCredential, St
 /// A redacted provisioning summary; never contains a credential or ciphertext.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SandboxProviderSeedSummary {
+pub struct EmulatorProviderSeedSummary {
     pub providers: u32,
     pub created: u32,
     pub updated: u32,
@@ -541,14 +633,19 @@ pub struct SandboxProviderSeedSummary {
     pub credential_checks: u64,
 }
 
-impl SandboxProviderSeedSummary {
+/// Backwards-compatible alias for the provider bootstrap summary.
+pub type SandboxProviderSeedSummary = EmulatorProviderSeedSummary;
+
+impl EmulatorProviderSeedSummary {
     /// One redacted summary line for logs/CLI.
     #[must_use]
-    pub fn summary_line(&self) -> String {
+    pub fn summary_line_for(&self, plane: ProviderSeedPlane) -> String {
         format!(
-            "Sandbox providers: {} families ({} created, {} updated, {} unchanged, {} skipped), \
+            "{} {}: {} families ({} created, {} updated, {} unchanged, {} skipped), \
              {} gateways, {} rails, {} routes, {} versions, {} flows, {} channels, \
              credentials {} created / {} updated / {} unchanged / {} verified; collisions: {}",
+            plane.summary_label(),
+            plane.as_str(),
             self.providers,
             self.created,
             self.updated,
@@ -570,6 +667,12 @@ impl SandboxProviderSeedSummary {
                 self.collisions.join("; ")
             }
         )
+    }
+
+    /// One redacted summary line for logs/CLI, retaining the existing Sandbox wording.
+    #[must_use]
+    pub fn summary_line(&self) -> String {
+        self.summary_line_for(ProviderSeedPlane::Sandbox)
     }
 }
 
@@ -949,12 +1052,14 @@ fn resolved_environment(
     gateway: &BlueprintGateway,
     base_url: &str,
     allowed_hosts: &[String],
+    plane: ProviderSeedPlane,
 ) -> BlueprintEnvironment {
     let mut base_urls = Map::new();
+    let target_env = plane.gateway_environment();
     let placeholders = gateway
         .environments
         .iter()
-        .find(|environment| environment.env == enums::GatewayEnvironmentType::Sandbox)
+        .find(|environment| environment.env == target_env)
         .and_then(|environment| environment.base_urls.as_object())
         .cloned()
         .unwrap_or_default();
@@ -980,7 +1085,7 @@ fn resolved_environment(
         }
     }
     BlueprintEnvironment {
-        env: enums::GatewayEnvironmentType::Sandbox,
+        env: target_env,
         base_urls: Value::Object(base_urls),
         allowed_hosts: allowed_hosts.to_vec(),
         inbound_ip_allowlist: Vec::new(),
@@ -1196,7 +1301,7 @@ async fn seed_rail(
     rail: &BlueprintRail,
     capabilities: &str,
     fixture_revision: &str,
-    summary: &mut SandboxProviderSeedSummary,
+    summary: &mut EmulatorProviderSeedSummary,
 ) -> Result<Uuid, SeedError> {
     let metadata = json_text(&json!({
         "blueprintKey": blueprint.key,
@@ -1350,7 +1455,7 @@ async fn seed_route(
     gateway_code: &str,
     route: &BlueprintRailRoute,
     browser_base: &str,
-    summary: &mut SandboxProviderSeedSummary,
+    summary: &mut EmulatorProviderSeedSummary,
 ) -> Result<(), SeedError> {
     let cost_model = json_text(&route.cost_model)?;
     let mismatch = json_text(&route.mismatch_policy)?;
@@ -1503,7 +1608,7 @@ async fn seed_version_children(
     gateway_id: Uuid,
     force_rebuild: bool,
     actor: Uuid,
-    summary: &mut SandboxProviderSeedSummary,
+    summary: &mut EmulatorProviderSeedSummary,
 ) -> Result<Uuid, SeedError> {
     let VersionSeedInput {
         blueprint,
@@ -1983,7 +2088,7 @@ async fn seed_version_children(
                   execution_plane)
                VALUES ($1, now(), $2, $3, $4::"ConfirmationChannelType", $5, $6,
                        $7::"VerifyMethod", $8, $9, $10, $11::jsonb, $12::"BodyFormat", $13,
-                       $14, $15::jsonb, $16, $17, $18, 'SANDBOX'::"GatewayEnvironmentType")
+                       $14, $15::jsonb, $16, $17, $18, $19::"GatewayEnvironmentType")
                ON CONFLICT (path_token) DO UPDATE SET
                  gateway_version_id = EXCLUDED.gateway_version_id,
                  route_id = EXCLUDED.route_id,
@@ -2022,6 +2127,7 @@ async fn seed_version_children(
         .bind(channel.must_inquire)
         .bind(channel.ack_status)
         .bind(&channel.ack_body_template)
+        .bind(environment.env.as_str())
         .execute(&mut *conn)
         .await?;
         summary.channels += 1;
@@ -2044,13 +2150,14 @@ struct CredentialSeedInput<'a> {
     gateway_auth: &'a Value,
     provider_base_url: &'a str,
     fixture_revision: &'a str,
+    plane: ProviderSeedPlane,
 }
 
 async fn seed_credentials(
     conn: &mut PgConnection,
     input: CredentialSeedInput<'_>,
     gateway_id: Uuid,
-    summary: &mut SandboxProviderSeedSummary,
+    summary: &mut EmulatorProviderSeedSummary,
 ) -> Result<CredentialOutcome, SeedError> {
     let CredentialSeedInput {
         provisioner,
@@ -2060,13 +2167,15 @@ async fn seed_credentials(
         gateway_auth,
         provider_base_url,
         fixture_revision,
+        plane,
     } = input;
     let existing: Option<(Uuid, Value, String)> = sqlx::query_as(
         "SELECT id, entries_ciphertext, status::text FROM credential_sets \
-         WHERE gateway_id = $1 AND env = 'SANDBOX'::\"GatewayEnvironmentType\" \
-           AND external_merchant_id = $2 LIMIT 1",
+         WHERE gateway_id = $1 AND env = $2::\"GatewayEnvironmentType\" \
+           AND external_merchant_id = $3 LIMIT 1",
     )
     .bind(gateway_id)
+    .bind(plane.as_str())
     .bind(PLATFORM_EXTERNAL_MERCHANT_ID)
     .fetch_optional(&mut *conn)
     .await?;
@@ -2114,7 +2223,10 @@ async fn seed_credentials(
         }
     }
 
-    let label = format!("emulator:{provider}:sandbox");
+    let label = format!(
+        "emulator:{provider}:{}",
+        plane.as_str().to_ascii_lowercase()
+    );
     let issued = provisioner.issue(provider, &label).await.map_err(|error| {
         SeedError::Config(format!(
             "credential issuance failed for {provider}: {error}"
@@ -2177,12 +2289,13 @@ async fn seed_credentials(
                  (id, updated_at, gateway_id, env, owner_type, owner_merchant_id,
                   external_merchant_id, settlement_target, entries_ciphertext, status,
                   last_verified_at)
-               VALUES ($1, now(), $2, 'SANDBOX'::"GatewayEnvironmentType", 'PLATFORM'::"CredentialOwnerType",
-                       NULL, $3, 'PLATFORM_CLEARING'::"SettlementTarget", $4::jsonb,
+               VALUES ($1, now(), $2, $3::"GatewayEnvironmentType", 'PLATFORM'::"CredentialOwnerType",
+                       NULL, $4, 'PLATFORM_CLEARING'::"SettlementTarget", $5::jsonb,
                        'VERIFIED'::"CredentialStatus", now())"#,
         )
         .bind(id)
         .bind(gateway_id)
+        .bind(plane.as_str())
         .bind(PLATFORM_EXTERNAL_MERCHANT_ID)
         .bind(json_text(&sealed)?)
         .execute(&mut *conn)
@@ -2196,7 +2309,8 @@ async fn write_audit(
     conn: &mut PgConnection,
     actor_id: Uuid,
     actor_role: &str,
-    summary: &SandboxProviderSeedSummary,
+    summary: &EmulatorProviderSeedSummary,
+    plane: ProviderSeedPlane,
 ) -> Result<(), SeedError> {
     let now = Utc::now().naive_utc();
     let after = serde_json::to_value(summary)
@@ -2204,13 +2318,15 @@ async fn write_audit(
     sqlx::query(
         "INSERT INTO audit_log (id, created_at, updated_at, actor_id, role, action, entity_type, \
          entity_id, before_json, after_json) \
-         VALUES ($1, $2, $2, $3, $4, 'SANDBOX_PROVIDERS_PROVISIONED', 'SANDBOX_PROVIDERS', \
-                 'SANDBOX', '{}'::jsonb, $5::jsonb)",
+         VALUES ($1, $2, $2, $3, $4, $5, $6, $7, '{}'::jsonb, $8::jsonb)",
     )
     .bind(Uuid::now_v7())
     .bind(now)
     .bind(actor_id)
     .bind(actor_role)
+    .bind(plane.audit_action())
+    .bind(plane.audit_entity())
+    .bind(plane.as_str())
     .bind(json_text(&after)?)
     .execute(&mut *conn)
     .await?;
@@ -2221,33 +2337,105 @@ async fn write_audit(
 ///
 /// # Errors
 /// Returns [`SeedError::Config`] when the database is not the Sandbox plane (or does not match
-/// `sandbox_db_name`), when the base seed has not created the seed actor, or when Fake Rails
+/// `SANDBOX_DB_NAME`), when the base seed has not created the seed actor, or when Fake Rails
 /// credential issuance/verification fails; [`SeedError::Database`] / [`SeedError::Data`] on
 /// invalid fixture data or a rejected statement. Everything rolls back on failure.
 pub async fn seed_sandbox_providers(
     pool: &PgPool,
-    options: &SandboxProviderSeedOptions,
-) -> Result<SandboxProviderSeedSummary, SeedError> {
+    options: &EmulatorProviderSeedOptions,
+) -> Result<EmulatorProviderSeedSummary, SeedError> {
+    // Sandbox providers are explicitly legal on the Sandbox plane in every environment.
+    let policy = PolicyContext::new(
+        pg_provider_policy::DeploymentEnvironment::Production,
+        PolicyExecutionPlane::Sandbox,
+    );
+    seed_emulated_providers(pool, options, ProviderSeedPlane::Sandbox, &policy).await
+}
+
+/// Provisions all twenty emulated Fake Rails provider families into an attested non-production
+/// testing-server Live execution-plane database.
+///
+/// Callers must build `policy` from a valid signed testing-server attestation (for example
+/// [`crate::config::CoreConfig::runtime_policy_context`]) and must reject production before
+/// calling. This function independently requires the LIVE database plane, `allow_fake_rails`, a
+/// testing-server-attested Live policy that allows `EMULATED_FAKE_RAILS/EMULATOR`, and a
+/// non-production deployment context.
+///
+/// # Errors
+/// Returns [`SeedError::Config`] on any plane, flag, policy, database-name, actor or Fake Rails
+/// credential failure; [`SeedError::Database`] / [`SeedError::Data`] on SQL/fixture failures.
+/// Everything rolls back on failure.
+pub async fn seed_testing_live_providers(
+    pool: &PgPool,
+    options: &EmulatorProviderSeedOptions,
+    policy: &PolicyContext,
+) -> Result<EmulatorProviderSeedSummary, SeedError> {
+    seed_emulated_providers(pool, options, ProviderSeedPlane::Live, policy).await
+}
+
+async fn seed_emulated_providers(
+    pool: &PgPool,
+    options: &EmulatorProviderSeedOptions,
+    plane: ProviderSeedPlane,
+    policy: &PolicyContext,
+) -> Result<EmulatorProviderSeedSummary, SeedError> {
     ensure_schema_version(pool).await?;
-    let plane: Option<String> =
-        sqlx::query_scalar("SELECT plane FROM system_execution_plane WHERE id = 1")
-            .fetch_optional(pool)
-            .await?;
-    if plane.as_deref() != Some("SANDBOX") {
+    let row: Option<(String, bool)> = sqlx::query_as(
+        "SELECT plane::text, allow_fake_rails FROM system_execution_plane WHERE id = 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    let Some((database_plane, allow_fake_rails)) = row else {
         return Err(SeedError::Config(
-            "sandbox-providers only runs against the SANDBOX execution plane database; \
-             Live must use official production providers (or an explicitly attested testing-server \
-             configuration)"
+            "system_execution_plane row is missing; run the migrations before seeding providers"
+                .to_owned(),
+        ));
+    };
+    if database_plane != plane.as_str() {
+        let message = match plane {
+            ProviderSeedPlane::Sandbox => {
+                "sandbox-providers only runs against the SANDBOX execution plane database; Live must use official production providers (or an explicitly attested testing-server configuration)"
+            }
+            ProviderSeedPlane::Live => {
+                "testing-live-providers only runs against the LIVE execution plane database on an attested non-production testing server"
+            }
+        };
+        return Err(SeedError::Config(message.to_owned()));
+    }
+    if plane == ProviderSeedPlane::Live {
+        if policy.deployment_environment.is_production() {
+            return Err(SeedError::Config(
+                "TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN: testing-server Live emulated provider bootstrap is strictly forbidden in production"
+                    .to_owned(),
+            ));
+        }
+        if !policy.testing_server_active() || policy.execution_plane != PolicyExecutionPlane::Live {
+            return Err(SeedError::Config(
+                "TESTING_LIVE_EMULATOR_ATTESTATION_REQUIRED: a verified non-production signed testing-server attestation for the Live plane is required"
+                    .to_owned(),
+            ));
+        }
+        if !allow_fake_rails {
+            return Err(SeedError::Config(
+                "TESTING_LIVE_EMULATOR_NOT_ALLOWED: system_execution_plane.allow_fake_rails is false for the Live database; converge the testing-server plane policy before provisioning emulated providers"
+                    .to_owned(),
+            ));
+        }
+    }
+    if !allowed_provider_classes(policy).contains(&ProviderClass::EMULATED) {
+        return Err(SeedError::Config(
+            "PROVIDER_POLICY_VIOLATION: the provider policy does not allow emulated Fake Rails providers for this deployment, plane and attestation state"
                 .to_owned(),
         ));
     }
     let database: String = sqlx::query_scalar("SELECT current_database()")
         .fetch_one(pool)
         .await?;
-    if let Some(expected) = &options.sandbox_db_name {
+    if let Some(expected) = &options.target_db_name {
         if !expected.trim().is_empty() && expected.trim() != database {
             return Err(SeedError::Config(format!(
-                "refusing to provision into database '{database}': it does not match SANDBOX_DB_NAME"
+                "refusing to provision into database '{database}': it does not match {}",
+                plane.db_name_env()
             )));
         }
     }
@@ -2265,9 +2453,13 @@ pub async fn seed_sandbox_providers(
             .bind(SEED_ACTOR_EMAIL)
             .fetch_optional(pool)
             .await?;
+    let command = match plane {
+        ProviderSeedPlane::Sandbox => "seed sandbox-providers",
+        ProviderSeedPlane::Live => "seed testing-live-providers",
+    };
     let (actor_id, actor_role) = actor.ok_or_else(|| {
         SeedError::Config(format!(
-            "seed actor '{SEED_ACTOR_EMAIL}' does not exist; run `seed base` before `seed sandbox-providers`"
+            "seed actor '{SEED_ACTOR_EMAIL}' does not exist; run `seed base` before `{command}`"
         ))
     })?;
 
@@ -2276,6 +2468,7 @@ pub async fn seed_sandbox_providers(
         Some(provisioner) => provisioner.clone(),
         None => Arc::new(FakeRailsControlProvisioner::new(
             FakeRailsControlProvisioner::endpoint_for(options),
+            plane,
         )),
     };
     let allowed_hosts = allowed_hosts_for(&options.public_base_url, &options.allowed_hosts);
@@ -2290,7 +2483,7 @@ pub async fn seed_sandbox_providers(
         .execute(&mut *tx)
         .await?;
 
-    let mut summary = SandboxProviderSeedSummary::default();
+    let mut summary = EmulatorProviderSeedSummary::default();
     for blueprint in &catalog.catalogue {
         let gateway = &blueprint.gateways[0];
         let provider = gateway.code.as_str();
@@ -2310,7 +2503,7 @@ pub async fn seed_sandbox_providers(
             .unwrap_or(provider)
             .to_owned();
         let provider_base = provider_base_url(&options.public_base_url, provider);
-        let environment = resolved_environment(gateway, &provider_base, &allowed_hosts);
+        let environment = resolved_environment(gateway, &provider_base, &allowed_hosts, plane);
         let mut auth = gateway.typed_auth()?;
         merge_manifest_signature_auth(&mut auth, manifest);
         let gateway_auth_json = auth_json_for_storage(&auth, &environment)?;
@@ -2524,6 +2717,7 @@ pub async fn seed_sandbox_providers(
                 gateway_auth: &gateway_auth_json,
                 provider_base_url: &provider_base,
                 fixture_revision: &fixture_revision,
+                plane,
             },
             gateway_id,
             &mut summary,
@@ -2540,7 +2734,7 @@ pub async fn seed_sandbox_providers(
     }
 
     if summary.created > 0 || summary.updated > 0 {
-        write_audit(&mut tx, actor_id, &actor_role, &summary).await?;
+        write_audit(&mut tx, actor_id, &actor_role, &summary, plane).await?;
     }
     tx.commit().await?;
     Ok(summary)
@@ -2888,7 +3082,7 @@ mod tests {
 
     #[test]
     fn summary_line_never_contains_secret_material() {
-        let summary = SandboxProviderSeedSummary::default();
+        let summary = EmulatorProviderSeedSummary::default();
         let line = summary.summary_line();
         assert!(!line.to_ascii_lowercase().contains("secret"));
         assert!(!line.to_ascii_lowercase().contains("ciphertext"));

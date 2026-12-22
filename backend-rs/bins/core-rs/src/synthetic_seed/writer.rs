@@ -367,6 +367,7 @@ const ACCESS_TOKENS: &[Column] = &[
     col!("merchantId", "merchant_id", SqlKind::Uuid),
     col!("applicationId", "application_id", SqlKind::Uuid),
     col!("name", "name", SqlKind::Text),
+    col!("env", "env", SqlKind::Enum("GatewayEnvironmentType")),
     col!("tokenHash", "token_hash", SqlKind::Text),
     col!("lastFour", "last_four", SqlKind::Text),
     col!("scopes", "scopes", SqlKind::Json),
@@ -564,6 +565,11 @@ const CONFIRMATION_CHANNELS: &[Column] = &[
     col!("mustInquire", "must_inquire", SqlKind::Bool),
     col!("ackStatus", "ack_status", SqlKind::Int),
     col!("ackBodyTemplate", "ack_body_template", SqlKind::Text),
+    col!(
+        "executionPlane",
+        "execution_plane",
+        SqlKind::Enum("GatewayEnvironmentType")
+    ),
 ];
 
 const GATEWAY_VERSION_EVIDENCE: &[Column] = &[
@@ -609,6 +615,7 @@ const PAYMENT_LINKS: &[Column] = &[
     col!("key", "key", SqlKind::Text),
     col!("applicationId", "application_id", SqlKind::Uuid),
     col!("walletId", "wallet_id", SqlKind::Uuid),
+    col!("env", "env", SqlKind::Enum("GatewayEnvironmentType")),
     col!("amount", "amount", SqlKind::Decimal),
     col!("currency", "currency", SqlKind::Text),
     col!("feeBearer", "fee_bearer", SqlKind::Enum("FeeBearer")),

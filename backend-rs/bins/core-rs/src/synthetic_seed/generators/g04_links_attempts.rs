@@ -411,20 +411,14 @@ fn pick_route(
         if route.credential_policy == "MERCHANT_REQUIRED" {
             continue;
         }
-        let env = if ctx.rng.chance(92.0) {
-            "LIVE"
-        } else {
-            "SANDBOX"
-        };
+        // The database plane is single-valued; only credentials for the target plane were
+        // loaded (`load_references` filters `credential_sets.env = plane`). Never fabricate a
+        // cross-plane attempt/credential pair.
         let credential = catalog
             .platform_credentials
             .iter()
-            .find(|credential| credential.gateway_id == route.gateway_id && credential.env == env)
-            .or_else(|| {
-                catalog
-                    .platform_credentials
-                    .iter()
-                    .find(|credential| credential.gateway_id == route.gateway_id)
+            .find(|credential| {
+                credential.gateway_id == route.gateway_id && credential.env == ctx.execution_plane
             })
             .cloned();
         let Some(credential) = credential else {
@@ -1784,6 +1778,7 @@ pub fn generate_links_and_attempts(ctx: &mut SeederContext) -> Result<(), Synthe
                 .set("key", key)
                 .set("applicationId", app.id.clone())
                 .set("walletId", wallet.id.clone())
+                .set("env", ctx.execution_plane.clone())
                 .set("amount", amount)
                 .set("currency", "LYD")
                 .set("feeBearer", fee_bearer.clone())
@@ -2187,7 +2182,7 @@ pub fn generate_links_and_attempts(ctx: &mut SeederContext) -> Result<(), Synthe
                     .set("updatedAt", late_at)
                     .set("channelId", channel_id)
                     .set("gatewayId", info.gateway_id)
-                    .set("env", ctx.dataset.payment_attempts.get(loser_index).and_then(|row| row.text("env")).unwrap_or("LIVE"))
+                    .set("env", ctx.dataset.payment_attempts.get(loser_index).and_then(|row| row.text("env")).unwrap_or(&ctx.execution_plane))
                     .set("rawBodyBytes", body.to_string().into_bytes())
                     .set(
                         "redactedHeadersJson",

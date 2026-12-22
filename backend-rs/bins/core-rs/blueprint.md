@@ -3458,7 +3458,7 @@ The scratch clusters use `--auth=trust` and listen only on loopback; the forced 
 
 ## Synthetic Seeder
 
-> Status: `implemented` · Last verified: 2026-12-17
+> Status: `implemented` · Last verified: 2026-12-20
 
 ## 1. Purpose and scope
 
@@ -3478,9 +3478,9 @@ It owns:
 - the completed-run registry in `platform_settings`;
 - the in-memory and post-seed invariant audit.
 
-It does not own the baseline seed (reference data vs. provider blueprints) or the Fake Rails emulator implementation. Since 2026-12-17 `core-rs seed base` no longer seeds provider blueprints; the Sandbox database is provisioned by `core-rs seed sandbox-providers` (alias `seed fake-rails`), while an attested testing-server Live deployment configures emulated integrations through the normal admin integration flow. The seed is optional and must never run against production.
+It does not own the baseline seed (reference data vs. provider blueprints) or the Fake Rails emulator implementation. Since 2026-12-17 `core-rs seed base` no longer seeds provider blueprints; the Sandbox database is provisioned by `core-rs seed sandbox-providers` (alias `seed fake-rails`), and an attested non-production testing server's Live database can be provisioned by the explicit opt-in `core-rs seed testing-live-providers` (alias `testing-live-emulators`) or by configuring emulated integrations through the normal admin integration flow. The seed is optional and must never run against production.
 
-The implementation is the Rust binary command `core-rs seed synthetic` (`bins/core-rs/src/synthetic_seed`, about 14k lines). The CLI is the execution path for both an operator and a deployment; the deploy configuration imports the historical seed flags, but `pgctl release` does not yet run the seeder automatically (see the gap below).
+The implementation is the Rust binary command `core-rs seed synthetic` (`bins/core-rs/src/synthetic_seed`, about 14k lines). The CLI uses the already-loaded `CoreConfig` to re-verify the signed testing-server attestation at run time and derive the policy context (`execute_verified`). `pgctl up` runs it in Stage 13c after Nginx and provider bootstrap; `pgctl release` does not execute the seeder.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
@@ -3498,25 +3498,26 @@ The historical seeder specification describes:
 The implementation keeps the two-phase design, the safety gate and the audit. Differences:
 
 - the dataset has 56 collections; 48 are written by the `WRITE_ORDER`, and two more tables (`gl_account_shards`, `gl_shard_checkpoints`) are upserted after the journal lines, for 50 written tables;
-- the safety gate checks the declared test flag and Fake Rails hosts but not the database host;
-- the bulk writer is not transactional;
+- the safety gate derives the declared testing-server state from the verified runtime policy context, checks the database execution-plane row/flags and inspects only emulated provider gateways/hosts; the bulk writer is not transactional;
 - `amlCases`/`reconciliationItems` are bounds, not exact counts.
 
 ## 3. As-built architecture
 
 ### 3.1 Safety gate
 
-`synthetic_seed/safety.rs` implements five checks before any context is created:
+`synthetic_seed/safety.rs` implements five checks before any context is created, plus a database-plane check before writes:
 
-1. `TESTING_SERVER === "true"` and the deployment environment is non-production (`DEPLOYMENT_ENV`/`ENVIRONMENT`, falling back to `NODE_ENV`) — otherwise `SEEDER_BLOCKED_PRODUCTION`/`SEEDER_BLOCKED_NOT_TEST_SERVER`. The legacy `IS_TEST_SERVER` alias is honoured only outside production and never unlocks production; `FAKE_RAILS_ALLOW_IN_PRODUCTION` is ignored.
+1. The CLI `seed synthetic` uses `CoreConfig::runtime_policy_context(now)` (signed Ed25519 testing-server attestation re-verified on every call for signature, keyring, deployment binding and expiry) and `SafetyConfig::apply_verified_policy` so raw `TESTING_SERVER=true` in an unverified environment cannot unlock Live emulated seeding. Production or an invalid/expired attestation fails closed (`SEEDER_BLOCKED_PRODUCTION`/`SEEDER_BLOCKED_NOT_TEST_SERVER`); the legacy `IS_TEST_SERVER` alias is honoured only for unverified test fixtures and never unlocks production.
 2. The shared provider policy allows `EMULATED` providers for the deployment environment + execution plane (`EXECUTION_PLANE`, default `LIVE`).
 3. `FAKE_RAILS_ENABLED === "true"` and `FAKE_RAILS_PUBLIC_BASE_URL` is set — otherwise `SEEDER_BLOCKED_FAKE_RAILS_DISABLED`.
-4. `FAKE_RAILS_ALLOWED_HOSTS` is non-empty and every configured gateway base URL host is in that set. Invalid URLs, empty gateway sets and external hosts fail closed.
-5. A live `POST /portal-api/internal/seeder-handshake` with `x-fake-rails-seeder-token` must succeed within 10 seconds.
+4. `FAKE_RAILS_ALLOWED_HOSTS` is non-empty and every configured emulated gateway base URL host is in that set (`SEEDER_BLOCKED_EXTERNAL_HOST_DETECTED`; invalid URLs/empty baseline fail closed). The reference loader only selects `EMULATED_FAKE_RAILS`/`EMULATOR` gateways and their target-plane children; official production/sandbox gateways are not used as synthetic baseline.
+5. A live `POST /portal-api/internal/seeder-handshake` with `x-fake-rails-seeder-token` and `x-pg-plane` must return `ok=true`, `ready=true` and `executionPlane` equal to the target plane within 10 seconds (`SEEDER_BLOCKED_FAKE_RAILS_UNREACHABLE`, `SEEDER_BLOCKED_FAKE_RAILS_NOT_READY`, `SEEDER_BLOCKED_FAKE_RAILS_PLANE_MISMATCH`). The client supports `http://` and internal-CA `https://`; missing/invalid CA fails closed and never disables certificate verification.
 
-The CLI never exposes `TESTING_SERVER`, `IS_TEST_SERVER`, `NODE_ENV` or the Fake Rails variables as flags: a command line must not be able to declare a production host a test server. `--skip-fake-rails-sync` skips only layer 5 and the bulk sync; layers 1–4 stay mandatory.
+Before any write, `assert_database_plane` reads `system_execution_plane(id=1)` and requires `plane` to equal `EXECUTION_PLANE` and (for Live) `allow_fake_rails=true` (`SEEDER_BLOCKED_DATABASE_PLANE` / `SEEDER_BLOCKED_DATABASE_PLANE_FLAGS`). The baseline pre-flight requires at least one emulated gateway/version, an ACTIVE route and a non-revoked PLATFORM credential set for that plane (`SEEDER_BLOCKED_NO_EMULATED_PROVIDER_BASELINE`, naming `core-rs seed testing-live-providers` or `core-rs seed sandbox-providers`). `--dry-run` runs layers 1–4 and the baseline check without writing or calling the handshake.
 
-The gate does not inspect `DATABASE_URL`, the database host name or the presence of production data. A mis-pointed test flag against a production database is not blocked by code.
+The CLI never exposes `TESTING_SERVER`, `IS_TEST_SERVER`, `NODE_ENV` or the Fake Rails variables as flags: a command line must not be able to declare a production host a test server. `--skip-fake-rails-sync` skips only layer 5 and the bulk sync; layers 1–4, the DB plane check and the emulated baseline stay mandatory.
+
+The gate does not inspect the database hostname (it verifies the database's own plane metadata/flags); rows in the seeder dataset are bound to the target plane: `gateway_environments.env`, `gateway_auth.env`, `credential_sets.env`, `confirmation_channels.execution_plane`, `payment_links.env`, `payment_attempts.env` and `access_tokens.env` all carry the target plane so the plane-fence triggers accept them and a Live/Sandbox run cannot mix environments.
 
 ### 3.2 Configuration and profiles
 
@@ -3598,7 +3599,7 @@ Each model is written in 250-row `INSERT … VALUES` chunks with `ON CONFLICT DO
 
 `journal_lines` is the exception to chunk-level autocommit: schema 48 added the deferred `journal_entry_balanced` constraint trigger, and a 250-row chunk can end in the middle of a multi-line entry. The writer wraps every `journal_lines` chunk in one transaction so the trigger fires only after all lines of every entry are present; per-chunk commits would raise `JOURNAL_ENTRY_UNBALANCED` (net = the missing half of the straddling entry).
 
-The credential reference set is filtered by the target database plane: `load_references` reads `system_execution_plane.plane` and selects only `credential_sets.env = plane`. Without that filter `pick_route` could choose an 8% SANDBOX credential while seeding the LIVE database and the attempt insert would trip `SANDBOX_FENCE_VIOLATION`.
+Reference loading is target-plane and emulated-provider scoped: `load_references` filters gateways/versions/environments/rails/routes/credentials/GL accounts/statement sources/channels/state keys to `provider_source='EMULATED_FAKE_RAILS'`, `provider_environment='EMULATOR'`, and reads `system_execution_plane.plane` to select only the matching environment/credential/channel rows. `SeederContext.execution_plane` drives every generated plane-fenced child row (`gateway_environments`, `gateway_auth`, `credential_sets`, `confirmation_channels`, `payment_links`, `payment_attempts`, `access_tokens`); `pick_route` selects only a platform credential for that plane. Without this a Live seed could trip `SANDBOX_FENCE_VIOLATION` or mix credentials.
 
 The writer is not a transaction. A failure partway through leaves the previous chunks committed; the completed-run marker is written only at the end. Re-running the generator on such a database is **not safe**: the id sequence shifts with the wall clock, the new links collide on their unique key while their child attempt groups reference the new ids, and the run fails `attempt_groups_link_id_fkey` (observed 2026-12-14). The seeder now detects rows carrying its deterministic id prefix and refuses a second history unless `--finalize-existing` is set; that path removes orphan attempt groups, verifies the ledger/referential invariants and records the marker from the database counts. A genuinely partial graph still needs a database reset. The `journal_lines` step is the only all-in-one transaction (see the deferred balance trigger above); a custom writer must preserve that property.
 
@@ -3617,13 +3618,13 @@ The seeder appends `journal_lines` directly; it does not run the posting path. A
 
 `synthetic_seed/sync.rs::fake_rails_bulk_sync` maps attempts and step logs to the Fake Rails schema and posts them in batches of 5,000:
 
-- `POST /portal-api/internal/bulk-seed` with `x-fake-rails-seeder-token`;
+- `POST /portal-api/internal/bulk-seed` with `x-fake-rails-seeder-token` and `x-pg-plane: <target plane>`; HTTP or internal-CA HTTPS (`FAKE_RAILS_CA_CERT_PATH`, fallback `FAKE_RAILS_CONTROL_CA_PATH`) with no redirects, no ambient proxy and an 8 MiB response cap;
 - transactions first, then events;
 - status mapping from core statuses to Fake Rails statuses (`SUCCEEDED`/`PARTIALLY_REFUNDED`/`DISPUTED` → `PAID`, `REFUNDED` → `REFUNDED`, in-flight and `UNKNOWN` → `INITIATED`/`AWAITING_ACTION`); BLOCKED and never-dispatched attempts are not synced; an `UNKNOWN` attempt gets `inquiry_override_status` = the recorded gateway truth (`PAID` or `FAILED`), so "Inquire now" resolves it;
 - provider references, OTP code selection, amounts, timestamps and gateway/rail codes;
 - the Live/Sandbox plane header is set so a Live history lands in the Live emulator store.
 
-Fake Rails stores the history in the plane namespace (`x-pg-plane`/`x-pg-environment` derived from the seeding plane) so "Inquire now" on a seeded UNKNOWN attempt, refunds on seeded successes and statement reconciliation return coherent answers. The sync does not create refunds, disputes or cash-out records in Fake Rails; those remain core-side histories.
+Fake Rails stores the history in the plane namespace (`x-pg-plane` from the seeding plane) so "Inquire now" on a seeded UNKNOWN attempt, refunds on seeded successes and statement reconciliation return coherent answers. Fake Rails `seeder-handshake` counts transactions for that plane (`WHERE execution_plane = ?`) and returns `executionPlane`; credential issuance/verification also carry the target plane. The sync does not create refunds, disputes or cash-out records in Fake Rails; those remain core-side histories.
 
 ### 3.10 KYB and reconciliation-statement enrichment
 
@@ -3672,7 +3673,7 @@ After the write, `post_seed_audit` asserts that the database row counts of attem
 1. load config;
 2. `ensureSchemaVersion()`;
 3. skip when the seed key (or another key in the namespace) already completed;
-4. run the safety gate and print Fake Rails health;
+4. run the verified safety gate (attestation policy context, DB plane flags) and print Fake Rails plane health;
 5. resolve the runtime system-automation principal, then load references and reject empty gateways/rails;
 6. run the generators in order: admin → merchants → gateway → links/attempts → route health → ledger → reconciliation → disputes/cash-outs/adjustments → AML/governance → operator cases → checkpoints (every posting is final before the shard balances are computed);
 7. run the in-memory audit and fail on any violation;
@@ -3686,8 +3687,8 @@ The console summary reports profile, span, phase timings, rows written, KYB/stat
 
 ## 4. Contracts and invariants
 
-- The seeder must never run unless `TESTING_SERVER=true` (non-production; legacy `IS_TEST_SERVER` is only a deploy/config alias), Fake Rails is enabled with a public URL, every gateway host is allowed and the live handshake succeeds.
-- The seeder requires the baseline seed (platform reference data, GL accounts, statement sources, settings) and the Sandbox provider seed (`seed sandbox-providers`, 20 emulator families on the Sandbox database) or normal admin-configured integrations on an attested testing Live server. Empty gateways or rails abort.
+- The seeder must never run unless a non-production signed testing-server attestation is verified through `CoreConfig`, the database execution plane matches `EXECUTION_PLANE` (and Live has `allow_fake_rails=true`), Fake Rails is enabled with a public URL, every emulated gateway host is allowed and the plane-checked live handshake succeeds. Legacy `IS_TEST_SERVER` is only a deploy/config alias outside production.
+- The seeder requires the baseline seed (platform reference data, GL accounts, statement sources, settings) and an emulated provider baseline: `seed testing-live-providers` (20 emulator families on an attested non-production testing-server Live database via explicit opt-in) or `seed sandbox-providers` (20 emulator families on Sandbox), or equivalent admin-configured emulated providers. Empty/emulated-missing gateways or rails abort before writes.
 - The dataset must be deterministic for a given `seedKey`, profile and current time. The PRNG and the chronological clock are seeded from the key.
 - The generated ledger must satisfy `SUM(DEBIT) = SUM(CREDIT)` per entry and system-wide, exactly.
 - Every SUCCEEDED attempt must have a journal entry; attempts in flight must match each link's `active_locked_count`.
@@ -3704,7 +3705,8 @@ The console summary reports profile, span, phase timings, rows written, KYB/stat
 ### Commands
 
 ```bash
-backend-rs/target/release/core-rs seed synthetic --profile COMPACT --seed-key lab-1
+backend-rs/target/release/core-rs seed testing-live-providers
+core-rs seed synthetic --profile COMPACT --seed-key lab-1
 core-rs seed synthetic --dry-run
 core-rs seed synthetic --seed-key lab-1 --reset-marker
 core-rs ledger rebuild-daily-balances
@@ -3734,7 +3736,7 @@ The deploy engine runs the same command with environment-derived options.
 
 ### Deploy surface
 
-`pg-deploy-config`/`pg-deploy-plan` define `RUN_SYNTHETIC_HISTORY_SEED`, `SYNTHETIC_SEED_PROFILE`, `SYNTHETIC_SEED_KEY` and `SYNTHETIC_YEARS_SPAN`, with validation that the run requires non-production `TESTING_SERVER=true`, shared policy allowance and Fake Rails enabled (production is always refused; no production override). The values are imported into the deploy config (`seed.run_synthetic`, `seed.profile`, `seed.key`, `seed.years_span`), but the current `pgctl` release executor does not run the seeder; an operator runs `core-rs seed synthetic` after the release and migrations. The historical one-hour deploy timeout and “last lines” logging were part of the retired TypeScript deploy engine.
+`pg-deploy-config`/`pg-deploy-plan` define `RUN_SYNTHETIC_HISTORY_SEED`, `SYNTHETIC_SEED_PROFILE`, `SYNTHETIC_SEED_KEY`, `SYNTHETIC_YEARS_SPAN` and `SEED_TESTING_LIVE_EMULATORS`, with validation that the synthetic run requires non-production `TESTING_SERVER=true`, shared policy allowance and Fake Rails enabled (production is always refused; no production override). `seed.testing_live_emulators` defaults false; setting it in production fails `TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN`, and without a testing server fails `TESTING_LIVE_EMULATOR_REQUIRES_TESTING_SERVER`. `pgctl up` Stage 13a runs the Sandbox provider seed, Stage 13b runs `seed testing-live-providers` when the flag is enabled, and Stage 13c runs `seed synthetic` after Nginx/provider bootstrap; the deploy config declares the flags in `run_fingerprint`. The historical one-hour deploy timeout and “last lines” logging were part of the retired TypeScript deploy engine.
 
 ### Fake Rails endpoints
 
@@ -3745,14 +3747,14 @@ Both require the seeder token and are implemented in `fake-rails-rs`.
 
 ## 6. Operational usage
 
-- Provision a test server, install Fake Rails (dedicated PostgreSQL store via the deploy or launcher), run the baseline seed and `seed sandbox-providers` (20 emulator families on the Sandbox database) or configure integrations normally on an attested testing Live server.
-- Set `TESTING_SERVER=true` on a non-production deployment, `FAKE_RAILS_ENABLED=true`, `FAKE_RAILS_PUBLIC_BASE_URL`, `FAKE_RAILS_ALLOWED_HOSTS`, a strong `FAKE_RAILS_SEEDER_TOKEN` and the `SYNTHETIC_*` controls.
+- Provision a test server, install Fake Rails (dedicated PostgreSQL store via the deploy or launcher), run the baseline seed; `pgctl up` provisions `seed sandbox-providers` on the Sandbox database and, with explicit `SEED_TESTING_LIVE_EMULATORS=true` (or `pgctl up --with-testing-live-emulator`) on an attested non-production testing server, runs `seed testing-live-providers` against the Live database (20 emulator families each). Manual operators can run the same commands directly.
+- Set `TESTING_SERVER=true` on a non-production deployment, `FAKE_RAILS_ENABLED=true`, `FAKE_RAILS_PUBLIC_BASE_URL`, `FAKE_RAILS_ALLOWED_HOSTS`, a strong `FAKE_RAILS_SEEDER_TOKEN` and the `SYNTHETIC_*` controls; the synthetic run needs `RUN_SYNTHETIC_HISTORY_SEED=true` and, for a fresh Live testing server, `SEED_TESTING_LIVE_EMULATORS=true`.
 - Choose `COMPACT` for a laptop, `STANDARD` for a shared test host and `STRESS` only with enough disk, memory and time. The deploy step allows up to one hour.
 - Use a new `SYNTHETIC_SEED_KEY` for every intentionally distinct history. Reusing a key is a no-op; changing the key does not clean the previous synthetic rows.
 - Run `core-rs seed synthetic` (or the deploy). Watch the phase timings and the final audit line. A nonzero drift, unbalanced entries, succeeded-without-ledger count or slot violation aborts before the completion marker.
 - If Fake Rails sync or the object-storage enrichment fails after the database write, fix the dependency and rerun with `--finalize-existing` (or set `SYNTHETIC_SEED_FINALIZE_EXISTING=true` in the deployment document). The graph is already written; the seeder verifies it, removes any orphan attempt groups left by a retry, and records the marker. Without that flag it refuses to layer a second history.
 - To rebuild cleanly, recreate the database and rerun the baseline seed, the Sandbox provider/bootstrap stage (`seed sandbox-providers` on the Sandbox DB or normal admin configuration on a testing-server Live DB) and the synthetic seeder. Deleting only the marker is not a clean rebuild because the old synthetic rows remain.
-- The deploy `orchestrate.rs` seed stage and both local launchers are aligned with the Sandbox-only provider seed (`seed sandbox-providers` against the Sandbox database, never Live) and the Fake Rails dedicated PostgreSQL database; verify the Sandbox DB has the 20-family provider seed before a synthetic run on a fresh deploy.
+- The deploy `orchestrate.rs` Stage 13a/13b/13c and both local launchers seed Sandbox providers always and Live testing emulators only behind the explicit attestation-gated flag; fake-rails control/handshake/sync carry the target plane. `pgctl verify` requires the 20-family Sandbox seed and either zero Live emulated rows or, when enabled, 20 Live families/routes/LIVE credentials.
 - Do not run the seeder against a production database or a non-Fake-Rails gateway set.
 - To give the Sandbox plane a copy of operator-customised reference data, use `pgctl sandbox sync` (Live → Sandbox, audited and plane-fenced). The seeder is for synthetic operational history, not for copying live reference configuration.
 
@@ -3760,7 +3762,7 @@ Both require the seeder token and are implemented in `fake-rails-rs`.
 
 ### Implemented
 
-- Five-layer safety gate with live Fake Rails handshake.
+- Five-layer safety gate with verified attestation policy context, DB execution-plane/flag check and plane-checked live Fake Rails handshake (HTTP or internal-CA HTTPS).
 - Three profiles, a deterministic PRNG and a multi-year Tripoli timeline.
 - Nine generators covering admin/staff, merchant/onboarding, gateway lifecycle, links/attempts, ledger/checkpoints, reconciliation, disputes/cash-outs/adjustments, AML/governance and operator cases.
 - 56 in-memory collections and a 48-step topological writer plus two projection tables.
@@ -3770,7 +3772,7 @@ Both require the seeder token and are implemented in `fake-rails-rs`.
 - Completed-run registry in `platform_settings`.
 - In-memory and post-seed invariant audits.
 - CLI with dry-run, reset-marker, finalize-existing, plaintext, skip-sync and lab volume overrides.
-- Deploy config import (profile/key/span flags) and safety validation.
+- Deploy config import (profile/key/span flags, `seed.testing_live_emulators`/`SEED_TESTING_LIVE_EMULATORS`) and safety validation; Stage 13b Live provider bootstrap and Stage 13c synthetic ordering.
 - Live COMPACT and STANDARD runs (STANDARD: 1.4M rows, 119k attempts, 535k journal lines, drift 0).
 
 ### Partial
@@ -3842,6 +3844,8 @@ cd backend-rs && cargo run -p core-rs -- seed synthetic --dry-run
 - 2026-12-17 — documentation updated for the provider redesign: testing-server naming, Sandbox-only provider seed (`seed sandbox-providers`, 20 emulator families with independent Vault-sealed credentials), dedicated Fake Rails PostgreSQL store, plane-scoped Fake Rails sync; synthetic seeder itself unchanged and still requires the testing-server gate.
 - 2026-12-17 (audit remediation verification) — `seed sandbox-providers` verification: `core-rs --lib seed::` pass; fresh PG `seed_base_db` (2) and `seed_sandbox_providers_db` (1) pass covering 20 families, idempotency, credential issue/verify, operator preservation, collision skip, LIVE refusal and base credential safety; `provider-contracts build --check` pass; integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored).
 - 2026-12-03 — Plane-aware credentials (`credential_sets.env` filtered by `system_execution_plane`) and a single transaction for the `journal_lines` step so the deferred balanced-entry trigger accepts chunk boundaries. Verified a COMPACT run through the real object vault: 14,831 attempts, 62,047 journal lines, 0 drift, 0 unbalanced entries, 616 ACTIVE blobs, Fake Rails sync 14,197 transactions / 37,296 events.
+
+- 2026-12-20 (testing-live emulator & synthetic seed) — `seed testing-live-providers` (alias `testing-live-emulators`) provisions the 20 emulated provider families into an attested non-production testing-server Live database with DB plane/`allow_fake_rails` and runtime attestation guards; `SEED_TESTING_LIVE_EMULATORS`/`--with-testing-live-emulator` validation and deploy Stage 13b/13c ordering; synthetic seeder uses verified `CoreConfig` policy context, DB plane check, strict emulated baseline filtering/pre-flight, plane-scoped generator output, and HTTP/internal-CA HTTPS Fake Rails sync with `x-pg-plane`; Fake Rails handshake counts per plane and returns `executionPlane`. Verified: `pg-deploy-config` 123; `pgctl` 553; `core-rs synthetic_seed` 116 + DB COMPACT fixture; `seed_sandbox_providers_db` 2 (Live testing-server + Sandbox); `fake-rails-rs` handshake/bulk-seed plane tests; `pg-egress` extra-header token/gateway propagation and `pg-flow-engine` emulated-plane selection tests. Local single-host update deployment evidence recorded in `project-design/TRACKER.md`; destructive fresh/`--force-fresh` verification remains pending explicit approval.
 
 ## Tests and Benchmarks
 

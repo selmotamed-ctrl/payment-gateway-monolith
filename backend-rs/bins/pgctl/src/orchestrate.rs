@@ -90,6 +90,7 @@ fn run_fingerprint(config: &PgctlConfig, source_sha256: Option<&str>, args: &UpA
         "rotate_certs": args.rotate_certs,
         "with_portals": args.with_portals,
         "with_uat": args.with_uat,
+        "with_testing_live_emulator": args.with_testing_live_emulator,
         "fast": args.fast,
         "fast_no_auto_scope": args.no_auto_scope,
         "fast_include_infra": args.fast_include_infra,
@@ -310,25 +311,62 @@ fn fail_with_subreport(mut log_lines: Vec<String>, r: Report) -> Report {
     }
 }
 
+/// Wall-clock timestamp prefix for live verbose progress lines.
+fn progress_timestamp() -> String {
+    chrono::Local::now().format("%H:%M:%S%.3f").to_string()
+}
+
+/// Compact human-readable duration for progress lines and stage timings.
+fn format_duration(duration: Duration) -> String {
+    let millis = duration.as_millis();
+    if millis < 1000 {
+        format!("{millis}ms")
+    } else if duration.as_secs() < 60 {
+        format!("{:.2}s", duration.as_secs_f64())
+    } else {
+        let total = duration.as_secs();
+        format!("{}m{:02}s", total / 60, total % 60)
+    }
+}
+
+/// Verbose-only live progress line (stderr, timestamped). Kept out of `log_lines` so the
+/// compact non-verbose report is unchanged while `--verbose` gives clear live stage tracing.
+fn verbose_progress(verbose: bool, message: impl AsRef<str>) {
+    if verbose {
+        eprintln!("[{}] {}", progress_timestamp(), message.as_ref());
+    }
+}
+
 /// Append an orchestration log line and stream it immediately in verbose mode.
 macro_rules! push_log {
     ($log_lines:expr, $verbose:expr, $value:expr $(,)?) => {{
         let line = $value;
         if $verbose {
-            eprintln!("{line}");
+            eprintln!("[{}] {line}", progress_timestamp());
         }
         $log_lines.push(line);
     }};
 }
 
 /// Stream a subcommand report in verbose mode. The subcommand has already redacted secrets.
+/// Large rendered JSON blobs are truncated so verbose logs stay readable.
 fn print_subreport(verbose: bool, label: &str, report: &Report) {
     if !verbose {
         return;
     }
+    let stamp = progress_timestamp();
     for line in report.stdout.iter().chain(report.stderr.iter()) {
-        if !line.trim().is_empty() {
-            eprintln!("[{label}] {line}");
+        if line.trim().is_empty() {
+            continue;
+        }
+        if line.len() > 1200 {
+            let preview: String = line.chars().take(300).collect();
+            eprintln!(
+                "[{stamp}] [{label}] {preview}... [truncated {} chars]",
+                line.chars().count().saturating_sub(300)
+            );
+        } else {
+            eprintln!("[{stamp}] [{label}] {line}");
         }
     }
 }
@@ -761,11 +799,52 @@ fn fake_rails_effective_base(config: &PgctlConfig, core_host: &str) -> String {
     }
 }
 
-/// Run the mandatory Sandbox emulated-provider bootstrap against the Sandbox database from the
-/// Live core host. Called after Stage 11 has started Fake Rails and Stage 13 has installed the
-/// Nginx `/control/` proxy (needed for a remote Fake Rails host).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EmulatorSeedTarget {
+    Sandbox,
+    TestingLive,
+}
+
+impl EmulatorSeedTarget {
+    fn service_prefix(self) -> &'static str {
+        match self {
+            Self::Sandbox => "pg-core-sandbox",
+            Self::TestingLive => "pg-core-back",
+        }
+    }
+
+    fn command(self) -> &'static str {
+        match self {
+            Self::Sandbox => "sandbox-providers",
+            Self::TestingLive => "testing-live-providers",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Sandbox => "sandbox emulated provider bootstrap",
+            Self::TestingLive => "testing-server Live emulated provider bootstrap",
+        }
+    }
+
+    fn is_sandbox(self) -> bool {
+        self == Self::Sandbox
+    }
+
+    fn db_name_env(self) -> &'static str {
+        match self {
+            Self::Sandbox => "SANDBOX_DB_NAME",
+            Self::TestingLive => "TESTING_LIVE_DB_NAME",
+        }
+    }
+}
+
+/// Run the mandatory emulated-provider bootstrap against the Sandbox database or the explicit
+/// attested testing-server Live database from the core host. Called after Stage 11 has started
+/// Fake Rails and Stage 13 has installed the Nginx `/control/` proxy (needed for a remote Fake
+/// Rails host).
 #[allow(clippy::too_many_arguments)]
-fn run_sandbox_provider_seed(
+fn run_emulator_provider_seed(
     config: &PgctlConfig,
     plan: &Plan,
     resources: &pg_deploy_plan::resources::ResourcePlan,
@@ -777,18 +856,24 @@ fn run_sandbox_provider_seed(
     runner: &mut crate::ssh::RemoteRunner,
     log_lines: &mut Vec<String>,
     verbose: bool,
+    target: EmulatorSeedTarget,
 ) -> Result<(), String> {
-    let sandbox_svc = plan
+    let target_svc = plan
         .services
         .iter()
-        .filter(|service| service.name.starts_with("pg-core-sandbox"))
+        .filter(|service| service.name.starts_with(target.service_prefix()))
         .find(|service| service.host == core_host.name)
         .or_else(|| {
             plan.services
                 .iter()
-                .find(|service| service.name.starts_with("pg-core-sandbox"))
+                .find(|service| service.name.starts_with(target.service_prefix()))
         })
-        .ok_or_else(|| "Sandbox core service is not in the deployment plan".to_owned())?;
+        .ok_or_else(|| {
+            format!(
+                "{} core service is not in the deployment plan",
+                target.label()
+            )
+        })?;
     let lookup = |reference: Option<&String>| {
         reference.and_then(|value| crate::db_urls::SecretLookup::value(secret_map, value))
     };
@@ -797,7 +882,7 @@ fn run_sandbox_provider_seed(
     let mut env: Vec<(String, String)> = pg_deploy_plan::service_env::render_service_env_map(
         config,
         plan,
-        sandbox_svc,
+        target_svc,
         resources,
         pg_deploy_plan::service_env::EnvTargetMode::RemoteSystemd,
         release_id,
@@ -809,7 +894,7 @@ fn run_sandbox_provider_seed(
     env.extend(crate::db_urls::migration_env(
         config,
         &core_host.name,
-        true,
+        target.is_sandbox(),
         secret_map,
     )?);
     if let Some(kms) = lookup(config.services.core.kms_master_key.as_ref()) {
@@ -825,8 +910,10 @@ fn run_sandbox_provider_seed(
             "TESTING_SERVER_ATTESTATION_PUBKEY",
             "TESTING_SERVER_ATTESTATION_PUBKEYS",
             "TESTING_SERVER_ATTESTATION_KEY_IDS",
+            "TESTING_SERVER_CONFIG_FINGERPRINT",
         ] {
             if let Some(value) = lookup_name(key) {
+                env.retain(|(existing, _)| existing != key);
                 env.push((key.to_owned(), value));
             }
         }
@@ -846,11 +933,25 @@ fn run_sandbox_provider_seed(
                 | "FAKE_RAILS_ALLOWED_HOSTS"
         )
     });
+    env.push(("FAKE_RAILS_ENABLED".to_owned(), "true".to_owned()));
+    env.push(("ALLOW_FAKE_RAILS_HOSTS".to_owned(), "true".to_owned()));
     env.push(("FAKE_RAILS_PUBLIC_BASE_URL".to_owned(), fr_base.clone()));
     env.push(("FAKE_RAILS_BROWSER_BASE_URL".to_owned(), fr_base));
     env.push((
-        "SANDBOX_DB_NAME".to_owned(),
-        config.sandbox.db_name.trim().to_owned(),
+        "EXECUTION_PLANE".to_owned(),
+        if target.is_sandbox() {
+            "SANDBOX".to_owned()
+        } else {
+            "LIVE".to_owned()
+        },
+    ));
+    env.push((
+        target.db_name_env().to_owned(),
+        if target.is_sandbox() {
+            config.sandbox.db_name.trim().to_owned()
+        } else {
+            config.database.name.trim().to_owned()
+        },
     ));
     if let Some(token) = lookup(fr.control_token.as_ref()) {
         env.push(("FAKE_RAILS_CONTROL_TOKEN".to_owned(), token));
@@ -871,7 +972,7 @@ fn run_sandbox_provider_seed(
     let allowed_hosts = pg_deploy_plan::service_env::render_service_env_map(
         config,
         plan,
-        sandbox_svc,
+        target_svc,
         resources,
         pg_deploy_plan::service_env::EnvTargetMode::RemoteSystemd,
         release_id,
@@ -881,6 +982,7 @@ fn run_sandbox_provider_seed(
     .find(|(key, _)| key == "FAKE_RAILS_ALLOWED_HOSTS")
     .map(|(_, value)| value);
     if let Some(hosts) = allowed_hosts {
+        env.retain(|(key, _)| key != "FAKE_RAILS_ALLOWED_HOSTS");
         env.push(("FAKE_RAILS_ALLOWED_HOSTS".to_owned(), hosts));
     } else if !fr.allowed_hosts.is_empty() {
         env.push((
@@ -894,10 +996,11 @@ fn run_sandbox_provider_seed(
         shell_quote(remote_release_root.trim_end_matches('/'))
     );
     let stdin = crate::db_urls::stdin_env_block(&env)?;
+    let command = target.command();
     let script = format!(
         "set -eu
          unset MTLS_CA_CERT_PATH MTLS_SERVER_CERT_PATH MTLS_SERVER_KEY_PATH MTLS_CRL_PATH          OBJECT_STORAGE_TLS_CA_PATH OBJECT_STORAGE_TLS_CLIENT_CERT_PATH OBJECT_STORAGE_TLS_CLIENT_KEY_PATH
-         {prelude}{bin} seed sandbox-providers
+         {prelude}{bin} seed {command}
 ",
         prelude = crate::db_urls::STDIN_ENV_PRELUDE,
     );
@@ -908,22 +1011,18 @@ fn run_sandbox_provider_seed(
             Duration::from_secs(15),
         );
     }
-    let out = out.map_err(|error| format!("seed sandbox-providers: {error}"))?;
+    let out = out.map_err(|error| format!("seed {command}: {error}"))?;
     if !out.success() {
         let detail = String::from_utf8_lossy(&out.stderr);
         let detail = detail.lines().rev().take(5).collect::<Vec<_>>();
         return Err(format!(
-            "seed sandbox-providers failed on {} (status {}): {}",
+            "seed {command} failed on {} (status {}): {}",
             core_host.name,
             out.status,
             detail.into_iter().rev().collect::<Vec<_>>().join(" | ")
         ));
     }
-    push_log!(
-        log_lines,
-        verbose,
-        "  seed sandbox-providers: ok".to_owned()
-    );
+    push_log!(log_lines, verbose, format!("  seed {command}: ok"));
     Ok(())
 }
 
@@ -968,13 +1067,14 @@ fn prepare_seed_fake_rails_control(
     sandbox_env.push(("FAKE_RAILS_CONTROL_URL".to_owned(), control_url));
     let remote = remote_fake_rails_host(config, &core_host.name).is_some();
     let pki = crate::util::expand_tilde(Path::new(&config.tls.pki_dir));
-    let directory = format!("/run/pgctl-sandbox-seed-{}", std::process::id());
+    let directory = format!("/run/pgctl-emulator-seed-{}", std::process::id());
     // The provider credential check talks HTTPS to `FAKE_RAILS_PUBLIC_BASE_URL` even when the
     // control API is the co-located loopback listener, so the internal CA must always be
     // available to the seed process. A remote Fake Rails host also needs the `/control/` client
     // certificate; a co-located seed does not.
     let mut uploads: Vec<(&str, &str, &str)> =
         vec![("internal-ca.crt", "ca.crt", "FAKE_RAILS_CONTROL_CA_PATH")];
+    let mut synth_aliases: Vec<(String, String)> = Vec::new();
     if remote {
         uploads.push((
             "fake-rails-client.crt",
@@ -1004,8 +1104,12 @@ fn prepare_seed_fake_rails_control(
                     core_host.name
                 )
             })?;
+        if env_key == "FAKE_RAILS_CONTROL_CA_PATH" {
+            synth_aliases.push(("FAKE_RAILS_CA_CERT_PATH".to_owned(), remote_path.clone()));
+        }
         sandbox_env.push((env_key.to_owned(), remote_path));
     }
+    sandbox_env.extend(synth_aliases);
     Ok(Some(directory))
 }
 
@@ -1200,12 +1304,24 @@ fn service_matches_only(only: &[String], svc_name: &str) -> bool {
 pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     let started = Instant::now();
     let mut log_lines: Vec<String> = Vec::new();
-    let mut stage_timings: Vec<(&'static str, u64)> = Vec::new();
+    let mut stage_timings: Vec<(&'static str, Duration)> = Vec::new();
     let mut stage_mark = Instant::now();
     macro_rules! stage_done {
         ($name:expr) => {{
-            stage_timings.push(($name, stage_mark.elapsed().as_secs()));
+            let elapsed = stage_mark.elapsed();
+            stage_timings.push(($name, elapsed));
+            if cli.verbose {
+                verbose_progress(
+                    true,
+                    format!("stage '{}' finished in {}", $name, format_duration(elapsed)),
+                );
+            }
             stage_mark = Instant::now();
+        }};
+    }
+    macro_rules! progress_log {
+        ($($arg:tt)*) => {{
+            verbose_progress(cli.verbose, format!($($arg)*));
         }};
     }
 
@@ -1236,6 +1352,28 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             Ok(loaded) => loaded,
             Err(err) => return err.into_report(),
         };
+
+    if args.with_testing_live_emulator {
+        if loaded.config.is_production() {
+            return Report {
+                exit: EXIT_USAGE,
+                stdout: Vec::new(),
+                stderr: vec![
+                    "[TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN] --with-testing-live-emulator is strictly forbidden in production; production Live accepts only official production providers".to_owned(),
+                ],
+            };
+        }
+        if !loaded.config.is_testing_server() {
+            return Report {
+                exit: EXIT_USAGE,
+                stdout: Vec::new(),
+                stderr: vec![
+                    "[TESTING_LIVE_EMULATOR_REQUIRES_TESTING_SERVER] --with-testing-live-emulator requires deployment.testing_server = true (TESTING_SERVER) on a non-production attested testing server".to_owned(),
+                ],
+            };
+        }
+        loaded.config.seed.testing_live_emulators = true;
+    }
 
     if loaded.problems.iter().any(|p| p.is_error()) {
         return Report {
@@ -1399,6 +1537,13 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     // hardware/port scan. The CA identity check always runs; a stale local CA can never silently
     // replace the target's CA.
     let mut fast_host_probes: BTreeMap<String, fast_deploy::FastHostProbe> = BTreeMap::new();
+    progress_log!(
+        "[2/16] preflight starting (fast={}, offline={}, skip_preflight={}, stop_unmanaged={})",
+        args.fast,
+        args.offline,
+        args.skip_preflight,
+        args.stop_unmanaged
+    );
     let preflight = if args.fast && !args.offline && !args.dry_run {
         let outcome = fast_deploy::fast_preflight(
             &loaded.config,
@@ -1772,6 +1917,16 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         .map(|scope| scope.rust_packages.clone());
 
     if !args.skip_build && !args.dry_run && !should_skip(&cp, effective_resume, "build") {
+        progress_log!(
+            "[4/16] build starting (profile={:?}, rust_packages={}, portals={:?}, uat={}, rebuild={})",
+            rust_profile,
+            rust_packages_override
+                .as_ref()
+                .map_or_else(|| packages_for_only(&args.only).len().to_string(), |p| format!("{} scoped", p.len())),
+            portal_dirs,
+            want_uat,
+            args.rebuild
+        );
         let Some(repo) = repo_root.as_ref() else {
             return Report::failure(
                 "could not locate workspace root (`backend-rs/Cargo.toml`); pass --repo-root or --skip-build --bin-dir <PATH>",
@@ -1940,6 +2095,12 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             pki_present,
         )
     {
+        progress_log!(
+            "[5/16] internal PKI starting (dir={}, rotate_certs={}, rotate={})",
+            pki_dir.display(),
+            args.rotate_certs,
+            args.rotate_certs
+        );
         let pki_paths = PkiPaths::new(&pki_dir);
         let fast_pki_ready = args.fast && fast_deploy::pki_ready_for_fast(&pki_dir);
         if fast_pki_ready {
@@ -2028,6 +2189,11 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     // Fast deploys bypass the monolithic archive/SBOM entirely: binaries are compressed and
     // streamed individually and unchanged ones are hard-linked on the target.
     if !args.dry_run && !args.fast && !should_skip(&cp, effective_resume, "release") {
+        progress_log!(
+            "[6/16] release package starting (release={}, bin_dir={})",
+            release_id,
+            resolved_bin_dir.display()
+        );
         let missing_bins: Vec<_> = crate::release::build::RELEASE_BINARIES
             .iter()
             .filter(|b| !resolved_bin_dir.join(b).is_file())
@@ -2079,6 +2245,10 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     // Stage 6b: Control-Host State Backup, Google Drive Mirror & Bundle Drill
     // -------------------------------------------------------------------------
     if loaded.config.state_backup.enabled {
+        progress_log!(
+            "[6b/16] control-host state backup & Google Drive round-trip drill starting (release={}, dry_run={}, fast_reuse={})",
+            release_id, args.dry_run, args.fast
+        );
         if let Err(err) = run_stage_6b_state_backup(
             &loaded,
             &known_hosts_path,
@@ -2129,6 +2299,11 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             .iter()
             .find(|h| h.roles.contains(&Role::Backup) && host_selected(&args.nodes, &h.name))
         {
+            progress_log!(
+                "[6c/16] pre-deploy server backup & restore drill starting (backup_host={}, backup_engine={}, poll=1s, probe_timeout=5s, max_psql_failures=5)",
+                backup_host.name,
+                loaded.config.backup.engine.as_str()
+            );
             let mut b_runner = match connect_host(
                 backup_host,
                 &mut known_hosts,
@@ -2151,6 +2326,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 } else {
                     backup_host.private_ip.trim()
                 };
+                let drill_started = Instant::now();
                 let outcome = crate::state_backup::server_drill::run_full_backup_and_drill(
                     &mut b_runner,
                     &loaded.config,
@@ -2162,6 +2338,12 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 match outcome {
                     Ok(ok) => {
                         pre_deploy_backup_passed = true;
+                        progress_log!(
+                            "[6c/16] pre-deploy backup {} + restore drill {} passed in {}",
+                            ok.backup_job_id,
+                            ok.drill_id,
+                            format_duration(drill_started.elapsed())
+                        );
                         push_log!(
                             log_lines,
                             cli.verbose,
@@ -2252,6 +2434,12 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     // Host OS Bootstrap, Sysctl Tuning, Remote State Ledger & Fresh Emptiness Guard
     // -------------------------------------------------------------------------
     if !should_skip(&cp, effective_resume, "bootstrap") && !infra_unchanged {
+        progress_log!(
+            "[7/16] host bootstrap, sysctl, pre-wipe guard starting on {} host(s) (storage_mode={}, force_fresh={})",
+            selected_hosts.len(),
+            storage_mode_str,
+            args.force_fresh
+        );
         let cfg_ref = &loaded.config;
         let telemetry_ref = &preflight.telemetry;
         let kh_ref = &known_hosts;
@@ -2383,12 +2571,17 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 .to_owned(),
         );
     }
+    // Re-apply even on a resumed run: nftables state does not survive a host reboot, while the
+    // checkpoint file does. The rendered ruleset is idempotent (delete + recreate) and applying
+    // it keeps the network guard present without weakening resume semantics elsewhere.
     if !args.skip_firewall
         && loaded.config.network.firewall_enabled
         && want_tier(&args.only, &["firewall"])
-        && !should_skip(&cp, effective_resume, "firewall")
         && !infra_unchanged
     {
+        progress_log!(
+            "[7/16] applying nftables firewall ruleset on selected hosts (firewall_enabled=true)"
+        );
         let r = crate::commands_firewall::run(
             &sub_cli,
             &FirewallCommand::Apply(FirewallApplyArgs {
@@ -2436,6 +2629,11 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         } else {
             "audit-log"
         };
+        progress_log!(
+            "[8/16] storage provisioning starting (target={}, mode={})",
+            target,
+            storage_mode_str
+        );
         let r = crate::commands_provision::run(
             &sub_cli,
             &ProvisionCommand::Apply(ProvisionApplyArgs {
@@ -2464,6 +2662,13 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     // Stage 10: Parallel Streaming Binaries, Portal `dist/` Bundles & UAT Studio Upload
     // -------------------------------------------------------------------------
     if !should_skip(&cp, effective_resume, "upload") {
+        progress_log!(
+            "[10/16] release upload starting (hosts={}, fast={}, portals={:?}, uat={})",
+            selected_hosts.len(),
+            args.fast,
+            portal_dirs,
+            built_uat
+        );
         let mut portal_archives: BTreeMap<String, PathBuf> = BTreeMap::new();
         if let Some(repo) = repo_root.as_ref() {
             if built_portals || args.skip_build {
@@ -3034,7 +3239,12 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         if want_tier(&args.only, &["observability"]) && loaded.config.observability.enabled {
             aux_targets.push("observability");
         }
+        progress_log!(
+            "[9/16] auxiliary services starting (targets={:?})",
+            aux_targets
+        );
         for target in aux_targets {
+            progress_log!("[9/16] auxiliary target '{}' starting", target);
             let r = crate::commands_provision::run(
                 &sub_cli,
                 &ProvisionCommand::Apply(ProvisionApplyArgs {
@@ -3092,6 +3302,11 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         false
     };
     let fast_migrate_skip = args.fast && fast_migrations_match && !args.with_seed;
+    progress_log!(
+        "[12/16] migrations & bootstrap seeds starting (fast_migrate_skip={}, storage_mode={})",
+        fast_migrate_skip,
+        storage_mode_str
+    );
     if want_tier(&args.only, &["core", "storage", "migrate"])
         && !should_skip(&cp, effective_resume, "migrate")
     {
@@ -3685,6 +3900,11 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     // -------------------------------------------------------------------------
     let mut installed_services: BTreeSet<String> = BTreeSet::new();
     if !should_skip(&cp, effective_resume, "services") {
+        progress_log!(
+            "[11/16] service install starting (planned_services={}, selected_hosts={})",
+            plan_data.services.len(),
+            selected_hosts.len()
+        );
         let install_hash_path = fast_deploy::install_hash_cache_path(&loaded.state_root);
         let mut install_hashes = if args.fast {
             fast_deploy::load_install_hashes(&install_hash_path)
@@ -3819,7 +4039,211 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     stage_done!("service install");
 
     // -------------------------------------------------------------------------
-    // Stage 12b: Synthetic History Seeding (requires live Fake Rails handshake)
+    // Stage 13: Nginx Edge Vhosts & ACME HTTP-01 TLS
+    // -------------------------------------------------------------------------
+    if want_tier(
+        &args.only,
+        &[
+            "nginx",
+            "admin",
+            "merchant",
+            "checkout",
+            "portals",
+            "fake-rails",
+        ],
+    ) && !should_skip(&cp, effective_resume, "nginx")
+        && !infra_unchanged
+        && loaded.config.hosts.iter().any(|h| {
+            host_selected(&args.nodes, &h.name)
+                && h.roles.iter().any(|r| {
+                    matches!(
+                        r,
+                        Role::Admin | Role::Merchant | Role::Checkout | Role::FakeRails
+                    )
+                })
+        })
+    {
+        progress_log!("[13/16] nginx reverse proxies & TLS config apply starting");
+        let r = crate::commands_provision::run(
+            &sub_cli,
+            &ProvisionCommand::Apply(ProvisionApplyArgs {
+                file: Some(effective_config_path.clone()),
+                target: "nginx".to_owned(),
+                mode: storage_mode_str.to_owned(),
+                out: None,
+                nodes: args.nodes.clone(),
+                exec: pexec.clone(),
+            }),
+        );
+        print_subreport(cli.verbose, "nginx", &r);
+        if r.exit != EXIT_OK {
+            return fail_with_subreport(log_lines, r);
+        }
+        let _ = mark_done(&mut cp, &cp_path, "nginx");
+    }
+    push_log!(
+        log_lines,
+        cli.verbose,
+        "[13/16] nginx reverse proxies & TLS certificates converged".to_owned()
+    );
+    stage_done!("nginx & public TLS");
+
+    // -------------------------------------------------------------------------
+    // Stage 13a: Sandbox emulated provider bootstrap (after service install + Nginx)
+    // -------------------------------------------------------------------------
+    if (want_tier(&args.only, &["core", "storage", "migrate", "seed"]) || args.fast)
+        && !should_skip(&cp, effective_resume, "seed-sandbox-providers")
+    {
+        if let Some(core_host) =
+            loaded.config.hosts.iter().find(|host| {
+                host.roles.contains(&Role::Core) && host_selected(&args.nodes, &host.name)
+            })
+        {
+            let secret_map = match crate::secrets::load_secret_map_at(
+                effective_secrets_path
+                    .as_deref()
+                    .unwrap_or(loaded.state_root.join("secrets.env").as_path()),
+            ) {
+                Ok(map) => map,
+                Err(err) => {
+                    return Report::failure(format!("load secrets for sandbox seed: {err}"));
+                }
+            };
+            let mut runner = match connect_host(
+                core_host,
+                &mut known_hosts,
+                Some(secrets_ref),
+                sudo_env_ref,
+                effective_policy,
+            ) {
+                Ok(runner) => runner,
+                Err(err) => return Report::failure(err),
+            };
+            progress_log!(
+                "[13a/16] sandbox emulated provider bootstrap starting (core_host={}, providers=20)",
+                core_host.name
+            );
+            let provider_seed_started = Instant::now();
+            match run_emulator_provider_seed(
+                &loaded.config,
+                &plan_data,
+                &resource_plan,
+                core_host,
+                &remote_release_root,
+                &release_id,
+                &commit,
+                &secret_map,
+                &mut runner,
+                &mut log_lines,
+                cli.verbose,
+                EmulatorSeedTarget::Sandbox,
+            ) {
+                Ok(()) => {
+                    let _ = runner.close();
+                    progress_log!(
+                        "[13a/16] sandbox emulated provider bootstrap finished in {}",
+                        format_duration(provider_seed_started.elapsed())
+                    );
+                    let _ = mark_done(&mut cp, &cp_path, "seed-sandbox-providers");
+                }
+                Err(err) => {
+                    let _ = runner.close();
+                    return Report::failure(err);
+                }
+            }
+        }
+    }
+    push_log!(
+        log_lines,
+        cli.verbose,
+        "[13a/16] sandbox emulated provider integrations provisioned".to_owned()
+    );
+    stage_done!("sandbox provider seed");
+
+    // -------------------------------------------------------------------------
+    // Stage 13b: Testing-server Live emulated provider bootstrap (explicit opt-in)
+    // -------------------------------------------------------------------------
+    if loaded.config.seed.testing_live_emulators
+        && loaded.config.deployment.environment != Environment::Production
+        && (want_tier(&args.only, &["core", "storage", "migrate", "seed"]) || args.fast)
+        && !should_skip(&cp, effective_resume, "seed-testing-live-providers")
+    {
+        if !loaded.config.is_testing_server() {
+            return Report::failure(
+                "TESTING_LIVE_EMULATOR_REQUIRES_TESTING_SERVER: testing-server Live emulator provider bootstrap requires TESTING_SERVER=true on a non-production deployment".to_owned(),
+            );
+        }
+        if let Some(core_host) = loaded
+            .config
+            .hosts
+            .iter()
+            .find(|h| h.roles.contains(&Role::Core) && host_selected(&args.nodes, &h.name))
+        {
+            let secret_map = match crate::secrets::load_secret_map_at(
+                effective_secrets_path
+                    .as_deref()
+                    .unwrap_or(loaded.state_root.join("secrets.env").as_path()),
+            ) {
+                Ok(map) => map,
+                Err(err) => {
+                    return Report::failure(format!(
+                        "load secrets for testing-live provider seed: {err}"
+                    ));
+                }
+            };
+            let mut runner = match connect_host(
+                core_host,
+                &mut known_hosts,
+                Some(secrets_ref),
+                sudo_env_ref,
+                effective_policy,
+            ) {
+                Ok(runner) => runner,
+                Err(err) => return Report::failure(err),
+            };
+            progress_log!(
+                "[13b/16] testing-server Live emulated provider bootstrap starting (core_host={}, providers=20)",
+                core_host.name
+            );
+            let provider_seed_started = Instant::now();
+            match run_emulator_provider_seed(
+                &loaded.config,
+                &plan_data,
+                &resource_plan,
+                core_host,
+                &remote_release_root,
+                &release_id,
+                &commit,
+                &secret_map,
+                &mut runner,
+                &mut log_lines,
+                cli.verbose,
+                EmulatorSeedTarget::TestingLive,
+            ) {
+                Ok(()) => {
+                    let _ = runner.close();
+                    progress_log!(
+                        "[13b/16] testing-server Live emulated provider bootstrap finished in {}",
+                        format_duration(provider_seed_started.elapsed())
+                    );
+                    let _ = mark_done(&mut cp, &cp_path, "seed-testing-live-providers");
+                }
+                Err(err) => {
+                    let _ = runner.close();
+                    return Report::failure(err);
+                }
+            }
+        }
+    }
+    push_log!(
+        log_lines,
+        cli.verbose,
+        "[13b/16] testing-server Live emulated provider integrations converged".to_owned()
+    );
+    stage_done!("testing-live provider seed");
+
+    // -------------------------------------------------------------------------
+    // Stage 13c: Synthetic history seeding (after Nginx + emulator provider bootstrap)
     // -------------------------------------------------------------------------
     if loaded.config.deployment.environment != Environment::Production
         && loaded.config.seed.run_synthetic
@@ -3934,6 +4358,32 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     format!("{creds}/object-storage-live-client.key"),
                 ));
             }
+            // The synthetic seeder loads CoreConfig and re-verifies the signed testing-server
+            // attestation; deliver the signed envelope/public keys/fingerprint to the offline CLI.
+            if loaded.config.is_testing_server() && !loaded.config.is_production() {
+                for key in [
+                    "TESTING_SERVER_ATTESTATION",
+                    "TESTING_SERVER_ATTESTATION_PUBKEY",
+                    "TESTING_SERVER_ATTESTATION_PUBKEYS",
+                    "TESTING_SERVER_ATTESTATION_KEY_IDS",
+                    "TESTING_SERVER_CONFIG_FINGERPRINT",
+                ] {
+                    if let Some(value) =
+                        crate::db_urls::SecretLookup::value(&secret_map, &format!("secret:{key}"))
+                    {
+                        synth_env.retain(|(existing, _)| existing != key);
+                        synth_env.push((key.to_owned(), value));
+                    }
+                }
+            }
+            // Internal CA proves the HTTPS Fake Rails provider vhost when the emulator is remote.
+            // The core host's credential file is the same internal CA used by the PKI.
+            let internal_ca = "/etc/pg/credentials/pg-core-back/internal-ca.crt";
+            synth_env.push(("FAKE_RAILS_CA_CERT_PATH".to_owned(), internal_ca.to_owned()));
+            synth_env.push((
+                "FAKE_RAILS_CONTROL_CA_PATH".to_owned(),
+                internal_ca.to_owned(),
+            ));
             {
                 let fr = &loaded.config.services.fake_rails;
                 if !fr.public_base_url.trim().is_empty() {
@@ -4031,8 +4481,18 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                  {wait_fr}{prelude}{command}\n",
                 prelude = crate::db_urls::STDIN_ENV_PRELUDE,
             );
+            progress_log!(
+                "  seed synthetic: starting profile={} host={} timeout=3600s",
+                loaded.config.seed.profile.as_str(),
+                core_host.name
+            );
+            let seed_started = Instant::now();
             match runner.run_privileged_with_stdin(&script, Duration::from_secs(3600), &stdin) {
                 Ok(out) if out.success() => {
+                    progress_log!(
+                        "  seed synthetic: finished in {}",
+                        format_duration(seed_started.elapsed())
+                    );
                     push_log!(log_lines, cli.verbose, "  seed synthetic: ok".to_owned())
                 }
                 Ok(out) => {
@@ -4057,118 +4517,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     }
 
     // -------------------------------------------------------------------------
-    // Stage 13: Nginx Edge Vhosts & ACME HTTP-01 TLS
-    // -------------------------------------------------------------------------
-    if want_tier(
-        &args.only,
-        &[
-            "nginx",
-            "admin",
-            "merchant",
-            "checkout",
-            "portals",
-            "fake-rails",
-        ],
-    ) && !should_skip(&cp, effective_resume, "nginx")
-        && !infra_unchanged
-        && loaded.config.hosts.iter().any(|h| {
-            host_selected(&args.nodes, &h.name)
-                && h.roles.iter().any(|r| {
-                    matches!(
-                        r,
-                        Role::Admin | Role::Merchant | Role::Checkout | Role::FakeRails
-                    )
-                })
-        })
-    {
-        let r = crate::commands_provision::run(
-            &sub_cli,
-            &ProvisionCommand::Apply(ProvisionApplyArgs {
-                file: Some(effective_config_path.clone()),
-                target: "nginx".to_owned(),
-                mode: storage_mode_str.to_owned(),
-                out: None,
-                nodes: args.nodes.clone(),
-                exec: pexec.clone(),
-            }),
-        );
-        print_subreport(cli.verbose, "nginx", &r);
-        if r.exit != EXIT_OK {
-            return fail_with_subreport(log_lines, r);
-        }
-        let _ = mark_done(&mut cp, &cp_path, "nginx");
-    }
-    push_log!(
-        log_lines,
-        cli.verbose,
-        "[13/16] nginx reverse proxies & TLS certificates converged".to_owned()
-    );
-    stage_done!("nginx & public TLS");
-
-    // -------------------------------------------------------------------------
-    // Stage 13a: Sandbox emulated provider bootstrap (after service install + Nginx)
-    // -------------------------------------------------------------------------
-    if (want_tier(&args.only, &["core", "storage", "migrate"]) || args.fast)
-        && !should_skip(&cp, effective_resume, "seed-sandbox-providers")
-    {
-        if let Some(core_host) =
-            loaded.config.hosts.iter().find(|host| {
-                host.roles.contains(&Role::Core) && host_selected(&args.nodes, &host.name)
-            })
-        {
-            let secret_map = match crate::secrets::load_secret_map_at(
-                effective_secrets_path
-                    .as_deref()
-                    .unwrap_or(loaded.state_root.join("secrets.env").as_path()),
-            ) {
-                Ok(map) => map,
-                Err(err) => {
-                    return Report::failure(format!("load secrets for sandbox seed: {err}"));
-                }
-            };
-            let mut runner = match connect_host(
-                core_host,
-                &mut known_hosts,
-                Some(secrets_ref),
-                sudo_env_ref,
-                effective_policy,
-            ) {
-                Ok(runner) => runner,
-                Err(err) => return Report::failure(err),
-            };
-            match run_sandbox_provider_seed(
-                &loaded.config,
-                &plan_data,
-                &resource_plan,
-                core_host,
-                &remote_release_root,
-                &release_id,
-                &commit,
-                &secret_map,
-                &mut runner,
-                &mut log_lines,
-                cli.verbose,
-            ) {
-                Ok(()) => {
-                    let _ = runner.close();
-                    let _ = mark_done(&mut cp, &cp_path, "seed-sandbox-providers");
-                }
-                Err(err) => {
-                    let _ = runner.close();
-                    return Report::failure(err);
-                }
-            }
-        }
-    }
-    push_log!(
-        log_lines,
-        cli.verbose,
-        "[13a/16] sandbox emulated provider integrations provisioned".to_owned()
-    );
-    stage_done!("sandbox provider seed");
-
-    // -------------------------------------------------------------------------
-    // Stage 13b: UAT Studio + test mail sink + UAT tracks (non-production only)
+    // Stage 13d: UAT Studio + test mail sink + UAT tracks (non-production only)
     // -------------------------------------------------------------------------
     if crate::service_uat::enabled(&loaded.config)
         && want_tier(&args.only, &["uat-studio", "uat"])
@@ -4187,6 +4536,10 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             .iter()
             .find(|h| h.name == host_name && host_selected(&args.nodes, &h.name))
         {
+            progress_log!(
+                "[13d/16] packaging and deploying UAT Studio + test mail sink to {}",
+                host.name
+            );
             let bundle = match crate::service_uat::package_bundle(
                 repo,
                 &loaded.state_root.join("uat-studio.tar.zst"),
@@ -4249,6 +4602,11 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     // -------------------------------------------------------------------------
     let mut fast_restarted_services: BTreeSet<String> = BTreeSet::new();
     if !should_skip(&cp, effective_resume, "handoff") {
+        progress_log!(
+            "[14/16] service activation starting (fast={}, hosts={})",
+            args.fast,
+            selected_hosts.len()
+        );
         if args.fast {
             // Direct parallel activation: no SO_REUSEPORT double-start, no readiness/drain waits.
             // Per-service and (when the selection owns it) the global current link are flipped,
@@ -4643,6 +5001,10 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     // Stage 15: Cross-Host Health & mTLS Verification
     // -------------------------------------------------------------------------
     if !args.skip_verify {
+        progress_log!(
+            "[15/16] fleet verification starting (fast_smoke={})",
+            args.fast
+        );
         let policy_problems =
             pg_deploy_plan::verify::verification_policy_problems(&loaded.config, &plan_data);
         if !policy_problems.is_empty() {
@@ -4776,6 +5138,10 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 && loaded.config.deployment.watch.enabled
                 && watch_policy.window_seconds > 0));
     if should_watch {
+        progress_log!(
+            "[16/16] post-deploy live watch window starting (duration={}s, interval=10s)",
+            watch_policy.window_seconds
+        );
         let watch_args = WatchArgs {
             file: Some(effective_config_path),
             samples: None,
@@ -4895,10 +5261,14 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     push_log!(
         log_lines,
         cli.verbose,
-        "stage timings (seconds):".to_owned()
+        "stage timings (finished stages; watch window is a configured wait, not work):".to_owned()
     );
-    for (stage, seconds) in &stage_timings {
-        push_log!(log_lines, cli.verbose, format!("  {seconds:>6}s  {stage}"));
+    for (stage, duration) in &stage_timings {
+        push_log!(
+            log_lines,
+            cli.verbose,
+            format!("  {:>8}  {stage}", format_duration(*duration))
+        );
     }
     push_log!(
         log_lines,
@@ -5165,8 +5535,11 @@ pub fn run_destroy(cli: &Cli, args: &DestroyArgs) -> Report {
 /// A resume checkpoint can claim the PKI stage is done while the directory was deleted by hand.
 /// Never skip issuance then: later stages (including the state backup) would otherwise run against
 /// a missing CA and seal a recovery bundle that cannot restore mTLS.
-fn pki_stage_required(checkpoint_skips: bool, rotate: bool, pki_present: bool) -> bool {
-    rotate || !pki_present || !checkpoint_skips
+fn pki_stage_required(checkpoint_skips: bool, _rotate: bool, pki_present: bool) -> bool {
+    // A completed PKI checkpoint means this run already rotated/issued the certificates. Re-running
+    // `--resume --rotate-certs` must not mint a newer CA: subsequent stages are skipped by the
+    // same checkpoint and the target would keep the certificates from the interrupted run.
+    !checkpoint_skips || !pki_present
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5181,6 +5554,16 @@ fn run_stage_6b_state_backup(
     log_lines: &mut Vec<String>,
 ) -> Result<(), String> {
     let state_fp = crate::state_backup::compute_state_fingerprint(loaded, known_hosts_path);
+    let stage_started = Instant::now();
+    verbose_progress(
+        verbose,
+        format!(
+            "[6b/16] state backup: starting (deploy={}, fingerprint={}, fast_reuse_eligible={})",
+            loaded.config.deployment.name,
+            state_fp,
+            is_fast && !dry_run
+        ),
+    );
     if is_fast && !dry_run {
         if let Some(receipt) =
             crate::state_backup::try_reuse_fast_receipt(loaded, &state_fp, util::now_unix())
@@ -5242,6 +5625,14 @@ fn run_stage_6b_state_backup(
     }
 
     let passphrase = crate::state_backup::resolve_passphrase(loaded)?;
+    verbose_progress(
+        verbose,
+        format!(
+            "[6b/16] state backup: packing control-host state and sealing with age::scrypt (work factor {})",
+            crate::state_backup::bundle::DEFAULT_SCRYPT_WORK_FACTOR
+        ),
+    );
+    let seal_started = Instant::now();
     let sealed = crate::state_backup::bundle::build_and_seal_bundle(
         loaded,
         known_hosts_path,
@@ -5254,14 +5645,36 @@ fn run_stage_6b_state_backup(
             scrypt_work_factor: crate::state_backup::bundle::DEFAULT_SCRYPT_WORK_FACTOR,
         },
     )?;
+    verbose_progress(
+        verbose,
+        format!(
+            "[6b/16] state backup: sealed bundle {} ({} bytes) in {}",
+            sealed.manifest.bundle_id,
+            sealed.ciphertext.len(),
+            format_duration(seal_started.elapsed())
+        ),
+    );
 
     if dry_run {
+        verbose_progress(
+            verbose,
+            "[6b/16] state backup: running local bundle decryption + restore drill (dry-run; Google Drive skipped)",
+        );
+        let drill_started = Instant::now();
         let drill = crate::state_backup::drill::run_bundle_restore_drill(
             &sealed.ciphertext,
             Some(&sealed.bundle_sha256),
             &passphrase,
             Some(loaded),
         )?;
+        verbose_progress(
+            verbose,
+            format!(
+                "[6b/16] state backup: local restore drill passed ({} checks) in {}",
+                drill.checks.len(),
+                format_duration(drill_started.elapsed())
+            ),
+        );
         let msg = format!(
             "[6b/16] dry-run state backup & local restore drill PASSED ({} checks; Google Drive upload skipped)",
             drill.checks.len()
@@ -5274,6 +5687,13 @@ fn run_stage_6b_state_backup(
     }
 
     let local_dir = crate::state_backup::resolve_local_backup_dir(loaded);
+    verbose_progress(
+        verbose,
+        format!(
+            "[6b/16] state backup: writing local encrypted bundle to {}",
+            local_dir.display()
+        ),
+    );
     std::fs::create_dir_all(&local_dir)
         .and_then(|_| {
             crate::state_backup::bundle::set_dir_mode_0700(&local_dir)
@@ -5306,10 +5726,25 @@ fn run_stage_6b_state_backup(
                 "DEPLOY_STATE_GDRIVE_FOLDER_ID in deploy.env",
             )
         })?;
+    verbose_progress(
+        verbose,
+        format!(
+            "[6b/16] state backup: preparing Google Drive client (folder_id={})",
+            folder_id
+        ),
+    );
+    let gdrive_started = Instant::now();
     let gdrive = crate::state_backup::gdrive::GdriveClient::from_config(
         &loaded.config.state_backup.gdrive,
         &loaded.secrets,
     )?;
+    verbose_progress(
+        verbose,
+        format!(
+            "[6b/16] state backup: Google Drive client ready in {}",
+            format_duration(gdrive_started.elapsed())
+        ),
+    );
 
     let mut props = BTreeMap::new();
     props.insert("pgctl_bundle".to_owned(), "1".to_owned());
@@ -5328,6 +5763,15 @@ fn run_stage_6b_state_backup(
         .enable_all()
         .build()
         .map_err(|e| format!("create async runtime: {e}"))?;
+    verbose_progress(
+        verbose,
+        format!(
+            "[6b/16] state backup: uploading encrypted bundle {} ({} bytes) to Google Drive",
+            bundle_filename,
+            sealed.ciphertext.len()
+        ),
+    );
+    let upload_started = Instant::now();
     let uploaded = rt.block_on(gdrive.upload_bundle(
         folder_id,
         &bundle_filename,
@@ -5335,13 +5779,39 @@ fn run_stage_6b_state_backup(
         &sealed.bundle_sha256,
         &props,
     ))?;
+    verbose_progress(
+        verbose,
+        format!(
+            "[6b/16] state backup: Google Drive upload complete (file_id={}) in {}; downloading it back for round-trip drill",
+            uploaded.id,
+            format_duration(upload_started.elapsed())
+        ),
+    );
+    let download_started = Instant::now();
     let downloaded = rt.block_on(gdrive.download_bundle(&uploaded.id))?;
+    verbose_progress(
+        verbose,
+        format!(
+            "[6b/16] state backup: Google Drive round-trip download complete ({} bytes) in {}; verifying SHA-256 and decrypting",
+            downloaded.len(),
+            format_duration(download_started.elapsed())
+        ),
+    );
+    let drill_started = Instant::now();
     let drill = crate::state_backup::drill::run_bundle_restore_drill(
         &downloaded,
         Some(&sealed.bundle_sha256),
         &passphrase,
         Some(loaded),
     )?;
+    verbose_progress(
+        verbose,
+        format!(
+            "[6b/16] state backup: downloaded bundle SHA-256 verified and restore drill passed ({} checks) in {}",
+            drill.checks.len(),
+            format_duration(drill_started.elapsed())
+        ),
+    );
 
     let receipt = crate::state_backup::StateBackupReceipt {
         format_version: 1,
@@ -5358,6 +5828,10 @@ fn run_stage_6b_state_backup(
         drill_passed: drill.passed,
         pki_ca_sha256: drill.restored_pki_ca_sha256.clone(),
     };
+    verbose_progress(
+        verbose,
+        "[6b/16] state backup: saving receipt and pruning old local/Drive bundles",
+    );
     crate::state_backup::save_receipt(loaded, &local_dir, &receipt)?;
     crate::state_backup::prune_local_bundles(
         &local_dir,
@@ -5370,6 +5844,13 @@ fn run_stage_6b_state_backup(
         loaded.config.state_backup.gdrive.retention_count as usize,
         &uploaded.id,
     ));
+    verbose_progress(
+        verbose,
+        format!(
+            "[6b/16] state backup: phase complete in {} (upload+download+drill dominated the stage)",
+            format_duration(stage_started.elapsed())
+        ),
+    );
 
     let msg = format!(
         "[6b/16] state backup & Google Drive round-trip drill PASSED (bundle={}, gdrive={}, {} checks)",
@@ -5464,6 +5945,72 @@ mod tests {
         let report = run_up(&cli, &args);
         assert_eq!(report.exit, EXIT_USAGE);
         assert!(report.stderr[0].contains("--rotate-certs"));
+    }
+
+    #[test]
+    fn up_with_testing_live_emulator_requires_a_non_production_testing_server() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let env_path = dir.path().join("deploy.env");
+        std::fs::write(
+            &env_path,
+            "DEPLOY_NAME=demo-box\nDEPLOY_ENV=staging\nDEPLOY_TARGET_HOST=127.0.0.1\nDEPLOY_SSH_USER=root\nMERCHANT_SSL_MODE=self_signed\nCHECKOUT_SSL_MODE=self_signed\nTESTING_SERVER=false\n",
+        )
+        .expect("write env");
+        let cli = Cli {
+            json: false,
+            verbose: false,
+            config: None,
+            env: Some(env_path),
+            command: crate::cli::Command::Version,
+        };
+        let report = run_up(
+            &cli,
+            &UpArgs {
+                offline: true,
+                preflight_only: true,
+                with_testing_live_emulator: true,
+                ..UpArgs::default()
+            },
+        );
+        assert_eq!(report.exit, EXIT_USAGE, "{report:?}");
+        assert!(
+            report
+                .stderr
+                .join(" ")
+                .contains("TESTING_LIVE_EMULATOR_REQUIRES_TESTING_SERVER"),
+            "{report:?}"
+        );
+
+        let prod_env = dir.path().join("prod.env");
+        std::fs::write(
+            &prod_env,
+            "DEPLOY_NAME=demo-prod\nDEPLOY_ENV=production\nDEPLOY_TARGET_HOST=127.0.0.1\nDEPLOY_SSH_USER=root\nMERCHANT_SSL_MODE=self_signed\nCHECKOUT_SSL_MODE=self_signed\nTESTING_SERVER=false\n",
+        )
+        .expect("write prod env");
+        let prod_cli = Cli {
+            json: false,
+            verbose: false,
+            config: None,
+            env: Some(prod_env),
+            command: crate::cli::Command::Version,
+        };
+        let report = run_up(
+            &prod_cli,
+            &UpArgs {
+                offline: true,
+                preflight_only: true,
+                with_testing_live_emulator: true,
+                ..UpArgs::default()
+            },
+        );
+        assert_eq!(report.exit, EXIT_USAGE, "{report:?}");
+        assert!(
+            report
+                .stderr
+                .join(" ")
+                .contains("TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN"),
+            "{report:?}"
+        );
     }
 
     #[test]
@@ -5961,7 +6508,10 @@ mod pki_stage_tests {
             "a stale pki checkpoint must not skip a missing CA"
         );
         assert!(!pki_stage_required(true, false, true));
-        assert!(pki_stage_required(true, true, true));
+        assert!(
+            !pki_stage_required(true, true, true),
+            "a resumed run whose PKI checkpoint completed must not rotate the CA again"
+        );
         assert!(pki_stage_required(false, false, true));
     }
 }

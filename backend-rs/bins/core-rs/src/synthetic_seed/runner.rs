@@ -435,6 +435,7 @@ pub async fn dry_run(
     let safety_evaluated = skip_reason.is_none();
     if safety_evaluated {
         safety::assert_declared_test_server(&options.safety)?;
+        safety::assert_database_plane(pool, &options.safety).await?;
         safety::assert_gateway_hosts(pool, &options.safety).await?;
     }
 
@@ -474,6 +475,10 @@ pub async fn run(
     let config = options.clone().into_config(now)?;
     assert_schema_version(pool).await?;
     assert_plaintext_allowed(options)?;
+    // The declared test-server policy and the database plane/flags are mandatory for every run
+    // (including an idempotent marker skip); production cannot pass this gate.
+    safety::assert_declared_test_server(&options.safety)?;
+    safety::assert_database_plane(pool, &options.safety).await?;
 
     if options.reset_marker {
         let removed = reset_completed_seed_run(pool, &config.seed_key).await?;
@@ -542,11 +547,13 @@ pub async fn run(
     // database verification run). The declared test server is always mandatory.
     if options.skip_fake_rails_sync {
         safety::assert_declared_test_server(&options.safety)?;
+        safety::assert_database_plane(pool, &options.safety).await?;
         safety::assert_gateway_hosts(pool, &options.safety).await?;
     } else {
         let health = safety::assert_safe_to_seed(pool, &options.safety).await?;
         tracing::info!(
             transactions = health.transaction_count.unwrap_or(0),
+            plane = health.execution_plane.as_deref().unwrap_or("unknown"),
             "synthetic seeder: Fake Rails handshake OK"
         );
     }
@@ -568,8 +575,13 @@ pub async fn run(
                 role: "OPERATOR".to_string(),
             });
     }
-    crate::synthetic_seed::context::require_baseline(&refs)?;
+    let execution_plane = match options.safety.execution_plane {
+        pg_provider_policy::ExecutionPlane::Live => "LIVE",
+        pg_provider_policy::ExecutionPlane::Sandbox => "SANDBOX",
+    };
+    crate::synthetic_seed::context::require_synthetic_baseline(&refs, execution_plane)?;
     let mut ctx = SeederContext::build(config.clone(), refs);
+    ctx.execution_plane = execution_plane.to_string();
     tracing::info!(
         profile = config.profile.as_str(),
         seed = %config.seed_key,
@@ -665,7 +677,7 @@ pub async fn run(
     let (fake_rails_transactions, fake_rails_events) = if options.skip_fake_rails_sync {
         (0, 0)
     } else {
-        let (transactions, events) = sync::fake_rails_bulk_sync(&ctx).await?;
+        let (transactions, events) = sync::fake_rails_bulk_sync(&ctx, execution_plane).await?;
         tracing::info!(
             transactions,
             events,

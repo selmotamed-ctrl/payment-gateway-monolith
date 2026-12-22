@@ -202,7 +202,7 @@ pub fn vhost(config: &PgctlConfig) -> Option<String> {
     };
     let (listen_tls, tls) = if uat.ssl {
         (
-            format!("    listen {port} ssl;\n    listen [::]:{port} ssl;\n    http2 on;\n", port = uat.nginx_port),
+            format!("    listen {port} ssl http2;\n    listen [::]:{port} ssl http2;\n", port = uat.nginx_port),
             format!(
                 "    ssl_certificate {cert};\n    ssl_certificate_key {key};\n    ssl_protocols TLSv1.2 TLSv1.3;\n    add_header Strict-Transport-Security \"max-age=31536000\" always;\n"
             ),

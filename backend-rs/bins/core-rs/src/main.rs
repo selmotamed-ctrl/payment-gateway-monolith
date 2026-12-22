@@ -121,6 +121,13 @@ enum SeedCommand {
     /// Provision the Sandbox emulated provider integrations from Fake Rails (Sandbox DB only).
     #[command(name = "sandbox-providers")]
     SandboxProviders,
+    /// Explicit attested non-production testing-server Live opt-in: provision the 20 emulated
+    /// Fake Rails provider families into the LIVE database (never production).
+    #[command(
+        name = "testing-live-providers",
+        visible_alias = "testing-live-emulators"
+    )]
+    TestingLiveProviders,
     /// Historical alias of `sandbox-providers`; refuses Live for production safety.
     #[command(name = "fake-rails")]
     FakeRails,
@@ -303,16 +310,57 @@ async fn seed_command(command: SeedCommand) -> std::io::Result<()> {
                 }
                 // The legacy `seed fake-rails` command is a Sandbox-only alias of the new
                 // provider bootstrap; it never derives credentials from the seeder token.
-                let options = core_rs::seed::SandboxProviderSeedOptions::from_env();
+                let options = core_rs::seed::EmulatorProviderSeedOptions::from_env_for_plane(
+                    core_rs::seed::ProviderSeedPlane::Sandbox,
+                );
                 let summary = core_rs::seed::seed_sandbox_providers(&pool, &options)
                     .await
                     .map_err(|error| error.to_string())?;
-                println!("{}", summary.summary_line());
+                println!(
+                    "{}",
+                    summary.summary_line_for(core_rs::seed::ProviderSeedPlane::Sandbox)
+                );
                 Ok(())
             }
-            SeedCommand::Synthetic(args) => core_rs::synthetic_seed::cli::execute(&pool, *args)
-                .await
-                .map_err(|error| error.to_string()),
+            SeedCommand::TestingLiveProviders => {
+                if config.deployment_environment.is_production() {
+                    return Err(
+                        "TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN: testing-live-providers is strictly forbidden in production"
+                            .to_owned(),
+                    );
+                }
+                if config.execution_plane.as_str() != "LIVE" {
+                    return Err(
+                        "testing-live-providers requires EXECUTION_PLANE=LIVE on the Live testing server core"
+                            .to_owned(),
+                    );
+                }
+                let now = chrono::Utc::now().timestamp();
+                let policy = config.runtime_policy_context(now);
+                if !policy.testing_server_active() {
+                    return Err(
+                        "TESTING_LIVE_EMULATOR_ATTESTATION_REQUIRED: testing-live-providers requires a valid signed non-production testing-server attestation"
+                            .to_owned(),
+                    );
+                }
+                let options = core_rs::seed::EmulatorProviderSeedOptions::from_env_for_plane(
+                    core_rs::seed::ProviderSeedPlane::Live,
+                );
+                let summary =
+                    core_rs::seed::seed_testing_live_providers(&pool, &options, &policy)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                println!(
+                    "{}",
+                    summary.summary_line_for(core_rs::seed::ProviderSeedPlane::Live)
+                );
+                Ok(())
+            }
+            SeedCommand::Synthetic(args) => {
+                core_rs::synthetic_seed::cli::execute_verified(&pool, *args, &config)
+                    .await
+                    .map_err(|error| error.to_string())
+            }
         }
     }
     .await;

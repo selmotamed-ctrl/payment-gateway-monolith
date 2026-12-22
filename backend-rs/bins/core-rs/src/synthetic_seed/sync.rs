@@ -9,13 +9,11 @@
 //! * `sync/fakeRailsBulkSyncClient.ts` — transactions then events, batches of 5 000, status map,
 //!   UNKNOWN truth in `inquiry_override_status`, hex-aware OTP selection.
 //!
-//! # Deviation (recorded in `DEVIATIONS.md` as a candidate)
-//!
-//! `core-rs` does not depend on an HTTP client crate and this agent cannot edit `Cargo.toml`.
-//! The Fake Rails client therefore speaks **plain HTTP/1.1 over `std::net::TcpStream`** (the
-//! deploy's local emulator is `http://127.0.0.1:8444`). An `https://` public base URL fails closed
-//! with [`SyntheticSeedError::Unsupported`] instead of silently skipping the sync. Adding
-//! `reqwest` (already a workspace dependency of `pg-egress`/the edges) removes the limitation.
+//! Fake Rails handshake/bulk-sync requests carry the explicit target execution plane
+//! (`x-pg-plane`) and support both the co-located loopback `http://` backend and the internal-CA
+//! `https://` provider vhost. HTTPS verification uses the internal CA from
+//! `FAKE_RAILS_CA_CERT_PATH` (fallback `FAKE_RAILS_CONTROL_CA_PATH`); missing/invalid material
+//! fails closed and never disables certificate verification.
 //!
 //! The object-storage passes (`sync/attachReconciliationStatements.ts` and
 //! `sync/enrichKybDocuments.ts`) live in [`crate::synthetic_seed::enrich`] and
@@ -23,8 +21,6 @@
 //! Fake Rails sync, in the TypeScript order.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Read as _, Write as _};
-use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use chrono::{NaiveDate, NaiveDateTime};
@@ -58,6 +54,8 @@ pub struct FakeRailsHealth {
     pub rails: Option<u64>,
     #[serde(default)]
     pub transaction_count: Option<u64>,
+    #[serde(default, rename = "executionPlane")]
+    pub execution_plane: Option<String>,
     #[serde(default)]
     pub at: Option<String>,
 }
@@ -381,7 +379,10 @@ fn json_text(value: Option<&Field>) -> Option<String> {
 }
 
 /// Streams the seeded attempts and step logs into Fake Rails (`fakeRailsBulkSync`).
-pub async fn fake_rails_bulk_sync(ctx: &SeederContext) -> Result<(u64, u64), SyntheticSeedError> {
+pub async fn fake_rails_bulk_sync(
+    ctx: &SeederContext,
+    plane: &str,
+) -> Result<(u64, u64), SyntheticSeedError> {
     let base = std::env::var("FAKE_RAILS_PUBLIC_BASE_URL")
         .ok()
         .filter(|v| !v.is_empty());
@@ -460,7 +461,7 @@ pub async fn fake_rails_bulk_sync(ctx: &SeederContext) -> Result<(u64, u64), Syn
             "id": id,
             "gateway_code": route.map(|value| value.gateway_code.clone()).unwrap_or_else(|| "neompay".to_string()),
             "rail_code": route.map(|value| value.rail_code.clone()).or_else(|| rail.map(|value| value.code.clone())).unwrap_or_else(|| "neompay".to_string()),
-            "env": attempt.text_or("env", "LIVE"),
+            "env": attempt.text_or("env", plane),
             "our_reference": attempt.text_or("reference", ""),
             "provider_reference": provider_reference,
             "network_reference": attempt.text("networkReference"),
@@ -519,7 +520,7 @@ pub async fn fake_rails_bulk_sync(ctx: &SeederContext) -> Result<(u64, u64), Syn
     let mut synced_transactions = 0_u64;
     for chunk in transactions.chunks(5_000) {
         let body = serde_json::json!({"transactions": chunk, "events": []});
-        let response = http_post_json(&endpoint, Some(&token), &body, 60_000).await?;
+        let response = http_post_json(&endpoint, Some(&token), plane, &body, 60_000).await?;
         if !response.ok {
             return Err(SyntheticSeedError::FakeRails(format!(
                 "Fake Rails bulk sync failed (transactions): HTTP {} {}",
@@ -532,7 +533,7 @@ pub async fn fake_rails_bulk_sync(ctx: &SeederContext) -> Result<(u64, u64), Syn
     let mut synced_events = 0_u64;
     for chunk in events.chunks(5_000) {
         let body = serde_json::json!({"transactions": [], "events": chunk});
-        let response = http_post_json(&endpoint, Some(&token), &body, 60_000).await?;
+        let response = http_post_json(&endpoint, Some(&token), plane, &body, 60_000).await?;
         if !response.ok {
             return Err(SyntheticSeedError::FakeRails(format!(
                 "Fake Rails bulk sync failed (events): HTTP {} {}",
@@ -545,119 +546,100 @@ pub async fn fake_rails_bulk_sync(ctx: &SeederContext) -> Result<(u64, u64), Syn
     Ok((synced_transactions, synced_events))
 }
 
-/// POSTs a JSON body over plain HTTP/1.1.
+/// POSTs a JSON body to Fake Rails over HTTP or internal-CA HTTPS.
 ///
-/// `https://` fails closed with [`SyntheticSeedError::Unsupported`]; see the module docs.
+/// Every request carries the explicit target execution plane (`x-pg-plane`), so the emulator
+/// writes to the matching plane namespace and never falls back to its configured default plane.
+/// HTTPS requires internal CA material (`FAKE_RAILS_CA_CERT_PATH`, fallback
+/// `FAKE_RAILS_CONTROL_CA_PATH`); missing/invalid CA material fails closed.
 pub async fn http_post_json(
     url: &str,
     token: Option<&str>,
+    plane: &str,
     body: &serde_json::Value,
     timeout_ms: u64,
 ) -> Result<HttpResponse, SyntheticSeedError> {
     let parsed = Url::parse(url)
         .map_err(|error| SyntheticSeedError::FakeRails(format!("invalid URL '{url}': {error}")))?;
-    if parsed.scheme() != "http" {
+    let scheme = parsed.scheme();
+    if !matches!(scheme, "http" | "https") {
         return Err(SyntheticSeedError::Unsupported(format!(
-            "Fake Rails over '{}' requires an HTTP client crate (the local emulator is http); \
-             add reqwest and this path becomes a drop-in",
-            parsed.scheme()
+            "Fake Rails sync only supports http:// or https:// URLs, got '{}'",
+            scheme
         )));
     }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| SyntheticSeedError::FakeRails(format!("URL '{url}' has no host")))?
-        .to_string();
-    let port = parsed.port_or_known_default().unwrap_or(80);
-    let mut path = parsed.path().to_string();
-    if path.is_empty() {
-        path.push('/');
+    let timeout = Duration::from_millis(timeout_ms.clamp(1, 120_000));
+    pg_mtls::install_crypto_provider();
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .https_only(false)
+        .connect_timeout(timeout)
+        .read_timeout(timeout)
+        .timeout(timeout)
+        .tls_backend_rustls();
+    if scheme == "https" {
+        let ca_path = std::env::var("FAKE_RAILS_CA_CERT_PATH")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                std::env::var("FAKE_RAILS_CONTROL_CA_PATH")
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+            })
+            .ok_or_else(|| {
+                SyntheticSeedError::FakeRails(
+                    "FAKE_RAILS_CA_CERT_PATH (or FAKE_RAILS_CONTROL_CA_PATH) is required for HTTPS Fake Rails sync"
+                        .to_owned(),
+                )
+            })?;
+        let ca_pem = std::fs::read_to_string(&ca_path).map_err(|error| {
+            SyntheticSeedError::FakeRails(format!(
+                "cannot read Fake Rails CA certificate '{ca_path}': {error}"
+            ))
+        })?;
+        if ca_pem.trim().is_empty() {
+            return Err(SyntheticSeedError::FakeRails(format!(
+                "Fake Rails CA certificate '{ca_path}' is empty"
+            )));
+        }
+        let roots = reqwest::Certificate::from_pem_bundle(ca_pem.as_bytes()).map_err(|error| {
+            SyntheticSeedError::FakeRails(format!(
+                "invalid Fake Rails CA certificate '{ca_path}': {error}"
+            ))
+        })?;
+        // Pin the trust store to the supplied internal CA; public roots never vouch for it.
+        builder = builder.tls_certs_only(roots);
     }
-    if let Some(query) = parsed.query() {
-        path.push('?');
-        path.push_str(query);
-    }
-    let payload = serde_json::to_vec(body).map_err(|error| {
-        SyntheticSeedError::FakeRails(format!("could not serialise the JSON body: {error}"))
+    let client = builder.build().map_err(|error| {
+        SyntheticSeedError::FakeRails(format!("cannot build Fake Rails HTTP client: {error}"))
     })?;
-    let timeout = Duration::from_millis(timeout_ms.min(120_000));
-    let address = (host.as_str(), port)
-        .to_socket_addrs()
-        .map_err(|error| SyntheticSeedError::FakeRails(format!("DNS failure for {host}: {error}")))?
-        .next()
-        .ok_or_else(|| SyntheticSeedError::FakeRails(format!("no address for {host}:{port}")))?;
-    let mut stream = TcpStream::connect_timeout(&address, timeout).map_err(|error| {
-        SyntheticSeedError::FakeRails(format!("connect {host}:{port} failed: {error}"))
-    })?;
-    stream
-        .set_read_timeout(Some(timeout))
-        .and_then(|_| stream.set_write_timeout(Some(timeout)))
-        .map_err(|error| SyntheticSeedError::FakeRails(format!("socket timeout setup: {error}")))?;
-    let mut request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
-        payload.len()
-    );
+    let mut request = client
+        .post(url)
+        .header("x-pg-plane", plane)
+        .header("content-type", "application/json")
+        .json(body);
     if let Some(token) = token {
-        request.push_str(&format!("x-fake-rails-seeder-token: {token}\r\n"));
+        request = request.header("x-fake-rails-seeder-token", token);
     }
-    request.push_str("\r\n");
-    stream
-        .write_all(request.as_bytes())
-        .and_then(|_| stream.write_all(&payload))
-        .map_err(|error| SyntheticSeedError::FakeRails(format!("write failed: {error}")))?;
-    let mut raw = Vec::new();
-    stream
-        .take(8 * 1024 * 1024)
-        .read_to_end(&mut raw)
-        .map_err(|error| SyntheticSeedError::FakeRails(format!("read failed: {error}")))?;
-    let split = raw
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .ok_or_else(|| SyntheticSeedError::FakeRails("malformed HTTP response".to_string()))?;
-    let head = String::from_utf8_lossy(&raw[..split]).to_string();
-    let mut body = raw.get(split + 4..).unwrap_or_default().to_vec();
-    let status = head
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|value| value.parse::<u16>().ok())
-        .unwrap_or(0);
-    let chunked = head.lines().any(|line| {
-        line.to_ascii_lowercase()
-            .contains("transfer-encoding: chunked")
-    });
-    if chunked {
-        body = decode_chunked(&body)?;
+    let response = request.send().await.map_err(|error| {
+        SyntheticSeedError::FakeRails(format!("Fake Rails request to '{url}' failed: {error}"))
+    })?;
+    let status = response.status().as_u16();
+    let bytes = response.bytes().await.map_err(|error| {
+        SyntheticSeedError::FakeRails(format!("reading Fake Rails response failed: {error}"))
+    })?;
+    if bytes.len() > 8 * 1024 * 1024 {
+        return Err(SyntheticSeedError::FakeRails(format!(
+            "Fake Rails response exceeded 8 MiB ({})",
+            bytes.len()
+        )));
     }
     Ok(HttpResponse {
         status,
         ok: (200..300).contains(&status),
-        body,
+        body: bytes.to_vec(),
     })
-}
-
-fn decode_chunked(mut body: &[u8]) -> Result<Vec<u8>, SyntheticSeedError> {
-    let mut out = Vec::new();
-    loop {
-        let Some(end) = body.windows(2).position(|window| window == b"\r\n") else {
-            return Err(SyntheticSeedError::FakeRails(
-                "malformed chunked response".to_string(),
-            ));
-        };
-        let size_text = String::from_utf8_lossy(&body[..end]);
-        let size = usize::from_str_radix(size_text.trim().split(';').next().unwrap_or("0"), 16)
-            .map_err(|_| SyntheticSeedError::FakeRails("invalid chunk size".to_string()))?;
-        if size == 0 {
-            return Ok(out);
-        }
-        let start = end + 2;
-        let Some(chunk) = body.get(start..start + size) else {
-            return Err(SyntheticSeedError::FakeRails(
-                "truncated chunked response".to_string(),
-            ));
-        };
-        out.extend_from_slice(chunk);
-        body = body.get(start + size + 2..).unwrap_or_default();
-    }
 }
 
 /// Truncates a timestamp for a `timestamp(3)` comparison in tests.
@@ -686,17 +668,65 @@ mod tests {
         assert_eq!(otp_for(two), OTP_CODES[0x22 % OTP_CODES.len()]);
     }
 
-    #[test]
-    fn chunked_decoder_handles_split_bodies() {
-        let body = b"4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n";
-        assert_eq!(decode_chunked(body).expect("decoded"), b"Wikipedia");
+    #[tokio::test]
+    async fn https_without_internal_ca_fails_closed() {
+        std::env::remove_var("FAKE_RAILS_CA_CERT_PATH");
+        std::env::remove_var("FAKE_RAILS_CONTROL_CA_PATH");
+        let error = http_post_json(
+            "https://127.0.0.1:1/x",
+            None,
+            "LIVE",
+            &serde_json::json!({}),
+            100,
+        )
+        .await
+        .expect_err("https without CA must fail closed");
+        match error {
+            SyntheticSeedError::FakeRails(message) => {
+                assert!(message.contains("FAKE_RAILS_CA_CERT_PATH"), "{message}");
+            }
+            other => panic!("unexpected error: {other}"),
+        }
     }
 
     #[tokio::test]
-    async fn https_fails_closed() {
-        let error = http_post_json("https://127.0.0.1/x", None, &serde_json::json!({}), 100)
+    async fn http_sends_explicit_plane_and_token_headers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
-            .expect_err("https must be refused");
-        assert!(matches!(error, SyntheticSeedError::Unsupported(_)));
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut buf = vec![0_u8; 8192];
+            let n = socket.read(&mut buf).await.expect("read");
+            let request = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            assert!(request.contains("x-pg-plane: live"), "{request}");
+            assert!(
+                request.contains("x-fake-rails-seeder-token: test-token"),
+                "{request}"
+            );
+            let body = r#"{"ok":true,"executionPlane":"LIVE"}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).await.expect("write");
+        });
+        let response = http_post_json(
+            &format!("http://{addr}/portal-api/internal/seeder-handshake"),
+            Some("test-token"),
+            "LIVE",
+            &serde_json::json!({"check": "test"}),
+            5_000,
+        )
+        .await
+        .expect("request succeeds");
+        assert_eq!(response.status, 200);
+        assert!(response.ok);
+        let health: FakeRailsHealth = serde_json::from_slice(&response.body).expect("json");
+        assert_eq!(health.execution_plane.as_deref(), Some("LIVE"));
+        server.await.expect("server");
     }
 }

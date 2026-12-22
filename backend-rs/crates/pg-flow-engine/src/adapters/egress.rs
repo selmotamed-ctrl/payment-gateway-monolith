@@ -230,6 +230,8 @@ struct LoadedCall {
     token_key: TokenKey,
     timeout_ms: u64,
     policy: Option<crate::policy::OutboundPolicyOptions>,
+    /// Explicit Fake Rails plane header for emulated providers (token endpoint and API calls).
+    emulated_plane: Option<String>,
 }
 
 /// Resolves the pinned gateway/credential configuration and runs one attempt's calls.
@@ -330,6 +332,7 @@ impl PgEgressAdapter {
             attempt_id: attempt.id.clone(),
             policy: loaded.policy,
             policy_context_provider: self.config.policy_context_provider.clone(),
+            emulated_plane: loaded.emulated_plane,
         })
     }
 
@@ -375,6 +378,11 @@ impl PgEgressAdapter {
             &row,
             policy.as_ref(),
         )?;
+        let emulated_plane = emulated_provider_plane(
+            row.gateway_provider_source.as_deref(),
+            row.gateway_provider_environment.as_deref(),
+            attempt.env.as_str(),
+        );
         let credential_map = Arc::new(credentials_as_map(&credentials));
         self.credentials
             .cache
@@ -394,6 +402,7 @@ impl PgEgressAdapter {
                 .and_then(|value| u64::try_from(value).ok())
                 .unwrap_or(15_000),
             policy,
+            emulated_plane,
         })
     }
 
@@ -785,6 +794,7 @@ pub struct BoundEgress {
     policy: Option<crate::policy::OutboundPolicyOptions>,
     policy_context_provider:
         Option<Arc<dyn Fn() -> pg_provider_policy::PolicyContext + Send + Sync>>,
+    emulated_plane: Option<String>,
 }
 
 impl BoundEgress {
@@ -810,6 +820,7 @@ impl BoundEgress {
             attempt_id: attempt_id.into(),
             policy: None,
             policy_context_provider: None,
+            emulated_plane: None,
         }
     }
 }
@@ -868,7 +879,10 @@ impl EgressPort for BoundEgress {
         if let Some(body) = request.body {
             gateway = gateway.with_body(map_body(body, &request.headers)?);
         }
-        let context = CallContext::new(&self.auth, &self.credentials, self.token_key.clone());
+        let mut context = CallContext::new(&self.auth, &self.credentials, self.token_key.clone());
+        if let Some(plane) = &self.emulated_plane {
+            context = context.with_header("x-pg-plane", plane.clone());
+        }
         match self.client.request(&context, gateway).await {
             Ok(response) => Ok(map_response(response)),
             Err(GatewayError::Http {
@@ -1043,6 +1057,33 @@ struct VersionRow {
     timeout_ms: Option<i32>,
 }
 
+/// `true` when a request to an emulated Fake Rails provider must carry the target plane header.
+///
+/// Fake Rails serves both execution-plane namespaces from one process; official providers never
+/// receive this internal header.
+fn emulated_provider_plane(
+    source: Option<&str>,
+    provider_environment: Option<&str>,
+    attempt_environment: &str,
+) -> Option<String> {
+    let source = source
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(pg_provider_policy::ProviderSource::parse)?;
+    let environment = provider_environment
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(pg_provider_policy::ProviderEnvironment::parse)?;
+    matches!(
+        (source, environment),
+        (
+            pg_provider_policy::ProviderSource::EmulatedFakeRails,
+            pg_provider_policy::ProviderEnvironment::Emulator
+        )
+    )
+    .then(|| attempt_environment.to_owned())
+}
+
 /// Converts the engine's `Environment` to the string `gateway_auth.env` stores.
 #[must_use]
 pub fn environment_str(environment: Environment) -> &'static str {
@@ -1064,6 +1105,32 @@ pub fn method_sends_body(method: HttpMethod) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emulated_provider_plane_selects_only_emulated_classifications() {
+        assert_eq!(
+            emulated_provider_plane(Some("EMULATED_FAKE_RAILS"), Some("EMULATOR"), "LIVE")
+                .as_deref(),
+            Some("LIVE")
+        );
+        assert_eq!(
+            emulated_provider_plane(Some("EMULATED_FAKE_RAILS"), Some("EMULATOR"), "SANDBOX")
+                .as_deref(),
+            Some("SANDBOX")
+        );
+        assert!(
+            emulated_provider_plane(Some("OFFICIAL_PROVIDER"), Some("PRODUCTION"), "LIVE")
+                .is_none()
+        );
+        assert!(
+            emulated_provider_plane(Some("OFFICIAL_PROVIDER"), Some("SANDBOX"), "SANDBOX")
+                .is_none()
+        );
+        assert!(emulated_provider_plane(None, None, "LIVE").is_none());
+        assert!(
+            emulated_provider_plane(Some("EMULATED_FAKE_RAILS"), Some("SANDBOX"), "LIVE").is_none()
+        );
+    }
 
     #[test]
     fn multipart_body_drops_the_explicit_content_type() {

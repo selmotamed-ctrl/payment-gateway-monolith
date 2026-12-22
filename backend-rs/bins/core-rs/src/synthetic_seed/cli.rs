@@ -357,7 +357,35 @@ impl SyntheticArgs {
 pub async fn execute(pool: &PgPool, args: SyntheticArgs) -> Result<(), SyntheticSeedError> {
     let started = std::time::Instant::now();
     let options = args.resolve()?;
-    if args.dry_run {
+    execute_with_options(pool, args.dry_run, options, started).await
+}
+
+/// Runs the synthetic seeder with the verified runtime configuration from [`CoreConfig`].
+///
+/// The signed testing-server attestation is re-verified on every call (signature, keyring,
+/// deployment binding, expiry) and the policy context is derived from the process execution
+/// plane/deployment environment. Raw `TESTING_SERVER=true` in an unverified environment cannot
+/// unlock Live emulated seeding.
+pub async fn execute_verified(
+    pool: &PgPool,
+    args: SyntheticArgs,
+    config: &crate::config::CoreConfig,
+) -> Result<(), SyntheticSeedError> {
+    let started = std::time::Instant::now();
+    let mut options = args.resolve()?;
+    let now = chrono::Utc::now().timestamp();
+    let policy = config.runtime_policy_context(now);
+    options.safety.apply_verified_policy(&policy);
+    execute_with_options(pool, args.dry_run, options, started).await
+}
+
+async fn execute_with_options(
+    pool: &PgPool,
+    dry_run: bool,
+    options: SyntheticSeedOptions,
+    started: std::time::Instant,
+) -> Result<(), SyntheticSeedError> {
+    if dry_run {
         let plan = runner::dry_run(pool, &options).await?;
         print_plan(&plan);
         return Ok(());

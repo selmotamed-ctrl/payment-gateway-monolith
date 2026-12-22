@@ -244,6 +244,16 @@ impl Default for SafetyConfig {
 }
 
 impl SafetyConfig {
+    /// Replaces the environment-declared safety fields with the verified `CoreConfig` policy
+    /// context (signed testing-server attestation re-checked at run time, deployment environment
+    /// and execution plane). Used by the real CLI; tests may keep explicit safety fixtures.
+    pub fn apply_verified_policy(&mut self, policy: &pg_provider_policy::PolicyContext) {
+        self.deployment_environment = policy.deployment_environment;
+        self.execution_plane = policy.execution_plane;
+        self.testing_server = policy.testing_server_active();
+        self.node_env_production = policy.deployment_environment.is_production();
+    }
+
     /// Reads the environment variables with the shared testing-server policy semantics.
     #[must_use]
     pub fn from_env() -> Self {
@@ -558,5 +568,26 @@ mod tests {
     #[test]
     fn volume_summary_has_every_volume_field() {
         assert_eq!(volume_summary(&PROFILES.compact).len(), 18);
+    }
+
+    #[test]
+    fn verified_policy_context_overrides_raw_safety_environment_flags() {
+        let mut safety = SafetyConfig::from_lookup(|key| match key {
+            "TESTING_SERVER" => Some("true".to_string()),
+            "DEPLOYMENT_ENV" => Some("development".to_string()),
+            "EXECUTION_PLANE" => Some("LIVE".to_string()),
+            _ => None,
+        });
+        assert!(safety.testing_server);
+        let unverified = pg_provider_policy::PolicyContext::new(
+            pg_provider_policy::DeploymentEnvironment::Development,
+            pg_provider_policy::ExecutionPlane::Live,
+        );
+        safety.apply_verified_policy(&unverified);
+        assert!(!safety.testing_server);
+        let attested = unverified.with_testing_server(true);
+        safety.apply_verified_policy(&attested);
+        assert!(safety.testing_server);
+        assert!(!safety.node_env_production);
     }
 }

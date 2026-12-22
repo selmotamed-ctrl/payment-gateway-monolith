@@ -40,9 +40,10 @@ pub use fake_rails::{
     FakeRailsSeedSummary,
 };
 pub use sandbox_providers::{
-    fixture_catalog, seed_sandbox_providers, EmulatorCredentialProvisioner,
-    FakeRailsControlProvisioner, IssuedEmulatorCredential, SandboxProviderSeedOptions,
-    SandboxProviderSeedSummary,
+    fixture_catalog, seed_sandbox_providers, seed_testing_live_providers,
+    EmulatorCredentialProvisioner, EmulatorProviderSeedOptions, EmulatorProviderSeedSummary,
+    FakeRailsControlProvisioner, IssuedEmulatorCredential, ProviderSeedPlane,
+    SandboxProviderSeedOptions, SandboxProviderSeedSummary,
 };
 
 /// A seed failure. Every variant is safe to log: no secret or ciphertext is formatted.

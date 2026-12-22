@@ -137,6 +137,13 @@ async fn cleanup(pool: &PgPool, prefix: &str) -> Result<(), sqlx::Error> {
 }
 
 pub(crate) async fn ensure_fixture(pool: &PgPool) -> Result<(), sqlx::Error> {
+    // The synthetic fixture exercises an attested testing-server Live plane: converge the
+    // owner-maintained testing policy flag before inserting the emulated baseline gateway.
+    sqlx::query(
+        "UPDATE system_execution_plane SET allow_fake_rails = true WHERE id = 1 AND plane = 'LIVE'",
+    )
+    .execute(pool)
+    .await?;
     sqlx::query(
         r#"INSERT INTO users
              (id, created_at, updated_at, merchant_id, email, phone, password_hash, role,
@@ -154,11 +161,13 @@ pub(crate) async fn ensure_fixture(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"INSERT INTO gateways
              (id, created_at, updated_at, code, name, operator, country, aliases, kind, status,
-              verification_state, risk_class, metadata)
+              verification_state, risk_class, metadata, provider_family, provider_source,
+              provider_environment, provenance, contract_version)
            VALUES ($1, now(), now(), 'synthseedfixture', 'Synthetic Seeder Fixture', 'Synthetic',
                    'LY', '[]'::jsonb, 'DIRECT'::"GatewayKind", 'LIVE'::"GatewayStatus",
                    'VERIFIED'::"GatewayVerificationState", 'NORMAL'::"GatewayRiskClass",
-                   '{}'::jsonb)
+                   '{}'::jsonb, 'synthseedfixture', 'EMULATED_FAKE_RAILS'::"ProviderSource",
+                   'EMULATOR'::"ProviderEnvironment", 'EMULATOR_FIXTURE', 'v1')
            ON CONFLICT (code) DO NOTHING"#,
     )
     .bind(FIXTURE_GATEWAY)

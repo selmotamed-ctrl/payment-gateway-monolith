@@ -2221,9 +2221,10 @@ fn handle_authenticated_sync(
             hosted_action(state, request, actor, id, plane)
         }
         ["internal", "seeder-handshake"] if request.method == "POST" => {
-            let count = state
-                .db
-                .count("SELECT COUNT(*) FROM fake_transactions", vec![])?;
+            let count = state.db.count(
+                "SELECT COUNT(*) FROM fake_transactions WHERE execution_plane = ?",
+                vec![crate::db::text(plane)],
+            )?;
             let check = request
                 .json_body()
                 .get("check")

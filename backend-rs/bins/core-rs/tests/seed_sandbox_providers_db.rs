@@ -12,13 +12,13 @@
 //! Set `REQUIRE_DB_TESTS=1` to fail (instead of skip) when PostgreSQL is unreachable.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use core_rs::routes::fake_rails_control::ControlEndpoint;
 use core_rs::seed::{
     fixture_catalog, seed_base, seed_platform_credential_sets, seed_sandbox_providers,
-    SandboxProviderSeedOptions, SeedOptions,
+    seed_testing_live_providers, SandboxProviderSeedOptions, SeedOptions,
 };
 use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
@@ -133,6 +133,8 @@ struct StubFakeRails {
     base_url: String,
     issued: Arc<AtomicUsize>,
     checked: Arc<AtomicUsize>,
+    issued_planes: Arc<Mutex<Vec<String>>>,
+    checked_planes: Arc<Mutex<Vec<String>>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -191,8 +193,12 @@ impl StubFakeRails {
         let port = listener.local_addr().expect("stub addr").port();
         let issued = Arc::new(AtomicUsize::new(0));
         let checked = Arc::new(AtomicUsize::new(0));
+        let issued_planes = Arc::new(Mutex::new(Vec::<String>::new()));
+        let checked_planes = Arc::new(Mutex::new(Vec::<String>::new()));
         let issued_task = issued.clone();
         let checked_task = checked.clone();
+        let issued_planes_task = issued_planes.clone();
+        let checked_planes_task = checked_planes.clone();
         let public_key = test_rsa_public_key_pem();
         let (client_certificate, client_private_key) = test_client_identity();
         let task = tokio::spawn(async move {
@@ -202,6 +208,8 @@ impl StubFakeRails {
                 };
                 let issued = issued_task.clone();
                 let checked = checked_task.clone();
+                let issued_planes = issued_planes_task.clone();
+                let checked_planes = checked_planes_task.clone();
                 let public_key = public_key.clone();
                 let client_certificate = client_certificate.clone();
                 let client_private_key = client_private_key.clone();
@@ -250,10 +258,35 @@ impl StubFakeRails {
                     let mut parts = line.split_whitespace();
                     let method = parts.next().unwrap_or_default();
                     let path = parts.next().unwrap_or_default();
+                    let body_bytes = buffer
+                        .get(index + 4..index + 4 + content_length)
+                        .unwrap_or_default();
+                    let quoted_plane = |header_name: &str| {
+                        head.lines().find_map(|line| {
+                            line.split_once(':').and_then(|(name, value)| {
+                                name.trim()
+                                    .eq_ignore_ascii_case(header_name)
+                                    .then(|| value.trim().trim_matches('"').to_owned())
+                            })
+                        })
+                    };
                     let (status, body) = if method == "POST"
                         && path.starts_with("/control/v1/providers/")
                         && path.ends_with("/credentials")
                     {
+                        let header_plane = quoted_plane("x-pg-plane");
+                        if let Ok(parsed) = serde_json::from_slice::<Value>(body_bytes) {
+                            if let Some(plane) = parsed
+                                .get("executionPlane")
+                                .or_else(|| parsed.get("plane"))
+                                .and_then(Value::as_str)
+                            {
+                                issued_planes.lock().expect("lock").push(format!(
+                                    "{plane}|{}",
+                                    header_plane.as_deref().unwrap_or("")
+                                ));
+                            }
+                        }
                         let provider = path
                             .trim_start_matches("/control/v1/providers/")
                             .trim_end_matches("/credentials")
@@ -297,18 +330,33 @@ impl StubFakeRails {
                         && (path.ends_with("/v1/oauth/token")
                             || path.ends_with("/v1/api/v1/auth/token"))
                     {
-                        (
-                            200,
-                            json!({
-                                "access_token": "stub-access-token",
-                                "token_type": "Bearer",
-                                "expires_in": 3600
-                            }),
-                        )
+                        // Mirror real Fake Rails: the token endpoint resolves the credential in
+                        // the plane named by `x-pg-plane` and refuses a credential from another
+                        // plane. A token request that drops the caller's plane header must fail.
+                        match quoted_plane("x-pg-plane").as_deref() {
+                            Some("LIVE" | "SANDBOX") => (
+                                200,
+                                json!({
+                                    "access_token": "stub-access-token",
+                                    "token_type": "Bearer",
+                                    "expires_in": 3600
+                                }),
+                            ),
+                            _ => (
+                                403,
+                                json!({
+                                    "code": "FORBIDDEN_CREDENTIAL",
+                                    "message": "The provider credential is not valid for this execution plane"
+                                }),
+                            ),
+                        }
                     } else if method == "GET"
                         && path.starts_with("/providers/")
                         && path.ends_with("/v1/credential/check")
                     {
+                        if let Some(plane) = quoted_plane("x-pg-plane") {
+                            checked_planes.lock().expect("lock").push(plane);
+                        }
                         let n = checked.fetch_add(1, Ordering::SeqCst) + 1;
                         (
                             200,
@@ -336,6 +384,8 @@ impl StubFakeRails {
             base_url: format!("http://127.0.0.1:{port}"),
             issued,
             checked,
+            issued_planes,
+            checked_planes,
             task,
         }
     }
@@ -352,7 +402,7 @@ fn options_for(db_name: &str, stub: &StubFakeRails) -> SandboxProviderSeedOption
         public_base_url: stub.base_url.clone(),
         browser_base_url: Some(stub.base_url.clone()),
         allowed_hosts: vec!["127.0.0.1".to_owned()],
-        sandbox_db_name: Some(db_name.to_owned()),
+        target_db_name: Some(db_name.to_owned()),
         control: Some(ControlEndpoint::at(
             &stub.base_url,
             Some("stub-control-token".to_owned()),
@@ -904,4 +954,214 @@ async fn sandbox_providers_seed_all_twenty_families_idempotently_and_safely() {
     .await;
     drop_temp_database(collision_db, &base_url).await;
     result_collision.expect("scenario C collision/credential safety");
+}
+
+#[tokio::test]
+async fn testing_live_providers_seed_all_twenty_families_in_live_plane_with_guards() {
+    let base_url = database_url();
+    if !reachable(&base_url).await {
+        if require_db_tests() {
+            panic!("REQUIRE_DB_TESTS=1 but PostgreSQL is unreachable at {base_url}");
+        }
+        return;
+    }
+    std::env::set_var("KMS_MASTER_KEY", base64_master_key());
+    let stub = StubFakeRails::start().await;
+    let db = create_temp_database(&base_url)
+        .await
+        .expect("fresh migrated database for testing-Live provider seed");
+    let pool = db.pool.clone();
+    let result: Result<(), String> = async {
+        stamp_plane(&pool, "LIVE", true).await?;
+        seed_base(&pool, &SeedOptions::default())
+            .await
+            .map_err(|error| format!("Live base seed: {error}"))?;
+        let options = options_for(&db.name, &stub);
+        let live_policy = |attested: bool| pg_provider_policy::PolicyContext {
+            deployment_environment: pg_provider_policy::DeploymentEnvironment::Development,
+            testing_server_attested: attested,
+            allow_official_sandbox_on_live: false,
+            execution_plane: pg_provider_policy::ExecutionPlane::Live,
+        };
+        // Guards: no attestation, production policy, expected DB-name mismatch, allow_fake_rails=false.
+        let refused = seed_testing_live_providers(&pool, &options, &live_policy(false)).await;
+        assert!(refused.is_err(), "unattested Live seed must be refused");
+        let production = pg_provider_policy::PolicyContext {
+            deployment_environment: pg_provider_policy::DeploymentEnvironment::Production,
+            testing_server_attested: true,
+            allow_official_sandbox_on_live: false,
+            execution_plane: pg_provider_policy::ExecutionPlane::Live,
+        };
+        assert!(
+            seed_testing_live_providers(&pool, &options, &production)
+                .await
+                .is_err(),
+            "production Live seed must be refused"
+        );
+        let mut wrong_name = options.clone();
+        wrong_name.target_db_name = Some("wrong_database".to_owned());
+        assert!(
+            seed_testing_live_providers(&pool, &wrong_name, &live_policy(true))
+                .await
+                .is_err(),
+            "database name mismatch must be refused"
+        );
+        stamp_plane(&pool, "LIVE", false).await?;
+        assert!(
+            seed_testing_live_providers(&pool, &options, &live_policy(true))
+                .await
+                .is_err(),
+            "allow_fake_rails=false must be refused"
+        );
+        let mut safety = core_rs::synthetic_seed::config::SafetyConfig {
+            testing_server: true,
+            fake_rails_enabled: true,
+            fake_rails_public_base_url: Some(stub.base_url.clone()),
+            node_env_production: false,
+            deployment_environment: pg_provider_policy::DeploymentEnvironment::Development,
+            execution_plane: pg_provider_policy::ExecutionPlane::Live,
+            fake_rails_allowed_hosts: vec!["127.0.0.1".to_owned()],
+            fake_rails_seeder_token: Some("test-token".to_owned()),
+            live_handshake: false,
+        };
+        let flag_error = core_rs::synthetic_seed::safety::assert_database_plane(&pool, &safety)
+            .await
+            .expect_err("synthetic seed must refuse allow_fake_rails=false on Live");
+        assert!(
+            flag_error
+                .to_string()
+                .contains("SEEDER_BLOCKED_DATABASE_PLANE_FLAGS"),
+            "{flag_error}"
+        );
+        safety.execution_plane = pg_provider_policy::ExecutionPlane::Sandbox;
+        let plane_error = core_rs::synthetic_seed::safety::assert_database_plane(&pool, &safety)
+            .await
+            .expect_err("synthetic seed must refuse a process/database plane mismatch");
+        assert!(
+            plane_error
+                .to_string()
+                .contains("SEEDER_BLOCKED_DATABASE_PLANE:"),
+            "{plane_error}"
+        );
+        safety.execution_plane = pg_provider_policy::ExecutionPlane::Live;
+        stamp_plane(&pool, "LIVE", true).await?;
+        let gateways_before: i64 = sqlx::query_scalar("SELECT count(*) FROM gateways")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(gateways_before, 0, "failed guards must not write gateways");
+
+        let first = seed_testing_live_providers(&pool, &options, &live_policy(true))
+            .await
+            .map_err(|error| format!("testing-Live provider seed: {error}"))?;
+        assert_eq!(first.providers, 20, "{first:?}");
+        assert_eq!(first.created, 20, "{first:?}");
+        assert_eq!(first.gateways, 20);
+        assert_eq!(first.rails, 20);
+        assert_eq!(first.routes, 20);
+        assert_eq!(first.versions, 20);
+        assert_eq!(first.credentials_created, 20);
+        assert_eq!(first.credential_checks, 20);
+        assert!(first.collisions.is_empty(), "{:?}", first.collisions);
+        assert_eq!(stub.issued.load(Ordering::SeqCst), 20);
+        {
+            let planes = stub.issued_planes.lock().expect("issued planes");
+            assert_eq!(planes.len(), 20);
+            assert!(
+                planes.iter().all(|plane| plane == "LIVE|LIVE"),
+                "{planes:?}"
+            );
+            let checked = stub.checked_planes.lock().expect("checked planes");
+            assert!(!checked.is_empty());
+            assert!(checked.iter().all(|plane| plane == "LIVE"), "{checked:?}");
+        }
+        let families: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT code, provider_source::text, provider_environment::text FROM gateways ORDER BY code",
+        )
+        .fetch_all(&pool)
+        .await
+        .map_err(|error| format!("gateways: {error}"))?;
+        assert_eq!(families.len(), 20);
+        assert!(families
+            .iter()
+            .all(|(_, source, env)| source == "EMULATED_FAKE_RAILS" && env == "EMULATOR"));
+        let non_live_envs: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM gateway_environments WHERE env <> 'LIVE'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(non_live_envs, 0);
+        let non_live_credentials: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM credential_sets WHERE env <> 'LIVE' OR status <> 'VERIFIED'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(non_live_credentials, 0);
+        let non_live_channels: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM confirmation_channels WHERE execution_plane <> 'LIVE'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(non_live_channels, 0);
+        let routes_mismatch: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM rail_routes WHERE provider_source <> 'EMULATED_FAKE_RAILS' OR provider_environment <> 'EMULATOR'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(routes_mismatch, 0);
+        let audit_rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT action, entity_type, entity_id FROM audit_log WHERE action = 'TESTING_LIVE_EMULATOR_PROVIDERS_PROVISIONED'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(audit_rows.len(), 1, "{audit_rows:?}");
+        assert_eq!(
+            (audit_rows[0].1.as_str(), audit_rows[0].2.as_str()),
+            ("TESTING_LIVE_EMULATOR_PROVIDERS", "LIVE")
+        );
+
+        // Synthetic seeder references load the emulated Live baseline and pass its pre-flight.
+        let refs = core_rs::synthetic_seed::context::load_references(&pool)
+            .await
+            .map_err(|error| format!("load references: {error}"))?;
+        assert_eq!(refs.gateways.len(), 20);
+        assert_eq!(refs.routes.len(), 20);
+        assert_eq!(refs.credentials.len(), 20);
+        core_rs::synthetic_seed::context::require_synthetic_baseline(&refs, "LIVE")
+            .map_err(|error| format!("baseline: {error}"))?;
+        let safety = core_rs::synthetic_seed::config::SafetyConfig {
+            testing_server: true,
+            fake_rails_enabled: true,
+            fake_rails_public_base_url: Some(stub.base_url.clone()),
+            node_env_production: false,
+            deployment_environment: pg_provider_policy::DeploymentEnvironment::Test,
+            execution_plane: pg_provider_policy::ExecutionPlane::Live,
+            fake_rails_allowed_hosts: vec!["127.0.0.1".to_owned()],
+            fake_rails_seeder_token: Some("test-token".to_owned()),
+            live_handshake: false,
+        };
+        core_rs::synthetic_seed::safety::assert_database_plane(&pool, &safety)
+            .await
+            .map_err(|error| format!("safety plane: {error}"))?;
+        core_rs::synthetic_seed::safety::assert_gateway_hosts(&pool, &safety)
+            .await
+            .map_err(|error| format!("safety hosts: {error}"))?;
+
+        let second = seed_testing_live_providers(&pool, &options, &live_policy(true))
+            .await
+            .map_err(|error| format!("second testing-Live provider seed: {error}"))?;
+        assert_eq!(second.unchanged, 20, "{second:?}");
+        assert_eq!(second.credentials_created, 0);
+        assert_eq!(second.credentials_unchanged, 20);
+        assert_eq!(second.credentials_updated, 0);
+        assert_eq!(stub.issued.load(Ordering::SeqCst), 20);
+        Ok(())
+    }
+    .await;
+    drop_temp_database(db, &base_url).await;
+    result.expect("testing-Live provider seed scenario");
 }

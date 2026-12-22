@@ -345,10 +345,17 @@ fn rustflags_with_fast_linker(profile: RustBuildProfile) -> Option<String> {
 /// named profile anyway). Explicit operator settings always win.
 fn adaptive_cargo_env(profile: RustBuildProfile) -> Vec<(&'static str, String)> {
     const GIB_KB: u64 = 1024 * 1024;
+    const HALF_GIB_KB: u64 = 1536 * 1024;
     let mem_kb = available_memory_kb().unwrap_or(4 * GIB_KB);
     let cpus = std::thread::available_parallelism().map_or(2, |value| value.get());
+    let degrade_lto = !profile.is_fast_deploy()
+        && (profile == RustBuildProfile::FastRelease || mem_kb < 16 * GIB_KB);
     let per_job_kb = if profile.is_fast_deploy() {
         GIB_KB
+    } else if mem_kb < 4 * GIB_KB {
+        2 * GIB_KB
+    } else if degrade_lto {
+        HALF_GIB_KB
     } else {
         2 * GIB_KB
     };
@@ -365,7 +372,7 @@ fn adaptive_cargo_env(profile: RustBuildProfile) -> Vec<(&'static str, String)> 
                 env.push(("CARGO_INCREMENTAL", value.to_owned()));
             }
         }
-    } else if profile == RustBuildProfile::FastRelease || mem_kb < 12 * GIB_KB {
+    } else if degrade_lto {
         if std::env::var_os("CARGO_PROFILE_RELEASE_LTO").is_none() {
             env.push(("CARGO_PROFILE_RELEASE_LTO", "thin".to_owned()));
         }

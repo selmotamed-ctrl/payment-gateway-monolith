@@ -13,6 +13,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::fs;
+use tracing::{info, warn};
 
 use crate::artifacts::ArtifactRepository;
 use crate::command_runner::{BoxFuture, CommandResult, CommandRunner, RunOptions};
@@ -605,8 +606,12 @@ impl RestoreDrillRunner {
         };
         let command = build_psql_command(config, query, database, &endpoint, &user);
         let mut env = command.env.clone();
-        env.retain(|(key, _)| key != "PGSSLMODE");
+        env.retain(|(key, _)| key != "PGSSLMODE" && key != "PGCONNECT_TIMEOUT");
         env.push(("PGSSLMODE".to_owned(), "disable".to_owned()));
+        // Keep a dead scratch listener from blocking each probe for the generic 15 s connect
+        // timeout. Local PostgreSQL accepts in milliseconds; the old 40 x 15 s path held a
+        // failed pre-deploy drill open for ten minutes before reporting the outage.
+        env.push(("PGCONNECT_TIMEOUT".to_owned(), "5".to_owned()));
         // The shard parity query is complex enough for PostgreSQL to JIT it. The scratch
         // cluster/daemon account cannot materialize LLVM symbols (`Permission denied`); JIT
         // has no effect on the result, so disable it for every drill query.
@@ -641,13 +646,13 @@ impl RestoreDrillRunner {
             .await
         {
             Ok(text) => {
-                let tail: Vec<&str> = text.trim().lines().rev().take(6).collect();
+                let tail: Vec<&str> = text.trim().lines().rev().take(12).collect();
                 let joined = tail.into_iter().rev().collect::<Vec<_>>().join(" | ");
                 let redacted = redact_text(&joined, &self.deps.config.secret_values());
                 redacted
                     .chars()
                     .rev()
-                    .take(600)
+                    .take(1600)
                     .collect::<String>()
                     .chars()
                     .rev()
@@ -655,6 +660,19 @@ impl RestoreDrillRunner {
             }
             Err(_) => String::new(),
         }
+    }
+
+    fn describe_psql_result(&self, result: &CommandResult) -> String {
+        let stderr = result.stderr.trim();
+        let stdout = result.stdout.trim();
+        let detail = if !stderr.is_empty() {
+            format!("exit={} stderr={stderr}", result.code)
+        } else if !stdout.is_empty() {
+            format!("exit={} stdout={stdout}", result.code)
+        } else {
+            format!("exit={} (no stdout/stderr)", result.code)
+        };
+        self.safe_error(&detail).chars().take(500).collect()
     }
 
     async fn ensure_cluster(
@@ -857,10 +875,12 @@ impl RestoreDrillRunner {
         audit_port: u16,
         target_time: DateTime<Utc>,
     ) -> Result<(), String> {
+        const MAX_CONSECUTIVE_PSQL_FAILURES: u32 = 5;
         let timeout_ms = self.deps.config.recovery_timeout_ms;
         let interval_ms = 250_u64;
         let mut waited = 0_u64;
         let mut failures = 0_u32;
+        let mut last_detail: Option<String> = None;
         while waited <= timeout_ms {
             let result = self
                 .psql(
@@ -872,14 +892,44 @@ impl RestoreDrillRunner {
                     audit_port,
                 )
                 .await;
-            if result.code == 0 && result.stdout.trim().to_ascii_lowercase().starts_with('f') {
+            let normalized = result.stdout.trim().to_ascii_lowercase();
+            if result.code == 0 && normalized.starts_with('f') {
+                info!(
+                    label,
+                    target,
+                    scratch = %scratch.display(),
+                    waited_ms = waited,
+                    "scratch cluster finished recovery and was promoted"
+                );
                 return Ok(());
             }
-            failures = if result.code == 0 { 0 } else { failures + 1 };
-            if failures >= 40 {
+            let detail = self.describe_psql_result(&result);
+            if result.code != 0 {
+                failures += 1;
+                if failures == 1 || failures % 5 == 0 || failures >= MAX_CONSECUTIVE_PSQL_FAILURES {
+                    warn!(
+                        label,
+                        target,
+                        scratch = %scratch.display(),
+                        failures,
+                        waited_ms = waited,
+                        detail = %detail,
+                        "scratch cluster psql probe failed while waiting for promotion"
+                    );
+                }
+                last_detail = Some(detail);
+            } else {
+                failures = 0;
+                last_detail = Some(format!(
+                    "still in recovery (exit=0 stdout={})",
+                    result.stdout.trim()
+                ));
+            }
+            if failures >= MAX_CONSECUTIVE_PSQL_FAILURES {
                 let tail = self.log_tail(scratch).await;
                 return Err(format!(
-                    "{label} scratch cluster stopped answering during recovery{}",
+                    "{label} scratch cluster stopped answering during recovery after {failures} consecutive psql failures (waited {waited}ms); last probe: {}{}",
+                    last_detail.as_deref().unwrap_or("no probe result"),
                     if tail.is_empty() {
                         String::new()
                     } else {
@@ -892,9 +942,10 @@ impl RestoreDrillRunner {
         }
         let tail = self.log_tail(scratch).await;
         Err(format!(
-            "{label} recovery did not finish within {}s (target {}){}",
+            "{label} recovery did not finish within {}s (target {}); last probe: {}{}",
             timeout_ms / 1000,
             target_time.to_rfc3339_opts(SecondsFormat::Millis, true),
+            last_detail.as_deref().unwrap_or("no probe result"),
             if tail.is_empty() {
                 String::new()
             } else {
@@ -919,6 +970,18 @@ impl DrillRunner for RestoreDrillRunner {
                     .unwrap_or_else(|| started_at_date - chrono::Duration::minutes(5))
             };
             let id = options.id.clone().unwrap_or_else(|| (self.id_factory)());
+            let dedicated_audit = is_audit_dedicated_cluster(&config);
+            let core_scratch = PathBuf::from(&config.scratch_dir);
+            let core_port = config.scratch_port;
+            info!(
+                drill_id = %id,
+                latest,
+                target_time = %target_time.to_rfc3339_opts(SecondsFormat::Millis, true),
+                dedicated_audit,
+                core_scratch = %core_scratch.display(),
+                core_port,
+                "restore drill starting"
+            );
             let mut checks = DrillChecks::default_checks();
             let mut replayed_lsn = String::new();
             let mut double_entry_drift = String::new();
@@ -927,10 +990,7 @@ impl DrillRunner for RestoreDrillRunner {
             let mut journal_line_count = 0_u64;
             let mut error_message: Option<String> = None;
 
-            let dedicated_audit = is_audit_dedicated_cluster(&config);
-            let core_scratch = PathBuf::from(&config.scratch_dir);
             let audit_scratch = PathBuf::from(&config.scratch_audit_dir);
-            let core_port = config.scratch_port;
             let audit_port = config.scratch_audit_port;
             let scratch_directories: Vec<PathBuf> = if dedicated_audit {
                 vec![core_scratch.clone(), audit_scratch.clone()]
@@ -980,6 +1040,11 @@ impl DrillRunner for RestoreDrillRunner {
                     None
                 };
                 replayed_lsn = core_recovered.replayed_lsn.clone().unwrap_or_default();
+                info!(
+                    drill_id = %id,
+                    replayed_lsn = %replayed_lsn,
+                    "backup chain restored into scratch; starting the scratch PostgreSQL clusters"
+                );
 
                 self.ensure_cluster(
                     &core_scratch,
@@ -1002,6 +1067,12 @@ impl DrillRunner for RestoreDrillRunner {
                 if audit_recovered.is_some() {
                     self.start_cluster(&audit_scratch, audit_port, "audit").await?;
                 }
+                info!(
+                    drill_id = %id,
+                    core_port,
+                    audit_port,
+                    "scratch PostgreSQL started; waiting for recovery promotion"
+                );
                 if core_recovered.recovery_conf.is_some() {
                     self.wait_for_recovery_promotion(
                         &core_scratch,
@@ -1030,6 +1101,10 @@ impl DrillRunner for RestoreDrillRunner {
                     .await?;
                 }
 
+                info!(
+                    drill_id = %id,
+                    "scratch clusters are promoted; running ledger, balance, audit-chain and object-storage proofs"
+                );
                 let double_entry = self
                     .psql(
                         DOUBLE_ENTRY_QUERY,
@@ -1290,6 +1365,24 @@ impl DrillRunner for RestoreDrillRunner {
                 error_message,
                 report_signature: None,
             };
+            if report.status == "PASSED" {
+                info!(
+                    drill_id = %report.id,
+                    duration_ms = report.duration_ms,
+                    journal_line_count = report.journal_line_count,
+                    balance_mismatches = report.balance_mismatches,
+                    audit_broken_links = report.audit_broken_links,
+                    double_entry_drift = %report.double_entry_drift,
+                    "restore drill PASSED"
+                );
+            } else {
+                warn!(
+                    drill_id = %report.id,
+                    duration_ms = report.duration_ms,
+                    error = report.error_message.as_deref().unwrap_or("drill checks failed"),
+                    "restore drill FAILED"
+                );
+            }
             let signature = sign_drill_report(&report, &config.encryption_key_hex);
             Ok(DrillReport {
                 report_signature: signature.ok(),

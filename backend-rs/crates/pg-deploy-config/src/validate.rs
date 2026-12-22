@@ -2379,6 +2379,21 @@ fn check_sandbox_and_seed(config: &PgctlConfig, problems: &mut Vec<ConfigProblem
             ));
         }
     }
+    if config.seed.testing_live_emulators {
+        if config.is_production() {
+            problems.push(ConfigProblem::error(
+                codes::TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN,
+                "seed.testing_live_emulators",
+                "testing-server Live emulated provider bootstrap is strictly forbidden in production; production Live accepts only official production providers",
+            ));
+        } else if !config.is_testing_server() {
+            problems.push(ConfigProblem::error(
+                codes::TESTING_LIVE_EMULATOR_REQUIRES_TESTING_SERVER,
+                "seed.testing_live_emulators",
+                "Live emulated provider bootstrap requires deployment.testing_server = true (TESTING_SERVER) on a non-production attested testing server",
+            ));
+        }
+    }
     if config.sandbox.remote_dir == config.services.core.remote_dir {
         problems.push(ConfigProblem::error(
             codes::PATH_INVALID,
@@ -4979,6 +4994,27 @@ mod tests {
         assert!(found.contains(&codes::INVALID_HOST_ADDRESS));
         assert!(found.contains(&codes::INVALID_SSH_USER));
         assert!(found.contains(&codes::INVALID_REDIS_MEMORY));
+    }
+
+    #[test]
+    fn testing_live_emulators_is_refused_in_production_and_requires_a_testing_server() {
+        let mut production = base();
+        production.deployment.environment = Environment::Production;
+        production.seed.testing_live_emulators = true;
+        let found = codes(&production);
+        assert!(found.contains(&codes::TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN));
+
+        let mut dev = base();
+        dev.deployment.environment = Environment::Development;
+        dev.deployment.testing_server = false;
+        dev.seed.testing_live_emulators = true;
+        let found = codes(&dev);
+        assert!(found.contains(&codes::TESTING_LIVE_EMULATOR_REQUIRES_TESTING_SERVER));
+
+        dev.deployment.testing_server = true;
+        let found = codes(&dev);
+        assert!(!found.contains(&codes::TESTING_LIVE_EMULATOR_REQUIRES_TESTING_SERVER));
+        assert!(!found.contains(&codes::TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN));
     }
 
     #[test]

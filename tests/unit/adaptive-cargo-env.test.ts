@@ -36,12 +36,20 @@ describe("adaptive cargo environment", () => {
 
   test("a 7 GiB CI/WSL host degrades LTO and serialises the build groups", () => {
     const output = runScript(7 * 1024 * 1024, 4);
-    expect(output).toContain("export CARGO_BUILD_JOBS=3");
+    expect(output).toContain("export CARGO_BUILD_JOBS=4");
     expect(output).toContain("export CARGO_PROFILE_RELEASE_LTO=thin");
     expect(output).toContain("export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16");
     expect(output).toContain("export CARGO_PROFILE_RELEASE_DEBUG=0");
     expect(output).toContain("export PGCTL_PORTAL_BUILD_PARALLEL=2");
     expect(output).toContain("export PGCTL_BUILD_CONCURRENT=0");
+  });
+
+  test("a 14 GiB local box uses thin LTO and scales rustc jobs by its CPU budget", () => {
+    const output = runScript(14 * 1024 * 1024, 12);
+    expect(output).toContain("export CARGO_BUILD_JOBS=9");
+    expect(output).toContain("export CARGO_PROFILE_RELEASE_LTO=thin");
+    expect(output).toContain("export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16");
+    expect(output).toContain("export CARGO_PROFILE_RELEASE_DEBUG=0");
   });
 
   test("a 3 GiB host runs one rustc job and one portal build", () => {

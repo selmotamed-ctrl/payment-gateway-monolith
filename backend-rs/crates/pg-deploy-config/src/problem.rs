@@ -191,6 +191,12 @@ pub mod codes {
     /// provider vhost/public base URL.
     pub const FAKE_RAILS_REMOTE_SEED_UNSUPPORTED: &str = "FAKE_RAILS_REMOTE_SEED_UNSUPPORTED";
     pub const SEED_PRODUCTION_GUARD: &str = "SEED_PRODUCTION_GUARD";
+    /// Testing-server Live emulated provider bootstrap is strictly forbidden in production.
+    pub const TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN: &str =
+        "TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN";
+    /// Testing-server Live emulated provider bootstrap requires deployment.testing_server = true.
+    pub const TESTING_LIVE_EMULATOR_REQUIRES_TESTING_SERVER: &str =
+        "TESTING_LIVE_EMULATOR_REQUIRES_TESTING_SERVER";
     pub const OBJECT_STORAGE_INSECURE_HTTP_FORBIDDEN: &str =
         "OBJECT_STORAGE_INSECURE_HTTP_FORBIDDEN";
     pub const BACKUP_INSECURE_HTTP_FORBIDDEN: &str = "BACKUP_INSECURE_HTTP_FORBIDDEN";

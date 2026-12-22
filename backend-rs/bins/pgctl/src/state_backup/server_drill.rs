@@ -100,16 +100,16 @@ pub fn run_full_backup_and_drill(
            st=$(printf '%s' \"$runs\" | JOB=\"$JOB\" python3 -c 'import json,os,sys; d=json.load(sys.stdin); print(next((r[\"status\"] for r in d.get(\"runs\",[]) if r.get(\"id\")==os.environ[\"JOB\"]),\"\"))'); \
            case \"$st\" in \
              PASSED) break;; \
-             FAILED|CANCELLED) echo \"pre-deploy full backup $st: $b_job\" >&2; exit 1;; \
+             FAILED|CANCELLED) printf '%s' \"$runs\" | JOB=\"$JOB\" python3 -c 'import json,os,sys; d=json.load(sys.stdin); r=next((x for x in d.get(\"runs\",[]) if x.get(\"id\")==os.environ[\"JOB\"]),{{}}); print(\"pre-deploy full backup \"+str(r.get(\"status\") or \"FAILED\")+\": \"+os.environ[\"JOB\"]+\" error: \"+str(r.get(\"errorMessage\") or r.get(\"error\") or \"(no error message)\"), file=sys.stderr)' >&2; exit 1;; \
            esac; \
-           if [ \"$SECONDS\" -ge \"$deadline\" ]; then echo \"pre-deploy full backup timed out\" >&2; exit 1; fi; \
-           sleep 5; \
+           if [ \"$SECONDS\" -ge \"$deadline\" ]; then echo \"pre-deploy full backup timed out: $b_job (last status: $st)\" >&2; exit 1; fi; \
+           sleep 1; \
          done; \
          d_resp=$(curl -fsS --max-time 60 \"${{AUTH[@]}}\" -H 'Content-Type: application/json' \
            -H 'Idempotency-Key: {idempotency_prefix}-d-{epoch}' \
            -d '{{\"latest\":true,\"requestedBy\":\"pgctl-pre-deploy\"}}' \
            \"$API/v1/drills/run\"); \
-         d_job=$(printf '%s' \"$d_resp\" | python3 -c 'import json,sys; print(json.load(sys.stdin).get(\"drillId\") or json.load(sys.stdin).get(\"jobId\",\"\"))' 2>/dev/null || printf '%s' \"$d_resp\" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get(\"drillId\") or d.get(\"backupJobId\") or d.get(\"jobId\") or \"\")'); \
+         d_job=$(printf '%s' \"$d_resp\" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get(\"drillId\") or d.get(\"backupJobId\") or d.get(\"jobId\") or \"\")'); \
          test -n \"$d_job\" || {{ echo 'backup-daemon returned no drillId' >&2; exit 1; }}; \
          DJOB=\"$d_job\" d_deadline=$((SECONDS + {poll_seconds})); \
          while [ \"$SECONDS\" -lt \"$d_deadline\" ]; do \
@@ -121,11 +121,11 @@ pub fn run_full_backup_and_drill(
                PASSED) \
                  printf '%s' \"$res\" | python3 -c 'import json,sys; r=json.load(sys.stdin); drift=float(r.get(\"doubleEntryDrift\") or 0); mm=int(r.get(\"balanceMismatches\") or 0); ab=int(r.get(\"auditBrokenLinks\") or 0); assert drift==0.0 and mm==0 and ab==0, f\"drill invariants failed: drift={{drift}} mm={{mm}} ab={{ab}}\"'; \
                  echo \"$b_job|$d_job\"; exit 0;; \
-               FAILED|CANCELLED) echo \"pre-deploy restore drill $verdict: $d_job\" >&2; exit 1;; \
+               FAILED|CANCELLED) printf '%s' \"$res\" | python3 -c 'import json,sys; r=json.load(sys.stdin); print(\"pre-deploy restore drill \"+str(r.get(\"status\") or \"FAILED\")+\": \"+str(r.get(\"id\") or \"\")+\" error: \"+str(r.get(\"errorMessage\") or \"(no error message)\"), file=sys.stderr); c=r.get(\"checks\") or {{}}; [print(\"  \"+k+\": ok=\"+str(v.get(\"ok\"))+(\" \"+str(v.get(\"detail\")) if v.get(\"detail\") else \"\"), file=sys.stderr) for k,v in c.items()]' >&2; exit 1;; \
              esac; \
            fi; \
-           if [ \"$SECONDS\" -ge \"$d_deadline\" ]; then echo \"pre-deploy restore drill timed out\" >&2; exit 1; fi; \
-           sleep 5; \
+           if [ \"$SECONDS\" -ge \"$d_deadline\" ]; then echo \"pre-deploy restore drill timed out: $d_job (last status: ${{verdict:-PENDING}})\" >&2; exit 1; fi; \
+           sleep 1; \
          done"
     );
 
@@ -134,7 +134,7 @@ pub fn run_full_backup_and_drill(
         .map_err(|e| format!("pre-deploy server backup & restore drill failed: {e}"))?;
     if !out.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        let tail: Vec<&str> = stderr.lines().rev().take(6).collect();
+        let tail: Vec<&str> = stderr.lines().rev().take(20).collect();
         return Err(format!(
             "pre-deploy server backup & restore drill failed: {}",
             tail.into_iter().rev().collect::<Vec<_>>().join(" | ")

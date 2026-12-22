@@ -585,7 +585,7 @@ fn normalize(mut rules: Vec<FirewallRule>) -> Vec<FirewallRule> {
 #[must_use]
 pub fn render_ruleset(rules: &[FirewallRule]) -> String {
     let mut text = format!(
-        "# {MANAGED_MARKER} by pgctl, do not edit\ntable inet {FIREWALL_TABLE} {{\n  chain input {{\n    type filter hook input priority filter; policy drop;\n    iif \"lo\" accept\n    ct state established,related accept\n    ip protocol icmp accept\n    ip6 nexthdr ipv6-icmp accept\n"
+        "table inet {FIREWALL_TABLE}\ndelete table inet {FIREWALL_TABLE}\n# {MANAGED_MARKER} by pgctl, do not edit\ntable inet {FIREWALL_TABLE} {{\n  chain input {{\n    type filter hook input priority filter; policy drop;\n    iif \"lo\" accept\n    ip saddr 127.0.0.1 ip daddr 127.0.0.1 accept\n    ip6 saddr ::1 ip6 daddr ::1 accept\n    ct state established,related accept\n    ip protocol icmp accept\n    ip6 nexthdr ipv6-icmp accept\n"
     );
     for rule in rules {
         text.push_str(&render_rule(rule));
@@ -726,8 +726,22 @@ mod tests {
         assert_eq!(plans.len(), 5);
         for plan in &plans {
             assert!(plan.ruleset.contains("table inet pgctl {"));
+            assert!(
+                plan.ruleset
+                    .starts_with("table inet pgctl\ndelete table inet pgctl\n"),
+                "every apply must replace the old table instead of appending duplicate rules"
+            );
             assert!(plan.ruleset.contains("policy drop;"));
             assert!(plan.ruleset.contains("iif \"lo\" accept"));
+            assert!(
+                plan.ruleset
+                    .contains("ip saddr 127.0.0.1 ip daddr 127.0.0.1 accept"),
+                "local IPv4 loopback traffic must be allowed explicitly (WSL does not populate iif \"lo\")"
+            );
+            assert!(
+                plan.ruleset.contains("ip6 saddr ::1 ip6 daddr ::1 accept"),
+                "local IPv6 loopback traffic must be allowed explicitly"
+            );
             assert!(plan.ruleset.contains("ct state established,related accept"));
             assert!(plan.ruleset.contains("ip protocol icmp accept"));
             assert!(plan.ruleset.contains("ip6 nexthdr ipv6-icmp accept"));

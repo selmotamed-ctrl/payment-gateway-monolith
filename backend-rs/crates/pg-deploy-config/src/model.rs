@@ -1983,6 +1983,10 @@ pub struct Seed {
     pub run_base: bool,
     /// Run the synthetic history seed (requires Fake Rails and a test server).
     pub run_synthetic: bool,
+    /// Explicit opt-in on an attested non-production testing server Live database: provision the
+    /// 20 emulated Fake Rails provider integrations into the Live database before synthetic
+    /// seeding/UAT. Never permitted in production (`SEED_TESTING_LIVE_EMULATORS`).
+    pub testing_live_emulators: bool,
     /// Point the seeded gateways at Fake Rails (`SEED_FAKE_RAILS_BLUEPRINTS`).
     pub fake_rails_blueprints: bool,
     /// Verify and mark an interrupted existing synthetic history instead of generating a second
@@ -2001,6 +2005,7 @@ impl Default for Seed {
             profile: SeedProfile::Compact,
             run_base: false,
             run_synthetic: false,
+            testing_live_emulators: false,
             fake_rails_blueprints: true,
             finalize_existing: false,
             key: "libya-pg-2023-2026".to_owned(),
@@ -2761,6 +2766,7 @@ mod tests {
         assert!(config.seed.fake_rails_blueprints);
         assert_eq!(config.seed.key, "libya-pg-2023-2026");
         assert_eq!(config.seed.years_span, "3.5");
+        assert!(!config.seed.testing_live_emulators);
         assert_eq!(config.services.edges.admin.port, 4101);
         assert_eq!(config.services.edges.merchant.port, 4102);
         assert_eq!(config.services.edges.checkout.port, 4103);

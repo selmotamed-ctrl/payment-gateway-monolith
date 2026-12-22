@@ -40,6 +40,48 @@ pub fn allowed_hosts(config: &SafetyConfig) -> Vec<String> {
         .collect()
 }
 
+fn execution_plane_str(plane: pg_provider_policy::ExecutionPlane) -> &'static str {
+    match plane {
+        pg_provider_policy::ExecutionPlane::Live => "LIVE",
+        pg_provider_policy::ExecutionPlane::Sandbox => "SANDBOX",
+    }
+}
+
+/// Database-plane and testing-server flag check (defense in depth before any write).
+///
+/// Requires the connected database's `system_execution_plane.plane` to match the process
+/// execution plane and, on Live, requires the owner-maintained `allow_fake_rails` flag to be true
+/// (only an attested non-production testing-server deploy converges that flag).
+pub async fn assert_database_plane(
+    pool: &PgPool,
+    config: &SafetyConfig,
+) -> Result<(), SyntheticSeedError> {
+    let expected = execution_plane_str(config.execution_plane);
+    let row: Option<(String, bool)> = sqlx::query_as(
+        "SELECT plane::text, allow_fake_rails FROM system_execution_plane WHERE id = 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    let Some((plane, allow_fake_rails)) = row else {
+        return Err(SyntheticSeedError::Blocked(
+            "SEEDER_BLOCKED_DATABASE_PLANE: system_execution_plane row is missing; refusing to seed"
+                .to_string(),
+        ));
+    };
+    if plane != expected {
+        return Err(SyntheticSeedError::Blocked(format!(
+            "SEEDER_BLOCKED_DATABASE_PLANE: target database execution_plane={plane} does not match process EXECUTION_PLANE={expected}"
+        )));
+    }
+    if expected == "LIVE" && !allow_fake_rails {
+        return Err(SyntheticSeedError::Blocked(
+            "SEEDER_BLOCKED_DATABASE_PLANE_FLAGS: Live database system_execution_plane.allow_fake_rails is false; synthetic seeding requires an attested non-production testing server with the testing-Live emulator policy converged"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// Layers 1-3: non-production `TESTING_SERVER`, shared provider policy and Fake Rails enabled.
 pub fn assert_declared_test_server(config: &SafetyConfig) -> Result<(), SyntheticSeedError> {
     if config.deployment_environment.is_production() {
@@ -88,13 +130,15 @@ pub async fn assert_gateway_hosts(
         r#"SELECT g.code AS gateway_code, e.base_urls
            FROM gateway_environments e
            JOIN gateway_versions gv ON gv.id = e.gateway_version_id
-           JOIN gateways g ON g.id = gv.gateway_id"#,
+           JOIN gateways g ON g.id = gv.gateway_id
+          WHERE g.provider_source = 'EMULATED_FAKE_RAILS'::"ProviderSource"
+            AND g.provider_environment = 'EMULATOR'::"ProviderEnvironment""#,
     )
     .fetch_all(pool)
     .await?;
     if rows.is_empty() {
         return Err(SyntheticSeedError::Blocked(
-            "SEEDER_BLOCKED_NO_FAKE_RAILS_SEEDED: Run seedFakeRails.ts first so fake gateways exist."
+            "SEEDER_BLOCKED_NO_EMULATED_PROVIDER_BASELINE: no emulated Fake Rails provider gateway/environment exists for this execution plane. On an attested non-production testing server Live database run `core-rs seed testing-live-providers` (or configure emulated providers through the admin integration flow); on a Sandbox database run `core-rs seed sandbox-providers`."
                 .to_string(),
         ));
     }
@@ -139,14 +183,20 @@ pub async fn assert_fake_rails_handshake(
                 "FAKE_RAILS_PUBLIC_BASE_URL is required for the seeder handshake".to_string(),
             )
         })?;
+    let plane = execution_plane_str(config.execution_plane);
     let url = format!(
         "{}/portal-api/internal/seeder-handshake",
         base.trim_end_matches('/')
     );
-    let body = serde_json::json!({"check": "PRE_FLIGHT_SEEDER_SYNC"});
+    let body = serde_json::json!({
+        "check": "PRE_FLIGHT_SEEDER_SYNC",
+        "executionPlane": plane,
+        "plane": plane
+    });
     let response = http_post_json(
         &url,
         config.fake_rails_seeder_token.as_deref(),
+        plane,
         &body,
         10_000,
     )
@@ -157,7 +207,23 @@ pub async fn assert_fake_rails_handshake(
             response.status
         )));
     }
-    let parsed: FakeRailsHealth = serde_json::from_slice(&response.body).unwrap_or_default();
+    let parsed: FakeRailsHealth = serde_json::from_slice(&response.body).map_err(|error| {
+        SyntheticSeedError::FakeRails(format!(
+            "Fake Rails handshake returned invalid JSON: {error}"
+        ))
+    })?;
+    if !parsed.ok || parsed.ready != Some(true) {
+        return Err(SyntheticSeedError::FakeRails(
+            "SEEDER_BLOCKED_FAKE_RAILS_NOT_READY: Fake Rails handshake did not report ok=true and ready=true"
+                .to_string(),
+        ));
+    }
+    if parsed.execution_plane.as_deref() != Some(plane) {
+        return Err(SyntheticSeedError::FakeRails(format!(
+            "SEEDER_BLOCKED_FAKE_RAILS_PLANE_MISMATCH: handshake reported executionPlane={:?}, expected {plane}",
+            parsed.execution_plane
+        )));
+    }
     Ok(parsed)
 }
 
@@ -167,6 +233,7 @@ pub async fn assert_safe_to_seed(
     config: &SafetyConfig,
 ) -> Result<FakeRailsHealth, SyntheticSeedError> {
     assert_declared_test_server(config)?;
+    assert_database_plane(pool, config).await?;
     assert_gateway_hosts(pool, config).await?;
     if config.live_handshake {
         assert_fake_rails_handshake(config).await

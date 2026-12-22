@@ -319,9 +319,22 @@ impl ControlEndpoint {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Value, ApiError> {
+        self.request_json_with_plane(method, path, body, None).await
+    }
+
+    /// One control-plane request carrying the explicit target execution plane
+    /// (`x-pg-plane: LIVE|SANDBOX`). Used by provider bootstrap and namespace-scoped calls so
+    /// Fake Rails never falls back to its configured default plane.
+    pub async fn request_json_with_plane(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        plane: Option<&str>,
+    ) -> Result<Value, ApiError> {
         let body_text = body.map(Value::to_string);
         let (status, body) = self
-            .send(method, path, body_text.as_deref().map(str::as_bytes))
+            .send(method, path, body_text.as_deref().map(str::as_bytes), plane)
             .await?;
         let payload: Value = if String::from_utf8_lossy(&body).trim().is_empty() {
             Value::Object(serde_json::Map::new())
@@ -363,6 +376,7 @@ impl ControlEndpoint {
         method: &str,
         path: &str,
         body: Option<&[u8]>,
+        plane: Option<&str>,
     ) -> Result<(u16, Vec<u8>), ApiError> {
         if self.host.is_empty() || self.port == 0 {
             return Err(unavailable(&format!(
@@ -371,7 +385,7 @@ impl ControlEndpoint {
             )));
         }
         let target = self.target(path);
-        let request = self.request_bytes(method, &target, body);
+        let request = self.request_bytes(method, &target, body, plane);
         // The `Unavailable` arm never opens a socket: missing TLS material fails closed before the
         // connection attempt, not as a handshake error.
         let attempt = async {
@@ -403,13 +417,23 @@ impl ControlEndpoint {
             .map_err(|_| unavailable("request timed out"))?
     }
 
-    fn request_bytes(&self, method: &str, target: &str, body: Option<&[u8]>) -> Vec<u8> {
-        build_request(
+    fn request_bytes(
+        &self,
+        method: &str,
+        target: &str,
+        body: Option<&[u8]>,
+        plane: Option<&str>,
+    ) -> Vec<u8> {
+        let headers: Vec<(&str, &str)> = plane
+            .map(|value| vec![("x-pg-plane", value)])
+            .unwrap_or_default();
+        build_request_with_headers(
             method,
             target,
             &self.host_header,
             self.token.as_deref(),
             body,
+            &headers,
         )
     }
 }
@@ -489,6 +513,7 @@ where
 
 /// One HTTP/1.1 control request. Pure so the framing (content length, token sanitising) is
 /// unit-tested; the same bytes are used by every typed client.
+#[cfg(test)]
 pub(crate) fn build_request(
     method: &str,
     target: &str,
@@ -496,10 +521,35 @@ pub(crate) fn build_request(
     token: Option<&str>,
     body: Option<&[u8]>,
 ) -> Vec<u8> {
+    build_request_with_headers(method, target, host_header, token, body, &[])
+}
+
+/// Builds the HTTP/1.1 framing with extra sanitised headers (used for `x-pg-plane`).
+pub(crate) fn build_request_with_headers(
+    method: &str,
+    target: &str,
+    host_header: &str,
+    token: Option<&str>,
+    body: Option<&[u8]>,
+    headers: &[(&str, &str)],
+) -> Vec<u8> {
     let mut head = format!(
         "{method} {target} HTTP/1.1\r\nHost: {host_header}\r\naccept: application/json\r\n\
          connection: close\r\n"
     );
+    for (name, value) in headers {
+        let name: String = name
+            .chars()
+            .filter(|character| character.is_ascii_alphanumeric() || *character == '-')
+            .collect();
+        let value: String = value
+            .chars()
+            .filter(|character| !matches!(character, '\r' | '\n'))
+            .collect();
+        if !name.is_empty() && !value.is_empty() {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+    }
     if let Some(body) = body {
         head.push_str("content-type: application/json\r\n");
         head.push_str(&format!("content-length: {}\r\n", body.len()));

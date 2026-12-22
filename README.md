@@ -88,7 +88,7 @@ The repository has no root package manifest. Install dependencies per workspace 
 
 ### 1. All-in-one local stack
 
-`scripts/deploy-localhost.sh` is the fastest supported path. By default it provisions databases, generates mTLS certificates (`pgctl pki dev`), applies migrations (`core-rs migrate deploy`), seeds reference data, builds four portals, and launches the Rust backends under `pgctl local up`. The script creates/migrates the Live and Sandbox databases, runs `seed base` on both, and provisions emulated Sandbox providers with `seed sandbox-providers` against the Sandbox database only.
+`scripts/deploy-localhost.sh` is the fastest supported path. By default it provisions databases, generates mTLS certificates (`pgctl pki dev`), applies migrations (`core-rs migrate deploy`), seeds reference data, builds four portals, and launches the Rust backends under `pgctl local up`. The script creates/migrates the Live and Sandbox databases, runs `seed base` on both, and provisions emulated Sandbox providers with `seed sandbox-providers` against the Sandbox database only. On an attested non-production testing server, the explicit `core-rs seed testing-live-providers` (alias `testing-live-emulators`) can provision the same 20 emulator families into the Live database; `pgctl up` runs it in Stage 13b only with `SEED_TESTING_LIVE_EMULATORS=true` (or `--with-testing-live-emulator`) and then runs the synthetic seed in Stage 13c.
 
 ```bash
 ./scripts/deploy-localhost.sh
@@ -134,6 +134,8 @@ cargo run -p core-rs -- migrate deploy
 cargo run -p core-rs -- seed base        # reference data only; no provider blueprints
 # Sandbox database (required for emulated providers):
 # DATABASE_URL=$SANDBOX_DATABASE_URL cargo run -p core-rs -- seed sandbox-providers
+# Attested non-production testing-server Live database only:
+# DATABASE_URL=$LIVE_DATABASE_URL cargo run -p core-rs -- seed testing-live-providers
 cargo run -p core-rs -- serve
 ```
 
@@ -179,8 +181,10 @@ cargo run -p core-rs -- migrate lint       # validate SQL migrations
 cargo run -p core-rs -- routes check       # verify mounted routes vs routes-policy.json
 cargo run -p core-rs -- seed base             # platform settings, GL accounts, templates, guides; NO blueprints
 # Against the SANDBOX database only (refuses Live):
-cargo run -p core-rs -- seed sandbox-providers # blueprints + point EMULATED gateways at Fake Rails (alias: seed fake-rails)
-cargo run -p core-rs -- seed synthetic      # synthetic history (testing-server only)
+cargo run -p core-rs -- seed sandbox-providers # 20 emulated provider families (alias: seed fake-rails)
+# Against an attested non-production testing-server LIVE database only:
+cargo run -p core-rs -- seed testing-live-providers # 20 LIVE emulated families (alias: testing-live-emulators)
+cargo run -p core-rs -- seed synthetic      # synthetic history (testing-server only, needs emulated baseline)
 
 # Provider contracts / generated manuals + OpenAPI 3.1 + AsyncAPI 3.0:
 bun scripts/provider-contracts/build.ts --check
@@ -189,7 +193,7 @@ cargo run -p core-rs -- admin dev-users
 cargo run -p pgctl -- pki dev --dir ../.local/certs
 ```
 
-`admin create` activates a seeded administrator (the baseline seed intentionally leaves passwords unset) using `ADMIN_PASSWORD` from the environment; `--password` on the command line is rejected. `admin dev-users` refuses production unless `--allow-production` or `DEV_USERS_ALLOW_PRODUCTION=true` is supplied. `seed synthetic` is the synthetic history seeder (testing-server only; it also refuses a non-empty database without its own key). `seed sandbox-providers`/`seed fake-rails` refuses any non-SANDBOX database and requires `FAKE_RAILS_SEEDER_TOKEN`.
+`admin create` activates a seeded administrator (the baseline seed intentionally leaves passwords unset) using `ADMIN_PASSWORD` from the environment; `--password` on the command line is rejected. `admin dev-users` refuses production unless `--allow-production` or `DEV_USERS_ALLOW_PRODUCTION=true` is supplied. `seed synthetic` is the synthetic history seeder (verified signed testing-server attestation, matching DB plane with `allow_fake_rails=true` on Live, emulated provider baseline required; refuses a non-empty database without its own key and syncs Fake Rails over HTTP/internal-CA HTTPS with `x-pg-plane`). `seed sandbox-providers`/`seed fake-rails` refuses any non-SANDBOX database; `seed testing-live-providers`/`seed testing-live-emulators` refuses production, non-LIVE planes and unattested databases; both require `FAKE_RAILS_SEEDER_TOKEN`.
 
 ## Testing and benchmarks
 
@@ -231,7 +235,7 @@ The exhaustive runner does not provision PostgreSQL, Redis, browsers or a live s
 
 ## Deploy summary
 
-Production and multi-host deployment use `pgctl` in `backend-rs/bins/pgctl/` (modeled cleanly via `pgctl.toml`). Fake Rails and the Sandbox plane are mandatory (validation refuses `FAKE_RAILS_ENABLED=false`/`SANDBOX_ENABLED=false`); production Fake Rails is accepted with hardening (HTTPS/TLS, narrow tester allowlist, explicit strong secrets) and `FAKE_RAILS_ALLOW_IN_PRODUCTION` is deprecated/ignored. `TESTING_SERVER=true` + `ALLOW_OFFICIAL_SANDBOX_ON_LIVE` are non-production testing-server controls; production refuses both. The deploy Sandbox database stage runs `seed base` and `seed sandbox-providers` against the Sandbox database (all 20 emulator families, independent Vault-sealed credentials; never seeded into Live). The object vault and backups are physically/cryptographically plane-scoped with distinct Live/Sandbox client certificates and fail-closed per-plane KEK keyrings, and Fake Rails receives a persistent per-deployment webhook RSA key. **Truthful residuals:** official-provider sandbox and attested testing-server Live external certification are `BLOCKED_EXTERNAL` (no external credentials/hosts); no live multi-host fresh/update deploy, two-host vault restore drill or automated live-stack browser journey is recorded; upgrading a pre-schema-52 shared-vault layout requires the documented maintenance rebuild/copy; legacy `payment.authorized`/`payment.captured` outbox producers and XLSX statement parsing remain deferred.
+Production and multi-host deployment use `pgctl` in `backend-rs/bins/pgctl/` (modeled cleanly via `pgctl.toml`). Fake Rails and the Sandbox plane are mandatory (validation refuses `FAKE_RAILS_ENABLED=false`/`SANDBOX_ENABLED=false`); production Fake Rails is accepted with hardening (HTTPS/TLS, narrow tester allowlist, explicit strong secrets) and `FAKE_RAILS_ALLOW_IN_PRODUCTION` is deprecated/ignored. `TESTING_SERVER=true` + `ALLOW_OFFICIAL_SANDBOX_ON_LIVE` are non-production testing-server controls; production refuses both. The deploy Stage 13a runs `seed sandbox-providers` against the Sandbox database (all 20 emulator families, independent Vault-sealed credentials); Stage 13b runs `seed testing-live-providers` into Live only with explicit `SEED_TESTING_LIVE_EMULATORS=true` (or `--with-testing-live-emulator`) on an attested non-production testing server; Stage 13c runs the synthetic seed after Nginx/provider bootstrap. Production validation refuses both Live emulator bootstrap and synthetic seeding. The object vault and backups are physically/cryptographically plane-scoped with distinct Live/Sandbox client certificates and fail-closed per-plane KEK keyrings, and Fake Rails receives a persistent per-deployment webhook RSA key. **Truthful residuals:** official-provider sandbox and attested testing-server Live external certification are `BLOCKED_EXTERNAL` (no external credentials/hosts); no live multi-host fresh/update deploy, two-host vault restore drill or automated live-stack browser journey is recorded; upgrading a pre-schema-52 shared-vault layout requires the documented maintenance rebuild/copy; legacy `payment.authorized`/`payment.captured` outbox producers and XLSX statement parsing remain deferred.
 
 ```bash
 cp backend-rs/pgctl.dev.toml.example pgctl.toml

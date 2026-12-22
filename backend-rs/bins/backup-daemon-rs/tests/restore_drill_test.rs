@@ -670,6 +670,47 @@ async fn waits_for_wal_replay_to_finish_and_promote_before_running_any_query() {
 }
 
 #[tokio::test]
+async fn fails_fast_and_reports_the_last_probe_error_when_the_scratch_cluster_stops_answering() {
+    let outputs = DrillOutputs {
+        recovery_error: Some((
+            2,
+            "psql: error: connection to server at \"127.0.0.1\", port 56432 failed: Connection timed out".to_owned(),
+        )),
+        ..DrillOutputs::default()
+    };
+    let harness = harness(
+        outputs,
+        HarnessOptions {
+            recovery_timeout_ms: Some(600_000),
+            ..HarnessOptions::default()
+        },
+    );
+    let report = harness
+        .drill
+        .run(DrillRunOptions::default())
+        .await
+        .expect("report");
+    assert_eq!(report.status, "FAILED");
+    let message = report.error_message.as_deref().expect("message");
+    assert!(
+        message.contains("stopped answering during recovery after 5 consecutive psql failures"),
+        "{message}"
+    );
+    assert!(message.contains("Connection timed out"), "{message}");
+    assert!(message.contains("exit=2"), "{message}");
+    let probes = harness
+        .runner
+        .calls()
+        .iter()
+        .filter(|call| call.args.last().map(String::as_str) == Some("SELECT pg_is_in_recovery();"))
+        .count();
+    assert_eq!(
+        probes, 5,
+        "must fail after five failed probes, not 40 x 15 s"
+    );
+}
+
+#[tokio::test]
 async fn fails_with_a_clear_error_when_recovery_never_finishes() {
     let mut outputs = passing_outputs();
     outputs.recovery_states = vec!["t".to_owned()];

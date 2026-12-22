@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pg_deploy_config::PgctlConfig;
-use pg_deploy_plan::firewall::{plan_firewall, FirewallPlan, MANAGED_MARKER};
+use pg_deploy_plan::firewall::{plan_firewall, FirewallPlan, FIREWALL_TABLE, MANAGED_MARKER};
 use pg_deploy_plan::storage::render::shell_quote;
 
 use crate::cli::{
@@ -315,7 +315,7 @@ pub fn apply_firewall(
     executed.push("snapshot".to_owned());
 
     let revert = format!(
-        "set -euo pipefail\nif [ -s {previous} ]; then nft -f {previous}; else nft delete table inet pgctl 2>/dev/null || true; fi\n",
+        "set -euo pipefail\nnft delete table inet {FIREWALL_TABLE} 2>/dev/null || true\nif [ -s {previous} ]; then nft -f {previous}; fi\n",
         previous = shell_quote(&previous_path)
     );
     actuator.write_file(&revert_path, 0o700, revert.as_bytes())?;
@@ -546,7 +546,21 @@ mod tests {
             "the guard must exist before the load"
         );
         assert!(host.files.contains_key("/etc/pgctl/firewall.nft"));
-        assert!(host.files.contains_key("/etc/pgctl/firewall-revert.sh"));
+        let revert = String::from_utf8_lossy(
+            host.files
+                .get("/etc/pgctl/firewall-revert.sh")
+                .expect("revert script"),
+        );
+        assert!(
+            revert.contains("nft delete table inet pgctl"),
+            "revert must replace (not append to) the live table: {revert}"
+        );
+        let ruleset =
+            String::from_utf8_lossy(host.files.get("/etc/pgctl/firewall.nft").expect("ruleset"));
+        assert!(
+            ruleset.starts_with("table inet pgctl\ndelete table inet pgctl\n"),
+            "load must be idempotent"
+        );
     }
 
     #[test]

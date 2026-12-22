@@ -61,8 +61,10 @@ cargo test --workspace --doc
 
 Business CLIs: `core-rs migrate deploy|status|rehearse|lint`, `schema check-sql-objects|version`,
 `seed base` (reference data; no provider blueprints), `seed sandbox-providers` (alias
-`seed fake-rails`; SANDBOX database only — refuses Live), `seed synthetic`, `admin create|dev-users`,
-`cases backfill`, `audit legacy-evidence|currency-mismatch|spec-hashes`.
+`seed fake-rails`; SANDBOX database only), `seed testing-live-providers` (alias
+`testing-live-emulators`; attested non-production testing-server LIVE database only with
+`allow_fake_rails=true`), `seed synthetic` (verified attestation + emulated baseline),
+`admin create|dev-users`, `cases backfill`, `audit legacy-evidence|currency-mismatch|spec-hashes`.
 
 Provider contracts live in `../provider-contracts/<provider>/v1/manifest.json` with generated
 manuals/OpenAPI 3.1/AsyncAPI 3.0 under `../docs/providers/**`; validate with
@@ -79,8 +81,9 @@ public keys, and keeps a persistent per-deployment webhook RSA key. `/providers/
 aliases, descriptor-derived `/control/providers` docs endpoints, lifecycle guards, plane namespace,
 revocable cookie/CSRF portal sessions with multi-user roles and the rebuilt `fake-rails-front`
 (26 unit tests, 28 mocked Playwright pass, local live-backend smoke) are in place. Sandbox provider
-seeding (`seed sandbox-providers`, all 20 families) is wired into `pgctl up` and the local
-launchers. See `../project-design/parts/00-platform/05-sandbox-execution-plane.md` and
+seeding (`seed sandbox-providers`, all 20 families) is wired into `pgctl up` Stage 13a and the local
+launchers; explicit `SEED_TESTING_LIVE_EMULATORS=true` runs `seed testing-live-providers` in Stage
+13b for attested non-production testing servers, followed by `seed synthetic` in Stage 13c. See `../project-design/parts/00-platform/05-sandbox-execution-plane.md` and
 `../project-design/parts/06-fake-rails/**`. Known residuals: external official-provider sandbox/
 attested-testing-server live certification is `BLOCKED_EXTERNAL`; no live multi-host deploy,
 two-host vault/backup drill or automated live-stack browser journey is recorded; Fake Rails portal

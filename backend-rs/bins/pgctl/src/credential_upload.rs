@@ -528,13 +528,16 @@ pub fn apply_host_with_credentials(
         let marker = marker_path(target, &host.id, &step.id);
         let expected = effective_check(step, bindings, secrets)
             .map_err(|message| failure(host, step, message))?;
+        let credential_bound = bindings.iter().any(|binding| {
+            !binding.credentials.is_empty() && binding.step_ids.iter().any(|id| id == &step.id)
+        });
         let expected = inputs.expected(step, expected);
         let current = actuator
             .read_marker(&marker)
             .map_err(|message| failure(host, step, message))?;
         let forced = inputs.forced(step);
         if current.trim() == expected && !forced {
-            inputs.observe(step, &expected, false);
+            inputs.observe(step, &expected, false, credential_bound);
             report.skipped.push(step.id.clone());
             continue;
         }
@@ -580,7 +583,7 @@ pub fn apply_host_with_credentials(
                 .restarts
                 .push(format!("{}: {}", step.id, restart_label(step.restart)));
         }
-        inputs.observe(step, &expected, true);
+        inputs.observe(step, &expected, true, credential_bound);
         report.changed.push(step.id.clone());
     }
     Ok(report)
@@ -1001,6 +1004,71 @@ mod tests {
         assert_eq!(
             actuator.files[&rotated.credentials[0].path].1,
             b"rotated".to_vec()
+        );
+    }
+
+    #[test]
+    fn rotating_credentials_on_a_no_restart_step_invalidates_the_following_daemon_apply() {
+        let mut host = host();
+        host.steps.insert(
+            1,
+            ProvisionStep {
+                id: "fake-rails-tls".to_owned(),
+                description: "verify TLS material".to_owned(),
+                kind: StepKind::Verify,
+                sensitive: false,
+                restart: RestartPolicy::None,
+                idempotency_check: "tls-check".to_owned(),
+                apply: StepApply::Verify(pg_deploy_plan::storage::VerifySpec {
+                    command: "test -s /fake-rails.crt".to_owned(),
+                    expect: VerifyExpect::ExitZero,
+                }),
+            },
+        );
+        let binding = CredentialBinding::new(&["fake-rails-tls"], vec![credential(b"first")]);
+        let mut actuator = FakeHost::default();
+        let first = apply_host_with_credentials(
+            ProvisionTarget::BackupDaemon,
+            &host,
+            std::slice::from_ref(&binding),
+            &Secrets::default(),
+            &mut actuator,
+            &ApplyOptions::default(),
+        )
+        .expect("first");
+        assert!(first.changed.contains(&"fake-rails-tls".to_owned()));
+        assert!(first.changed.contains(&"service".to_owned()));
+
+        let second = apply_host_with_credentials(
+            ProvisionTarget::BackupDaemon,
+            &host,
+            std::slice::from_ref(&binding),
+            &Secrets::default(),
+            &mut actuator,
+            &ApplyOptions::default(),
+        )
+        .expect("second");
+        assert!(second.changed.is_empty(), "{second:?}");
+
+        let rotated =
+            CredentialBinding::new(&["fake-rails-tls"], vec![credential(b"rotated-cert")]);
+        let third = apply_host_with_credentials(
+            ProvisionTarget::BackupDaemon,
+            &host,
+            std::slice::from_ref(&rotated),
+            &Secrets::default(),
+            &mut actuator,
+            &ApplyOptions::default(),
+        )
+        .expect("third");
+        assert!(third.changed.contains(&"fake-rails-tls".to_owned()));
+        assert!(
+            third.changed.contains(&"service".to_owned()),
+            "rotating TLS credentials must reload the daemon: {third:?}"
+        );
+        assert_eq!(
+            actuator.files[&rotated.credentials[0].path].1,
+            b"rotated-cert".to_vec()
         );
     }
 

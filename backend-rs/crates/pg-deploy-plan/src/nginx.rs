@@ -1159,9 +1159,8 @@ fn render_fake_rails_control_vhost(input: &FakeRailsControlInput<'_>) -> String 
         "# Fake Rails control plane for a remote core: internal TLS + required client certificate."
     );
     let _ = writeln!(out, "server {{");
-    let _ = writeln!(out, "    listen {} ssl;", input.listen_port);
-    let _ = writeln!(out, "    listen [::]:{} ssl;", input.listen_port);
-    let _ = writeln!(out, "    http2 on;");
+    let _ = writeln!(out, "    listen {} ssl http2;", input.listen_port);
+    let _ = writeln!(out, "    listen [::]:{} ssl http2;", input.listen_port);
     let _ = writeln!(out, "    server_name {};", input.server_name);
     let _ = writeln!(out, "    server_tokens off;");
     let _ = writeln!(out, "    limit_req zone={zone} burst={burst} nodelay;");
@@ -1716,11 +1715,10 @@ fn render_admin_lan_vhost(input: &AdminVhostInput<'_>) -> String {
     }
     let _ = writeln!(out, "server {{");
     if input.ssl {
-        let _ = writeln!(out, "    listen {} ssl;", input.listen_port);
+        let _ = writeln!(out, "    listen {} ssl http2;", input.listen_port);
         if input.public_http_port.is_some() {
-            let _ = writeln!(out, "    listen [::]:{} ssl;", input.listen_port);
+            let _ = writeln!(out, "    listen [::]:{} ssl http2;", input.listen_port);
         }
-        let _ = writeln!(out, "    http2 on;");
     } else {
         let _ = writeln!(out, "    listen {};", input.listen_port);
         if input.public_http_port.is_some() {
@@ -1846,9 +1844,8 @@ fn render_public_portal_vhost(input: &PublicVhostInput<'_>) -> String {
 
     let _ = writeln!(out, "server {{");
     if input.ssl {
-        let _ = writeln!(out, "    listen {} ssl;", input.https_port);
-        let _ = writeln!(out, "    listen [::]:{} ssl;", input.https_port);
-        let _ = writeln!(out, "    http2 on;");
+        let _ = writeln!(out, "    listen {} ssl http2;", input.https_port);
+        let _ = writeln!(out, "    listen [::]:{} ssl http2;", input.https_port);
     } else {
         let _ = writeln!(out, "    listen {};", input.http_port);
         let _ = writeln!(out, "    listen [::]:{};", input.http_port);
@@ -1941,13 +1938,16 @@ fn render_lan_portal_vhost(input: &LanPortalVhostInput<'_>) -> String {
     );
     let _ = writeln!(out, "server {{");
     if input.ssl {
-        let _ = writeln!(out, "    listen {} ssl default_server;", input.listen_port);
         let _ = writeln!(
             out,
-            "    listen [::]:{} ssl default_server;",
+            "    listen {} ssl http2 default_server;",
             input.listen_port
         );
-        let _ = writeln!(out, "    http2 on;");
+        let _ = writeln!(
+            out,
+            "    listen [::]:{} ssl http2 default_server;",
+            input.listen_port
+        );
     } else {
         let _ = writeln!(out, "    listen {} default_server;", input.listen_port);
         let _ = writeln!(out, "    listen [::]:{} default_server;", input.listen_port);
@@ -2041,9 +2041,8 @@ fn render_fake_rails_vhost(input: &FakeRailsVhostInput<'_>) -> String {
     );
     let _ = writeln!(out, "server {{");
     if input.ssl {
-        let _ = writeln!(out, "    listen {} ssl;", input.listen_port);
-        let _ = writeln!(out, "    listen [::]:{} ssl;", input.listen_port);
-        let _ = writeln!(out, "    http2 on;");
+        let _ = writeln!(out, "    listen {} ssl http2;", input.listen_port);
+        let _ = writeln!(out, "    listen [::]:{} ssl http2;", input.listen_port);
     } else {
         let _ = writeln!(out, "    listen {};", input.listen_port);
         let _ = writeln!(out, "    listen [::]:{};", input.listen_port);
@@ -2860,7 +2859,8 @@ mod tests {
         assert_eq!(admin.listen_port, 8443);
         assert!(admin.lan_only);
         assert_eq!(admin.upstream_servers, vec!["10.0.0.30:4101"]);
-        assert!(admin.rendered_config.contains("listen 8443 ssl;"));
+        assert!(admin.rendered_config.contains("listen 8443 ssl http2;"));
+        assert!(!admin.rendered_config.contains("http2 on;"));
         assert!(admin.rendered_config.contains("server 10.0.0.30:4101"));
         assert!(admin.rendered_config.contains("deny all;"));
         assert!(admin.rendered_config.contains("client_max_body_size 25m;"));
@@ -3460,7 +3460,7 @@ mod tests {
         assert!(admin
             .rendered_config
             .contains("PUBLICLY EXPOSED admin back office"));
-        assert!(admin.rendered_config.contains("listen [::]:443 ssl;"));
+        assert!(admin.rendered_config.contains("listen [::]:443 ssl http2;"));
         assert!(admin
             .rendered_config
             .contains("location /.well-known/acme-challenge/"));

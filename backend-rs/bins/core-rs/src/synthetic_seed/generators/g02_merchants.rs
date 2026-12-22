@@ -1507,6 +1507,7 @@ pub fn generate_merchant_cohort(ctx: &mut SeederContext) -> Result<(), Synthetic
                         .set("merchantId", merchant_id.clone())
                         .set("applicationId", application_id.clone())
                         .set("name", "Default server key")
+                        .set("env", ctx.execution_plane.clone())
                         .set("tokenHash", token_hash)
                         .set("lastFour", last_four)
                         .set(
@@ -1652,7 +1653,7 @@ pub fn generate_merchant_cohort(ctx: &mut SeederContext) -> Result<(), Synthetic
                         .set("createdAt", credential_at)
                         .set("updatedAt", credential_at)
                         .set("gatewayId", route.gateway_id.clone())
-                        .set("env", "LIVE")
+                        .set("env", ctx.execution_plane.clone())
                         .set("ownerType", "MERCHANT")
                         .set("ownerMerchantId", merchant_id.clone())
                         .set(
@@ -1679,7 +1680,7 @@ pub fn generate_merchant_cohort(ctx: &mut SeederContext) -> Result<(), Synthetic
                         id: credential_id,
                         gateway_id: route.gateway_id.clone(),
                         gateway_code: route.gateway_code.clone(),
-                        env: "LIVE".to_string(),
+                        env: ctx.execution_plane.clone(),
                         owner_type: "MERCHANT".to_string(),
                         settlement_target: "MERCHANT_DIRECT".to_string(),
                         owner_merchant_id: Some(merchant_id.clone()),

@@ -854,6 +854,11 @@ pub struct UpArgs {
     /// Also build UAT Studio when deploying portals.
     #[arg(long)]
     pub with_uat: bool,
+    /// Explicit attested testing-server Live opt-in: provision the 20 emulated Fake Rails
+    /// provider integrations into the Live database before synthetic seeding/UAT. Refused in
+    /// production and requires deployment.testing_server=true.
+    #[arg(long)]
+    pub with_testing_live_emulator: bool,
     /// Rotate the intermediate/leaf PKI chain before deploying (refused with `--only`/`--nodes`).
     #[arg(long)]
     pub rotate_certs: bool,

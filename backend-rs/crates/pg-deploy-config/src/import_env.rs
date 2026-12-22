@@ -526,6 +526,7 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
     ("PLATFORM_ALERT_SMS", "communication.platform_alert_sms"),
     ("SANDBOX_REMOTE_DIR", "sandbox.remote_dir"),
     ("FIREWALL_ENABLED", "network.firewall_enabled"),
+    ("SEED_TESTING_LIVE_EMULATORS", "seed.testing_live_emulators"),
     ("SEED_FAKE_RAILS_BLUEPRINTS", "seed.fake_rails_blueprints"),
     ("SYNTHETIC_SEED_FINALIZE_EXISTING", "seed.finalize_existing"),
     ("SYNTHETIC_SEED_KEY", "seed.key"),
@@ -3061,6 +3062,9 @@ fn import_sandbox_and_seed(
     if let Some(value) = take_bool(reader, "RUN_SYNTHETIC_HISTORY_SEED", problems) {
         config.seed.run_synthetic = value;
     }
+    if let Some(value) = take_bool(reader, "SEED_TESTING_LIVE_EMULATORS", problems) {
+        config.seed.testing_live_emulators = value;
+    }
     if let Some(value) = take_bool(reader, "SEED_FAKE_RAILS_BLUEPRINTS", problems) {
         config.seed.fake_rails_blueprints = value;
     }
@@ -4754,6 +4758,15 @@ EMPTY=
         assert!(config.seed.fake_rails_blueprints);
         assert_eq!(config.seed.key, "libya-pg-2023-2026");
         assert_eq!(config.seed.years_span, "3.5");
+        assert!(!config.seed.testing_live_emulators);
+    }
+
+    #[test]
+    fn testing_live_emulators_env_is_imported() {
+        let outcome = import_env_detailed(&env(&[("SEED_TESTING_LIVE_EMULATORS", "true")]));
+        assert!(outcome.config.seed.testing_live_emulators);
+        let outcome = import_env_detailed(&env(&[("SEED_TESTING_LIVE_EMULATORS", "false")]));
+        assert!(!outcome.config.seed.testing_live_emulators);
     }
 
     #[test]

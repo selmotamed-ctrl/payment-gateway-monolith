@@ -34,13 +34,30 @@ case "${cpus}" in
 esac
 [ "${cpus}" -ge 1 ] || cpus=1
 
+# Under 16 GiB available the fat-LTO / one-codegen-unit release profile serialises codegen and
+# dominated every build (4m12s for pgctl on a 12-vCPU / 14 GiB local host). Thin LTO with 16
+# codegen units cut that to ~1m25s while keeping good runtime optimisation. The pinned stable
+# toolchain does not accept `-Zthreads` / `--jobs-frontend`; forcing RUSTC_BOOTSTRAP=1 with
+# -Zthreads=8 was measured at 152s vs 86s and rebuilt path dependencies, so it is intentionally
+# not used. Parallelism comes from Cargo jobs plus parallel codegen units.
+degrade_lto=0
+if [ "${profile}" != "fast-deploy" ] && [ "${mem_kb}" -lt 16777216 ]; then
+  degrade_lto=1
+fi
 if [ "${profile}" = "fast-deploy" ]; then
   # opt-level=0 + no LTO + incremental: ~1 GiB per rustc job.
-  jobs=$((mem_kb / 1048576))
+  per_job_kb=1048576
+elif [ "${mem_kb}" -lt 4194304 ]; then
+  # Tiny hosts stay conservative even with thin LTO.
+  per_job_kb=2097152
+elif [ "${degrade_lto}" -eq 1 ]; then
+  # Thin-LTO / 16 codegen-unit crates need roughly 1.5 GiB per concurrent rustc job.
+  per_job_kb=1572864
 else
-  # rustc/linker need roughly 2 GiB per concurrent job at the workspace's release profile.
-  jobs=$((mem_kb / 2097152))
+  # fat LTO + one codegen unit: ~2 GiB per concurrent job.
+  per_job_kb=2097152
 fi
+jobs=$((mem_kb / per_job_kb))
 [ "${jobs}" -ge 1 ] || jobs=1
 [ "${jobs}" -le "${cpus}" ] || jobs="${cpus}"
 
@@ -54,8 +71,7 @@ if [ "${profile}" = "fast-deploy" ]; then
   # any. `pgctl` sets CARGO_INCREMENTAL itself for the Rust fast-deploy build.
   :
 else
-  # Below ~12 GiB available, fat LTO + codegen-units=1 is the main OOM risk.
-  if [ "${mem_kb}" -lt 12582912 ]; then
+  if [ "${degrade_lto}" -eq 1 ]; then
     if [ -z "${CARGO_PROFILE_RELEASE_LTO:-}" ]; then
       echo "export CARGO_PROFILE_RELEASE_LTO=thin"
     fi
@@ -79,11 +95,6 @@ echo "export PGCTL_PORTAL_BUILD_PARALLEL=${portal}"
 # 2 GiB safety margin actually fit in available memory. `jobs` and `portal` are upper bounds, so
 # comparing them separately to `mem_kb` is not enough; a 16 GiB runner would otherwise overlap
 # eight rustc jobs with five Vite builds and invite an OOM kill.
-if [ "${profile}" = "fast-deploy" ]; then
-  per_job_kb=1048576
-else
-  per_job_kb=2097152
-fi
 overlap_budget_kb=$(( jobs * per_job_kb + portal * 3145728 + 2097152 ))
 if [ "${mem_kb}" -lt "${overlap_budget_kb}" ]; then
   echo "export PGCTL_BUILD_CONCURRENT=0"

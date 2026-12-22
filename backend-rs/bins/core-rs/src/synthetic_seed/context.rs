@@ -385,6 +385,10 @@ pub struct ShardCheckpoint {
 #[derive(Debug)]
 pub struct SeederContext {
     pub config: SyntheticSeedConfig,
+    /// Target execution-plane name (`LIVE` or `SANDBOX`); every plane-fenced child row must
+    /// carry this value (`gateway_environments`, `gateway_auth`, `credential_sets`,
+    /// `confirmation_channels`, `payment_links`, `payment_attempts`, `access_tokens`).
+    pub execution_plane: String,
     pub rng: Prng,
     pub timeline: Timeline,
     pub dataset: Dataset,
@@ -403,6 +407,7 @@ impl SeederContext {
         let id_factory = IdFactory::new(&config.namespace, &config.seed_key);
         Self {
             config,
+            execution_plane: "LIVE".to_string(),
             rng,
             timeline,
             dataset: Dataset::new(),
@@ -470,7 +475,9 @@ pub async fn load_references(pool: &PgPool) -> Result<SeedReferences, SyntheticS
 
     let gateway_rows = sqlx::query(
         r#"SELECT id::text AS id, code, kind::text AS kind, active_version_id::text AS active_version_id
-           FROM gateways"#,
+           FROM gateways
+          WHERE provider_source = 'EMULATED_FAKE_RAILS'::"ProviderSource"
+            AND provider_environment = 'EMULATOR'::"ProviderEnvironment""#,
     )
     .fetch_all(pool)
     .await?;
@@ -486,13 +493,20 @@ pub async fn load_references(pool: &PgPool) -> Result<SeedReferences, SyntheticS
     let version_rows = sqlx::query(
         r#"SELECT gv.id::text AS id, gv.gateway_id::text AS gateway_id, g.code AS gateway_code,
                   gv.version_number, gv.state::text AS state
-           FROM gateway_versions gv JOIN gateways g ON g.id = gv.gateway_id"#,
+           FROM gateway_versions gv JOIN gateways g ON g.id = gv.gateway_id
+          WHERE g.provider_source = 'EMULATED_FAKE_RAILS'::"ProviderSource"
+            AND g.provider_environment = 'EMULATOR'::"ProviderEnvironment""#,
     )
     .fetch_all(pool)
     .await?;
     let environment_rows = sqlx::query(
-        r#"SELECT id::text AS id, gateway_version_id::text AS gateway_version_id, env::text AS env
-           FROM gateway_environments"#,
+        r#"SELECT e.id::text AS id, e.gateway_version_id::text AS gateway_version_id, e.env::text AS env
+           FROM gateway_environments e
+           JOIN gateway_versions gv ON gv.id = e.gateway_version_id
+           JOIN gateways g ON g.id = gv.gateway_id
+          WHERE g.provider_source = 'EMULATED_FAKE_RAILS'::"ProviderSource"
+            AND g.provider_environment = 'EMULATOR'::"ProviderEnvironment"
+            AND e.env::text = (SELECT plane::text FROM system_execution_plane WHERE id = 1)"#,
     )
     .fetch_all(pool)
     .await?;
@@ -524,7 +538,14 @@ pub async fn load_references(pool: &PgPool) -> Result<SeedReferences, SyntheticS
     }
 
     let rail_rows = sqlx::query(
-        r#"SELECT id::text AS id, code, collection_mode::text AS collection_mode FROM rails"#,
+        r#"SELECT rl.id::text AS id, rl.code, rl.collection_mode::text AS collection_mode
+           FROM rails rl
+          WHERE EXISTS (
+                SELECT 1 FROM rail_routes r JOIN gateways g ON g.id = r.gateway_id
+                 WHERE r.rail_id = rl.id
+                   AND g.provider_source = 'EMULATED_FAKE_RAILS'::"ProviderSource"
+                   AND g.provider_environment = 'EMULATOR'::"ProviderEnvironment"
+          )"#,
     )
     .fetch_all(pool)
     .await?;
@@ -544,7 +565,9 @@ pub async fn load_references(pool: &PgPool) -> Result<SeedReferences, SyntheticS
                   r.min_amount, r.max_amount
            FROM rail_routes r
            JOIN rails rl ON rl.id = r.rail_id
-           JOIN gateways g ON g.id = r.gateway_id"#,
+           JOIN gateways g ON g.id = r.gateway_id
+          WHERE g.provider_source = 'EMULATED_FAKE_RAILS'::"ProviderSource"
+            AND g.provider_environment = 'EMULATOR'::"ProviderEnvironment""#,
     )
     .fetch_all(pool)
     .await?;
@@ -579,7 +602,9 @@ pub async fn load_references(pool: &PgPool) -> Result<SeedReferences, SyntheticS
                   c.settlement_target::text AS settlement_target,
                   c.owner_merchant_id::text AS owner_merchant_id, c.status::text AS status
            FROM credential_sets c JOIN gateways g ON g.id = c.gateway_id
-          WHERE c.env::text = $1"#,
+          WHERE c.env::text = $1
+            AND g.provider_source = 'EMULATED_FAKE_RAILS'::"ProviderSource"
+            AND g.provider_environment = 'EMULATOR'::"ProviderEnvironment""#,
     )
     .bind(&plane)
     .fetch_all(pool)
@@ -601,7 +626,12 @@ pub async fn load_references(pool: &PgPool) -> Result<SeedReferences, SyntheticS
         r#"SELECT id::text AS id, account_type::text AS account_type, gateway_id::text AS gateway_id,
                   env, owner_id, credential_set_id::text AS credential_set_id,
                   shard_count, currency
-           FROM gl_accounts"#,
+           FROM gl_accounts
+          WHERE gateway_id IS NULL OR gateway_id IN (
+                SELECT id FROM gateways
+                 WHERE provider_source = 'EMULATED_FAKE_RAILS'::"ProviderSource"
+                   AND provider_environment = 'EMULATOR'::"ProviderEnvironment"
+          )"#,
     )
     .fetch_all(pool)
     .await?;
@@ -638,7 +668,9 @@ pub async fn load_references(pool: &PgPool) -> Result<SeedReferences, SyntheticS
     let statement_rows = sqlx::query(
         r#"SELECT s.id::text AS id, s.gateway_id::text AS gateway_id, g.code AS gateway_code,
                   s.settlement_lag_days, s.parser_config
-           FROM statement_sources s JOIN gateways g ON g.id = s.gateway_id"#,
+           FROM statement_sources s JOIN gateways g ON g.id = s.gateway_id
+          WHERE g.provider_source = 'EMULATED_FAKE_RAILS'::"ProviderSource"
+            AND g.provider_environment = 'EMULATOR'::"ProviderEnvironment""#,
     )
     .fetch_all(pool)
     .await?;
@@ -694,8 +726,14 @@ pub async fn load_references(pool: &PgPool) -> Result<SeedReferences, SyntheticS
     }
 
     let channel_rows = sqlx::query(
-        r#"SELECT id::text AS id, gateway_version_id::text AS gateway_version_id, type::text AS channel_type
-           FROM confirmation_channels"#,
+        r#"SELECT cc.id::text AS id, cc.gateway_version_id::text AS gateway_version_id,
+                  cc.type::text AS channel_type
+           FROM confirmation_channels cc
+           JOIN gateway_versions gv ON gv.id = cc.gateway_version_id
+           JOIN gateways g ON g.id = gv.gateway_id
+          WHERE g.provider_source = 'EMULATED_FAKE_RAILS'::"ProviderSource"
+            AND g.provider_environment = 'EMULATOR'::"ProviderEnvironment"
+            AND cc.execution_plane::text = (SELECT plane::text FROM system_execution_plane WHERE id = 1)"#,
     )
     .fetch_all(pool)
     .await?;
@@ -714,7 +752,9 @@ pub async fn load_references(pool: &PgPool) -> Result<SeedReferences, SyntheticS
            JOIN flows f ON f.id = fs.flow_id
            JOIN gateway_versions gv ON gv.id = f.gateway_version_id
            JOIN gateways g ON g.id = gv.gateway_id
-           WHERE sp.source = 'STATE' AND f.phase NOT IN ('REFUND','VOID')"#,
+           WHERE sp.source = 'STATE' AND f.phase NOT IN ('REFUND','VOID')
+             AND g.provider_source = 'EMULATED_FAKE_RAILS'::"ProviderSource"
+             AND g.provider_environment = 'EMULATOR'::"ProviderEnvironment""#,
     )
     .fetch_all(pool)
     .await?;
@@ -793,9 +833,29 @@ pub async fn ensure_system_automation_user(pool: &PgPool) -> Result<String, Synt
 pub fn require_baseline(refs: &SeedReferences) -> Result<(), SyntheticSeedError> {
     if refs.gateways.is_empty() || refs.rails.is_empty() {
         return Err(SyntheticSeedError::Blocked(
-            "No seeded gateways/rails found. Run seedFakeRails.ts (and the blueprint seed) first."
+            "No emulated Fake Rails gateways/rails found. Run `core-rs seed testing-live-providers` (attested testing-server Live) or `core-rs seed sandbox-providers` (Sandbox) first."
                 .to_string(),
         ));
+    }
+    Ok(())
+}
+
+/// Pre-flight guard for a real synthetic run: the filtered reference set must include emulated
+/// gateways with versions, active routes and a usable platform credential set for the plane.
+pub fn require_synthetic_baseline(
+    refs: &SeedReferences,
+    plane: &str,
+) -> Result<(), SyntheticSeedError> {
+    require_baseline(refs)?;
+    let active_route = refs.routes.iter().any(|route| route.status == "ACTIVE");
+    let platform_credential = refs
+        .credentials
+        .iter()
+        .any(|credential| credential.owner_type == "PLATFORM" && credential.status != "REVOKED");
+    if refs.versions.is_empty() || !active_route || !platform_credential {
+        return Err(SyntheticSeedError::Blocked(format!(
+            "SEEDER_BLOCKED_NO_EMULATED_PROVIDER_BASELINE: no usable emulated Fake Rails provider baseline for the {plane} plane (need a gateway version, an ACTIVE route and a PLATFORM credential set); run `core-rs seed testing-live-providers` on an attested non-production testing server Live database or `core-rs seed sandbox-providers` on the Sandbox database, or configure emulated providers through the admin integration flow"
+        )));
     }
     Ok(())
 }
@@ -864,6 +924,25 @@ mod tests {
     fn missing_baseline_is_refused() {
         assert!(require_baseline(&SeedReferences::default()).is_err());
         assert!(require_baseline(&references()).is_ok());
+    }
+
+    #[test]
+    fn unusable_emulated_baseline_names_the_recovery_commands() {
+        let mut refs = references();
+        refs.versions.clear();
+        let error = require_synthetic_baseline(&refs, "LIVE")
+            .expect_err("missing emulated version must be refused");
+        let text = error.to_string();
+        assert!(text.contains("seed testing-live-providers"), "{text}");
+        assert!(text.contains("seed sandbox-providers"), "{text}");
+
+        let mut refs = references();
+        refs.credentials.clear();
+        let error = require_synthetic_baseline(&refs, "LIVE")
+            .expect_err("missing platform credential must be refused");
+        assert!(error
+            .to_string()
+            .contains("SEEDER_BLOCKED_NO_EMULATED_PROVIDER_BASELINE"));
     }
 
     #[test]

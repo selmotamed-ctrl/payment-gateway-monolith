@@ -175,7 +175,8 @@ pub fn generate_gateway_lifecycle(ctx: &mut SeederContext) -> Result<(), Synthet
             if entry.state == "ROLLED_BACK" {
                 ctx.meta.rolled_back_version_ids.push(version_id.clone());
             }
-            for env in ["SANDBOX", "LIVE"] {
+            {
+                let env = ctx.execution_plane.clone();
                 let mut hosts: Vec<String> = Vec::new();
                 if let Some(host) = hostname_of(&base_url) {
                     hosts.push(host);
@@ -192,7 +193,7 @@ pub fn generate_gateway_lifecycle(ctx: &mut SeederContext) -> Result<(), Synthet
                         .set("createdAt", entry.created_at)
                         .set("updatedAt", entry.created_at)
                         .set("gatewayVersionId", version_id.clone())
-                        .set("env", env.to_string())
+                        .set("env", env.clone())
                         .set("baseUrls", serde_json::json!({"api": base_url}))
                         .set("allowedHosts", serde_json::json!(hosts))
                         .set("inboundIpAllowlist", serde_json::json!(["127.0.0.1/32"]))
@@ -206,7 +207,7 @@ pub fn generate_gateway_lifecycle(ctx: &mut SeederContext) -> Result<(), Synthet
                         .set("createdAt", entry.created_at)
                         .set("updatedAt", entry.created_at)
                         .set("gatewayVersionId", version_id.clone())
-                        .set("env", env.to_string())
+                        .set("env", env)
                         .set("method", "API_KEY")
                         .set("authApply", "HEADER")
                         .set("refreshConfigJson", Field::Null),
@@ -324,7 +325,8 @@ pub fn generate_gateway_lifecycle(ctx: &mut SeederContext) -> Result<(), Synthet
                 )
                 .set("mustInquire", false)
                 .set("ackStatus", 200_i64)
-                .set("ackBodyTemplate", "{\"ok\":true}"),
+                .set("ackBodyTemplate", "{\"ok\":true}")
+                .set("executionPlane", ctx.execution_plane.clone()),
         );
     }
 
