@@ -1,65 +1,80 @@
-# Payment Gateway UAT Studio (Standalone SPA + Backend)
+# The Part Wall — UAT Studio
 
-A standalone, zero-install Bun 1.4.0 application (`Bun.serve` + `bun:sqlite` + `Bun.sql` + `Bun.build`) providing a complete, **story-driven UAT curriculum**, persistent multi-tester progress tracking, scoped dataset generation & surgical resets, live stack health probing, and full **Rust/ntex + Evolution v2 verification** across the entire Payment Gateway Monorepo.
+A standalone, zero-dependency Bun application (`Bun.serve` + `bun:sqlite` + `Bun.build`) for
+read-only verification and preparation on the Payment Gateway Monolith. It presents one
+screen-by-screen tutorial wall plus a small Data Lab. It has no old migration comparison
+screens, no admin log browser, no pasted-log storage and no pasted-token features.
 
-## Quickstart
-
-```bash
-cd uat-studio
-bun run start
-# Opens on http://127.0.0.1:5299
-```
-
-Development watch mode:
+## Build, typecheck and test
 
 ```bash
 cd uat-studio
-bun run build
-bun run dev
-```
-
-Run tests:
-
-```bash
-cd uat-studio
+bun install --frozen-lockfile
+bun run build       # builds dist/index.html, dist/app.js and dist/app.css
+bun run typecheck   # tsc --noEmit
 bun test
 ```
 
-## Environment Variables
+Run locally after building:
 
-| Variable | Default | Purpose |
-| :--- | :--- | :--- |
-| `UAT_PORT` | `5299` | HTTP port for the UAT Studio backend & SPA |
-| `UAT_HOST` | `127.0.0.1` | Bind host |
-| `UAT_DB_PATH` | `uat-studio/data/uat-studio.sqlite` | SQLite database storing runs, step verdicts, sub-checks, defects, and Data Lab action logs |
-| `UAT_SANDBOX_DATABASE_URL` | *(optional)* | Default PostgreSQL 18 Sandbox connection URL for surgical scoped area resets |
-| `DATABASE_URL` | *(fallback)* | Fallback PostgreSQL 18 connection URL (guarded by `system_execution_plane` LIVE fence) |
+```bash
+cd uat-studio
+bun run start       # http://127.0.0.1:5299
+```
 
-## What It Covers (Zero Stones Unturned)
+## The Part Wall
 
-- **18 Story Acts · 80 Interactive Steps · 550 Granular Sub-Checks** telling one continuous, chronological story following *Al-Noor Tech LLC* (Tariq & Rami) and Libya's National Payment Gateway teams (Youssef, Salma, Nadia, Huda, Omar, Noura & Dr. Fathi) from Day 0 zero-trust cluster boot to institutional release sign-off: Acts 1–2 boot and configure the platform; **Act 3** opens the Parallel Sandbox Plane & 20-protocol Fake Payment Rails emulator before **Act 4** walks the four-layer payment catalog; Acts 5–6 onboard and wire Al-Noor Tech; **Act 7** is the hands-on Al-Noor Provider Integration Lab (seeded baseline sale, manual gateway/rail/route/credential build with honest wizard UI-gap API completion, AI draft review, checkout, multi-screen inspection, Fake Rails fault recovery, refund & reconciliation — also directly launchable from the Dashboard); Acts 8–15 scale through all 9 checkout modes, peak-hour chaos, double-entry ledger, payouts/refunds/disputes, governance/audit, confidential AML/CBL filings, Dynamic Report Engine, and Infrastructure/SRE; **Act 16** exercises all nine Evolution v2 runtime agility features; Act 17 validates Guide v2, Academy & Offline Companion; and **Act 18** closes the journey with the Release Crucible & formal Go-Live Sign-Off.
-- **33 Workers & Background Loops:** All `core-rs` workers (`pg-workers`), in-process event/replica stores, and `fake-rails-rs` background loops (`AutoApprovalScheduler`, `holdSweeper`, `WebhookDispatcher`).
-- **145 Portal Routes:** Complete coverage across `admin-front`, `merchant-front`, `checkout-front`, `fake-rails-front`, and `companion-app`.
-- **26 Transcripts & CBL Regulatory Schemas:** All 5 released Report/Chrome AI transcripts (`v1.1`), 6 migration prompt fixtures, 8 Gateway AI Spec Importer transcripts, and 7 baseline CBL regulatory schemas (`XML`/`XLSX`/`DOCX`).
-- **27 Safeguard Cards (`sg-*`)**, **9 Verified Codebase Bugs (`BUG-01`..`BUG-08`, `BUG-10`)**, and **9 accepted Rust behavioral notes plus the single `SERVER_PDF` 501 boundary**.
-- **27 Data Lab Actions:** Sandbox API seeders/resets, Fake Rails chaos/account/clearing controls, allowlisted repo CLI seeders & verification gates, the Evolution v2 end-to-end suite and `pgctl sandbox sync`, and surgical PostgreSQL 18 scoped resets that strictly respect all 11 append-only/no-delete database triggers.
-- **9 Evolution v2 Features:** Each feature is served by `/api/catalog` and rendered in the Coverage Matrix with links to its Act 16 steps and Data Lab actions.
+- **42 routes** across Home, Case A (prep + 7 actions), Case B (prep + B0–B4), All areas A01–A18
+  with the A13 vault page, Data Lab and its three action pages, States, Help, Reset and Notes.
+- **40 read-only verifiers** backed by core, admin-edge, merchant-edge and checkout-edge
+  endpoints. Each check returns `PASSED`, `FAILED`, `BLOCKED` or `NOT_VERIFIED` with observed
+  facts, expected facts, a reason, a fix hint and evidence. Nothing outside Data Lab mutates
+  product data.
+- **Data Lab (3 actions):** `prepare-case-a`, `reset-case-a` and `find-case-b`. Preparation runs a
+  live preflight, requires the authored confirmation phrase for mutating actions, and executes
+  only the scoped preparation/reset; it never performs the behaviour under test.
+- **Arabic chrome scope:** the header, navigation, buttons, labels and status wording switch to
+  Arabic with right-to-left chrome, while the authored tutorial body stays left-to-right English.
 
-## Evolution v2 Data Lab Actions
+## Server security
 
-The Data Lab exposes two Evolution-specific actions alongside the other 25:
+- The UAT server itself binds **loopback only** (`127.0.0.1:5299`).
+- Every API call requires a per-browser session cookie plus the `x-pg-uat-csrf` CSRF header;
+  origins and hosts are allowlisted, responses carry CSP/nosniff/frame-deny headers and no CORS
+  headers, and secrets are redacted before storage or display.
+- The deployed portal behind nginx is protected by HTTP basic auth on port `8448`.
 
-| Action ID | What it does | Safety |
-| :--- | :--- | :--- |
-| `cli-evolution-e2e` | Runs the DB-gated `core-rs` `evolution_e2e` suite: JWKS + Config Registry v1 scope resolution/rollback, workers ops, money-critical approvals, flags, policies, sandbox sync, v2 API tokens and the external event feed. | Writes only into the test database (`PG_TEST_DATABASE_URL` / `DATABASE_URL`); prints SKIP when PostgreSQL is unreachable unless `REQUIRE_DB_TESTS=1`. |
-| `cli-pgctl-sandbox-sync` | Plans (default) or executes the LIVE → SANDBOX reference-data sync with `pgctl sandbox sync`. The catalogue excludes PII, ledger, journal and audit tables; `--tables` narrows it. | Plan mode is read-only. Execute mode writes reference tables in the SANDBOX database only; LIVE is read, never written. Requires the phrase `SYNC SANDBOX REFERENCE DATA`. |
+## Credentials and environment
 
-Both actions appear in Act 16 (steps `act16-s01` through `act16-s07`) and in the Coverage Matrix → Evolution v2 Features tab.
+Identity passwords are never stored in the unit or an env file. The deployed
+`pg-uat-studio.service` uses systemd `LoadCredential=<ID>:<file>` with uppercase IDs and
+root-owned `0400` files:
 
-## Features
+| Credential key / `LoadCredential` id | File |
+| :--- | :--- |
+| `UAT_DATA_LAB_PASSWORD` | `/etc/pg/credentials/pg-uat-studio/uat_data_lab_password` |
+| `UAT_OPERATOR_PASSWORD` | `/etc/pg/credentials/pg-uat-studio/uat_operator_password` |
+| `UAT_VERIFIER_PASSWORD` | `/etc/pg/credentials/pg-uat-studio/uat_verifier_password` |
+| `UAT_CASE_B_OWNER_PASSWORD` | `/etc/pg/credentials/pg-uat-studio/uat_case_b_owner_password` |
 
-1. **Dashboard:** Multi-run selector (pre-seeded with a **LOCAL** full walkthrough and a **STAGING** release-candidate run), live 15-service stack health probe, direct portal launch links, the count-independent Story Roadmap, a direct **Start provider integration lab** jump, and defects watchlist.
-2. **Story Walkthrough:** Split-pane narrative reader with Deep System Learning Briefs, interactive sub-checklists persisted to SQLite, clickable deep links into the target portal routes, inline Data Lab triggers, Verdict & Evidence controls, and `+ Log Defect`.
-3. **Data Lab:** Mandatory Dry-Run preview (exact SQL/HTTP/CLI + append-only trigger safety legend), confirmation-phrase guard on destructive resets, Evolution v2 action help, and live execution output console + audit log.
-4. **Coverage Matrix:** Live search & real-time run pass/fail coverage across every Worker, Route, Transcript, Safeguard Card, Known Bug, Evolution v2 Feature, and accepted Rust deviation/501 boundary — every row jumps straight to its covering Story Step or Data Lab action.
-5. **LOCAL vs STAGING/RELEASE Comparator & Exports:** Side-by-side step comparison between any two runs, plus Markdown Sign-Off Report, JSON Snapshot Backup/Restore, and formula-injection-safe Defects CSV export.
+The server resolves each password from `$CREDENTIALS_DIRECTORY/<UPPERCASE_ID>` first, then the
+matching env key (an absolute existing file path or the raw value). Identity emails and plane
+targets are non-secret env keys: `UAT_DATA_LAB_EMAIL`, `UAT_OPERATOR_EMAIL`, `UAT_VERIFIER_EMAIL`,
+`UAT_CASE_B_OWNER_EMAIL`, `UAT_ADMIN_API`, `UAT_MERCHANT_API`, `UAT_CHECKOUT_API`,
+`UAT_ADMIN_PORTAL_URL`, `UAT_MERCHANT_PORTAL_URL`, `UAT_CHECKOUT_PORTAL_URL`,
+`UAT_FAKE_RAILS_PORTAL_URL`, `UAT_PUBLIC_CHECKOUT_URL`, `UAT_ALLOWED_HOSTS`,
+`UAT_PUBLIC_ORIGIN`, `UAT_LAB_MERCHANT_ID`, `UAT_PORT`, `UAT_HOST` and `UAT_DB_PATH`
+(default `/var/lib/pg-uat/uat-studio.sqlite`).
+
+## Local deployment
+
+From the repository root with the operator's local env file:
+
+```bash
+./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose
+```
+
+The deploy seeds the four UAT identities in stage 13d, delivers the four credential files to
+stage 13e without putting passwords in the unit, rebuilds/installs the bundle and restarts
+`pg-uat-studio`. Check `http://127.0.0.1:5299/api/health` for `version: "2.0.0"`,
+`schemaVersion: 2` and `summary: { screens: 42, steps: 18, areas: 18, actions: 3, verifiers: 40 }`.

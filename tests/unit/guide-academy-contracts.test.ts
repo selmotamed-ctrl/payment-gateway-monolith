@@ -2,18 +2,19 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, test } from "vitest";
 
-// The UAT catalog is pure data (type-only imports); importing it keeps the counts honest
-// instead of duplicating magic numbers from the README.
+// The L5 UAT catalog is pure data (type-only imports); importing it keeps the counts and
+// authored content honest instead of duplicating magic numbers from the README.
 import {
-    ALL_STEPS,
+    A13_ACTIONS,
+    AREAS,
+    CASE_A_ACTIONS,
+    CASE_B_ACTIONS,
     DATA_LAB_ACTIONS,
-    EVOLUTION_COVERAGE,
-    KNOWN_BUGS,
-    PORTAL_ROUTE_COVERAGE,
-    STEP_BY_ID,
-    STORY_ACTS,
+    HOME_CONTENT,
+    SCREENS,
+    TERMS,
     getCatalogSummary,
-} from "../../uat-studio/catalog/index";
+} from "../../uat-studio/catalog/l5/index";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..");
 const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), "utf8");
@@ -198,62 +199,51 @@ describe("Finalized Guide, Academy and UAT catalogue contracts", () => {
         expect(table).toContain("Some(&[])");
     });
 
-    test("UAT Studio is the 18-act / 80-step / 550-check / 145-route / 27-action / 9-Evolution catalogue", () => {
+    test("UAT Studio is the L5 Part Wall catalogue: 42 screens, 18 steps, 18 areas, 3 actions, 40 verifiers", () => {
         const summary = getCatalogSummary();
-        expect(summary.totalActs).toBe(18);
-        expect(summary.totalSteps).toBe(80);
-        expect(summary.totalChecks).toBe(550);
-        expect(summary.totalRoutes).toBe(145);
-        expect(summary.totalDataActions).toBe(27);
-        expect(summary.totalEvolutionFeatures).toBe(9);
+        expect(summary.screens).toBe(42);
+        expect(summary.steps).toBe(18);
+        expect(summary.areas).toBe(18);
+        expect(summary.actions).toBe(3);
+        expect(summary.verifiers).toBe(40);
+        expect(SCREENS).toHaveLength(42);
+        expect(AREAS).toHaveLength(18);
+        expect(DATA_LAB_ACTIONS).toHaveLength(3);
+        expect(TERMS.length).toBeGreaterThanOrEqual(184);
+        expect(HOME_CONTENT.primaryCta).toBe("Start here: Case A — the bank goes quiet");
 
-        expect(STORY_ACTS).toHaveLength(18);
-        expect(ALL_STEPS).toHaveLength(80);
-        expect(PORTAL_ROUTE_COVERAGE).toHaveLength(145);
-        expect(DATA_LAB_ACTIONS).toHaveLength(27);
-        expect(EVOLUTION_COVERAGE).toHaveLength(9);
-
-        // Fake Rails + Sandbox redesign truth: no retired paths, fixed-bug claims, or stale mirror count.
-        const uatText = JSON.stringify(STORY_ACTS);
-        expect(uatText).not.toContain("/portal/auth/");
-        expect(uatText).not.toContain("/portal/chaos");
-        expect(uatText).not.toContain("BUG-09");
-        expect(uatText).not.toContain("34-route");
-        expect(uatText).toContain("EMULATED_FAKE_RAILS");
-        expect(uatText).toContain("OFFICIAL_PROVIDER");
-        expect(uatText).toContain("TESTING_SERVER_ATTESTATION");
-        expect(uatText).toContain("provider-contracts");
-        expect(KNOWN_BUGS.map((bug) => bug.id)).not.toContain("BUG-09");
-        const fakeRailsStep = STEP_BY_ID.get("act03-s03");
-        expect(fakeRailsStep?.apis).toContain("POST /portal-api/auth/login (Fake Rails)");
-        expect(fakeRailsStep?.knownBugIds ?? []).toEqual([]);
-        expect(JSON.stringify(fakeRailsStep)).not.toContain("BUG-09");
-
-        const integrationAct = STORY_ACTS.find((act) => act.id === "act-07");
-        expect(integrationAct).toBeDefined();
-        expect(integrationAct?.number).toBe(7);
-        expect(integrationAct?.steps).toHaveLength(10);
-
-        const act16 = STORY_ACTS.find((act) => act.id === "act-16");
-        expect(act16).toBeDefined();
-        expect(act16?.number).toBe(16);
-        expect(ALL_STEPS.filter((step) => step.actId === "act-16").length).toBe(act16?.steps.length);
-
-        // Evolution coverage points at real Act 16 steps and real Data Lab actions.
-        const stepIds = new Set(ALL_STEPS.map((step) => step.id));
-        const actionIds = new Set(DATA_LAB_ACTIONS.map((action) => action.id));
-        for (const feature of EVOLUTION_COVERAGE) {
-            expect(feature.stepIds.length).toBeGreaterThan(0);
-            for (const stepId of feature.stepIds) {
-                expect(stepIds.has(stepId), `${feature.feature} references ${stepId}`).toBe(true);
-            }
-        }
-        expect(EVOLUTION_COVERAGE.some((feature) => feature.stepIds.includes("act16-s01"))).toBe(true);
-        for (const feature of EVOLUTION_COVERAGE) {
-            expect(feature.dataActionIds.length).toBeGreaterThan(0);
-            for (const actionId of feature.dataActionIds) {
-                expect(actionIds.has(actionId), `${feature.feature} references ${actionId}`).toBe(true);
-            }
+        const surface = JSON.stringify({
+            SCREENS,
+            AREAS,
+            CASE_A_ACTIONS,
+            CASE_B_ACTIONS,
+            A13_ACTIONS,
+            DATA_LAB_ACTIONS,
+            HOME_CONTENT,
+            TERMS,
+        });
+        for (const banned of [
+            "RustParityStatus",
+            "RUST_501",
+            "RUST-501",
+            'kind: "PARITY"',
+            "deviationIds",
+            "rustParity",
+            "compareRunsParity",
+            "parityRunner",
+            "RUST_DEVIATIONS",
+            "AML & Compliance",
+            "DEV-",
+            "18 acts",
+            "80 steps",
+            "550 checks",
+            "27 Data Lab",
+            "localhost:5101",
+            "localhost:5102",
+            "localhost:5103",
+            "localhost:5104",
+        ]) {
+            expect(surface.includes(banned), `banned L5 string ${banned}`).toBe(false);
         }
     });
 });

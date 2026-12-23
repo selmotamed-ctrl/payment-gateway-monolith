@@ -3,9 +3,6 @@ import type {
   VerificationResult,
 } from "../../catalog/l5/types.ts";
 
-// Compatibility re-exports for the not-yet-removed old catalog test (removed in WP-13).
-export { RUN_TEMPLATE_KEYS, resolveRunText } from "./api.legacy.ts";
-
 export interface CatalogSummary {
   screens: number;
   steps: number;

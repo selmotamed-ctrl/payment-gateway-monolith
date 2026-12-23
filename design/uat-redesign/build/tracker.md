@@ -106,7 +106,7 @@ product local test stack from `deploy/deploy.local.env`).
 | 10 | WP-10 Case B screens + lookup | done (2026-12-23) | WP-09 owner approval, WP-05 deployed, WP-03 accounts | build/typecheck/tests 66 pass / 0 fail; UAT-only deploy exit 0 in 139 s, release `v0.1.0-23880d7e`, fleet verify 2/2, health summary 42/18/18/3/40; gate-04 live 73/73 PASS; gate-08 12/12 PASS; gate-07 expected red 63 passed/4 failed (WP-12 `l5-i18n.test`, WP-13 `l5-no-parity.test`); gate-09 expected red browser 20 passed/1 failed (WP-12 Arabic only); live Chromium smoke `/case-b`, B0–B4 direct/reload, prediction, switches, Use last lookup, all 5 Case B verifier cards PASSED, find-case-b keys/reminder, reviewer AML Cases search 1 row + Review drawer, 0 errors/overflow at 1440/390 |
 | 11 | WP-11 Shared controls/copy/mobile/link audit | done (2026-12-23) | WP-09, WP-10 | build/typecheck/tests 72 pass / 0 fail; UAT-only deploy exit 0 in 141 s, release `v0.1.0-8335fcd9`, fleet verify 2/2, health summary 42/18/18/3/40; gate-08 12/12 PASS; gate-07 expected red 63 passed/4 failed (WP-12 `l5-i18n.test`, WP-13 `l5-no-parity.test`); gate-09 expected red browser 20 passed/1 failed (WP-12 Arabic only); live Chromium smoke 42 routes, 43 internal links/0 broken, 924 nav/footer/jump clicks, copy Copy→Copied→Copy on Case A/A13/Home, term panel Escape/backdrop/focus, `/states` 4 labels+4 statusLines+24 wording rows+rule, `/notes` 4 sections/18 lines+3 codes, `/help` 10 sections, `/reset` 0 of 42 only progress reset, mobile 390 topbar 76px sticky/All areas 18 links/Back to top focus H1/42 routes no overflow, 0 errors |
 | 12 | WP-12 Arabic chrome + locale/RTL | done (2026-12-23) | WP-09..11 | build/typecheck/tests 80 pass / 0 fail / 12895 expect(); UAT-only deploy exit 0 in 139 s, release `v0.1.0-f3dc320a`, fleet verify 2/2, health summary 42/18/18/3/40; gate-09 PASS 20/20 + wrapper (Arabic RTL, locale persistence, mobile, checkout status); gate-08 PASS 12/12; live Chromium smoke locale/RTL at 1440 and 390 with screenshots `/tmp/opencode/uat-ar-*.png` |
-| 13 | WP-13 R8 cleanup UAT | not started | WP-09..12 | `l5-no-parity.test.ts`; old files absent; gate-07 passes |
+| 13 | WP-13 R8 cleanup UAT | done (2026-12-23; old catalog/server/test/view/legacy UAT files deleted; `l5-no-parity.test.ts` 3 pass; build/typecheck + `bun test` 76 pass/0 fail across 6 files; guide-academy L5 test 6 pass; gate-07 PASS 67/67; gate-08 PASS 12/12; gate-09 PASS 20/20; UAT-only deploy exit 0 in 143 s, release `v0.1.0-9468d202`, 2/2 fleet verify; live `/` + `/data-lab` clean with no old strings; gate-06 waits WP-14/15) | WP-09..12 | `l5-no-parity.test.ts`; old files absent; gate-07 passes |
 | 14 | WP-14 R8 cleanup backend + Rust replacements | not started | WP-05..08, WP-17 committed | gate-12 passes (scratch test-env; exact structured outbox marker + source scans); workspace fmt/clippy/replacements; gate-06 waits WP-15 |
 | 15 | WP-15 Docs/project-design/TRACKER/blueprints/Guide+Companion | not started | WP-01..14, WP-17 | delete design/14-rust-port, update design-source-map + parts, regenerate generators/blueprints, check.ts, content/root tests; gate-06 passes |
 | 16 | WP-16 Tests, Playwright config, local deploy, all live gates | not started | WP-01..15, WP-17 | gates 01–09, 11–12 pass; gate-10 remains Phase 5 (SQLite cross-check + procedural attestation documented) |
@@ -2715,6 +2715,215 @@ Live Chromium smoke for locale/RTL at 1440 and 390 (real output; `/tmp/opencode/
 ```
 
 Screenshots: `/tmp/opencode/uat-ar-{home-en-1440,home-1440,help-1440,notes-1440,states-1440,datalab-1440,case-a-1440,reset-1440,home-390,help-390,reset-390,states-390,notes-390,case-a-390,datalab-390}.png`.
+
+### 4.14 WP-13 verification — 2026-12-23 (R8 UAT cleanup: legacy artifacts deleted, positive no-parity guard)
+
+Commands and real output after implementing WP-13 only. No `plan.md`, `screens/**`, `data/**`,
+`coverage-matrix.md` or `gates/**` file was edited; WP-14 and WP-15 remain pending, so gate-06
+still waits for backend cleanup and blueprint regeneration.
+
+Deleted (`git rm`): `uat-studio/catalog/{types,coverage,index,acts-01-04,acts-05-06,act-07-integration,acts-08-11,acts-12-15,act-16-evolution,acts-17-18}.ts`,
+`uat-studio/server/{db,dataControl,parityRunner,stackProbe}.ts`, `uat-studio/test/catalog.test.ts`
+(old `server.test.ts` was already absent) and `uat-studio/web/src/api.legacy.ts` (old SPA file
+not imported by the new build after removing the compatibility re-export from `web/src/api.ts`;
+old views were already absent). Changed: `uat-studio/README.md` rewritten for The Part Wall,
+42 routes, three Data Lab actions, the 40-verifier read-only model, credential env keys with
+uppercase `LoadCredential` IDs and files, build/test/deploy, Arabic chrome scope, loopback-only
+server with session+CSRF and nginx basic auth on 8448; `uat-studio/web/src/api.ts` (removed
+compatibility re-export); `tests/unit/guide-academy-contracts.test.ts` (replaced old UAT import
+and catalogue test with the L5 Part Wall assertions; Guide/Academy assertions untouched).
+Created: `uat-studio/test/l5-no-parity.test.ts` (recursively reads `server/`, `catalog/`,
+`web/src/`, `README.md`, `package.json`; fails on any of the 19 banned strings; asserts old
+catalog/server/test/view/legacy files are absent and `catalog/` contains only `l5`).
+
+```text
+$ cd /home/salem/payment-gateway-monolith/uat-studio && bun run build && bun run typecheck && bun test
+$ bun run web/build.ts
+[uat-studio/web] Built 1 bundle artifact(s) + index.html + app.css -> /home/salem/payment-gateway-monolith/uat-studio/dist
+$ bunx --bun tsc --noEmit
+...
+ 76 pass
+ 0 fail
+ 5784 expect() calls
+Ran 76 tests across 6 files. [942.00ms]
+exit 0
+```
+
+```text
+$ cd /home/salem/payment-gateway-monolith/uat-studio && bun test test/l5-no-parity.test.ts
+bun test v1.4.4 (38afee6c8)
+
+ 3 pass
+ 0 fail
+ 6 expect() calls
+Ran 3 tests across 1 file. [10.00ms]
+exit 0
+```
+
+```text
+$ cd /home/salem/payment-gateway-monolith/tests && bunx vitest run unit/guide-academy-contracts.test.ts
+ RUN  v5.0.5 /home/salem/payment-gateway-monolith/tests
+
+ Test Files  1 passed (1)
+      Tests  6 passed (6)
+   Start at  17:56:20
+   Duration  383ms (environment 59%, import 15%, tests 15%, transform 10%, worker 1%)
+exit 0
+```
+
+```text
+$ ls uat-studio/catalog
+l5
+$ find uat-studio/catalog -maxdepth 1 -type f -print
+(no files)
+```
+
+```text
+$ bash design/uat-redesign/build/gates/gate-07-uat-build-tests.sh
+== Gate 07: UAT build, typecheck and tests ==
+PASS: file exists: uat-studio/catalog/l5/index.ts
+...
+PASS: file exists: uat-studio/test/l5-server.test.ts
+PASS: file exists: uat-studio/test/l5-datalab.test.ts
+PASS: file exists: uat-studio/test/l5-verifiers.test.ts
+PASS: file exists: uat-studio/test/l5-catalog.test.ts
+PASS: file exists: uat-studio/test/l5-i18n.test.ts
+PASS: file exists: uat-studio/test/l5-no-parity.test.ts
+PASS: uat-studio/package.json version 2.0.0 without parity wording
+PASS: uat-studio adds no runtime dependencies
+PASS: packages/ui has no working-tree changes
+$ bun run web/build.ts
+[uat-studio/web] Built 1 bundle artifact(s) + index.html + app.css -> /home/salem/payment-gateway-monolith/uat-studio/dist
+PASS: bun run build succeeds
+$ bunx --bun tsc --noEmit
+PASS: bun run typecheck succeeds
+...
+ 76 pass
+ 0 fail
+ 5784 expect() calls
+Ran 76 tests across 6 files. [893.00ms]
+PASS: bun test passes with new L5 tests
+PASS: required test file present and non-trivial: test/l5-server.test.ts
+PASS: required test file present and non-trivial: test/l5-datalab.test.ts
+PASS: required test file present and non-trivial: test/l5-verifiers.test.ts
+PASS: required test file present and non-trivial: test/l5-catalog.test.ts
+PASS: required test file present and non-trivial: test/l5-i18n.test.ts
+PASS: required test file present and non-trivial: test/l5-no-parity.test.ts
+PASS: dist/index.html has exact title, external /app.js + /app.css and real SPA bundle markers
+PASS: UAT index.html has no external CDN/font reference
+GATE PASSED (67 checks)
+exit 0
+```
+
+```text
+$ bash design/uat-redesign/build/gates/gate-08-content-conformance.sh
+== Gate 08: content conformance ==
+PASS: file exists: design/uat-redesign/build/plan.md
+PASS: file exists: design/uat-redesign/build/data/terms.md
+PASS: file exists: design/uat-redesign/build/data/areas.md
+PASS: file exists: design/uat-redesign/build/data/recipes.md
+PASS: file exists: design/uat-redesign/build/data/steps.md
+PASS: file exists: design/uat-redesign/build/data/verifiers.md
+PASS: file exists: design/uat-redesign/build/data/expected-states.md
+PASS: file exists: design/uat-redesign/build/coverage-matrix.md
+PASS: coverage matrix has all 64 rows (C-01..C-64), no blank cells, valid gate references, no ?/ghost claims
+PASS: authored plan/screens/data/work-packages contain no placeholder wording
+PASS: terms doc short meanings all 5-12 words
+CONTENT CHECK PASSED
+PASS: catalog content conformance checks pass
+GATE PASSED (12 checks)
+exit 0
+```
+
+```text
+$ ./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose > /tmp/opencode/wp13-deploy.log 2>&1
+[6b/16] state backup & Google Drive round-trip drill PASSED (bundle=payment-gateway-local-test-development-20261223T155635Z-9468d202, gdrive=14Ga82PEUKo0_jkUqLzLzAptr3kDW_cdA, 8 checks)
+[6c/16] pre-deploy server full backup (e0c7c049-39cf-4f17-8bf0-42a80cd12f58) & scratch restore drill (6c6903fa-a445-4d71-9dd0-08b621a9f860) PASSED
+  seed-uat: admin seed-uat at 2026-12-23T15:57:00.320488178+00:00
+  seed-uat: seed-uat: 4 accounts active: uat.operator@pg.dev, uat.datalab@pg.dev, uat.verifier@pg.dev, uat.caseb.owner@uat.local
+  uat: pg-uat-studio.service, pg-mail-sink.service started
+  uat: https://uat.pg.lan (basic auth, inbox at /mail/)
+[15/16] fleet verify passed (2/2 checks)
+[16/16] watch window passed (2 min cleanly observed)
+DONE: deployed v0.1.0-9468d202 (update) across 1 host(s) in 143s | admin=https://admin.pg.lan merchant=https://merchant.pg.lan checkout=https://checkout.pg.lan
+exit 0
+$ systemctl is-active pg-uat-studio
+active
+$ curl -s http://127.0.0.1:5299/api/health
+{"ok":true,"service":"uat-studio","version":"2.0.0","now":"2026-12-23T15:59:01.284Z","dbPath":"/var/lib/pg-uat/uat-studio.sqlite","schemaVersion":2,"summary":{"screens":42,"steps":18,"areas":18,"actions":3,"verifiers":40}}
+```
+
+```text
+$ bash design/uat-redesign/build/gates/gate-09-browser.sh
+== Gate 09: browser verification ==
+PASS: Home exact title, H1, lead and first-screen CTA/legend
+PASS: Home shows all nav/footer chrome labels, 6 promises, 18 area links and wall visuals
+PASS: Home terms render outside links and open a panel, Escape closes and restores focus
+PASS: Jump to a screen menu opens and navigates
+PASS: Every route renders exact H1, no overflow, no mutation controls outside Data Lab
+PASS: Case A prediction Show answer reveals exact answer; switch shows Data Lab action
+PASS: Case B prediction and B1 Governance → AML Cases and reviewer_notes
+PASS: Case A Action 3 Check now calls the server and renders a real result status
+PASS: /areas/A13 shows six actions, corrected labels, prediction and no orphan-sweep claim
+PASS: /states, /notes and /help render authored content
+PASS: /data-lab lists exactly three actions; prepare page preflight passes live and phrase gate enables Run
+PASS: Data Lab failed preflight shows failure and keeps Run disabled even with exact phrase (mocked negative)
+PASS: /reset clears visit marks only, updates progress line and shows success line
+PASS: Back to top appears after scroll, scrolls up and focuses H1
+PASS: Unknown route renders authored Not found and Back to Home link
+PASS: Arabic chrome switches html to rtl, Arabic labels, English body LTR, reset line, then back
+PASS: Checkout portal /pay/status loads JSON with ?format=json and renders the settled status page
+PASS: Mobile 390 Home: H1+CTA first screen, topbar <=96, no overflow, All areas control
+PASS: Mobile 390 direct routes have no horizontal overflow and keep six facts
+PASS: no browser console/page errors
+BROWSER CHECK PASSED
+PASS: Chromium checks passed against http://127.0.0.1:5299
+GATE PASSED (1 checks)
+exit 0
+```
+
+Live Chromium WP-13 browser check against the deployed UAT (`/tmp/opencode/wp13-live-check.json`,
+script `/tmp/opencode/wp13-live-check.mjs`): `/` and `/data-lab` render The Part Wall and the
+three-action Data Lab (`prepare-case-a`, `reset-case-a`, `find-case-b`), with no old acts,
+parity tab/status, or retired joined AML wording in the DOM, API responses, or static assets,
+and zero console/page errors.
+
+```text
+{
+  "ok": true,
+  "home": {
+    "title": "The Part Wall — UAT for the payment gateway",
+    "h1": "Grow the Machine — The Part Wall",
+    "ctaPresent": true,
+    "brandPresent": true,
+    "linkCount": 92,
+    "tabs": ["Home", "Case A", "Case B", "All areas", "Data Lab", "If something goes wrong", "Help", "Notes and limits", "Reset progress", "Next", "Home", "All areas", "Data Lab", "If something goes wrong", "Reset progress", "Help", "Notes and limits"]
+  },
+  "datalab": {
+    "title": "The Part Wall — UAT for the payment gateway",
+    "h1": "Data Lab — preparation only",
+    "actionLinks": ["/data-lab/actions/find-case-b", "/data-lab/actions/prepare-case-a", "/data-lab/actions/reset-case-a"],
+    "actionCount": 3
+  },
+  "forbidden": {
+    "bannedDomHome": [],
+    "bannedDomDataLab": [],
+    "parityDom": false,
+    "oldActWords": false,
+    "bannedApiPaths": [],
+    "bannedAssetPaths": []
+  },
+  "networkPaths": ["/", "/api/bootstrap", "/api/datalab/actions", "/api/datalab/logs", "/api/progress", "/api/progress/visit", "/app.css", "/app.js", "/data-lab"],
+  "consoleErrors": [],
+  "pageErrors": []
+}
+```
+
+Evidence logs: `/tmp/opencode/wp13-build-test.log`, `/tmp/opencode/wp13-guide-test.log`,
+`/tmp/opencode/wp13-no-parity-test.log`, `/tmp/opencode/wp13-gate-07.log`,
+`/tmp/opencode/wp13-gate-08.log`, `/tmp/opencode/wp13-gate-09.log`,
+`/tmp/opencode/wp13-deploy.log`, `/tmp/opencode/wp13-live-check.json`.
+`git diff --check` exit 0.
 
 ## 5. Owner checkpoint after WP-09
 
