@@ -18,6 +18,7 @@ import {
 import { nextTitleFor } from "./shell.ts";
 import { createVerifyCard } from "../verify.ts";
 import { appendCopyableText } from "../copy.ts";
+import { t } from "../i18n.ts";
 
 // Visible long example identifiers/timestamps printed on A13 (non-secret).
 export const A13_COPY_TOKENS = [
@@ -59,16 +60,16 @@ export function renderAreasIndex(ctx: ViewContext): HTMLElement {
     h(
       "p",
       { class: "index-links" },
-      h("a", { href: "/" }, "Home"),
+      h("a", { href: "/" }, t("navHome")),
       " · ",
-      h("a", { href: "/case-a" }, "Case A"),
+      h("a", { href: "/case-a" }, t("navCaseA")),
       " · ",
-      h("a", { href: "/case-b" }, "Case B"),
+      h("a", { href: "/case-b" }, t("navCaseB")),
     ),
   );
 
   const nextPath = ctx.screen?.nextPath ?? "/areas/A01";
-  root.appendChild(renderScreenNav(nextPath, "/", "Next"));
+  root.appendChild(renderScreenNav(nextPath, "/"));
   return root;
 }
 
@@ -126,8 +127,8 @@ function renderAreaTemplate(ctx: ViewContext, area: AreaPage): HTMLElement {
   root.appendChild(related);
 
   const nextPath = ctx.screen?.nextPath ?? null;
-  const nextLabel = nextPath ? `Next: ${nextTitleFor(nextPath)}` : "Next";
-  root.appendChild(renderScreenNav(nextPath, "/areas", nextLabel, "All areas"));
+  const nextLabel = nextPath ? `${t("next")}: ${nextTitleFor(nextPath)}` : t("next");
+  root.appendChild(renderScreenNav(nextPath, "/areas", nextLabel, t("navAllAreas")));
   return root;
 }
 
@@ -168,7 +169,7 @@ function renderA13(ctx: ViewContext): HTMLElement {
   renderText(note, page.dataLabNote);
   ready.appendChild(note);
   const readyWhen = h("p");
-  readyWhen.appendChild(h("strong", null, "You are ready when: "));
+  readyWhen.appendChild(h("strong", null, `${t("readyHeading")}: `));
   renderText(readyWhen, page.readyWhen);
   ready.appendChild(readyWhen);
   root.appendChild(ready);
@@ -218,14 +219,14 @@ function renderA13(ctx: ViewContext): HTMLElement {
   proved.appendChild(failure);
   const end = h("p", { class: "a13-end" });
   end.appendChild(document.createTextNode("End of A13. "));
-  end.appendChild(h("a", { href: "/" }, "Back to Home"));
+  end.appendChild(h("a", { href: "/" }, t("notFoundBack")));
   end.appendChild(document.createTextNode(" · "));
-  end.appendChild(h("a", { href: "/areas" }, "All areas"));
+  end.appendChild(h("a", { href: "/areas" }, t("navAllAreas")));
   proved.appendChild(end);
   root.appendChild(proved);
 
   const nextPath = ctx.screen?.nextPath ?? "/areas/A14";
-  root.appendChild(renderScreenNav(nextPath, "/areas", `Next: ${nextTitleFor(nextPath)}`, "All areas"));
+  root.appendChild(renderScreenNav(nextPath, "/areas", `${t("next")}: ${nextTitleFor(nextPath)}`, t("navAllAreas")));
   return root;
 }
 

@@ -85,9 +85,11 @@ code, pre {
   font-family: var(--mono);
   background: var(--code-bg);
   border-radius: 4px;
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 code { padding: 1px 4px; font-size: 0.9em; overflow-wrap: anywhere; }
-pre { padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+pre { padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; text-align: left; }
 
 .skip-link {
   position: absolute;
@@ -117,7 +119,8 @@ pre { padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; overflow-wrap
   align-items: center;
   gap: 8px;
   height: 42px;
-  padding: 0 12px;
+  padding-block: 0;
+  padding-inline: 12px;
   white-space: nowrap;
   overflow-x: auto;
   overflow-y: hidden;
@@ -196,7 +199,8 @@ pre { padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; overflow-wrap
   align-items: center;
   gap: 8px;
   height: 34px;
-  padding: 0 12px;
+  padding-block: 0;
+  padding-inline: 12px;
   border-top: 1px solid var(--border);
   background: var(--bg-soft);
   position: relative;
@@ -238,7 +242,8 @@ pre { padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; overflow-wrap
 .wall-band-inner {
   max-width: 1180px;
   margin: 0 auto;
-  padding: 7px 16px;
+  padding-block: 7px;
+  padding-inline: 16px;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -262,7 +267,8 @@ pre { padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; overflow-wrap
 .pg-main {
   max-width: 1180px;
   margin: 0 auto;
-  padding: 6px 16px 48px;
+  padding-block: 6px 48px;
+  padding-inline: 16px;
   min-width: 0;
 }
 .view-host { min-width: 0; }
@@ -357,7 +363,8 @@ pre { padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; overflow-wrap
 .wall-card {
   background: var(--surface);
   border-radius: var(--radius);
-  padding: 10px 12px;
+  padding-block: 10px;
+  padding-inline: 12px;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -603,7 +610,8 @@ pre { padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; overflow-wrap
 .uat-footer {
   border-top: 1px solid var(--border-strong);
   background: var(--surface-2);
-  padding: 14px 16px 22px;
+  padding-block: 14px 22px;
+  padding-inline: 16px;
 }
 .footer-links {
   max-width: 1180px;
@@ -628,10 +636,10 @@ pre { padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; overflow-wrap
   html, body { font-size: 14px; }
   h1 { font-size: 24px; }
   h2 { font-size: 18px; }
-  .topbar-row { gap: 6px; padding: 0 8px; height: 42px; }
+  .topbar-row { gap: 6px; padding-block: 0; padding-inline: 8px; height: 42px; }
   .topbar-here { max-width: 140px; font-size: 11px; }
   .nav-link { font-size: 11px; }
-  .wall-strip { height: 34px; padding: 0 8px; }
+  .wall-strip { height: 34px; padding-block: 0; padding-inline: 8px; }
   .wall-rail { display: none; }
   .all-areas-toggle { display: inline-flex; flex: 0 0 auto; }
   .wall-links { display: none; }
@@ -651,11 +659,11 @@ pre { padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; overflow-wrap
     z-index: 85;
     box-shadow: 0 12px 24px rgba(0, 0, 0, 0.25);
   }
-  .wall-links.open .wall-link { justify-content: flex-start; padding: 6px 8px; min-width: 0; }
-  .wall-band-inner { padding: 6px 10px; gap: 6px; font-size: 11px; }
+  .wall-links.open .wall-link { justify-content: flex-start; padding-block: 6px; padding-inline: 8px; min-width: 0; }
+  .wall-band-inner { padding-block: 6px; padding-inline: 10px; gap: 6px; font-size: 11px; }
   .wall-band-rail { display: none; }
   .wall-band-plaque { max-width: 45vw; }
-  .pg-main { padding: 4px 10px 40px; }
+  .pg-main { padding-block: 4px 40px; padding-inline: 10px; }
   .hero { padding-top: 2px; }
   .hero .lead { margin: 6px 0 8px; }
   .hero-actions { gap: 6px; }

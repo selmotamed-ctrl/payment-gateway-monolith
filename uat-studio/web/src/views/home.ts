@@ -212,6 +212,6 @@ export function renderHome(ctx: ViewContext): HTMLElement {
   root.appendChild(s6);
 
   const nextPath = ctx.screen?.nextPath ?? null;
-  root.appendChild(renderScreenNav(nextPath, null, "Next"));
+  root.appendChild(renderScreenNav(nextPath, null));
   return root;
 }

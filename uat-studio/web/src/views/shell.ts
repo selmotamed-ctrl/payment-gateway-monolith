@@ -2,7 +2,7 @@ import { AREAS, CHROME_EN, STEPS_METADATA } from "../../../catalog/l5/index.ts";
 import type { ScreenMeta } from "../../../catalog/l5/types.ts";
 import type { CatalogSummary, ProgressState } from "../api.ts";
 import { h } from "../dom.ts";
-import { t } from "../i18n.ts";
+import { getLocale, setLocale, t } from "../i18n.ts";
 import { FOOTER_LINKS, jumpLinks, NAV_LINKS } from "../nav.ts";
 
 export interface ShellOptions {
@@ -29,7 +29,7 @@ export function progressText(progress: ProgressState, summary: CatalogSummary): 
 
 export function renderShell(options: ShellOptions): ShellParts {
   const { screen, pathname, progress, summary } = options;
-  const caption = screen ? screen.wallCaption : "Not found";
+  const caption = screen ? screen.wallCaption : t("notFoundHeading");
 
   const skip = h("a", { class: "skip-link", href: "#content" }, t("skip"));
 
@@ -87,6 +87,9 @@ export function renderShell(options: ShellOptions): ShellParts {
       type: "button",
       class: "btn locale-toggle",
       dataset: { uatLocaleToggle: "true" },
+      onClick: () => {
+        setLocale(getLocale() === "ar" ? "en" : "ar");
+      },
     },
     t("languageSwitch"),
   );
@@ -181,7 +184,7 @@ export function renderShell(options: ShellOptions): ShellParts {
     ),
   );
 
-  const main = h("main", { id: "content", class: "pg-main", tabindex: "-1" });
+  const main = h("main", { id: "content", class: "pg-main", tabindex: "-1", dir: "ltr" });
   main.appendChild(h("div", { class: "view-host", id: "view-host" }));
 
   const footerLinks = h("nav", { class: "footer-links", "aria-label": "Footer" });

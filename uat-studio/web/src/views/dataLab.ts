@@ -21,10 +21,11 @@ import {
 } from "../dom.ts";
 import { createVerifyCard, renderVerificationResult } from "../verify.ts";
 import { createCopyButton } from "../copy.ts";
+import { t } from "../i18n.ts";
 
 function banner(): HTMLElement {
   return h("div", { class: "datalab-header" },
-    h("p", { class: "datalab-banner" }, DATA_LAB_COPY.banner),
+    h("p", { class: "datalab-banner" }, t("dataLabBanner")),
     h("p", { class: "datalab-secondary" }, DATA_LAB_COPY.secondary),
   );
 }
@@ -146,7 +147,7 @@ export function renderDataLabIndex(ctx: ViewContext): HTMLElement {
   safety.appendChild(safetyList);
   root.appendChild(safety);
 
-  root.appendChild(renderScreenNav(ctx.screen?.nextPath ?? "/data-lab/actions/prepare-case-a", "/", "Next"));
+  root.appendChild(renderScreenNav(ctx.screen?.nextPath ?? "/data-lab/actions/prepare-case-a", "/"));
   // Ensure actions list from API is available for consistency (static catalog is source of truth).
   void fetchDatalabActions().catch(() => []);
   return root;
@@ -582,7 +583,7 @@ export function renderDataLabAction(
   renderLogsTable(logsHost);
   void refreshLogsOnPage(root);
 
-  root.appendChild(renderScreenNav(ctx.screen?.nextPath ?? "/data-lab", "/data-lab", "Next"));
+  root.appendChild(renderScreenNav(ctx.screen?.nextPath ?? "/data-lab", "/data-lab"));
   return root;
 }
 

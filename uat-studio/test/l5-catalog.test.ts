@@ -337,8 +337,8 @@ describe("L5 catalog slice — WP-09/WP-10", () => {
     expect(caseBView).toContain("renderPrediction(ctx, CASE_B_PREDICTION");
     expect(caseBView).toContain('"aria-pressed": "true"');
     expect(caseBView).toContain('"aria-pressed": "false"');
-    expect(caseBView).toContain('"By hand"');
-    expect(caseBView).toContain('"Data Lab (quick)"');
+    expect(caseBView).toContain('t("switchByHand")');
+    expect(caseBView).toContain('t("switchQuick")');
     expect(caseBView).toContain("prep-switch");
     expect(caseBView).toContain("attachUseLastLookup");
     expect(caseBView).toContain('"Use last lookup"');
@@ -504,8 +504,8 @@ describe("L5 catalog slice — WP-09/WP-10", () => {
     expect(helpView).toContain("HELP_CONTENT.sections");
     expect(notesView).toContain("NOTES_CONTENT.sections");
     expect(notesView).toContain("Back to Home");
-    expect(resetView).toContain("Reset my progress");
-    expect(resetView).toContain("Progress reset. Only visit marks were cleared.");
+    expect(resetView).toContain('t("resetProgressConfirm")');
+    expect(resetView).toContain('t("progressResetSuccess")');
     expect(resetView).toContain("Open Reset Case A preparation (Data Lab)");
     expect(resetView).toContain("Open Recipe R1 on Case A");
     expect(resetView).toContain("does not change any product data");
@@ -845,7 +845,7 @@ describe("L5 catalog slice — WP-09/WP-10", () => {
     expect(readView("home.ts")).toContain("appendCopyableText");
     expect(readView("home.ts")).toContain("HOME_COPY_TOKENS");
     expect(readView("dataLab.ts")).toContain("createCopyButton");
-    expect(readView("reset.ts")).toContain("Progress reset. Only visit marks were cleared.");
+    expect(readView("reset.ts")).toContain('t("progressResetSuccess")');
     expect(CHROME_EN.progressResetSuccess).toBe("Progress reset. Only visit marks were cleared.");
   });
 

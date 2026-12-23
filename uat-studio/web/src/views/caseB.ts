@@ -17,6 +17,7 @@ import {
   type ViewContext,
 } from "../dom.ts";
 import { createVerifyCard } from "../verify.ts";
+import { t } from "../i18n.ts";
 
 // Preserve exact authored Case B labels such as "Governance → AML Cases",
 // "AML-00021565", "Created", "substatus" and "AML_HOLD" as term chips instead of
@@ -118,12 +119,12 @@ export function renderCaseBPrep(ctx: ViewContext): HTMLElement {
   const handButton = h(
     "button",
     { type: "button", class: "btn switch-btn active", "aria-pressed": "true" },
-    "By hand",
+    t("switchByHand"),
   ) as HTMLButtonElement;
   const quickButton = h(
     "button",
     { type: "button", class: "btn switch-btn", "aria-pressed": "false" },
-    "Data Lab (quick)",
+    t("switchQuick"),
   ) as HTMLButtonElement;
 
   const setMode = (mode: "hand" | "quick") => {
@@ -187,7 +188,10 @@ export function renderCaseBPrep(ctx: ViewContext): HTMLElement {
   readySection.appendChild(quickBranch);
 
   // Ready check shared by both ways.
-  readySection.appendChild(h("h3", null, prep.readyHeading));
+  const readyHeading = prep.readyHeading.startsWith("You are ready when")
+    ? `${t("readyHeading")}${prep.readyHeading.slice("You are ready when".length)}`
+    : t("readyHeading");
+  readySection.appendChild(h("h3", null, readyHeading));
   readySection.appendChild(h("p", null, prep.readyIntro));
   const readyLines = h("ol");
   for (const line of prep.readyLines) {
@@ -235,7 +239,7 @@ export function renderCaseBPrep(ctx: ViewContext): HTMLElement {
   notes.appendChild(notesP);
   root.appendChild(notes);
 
-  root.appendChild(renderScreenNav(ctx.screen?.nextPath ?? "/case-b/0", "/", "Next"));
+  root.appendChild(renderScreenNav(ctx.screen?.nextPath ?? "/case-b/0", "/"));
   return root;
 }
 
@@ -272,7 +276,7 @@ export function renderCaseBAction(
     root.appendChild(attachUseLastLookup(card, checkId));
   }
   const backPath = index === 0 ? "/case-b" : `/case-b/${index - 1}`;
-  root.appendChild(renderScreenNav(ctx.screen?.nextPath ?? null, backPath, "Next"));
+  root.appendChild(renderScreenNav(ctx.screen?.nextPath ?? null, backPath));
   return root;
 }
 

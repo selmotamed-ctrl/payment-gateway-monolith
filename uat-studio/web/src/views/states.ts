@@ -46,6 +46,6 @@ export function renderStates(ctx: ViewContext): HTMLElement {
   root.appendChild(h("h2", null, "Money-defect stop rule"));
   root.appendChild(h("p", { class: "money-rule" }, content.moneyDefectRule));
 
-  root.appendChild(renderScreenNav(ctx.screen?.nextPath ?? "/help", "/", "Next"));
+  root.appendChild(renderScreenNav(ctx.screen?.nextPath ?? "/help", "/"));
   return root;
 }

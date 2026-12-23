@@ -34,6 +34,6 @@ export function renderNotes(ctx: ViewContext): HTMLElement {
       h("a", { href: "/states" }, "Open If something goes wrong"),
     ),
   );
-  root.appendChild(renderScreenNav(ctx.screen?.nextPath ?? "/", "/help", "Next"));
+  root.appendChild(renderScreenNav(ctx.screen?.nextPath ?? "/", "/help"));
   return root;
 }

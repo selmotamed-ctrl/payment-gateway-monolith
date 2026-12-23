@@ -17,6 +17,7 @@ import {
 } from "../dom.ts";
 import { createVerifyCard } from "../verify.ts";
 import { appendCopyableText } from "../copy.ts";
+import { t } from "../i18n.ts";
 
 // Long example IDs printed in CASE_A_PREP.walkedExample (visible, non-secret).
 export const CASE_A_COPY_TOKENS = [
@@ -77,12 +78,12 @@ export function renderCaseAPrep(ctx: ViewContext): HTMLElement {
   const handButton = h(
     "button",
     { type: "button", class: "btn switch-btn active", "aria-pressed": "true" },
-    "By hand",
+    t("switchByHand"),
   ) as HTMLButtonElement;
   const quickButton = h(
     "button",
     { type: "button", class: "btn switch-btn", "aria-pressed": "false" },
-    "Data Lab (quick)",
+    t("switchQuick"),
   ) as HTMLButtonElement;
 
   const setMode = (mode: "hand" | "quick") => {
@@ -143,7 +144,10 @@ export function renderCaseAPrep(ctx: ViewContext): HTMLElement {
   readySection.appendChild(quickBranch);
 
   // Ready check shared by both ways.
-  readySection.appendChild(h("h3", null, prep.readyHeading));
+  const readyHeading = prep.readyHeading.startsWith("You are ready when")
+    ? `${t("readyHeading")}${prep.readyHeading.slice("You are ready when".length)}`
+    : t("readyHeading");
+  readySection.appendChild(h("h3", null, readyHeading));
   const readyLines = h("ol");
   for (const line of prep.readyLines) {
     const li = h("li");
@@ -166,7 +170,7 @@ export function renderCaseAPrep(ctx: ViewContext): HTMLElement {
   );
   root.appendChild(readySection);
 
-  root.appendChild(renderScreenNav(ctx.screen?.nextPath ?? "/case-a/1", "/", "Next"));
+  root.appendChild(renderScreenNav(ctx.screen?.nextPath ?? "/case-a/1", "/"));
   return root;
 }
 
@@ -194,7 +198,7 @@ export function renderCaseAAction(
     );
   }
   const backPath = index === 0 ? "/case-a" : `/case-a/${index}`;
-  root.appendChild(renderScreenNav(ctx.screen?.nextPath ?? null, backPath, "Next"));
+  root.appendChild(renderScreenNav(ctx.screen?.nextPath ?? null, backPath));
   return root;
 }
 

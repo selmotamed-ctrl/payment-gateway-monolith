@@ -13,6 +13,7 @@ import {
   type ProgressState,
 } from "./api.ts";
 import { clear, h, type ViewContext } from "./dom.ts";
+import { applyDocumentLocale } from "./i18n.ts";
 import { closeTermPanel, glossFragment, installTermInteractions } from "./gloss.ts";
 import { currentRoute, installRouter } from "./router.ts";
 import {
@@ -115,6 +116,7 @@ function showAuthMessage(app: HTMLElement, message: string): void {
 async function renderCurrentRoute(): Promise<void> {
   const app = document.getElementById("app");
   if (!app) return;
+  applyDocumentLocale();
   const seq = ++renderSequence;
   closeTermPanel();
   const route = currentRoute();
@@ -172,6 +174,7 @@ async function renderCurrentRoute(): Promise<void> {
 }
 
 async function start(): Promise<void> {
+  applyDocumentLocale();
   const app = document.getElementById("app");
   if (!app) return;
   clear(app);

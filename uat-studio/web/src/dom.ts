@@ -1,6 +1,7 @@
 import type { Facts, Fold, Prediction, ScreenMeta } from "../../catalog/l5/types.ts";
 import type { ProgressState } from "./api.ts";
 import type { CatalogSummary } from "./api.ts";
+import { t } from "./i18n.ts";
 
 export type Child = Node | string | number | null | undefined | false | Child[];
 
@@ -96,6 +97,11 @@ export function renderFactsBlock(
   return dl;
 }
 
+const FOLD_TITLE_KEYS: Record<string, string> = {
+  howItWorks: "foldHowItWorks",
+  proof: "foldProof",
+};
+
 export function renderFolds(
   ctx: ViewContext,
   folds: Fold[],
@@ -104,6 +110,8 @@ export function renderFolds(
   const renderText = options.renderText ?? defaultRenderText(ctx);
   const wrap = h("div", { class: "folds" });
   for (const fold of folds) {
+    const titleKey = FOLD_TITLE_KEYS[fold.key];
+    const title = titleKey ? t(titleKey) : fold.title;
     const body = h("div", { class: "fold-body", hidden: true });
     let populated = false;
     const details = h(
@@ -127,7 +135,7 @@ export function renderFolds(
           }
         },
       },
-      h("summary", null, fold.title),
+      h("summary", null, title),
       body,
     );
     wrap.appendChild(details);
@@ -156,8 +164,8 @@ export function renderObstacles(
 export function renderScreenNav(
   nextPath: string | null,
   backPath: string | null,
-  nextLabel = "Next",
-  backLabel = "Back",
+  nextLabel = t("next"),
+  backLabel = t("back"),
 ): HTMLElement {
   const nav = h("nav", { class: "screen-nav", "aria-label": "Screen navigation" });
   if (backPath) {
@@ -215,10 +223,10 @@ export function renderPrediction(
         showButton.setAttribute("hidden", "");
       },
     },
-    "Show answer",
+    t("showAnswer"),
   );
   const note = h("p", { class: "prediction-note" });
-  note.appendChild(ctx.gloss(prediction.note));
+  note.appendChild(ctx.gloss(t("predictionLabel")));
   root.appendChild(showButton);
   root.appendChild(answer);
   root.appendChild(note);

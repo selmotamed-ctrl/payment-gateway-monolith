@@ -12,6 +12,6 @@ export function renderHelp(ctx: ViewContext): HTMLElement {
     block.appendChild(body);
     root.appendChild(block);
   }
-  root.appendChild(renderScreenNav(ctx.screen?.nextPath ?? "/notes", "/states", "Next"));
+  root.appendChild(renderScreenNav(ctx.screen?.nextPath ?? "/notes", "/states"));
   return root;
 }

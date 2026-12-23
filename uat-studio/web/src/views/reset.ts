@@ -1,5 +1,6 @@
 import { resetProgress, getProgressSnapshot, getSummary } from "../api.ts";
 import { h, renderScreenNav, type ViewContext } from "../dom.ts";
+import { t } from "../i18n.ts";
 import { updateProgressUi } from "./shell.ts";
 
 const RESET_BODY =
@@ -7,20 +8,20 @@ const RESET_BODY =
 
 export function renderReset(ctx: ViewContext): HTMLElement {
   const root = h("article", { class: "screen reset-page" });
-  root.appendChild(h("h1", { tabindex: "-1" }, "Reset progress"));
+  root.appendChild(h("h1", { tabindex: "-1" }, t("resetProgressTitle")));
   const body = h("p", { class: "prose reset-body" });
   body.appendChild(ctx.gloss(RESET_BODY));
   root.appendChild(body);
 
   const resultHost = h("div", { class: "reset-result", role: "status", "aria-live": "polite" });
-  const button = h("button", { type: "button", class: "btn btn-danger-outline" }, "Reset my progress") as HTMLButtonElement;
+  const button = h("button", { type: "button", class: "btn btn-danger-outline" }, t("resetProgressConfirm")) as HTMLButtonElement;
   button.addEventListener("click", async () => {
     button.disabled = true;
     try {
       await resetProgress();
       updateProgressUi(document, getProgressSnapshot(), getSummary(), window.location.pathname);
       resultHost.replaceChildren(
-        h("p", { class: "success-line" }, "Progress reset. Only visit marks were cleared."),
+        h("p", { class: "success-line" }, t("progressResetSuccess")),
       );
     } catch (error) {
       resultHost.replaceChildren(
@@ -43,6 +44,6 @@ export function renderReset(ctx: ViewContext): HTMLElement {
     ),
   );
 
-  root.appendChild(renderScreenNav(ctx.screen?.nextPath ?? "/", null, "Next"));
+  root.appendChild(renderScreenNav(ctx.screen?.nextPath ?? "/", null));
   return root;
 }

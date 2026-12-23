@@ -105,7 +105,7 @@ product local test stack from `deploy/deploy.local.env`).
 | 9 | WP-09 Home + Case A + Data Lab UI + areas + A13 + static pages | done (2026-12-23) — awaiting owner checkpoint | WP-01..08, WP-17 | build/typecheck/slice tests PASS (64/0); gate-01 44/44 PASS; gate-02 20/20 PASS; UAT-only deploy exit 0 (v0.1.0-de2cdfe1, 136 s, fleet verify 2/2, 4 accounts active); live smoke/screenshots PASS; gate-07 61 passed/6 failed expected (WP-13 l5-no-parity, WP-12 l5-i18n, WP-10 Case B files); gate-08 11 passed/1 wrapper failed expected (WP-10 + 2 latent gate comparison bugs in questions.md); gate-09 20 passed/4 failed expected (WP-10 Case B/reset 42, WP-12 Arabic); **OWNER CHECKPOINT awaiting** |
 | 10 | WP-10 Case B screens + lookup | done (2026-12-23) | WP-09 owner approval, WP-05 deployed, WP-03 accounts | build/typecheck/tests 66 pass / 0 fail; UAT-only deploy exit 0 in 139 s, release `v0.1.0-23880d7e`, fleet verify 2/2, health summary 42/18/18/3/40; gate-04 live 73/73 PASS; gate-08 12/12 PASS; gate-07 expected red 63 passed/4 failed (WP-12 `l5-i18n.test`, WP-13 `l5-no-parity.test`); gate-09 expected red browser 20 passed/1 failed (WP-12 Arabic only); live Chromium smoke `/case-b`, B0–B4 direct/reload, prediction, switches, Use last lookup, all 5 Case B verifier cards PASSED, find-case-b keys/reminder, reviewer AML Cases search 1 row + Review drawer, 0 errors/overflow at 1440/390 |
 | 11 | WP-11 Shared controls/copy/mobile/link audit | done (2026-12-23) | WP-09, WP-10 | build/typecheck/tests 72 pass / 0 fail; UAT-only deploy exit 0 in 141 s, release `v0.1.0-8335fcd9`, fleet verify 2/2, health summary 42/18/18/3/40; gate-08 12/12 PASS; gate-07 expected red 63 passed/4 failed (WP-12 `l5-i18n.test`, WP-13 `l5-no-parity.test`); gate-09 expected red browser 20 passed/1 failed (WP-12 Arabic only); live Chromium smoke 42 routes, 43 internal links/0 broken, 924 nav/footer/jump clicks, copy Copy→Copied→Copy on Case A/A13/Home, term panel Escape/backdrop/focus, `/states` 4 labels+4 statusLines+24 wording rows+rule, `/notes` 4 sections/18 lines+3 codes, `/help` 10 sections, `/reset` 0 of 42 only progress reset, mobile 390 topbar 76px sticky/All areas 18 links/Back to top focus H1/42 routes no overflow, 0 errors |
-| 12 | WP-12 Arabic chrome + locale/RTL | not started | WP-09..11 | build/typecheck/tests; deploy UAT; gate-09 passes; gate-08 remains PASS |
+| 12 | WP-12 Arabic chrome + locale/RTL | done (2026-12-23) | WP-09..11 | build/typecheck/tests 80 pass / 0 fail / 12895 expect(); UAT-only deploy exit 0 in 139 s, release `v0.1.0-f3dc320a`, fleet verify 2/2, health summary 42/18/18/3/40; gate-09 PASS 20/20 + wrapper (Arabic RTL, locale persistence, mobile, checkout status); gate-08 PASS 12/12; live Chromium smoke locale/RTL at 1440 and 390 with screenshots `/tmp/opencode/uat-ar-*.png` |
 | 13 | WP-13 R8 cleanup UAT | not started | WP-09..12 | `l5-no-parity.test.ts`; old files absent; gate-07 passes |
 | 14 | WP-14 R8 cleanup backend + Rust replacements | not started | WP-05..08, WP-17 committed | gate-12 passes (scratch test-env; exact structured outbox marker + source scans); workspace fmt/clippy/replacements; gate-06 waits WP-15 |
 | 15 | WP-15 Docs/project-design/TRACKER/blueprints/Guide+Companion | not started | WP-01..14, WP-17 | delete design/14-rust-port, update design-source-map + parts, regenerate generators/blueprints, check.ts, content/root tests; gate-06 passes |
@@ -690,7 +690,7 @@ expected unmodified-tree failures; attack-report-5 findings are mapped in
 | WP-09 | done (owner checkpoint approved 2026-12-23) | 2026-12-23 | one focused WP-09 commit (files: `uat-studio/catalog/l5/{terms,chrome,home,recipes,caseA,areas,a13,datalab,states,help,notes,gloss,steps,index}.ts`, `uat-studio/server/index.ts` (204 for /favicon.ico), `uat-studio/web/{build.ts,index.html}`, `uat-studio/web/src/{main,api,api.legacy,router,dom,verify,gloss,i18n,styles.css}`, `uat-studio/web/src/views/{shell,home,caseA,area,dataLab,states,help,reset,notes}.ts`, deleted old views `{Coverage, Dashboard, DataLab, Export, Story}View.ts`, `uat-studio/test/{l5-catalog.test.ts,l5-server.test.ts}`, `design/uat-redesign/build/{tracker,questions}.md`) | `cd uat-studio && bun run build && bun run typecheck && bun test`; `bash design/uat-redesign/build/gates/gate-01-server-contract.sh`; `bash design/uat-redesign/build/gates/gate-02-security-redaction.sh`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose`; `bash design/uat-redesign/build/gates/gate-07-uat-build-tests.sh`; `bash design/uat-redesign/build/gates/gate-08-content-conformance.sh`; `bash design/uat-redesign/build/gates/gate-09-browser.sh`; live Chromium smoke | build exit 0; typecheck exit 0; bun test 64 pass / 0 fail / 12,227 expect() calls across 5 files; gate-01 44/44 PASS exit 0; gate-02 20/20 PASS exit 0; deploy exit 0 141 s then final 136 s release `v0.1.0-de2cdfe1` fleet verify 2/2 + state/Google Drive + full/scratch drill PASSED + 4 UAT accounts active; health `dbPath=/var/lib/pg-uat/uat-studio.sqlite` summary 36/13/18/3/40; gate-07 expected red 61 passed/6 failed (missing Case B/views/i18n/no-parity files pending WP-10/12/13); gate-08 expected red 11 wrapper passed/1 failed + CONTENT CHECK 22 failures (20 WP-10 Case B/42-screen + 2 latent gate array-vs-number comparisons, questions.md); gate-09 expected red 20 passed/4 failed (Case B, 0 of 36 vs 0 of 42 pending WP-10, Arabic pending WP-12; zero console errors); live smoke passed Home/Case A/A13/Data Lab prepare-case-a twice + prefilled ready PASS + A13 vault PASS + limits NOT_VERIFIED + screenshots | §4.10 below; `/tmp/opencode/wp09-final-{build,typecheck,test}.log`; `/tmp/opencode/wp09-gate-01.log`; `/tmp/opencode/wp09-gate-02.log`; `/tmp/opencode/wp09-final-gate-07.log`; `/tmp/opencode/wp09-final-gate-08.log`; `/tmp/opencode/wp09-final-gate-09.log`; `/tmp/opencode/wp09-deploy.log`; `/tmp/opencode/wp09-deploy2.log`; `/tmp/opencode/wp09-live-smoke.log`; `/tmp/opencode/uat-wp09-{home,case-a,a13,datalab}.png` |
 | WP-10 | done | 2026-12-23 | one focused WP-10 commit (files: `uat-studio/catalog/l5/{caseB,index}.ts`, `uat-studio/web/src/views/caseB.ts`, `uat-studio/web/src/main.ts`, `uat-studio/test/{l5-catalog,l5-server}.test.ts`, `design/uat-redesign/build/tracker.md`) | `cd uat-studio && bun run build && bun run typecheck && bun test`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose`; `bash design/uat-redesign/build/gates/gate-04-verifiers-live.sh`; `bash design/uat-redesign/build/gates/gate-08-content-conformance.sh`; `bash design/uat-redesign/build/gates/gate-07-uat-build-tests.sh`; `bash design/uat-redesign/build/gates/gate-09-browser.sh`; live Chromium smoke (`/tmp/opencode/wp10-smoke.mjs`) | build exit 0; typecheck exit 0; bun test **66 pass / 0 fail / 12,371 expect() calls across 5 files**; deploy exit 0 in 139 s, release `v0.1.0-23880d7e`, 16/16 stages, state backup + Google Drive round-trip PASSED (8 checks), pre-deploy full backup + scratch restore drill PASSED, `seed-uat` 4 accounts active, fleet verify 2/2, watch 11 samples/0 errors, health `dbPath=/var/lib/pg-uat/uat-studio.sqlite` summary `42/18/18/3/40`; **gate-04 GATE PASSED (73 checks)** exit 0 incl. all 6 Case B verifiers PASS + live Actions 1–7; **gate-08 GATE PASSED (12 checks)** exit 0, CONTENT CHECK PASSED; gate-07 expected red **GATE FAILED (4 failed, 63 passed)** exit 1 (only missing `test/l5-i18n.test.ts` WP-12 and `test/l5-no-parity.test.ts` WP-13; Case B catalog/view files present, build/typecheck/test pass); gate-09 expected red **BROWSER CHECK FAILED (1 failure)** / 20 pass, GATE FAILED (1 failed, 0 passed) exit 1 — only Arabic chrome (WP-12), all Case B prediction/B1/Governance → AML Cases/reviewer_notes, reset 0 of 42, mobile `/case-b/1`, H1/overflow/no-mutation-controls, no console errors PASS; live smoke 0 errors, all routes H1/reload/overflow false 1440+390, prediction hidden/revealed, switch aria-pressed, B0 fallback/no verifier card/no switch, B1 two labelled Case id cards, B3 exact Created/AML_HOLD sentence + API-vs-UI note + Case id/Reference inputs, Use last lookup disabled before lookup/fills without network after lookup, all 5 Case B cards PASSED incl. `case-b-merchant-row` Reference `PA-MXVMDH1X-9D1A69552A`, find-case-b result keys allowedRole `COMPLIANCE or MLRO` + accounts line + non-confidential only, `/case-b` reminder only, reviewer admin UI login → AML Cases search `AML-00021565` 1 row → Review drawer opened, no server error/console error | §4.11 below; `/tmp/opencode/wp10-deploy.log`; `/tmp/opencode/wp10-gate-04.log`; `/tmp/opencode/wp10-gate-08.log`; `/tmp/opencode/wp10-gate-07.log`; `/tmp/opencode/wp10-gate-09.log`; `/tmp/opencode/wp10-live-smoke.json`; `/tmp/opencode/uat-wp10-{case-b,b1,b3}.png`; `/tmp/opencode/wp10-build.log`; `/tmp/opencode/wp10-test.log` |
 | WP-11 | done | 2026-12-23 | one focused WP-11 commit (files: `uat-studio/web/src/{copy,nav}.ts`, `uat-studio/web/src/{dom,gloss,router,verify}.ts`, `uat-studio/web/src/styles.css`, `uat-studio/web/src/views/{shell,home,caseA,area,dataLab}.ts`, `uat-studio/test/l5-catalog.test.ts`, `design/uat-redesign/build/tracker.md`) | `cd uat-studio && bun run build && bun run typecheck && bun test`; `bash design/uat-redesign/build/gates/gate-08-content-conformance.sh`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose`; `bash design/uat-redesign/build/gates/gate-07-uat-build-tests.sh`; `bash design/uat-redesign/build/gates/gate-09-browser.sh`; live Chromium smoke (`/tmp/opencode/wp11-smoke.ts`) | build exit 0; typecheck exit 0; bun test **72 pass / 0 fail / 12,648 expect() calls across 5 files**; link-map test report `LINK MAP: 42 routes, 215 internal references, 42 reachable paths, 0 broken`; **gate-08 GATE PASSED (12 checks)** exit 0, `CONTENT CHECK PASSED`; deploy exit 0 in 141 s, release `v0.1.0-8335fcd9`, 16/16 stages, state backup + Google Drive round-trip PASSED (8 checks), pre-deploy full backup + scratch restore drill PASSED, `seed-uat` 4 accounts active, fleet verify 2/2, watch 2 min cleanly observed, health `dbPath=/var/lib/pg-uat/uat-studio.sqlite` summary `42/18/18/3/40`; gate-07 expected red **GATE FAILED (4 failed, 63 passed)** exit 1 (only missing `test/l5-i18n.test.ts` WP-12 and `test/l5-no-parity.test.ts` WP-13); gate-09 expected red **BROWSER CHECK FAILED (1 failure)** / 20 pass, GATE FAILED (1 failed, 0 passed) exit 1 (only Arabic chrome WP-12); live smoke 0 errors, 42 routes exact H1/title/no overflow, 43 unique internal links/0 broken, 924 nav/footer/jump clicks across all 42 screens, jump menu exact 22 links + Escape close, copy buttons Case A 5/A13 6/Home 1→7 after Proof fold with clipboard exact visible token and Copy→Copied→Copy after 1.5 s, term panel role=dialog aria-modal=false Close/Escape/backdrop/focus return/no navigation/0 chips in links, `/states` 4 labels/4 statusLines/24 wording rows/money rule, `/notes` purpose/4 sections/18 lines/3 codes/Home limit topics, `/help` 10 sections, `/reset` success line + `0 of 42 screens visited` + only `POST /api/progress/reset`, mobile 390 topbar 76 px sticky/All areas 18 links collapses on navigation/Back to top hidden at 300 px visible at 450 px focus H1/42 routes no overflow | §4.12 below; `/tmp/opencode/wp11-build.log`; `/tmp/opencode/wp11-typecheck.log`; `/tmp/opencode/wp11-test.log`; `/tmp/opencode/wp11-gate-08.log`; `/tmp/opencode/wp11-deploy.log`; `/tmp/opencode/wp11-gate-07.log`; `/tmp/opencode/wp11-gate-09.log`; `/tmp/opencode/wp11-live-smoke.json`; `/tmp/opencode/wp11-live-smoke.log`; `/tmp/opencode/uat-wp11-{home-mobile,case-a-copy,states}.png` |
-| WP-12 | not started | — | — | — | — | — |
+| WP-12 | done | 2026-12-23 | one focused WP-12 commit (files: `uat-studio/web/src/i18n.ts`, `uat-studio/web/src/{dom,main}.ts`, `uat-studio/web/src/views/{shell,home,caseA,caseB,area,dataLab,reset,states,help,notes}.ts`, `uat-studio/web/src/styles.css`, `uat-studio/test/{l5-i18n,l5-catalog}.test.ts`, `design/uat-redesign/build/tracker.md`; `uat-studio/catalog/l5/chrome.ts` verified exact against the screens/00 table, unchanged) | `cd /home/salem/payment-gateway-monolith/uat-studio && bun run build && bun run typecheck && bun test`; `bash design/uat-redesign/build/gates/gate-08-content-conformance.sh`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose`; `bash design/uat-redesign/build/gates/gate-09-browser.sh`; live Chromium locale/RTL smoke (`/tmp/opencode/wp12-smoke.ts`) | build exit 0 (`Built 1 bundle artifact(s) + index.html + app.css`); typecheck exit 0; bun test **80 pass / 0 fail / 12895 expect() calls across 6 files**; deploy exit 0 in 139 s, release `v0.1.0-f3dc320a`, 16/16 stages, state backup + Google Drive round-trip PASSED (8 checks), pre-deploy full backup + scratch restore drill PASSED, `seed-uat` 4 accounts active, fleet verify 2/2, watch 11 samples/0 errors/0 requests, health `dbPath=/var/lib/pg-uat/uat-studio.sqlite` summary `42/18/18/3/40`; **gate-08 GATE PASSED (12 checks)**; **gate-09 GATE PASSED (1 checks)** / `BROWSER CHECK PASSED` 20/20 incl. Arabic RTL + reset + mobile 390 + checkout status; live smoke EN→AR `lang=ar dir=rtl`, `main` dir=ltr, topbar RTL, back-to-top mirrored right 16px→left 16px, Arabic labels/folds on home/help/notes/states/case-a/data-lab, reload persists Arabic, progress 1→2 visits, Arabic reset success + `0 من 42 شاشة تمت زيارتها`, switch back EN ltr; mobile 390 Arabic 7 routes no overflow; 15 screenshots `/tmp/opencode/uat-ar-*.png`; 0 console/page errors | §4.13 below; `/tmp/opencode/wp-12-build-typecheck-test.log`; `/tmp/opencode/wp-12-gate-08-final.log`; `/tmp/opencode/wp-12-deploy.log`; `/tmp/opencode/wp-12-gate-09.log`; `/tmp/opencode/wp-12-live-smoke.log`; `/tmp/opencode/uat-ar-*.png` |
 | WP-13 | not started | — | — | — | — | — |
 | WP-14 | not started | — | — | — | — | — |
 | WP-15 | not started | — | — | — | — | — |
@@ -2584,6 +2584,137 @@ All 4 gate-07 failures are the later-package test files: WP-12 `test/l5-i18n.tes
 WP-13 `test/l5-no-parity.test.ts` (two checks each). The single gate-09 failure is the WP-12
 Arabic locale/RTL chrome work; all WP-11 shared-control, link, copy, mobile, reset and
 no-console-error checks PASS.
+
+### 4.13 WP-12 verification — 2026-12-23 (Arabic chrome, locale switching, RTL layout)
+
+Commands and real output after implementing WP-12 only. No `plan.md`, `screens/**`, `data/**`,
+`coverage-matrix.md` or `gates/**` file was edited. `uat-studio/catalog/l5/chrome.ts` was checked
+against the EN/AR table in `screens/00-shell-navigation.md` (47/47 keys and values exact, 0
+mismatches) and left unchanged.
+
+```text
+$ cd /home/salem/payment-gateway-monolith/uat-studio && bun run build && bun run typecheck && bun test
+$ bun run web/build.ts
+[uat-studio/web] Built 1 bundle artifact(s) + index.html + app.css -> /home/salem/payment-gateway-monolith/uat-studio/dist
+$ bunx --bun tsc --noEmit
+LINK MAP: 42 routes, 215 internal references, 42 reachable paths, 0 broken
+ 80 pass
+ 0 fail
+ 12895 expect() calls
+Ran 80 tests across 6 files. [1044.00ms]
+exit 0
+```
+
+```text
+$ bash design/uat-redesign/build/gates/gate-08-content-conformance.sh
+== Gate 08: content conformance ==
+PASS: file exists: design/uat-redesign/build/plan.md
+PASS: file exists: design/uat-redesign/build/data/terms.md
+PASS: file exists: design/uat-redesign/build/data/areas.md
+PASS: file exists: design/uat-redesign/build/data/recipes.md
+PASS: file exists: design/uat-redesign/build/data/steps.md
+PASS: file exists: design/uat-redesign/build/data/verifiers.md
+PASS: file exists: design/uat-redesign/build/data/expected-states.md
+PASS: file exists: design/uat-redesign/build/coverage-matrix.md
+PASS: coverage matrix has all 64 rows (C-01..C-64), no blank cells, valid gate references, no ?/ghost claims
+PASS: authored plan/screens/data/work-packages contain no placeholder wording
+PASS: terms doc short meanings all 5-12 words
+CONTENT CHECK PASSED
+PASS: catalog content conformance checks pass
+GATE PASSED (12 checks)
+exit 0
+```
+
+```text
+$ ./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose > /tmp/opencode/wp-12-deploy.log 2>&1
+[6b/16] state backup & Google Drive round-trip drill PASSED (bundle=payment-gateway-local-test-development-20261223T154820Z-f3dc320a, gdrive=1uYPSwdAMNJHqLjR6zf9AVD_mAVcMvK-U, 8 checks)
+[6c/16] pre-deploy server full backup (f3998c6f-0fbc-43ce-84e1-f3ec8cfff464) & scratch restore drill (03f44af6-0ab9-48c3-ac0c-dc2f742d24d0) PASSED
+  seed-uat: seed-uat: 4 accounts active: uat.operator@pg.dev, uat.datalab@pg.dev, uat.verifier@pg.dev, uat.caseb.owner@uat.local
+  uat: pg-uat-studio.service, pg-mail-sink.service started
+[15/16] fleet verify passed (2/2 checks)
+[16/16] watch window passed (2 min cleanly observed)
+DONE: deployed v0.1.0-f3dc320a (update) across 1 host(s) in 139s | admin=https://admin.pg.lan merchant=https://merchant.pg.lan checkout=https://checkout.pg.lan
+DEPLOY_EXIT=0
+$ systemctl is-active pg-uat-studio -> active
+$ curl -s http://127.0.0.1:5299/api/health
+{"ok":true,"service":"uat-studio","version":"2.0.0","now":"2026-12-23T15:50:40.756Z","dbPath":"/var/lib/pg-uat/uat-studio.sqlite","schemaVersion":2,"summary":{"screens":42,"steps":18,"areas":18,"actions":3,"verifiers":40}}
+```
+
+```text
+$ bash design/uat-redesign/build/gates/gate-09-browser.sh
+== Gate 09: browser verification ==
+PASS: Home exact title, H1, lead and first-screen CTA/legend
+PASS: Home shows all nav/footer chrome labels, 6 promises, 18 area links and wall visuals
+PASS: Home terms render outside links and open a panel, Escape closes and restores focus
+PASS: Jump to a screen menu opens and navigates
+PASS: Every route renders exact H1, no overflow, no mutation controls outside Data Lab
+PASS: Case A prediction Show answer reveals exact answer; switch shows Data Lab action
+PASS: Case B prediction and B1 Governance → AML Cases and reviewer_notes
+PASS: Case A Action 3 Check now calls the server and renders a real result status
+PASS: /areas/A13 shows six actions, corrected labels, prediction and no orphan-sweep claim
+PASS: /states, /notes and /help render authored content
+PASS: /data-lab lists exactly three actions; prepare page preflight passes live and phrase gate enables Run
+PASS: Data Lab failed preflight shows failure and keeps Run disabled even with exact phrase (mocked negative)
+PASS: /reset clears visit marks only, updates progress line and shows success line
+PASS: Back to top appears after scroll, scrolls up and focuses H1
+PASS: Unknown route renders authored Not found and Back to Home link
+PASS: Arabic chrome switches html to rtl, Arabic labels, English body LTR, reset line, then back
+PASS: Checkout portal /pay/status loads JSON with ?format=json and renders the settled status page
+PASS: Mobile 390 Home: H1+CTA first screen, topbar <=96, no overflow, All areas control
+PASS: Mobile 390 direct routes have no horizontal overflow and keep six facts
+PASS: no browser console/page errors
+BROWSER CHECK PASSED
+PASS: Chromium checks passed against http://127.0.0.1:5299
+GATE PASSED (1 checks)
+exit 0
+```
+
+Live Chromium smoke for locale/RTL at 1440 and 390 (real output; `/tmp/opencode/wp-12-live-smoke.log`,
+15 screenshots `/tmp/opencode/uat-ar-*.png`):
+
+```text
+{
+  "ok": true,
+  "desktop": {
+    "enDocLangDir": ["en", "ltr"],
+    "enBackTopFromRightPx": 16,
+    "arDoc": {
+      "lang": "ar",
+      "dir": "rtl",
+      "htmlDirection": "rtl",
+      "mainDir": "ltr",
+      "mainDirection": "ltr",
+      "topbarDirection": "rtl"
+    },
+    "arToggleText": "English",
+    "arBackTopFromLeftPx": 16,
+    "arHomeProgress": 1,
+    "arProgressBeforeHelp": 1,
+    "arProgressAfterHelp": 2,
+    "arHelpArabicChrome": ["الرئيسية", "مساعدة", "التالي", "السابق"],
+    "arResetProgress": 0,
+    "backToEnglish": ["en", "ltr"],
+    "reloadPreservedArabic": true
+  },
+  "mobile": {
+    "viewport": "390x844",
+    "arDoc": {
+      "lang": "ar",
+      "dir": "rtl",
+      "htmlDirection": "rtl",
+      "mainDir": "ltr",
+      "mainDirection": "ltr",
+      "topbarDirection": "rtl"
+    },
+    "routesChecked": ["/", "/help", "/reset", "/states", "/notes", "/case-a", "/data-lab"],
+    "noHorizontalOverflow": true,
+    "arabicResetSuccess": true
+  },
+  "errors": []
+}
+```
+
+Screenshots: `/tmp/opencode/uat-ar-{home-en-1440,home-1440,help-1440,notes-1440,states-1440,datalab-1440,case-a-1440,reset-1440,home-390,help-390,reset-390,states-390,notes-390,case-a-390,datalab-390}.png`.
 
 ## 5. Owner checkpoint after WP-09
 
