@@ -117,6 +117,7 @@ pub const POLL_CLAIM_SQL: &str = "WITH claimed AS (
      WHERE next_check_at IS NOT NULL
        AND next_check_at <= $1
        AND terminal_at IS NULL
+       AND COALESCE(substatus, '') NOT IN ('AML_HOLD', 'AML_VOID')
        AND status IN ('CREATED', 'INITIATING', 'AWAITING_CUSTOMER', 'AUTHORIZING', 'VERIFYING', 'UNKNOWN')
      ORDER BY next_check_at ASC
      LIMIT $2
@@ -872,6 +873,14 @@ mod tests {
         for status in POLLABLE_STATUSES {
             assert!(POLL_CLAIM_SQL.contains(status), "{status}");
         }
+    }
+
+    #[test]
+    fn held_attempts_are_not_claimed_by_poll_worker() {
+        assert!(
+            POLL_CLAIM_SQL.contains("COALESCE(substatus, '') NOT IN ('AML_HOLD', 'AML_VOID')"),
+            "the poll claim must leave AML-held and AML-voided attempts stable"
+        );
     }
 
     #[test]

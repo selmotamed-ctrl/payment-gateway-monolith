@@ -236,6 +236,11 @@ mod tests {
             .expect("every status has an entry")
     }
 
+    #[test]
+    fn verifying_can_become_unknown_on_ambiguous_submit() {
+        assert!(is_allowed(PaymentStatus::Verifying, PaymentStatus::Unknown));
+    }
+
     /// Golden vector of the full table (`DynamicRailEngine.ts:295-314`).
     #[test]
     fn table_matches_the_engine_golden_vector() {

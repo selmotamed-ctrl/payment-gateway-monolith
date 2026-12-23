@@ -100,7 +100,7 @@ product local test stack from `deploy/deploy.local.env`).
 | 5 | WP-05 Product AML detail/search | done (2026-12-23; named AML DB tests 3/3 pass, clippy clean, core deployed v0.1.0-ba278dac with 16/16 fleet verify, live detail 200 + search total 1, gate-04 57 passed/3 failed with Case B reviewer list/detail PASS, gate-05 WP-05 source/Rust checks all PASS; remaining gate-04 3 failures and gate-05 31 failures are WP-06/07/08/17 pending) | — (core deployed alone; full gate-05 waits WP-06..08 deploy) | named AML DB tests/source checks; deploy core; full gate-05 only after WP-08 deploy |
 | 6 | WP-06 Product checkout return/OTP | done (2026-12-23; fmt/clippy clean; named checkout/config/core/edge tests pass; deploy `--only=core,checkout` exit 0 631 s + supplemental `--only=sandbox` exit 0 174 s (Case A Sandbox core), release v0.1.0-150b1949; live return JSON 404/200 no-redirect and 302 `http://127.0.0.1:8083/pay/status?...`, `CHECKOUT_FRONT_BASE_URL=http://127.0.0.1:8083`; live Sandbox checkout first form mobile-only and OTP screen shows Payment Reference; admin/merchant/checkout builds+typechecks+unit/content tests pass; gate-05 WP-06 checks all PASS, 33 passed/9 failed all WP-07/08 pending) | — (combined deploy with WP-05 done; full gate-05 waits WP-08) | named checkout tests/source checks; deploy core/checkout; front builds; full gate-05 after WP-08 |
 | 7 | WP-07 Product Fake Rails `/ready` proxy | done (2026-12-23; fmt/clippy clean; named `nginx::tests::fake_rails_vhost_proxies_ready_and_health` pass + full `pg-deploy-plan --lib` 293 pass; deploy `--update --only=fake-rails --yes --verbose` exit 0 in 321 s, release `v0.1.0-1c3191ec`, 4/4 fleet verify, GDrive round-trip + server drill PASSED; live `https://127.0.0.1:8447/ready` HTTP 200 `application/json` with `ready:true`, `storeMode:"postgres"`, schema 5/5 (not SPA HTML); Fake Rails dashboard 6/6 checks Pass, no `Readiness endpoint unavailable`, zero console/page errors; gate-05 WP-07 checks all PASS, 37 passed / 5 failed all WP-08 pending) | — (full gate-05 waits WP-08) | named nginx test + deploy + live `/ready` JSON; full gate-05 after WP-08 |
-| 8 | WP-08 Product poll-race UNKNOWN | not started | — | named poll-race tests; deploy core; full gate-05 passes; gate-04 live after WP-17 |
+| 8 | WP-08 Product poll-race UNKNOWN | done (2026-12-23; fmt/clippy clean; transition 9 pass, named engine test 1 pass, existing timeout test 1 pass, poll lib 12 pass incl. `held_attempts_are_not_claimed_by_poll_worker`; owner-approved held-attempt poll exclusion deployed to Live core + Sandbox core release `v0.1.0-ec7bae08` (447 s + 139 s, both fleet verify 3/3, GDrive + server drills PASSED); canonical Case B attempt reset to `CREATED`/`AML_HOLD` and verified stable; gate-05 full PASS 42/42; gate-04 65 passed / 8 failed, all Case B/area checks PASS and remaining 8 are only WP-17/live Case A Actions 1–7 projections/group/link filter) | — | named poll-race + poll held-attempt tests; deploy core + sandbox; full gate-05 passes; gate-04 live after WP-17 |
 | 8b | WP-17 Product attempt projection, group success counter, link filter | not started | — (deploy with WP-05..08) | named DB tests (`attempt_detail_projects_enum_columns_as_text`, `transaction_list_filters_by_link_id`, `slot_commit_increments_attempt_group_success_count_once`); deploy core; gate-04 full live Case A Actions 1–7 |
 | 9 | WP-09 Home + Case A + Data Lab UI + areas + A13 + static pages | not started | WP-01..08, WP-17 | build/typecheck/slice tests, gate-01/02, live demo; **OWNER CHECKPOINT**; gate-07 waits WP-13, gate-08 waits WP-10, gate-09 waits WP-12 |
 | 10 | WP-10 Case B screens + lookup | not started | WP-09 owner approval, WP-05 deployed, WP-03 accounts | build/tests; live gate-04 Case B; gate-08 passes |
@@ -685,7 +685,7 @@ expected unmodified-tree failures; attack-report-5 findings are mapped in
 | WP-05 | done | 2026-12-23 | one focused WP-05 commit (files: `backend-rs/bins/core-rs/src/routes/admin_aml.rs`, `backend-rs/bins/core-rs/src/routes/admin_aml/list.rs`, `backend-rs/bins/core-rs/src/routes/admin_aml/tests.rs`, `design/uat-redesign/build/tracker.md`) | `bash design/uat-redesign/build/gates/test-env.sh setup && source /tmp/opencode/uat-test-env/env.sh`; `cd backend-rs && cargo fmt --all --check`; `cargo clippy -p core-rs --all-targets -- -D warnings`; `cargo test -q -p core-rs --lib admin_aml::tests::aml_case_detail_reads_hold_journal_entry_ref_type`; `cargo test -q -p core-rs --lib admin_aml::tests::aml_case_search_by_case_ref_returns_the_case`; `cargo test -q -p core-rs --lib admin_aml::list::tests::case_ref_search_filters_by_uuid_suffix`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=core --yes --verbose`; live verifier read of canonical Case B detail + case-ref search; `bash design/uat-redesign/build/gates/gate-04-verifiers-live.sh`; `bash design/uat-redesign/build/gates/gate-05-product-fixes.sh` | fmt exit 0; clippy exit 0 (`Finished dev profile ... in 1m 22s`); named tests 1 passed each (0 failed/ignored; 1399 filtered out), `admin_aml::tests` 14/14 and `admin_aml::list::tests` 3/3; deploy exit 0 in 432 s, release `v0.1.0-ba278dac`, 16/16 fleet verify (3/3 checks), GDrive round-trip + server drill PASSED, `seed-uat` 4 accounts active; live detail HTTP 200 (`caseRef AML-00021565`, `status IN_REVIEW`, `severity HIGH`, `holdJournalEntry.refType PAYMENT_ATTEMPT`, `triggerReason`/`reviewerNotes` keys present) and `search=AML-00021565` total 1 / `AML-FFFFFFFF` total 0; gate-04 57 passed / 3 failed (Case B `case-b-reviewer-list` + `case-b-reviewer-detail` now PASS; remaining `case-b-merchant-row` status drift `VERIFYING` vs `CREATED`, `case-b-same-record` same row status, live Case A Action 1 HTTP 400 are WP-08/WP-06 pending); gate-05 WP-05 source + Rust checks all PASS, overall 11 passed / 31 failed (all 31 are WP-06/07/08 missing patterns/live checks; full gate-05 waits WP-08) | §4.5 below; `/tmp/opencode/wp-05-deploy.log`; `/tmp/opencode/wp-05-gate-04.log`; `/tmp/opencode/wp-05-gate-05.log` |
 | WP-06 | done | 2026-12-23 | one focused WP-06 commit (files: `backend-rs/crates/pg-deploy-config/src/{model,import_env}.rs`, `backend-rs/crates/pg-deploy-plan/src/service_env.rs`, `backend-rs/bins/pgctl/src/commands_local.rs`, `backend-rs/bins/checkout-edge/src/service.rs`, `backend-rs/bins/checkout-edge/tests/certificate_and_return.rs`, `backend-rs/bins/checkout-edge/README.md`, `backend-rs/bins/core-rs/src/routes/checkout/{pay,initiate_writes,confirm_writes}.rs`, `checkout-front/src/pages/pay/{status/index.tsx,[linkKey]/index.tsx}`, `deploy/deploy.env.example`, `design/uat-redesign/build/tracker.md`) | `cd backend-rs && cargo fmt --all --check`; `cargo clippy -p core-rs -p checkout-edge -p pg-deploy-config -p pg-deploy-plan --all-targets -- -D warnings`; `cargo test -p pg-deploy-plan --lib checkout_edge_env_renders_front_base_url_from_the_local_port`; `cargo test -p pg-deploy-plan --lib local_deploy_env_renders_loopback_checkout_front_base_url`; `cargo test -p core-rs --lib otp_fields_are_not_required_on_initiate`; `cargo test -p core-rs --lib visible_rail_fields_skip_otp_and_keep_phone`; `cargo test -p checkout-edge --test certificate_and_return`; `cargo test -p pg-deploy-config --lib`; `cargo test -p pgctl --bin pgctl local_edge_env_uses_the_shared_checkout_front_base_url`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=core,checkout --yes --verbose`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=sandbox --yes --verbose`; live curl/config checks; checkout status + OTP Playwright checks; frontend `type-check`/`test:unit`/`build`; `bash design/uat-redesign/build/gates/gate-05-product-fixes.sh` | fmt exit 0; clippy exit 0; tests 1 passed each (0 failed/ignored), `certificate_and_return` 9 passed, `pg-deploy-config --lib` 128 passed; `type-check`/build pass and unit/content tests: admin 3+71, merchant 23, checkout has no unit script; deploy exit 0 631 s release `v0.1.0-150b1949` fleet verify 5/5 (GDrive round-trip + server drill PASSED, seed-uat 4 accounts active), supplemental sandbox deploy exit 0 174 s fleet verify 3/3 (needed because `--only=core` updates `pg-core-back` only; `pg-core-sandbox` was still release `v0.1.0-84237f02` and Case A is Sandbox); live: 404 JSON no Location (`PAYMENT_ATTEMPT_NOT_FOUND`), known SUCCEEDED `PA-MXVJB6MB-507DC8762D` `?format=json` HTTP 200 JSON no Location, plain return HTTP 302 Location `http://127.0.0.1:8083/pay/status?attempt_token=PA-MXVJB6MB-507DC8762D&reference=PA-MXVJB6MB-507DC8762D`, `/etc/pg/pg-checkout-back/config.env` line `CHECKOUT_FRONT_BASE_URL=http://127.0.0.1:8083`, browser status page all checks true, live Sandbox prepare-case-a Edfali first form only Mobile number (no OTP) and after Pay Now OTP screen shows `Enter Verification Code` + `Payment Reference` `PA-…` with no console/page errors; gate-05 all WP-06 source/Rust/live checks PASS, 33 passed / 9 failed (all WP-07 `/ready` and WP-08 poll-race pending) | §4.6 below; `/tmp/opencode/wp-06-tests.log`; `/tmp/opencode/wp-06-deploy.log`; `/tmp/opencode/wp-06-deploy-sandbox.log`; `/tmp/opencode/wp-06-gate-05.log`; `/tmp/opencode/wp06-status-check.mjs`; `/tmp/opencode/wp06-otp-check2.mjs` |
 | WP-07 | done | 2026-12-23 | one focused WP-07 commit (files: `backend-rs/crates/pg-deploy-plan/src/nginx.rs`, `backend-rs/crates/pg-deploy-plan/README.md` (created with the required one-line `/ready`+`/health` proxy note; named file was absent from the tree), `design/uat-redesign/build/tracker.md`) | `cd backend-rs && cargo fmt --all --check`; `cargo clippy -p pg-deploy-plan --all-targets -- -D warnings`; `cargo test -p pg-deploy-plan --lib nginx::tests::fake_rails_vhost_proxies_ready_and_health`; `cargo test -p pg-deploy-plan --lib`; `cd /home/salem/payment-gateway-monolith && ./deploy/deploy.sh deploy/deploy.local.env --update --only=fake-rails --yes --verbose`; live `curl -sk https://127.0.0.1:8447/ready -H 'Host: fakerails.internal'`; cached-Chromium dashboard check; `bash design/uat-redesign/build/gates/gate-05-product-fixes.sh` | fmt exit 0; clippy exit 0; named test `1 passed; 0 failed; 0 ignored; 292 filtered out`; full lib `293 passed; 0 failed`; deploy exit 0 in 321 s, release `v0.1.0-1c3191ec`, state backup + GDrive round-trip PASSED (8 checks), pre-deploy backup + scratch drill PASSED, nginx & public TLS converged, fleet verify 4/4, watch clean 2 min; live `/ready` HTTP/2 200 `content-type: application/json; charset=utf-8`, JSON `status:"ready"`, `ready:true`, `storeMode:"postgres"`, `schemaVersion:5`, `latestSchemaVersion:5` (not HTML); `/health` 200 JSON; portal dashboard 6/6 checks Pass (`fake-rails-back · ready · postgres · schema 5/5`), no `Readiness endpoint unavailable`, 0 console/page errors, screenshot saved; gate-05 all WP-07 checks PASS, 37 passed / 5 failed (remaining failures are WP-08 poll-race markers/tests only; full gate-05 waits WP-08) | §4.7 below; `/tmp/opencode/wp-07-deploy.log`; `/tmp/opencode/wp-07-ready.json`; `/tmp/opencode/wp-07-browser.json`; `/tmp/opencode/wp-07-fakerails-dashboard.png`; `/tmp/opencode/wp-07-gate-05.log` |
-| WP-08 | not started | — | — | — | — | — |
+| WP-08 | done | 2026-12-23 | one focused WP-08 commit (files: `backend-rs/crates/pg-domain-flow/src/transition.rs`, `backend-rs/crates/pg-flow-engine/src/engine.rs`, `backend-rs/crates/pg-workers/src/poll.rs`, `design/uat-redesign/build/{tracker,questions}.md`; includes owner-approved added revision: `POLL_CLAIM_SQL` excludes `AML_HOLD`/`AML_VOID` + named poll test + local Live Case B attempt fixture reset) | `cd backend-rs && cargo fmt --all --check`; `cargo clippy -p pg-domain-flow -p pg-flow-engine --all-targets -- -D warnings`; `cargo clippy -p pg-workers --all-targets -- -D warnings`; `cargo test -p pg-domain-flow --lib transition`; `cargo test -p pg-flow-engine --lib submit_timeout_records_unknown_when_a_poll_moves_attempt_to_verifying`; `cargo test -p pg-flow-engine --test rails otp_timeout_is_unknown_and_never_retried_or_resubmitted`; `cargo test -p pg-workers --lib poll`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=core --yes --verbose`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=sandbox --yes --verbose`; silent deploy-env psql reset of Live `payment_attempts.id='10be6c18-d37b-747e-8889-0000000137a4'` to `CREATED`/`AML_HOLD`; `bash design/uat-redesign/build/gates/gate-05-product-fixes.sh`; `bash design/uat-redesign/build/gates/gate-04-verifiers-live.sh` | fmt exit 0; clippy exit 0 (only manifest unused-dependency warnings); `pg-domain-flow --lib transition` 9 passed / 0 failed; named poll-race engine test 1 passed / 0 failed; existing `rails` timeout test 1 passed / 0 failed; `pg-workers --lib poll` 12 passed / 0 failed (336 filtered), incl. `held_attempts_are_not_claimed_by_poll_worker`; core deploy exit 0 in 447 s release `v0.1.0-ec7bae08`, fleet verify 3/3, GDrive round-trip + server drill PASSED; sandbox deploy exit 0 in 139 s same release, fleet verify 3/3, drills PASSED; fixture reset `psql_exit=0` row `10be6c18-d37b-747e-8889-0000000137a4|CREATED|AML_HOLD|||` (re-checked unchanged after gate-04); **gate-05 GATE PASSED (42 checks), exit 0**; **gate-04 GATE FAILED (8 failed, 65 passed), exit 1** — all Case B (`case-b-merchant-row`, `case-b-same-record`) and all area checks PASS; Action 1 initiate 201, Action 2 confirm 200 `UNKNOWN`/`MISSING_REQUIRED_OUTPUT` + `case-a-timeout` check PASS, Action 6 return JSON SUCCEEDED, Action 7 replay SUCCEEDED; remaining 8 failures are only the WP-17 live Case A projections/group/link-filter assertions (`attempt detail projection`, `case-a-initiate`, `case-a-timeout`, `case-a-bank-approve`, `case-a-resolved`, `case-a-replay`, final attempt detail `successCount=0`/missing enum fields, `/transactions?linkId` total 14916) | §4.8 below; `/tmp/opencode/wp-08-deploy-core.log`; `/tmp/opencode/wp-08-deploy-sandbox.log`; `/tmp/opencode/wp-08-gate-05.log`; `/tmp/opencode/wp-08-gate-04.log` |
 | WP-17 | not started | — | — | — | — | — |
 | WP-09 | not started | — | — | — | — | — |
 | WP-10 | not started | — | — | — | — | — |
@@ -1635,6 +1635,250 @@ exit 1
 ```
 
 `git diff --check` exit 0.
+
+### 4.8 WP-08 verification — 2026-12-23 (poll-race UNKNOWN + owner-approved held-attempt poll guard and fixture reset)
+
+Source changes:
+- `backend-rs/crates/pg-domain-flow/src/transition.rs`: added unit test
+  `verifying_can_become_unknown_on_ambiguous_submit` asserting
+  `is_allowed(PaymentStatus::Verifying, PaymentStatus::Unknown)`; transition table unchanged.
+- `backend-rs/crates/pg-flow-engine/src/engine.rs`: `run_confirm` `PaymentStatus::Unknown` arm now
+  catches `ATTEMPT_STATE_CONFLICT`, reloads the attempt, and if another writer moved it to
+  `VERIFYING`/`AUTHORIZING` transitions that fresh row to `UNKNOWN` with the SUBMIT error patch
+  (persisted result on further conflict); added `submit_timeout_records_unknown_when_a_poll_moves_attempt_to_verifying`
+  using HTTP 504 / missing-required-output fakes (`MISSING_REQUIRED_OUTPUT: status, provider_reference`),
+  `PollRaceStore`, and one SUBMIT egress request. Existing timeout test kept passing.
+- `backend-rs/crates/pg-workers/src/poll.rs`: `POLL_CLAIM_SQL` adds
+  `AND COALESCE(substatus, '') NOT IN ('AML_HOLD', 'AML_VOID')`; added
+  `held_attempts_are_not_claimed_by_poll_worker` (owner-approved added revision).
+
+```text
+$ cd /home/salem/payment-gateway-monolith/backend-rs && cargo fmt --all --check
+FMT_EXIT=0
+
+$ cargo clippy -p pg-domain-flow -p pg-flow-engine --all-targets -- -D warnings
+Finished `dev` profile [optimized + debuginfo] target(s) in 13.56s
+CLIPPY_EXIT=0
+
+$ cargo clippy -p pg-workers --all-targets -- -D warnings
+Finished `dev` profile [optimized + debuginfo] target(s) in 32.32s
+CLIPPY_EXIT=0
+
+$ cargo test -p pg-domain-flow --lib transition
+running 9 tests
+test transition::tests::governance_edge_is_held_attempt_release_and_void ... ok
+test transition::tests::finalize_guard_matches_the_engine ... ok
+test transition::tests::illegal_non_terminal_edges_are_invalid_transitions ... ok
+test transition::tests::same_status_is_idempotent_before_the_table ... ok
+test transition::tests::main_lifecycle_path_is_walkable ... ok
+test transition::tests::table_matches_the_engine_golden_vector ... ok
+test transition::tests::terminal_states_answer_attempt_terminal ... ok
+test transition::tests::verifying_can_become_unknown_on_ambiguous_submit ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 41 filtered out; finished in 0.00s
+
+$ cargo test -p pg-flow-engine --lib submit_timeout_records_unknown_when_a_poll_moves_attempt_to_verifying
+running 1 test
+test engine::tests::submit_timeout_records_unknown_when_a_poll_moves_attempt_to_verifying ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 0.00s
+
+$ cargo test -p pg-flow-engine --test rails otp_timeout_is_unknown_and_never_retried_or_resubmitted
+running 1 test
+test otp_timeout_is_unknown_and_never_retried_or_resubmitted ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 31 filtered out; finished in 0.00s
+
+$ cargo test -p pg-workers --lib poll
+running 12 tests
+test lifecycle_workers::audit_shipper::tests::the_poll_delay_matches_the_typescript_helper ... ok
+test poll::tests::a_terminal_poll_never_writes_the_provider_fee ... ok
+test poll::tests::backoff_walks_the_schedule ... ok
+test poll::tests::an_empty_schedule_uses_the_first_after_and_a_zero_window_stops_at_once ... ok
+test poll::tests::held_attempts_are_not_claimed_by_poll_worker ... ok
+test poll::tests::claim_sql_leases_and_skips_locked_rows ... ok
+test poll::tests::reconcile_sql_reads_the_attempt_state ... ok
+test poll::tests::schedule_sql_matches_the_gateway_inquiry_contract ... ok
+test poll::tests::json_policy_helpers_ignore_bad_shapes ... ok
+test poll::tests::the_status_lists_match_typescript ... ok
+test poll::tests::terminal_and_open_writes_are_conditional ... ok
+test poll::tests::the_status_lists_match_the_generated_enum ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 336 filtered out; finished in 0.00s
+```
+
+Local deploy (only `deploy/deploy.local.env`; no `--fresh`, `--skip-*`, `--rotate-certs` or
+production):
+
+```text
+$ ./deploy/deploy.sh deploy/deploy.local.env --update --only=core --yes --verbose > /tmp/opencode/wp-08-deploy-core.log 2>&1
+EXIT=0
+[6/16] release artifact prepared (v0.1.0-ec7bae08)
+[6b/16] state backup & Google Drive round-trip drill PASSED (bundle=payment-gateway-local-test-development-20261223T123852Z-ec7bae08, gdrive=1OXrN-osI0nSTS01svOg4Zcn-6q-0z7J_, 8 checks)
+[6c/16] pre-deploy server full backup (697cd36d-3c5c-4bac-8b6f-496ed4e50cbd) & scratch restore drill (ab7e39ed-2e62-40f6-bf97-55adde016699) PASSED
+[15/16] fleet verify passed (3/3 checks)
+[16/16] watch window passed (2 min cleanly observed)
+DONE: deployed v0.1.0-ec7bae08 (update) across 1 host(s) in 447s | admin=https://admin.pg.lan merchant=https://merchant.pg.lan checkout=https://checkout.pg.lan
+
+$ ./deploy/deploy.sh deploy/deploy.local.env --update --only=sandbox --yes --verbose > /tmp/opencode/wp-08-deploy-sandbox.log 2>&1
+EXIT=0
+[15/16] fleet verify passed (3/3 checks)
+[16/16] watch window passed (2 min cleanly observed)
+DONE: deployed v0.1.0-ec7bae08 (update) across 1 host(s) in 139s | admin=https://admin.pg.lan merchant=https://merchant.pg.lan checkout=https://checkout.pg.lan
+```
+
+Canonical Case B attempt fixture reset on the Live local test database using the deploy-env DB
+credentials silently (credentials never printed), and re-checked after gate-04:
+
+```text
+UPDATE payment_attempts SET status='CREATED', substatus='AML_HOLD', canonical_error=NULL,
+  terminal_at=NULL, next_check_at=NULL WHERE id='10be6c18-d37b-747e-8889-0000000137a4'
+RETURNING id, status::text, substatus, canonical_error, terminal_at, next_check_at;
+psql_exit=0
+10be6c18-d37b-747e-8889-0000000137a4|CREATED|AML_HOLD|||
+```
+
+Gate-05 (full passes):
+
+```text
+$ bash design/uat-redesign/build/gates/gate-05-product-fixes.sh > /tmp/opencode/wp-08-gate-05.log 2>&1
+EXIT=0
+PASS: AML detail selects ref_type::text
+PASS: old AML ref_type query removed
+PASS: case-ref search splitter exists
+PASS: case-ref SQL condition helper exists
+PASS: case-ref SQL filters UUID suffix
+PASS: AML detail regression test exists
+PASS: AML case-ref DB regression test exists
+PASS: deploy renders CHECKOUT_FRONT_BASE_URL
+PASS: shared checkout_front_base_url derivation exists
+PASS: local launcher uses shared checkout_front_base_url derivation
+PASS: commands_local.rs stale LOCAL_CHECKOUT_FRONT_PORT helper removed
+PASS: checkout base URL unit test exists
+PASS: local deploy env loopback base URL regression test exists
+PASS: local edge env checkout base URL uses shared derivation test exists
+PASS: return JSON branch test exists
+PASS: redirect configured base test exists
+PASS: checkout-edge service has a JSON format branch marker
+PASS: status page requests return JSON with ?format=json
+PASS: visible rail fields skip OTP entries
+PASS: initiate validation skips OTP fields
+PASS: OTP initiate regression test exists
+PASS: checkout ACTION SurfaceCard renders Payment Reference
+PASS: Nginx vhost has exact /ready location
+PASS: Fake Rails /ready nginx test exists
+PASS: poll-race regression test exists
+PASS: VERIFYING -> UNKNOWN transition test exists
+PASS: run_confirm handles Verifying|Authorizing conflict
+PASS: rust test: checkout_edge_env_renders_front_base_url_from_the_local_port
+PASS: rust test: local_deploy_env_renders_loopback_checkout_front_base_url
+PASS: rust test: local_edge_env_uses_the_shared_checkout_front_base_url
+PASS: rust test: fake_rails_vhost_proxies_ready_and_health
+PASS: rust test: submit_timeout_records_unknown_when_a_poll_moves_attempt_to_verifying
+PASS: rust test: verifying_can_become_unknown_on_ambiguous_submit
+PASS: rust test: otp_fields_are_not_required_on_initiate
+PASS: rust test: case_ref_search_filters_by_uuid_suffix
+PASS: rust test: return_format_json_returns_the_core_payload_without_redirect
+PASS: rust test: aml_case_detail_reads_hold_journal_entry_ref_type
+PASS: rust test: aml_case_search_by_case_ref_returns_the_case
+PASS: live https://127.0.0.1:8447/ready returns 200 JSON ready:true
+PASS: live checkout return ?format=json answers JSON 404 without redirect
+PASS: live checkout return ?format=json for known SUCCEEDED attempt returns 200 JSON without redirect
+PASS: live checkout return 302 Location is the authored local status page (http://127.0.0.1:8083/pay/status?attempt_token=PA-MXVJB6MB-507DC8762D&reference=PA-MXVJB6MB-507DC8762D)
+GATE PASSED (42 checks)
+```
+
+Gate-04 (Case B/areas resolved; remaining 8 are only WP-17/live Case A Actions 1–7 block):
+
+```text
+$ bash design/uat-redesign/build/gates/gate-04-verifiers-live.sh > /tmp/opencode/wp-08-gate-04.log 2>&1
+EXIT=1
+PASS: GET /api/verify/catalog lists all 40 verifier ids with non-empty expected arrays
+PASS: Data Lab prepare-case-a set up a fresh Sandbox link sbx_…
+PASS: Data Lab find-case-b resolved canonical case AML-00021565
+PASS: admin session established for live Case A harness (token not logged)
+PASS: case-a-ready PASSED
+PASS: case-a-ready observed names 125.0000 and edfali
+PASS: case-b-lookup PASSED
+PASS: case-b-reviewer-list PASSED
+PASS: case-b-reviewer-list observed reflects the live list row
+PASS: case-b-reviewer-detail PASSED
+PASS: case-b-reviewer-detail observed reports presence without confidential values
+PASS: case-b-operator-denied PASSED
+PASS: case-b-merchant-row PASSED
+PASS: case-b-same-record PASSED
+PASS: datalab-credentials PASSED
+PASS: datalab-case-a-ready PASSED
+PASS: datalab-case-b-ready PASSED
+PASS: a13-vault-summary PASSED
+PASS: a13-vault-controls PASSED
+PASS: a13-backup-overview PASSED
+PASS: a13-delta-status PASSED
+PASS: a13-restore-drill PASSED
+PASS: a13-vault-summary observed carries live mode/counts
+PASS: a13-backup-overview observed carries pg-native, PASSED status and exact numeric WAL fields (lagBytes=0, archiveLagSeconds=0, walArchiveHealthy=true)
+PASS: a13-limits is NOT_VERIFIED with the exact accurate single-host limit reason and fixHint
+PASS: area-a01-jobs-outbox PASSED
+PASS: area-a02-routes PASSED
+PASS: area-a03-merchants PASSED
+PASS: area-a04-pay-summary PASSED
+PASS: area-a05-transactions PASSED
+PASS: area-a06-journal-entry PASSED
+PASS: area-a07-cashouts PASSED
+PASS: area-a08-approvals PASSED
+PASS: area-a09-aml-queue PASSED
+PASS: area-a10-aml-reports PASSED
+PASS: area-a11-operator-cases PASSED
+PASS: area-a12-fake-rails PASSED
+PASS: area-a14-platform-settings PASSED
+PASS: area-a15-users PASSED
+PASS: area-a16-communication PASSED
+PASS: area-a17-portals PASSED
+PASS: area-a18-guide PASSED
+PASS: case-a-healthy-scenario honestly FAILED while timeout scenario is active
+PASS: case-a-initiate negative probe honestly FAILED
+PASS: case-a-timeout negative probe honestly FAILED
+PASS: case-a-no-charge negative probe honestly FAILED
+PASS: case-a-bank-approve negative probe honestly FAILED
+PASS: case-a-resolved negative probe honestly FAILED
+PASS: case-a-replay negative probe honestly FAILED
+PASS: case-a-ready negative probe honestly FAILED
+PASS: case-b-reviewer-detail negative probe honestly FAILED
+PASS: case-b-same-record negative probe honestly FAILED
+PASS: unknown checkId -> 404 VERIFIER_NOT_FOUND
+PASS: disallowed verifier param -> 400 INVALID_PARAMS
+PASS: top-level param outside params object -> 400 INVALID_PARAMS
+PASS: live Case A Action 1 initiate returned 201 with attemptId/reference
+FAIL: live attempt detail projection failed (HTTP 200, BAD fields=status='',env='',feeBearer='',settlementTarget='',providerSource=None,providerEnvironment=None)
+  observed: checkout log status=AWAITING_CUSTOMER attempt.status=missing requestedAmount=125.0000 LYD ledgerEntryId=null INITIATE HTTP 200 step=present
+  reason: The attempt is not AWAITING_CUSTOMER for 125.0000 LYD with an INITIATE 200 step and no ledger entry.
+FAIL: case-a-initiate expected PASSED, got FAILED
+PASS: live Case A Action 2 confirm returned UNKNOWN with MISSING_REQUIRED_OUTPUT
+  observed: checkout log status=UNKNOWN attempt.status=missing canonicalError=MISSING_REQUIRED_OUTPUT: status, provider_reference publicOutputs key=[REDACTED] SUBMIT HTTP 504 outcome UNKNOWN step=present
+  reason: The attempt is not UNKNOWN with a SUBMIT 504 step and MISSING_REQUIRED_OUTPUT canonicalError.
+FAIL: case-a-timeout expected PASSED, got FAILED
+PASS: case-a-no-charge PASSED
+PASS: case-a-healthy-scenario PASSED
+  observed: Fake Rails plane=SANDBOX Fake Rails row status=PAID settled=125.0000 held=125.0000 attempt.status=missing attempt.ledgerEntryId=null
+  reason: The Fake Rails transaction is not PAID with settled_amount_lyd 125.0000 and held amount captured.
+FAIL: case-a-bank-approve expected PASSED, got FAILED
+PASS: live Action 6 return ?format=json returns 200 JSON SUCCEEDED without redirect
+  observed: attempt.status=missing ledgerEntryId=present requestedAmount=125.0000 providerReference=present canonicalError=MISSING_REQUIRED_OUTPUT: status, provider_reference journal entries for the attempt=1 journal balanced=true totalDebit=126.5000 totalCredit=126.5000 lines=5 journal five expected lines matched=true
+  reason: The attempt is not SUCCEEDED with exactly one balanced 5-line journal entry of 126.5000.
+FAIL: case-a-resolved expected PASSED, got FAILED
+PASS: live Action 7 replay returned 200 same attemptId SUCCEEDED
+  observed: attempt.status=missing attempt.reference=present attempt.linkId=present attemptGroup.successCount=0 link attempt rows=20 total=14916 oneAttempt=false journal entries for the attempt=1 journal balanced=true totalDebit=126.5000 totalCredit=126.5000 lines=5 journal five expected lines matched=true Fake Rails transactions
+  reason: Replay produced a different attempt id, more than one attempt group success, more than one journal entry or more than one Fake Rails transaction.
+FAIL: case-a-replay expected PASSED, got FAILED
+FAIL: live final attempt detail assertion failed (HTTP 200, BAD status='' successCount=0 fields=status='',env='',feeBearer='',settlementTarget='',providerSource=None,providerEnvironment=None)
+FAIL: live /transactions?linkId filter failed (HTTP 200, BAD total=14916 rows=20)
+PASS: case-a-healthy-scenario PASSED
+PASS: case-a-healthy-scenario observed default SUBMIT weight 40 and timeout weight 14
+PASS: case-a-ready for old link honestly FAILED after reset
+PASS: datalab-case-a-ready honestly BLOCKED after reset cleared lastPreparedLinkKey
+GATE FAILED (8 failed, 65 passed)
+```
+
+The 8 remaining gate-04 failures are the WP-17/live Case A Actions 1–7 block (missing enum
+projection fields, `case-a-initiate`/`timeout`/`bank-approve`/`resolved`/`replay` verifier results
+that depend on `attempt.status`, `attemptGroup.successCount=0`, and `/transactions?linkId` returning
+all 14916 rows). Case B and all 17 area verifiers now PASS live. `git diff --check` exit 0.
 
 ## 5. Owner checkpoint after WP-09
 

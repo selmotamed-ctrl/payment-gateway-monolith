@@ -225,3 +225,15 @@ screens, data, plan or gates to work around it.
   WP-08 will exclude `AML_HOLD`/`AML_VOID` held attempts from `PollWorker` polling (and reset the
   canonical Case B attempt fixture to `CREATED` on the local test server) instead of weakening the
   verifier. Re-run gate-04 after WP-05 and WP-08 deploy.
+- **Fixture reset recorded (2026-12-23, WP-08):** implemented the owner-approved held-attempt guard
+  in `pg-workers/src/poll.rs` (`POLL_CLAIM_SQL` adds
+  `AND COALESCE(substatus, '') NOT IN ('AML_HOLD', 'AML_VOID')`; named unit test
+  `held_attempts_are_not_claimed_by_poll_worker`), deployed Live core and Sandbox core
+  (`--update --only=core`, then `--update --only=sandbox`, release `v0.1.0-ec7bae08`), and reset the
+  canonical Case B attempt on the local test server Live database using the deploy-env DB
+  credentials silently (values never printed): `payment_attempts.id =
+  '10be6c18-d37b-747e-8889-0000000137a4'` to `status='CREATED'`, `substatus='AML_HOLD'`,
+  `canonical_error=NULL`, `terminal_at=NULL`, `next_check_at=NULL`. Verified row:
+  `10be6c18-d37b-747e-8889-0000000137a4|CREATED|AML_HOLD|||` (re-verified unchanged after
+  gate-04). Gate-04 now passes `case-b-merchant-row` and `case-b-same-record`; remaining gate-04
+  failures are only the WP-17/live Case A Actions 1–7 block (65 passed / 8 failed).

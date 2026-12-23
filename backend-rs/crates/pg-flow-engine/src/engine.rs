@@ -963,12 +963,44 @@ impl RailEngine {
             .await?;
         match execution.status {
             PaymentStatus::Unknown => {
-                self.transition(
-                    &mut current,
-                    PaymentStatus::Unknown,
-                    with_phase_outputs(execution_error_patch(&execution), &execution),
-                )
-                .await?;
+                let patch = with_phase_outputs(execution_error_patch(&execution), &execution);
+                match self
+                    .transition(&mut current, PaymentStatus::Unknown, patch.clone())
+                    .await
+                {
+                    Ok(()) => {}
+                    Err(error) if error.code == codes::ATTEMPT_STATE_CONFLICT => {
+                        let mut fresh = self.get_attempt(&current.id).await?;
+                        match fresh.status {
+                            PaymentStatus::Unknown
+                            | PaymentStatus::Succeeded
+                            | PaymentStatus::Failed
+                            | PaymentStatus::Expired
+                            | PaymentStatus::Cancelled
+                            | PaymentStatus::Blocked => {
+                                // Another writer already recorded an unresolved or terminal outcome.
+                                return Ok(RailResult::persisted(fresh));
+                            }
+                            PaymentStatus::Verifying | PaymentStatus::Authorizing => {
+                                // A poll inquiry moved the attempt while SUBMIT timed out. The ambiguous
+                                // SUBMIT still owns the outcome: record UNKNOWN with canonical_error.
+                                match self
+                                    .transition(&mut fresh, PaymentStatus::Unknown, patch)
+                                    .await
+                                {
+                                    Ok(()) => return Ok(self.to_result(&fresh, &execution)),
+                                    Err(error) if error.code == codes::ATTEMPT_STATE_CONFLICT => {
+                                        let latest = self.get_attempt(&current.id).await?;
+                                        return Ok(RailResult::persisted(latest));
+                                    }
+                                    Err(error) => return Err(error),
+                                }
+                            }
+                            _ => return Ok(RailResult::persisted(fresh)),
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
                 return Ok(self.to_result(&current, &execution));
             }
             PaymentStatus::AwaitingCustomer
@@ -2583,7 +2615,7 @@ mod tests {
         EgressError, EgressPort, EgressRequest, EgressResponse, StepCursor, StepLogRecord,
         StoreError,
     };
-    use crate::schema::{FlowPhase, HttpMethod, SideEffect};
+    use crate::schema::{FlowPhase, HttpMethod, OutputStore, RetryPolicy, SideEffect, StepOutput};
     use chrono::Utc;
 
     struct TestStore {
@@ -2996,5 +3028,207 @@ mod tests {
             .as_deref()
             .is_some_and(|c| c.contains(TRUSTED_SUCCESS_OBSERVED)));
         assert!(!engine.take_trusted_sealed("a1"));
+    }
+
+    struct SubmitTimeoutFlow;
+
+    #[async_trait::async_trait]
+    impl FlowProvider for SubmitTimeoutFlow {
+        async fn get_steps(
+            &self,
+            phase: FlowPhase,
+            _attempt: &Attempt,
+        ) -> Result<Vec<FlowStep>, EngineError> {
+            let step = match phase {
+                FlowPhase::Submit => Some(
+                    FlowStep::json("submit", HttpMethod::Post, "https://api.example/submit")
+                        .side_effect(SideEffect::MovesMoney)
+                        .retry_policy(RetryPolicy::Never)
+                        .outputs(vec![
+                            StepOutput::new("status", Some("status"), OutputStore::State, true),
+                            StepOutput::new(
+                                "provider_reference",
+                                Some("provider_reference"),
+                                OutputStore::ProviderRef,
+                                true,
+                            ),
+                        ]),
+                ),
+                _ => None,
+            };
+            Ok(step.into_iter().collect())
+        }
+    }
+
+    #[derive(Default)]
+    struct TimeoutSubmitEgress {
+        requests: Mutex<usize>,
+    }
+
+    #[async_trait::async_trait]
+    impl EgressPort for TimeoutSubmitEgress {
+        async fn send(&self, request: EgressRequest) -> Result<EgressResponse, EgressError> {
+            *self.requests.lock().expect("egress lock") += 1;
+            let body =
+                "{\"error\":\"gateway_timeout\",\"message\":\"Upstream switch did not respond\"}";
+            Ok(EgressResponse {
+                status: 504,
+                headers: std::collections::BTreeMap::new(),
+                raw_text: body.to_owned(),
+                data: json!({
+                    "error": "gateway_timeout",
+                    "message": "Upstream switch did not respond"
+                }),
+                url: request.url,
+            })
+        }
+    }
+
+    struct PollRaceStore {
+        attempt: Mutex<Attempt>,
+        race_pending: Mutex<bool>,
+        unknown_transition_attempts: Mutex<usize>,
+    }
+
+    impl PollRaceStore {
+        fn new() -> Arc<Self> {
+            let mut attempt = Attempt::new(
+                "a1",
+                "REF-1",
+                Decimal::from_str("125.0000").expect("decimal"),
+                "LYD",
+            );
+            attempt.status = PaymentStatus::AwaitingCustomer;
+            Arc::new(Self {
+                attempt: Mutex::new(attempt),
+                race_pending: Mutex::new(true),
+                unknown_transition_attempts: Mutex::new(0),
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl FlowStore for PollRaceStore {
+        async fn load_attempt(&self, _attempt_id: &str) -> Result<Option<Attempt>, StoreError> {
+            Ok(Some(self.attempt.lock().expect("store lock").clone()))
+        }
+
+        async fn update_attempt(
+            &self,
+            _attempt_id: &str,
+            patch: AttemptPatch,
+        ) -> Result<Attempt, StoreError> {
+            let mut attempt = self.attempt.lock().expect("store lock");
+            if patch.status == Some(PaymentStatus::Unknown) {
+                *self.unknown_transition_attempts.lock().expect("count lock") += 1;
+                let mut race_pending = self.race_pending.lock().expect("race lock");
+                if *race_pending {
+                    *race_pending = false;
+                    attempt.status = PaymentStatus::Verifying;
+                    attempt.canonical_error = None;
+                    attempt.substatus = None;
+                    return Err(StoreError::StateConflict {
+                        expected: patch
+                            .expected_status
+                            .map(|status| status.as_str().to_owned())
+                            .unwrap_or_default(),
+                        observed: "VERIFYING".to_owned(),
+                    });
+                }
+            }
+            if let Some(expected) = patch.expected_status {
+                if attempt.status != expected {
+                    return Err(StoreError::StateConflict {
+                        expected: expected.as_str().to_owned(),
+                        observed: attempt.status.as_str().to_owned(),
+                    });
+                }
+            }
+            patch.apply(&mut attempt, Utc::now());
+            Ok(attempt.clone())
+        }
+
+        async fn claim_authorizing(
+            &self,
+            _attempt_id: &str,
+            _idempotency_key_hash: Option<&str>,
+        ) -> Result<bool, StoreError> {
+            Ok(true)
+        }
+
+        async fn load_cursor(
+            &self,
+            _attempt_id: &str,
+            _phase: FlowPhase,
+        ) -> Result<Option<StepCursor>, StoreError> {
+            Ok(None)
+        }
+
+        async fn save_cursor(&self, _cursor: &StepCursor) -> Result<(), StoreError> {
+            Ok(())
+        }
+
+        async fn record_step(&self, _record: StepLogRecord) -> Result<(), StoreError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn submit_timeout_records_unknown_when_a_poll_moves_attempt_to_verifying() {
+        let store = PollRaceStore::new();
+        let slots = Arc::new(TestSlots::default());
+        let egress = Arc::new(TimeoutSubmitEgress::default());
+        let executor = StepExecutor::new(
+            egress.clone(),
+            Arc::new(crate::clock::SystemClock),
+            Arc::new(crate::clock::OsRng),
+        )
+        .with_options(crate::step::StepExecutorOptions {
+            allowed_hosts: None,
+            allow_any_host: true,
+            ..crate::step::StepExecutorOptions::default()
+        });
+        let engine = RailEngine::new(RailEngineOptions {
+            store: store.clone(),
+            slots,
+            flow: Arc::new(SubmitTimeoutFlow),
+            executor: Arc::new(executor),
+            clock: Arc::new(crate::clock::SystemClock),
+            vault: None,
+            ledger: None,
+            credentials: Some(Arc::new(TestCredentials)),
+            transition_sink: None,
+            callback_verifier: None,
+            callback_inbox: None,
+            reconciliation: None,
+            cases: None,
+            reporting: None,
+            pan_field_names: Vec::new(),
+        });
+
+        let result = engine
+            .confirm("a1", &Map::new(), ConfirmOptions::default())
+            .await
+            .expect("confirm");
+        assert_eq!(result.status, PaymentStatus::Unknown);
+        assert_eq!(
+            result.canonical_error.as_deref(),
+            Some("MISSING_REQUIRED_OUTPUT: status, provider_reference")
+        );
+        let fresh = engine.get_attempt("a1").await.expect("fresh attempt");
+        assert_eq!(fresh.status, PaymentStatus::Unknown);
+        assert_eq!(
+            fresh.canonical_error.as_deref(),
+            Some("MISSING_REQUIRED_OUTPUT: status, provider_reference")
+        );
+        assert_eq!(
+            *store
+                .unknown_transition_attempts
+                .lock()
+                .expect("count lock"),
+            2
+        );
+        assert!(!*store.race_pending.lock().expect("race lock"));
+        assert_eq!(*egress.requests.lock().expect("egress lock"), 1);
     }
 }
