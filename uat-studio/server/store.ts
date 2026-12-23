@@ -111,10 +111,32 @@ export class UatStore {
     this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.db.exec(SCHEMA_SQL);
+    this.purgeLegacyV1Tables();
     this.db.exec("PRAGMA user_version = 2;");
     this.db
       .prepare("INSERT OR IGNORE INTO uat_schema_meta(key, value) VALUES ('schema_version', '2')")
       .run();
+  }
+
+  /**
+   * Drop tables left by the retired v1 UAT so old action output (including one-time test
+   * tokens) cannot linger beside the v2 tables. VACUUM rebuilds the file without the old pages.
+   */
+  private purgeLegacyV1Tables(): void {
+    const legacyOrder = ["action_logs", "check_results", "step_results", "defects", "uat_runs"];
+    const placeholders = legacyOrder.map(() => "?").join(",");
+    const present = this.db
+      .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${placeholders})`)
+      .all(...legacyOrder) as Array<{ name: string }>;
+    if (present.length === 0) return;
+    this.db.exec("PRAGMA foreign_keys = OFF;");
+    this.db.transaction(() => {
+      for (const table of legacyOrder) this.db.exec(`DROP TABLE IF EXISTS ${table};`);
+    })();
+    this.db.exec("PRAGMA foreign_keys = ON;");
+    this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    this.db.exec("VACUUM;");
+    this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
   }
 
   createSession(): { id: string; csrfToken: string } {
