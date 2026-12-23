@@ -338,3 +338,34 @@ screens, data, plan or gates to work around it.
   its unit test, `data/verifiers.md` and `gates/gate-04-verifiers-live.sh`; rebuilt/deployed UAT
   (`--only=uat-studio`, release `v0.1.0-3e826f31`) and gate-04 passed **73/73** (all 40 verifiers
   + live Case A Actions 1–7 + healthy scenario). WP-17 marked done.
+
+### 2026-12-23 — WP-09 owner checkpoint: gate-08 has two latent array-vs-number comparisons that will block WP-10
+
+- **Package:** WP-09 (expected-red gate-08 run recorded in `tracker.md` §4.10).
+- **Files/lines:** `design/uat-redesign/build/gates/gate-08-content-check.ts:543` and
+  `design/uat-redesign/build/gates/gate-08-content-check.ts:575`.
+- **Defect:** line 543 checks `sections.length === caseA && sections.length === 7` where
+  `caseA` is `mod.CASE_A_ACTIONS` (an array), and line 575 checks
+  `sections.length === caseB && sections.length === 5` where `caseB` is `mod.CASE_B_ACTIONS`
+  (an array). A number is never strictly equal to an array, so both checks fail even when the
+  section count is exactly right.
+- **Observed real gate-08 output after WP-09 content is exact (only WP-10/Case B failures + these):**
+  ```text
+  FAIL: authored screens/03 has 7 Action sections — got 7
+  FAIL: authored screens/05 has 5 Step sections — got 5
+  ```
+  All other WP-09 content-conformance checks pass (11/12 wrapper checks pass; the single wrapper
+  fail is the Case B/CONTENT CHECK exit 1 with 22 inner failures: 2 latent comparison defects and
+  20 expected WP-10 Case B / 42-screen items).
+- **Minimal question:** May the owner approve correcting those two gate expressions to
+  `sections.length === caseA.length && sections.length === 7` (and `caseB.length`) before WP-10, or
+  is a different gate revision intended? No gate, plan, screens, data or coverage file was edited
+  by the builder.
+- **Non-blocking note (resolves in WP-10):** WP-09 `getCatalogSummary()` returns
+  `{screens:36, steps:13, areas:18, actions:3, verifiers:40}` because WP-09 implements 36 routes and
+  WP-10 appends the six Case B routes. Consequently the footer/reset line is `0 of 36 screens
+  visited` in this package while gate-09 `/reset` expects `0 of 42 screens visited`; WP-10's six
+  appended screens make `summary.screens` 42 and resolve the count without changing the UI rule
+  (`total = summary.screens`).
+
+- **Owner resolution (2026-12-23):** fixed the three gate-08 comparisons to use `.length`; gate-08 rerun now shows only the expected WP-10 Case B/42-screen failures (21). WP-10 proceeds.

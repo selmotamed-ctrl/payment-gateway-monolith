@@ -67,6 +67,9 @@ function textResponse(status: number, text: string): Response {
 
 function serveStatic(req: Request, pathname: string, distDir: string): Response {
   const resolvedDist = path.resolve(distDir);
+  if (pathname === "/favicon.ico") {
+    return new Response(null, { status: 204, headers: securityHeaders() });
+  }
   if (pathname.includes("\0")) return textResponse(400, "Bad Request");
 
   let decoded: string;

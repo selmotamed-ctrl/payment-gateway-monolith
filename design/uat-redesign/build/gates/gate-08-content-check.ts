@@ -540,7 +540,7 @@ function assertedPerActionObstacles(label: string, sections: string[], catalogAc
 try {
   const caseAtext = readFileSync(join(screensDir, "03-case-a-walk.md"), "utf8");
   const sections = splitByHeading(caseAtext, /^## Action \d+ ·/);
-  check("authored screens/03 has 7 Action sections", sections.length === caseA && sections.length === 7, `got ${sections.length}`);
+  check("authored screens/03 has 7 Action sections", sections.length === caseA.length && sections.length === 7, `got ${sections.length}`);
   for (let i = 0; i < 7 && i < sections.length; i += 1) {
     const parsed = parseActionsFromSection(sections[i]);
     const cat = caseA[i];

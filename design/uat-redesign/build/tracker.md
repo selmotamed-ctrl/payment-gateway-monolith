@@ -102,7 +102,7 @@ product local test stack from `deploy/deploy.local.env`).
 | 7 | WP-07 Product Fake Rails `/ready` proxy | done (2026-12-23; fmt/clippy clean; named `nginx::tests::fake_rails_vhost_proxies_ready_and_health` pass + full `pg-deploy-plan --lib` 293 pass; deploy `--update --only=fake-rails --yes --verbose` exit 0 in 321 s, release `v0.1.0-1c3191ec`, 4/4 fleet verify, GDrive round-trip + server drill PASSED; live `https://127.0.0.1:8447/ready` HTTP 200 `application/json` with `ready:true`, `storeMode:"postgres"`, schema 5/5 (not SPA HTML); Fake Rails dashboard 6/6 checks Pass, no `Readiness endpoint unavailable`, zero console/page errors; gate-05 WP-07 checks all PASS, 37 passed / 5 failed all WP-08 pending) | — (full gate-05 waits WP-08) | named nginx test + deploy + live `/ready` JSON; full gate-05 after WP-08 |
 | 8 | WP-08 Product poll-race UNKNOWN | done (2026-12-23; fmt/clippy clean; transition 9 pass, named engine test 1 pass, existing timeout test 1 pass, poll lib 12 pass incl. `held_attempts_are_not_claimed_by_poll_worker`; owner-approved held-attempt poll exclusion deployed to Live core + Sandbox core release `v0.1.0-ec7bae08` (447 s + 139 s, both fleet verify 3/3, GDrive + server drills PASSED); canonical Case B attempt reset to `CREATED`/`AML_HOLD` and verified stable; gate-05 full PASS 42/42; gate-04 65 passed / 8 failed, all Case B/area checks PASS and remaining 8 are only WP-17/live Case A Actions 1–7 projections/group/link filter) | — | named poll-race + poll held-attempt tests; deploy core + sandbox; full gate-05 passes; gate-04 live after WP-17 |
 | 8b | WP-17 Product attempt projection, group success counter, link filter | done (2026-12-23; after owner-approved verifier/gate revision: `case-a-replay` uses Sandbox mirror `/sandbox/mirror/transactions?linkId`, bank-approve accepts Fake Rails display held field on PAID, gate-04 73/73 PASS; gate-05 PASS 42/42; gate-04 Case A Actions 1–7 and all 40 verifiers green) | — (WP-05..08 done) | named DB tests (`attempt_detail_projects_enum_columns_as_text`, `transaction_list_filters_by_link_id`, `slot_commit_increments_attempt_group_success_count_once`); deploy core; gate-04 full live Case A Actions 1–7 |
-| 9 | WP-09 Home + Case A + Data Lab UI + areas + A13 + static pages | not started | WP-01..08, WP-17 | build/typecheck/slice tests, gate-01/02, live demo; **OWNER CHECKPOINT**; gate-07 waits WP-13, gate-08 waits WP-10, gate-09 waits WP-12 |
+| 9 | WP-09 Home + Case A + Data Lab UI + areas + A13 + static pages | done (2026-12-23) — awaiting owner checkpoint | WP-01..08, WP-17 | build/typecheck/slice tests PASS (64/0); gate-01 44/44 PASS; gate-02 20/20 PASS; UAT-only deploy exit 0 (v0.1.0-de2cdfe1, 136 s, fleet verify 2/2, 4 accounts active); live smoke/screenshots PASS; gate-07 61 passed/6 failed expected (WP-13 l5-no-parity, WP-12 l5-i18n, WP-10 Case B files); gate-08 11 passed/1 wrapper failed expected (WP-10 + 2 latent gate comparison bugs in questions.md); gate-09 20 passed/4 failed expected (WP-10 Case B/reset 42, WP-12 Arabic); **OWNER CHECKPOINT awaiting** |
 | 10 | WP-10 Case B screens + lookup | not started | WP-09 owner approval, WP-05 deployed, WP-03 accounts | build/tests; live gate-04 Case B; gate-08 passes |
 | 11 | WP-11 Shared controls/copy/mobile/link audit | not started | WP-09, WP-10 | build/typecheck/tests; gate-08 remains PASS; gate-09 waits WP-12 |
 | 12 | WP-12 Arabic chrome + locale/RTL | not started | WP-09..11 | build/typecheck/tests; deploy UAT; gate-09 passes; gate-08 remains PASS |
@@ -687,7 +687,7 @@ expected unmodified-tree failures; attack-report-5 findings are mapped in
 | WP-07 | done | 2026-12-23 | one focused WP-07 commit (files: `backend-rs/crates/pg-deploy-plan/src/nginx.rs`, `backend-rs/crates/pg-deploy-plan/README.md` (created with the required one-line `/ready`+`/health` proxy note; named file was absent from the tree), `design/uat-redesign/build/tracker.md`) | `cd backend-rs && cargo fmt --all --check`; `cargo clippy -p pg-deploy-plan --all-targets -- -D warnings`; `cargo test -p pg-deploy-plan --lib nginx::tests::fake_rails_vhost_proxies_ready_and_health`; `cargo test -p pg-deploy-plan --lib`; `cd /home/salem/payment-gateway-monolith && ./deploy/deploy.sh deploy/deploy.local.env --update --only=fake-rails --yes --verbose`; live `curl -sk https://127.0.0.1:8447/ready -H 'Host: fakerails.internal'`; cached-Chromium dashboard check; `bash design/uat-redesign/build/gates/gate-05-product-fixes.sh` | fmt exit 0; clippy exit 0; named test `1 passed; 0 failed; 0 ignored; 292 filtered out`; full lib `293 passed; 0 failed`; deploy exit 0 in 321 s, release `v0.1.0-1c3191ec`, state backup + GDrive round-trip PASSED (8 checks), pre-deploy backup + scratch drill PASSED, nginx & public TLS converged, fleet verify 4/4, watch clean 2 min; live `/ready` HTTP/2 200 `content-type: application/json; charset=utf-8`, JSON `status:"ready"`, `ready:true`, `storeMode:"postgres"`, `schemaVersion:5`, `latestSchemaVersion:5` (not HTML); `/health` 200 JSON; portal dashboard 6/6 checks Pass (`fake-rails-back · ready · postgres · schema 5/5`), no `Readiness endpoint unavailable`, 0 console/page errors, screenshot saved; gate-05 all WP-07 checks PASS, 37 passed / 5 failed (remaining failures are WP-08 poll-race markers/tests only; full gate-05 waits WP-08) | §4.7 below; `/tmp/opencode/wp-07-deploy.log`; `/tmp/opencode/wp-07-ready.json`; `/tmp/opencode/wp-07-browser.json`; `/tmp/opencode/wp-07-fakerails-dashboard.png`; `/tmp/opencode/wp-07-gate-05.log` |
 | WP-08 | done | 2026-12-23 | one focused WP-08 commit (files: `backend-rs/crates/pg-domain-flow/src/transition.rs`, `backend-rs/crates/pg-flow-engine/src/engine.rs`, `backend-rs/crates/pg-workers/src/poll.rs`, `design/uat-redesign/build/{tracker,questions}.md`; includes owner-approved added revision: `POLL_CLAIM_SQL` excludes `AML_HOLD`/`AML_VOID` + named poll test + local Live Case B attempt fixture reset) | `cd backend-rs && cargo fmt --all --check`; `cargo clippy -p pg-domain-flow -p pg-flow-engine --all-targets -- -D warnings`; `cargo clippy -p pg-workers --all-targets -- -D warnings`; `cargo test -p pg-domain-flow --lib transition`; `cargo test -p pg-flow-engine --lib submit_timeout_records_unknown_when_a_poll_moves_attempt_to_verifying`; `cargo test -p pg-flow-engine --test rails otp_timeout_is_unknown_and_never_retried_or_resubmitted`; `cargo test -p pg-workers --lib poll`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=core --yes --verbose`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=sandbox --yes --verbose`; silent deploy-env psql reset of Live `payment_attempts.id='10be6c18-d37b-747e-8889-0000000137a4'` to `CREATED`/`AML_HOLD`; `bash design/uat-redesign/build/gates/gate-05-product-fixes.sh`; `bash design/uat-redesign/build/gates/gate-04-verifiers-live.sh` | fmt exit 0; clippy exit 0 (only manifest unused-dependency warnings); `pg-domain-flow --lib transition` 9 passed / 0 failed; named poll-race engine test 1 passed / 0 failed; existing `rails` timeout test 1 passed / 0 failed; `pg-workers --lib poll` 12 passed / 0 failed (336 filtered), incl. `held_attempts_are_not_claimed_by_poll_worker`; core deploy exit 0 in 447 s release `v0.1.0-ec7bae08`, fleet verify 3/3, GDrive round-trip + server drill PASSED; sandbox deploy exit 0 in 139 s same release, fleet verify 3/3, drills PASSED; fixture reset `psql_exit=0` row `10be6c18-d37b-747e-8889-0000000137a4|CREATED|AML_HOLD|||` (re-checked unchanged after gate-04); **gate-05 GATE PASSED (42 checks), exit 0**; **gate-04 GATE FAILED (8 failed, 65 passed), exit 1** — all Case B (`case-b-merchant-row`, `case-b-same-record`) and all area checks PASS; Action 1 initiate 201, Action 2 confirm 200 `UNKNOWN`/`MISSING_REQUIRED_OUTPUT` + `case-a-timeout` check PASS, Action 6 return JSON SUCCEEDED, Action 7 replay SUCCEEDED; remaining 8 failures are only the WP-17 live Case A projections/group/link-filter assertions (`attempt detail projection`, `case-a-initiate`, `case-a-timeout`, `case-a-bank-approve`, `case-a-resolved`, `case-a-replay`, final attempt detail `successCount=0`/missing enum fields, `/transactions?linkId` total 14916) | §4.8 below; `/tmp/opencode/wp-08-deploy-core.log`; `/tmp/opencode/wp-08-deploy-sandbox.log`; `/tmp/opencode/wp-08-gate-05.log`; `/tmp/opencode/wp-08-gate-04.log` |
 | WP-17 | done | 2026-12-23 | one focused WP-17 commit (files: `backend-rs/bins/core-rs/src/routes/admin_operations/{attempts,tests}.rs`, `backend-rs/bins/core-rs/src/routes/admin_commerce/transactions.rs`, `backend-rs/crates/pg-flow-engine/src/{ports,error}.rs`, `backend-rs/crates/pg-flow-engine/src/adapters/slots.rs`, `backend-rs/crates/pg-flow-engine/tests/{adapters_db.rs,adapters_support/mod.rs}`, `design/uat-redesign/build/{tracker,questions}.md`) | `bash design/uat-redesign/build/gates/test-env.sh setup && source /tmp/opencode/uat-test-env/env.sh`; `cd backend-rs && cargo fmt --all --check`; `cargo clippy -p core-rs -p pg-flow-engine --all-targets -- -D warnings`; `REQUIRE_DB_TESTS=1 cargo test -p core-rs --lib admin_operations::tests::attempt_detail_projects_enum_columns_as_text`; `REQUIRE_DB_TESTS=1 cargo test -p core-rs --lib admin_operations::tests::transaction_list_filters_by_link_id`; `cargo test -p pg-flow-engine --lib`; `REQUIRE_DB_TESTS=1 cargo test -p pg-flow-engine --test adapters_db slot_commit_increments_attempt_group_success_count_once`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=core --yes --verbose`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=sandbox --yes --verbose`; `bash design/uat-redesign/build/gates/gate-04-verifiers-live.sh`; `bash design/uat-redesign/build/gates/gate-05-product-fixes.sh` | fmt exit 0; clippy exit 0 (Finished dev profile 23.07s); named core DB tests 1 passed / 0 failed / 0 ignored each (`attempt_detail_projects_enum_columns_as_text`, `transaction_list_filters_by_link_id`); `pg-flow-engine --lib` 117 passed / 0 failed; `adapters_db` 12 passed / 0 failed incl. `slot_commit_increments_attempt_group_success_count_once` (1 passed / 0 failed / 0 ignored) and extended `slot_reservation_commit_and_suspense_overflow_are_atomic`; core deploy exit 0 in 430 s, release `v0.1.0-bd32507f`, fleet verify 3/3, GDrive round-trip + server drill PASSED; sandbox deploy exit 0 in 139 s, fleet verify 3/3, drills PASSED; **gate-05 GATE PASSED (42 checks), exit 0**; initially **gate-04 70 passed / 3 failed** (the 3 were verifier/gate contract bugs: `case-a-bank-approve` required Fake Rails `held_amount_lyd` cleared although `data/verifiers.md` requires only PAID + settled 125.0000 and Fake Rails preserves the display field; `case-a-replay` + gate direct check queried Live `/transactions?linkId` for a Sandbox attempt instead of `/sandbox/mirror/transactions?linkId`). Owner-approved revision updated `case-a.ts` + its unit test (52/52 pass) + `data/verifiers.md` + gate-04; rebuilt/deployed UAT (`--only=uat-studio`, 146 s, release `v0.1.0-3e826f31`) → **gate-04 GATE PASSED (73/73 checks)**, all 40 verifiers + Actions 1–7 + healthy-scenario PASS; gate-05 PASS 42/42 | §4.9 below; `/tmp/opencode/wp-17-test-detail-final.log`; `/tmp/opencode/wp-17-test-list-final.log`; `/tmp/opencode/wp-17-flow-lib-final.log`; `/tmp/opencode/wp-17-flow-db-final.log`; `/tmp/opencode/wp-17-flow-adapters-db.log`; `/tmp/opencode/wp-17-clippy-final.log`; `/tmp/opencode/wp-17-deploy-core.log`; `/tmp/opencode/wp-17-deploy-sandbox.log`; `/tmp/opencode/wp-17-gate-05.log`; `/tmp/opencode/wp-17-gate-04.log` |
-| WP-09 | not started | — | — | — | — | — |
+| WP-09 | done (owner checkpoint approved 2026-12-23) | 2026-12-23 | one focused WP-09 commit (files: `uat-studio/catalog/l5/{terms,chrome,home,recipes,caseA,areas,a13,datalab,states,help,notes,gloss,steps,index}.ts`, `uat-studio/server/index.ts` (204 for /favicon.ico), `uat-studio/web/{build.ts,index.html}`, `uat-studio/web/src/{main,api,api.legacy,router,dom,verify,gloss,i18n,styles.css}`, `uat-studio/web/src/views/{shell,home,caseA,area,dataLab,states,help,reset,notes}.ts`, deleted old views `{Coverage, Dashboard, DataLab, Export, Story}View.ts`, `uat-studio/test/{l5-catalog.test.ts,l5-server.test.ts}`, `design/uat-redesign/build/{tracker,questions}.md`) | `cd uat-studio && bun run build && bun run typecheck && bun test`; `bash design/uat-redesign/build/gates/gate-01-server-contract.sh`; `bash design/uat-redesign/build/gates/gate-02-security-redaction.sh`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose`; `bash design/uat-redesign/build/gates/gate-07-uat-build-tests.sh`; `bash design/uat-redesign/build/gates/gate-08-content-conformance.sh`; `bash design/uat-redesign/build/gates/gate-09-browser.sh`; live Chromium smoke | build exit 0; typecheck exit 0; bun test 64 pass / 0 fail / 12,227 expect() calls across 5 files; gate-01 44/44 PASS exit 0; gate-02 20/20 PASS exit 0; deploy exit 0 141 s then final 136 s release `v0.1.0-de2cdfe1` fleet verify 2/2 + state/Google Drive + full/scratch drill PASSED + 4 UAT accounts active; health `dbPath=/var/lib/pg-uat/uat-studio.sqlite` summary 36/13/18/3/40; gate-07 expected red 61 passed/6 failed (missing Case B/views/i18n/no-parity files pending WP-10/12/13); gate-08 expected red 11 wrapper passed/1 failed + CONTENT CHECK 22 failures (20 WP-10 Case B/42-screen + 2 latent gate array-vs-number comparisons, questions.md); gate-09 expected red 20 passed/4 failed (Case B, 0 of 36 vs 0 of 42 pending WP-10, Arabic pending WP-12; zero console errors); live smoke passed Home/Case A/A13/Data Lab prepare-case-a twice + prefilled ready PASS + A13 vault PASS + limits NOT_VERIFIED + screenshots | §4.10 below; `/tmp/opencode/wp09-final-{build,typecheck,test}.log`; `/tmp/opencode/wp09-gate-01.log`; `/tmp/opencode/wp09-gate-02.log`; `/tmp/opencode/wp09-final-gate-07.log`; `/tmp/opencode/wp09-final-gate-08.log`; `/tmp/opencode/wp09-final-gate-09.log`; `/tmp/opencode/wp09-deploy.log`; `/tmp/opencode/wp09-deploy2.log`; `/tmp/opencode/wp09-live-smoke.log`; `/tmp/opencode/uat-wp09-{home,case-a,a13,datalab}.png` |
 | WP-10 | not started | — | — | — | — | — |
 | WP-11 | not started | — | — | — | — | — |
 | WP-12 | not started | — | — | — | — | — |
@@ -2155,14 +2155,235 @@ failures are two recorded contradictions outside WP-17's allowed files (`questio
 WP-17 is therefore marked **blocked on gate-04** pending the owner's reconciliation in
 `questions.md` §4; no plan/screens/data/gate/verifier/Fake Rails file was edited by WP-17.
 
+### 4.10 WP-09 verification — 2026-12-23 (Home + Case A + Data Lab UI + areas + A13 + states/help/reset/notes; OWNER CHECKPOINT awaiting)
+
+Commands and real output after implementing WP-09 only. No `plan.md`, `screens/**`, `data/**`,
+`coverage-matrix.md` or `gates/**` file was edited.
+
+```text
+$ cd uat-studio && bun run build
+$ bun run web/build.ts
+[uat-studio/web] Built 1 bundle artifact(s) + index.html + app.css -> /home/salem/payment-gateway-monolith/uat-studio/dist
+exit 0
+
+$ bun run typecheck
+$ bunx --bun tsc --noEmit
+exit 0
+
+$ bun test
+ 64 pass
+ 0 fail
+ 12227 expect() calls
+Ran 64 tests across 5 files. [1108.00ms]
+exit 0
+```
+
+```text
+$ bash design/uat-redesign/build/gates/gate-01-server-contract.sh
+ 13 pass
+ 0 fail
+ 133 expect() calls
+Ran 13 tests across 1 file. [136.00ms]
+PASS: l5-server.test.ts passes
+PASS: live /api/health reports version 2.0.0 schemaVersion 2 summary
+PASS: live /api/health dbPath equals deployed UAT_DB_PATH (/var/lib/pg-uat/uat-studio.sqlite)
+... (all live checks)
+PASS: POST /api/progress/reset clears visit marks only
+GATE PASSED (44 checks)
+exit 0
+
+$ bash design/uat-redesign/build/gates/gate-02-security-redaction.sh
+...
+GATE PASSED (20 checks)
+exit 0
+```
+
+```text
+$ ./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose
+[6b/16] state backup & Google Drive round-trip drill PASSED (bundle=payment-gateway-local-test-development-20261223T143645Z-de2cdfe1, gdrive=1rwmvpBLzqICo_e3dFCXUPQFgpai56hwp, 8 checks)
+[6c/16] pre-deploy server full backup (...) & scratch restore drill (...) PASSED
+  seed-uat: seed-uat: 4 accounts active: uat.operator@pg.dev, uat.datalab@pg.dev, uat.verifier@pg.dev, uat.caseb.owner@uat.local
+[15/16] fleet verify passed (2/2 checks)
+[16/16] watch window passed (2 min cleanly observed)
+DONE: deployed v0.1.0-de2cdfe1 (update) across 1 host(s) in 136s | admin=https://admin.pg.lan merchant=https://merchant.pg.lan checkout=https://checkout.pg.lan
+DEPLOY_EXIT=0
+$ systemctl is-active pg-uat-studio -> active
+$ curl -s http://127.0.0.1:5299/api/health
+{"ok":true,"service":"uat-studio","version":"2.0.0","now":"2026-12-23T14:45:47.364Z","dbPath":"/var/lib/pg-uat/uat-studio.sqlite","schemaVersion":2,"summary":{"screens":36,"steps":13,"areas":18,"actions":3,"verifiers":40}}
+$ curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5299/favicon.ico -> 204
+```
+
+Expected-red gates (real output; not weakened):
+
+```text
+$ bash design/uat-redesign/build/gates/gate-07-uat-build-tests.sh
+PASS: file exists: uat-studio/catalog/l5/index.ts ... (61 PASS)
+FAIL: missing file: uat-studio/catalog/l5/caseB.ts
+FAIL: missing file: uat-studio/web/src/views/caseB.ts
+FAIL: missing file: uat-studio/test/l5-i18n.test.ts
+FAIL: missing file: uat-studio/test/l5-no-parity.test.ts
+FAIL: required test file missing or empty: test/l5-i18n.test.ts
+FAIL: required test file missing or empty: test/l5-no-parity.test.ts
+ 64 pass / 0 fail
+PASS: bun run build succeeds
+PASS: bun run typecheck succeeds
+PASS: bun test passes with new L5 tests
+PASS: dist/index.html has exact title, external /app.js + /app.css and real SPA bundle markers
+PASS: UAT index.html has no external CDN/font reference
+GATE FAILED (6 failed, 61 passed)
+exit 1
+```
+
+All 6 gate-07 failures are the later-package files: WP-10 Case B catalog/view, WP-12 `l5-i18n.test`, WP-13 `l5-no-parity.test` (two checks each for the two test files). Expected red until WP-10/12/13.
+
+```text
+$ bash design/uat-redesign/build/gates/gate-08-content-conformance.sh
+PASS: coverage matrix has all 64 rows (C-01..C-64), no blank cells, valid gate references, no ?/ghost claims
+PASS: authored plan/screens/data/work-packages contain no placeholder wording
+PASS: terms doc short meanings all 5-12 words
+FAIL: getCatalogSummary exact counts — {"screens":36,"steps":13,"areas":18,"actions":3,"verifiers":40}
+FAIL: SCREENS length matches summary
+FAIL: SCREENS metadata exactly matches data/steps.md (ids, paths, titles, wallCaption, nextPath)
+FAIL: SCREENS covers every required route — missing: /case-b, /case-b/0, /case-b/1, /case-b/2, /case-b/3, /case-b/4
+FAIL: CASE_B_ACTIONS length 5
+FAIL: CASE_B_ACTIONS ids case-b-0..4
+FAIL: CASE_B_ACTIONS fields valid (B0 plate null, no verifier)
+FAIL: PREDICTIONS caseA/caseB/a13 complete
+FAIL: catalog object values contain exact copy: The merchant screen displays only Created; it does not render
+FAIL: authored screens/03 has 7 Action sections — got 7
+FAIL: authored screens/05 has 5 Step sections — got 5
+FAIL: CASE_B_ACTIONS[0..4] six facts / folds ... (10 failures)
+FAIL: CASE_B_ACTIONS obstacles exactly match each authored action's **Obstacles for this action:** list in order (7 total) — authored total 0 != 7
+CONTENT CHECK FAILED (22 failures)
+FAIL: catalog content conformance failed (exit 1)
+GATE FAILED (1 failed, 11 passed)
+exit 1
+```
+
+22 inner failures = 20 expected WP-10 Case B/42-screen items + 2 latent gate bugs recorded in
+`questions.md` (`gate-08-content-check.ts:543`/`:575` compare `sections.length` with the
+`CASE_A_ACTIONS`/`CASE_B_ACTIONS` array instead of its length; both print `got 7`/`got 5`).
+Every WP-09 authored-copy conformance check in gate-08 PASSED (terms 184 exact, chrome 47
+EN/AR exact, Case A 7 actions facts/folds/obstacles exact, A13 6 actions facts/folds/obstacles
+exact, 18 area fields/facts/folds exact, 8 recipes exact, states/notes exact, Home limits exact,
+gloss first/self/every-term).
+
+```text
+$ bash design/uat-redesign/build/gates/gate-09-browser.sh
+PASS: Home exact title, H1, lead and first-screen CTA/legend
+PASS: Home shows all nav/footer chrome labels, 6 promises, 18 area links and wall visuals
+PASS: Home terms render outside links and open a panel, Escape closes and restores focus
+PASS: Jump to a screen menu opens and navigates
+FAIL: Every route renders exact H1, no overflow, no mutation controls outside Data Lab — /case-b ... (WP-10 routes not built yet; all 36 WP-09 routes H1/overflow/controls pass)
+PASS: Case A prediction Show answer reveals exact answer; switch shows Data Lab action
+FAIL: Case B prediction and B1 Governance → AML Cases and reviewer_notes — missing Case B prediction block (WP-10)
+PASS: Case A Action 3 Check now calls the server and renders a real result status
+PASS: /areas/A13 shows six actions, corrected labels, prediction and no orphan-sweep claim
+PASS: /states, /notes and /help render authored content
+PASS: /data-lab lists exactly three actions; prepare page preflight passes live and phrase gate enables Run
+PASS: Data Lab failed preflight shows failure and keeps Run disabled even with exact phrase (mocked negative)
+FAIL: /reset clears visit marks only, updates progress line and shows success line — progress count did not reset to 0 of 42 (0 of 36 until WP-10 appends six SCREENS)
+PASS: Back to top appears after scroll, scrolls up and focuses H1
+PASS: Unknown route renders authored Not found and Back to Home link
+FAIL: Arabic chrome switches html to rtl, Arabic labels, English body LTR, reset line, then back — after toggle lang=en dir=ltr (WP-12)
+PASS: Checkout portal /pay/status loads JSON with ?format=json and renders the settled status page
+PASS: Mobile 390 Home: H1+CTA first screen, topbar <=96, no overflow, All areas control
+PASS: Mobile 390 direct routes have no horizontal overflow and keep six facts
+PASS: no browser console/page errors
+BROWSER CHECK FAILED (4 failures)
+GATE FAILED (1 failed, 0 passed)
+exit 1
+```
+
+All 4 gate-09 failures are expected later-package work: WP-10 Case B + 42-screen summary count and
+WP-12 Arabic chrome. No WP-09 route has a mutation control violation, H1 mismatch, horizontal
+overflow, or browser console/page error.
+
+Live smoke (real output; `/tmp/opencode/wp09-live-smoke.log`; Playwright Chromium 1248):
+
+```text
+HOME title The Part Wall — UAT for the payment gateway
+HOME h1 Grow the Machine — The Part Wall
+HOME cta 1
+HOME cards 18 terms 97 progress 1 of 36 screens visited
+HOME overflow [ 1440, 1440 ]
+HOME term panel visible true
+CASE A h1 Case A — The bank goes quiet
+CASE A prediction before false
+CASE A prediction after true
+CASE A quick branch anchor 1 visible true
+A13 h1 A13 — Fireproof vault & time machine
+A13 verify cards 6 actions 6
+A13 prediction before false
+A13 prediction after true
+A13 a13-vault-summary Passed Passed. The server read the real state and every expected fact matched. Observed health.ok=true health.mode=REMOTE_MTLS activeKekVersion=1 totalObjects=608 countsByStatus.ACTIVE=608 activeLocksCount=608 legalHoldCount=0 quarantinePen
+A13 a13-limits NOT VERIFIED NOT VERIFIED. This cannot be checked from this seat on this test server. It is not a pass. Deploy control-host state backup (including its configured Google Drive mirror) is not exposed by any product API receipt; a two-host re
+PREP preflight rows before 5
+PREP preflight outcome Preflight passed — ready to run.
+PREP run disabled before phrase true
+PREP run disabled after phrase false
+PREP result Preparation complete Link key: sbx_cH1M... Copy Checkout URL: http://127.0.0.1:8083/pay/sbx_cH1M... Copy Amount: 125.0000 LYD Rail: edfali (Edfali) Plane: Sandbox Scenario: timeout_on_confirm active (overallFailureChancePercent 100, submit fail weight 100, TIMEOUT_HANG_ABOVE_STEP_TTL 100) Sandbox merchant id: 0192f6a0-1111-7111-8111-111111111111 Workspace: 1 wallet, 1 application, 3 payment links, 0 payments Data Lab just did these for you: Reset the fixed Sandbox lab merchant workspace and seeded a fresh 125.0000 LYD payment link. Applied timeout_on_confirm to edfali on the Sandbox plane. Returned the link key and rail so the shared ready check can prove both facts. Passed
+PREP link key prefix sbx_cH1M len 14
+PREP verification true true
+PREP result no testToken true
+PREP repeat fresh true verification true
+CASE A prefilled matches last true sbx_becX
+CASE A case-a-ready Passed Passed. The server read the real state and every expected fact matched. Observed env=SANDBOX executionPlane=SANDBOX testMode=true amount=125.0000 LYD status=PENDING visible rail edfali overview plane=SANDBOX fakeRails.ok=true enabled
+DATALAB h1 Data Lab — preparation only
+DATALAB action cards [ 'prepare-case-a', 'reset-case-a', 'find-case-b' ]
+DATALAB log rows 25
+DATALAB progress 5 of 36 screens visited
+ERRORS 0 []
+```
+
+Screenshots (not committed): `/tmp/opencode/uat-wp09-home.png` (1440×6105),
+`/tmp/opencode/uat-wp09-case-a.png` (1440×4939), `/tmp/opencode/uat-wp09-a13.png` (1440×7315),
+`/tmp/opencode/uat-wp09-datalab.png` (1440×2454).
+
+Owner checkpoint display (local test server only): `http://127.0.0.1:5299/` (or
+`https://uat.pg.lan/` with basic auth `uat` + operator password). Present Home, Case A by hand,
+Data Lab quick path, read-only verifier results, A13, area A01, states/help/reset/notes, jump
+menu, progress line. Status is **awaiting owner checkpoint**; no WP-10 work started. The two
+latent gate-08 comparison bugs and the 36→42 summary count note are recorded in `questions.md`.
+
 ## 5. Owner checkpoint after WP-09
 
-- Status: pending (not started).
-- Slice shown: Home, Case A by hand and Data Lab quick path, read-only verifier results, A13,
-  area A01, states/help/reset/notes, jump menu and progress line.
-- Owner verdict: pending.
-- Gate note: gate-07 expected red until WP-13; gate-08 expected red until WP-10; gate-09 expected
-  red until WP-12; slice uses build/typecheck/slice unit tests, gate-01/02/04 and the live demo.
+- Status: **awaiting owner checkpoint** (slice implemented, tested, deployed to local test server).
+- Slice shown: Home (`/`), Case A by hand and Data Lab quick (`/case-a`), read-only verifier
+  results (`Check now` on Case A/A13/area cards), `/data-lab` and all three action pages
+  (`prepare-case-a`, `reset-case-a`, `find-case-b`), all 18 area pages `/areas/A01..A18` including
+  full A13 (`screens/06-a13.md`), `/states`, `/help`, `/reset`, `/notes`, jump menu and progress
+  line. 36 WP-09 routes implemented; 6 Case B routes wait for WP-10.
+- Live local deployment: `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio
+  --yes --verbose` exit 0 in 136 s, release `v0.1.0-de2cdfe1`, fleet verify 2/2, state/Google Drive
+  backup and pre-deploy full/scratch restore drill PASSED, `seed-uat` 4 accounts active, UAT
+  health `dbPath=/var/lib/pg-uat/uat-studio.sqlite` summary 36/13/18/3/40.
+- Owner verdict: **APPROVED — continue to WP-10** (2026-12-23). Owner review of the deployed
+  slice on `http://127.0.0.1:5299` (Chromium 1440×900 and 390×844 with fresh session):
+  - All 14 sampled routes (`/`, `/case-a`, `/case-a/1,2,7`, `/areas`, `/areas/A01`,
+    `/areas/A13`, `/data-lab`, `/data-lab/actions/prepare-case-a`, `/states`, `/help`, `/reset`,
+    `/notes`) return HTTP 200 with exact canonical H1s (Home `Grow the Machine — The Part Wall`),
+    zero page/console errors, no horizontal overflow at 1440 or 390, stable 76 px top bar,
+    91 Home links and 18 wall cards.
+  - Mobile Home: CTA bottom y=374.5 (first screenful), 18 wall cards, no overflow.
+  - Term chip click opens the term panel without navigating (stays `/`); 97 term chips on Home.
+  - `/case-a`: prediction card 1, verify card 1, `By hand` default `aria-pressed=true`, Data Lab
+    quick branch exposes the `/data-lab/actions/prepare-case-a` anchor; `/areas/A13`: 6 verifier
+    cards + prediction; live `a13-vault-summary` Check now rendered **PASSED** with observed
+    `health.ok=true`, `health.mode=REMOTE_MTLS`, `activeKekVersion=1`, `totalObjects=608`,
+    `countsByStatus.ACTIVE=608`, and `a13-limits` NOT VERIFIED (WP-09 smoke log).
+  - Data Lab live: `prepare-case-a` preflight passed, typed phrase enabled Run, run completed with
+    fresh link, no `testToken`/`pg_test_` leak, repeat produced a fresh link and `case-a-ready`
+    PASSED with prefilled link (WP-09 live smoke).
+  - Owner-approved gate revision: fixed the 3 latent array-vs-length comparisons in
+    `gates/gate-08-content-check.ts` (`caseA.length`/`a13.length`/`caseB.length`); re-run gate-08
+    now fails only on expected WP-10 Case B/42-screen items (21 failures, all WP-10).
+  - Gate note: build/typecheck/`bun test` 64/0 PASS; gate-01 44/44 PASS; gate-02 20/20 PASS;
+    gate-07 expected red until WP-13/WP-10/12 (61 passed/6 failed); gate-08 expected red until
+    WP-10 (1 wrapper failed / 11 passed, 21 Case B failures); gate-09 expected red until
+    WP-10/11/12 (Case B, progress 0 of 36 vs 0 of 42, Arabic) 20 passed/4 failed.
+  - Checkpoint evidence: owner Chromium run `/tmp/opencode/owner-wp09-check.json`; WP-09 smoke
+    `/tmp/opencode/wp09-live-smoke.log`; screenshots `/tmp/opencode/uat-wp09-{home,case-a,a13,datalab}.png`.
 
 ## 6. Final Phase 4 gate status (to fill in WP-16)
 
