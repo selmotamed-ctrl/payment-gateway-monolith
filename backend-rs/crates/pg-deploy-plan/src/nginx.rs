@@ -2198,6 +2198,16 @@ fn render_fake_rails_vhost(input: &FakeRailsVhostInput<'_>) -> String {
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out);
 
+    let _ = writeln!(out, "    location = /ready {{");
+    let _ = writeln!(
+        out,
+        "        proxy_pass http://{}/ready;",
+        input.upstream_name
+    );
+    let _ = writeln!(out, "        proxy_set_header Host $host;");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out);
+
     let _ = writeln!(out, "    location / {{");
     let _ = writeln!(out, "        try_files $uri $uri/ /index.html;");
     let _ = writeln!(out, "    }}");
@@ -3122,6 +3132,26 @@ mod tests {
         assert!(rails.rendered_config.contains("proxy_buffering off;"));
         assert!(rails.rendered_config.contains("client_max_body_size 25m;"));
         assert!(rails.rendered_config.contains("Permissions-Policy"));
+    }
+
+    #[test]
+    fn fake_rails_vhost_proxies_ready_and_health() {
+        let config = dev_config_with_fake_rails();
+        let plan = plan_nginx(&config, ProvisionMode::Update);
+
+        assert!(!plan.has_errors(), "unexpected errors: {:?}", plan.findings);
+        let rails = plan
+            .site(NginxSiteKind::FakeRails)
+            .expect("fake-rails site");
+        assert!(rails.rendered_config.contains("location = /ready {"));
+        assert!(rails
+            .rendered_config
+            .contains("proxy_pass http://pg_fake_rails_backend/ready;"));
+        assert!(rails.rendered_config.contains("location /health {"));
+        assert!(rails
+            .rendered_config
+            .contains("proxy_pass http://pg_fake_rails_backend/health;"));
+        assert!(!rails.rendered_config.contains("location /control"));
     }
 
     #[test]

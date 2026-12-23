@@ -99,7 +99,7 @@ product local test stack from `deploy/deploy.local.env`).
 | 4 | WP-04 Read-only verifiers | done (2026-12-23; gate-11 29/29, live gate-03 25/25, deploy exit 0; after owner-approved verifier `compliance:read` authority revision + core redeploy live gate-04 53/7, remaining 7 are expected WP-05/06/08 failures) | WP-01, WP-02, WP-03 | gate-11; rebuild UAT + deploy; live gate-03; gate-04 after WP-05..08 + WP-17 deploy |
 | 5 | WP-05 Product AML detail/search | done (2026-12-23; named AML DB tests 3/3 pass, clippy clean, core deployed v0.1.0-ba278dac with 16/16 fleet verify, live detail 200 + search total 1, gate-04 57 passed/3 failed with Case B reviewer list/detail PASS, gate-05 WP-05 source/Rust checks all PASS; remaining gate-04 3 failures and gate-05 31 failures are WP-06/07/08/17 pending) | — (core deployed alone; full gate-05 waits WP-06..08 deploy) | named AML DB tests/source checks; deploy core; full gate-05 only after WP-08 deploy |
 | 6 | WP-06 Product checkout return/OTP | done (2026-12-23; fmt/clippy clean; named checkout/config/core/edge tests pass; deploy `--only=core,checkout` exit 0 631 s + supplemental `--only=sandbox` exit 0 174 s (Case A Sandbox core), release v0.1.0-150b1949; live return JSON 404/200 no-redirect and 302 `http://127.0.0.1:8083/pay/status?...`, `CHECKOUT_FRONT_BASE_URL=http://127.0.0.1:8083`; live Sandbox checkout first form mobile-only and OTP screen shows Payment Reference; admin/merchant/checkout builds+typechecks+unit/content tests pass; gate-05 WP-06 checks all PASS, 33 passed/9 failed all WP-07/08 pending) | — (combined deploy with WP-05 done; full gate-05 waits WP-08) | named checkout tests/source checks; deploy core/checkout; front builds; full gate-05 after WP-08 |
-| 7 | WP-07 Product Fake Rails `/ready` proxy | not started | — | named nginx test + deploy + live `/ready` JSON; full gate-05 after WP-08 |
+| 7 | WP-07 Product Fake Rails `/ready` proxy | done (2026-12-23; fmt/clippy clean; named `nginx::tests::fake_rails_vhost_proxies_ready_and_health` pass + full `pg-deploy-plan --lib` 293 pass; deploy `--update --only=fake-rails --yes --verbose` exit 0 in 321 s, release `v0.1.0-1c3191ec`, 4/4 fleet verify, GDrive round-trip + server drill PASSED; live `https://127.0.0.1:8447/ready` HTTP 200 `application/json` with `ready:true`, `storeMode:"postgres"`, schema 5/5 (not SPA HTML); Fake Rails dashboard 6/6 checks Pass, no `Readiness endpoint unavailable`, zero console/page errors; gate-05 WP-07 checks all PASS, 37 passed / 5 failed all WP-08 pending) | — (full gate-05 waits WP-08) | named nginx test + deploy + live `/ready` JSON; full gate-05 after WP-08 |
 | 8 | WP-08 Product poll-race UNKNOWN | not started | — | named poll-race tests; deploy core; full gate-05 passes; gate-04 live after WP-17 |
 | 8b | WP-17 Product attempt projection, group success counter, link filter | not started | — (deploy with WP-05..08) | named DB tests (`attempt_detail_projects_enum_columns_as_text`, `transaction_list_filters_by_link_id`, `slot_commit_increments_attempt_group_success_count_once`); deploy core; gate-04 full live Case A Actions 1–7 |
 | 9 | WP-09 Home + Case A + Data Lab UI + areas + A13 + static pages | not started | WP-01..08, WP-17 | build/typecheck/slice tests, gate-01/02, live demo; **OWNER CHECKPOINT**; gate-07 waits WP-13, gate-08 waits WP-10, gate-09 waits WP-12 |
@@ -684,7 +684,7 @@ expected unmodified-tree failures; attack-report-5 findings are mapped in
 | WP-04 | done | 2026-12-23 | one focused WP-04 commit (files: `uat-studio/catalog/l5/{verifiers,index}.ts`, `uat-studio/server/verifiers/{types,registry,support,case-a,case-b,a13,areas,datalab}.ts`, `uat-studio/server/routes/verify.ts`, `uat-studio/server/product-client.ts`, `uat-studio/server/index.ts`, `uat-studio/test/l5-verifiers.test.ts`, `design/uat-redesign/build/{tracker,questions}.md`; follow-up owner revision: `backend-rs/bins/core-rs/src/cli/admin.rs` + `tests/seed_uat_db.rs` (verifier authority `compliance:read`), `design/uat-redesign/build/data/verifiers.md`) | `cd uat-studio && bun test test/l5-verifiers.test.ts && bun run typecheck && bun run build`; `bash design/uat-redesign/build/gates/gate-11-verifier-contract.sh`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose`; `bash design/uat-redesign/build/gates/gate-03-datalab-live.sh`; `bash design/uat-redesign/build/gates/gate-04-verifiers-live.sh` | unit 21 pass / 0 fail / 2426 expect(); typecheck exit 0; build exit 0; deploy exit 0 in 142 s, release `v0.1.0-b9141500`, fleet verify 2/2, watch 11 samples/0 errors, `seed-uat` 4 accounts, UAT health v2 schema 2 verifiers 40 dbPath `/var/lib/pg-uat/uat-studio.sqlite`; gate-11 29/29 PASS; gate-03 25/25 PASS; gate-04 initially 52 passed / 8 failed; owner-approved revision added `compliance:read` to the 14-key verifier session (`admin.rs`/`seed_uat_db.rs`/`data/verifiers.md`), rebuilt/redeployed core (`--only=core`, seed-uat 4 accounts active), re-ran gate-04 = 53 passed / 7 failed (remaining expected: `case-b-reviewer-list`/`case-b-reviewer-detail`/`case-b-same-record` pending WP-05, `case-b-merchant-row` seed row `VERIFYING` vs `CREATED` pending WP-08 held-attempt poll fix/fixture reset, live Case A Action 1 initiate HTTP 400 pending WP-06); gate-04 expected red until WP-05..08 + WP-17 | §4.4 below; `/tmp/opencode/wp-04-verifiers-test.log`; `/tmp/opencode/wp-04-gate-11.log`; `/tmp/opencode/wp-04-deploy.log`; `/tmp/opencode/wp-04-gate-03.log`; `/tmp/opencode/wp-04-gate-04.log` |
 | WP-05 | done | 2026-12-23 | one focused WP-05 commit (files: `backend-rs/bins/core-rs/src/routes/admin_aml.rs`, `backend-rs/bins/core-rs/src/routes/admin_aml/list.rs`, `backend-rs/bins/core-rs/src/routes/admin_aml/tests.rs`, `design/uat-redesign/build/tracker.md`) | `bash design/uat-redesign/build/gates/test-env.sh setup && source /tmp/opencode/uat-test-env/env.sh`; `cd backend-rs && cargo fmt --all --check`; `cargo clippy -p core-rs --all-targets -- -D warnings`; `cargo test -q -p core-rs --lib admin_aml::tests::aml_case_detail_reads_hold_journal_entry_ref_type`; `cargo test -q -p core-rs --lib admin_aml::tests::aml_case_search_by_case_ref_returns_the_case`; `cargo test -q -p core-rs --lib admin_aml::list::tests::case_ref_search_filters_by_uuid_suffix`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=core --yes --verbose`; live verifier read of canonical Case B detail + case-ref search; `bash design/uat-redesign/build/gates/gate-04-verifiers-live.sh`; `bash design/uat-redesign/build/gates/gate-05-product-fixes.sh` | fmt exit 0; clippy exit 0 (`Finished dev profile ... in 1m 22s`); named tests 1 passed each (0 failed/ignored; 1399 filtered out), `admin_aml::tests` 14/14 and `admin_aml::list::tests` 3/3; deploy exit 0 in 432 s, release `v0.1.0-ba278dac`, 16/16 fleet verify (3/3 checks), GDrive round-trip + server drill PASSED, `seed-uat` 4 accounts active; live detail HTTP 200 (`caseRef AML-00021565`, `status IN_REVIEW`, `severity HIGH`, `holdJournalEntry.refType PAYMENT_ATTEMPT`, `triggerReason`/`reviewerNotes` keys present) and `search=AML-00021565` total 1 / `AML-FFFFFFFF` total 0; gate-04 57 passed / 3 failed (Case B `case-b-reviewer-list` + `case-b-reviewer-detail` now PASS; remaining `case-b-merchant-row` status drift `VERIFYING` vs `CREATED`, `case-b-same-record` same row status, live Case A Action 1 HTTP 400 are WP-08/WP-06 pending); gate-05 WP-05 source + Rust checks all PASS, overall 11 passed / 31 failed (all 31 are WP-06/07/08 missing patterns/live checks; full gate-05 waits WP-08) | §4.5 below; `/tmp/opencode/wp-05-deploy.log`; `/tmp/opencode/wp-05-gate-04.log`; `/tmp/opencode/wp-05-gate-05.log` |
 | WP-06 | done | 2026-12-23 | one focused WP-06 commit (files: `backend-rs/crates/pg-deploy-config/src/{model,import_env}.rs`, `backend-rs/crates/pg-deploy-plan/src/service_env.rs`, `backend-rs/bins/pgctl/src/commands_local.rs`, `backend-rs/bins/checkout-edge/src/service.rs`, `backend-rs/bins/checkout-edge/tests/certificate_and_return.rs`, `backend-rs/bins/checkout-edge/README.md`, `backend-rs/bins/core-rs/src/routes/checkout/{pay,initiate_writes,confirm_writes}.rs`, `checkout-front/src/pages/pay/{status/index.tsx,[linkKey]/index.tsx}`, `deploy/deploy.env.example`, `design/uat-redesign/build/tracker.md`) | `cd backend-rs && cargo fmt --all --check`; `cargo clippy -p core-rs -p checkout-edge -p pg-deploy-config -p pg-deploy-plan --all-targets -- -D warnings`; `cargo test -p pg-deploy-plan --lib checkout_edge_env_renders_front_base_url_from_the_local_port`; `cargo test -p pg-deploy-plan --lib local_deploy_env_renders_loopback_checkout_front_base_url`; `cargo test -p core-rs --lib otp_fields_are_not_required_on_initiate`; `cargo test -p core-rs --lib visible_rail_fields_skip_otp_and_keep_phone`; `cargo test -p checkout-edge --test certificate_and_return`; `cargo test -p pg-deploy-config --lib`; `cargo test -p pgctl --bin pgctl local_edge_env_uses_the_shared_checkout_front_base_url`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=core,checkout --yes --verbose`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=sandbox --yes --verbose`; live curl/config checks; checkout status + OTP Playwright checks; frontend `type-check`/`test:unit`/`build`; `bash design/uat-redesign/build/gates/gate-05-product-fixes.sh` | fmt exit 0; clippy exit 0; tests 1 passed each (0 failed/ignored), `certificate_and_return` 9 passed, `pg-deploy-config --lib` 128 passed; `type-check`/build pass and unit/content tests: admin 3+71, merchant 23, checkout has no unit script; deploy exit 0 631 s release `v0.1.0-150b1949` fleet verify 5/5 (GDrive round-trip + server drill PASSED, seed-uat 4 accounts active), supplemental sandbox deploy exit 0 174 s fleet verify 3/3 (needed because `--only=core` updates `pg-core-back` only; `pg-core-sandbox` was still release `v0.1.0-84237f02` and Case A is Sandbox); live: 404 JSON no Location (`PAYMENT_ATTEMPT_NOT_FOUND`), known SUCCEEDED `PA-MXVJB6MB-507DC8762D` `?format=json` HTTP 200 JSON no Location, plain return HTTP 302 Location `http://127.0.0.1:8083/pay/status?attempt_token=PA-MXVJB6MB-507DC8762D&reference=PA-MXVJB6MB-507DC8762D`, `/etc/pg/pg-checkout-back/config.env` line `CHECKOUT_FRONT_BASE_URL=http://127.0.0.1:8083`, browser status page all checks true, live Sandbox prepare-case-a Edfali first form only Mobile number (no OTP) and after Pay Now OTP screen shows `Enter Verification Code` + `Payment Reference` `PA-…` with no console/page errors; gate-05 all WP-06 source/Rust/live checks PASS, 33 passed / 9 failed (all WP-07 `/ready` and WP-08 poll-race pending) | §4.6 below; `/tmp/opencode/wp-06-tests.log`; `/tmp/opencode/wp-06-deploy.log`; `/tmp/opencode/wp-06-deploy-sandbox.log`; `/tmp/opencode/wp-06-gate-05.log`; `/tmp/opencode/wp06-status-check.mjs`; `/tmp/opencode/wp06-otp-check2.mjs` |
-| WP-07 | not started | — | — | — | — | — |
+| WP-07 | done | 2026-12-23 | one focused WP-07 commit (files: `backend-rs/crates/pg-deploy-plan/src/nginx.rs`, `backend-rs/crates/pg-deploy-plan/README.md` (created with the required one-line `/ready`+`/health` proxy note; named file was absent from the tree), `design/uat-redesign/build/tracker.md`) | `cd backend-rs && cargo fmt --all --check`; `cargo clippy -p pg-deploy-plan --all-targets -- -D warnings`; `cargo test -p pg-deploy-plan --lib nginx::tests::fake_rails_vhost_proxies_ready_and_health`; `cargo test -p pg-deploy-plan --lib`; `cd /home/salem/payment-gateway-monolith && ./deploy/deploy.sh deploy/deploy.local.env --update --only=fake-rails --yes --verbose`; live `curl -sk https://127.0.0.1:8447/ready -H 'Host: fakerails.internal'`; cached-Chromium dashboard check; `bash design/uat-redesign/build/gates/gate-05-product-fixes.sh` | fmt exit 0; clippy exit 0; named test `1 passed; 0 failed; 0 ignored; 292 filtered out`; full lib `293 passed; 0 failed`; deploy exit 0 in 321 s, release `v0.1.0-1c3191ec`, state backup + GDrive round-trip PASSED (8 checks), pre-deploy backup + scratch drill PASSED, nginx & public TLS converged, fleet verify 4/4, watch clean 2 min; live `/ready` HTTP/2 200 `content-type: application/json; charset=utf-8`, JSON `status:"ready"`, `ready:true`, `storeMode:"postgres"`, `schemaVersion:5`, `latestSchemaVersion:5` (not HTML); `/health` 200 JSON; portal dashboard 6/6 checks Pass (`fake-rails-back · ready · postgres · schema 5/5`), no `Readiness endpoint unavailable`, 0 console/page errors, screenshot saved; gate-05 all WP-07 checks PASS, 37 passed / 5 failed (remaining failures are WP-08 poll-race markers/tests only; full gate-05 waits WP-08) | §4.7 below; `/tmp/opencode/wp-07-deploy.log`; `/tmp/opencode/wp-07-ready.json`; `/tmp/opencode/wp-07-browser.json`; `/tmp/opencode/wp-07-fakerails-dashboard.png`; `/tmp/opencode/wp-07-gate-05.log` |
 | WP-08 | not started | — | — | — | — | — |
 | WP-17 | not started | — | — | — | — | — |
 | WP-09 | not started | — | — | — | — | — |
@@ -1518,6 +1518,119 @@ FAIL: rust test: submit_timeout_records_unknown_when_a_poll_moves_attempt_to_ver
 FAIL: rust test: verifying_can_become_unknown_on_ambiguous_submit (test marker missing ...; test not run)
 FAIL: live https://127.0.0.1:8447/ready returned HTTP 200 content-type='text/html' jsonReady=
 GATE FAILED (9 failed, 33 passed)
+exit 1
+```
+
+`git diff --check` exit 0.
+
+### 4.7 WP-07 verification — 2026-12-23 (Fake Rails `/ready` Nginx proxy)
+
+Source change: `render_fake_rails_vhost` adds `location = /ready { proxy_pass
+http://<upstream>/ready; proxy_set_header Host $host; }` after the existing `location /health`
+block; `/control` is not proxied on the public vhost. Added
+`nginx::tests::fake_rails_vhost_proxies_ready_and_health`. `backend-rs/crates/pg-deploy-plan/README.md`
+was absent from the tree, so it was created as a hand-written crate README containing the required
+one-line note that the rendered Fake Rails Nginx vhost proxies `/ready` and `/health`; no generated
+`blueprint.md` was touched.
+
+```text
+$ cd /home/salem/payment-gateway-monolith/backend-rs && cargo fmt --all --check
+FMT_EXIT=0
+
+$ cargo clippy -p pg-deploy-plan --all-targets -- -D warnings
+Finished `dev` profile [optimized + debuginfo] target(s) in 16.13s
+CLIPPY_EXIT=0
+
+$ cargo test -p pg-deploy-plan --lib nginx::tests::fake_rails_vhost_proxies_ready_and_health
+running 1 test
+test nginx::tests::fake_rails_vhost_proxies_ready_and_health ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 292 filtered out; finished in 0.00s
+
+$ cargo test -q -p pg-deploy-plan --lib
+running 293 tests
+test result: ok. 293 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+```
+
+Deploy (only `deploy/deploy.local.env`; no `--fresh`, `--skip-*`, `--rotate-certs` or production):
+
+```text
+$ ./deploy/deploy.sh deploy/deploy.local.env --update --only=fake-rails --yes --verbose > /tmp/opencode/wp-07-deploy.log 2>&1
+DEPLOY_EXIT=0 (321 s)
+[1/16] loaded development deployment (1 host(s), 16 planned service(s))
+[2/16] preflight passed (2 finding(s), mode=live)
+[6/16] release artifact prepared (v0.1.0-1c3191ec)
+[6b/16] state backup & Google Drive round-trip drill PASSED (bundle=payment-gateway-local-test-development-20261223T121829Z-1c3191ec, gdrive=1JGXw6EeLpjrR6Idn5MljUi0-UyIRF3ok, 8 checks)
+[6c/16] pre-deploy server full backup (6a49c531-93d1-447e-af65-f833dbbcd198) & scratch restore drill (f3e0ff7d-1a7e-4eeb-ac8e-7e89013700fb) PASSED
+[13/16] nginx reverse proxies & TLS certificates converged (3.01s)
+[15/16] fleet verify passed (4/4 checks)
+[16/16] watch window passed (2 min cleanly observed)
+DONE: deployed v0.1.0-1c3191ec (update) across 1 host(s) in 321s
+```
+
+Live `/ready` and `/health` through the generated Nginx vhost (no secrets printed):
+
+```text
+$ curl -sk -m 8 -D /tmp/opencode/wp-07-ready.headers -o /tmp/opencode/wp-07-ready.json -w '%{http_code} %{content_type}\n' 'https://127.0.0.1:8447/ready' -H 'Host: fakerails.internal'
+HTTP/2 200
+content-type: application/json; charset=utf-8
+content-length: 941
+
+$ python3 (project to non-secret fields from /tmp/opencode/wp-07-ready.json)
+{'status': 'ready', 'ready': True, 'storeMode': 'postgres', 'schemaVersion': 5, 'latestSchemaVersion': 5, 'service': 'fake-rails-back', 'executionPlane': 'SANDBOX'}
+
+# Generated vhost on the host: /etc/nginx/sites-available/pg-fake-rails.conf
+134:    location = /ready {
+135:        proxy_pass http://pg_fake_rails_backend/ready;
+
+$ curl -sk -m 8 -H 'Host: fakerails.internal' https://127.0.0.1:8447/health
+{"status":"ok","service":"fake-rails-back","release":"0.1.0","commit":"unknown","storeMode":"postgres","schemaVersion":5,"executionPlane":"SANDBOX","ready":true}
+```
+
+Browser dashboard (`https://127.0.0.1:8447/dashboard`, cached Chromium `chromium-1248`, HTTPS
+certificate errors ignored, tester credentials read inside the script from the untracked env and
+never printed; screenshot `/tmp/opencode/wp-07-fakerails-dashboard.png`):
+
+```text
+$ node /tmp/opencode/wp-07-browser.mjs
+BROWSER_EXIT=0
+{
+  "loginPageStatus": 200,
+  "dashboardUrl": "https://127.0.0.1:8447/dashboard",
+  "labelsPresent": ["Service readiness", "Provider catalogue", "Transactions API", "Webhook queue", "Accounts API", "Statements API"],
+  "allSixCheckLabels": true,
+  "passCount": 6,
+  "failCount": 0,
+  "hasUnavailable": false,
+  "readinessExcerpt": [
+    "Service readiness", "67 ms", "fake-rails-back · ready · postgres · schema 5/5", "Pass",
+    "Provider catalogue", "24 ms", "20 providers", "Pass",
+    "Transactions API", "28 ms", "8 transactions", "Pass",
+    "Webhook queue", "24 ms", "5 deliveries", "Pass",
+    "Accounts API", "29 ms", "303 accounts", "Pass",
+    "Statements API", "28 ms"
+  ],
+  "readyProbe": {"status": 200, "contentType": "application/json; charset=utf-8", "ready": true, "storeMode": "postgres", "schemaVersion": 5},
+  "errors": [],
+  "failed": []
+}
+```
+
+Gate-05 after WP-07 (all WP-07 source, Rust and live checks PASS; the 5 remaining failures are the
+unimplemented WP-08 poll-race markers/tests, so full gate-05 waits WP-08):
+
+```text
+$ bash design/uat-redesign/build/gates/gate-05-product-fixes.sh > /tmp/opencode/wp-07-gate-05.log 2>&1
+PASS: Nginx vhost has exact /ready location
+PASS: Fake Rails /ready nginx test exists
+PASS: rust test: fake_rails_vhost_proxies_ready_and_health
+PASS: live https://127.0.0.1:8447/ready returns 200 JSON ready:true
+FAIL: missing pattern in backend-rs/crates/pg-flow-engine/src/engine.rs: submit_timeout_records_unknown_when_a_poll_moves_attempt_to_verifying
+FAIL: missing pattern in backend-rs/crates/pg-domain-flow/src/transition.rs: verifying_can_become_unknown_on_ambiguous_submit
+FAIL: missing pattern in backend-rs/crates/pg-flow-engine/src/engine.rs: PaymentStatus::Verifying \| PaymentStatus::Authorizing
+FAIL: rust test: submit_timeout_records_unknown_when_a_poll_moves_attempt_to_verifying (test marker missing ...; test not run)
+FAIL: rust test: verifying_can_become_unknown_on_ambiguous_submit (test marker missing ...; test not run)
+GATE FAILED (5 failed, 37 passed)
 exit 1
 ```
 
