@@ -195,6 +195,9 @@ jobs:
       - name: Install (frozen lockfile)
         working-directory: uat-studio
         run: bun install --frozen-lockfile
+      - name: Typecheck UAT Studio
+        working-directory: uat-studio
+        run: bun run typecheck
       - name: Build & test UAT Studio
         working-directory: uat-studio
         # The server test serves the built dist/; build first or /api/health reports 503.

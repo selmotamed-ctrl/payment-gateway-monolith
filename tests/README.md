@@ -24,6 +24,7 @@ The mocked UI layer is not backend integration evidence. `tests/e2e/fixtures.ts`
 | `tests/playwright.config.ts` | Admin, merchant and checkout projects; starts three Vite preview servers. |
 | `tests/playwright.exhaustive.config.ts` | Four portal projects plus the live journey project; starts four preview servers. |
 | `tests/playwright.live.config.ts` | Deployed-stack smoke; no web server. |
+| `tests/playwright.uat.config.ts` | UAT Studio Part Wall browser spec against `UAT_URL` (default `http://127.0.0.1:5299`); no web server. |
 | `tests/vitest.config.ts` | Unit tests with the `@` alias pointed at `admin-front/src`. |
 | `tests/run-playwright.sh` | Wrapper that prepends the local Playwright library path and calls `bunx playwright test`. |
 
@@ -176,7 +177,7 @@ bun run ui:audit && bun run ui:icons:check && bun run ui:typecheck && bun run ui
 (cd checkout-front && bun run build)
 (cd fake-rails-front && bun run test:unit && bun run build)
 (cd companion-app && bun run content:check && bun run typecheck && bun test && bun run build)
-(cd uat-studio && bun test && bun run build)
+(cd uat-studio && bun run build && bun run typecheck && bun test)
 ```
 
 ### 7.2 Core service & libraries
@@ -267,6 +268,30 @@ cd backend-rs && cargo test -p pg-objstore -- --ignored
 ```
 
 The runner exits with code 2 when no database URL is configured. It prints p50/p95 values; it does not store a baseline. Benchmarks are regression ceilings, not capacity proofs. Run them on an idle machine and compare with a previous run on the same hardware.
+
+### 7.9 UAT Studio (The Part Wall)
+
+`uat-studio` is the standalone read-only Part Wall UAT server and SPA (42 screens, 18 wall actions, 18 areas, 3 Data Lab preparation actions and 40 server verifiers). Build, typecheck and test it:
+
+```bash
+cd uat-studio && bun install --frozen-lockfile && bun run build && bun run typecheck && bun test
+```
+
+Root Vitest catalog contracts (`unit/uat-redesign-contracts.test.ts` and `unit/guide-academy-contracts.test.ts`):
+
+```bash
+cd tests && bunx vitest run unit/uat-redesign-contracts.test.ts unit/guide-academy-contracts.test.ts
+```
+
+The browser spec mirrors the Part Wall gate checks against a deployed local test server (`deploy/deploy.local.env`). CI does not run it without a stack:
+
+```bash
+cd tests && UAT_URL=http://127.0.0.1:5299 \
+  PLAYWRIGHT_CHROMIUM_EXECUTABLE=/home/salem/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome \
+  npx playwright test -c playwright.uat.config.ts
+```
+
+`UAT_URL` defaults to `http://127.0.0.1:5299`; `CHECKOUT_PORTAL_BASE` (default `http://127.0.0.1:8083`) selects the checkout status page host used by the `/pay/status` check. `PLAYWRIGHT_CHROMIUM_EXECUTABLE` is optional and falls back to the Playwright-managed Chromium.
 
 ## 8. Skip behavior
 

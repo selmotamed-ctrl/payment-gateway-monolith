@@ -985,6 +985,7 @@
 | `tests/e2e/merchant/shell.spec.ts` | 184 | 12 |
 | `tests/e2e/merchant/table-row-context-menu.spec.ts` | 124 | 3 |
 | `tests/e2e/merchant/tokens-events.spec.ts` | 230 | 3 |
+| `tests/e2e/uat-studio/part-wall.spec.ts` | 670 | 33 |
 | `tests/e2e-live/live.spec.ts` | 153 | 6 |
 | `tests/e2e-live/round4-live.spec.ts` | 279 | 5 |
 | `tests/unit/academy-content.test.ts` | 306 | 17 |
@@ -1046,10 +1047,11 @@
 | `tests/unit/sandbox-provider-ui.test.ts` | 252 | 14 |
 | `tests/unit/session-vault-contracts.test.ts` | 166 | 6 |
 | `tests/unit/system-finalization.test.ts` | 96 | 5 |
+| `tests/unit/uat-redesign-contracts.test.ts` | 614 | 18 |
 | `tests/unit/ui-2026-polish.test.ts` | 55 | 5 |
 | `tests/unit/ui-authorities.test.ts` | 76 | 4 |
 | `tests/unit/ui-locale-default.test.ts` | 25 | 2 |
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
-- Total files: **1046**
-- Total literal test declarations: **7052**
+- Total files: **1048**
+- Total literal test declarations: **7103**

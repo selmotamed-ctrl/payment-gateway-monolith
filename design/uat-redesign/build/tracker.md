@@ -5,7 +5,8 @@ attack-report-2, attack-report-3, attack-report-4 and attack-report-5 remediatio
 (`build/attack-report-1-fixes.md`, `build/attack-report-2-fixes.md`,
 `build/attack-report-3-fixes.md`, `build/attack-report-4-fixes.md`,
 `build/attack-report-5-fixes.md`),
-ready for Gate B review (17 work packages, WP-01..WP-17). **Phase 4:** not started. **Phase 5:**
+ready for Gate B review (17 work packages, WP-01..WP-17). **Phase 4:** complete (WP-01..WP-17
+done; gate-10 remains the Phase 5 entry gate; awaiting Phase 4 review / Gate C). **Phase 5:**
 not started. **Repo HEAD when gates were run:** `135f1570` (unchanged by this work; all edits are
 under `design/uat-redesign/build/`; no commits made). **Target during gates:** local loopback
 UAT Studio at `http://127.0.0.1:5299` (old deployed UAT: health version `1.0.0`, no `schemaVersion`;
@@ -109,7 +110,7 @@ product local test stack from `deploy/deploy.local.env`).
 | 13 | WP-13 R8 cleanup UAT | done (2026-12-23; old catalog/server/test/view/legacy UAT files deleted; `l5-no-parity.test.ts` 3 pass; build/typecheck + `bun test` 76 pass/0 fail across 6 files; guide-academy L5 test 6 pass; gate-07 PASS 67/67; gate-08 PASS 12/12; gate-09 PASS 20/20; UAT-only deploy exit 0 in 143 s, release `v0.1.0-9468d202`, 2/2 fleet verify; live `/` + `/data-lab` clean with no old strings; gate-06 waits WP-14/15) | WP-09..12 | `l5-no-parity.test.ts`; old files absent; gate-07 passes |
 | 14 | WP-14 R8 cleanup backend + Rust replacements | done (2026-12-23; deleted `PARITY.md`/`DEVIATIONS.md`/`IMPLEMENTATION_TRACKER.md`/`tests/parity*`/`pg-upstream/src/shadow.rs`/`pgctl` cutover CLI+modules/`scripts/dev-cutover-to-rust.sh`/`docs/runbooks/dev-cutover-to-rust.md`; renamed six contract tests and planner fixture to Rust-owned names; added DB-backed admin/merchant `SERVER_PDF` 501 handler tests, strict live-PG outbox read-model test + exact marker, `route_contract` and `planner_expected_plan`; scrubbed `tools/live` parity ledger/coverage fields and `LIVE_*`/`pg_smoke` names, active backend READMEs/comments/Cargo/deny refs; workspace fmt/clippy clean; gate-12 PASS 44/44; gate-06 expected red 12 failed/69 passed pending WP-15 docs/blueprints/source-map) | WP-05..08, WP-17 committed | gate-12 passes (scratch test-env; exact structured outbox marker + source scans); workspace fmt/clippy/replacements; gate-06 waits WP-15 |
 | 15 | WP-15 Docs/project-design/TRACKER/blueprints/Guide+Companion | done (2026-12-23) | WP-01..14, WP-17 | deleted `design/14-rust-port/**`, updated `design/README.md` + hand-maintained `design-source-map.md` (mapped all 142 `design/uat-redesign/**/*.md`), rewrote `06-story-uat-studio.md` for The Part Wall L5 (42 routes, 18 wall actions, 18 areas, 3 Data Lab actions, 40 verifiers), updated testing/core/edge/deploy/platform/future parts + docs/READMEs + dated `project-design/TRACKER.md` rows, regenerated all generated artifacts and 11 blueprints; `build.ts --check`/`check.ts` pass, admin guide/academy + companion + root Vitest + UAT checks pass, **gate-06 PASS 81/81**, gate-08 PASS 12/12 |
-| 16 | WP-16 Tests, Playwright config, local deploy, all live gates | not started | WP-01..15, WP-17 | gates 01–09, 11–12 pass; gate-10 remains Phase 5 (SQLite cross-check + procedural attestation documented) |
+| 16 | WP-16 Tests, Playwright config, local deploy, all live gates | done (2026-12-23; created `tests/unit/uat-redesign-contracts.test.ts` (18 tests), `tests/e2e/uat-studio/part-wall.spec.ts` + `tests/playwright.uat.config.ts` (19/19 Playwright), added CI `Typecheck UAT Studio`, updated `tests/README.md`, regenerated `project-design/appendices/test-inventory.md`; local `--update` deploy exit 0 in 708 s wall/615 s engine, release `v0.1.0-a24e40dd`, 16/16 fleet verify, state backup + Google Drive round-trip 8 checks PASSED, pre-deploy full backup + scratch restore drill PASSED, `seed-uat` 4 accounts active; **gates 01–09, 11–12 PASS** 44/20/25/73/42/81/67/12/1 wrapper (20 browser checks)/29/44; gate-10 not run (Phase 5); regression fmt/clippy clean, serial workspace `cargo test --workspace --no-fail-fast -- --test-threads=1` 183 summaries / 5,941 passed / 0 failed / 10 ignored, UAT 76 pass, root Vitest 63 files/695 pass, admin 71/merchant 23, all portal builds/typechecks, UI audit 0 / UI tests 459) | WP-01..15, WP-17 | gates 01–09, 11–12 pass; gate-10 remains Phase 5 (SQLite cross-check + procedural attestation documented) |
 
 ## 3. Historical gate run against today’s tree (2026-12-23, after attack-report-2 gate revisions — superseded by the latest rerun counts in §4; use §4 for current gate state)
 
@@ -691,10 +692,10 @@ expected unmodified-tree failures; attack-report-5 findings are mapped in
 | WP-10 | done | 2026-12-23 | one focused WP-10 commit (files: `uat-studio/catalog/l5/{caseB,index}.ts`, `uat-studio/web/src/views/caseB.ts`, `uat-studio/web/src/main.ts`, `uat-studio/test/{l5-catalog,l5-server}.test.ts`, `design/uat-redesign/build/tracker.md`) | `cd uat-studio && bun run build && bun run typecheck && bun test`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose`; `bash design/uat-redesign/build/gates/gate-04-verifiers-live.sh`; `bash design/uat-redesign/build/gates/gate-08-content-conformance.sh`; `bash design/uat-redesign/build/gates/gate-07-uat-build-tests.sh`; `bash design/uat-redesign/build/gates/gate-09-browser.sh`; live Chromium smoke (`/tmp/opencode/wp10-smoke.mjs`) | build exit 0; typecheck exit 0; bun test **66 pass / 0 fail / 12,371 expect() calls across 5 files**; deploy exit 0 in 139 s, release `v0.1.0-23880d7e`, 16/16 stages, state backup + Google Drive round-trip PASSED (8 checks), pre-deploy full backup + scratch restore drill PASSED, `seed-uat` 4 accounts active, fleet verify 2/2, watch 11 samples/0 errors, health `dbPath=/var/lib/pg-uat/uat-studio.sqlite` summary `42/18/18/3/40`; **gate-04 GATE PASSED (73 checks)** exit 0 incl. all 6 Case B verifiers PASS + live Actions 1–7; **gate-08 GATE PASSED (12 checks)** exit 0, CONTENT CHECK PASSED; gate-07 expected red **GATE FAILED (4 failed, 63 passed)** exit 1 (only missing `test/l5-i18n.test.ts` WP-12 and `test/l5-no-parity.test.ts` WP-13; Case B catalog/view files present, build/typecheck/test pass); gate-09 expected red **BROWSER CHECK FAILED (1 failure)** / 20 pass, GATE FAILED (1 failed, 0 passed) exit 1 — only Arabic chrome (WP-12), all Case B prediction/B1/Governance → AML Cases/reviewer_notes, reset 0 of 42, mobile `/case-b/1`, H1/overflow/no-mutation-controls, no console errors PASS; live smoke 0 errors, all routes H1/reload/overflow false 1440+390, prediction hidden/revealed, switch aria-pressed, B0 fallback/no verifier card/no switch, B1 two labelled Case id cards, B3 exact Created/AML_HOLD sentence + API-vs-UI note + Case id/Reference inputs, Use last lookup disabled before lookup/fills without network after lookup, all 5 Case B cards PASSED incl. `case-b-merchant-row` Reference `PA-MXVMDH1X-9D1A69552A`, find-case-b result keys allowedRole `COMPLIANCE or MLRO` + accounts line + non-confidential only, `/case-b` reminder only, reviewer admin UI login → AML Cases search `AML-00021565` 1 row → Review drawer opened, no server error/console error | §4.11 below; `/tmp/opencode/wp10-deploy.log`; `/tmp/opencode/wp10-gate-04.log`; `/tmp/opencode/wp10-gate-08.log`; `/tmp/opencode/wp10-gate-07.log`; `/tmp/opencode/wp10-gate-09.log`; `/tmp/opencode/wp10-live-smoke.json`; `/tmp/opencode/uat-wp10-{case-b,b1,b3}.png`; `/tmp/opencode/wp10-build.log`; `/tmp/opencode/wp10-test.log` |
 | WP-11 | done | 2026-12-23 | one focused WP-11 commit (files: `uat-studio/web/src/{copy,nav}.ts`, `uat-studio/web/src/{dom,gloss,router,verify}.ts`, `uat-studio/web/src/styles.css`, `uat-studio/web/src/views/{shell,home,caseA,area,dataLab}.ts`, `uat-studio/test/l5-catalog.test.ts`, `design/uat-redesign/build/tracker.md`) | `cd uat-studio && bun run build && bun run typecheck && bun test`; `bash design/uat-redesign/build/gates/gate-08-content-conformance.sh`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose`; `bash design/uat-redesign/build/gates/gate-07-uat-build-tests.sh`; `bash design/uat-redesign/build/gates/gate-09-browser.sh`; live Chromium smoke (`/tmp/opencode/wp11-smoke.ts`) | build exit 0; typecheck exit 0; bun test **72 pass / 0 fail / 12,648 expect() calls across 5 files**; link-map test report `LINK MAP: 42 routes, 215 internal references, 42 reachable paths, 0 broken`; **gate-08 GATE PASSED (12 checks)** exit 0, `CONTENT CHECK PASSED`; deploy exit 0 in 141 s, release `v0.1.0-8335fcd9`, 16/16 stages, state backup + Google Drive round-trip PASSED (8 checks), pre-deploy full backup + scratch restore drill PASSED, `seed-uat` 4 accounts active, fleet verify 2/2, watch 2 min cleanly observed, health `dbPath=/var/lib/pg-uat/uat-studio.sqlite` summary `42/18/18/3/40`; gate-07 expected red **GATE FAILED (4 failed, 63 passed)** exit 1 (only missing `test/l5-i18n.test.ts` WP-12 and `test/l5-no-parity.test.ts` WP-13); gate-09 expected red **BROWSER CHECK FAILED (1 failure)** / 20 pass, GATE FAILED (1 failed, 0 passed) exit 1 (only Arabic chrome WP-12); live smoke 0 errors, 42 routes exact H1/title/no overflow, 43 unique internal links/0 broken, 924 nav/footer/jump clicks across all 42 screens, jump menu exact 22 links + Escape close, copy buttons Case A 5/A13 6/Home 1→7 after Proof fold with clipboard exact visible token and Copy→Copied→Copy after 1.5 s, term panel role=dialog aria-modal=false Close/Escape/backdrop/focus return/no navigation/0 chips in links, `/states` 4 labels/4 statusLines/24 wording rows/money rule, `/notes` purpose/4 sections/18 lines/3 codes/Home limit topics, `/help` 10 sections, `/reset` success line + `0 of 42 screens visited` + only `POST /api/progress/reset`, mobile 390 topbar 76 px sticky/All areas 18 links collapses on navigation/Back to top hidden at 300 px visible at 450 px focus H1/42 routes no overflow | §4.12 below; `/tmp/opencode/wp11-build.log`; `/tmp/opencode/wp11-typecheck.log`; `/tmp/opencode/wp11-test.log`; `/tmp/opencode/wp11-gate-08.log`; `/tmp/opencode/wp11-deploy.log`; `/tmp/opencode/wp11-gate-07.log`; `/tmp/opencode/wp11-gate-09.log`; `/tmp/opencode/wp11-live-smoke.json`; `/tmp/opencode/wp11-live-smoke.log`; `/tmp/opencode/uat-wp11-{home-mobile,case-a-copy,states}.png` |
 | WP-12 | done | 2026-12-23 | one focused WP-12 commit (files: `uat-studio/web/src/i18n.ts`, `uat-studio/web/src/{dom,main}.ts`, `uat-studio/web/src/views/{shell,home,caseA,caseB,area,dataLab,reset,states,help,notes}.ts`, `uat-studio/web/src/styles.css`, `uat-studio/test/{l5-i18n,l5-catalog}.test.ts`, `design/uat-redesign/build/tracker.md`; `uat-studio/catalog/l5/chrome.ts` verified exact against the screens/00 table, unchanged) | `cd /home/salem/payment-gateway-monolith/uat-studio && bun run build && bun run typecheck && bun test`; `bash design/uat-redesign/build/gates/gate-08-content-conformance.sh`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose`; `bash design/uat-redesign/build/gates/gate-09-browser.sh`; live Chromium locale/RTL smoke (`/tmp/opencode/wp12-smoke.ts`) | build exit 0 (`Built 1 bundle artifact(s) + index.html + app.css`); typecheck exit 0; bun test **80 pass / 0 fail / 12895 expect() calls across 6 files**; deploy exit 0 in 139 s, release `v0.1.0-f3dc320a`, 16/16 stages, state backup + Google Drive round-trip PASSED (8 checks), pre-deploy full backup + scratch restore drill PASSED, `seed-uat` 4 accounts active, fleet verify 2/2, watch 11 samples/0 errors/0 requests, health `dbPath=/var/lib/pg-uat/uat-studio.sqlite` summary `42/18/18/3/40`; **gate-08 GATE PASSED (12 checks)**; **gate-09 GATE PASSED (1 checks)** / `BROWSER CHECK PASSED` 20/20 incl. Arabic RTL + reset + mobile 390 + checkout status; live smoke EN→AR `lang=ar dir=rtl`, `main` dir=ltr, topbar RTL, back-to-top mirrored right 16px→left 16px, Arabic labels/folds on home/help/notes/states/case-a/data-lab, reload persists Arabic, progress 1→2 visits, Arabic reset success + `0 من 42 شاشة تمت زيارتها`, switch back EN ltr; mobile 390 Arabic 7 routes no overflow; 15 screenshots `/tmp/opencode/uat-ar-*.png`; 0 console/page errors | §4.13 below; `/tmp/opencode/wp-12-build-typecheck-test.log`; `/tmp/opencode/wp-12-gate-08-final.log`; `/tmp/opencode/wp-12-deploy.log`; `/tmp/opencode/wp-12-gate-09.log`; `/tmp/opencode/wp-12-live-smoke.log`; `/tmp/opencode/uat-ar-*.png` |
-| WP-13 | not started | — | — | — | — | — |
+| WP-13 | done | 2026-12-23 | recorded in §4.14 below (evidence-log row populated from existing §4.14/§2 evidence in WP-16 bookkeeping; no WP-13 code changed) | `cd uat-studio && bun run build && bun run typecheck && bun test`; `bash design/uat-redesign/build/gates/gate-07-uat-build-tests.sh`; `bash design/uat-redesign/build/gates/gate-08-content-conformance.sh`; `bash design/uat-redesign/build/gates/gate-09-browser.sh`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose` | build 0; typecheck 0; bun test 76 pass / 0 fail; gate-07 PASS 67/67; gate-08 PASS 12/12; gate-09 PASS 20/20; deploy exit 0 in 143 s release `v0.1.0-9468d202` fleet verify 2/2 | §4.14 below; `/tmp/opencode/wp13-*.log` |
 | WP-14 | done | 2026-12-23 | one focused WP-14 commit (backend cleanup + Rust replacements; includes `design/uat-redesign/build/tracker.md`; deleted parity/cutover artifacts, renamed contract tests/planner fixture, added 4 replacement test files, `tools/live` LIVE_*/pg_smoke cleanup, active backend README/comment/DEV/design ref sweep) | `bash design/uat-redesign/build/gates/test-env.sh setup`; `source /tmp/opencode/uat-test-env/env.sh`; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `REQUIRE_DB_TESTS=1 cargo test -p core-rs --lib admin_server_pdf_render_mode_returns_501_server_pdf_not_configured`; `REQUIRE_DB_TESTS=1 cargo test -p core-rs --lib merchant_server_pdf_render_mode_returns_501_server_pdf_not_configured`; `REQUIRE_DB_TESTS=1 cargo test -p pg-workers --test outbox_read_model_pg -- --nocapture`; `cargo test -p core-rs --test route_contract`; `cargo test -p pg-deploy-plan --test planner_expected_plan`; `cargo test -p pg-guard --test resolver_contract`; `cargo test -p pg-report-engine --test spec_hash_contract`; `cargo test -p pg-spec-importer --test schema_issue_contract --test transcript_golden`; `bash design/uat-redesign/build/gates/gate-12-r8-replacements.sh`; `bash design/uat-redesign/build/gates/gate-06-r8-parity.sh` | fmt exit 0; clippy exit 0; admin/merchant SERVER_PDF 501 1 passed each (0 failed/ignored, 1405 filtered); outbox read-model 1 passed and printed exact marker `OUTBOX_READ_MODEL_PG_OK inserted_merchant=1 inserted_route=1 updated_merchant=1 updated_route=1 rollback_absent=2`; route_contract 2 passed, planner_expected_plan 3 passed, resolver_contract 1 passed, spec_hash_contract 6 passed, schema_issue_contract 2 passed, transcript_golden 5 passed; **gate-12 GATE PASSED (44 checks)** exit 0; **gate-06 GATE FAILED (12 failed, 69 passed)** exit 1 — expected red only for WP-15 items (`design/14-rust-port`, 6 generated blueprints/parts/source-map/project-design checks, `docs/developer/rust-release.md` + `docs/reports/round3/remediation-and-verification-2026-12-18.md`); all R8 path/content/positive-boundary/MANIFEST checks PASS; `bun test backend-rs/tools/live/evidence.test.ts` 2 pass | §4.15 below; `/tmp/opencode/wp14-gate-12.log`; `/tmp/opencode/wp14-gate-06.log`; `/tmp/opencode/wp14-replacement-tests.log`; `/tmp/opencode/wp14-clippy.log`; `/tmp/opencode/wp14-workspace-tests.log` |
 | WP-15 | done | 2026-12-23 | one focused WP-15 commit (deleted `design/14-rust-port/**`; edited `design/README.md`, `project-design/appendices/design-source-map.md`, `project-design/parts/**`, `project-design/TRACKER.md`, `README.md`, `DEPLOYMENT_GUIDE.md`, `docs/{developer/rust-release,runbooks/testserver-deployment,reports/round3/remediation-and-verification-2026-12-18}.md`; regenerated all generated project-design files + 11 blueprints; Guide/Academy/Companion snapshots verified current; tracker updated) | `bun scripts/project-design/build.ts`; `bun scripts/project-design/build.ts --check`; `bun scripts/project-design/check.ts`; `cd admin-front && bun run content:guide && bun run content:academy && bun run type-check && bun run test:unit && bun run build`; `cd companion-app && bun run content:sync && bun run content:check && bun run typecheck && bun test && bun run build`; `cd tests && bun run test:unit`; `cd uat-studio && bun run build && bun run typecheck && bun test`; `bash design/uat-redesign/build/gates/gate-06-r8-parity.sh`; `bash design/uat-redesign/build/gates/gate-08-content-conformance.sh`; `git diff --check` | `build.ts` exit 0 and wrote generated artifacts/blueprints; `--check` exit 0 `project-design: generated files are up to date`; `check.ts` exit 0 `project-design check passed`; admin-front guide 15 books/148 articles/173 terms/148 overlays + academy 8 tracks/12 modules/58 lessons/116 checks/242 questions/18 labs/104 tasks, `vue-tsc --build` pass, 3 bun content tests/255 expect + 15 Vitest files/71 pass, build ✓ 3.76 s; companion content current (bundle sha256 `37514b3a33c8a36b…`), typecheck pass, 72 pass/0 fail/1751 expect/8 files, build ✓ 926 ms; root Vitest 62 files/683 pass; uat-studio build/typecheck + 76 pass/0 fail/5,784 expect/6 files; **gate-06 GATE PASSED (81 checks)** exit 0; **gate-08 GATE PASSED (12 checks)** exit 0; `git diff --check` exit 0 | §4.16 below; `/tmp/opencode/wp15-gate-06.log`; `/tmp/opencode/wp15-gate-08.log`; `project-design/TRACKER.md` dated 2026-12-23 rows |
-| WP-16 | not started | — | — | — | — | — |
+| WP-16 | done | 2026-12-23 | one focused WP-16 commit (files: `tests/unit/uat-redesign-contracts.test.ts`, `tests/e2e/uat-studio/part-wall.spec.ts`, `tests/playwright.uat.config.ts`, `.github/workflows/ci.yml`, `tests/README.md`, `project-design/appendices/test-inventory.md`, `design/uat-redesign/build/tracker.md`) | `cd uat-studio && bun install --frozen-lockfile && bun run build && bun run typecheck && bun test`; `./deploy/deploy.sh deploy/deploy.local.env --update --yes --verbose`; `bash design/uat-redesign/build/gates/gate-01-server-contract.sh` … `gate-09-browser.sh`; `bash .../gate-11-verifier-contract.sh`; `bash .../test-env.sh setup && source /tmp/opencode/uat-test-env/env.sh && bash .../gate-12-r8-replacements.sh`; scripted Playwright spec; full regression (fmt, clippy workspace, cargo test workspace, UAT, root Vitest, 4 portal typechecks/tests/builds, UI gates, project-design checks) | UAT build/typecheck exit 0, bun test 76 pass / 0 fail / 5784 expect / 6 files; deploy exit 0 in 708 s wall (615 s engine), release `v0.1.0-a24e40dd`, 16/16 fleet verify, state backup + GDrive round-trip drill PASSED (8 checks), pre-deploy full backup `218fef0c-…` + scratch drill `3d3e42f9-…` PASSED, `seed-uat` 4 accounts active, 2-min watch clean; gates: 01 44/44, 02 20/20, 03 25/25, 04 73/73, 05 42/42, 06 81/81 (after regenerating test-inventory), 07 67/67, 08 12/12, 09 1 wrapper/20 browser checks, 11 29/29, 12 44/44; gate-10 NOT RUN (Phase 5; evidence dir absent); Playwright UAT spec 19 passed (50.4 s); manual 7-screen smoke 0 errors; fmt 0; clippy workspace `-D warnings` 0; `cargo test --workspace --no-fail-fast` parallel env run 183 summaries/5,928 pass/13 fail (6 shared-DB isolation + 7 `too many clients already`) then fresh scratch env + `shared_preload_libraries=pg_stat_statements` + `cargo test --workspace --no-fail-fast -- --test-threads=1` **183 summaries, 5,941 passed, 0 failed, 10 ignored** (3 tests + 7 doc blocks named in §4.17); root Vitest 63 files/695 pass (targeted contract files 2/18 pass); admin-front 71 pass / build, merchant-front 23 pass / build, checkout-front build, fake-rails-front build; ui:audit 0 violations (467 sources/302 icons), ui:icons:check, ui:typecheck, ui:test 459 pass; project-design build --check/check pass; `git diff --check` 0 | §4.17 below; `/tmp/opencode/wp16-deploy.log`; `/tmp/opencode/wp16-gate-{01..09,11,12}.log`; `/tmp/opencode/wp16-playwright-uat.log`; `/tmp/opencode/wp16-manual-smoke.{mjs,log}`; `/tmp/opencode/wp16-smoke-*.png`; `/tmp/opencode/wp16-cargo-test-workspace.log`; `/tmp/opencode/wp16-cargo-test-workspace-serial.log`; `/tmp/opencode/wp16-{fmt,clippy}-log`; `/tmp/opencode/wp16-tests-unit.log`; `/tmp/opencode/wp16-ui-*.log` |
 
 ### 4.1 WP-01 verification — 2026-12-23 (UAT server core)
 
@@ -3235,6 +3236,221 @@ section-6 verification row. No commit includes `deploy/deploy.local.env`, secret
 state.
 
 
+### 4.17 WP-16 verification — 2026-12-23 (tests, Playwright/CI wiring, local test-server deploy and full live gate run)
+
+Implemented WP-16 exactly; no `plan.md`, `screens/**`, `data/**`, `coverage-matrix.md`, `gates/**`,
+`packages/ui/**` or deploy-env file was edited, and no secret was printed.
+
+**Create / Change (package files):**
+- `tests/unit/uat-redesign-contracts.test.ts` — imports `uat-studio/catalog/l5/index.ts` and asserts
+  the frozen catalog contracts: exact 42 `SCREENS` paths/titles/wallCaptions/nextPath against
+  `data/steps.md`; 7 Case A actions / 5 Case B steps (B0 `verifierIds=[]`) / 6 A13 actions /
+  18 areas; six non-empty facts and exactly two `How it works`+`Proof` folds per action; 40 unique
+  canonical verifier ids with no ghost and every step reference resolving; 40 `VERIFIER_SPECS`
+  expected lists matching `data/verifiers.md` (incl. the five exact GL account/direction/amount
+  lines in `case-a-resolved` and `SUBMIT weight 40` / `timeout-hang weight 14` in
+  `case-a-healthy-scenario`); all 184 terms with 5–12-word short meanings; EN/AR chrome key
+  parity and spot values; no banned strings (`RustParityStatus`, `RUST_501`, `DEV-`,
+  `AML & Compliance`, `localhost:5101..5104`) or gate-08 placeholder words; exactly three Data
+  Lab action ids; Home's six promises + 18 outline links; every action's folds/obstacles exactly
+  matching the authored `screens/03`, `05`, `06` bullets (7/7/8 totals) with empty area
+  first-action obstacles; R1–R8 titles + six facts against `data/recipes.md`; Case B canonical
+  merchantName `زينب الغرياني للمواد الغذائية - مصراتة` (also in `server/verifiers/case-b.ts`).
+- `tests/playwright.uat.config.ts` — `testDir: ./e2e/uat-studio`, project `chromium`, baseURL
+  `UAT_URL` default `http://127.0.0.1:5299`, no `webServer`, `PLAYWRIGHT_CHROMIUM_EXECUTABLE`
+  optional.
+- `tests/e2e/uat-studio/part-wall.spec.ts` — live Part Wall browser spec mirroring gate-09:
+  all 42 routes direct-load exact H1/no overflow/no forbidden controls outside Data Lab, six
+  facts, Home first screen/legend/chrome/promises/18 outline links/term panel+Escape focus, jump
+  menu, Case A/B predictions and switches, Action 3 live `Check now`, Case B B1
+  `Governance → AML Cases`/`reviewer_notes`/`Use last lookup` disabled, A13 six actions/no
+  orphan-sweep claim, `/states` `/notes` `/help`, Data Lab three actions + banner + healthy live
+  preflight all-green line + exact phrase Run gate, mocked failed-preflight detail + disabled Run,
+  `/reset`, `Back to top`, unknown route, Arabic RTL chrome + `dir=ltr` body, mobile 390 overflow
+  and six facts, and Checkout `/pay/status` `?format=json` settled page. Console/page errors are
+  asserted empty after each test.
+- `.github/workflows/ci.yml` — only the exact edit requested: after `Install (frozen lockfile)` in
+  the `uat-studio` job, added `Typecheck UAT Studio` (`working-directory: uat-studio`,
+  `run: bun run typecheck`); the job still runs `bun run build && bun test`, and `tests-workspace`
+  `bun run test:unit` includes the new contract file (verified by the 63-file root Vitest run and
+  the targeted 2-file run). No other job touched; YAML parses.
+- `tests/README.md` — added the `playwright.uat.config.ts` layout row, updated the full-gate UAT
+  command to `bun run build && bun run typecheck && bun test`, and added §7.9 UAT Studio (The Part
+  Wall) with the exact `uat-studio`, targeted Vitest and `UAT_URL=... PLAYWRIGHT_CHROMIUM_EXECUTABLE=...
+  npx playwright test -c playwright.uat.config.ts` commands.
+- `uat-studio/package.json` — verified already has `build` (`bun run web/build.ts`), `test`,
+  `typecheck`; version `2.0.0` and zero runtime dependencies; no change needed.
+- `project-design/appendices/test-inventory.md` — regenerated by `bun scripts/project-design/build.ts`
+  after adding the two test files (only this generated file changed: 1,046→1,048 files,
+  7,052→7,103 literal test declarations; added `tests/e2e/uat-studio/part-wall.spec.ts` and
+  `tests/unit/uat-redesign-contracts.test.ts` rows). Hand-editing was not used.
+
+**Build / typecheck / tests before deploy:**
+```bash
+cd uat-studio && bun install --frozen-lockfile && bun run build && bun run typecheck && bun test
+```
+```text
+install=0
+$ bun run web/build.ts
+[uat-studio/web] Built 1 bundle artifact(s) + index.html + app.css -> /home/salem/payment-gateway-monolith/uat-studio/dist
+build=0
+typecheck=0
+ 76 pass
+ 0 fail
+ 5784 expect() calls
+Ran 76 tests across 6 files. [1058.00ms]
+```
+```bash
+cd tests && bunx vitest run unit/uat-redesign-contracts.test.ts unit/guide-academy-contracts.test.ts
+```
+```text
+ Test Files  2 passed (2)
+      Tests  18 passed (18)
+   Duration  433ms
+```
+
+**Local test-only deployment (exact command, no bypass flags, no `--fresh`):**
+```bash
+./deploy/deploy.sh deploy/deploy.local.env --update --yes --verbose
+```
+```text
+DEPLOY_EXIT=0 DURATION_S=708
+[6b/16] state backup & Google Drive round-trip drill PASSED (bundle=payment-gateway-local-test-development-20261223T172352Z-a24e40dd, gdrive=12e67EzwsDop8AQcsxIRjgH44q_7D1v-M, 8 checks)
+[6c/16] pre-deploy backup 218fef0c-b6ec-49dc-bea7-069172fff24a + restore drill 3d3e42f9-f023-4f72-a481-5d9865955aa7 PASSED
+  seed-uat: seed-uat: 4 accounts active: uat.operator@pg.dev, uat.datalab@pg.dev, uat.verifier@pg.dev, uat.caseb.owner@uat.local
+[15/16] fleet verify passed (16/16 checks)
+[16/16] watch window passed (2 min cleanly observed)
+DONE: deployed v0.1.0-a24e40dd (update) across 1 host(s) in 615s
+```
+Prerequisites were present in `deploy/deploy.local.env` (mode 0600: existing `DEV_PASSWORD`
+fallback; no explicit `UAT_*_PASSWORD` overrides; no new operator secret needed or written).
+Post-deploy live state:
+```text
+systemctl is-active: pg-uat-studio active; pg-core-back active; pg-admin-back active;
+  pg-merchant-back active; pg-checkout-back active; pg-fake-rails-back active;
+  pg-backup-daemon active; pg-object-storage-daemon active; pg-mail-sink active
+GET http://127.0.0.1:5299/api/health:
+{"ok":true,"service":"uat-studio","version":"2.0.0","now":"2026-12-23T17:50:55.978Z",
+ "dbPath":"/var/lib/pg-uat/uat-studio.sqlite","schemaVersion":2,
+ "summary":{"screens":42,"steps":18,"areas":18,"actions":3,"verifiers":40}}
+```
+
+**Live gates 01–09 and 11–12 (run from repo root, in order; full logs in `/tmp/opencode/`):**
+```text
+bash design/uat-redesign/build/gates/gate-01-server-contract.sh   -> exit 0, GATE PASSED (44 checks)
+bash design/uat-redesign/build/gates/gate-02-security-redaction.sh -> exit 0, GATE PASSED (20 checks)
+bash design/uat-redesign/build/gates/gate-03-datalab-live.sh       -> exit 0, GATE PASSED (25 checks)
+bash design/uat-redesign/build/gates/gate-04-verifiers-live.sh     -> exit 0, GATE PASSED (73 checks)
+bash design/uat-redesign/build/gates/gate-05-product-fixes.sh      -> exit 0, GATE PASSED (42 checks)
+bash design/uat-redesign/build/gates/gate-06-r8-parity.sh          -> exit 0, GATE PASSED (81 checks)
+bash design/uat-redesign/build/gates/gate-07-uat-build-tests.sh    -> exit 0, GATE PASSED (67 checks)
+bash design/uat-redesign/build/gates/gate-08-content-conformance.sh -> exit 0, GATE PASSED (12 checks)
+bash design/uat-redesign/build/gates/gate-09-browser.sh            -> exit 0, GATE PASSED (1 checks) / BROWSER CHECK PASSED (20 browser assertions)
+bash design/uat-redesign/build/gates/gate-11-verifier-contract.sh  -> exit 0, GATE PASSED (29 checks)
+bash design/uat-redesign/build/gates/test-env.sh setup && source /tmp/opencode/uat-test-env/env.sh && bash design/uat-redesign/build/gates/gate-12-r8-replacements.sh -> exit 0, GATE PASSED (44 checks)
+```
+Gate-06 first run after adding the two test files failed honestly before regeneration:
+`FAIL: project-design build --check failed` / `out of date: project-design/appendices/test-inventory.md`
+and `FAIL: project-design check.ts failed` (`GATE FAILED (2 failed, 79 passed)`); the generated
+file was then rebuilt with `bun scripts/project-design/build.ts` (only that file changed) and the
+rerun passed 81/81. No gate script was edited. gate-10 was **not run** and its Phase 5 evidence
+directory does not exist (`ls design/uat-redesign/phase5-evidence` → `No such file or directory`).
+
+**Scripted Playwright UAT spec (live stack):**
+```bash
+cd tests && UAT_URL=http://127.0.0.1:5299 CHECKOUT_PORTAL_BASE=http://127.0.0.1:8083 \
+  PLAYWRIGHT_CHROMIUM_EXECUTABLE=/home/salem/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome \
+  npx playwright test -c playwright.uat.config.ts
+```
+```text
+PLAYWRIGHT_UAT_EXIT=0 DURATION_S=51
+Running 19 tests using 1 worker
+  19 passed (50.4s)
+```
+All 19 spec tests passed (Home title/lead/CTA/legend; chrome/promises/18 outline links/wall;
+term panel Escape focus; jump menu; all 42 routes direct-load exact H1/no overflow/no forbidden
+controls; Case A prediction/switch + six facts; Action 3 live Check now; Case B prediction/B1;
+A13; states/notes/help; Data Lab healthy preflight all-green + phrase gate; mocked failed
+preflight detail + disabled Run; reset; Back to top; Not found; Arabic RTL; mobile 390; Checkout
+`/pay/status` JSON).
+
+**Manual smoke + screenshots (live local stack; temporary script not committed):**
+`bun /tmp/opencode/wp16-manual-smoke.mjs` → exit 0, console/page errors `[]`:
+```text
+home: H1 "Grow the Machine — The Part Wall", 45 /areas/A* links
+case-a-by-hand: H1 "Case A — The bank goes quiet", ready block visible
+case-a-1: H1 "Action 1 · Start the payment at the checkout counter", six facts true
+data-lab: H1 "Data Lab — preparation only", banner true, 3 action cards
+data-lab-preflight: preflightOk true, phraseGate true
+case-b-1-verifiers: H1 Step B1, 2 verify cards, reviewer_notes true, result rendered true
+a13: H1 "A13 — Fireproof vault & time machine", actions 1..6 true, predictionAnswer true, no orphan sweep
+```
+Screenshots: `/tmp/opencode/wp16-smoke-{home,case-a,case-a-step-1,data-lab,data-lab-prepare,case-b-b1,a13}.png`.
+
+**Full regression (scratch PostgreSQL 18 + Redis from `/tmp/opencode/uat-test-env/env.sh`):**
+```bash
+cd backend-rs && cargo fmt --all --check                                   -> exit 0
+cargo clippy --workspace --all-targets -- -D warnings                      -> exit 0
+cargo test --workspace --no-fail-fast                                      -> exit 101 (environment)
+cargo test --workspace --no-fail-fast -- --test-threads=1                  -> exit 0
+```
+The exact parallel workspace command produced 183 summaries / **5,928 passed, 13 failed, 10
+ignored** in 246 s: the 6 `core-rs --lib` failures were shared-database test isolation
+(`routes::admin_gateways::tests::routes_list_detail_and_health_reads`,
+`routes::admin_merchant360::db_tests::{merchant_export_counts_once_across_pages,summary_and_exports}`,
+`routes::admin_operations::tests::{kyb_detail_lists_cross_merchant_duplicates_and_always_returns_arrays,onboarding_incident_approval_and_attempt_details_answer}`,
+`routes::admin_system::tests::dynamic_detail_routes_dispatch_through_the_router`) and the 7
+`fake-rails-rs --test postgres` failures were `sorry, too many clients already` / scratch-DB
+connection limits — the same environment behavior documented for WP-14; no product source changed
+in WP-16. After a fresh `bash design/uat-redesign/build/gates/test-env.sh setup`, the throwaway
+scratch cluster was restarted with `ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements'`
+(only the scratch PostgreSQL config; no repo/gate file edited) and the deterministic serial run
+passed:
+```text
+CARGO_TEST_SERIAL_EXIT=0 DURATION_S=311
+SUMMARIES=183 PASSED=5941 FAILED=0 IGNORED=10
+```
+The 10 ignored were named explicitly: `backup-daemon-rs` `live_pg18_pitr::full_backup_archived_wal_and_two_real_restores`
+and `a_scratch_cluster_starts_queries_and_stops_without_touching_any_existing_cluster` (both
+opt-in labs), `core-rs` `migrate::schema_check::tests::live_introspection_covers_every_prisma_model`,
+and 7 ignored `core-rs` doc-test code blocks (`http::catch_panic`, `routes::report_host::startup`,
+`security::{authz,metrics,mfa,ops,schema_gate}`). The previously failing `merchant_export_counts_once_across_pages`
+ran and passed after preloading `pg_stat_statements` (and `slot_commit_increments_attempt_group_success_count_once`
+passed).
+
+Other regression commands:
+```text
+cd uat-studio && bun test                         -> 76 pass / 0 fail / 5784 expect (1.06s)
+cd tests && bun run test:unit                     -> 63 files passed, 695 tests passed (6.01s)
+cd tests && bunx vitest run unit/uat-redesign-contracts.test.ts unit/guide-academy-contracts.test.ts
+                                                   -> 2 files passed, 18 tests passed (433ms)
+cd admin-front && bun run type-check               -> exit 0
+cd admin-front && bun run test:unit && bun run build -> 15 files / 71 tests passed; build ✓ 2.30s
+cd merchant-front && bun run type-check            -> exit 0
+cd merchant-front && bun run test:unit && bun run build -> 23 tests / 2 files passed; build ✓ 3.17s
+cd checkout-front && bun run type-check && bun run build -> exit 0; build ✓ 3.10s
+cd fake-rails-front && bun run type-check && bun run build -> exit 0; build ✓ 1.21s
+bun run ui:audit                                   -> exit 0, 0 violations across 4 frontends + @pg/ui (467 sources, 302 icons)
+bun run ui:icons:check                             -> exit 0, 302 icons up to date
+bun run ui:typecheck                               -> exit 0 (vue-tsc --noEmit)
+bun run ui:test                                    -> exit 0, 29 files / 459 tests passed (23.94s)
+bun scripts/project-design/build.ts --check        -> exit 0, generated files up to date
+bun scripts/project-design/check.ts                -> exit 0, project-design check passed
+git diff --check                                   -> exit 0
+```
+`packages/ui` has no working-tree changes. No open `questions.md` stop record was added for
+WP-16 (no missing credential/preflight or out-of-scope gate failure occurred); the parallel
+workspace-test environment behavior above is recorded here and was resolved by the fresh scratch
+suite + serial deterministic invocation without editing gates.
+
+**Procedural evidence limits (verified, not hidden):** gate-10 is a Phase 5 gate (fresh human
+readers + SQLite cross-check + attestation); it was not run and no `phase5-evidence` directory,
+file or placeholder was created. Gate-12's named replacement tests and exact structured
+`OUTBOX_READ_MODEL_PG_OK inserted_merchant=1 inserted_route=1 updated_merchant=1 updated_route=1 rollback_absent=2`
+marker are builder-authored procedural evidence (C-62/WP-16), not independent proof of SQL
+semantics; the gate's real run passed its 44 checks. No commit includes runtime SQLite,
+`/tmp/opencode/uat-test-env`, `deploy/deploy.local.env` or secrets.
+
 ## 5. Owner checkpoint after WP-09
 
 - Status: **awaiting owner checkpoint** (slice implemented, tested, deployed to local test server).
@@ -3274,19 +3490,19 @@ state.
   - Checkpoint evidence: owner Chromium run `/tmp/opencode/owner-wp09-check.json`; WP-09 smoke
     `/tmp/opencode/wp09-live-smoke.log`; screenshots `/tmp/opencode/uat-wp09-{home,case-a,a13,datalab}.png`.
 
-## 6. Final Phase 4 gate status (to fill in WP-16)
+## 6. Final Phase 4 gate status (filled by WP-16)
 
 | Gate | Initial run 2026-12-23 | Final run status | Real output location |
 |---|---|---|---|
-| gate-01 | FAILED (expected) | pending | section 3 / WP-16 entry |
-| gate-02 | FAILED (expected) | pending | section 3 / WP-16 entry |
-| gate-03 | FAILED (expected) | pending | section 3 / WP-16 entry |
-| gate-04 | FAILED (expected) | pending | section 3 / WP-16 entry |
-| gate-05 | FAILED (expected) | pending | section 3 / WP-16 entry |
-| gate-06 | FAILED (expected) | pending | section 3 / WP-16 entry |
-| gate-07 | FAILED (expected) | pending | section 3 / WP-16 entry |
-| gate-08 | FAILED (expected) | pending | section 3 / WP-16 entry |
-| gate-09 | FAILED (expected) | pending | section 3 / WP-16 entry |
-| gate-10 | FAILED (Phase 5 gate) | must remain Phase 5 | section 3 |
-| gate-11 | FAILED (expected) | pending | section 3 / WP-16 entry |
-| gate-12 | FAILED (expected) | pending | section 3 / WP-16 entry |
+| gate-01 | FAILED (expected) | **PASSED (44/44)** | `/tmp/opencode/wp16-gate-01.log`; §4.17 |
+| gate-02 | FAILED (expected) | **PASSED (20/20)** | `/tmp/opencode/wp16-gate-02.log`; §4.17 |
+| gate-03 | FAILED (expected) | **PASSED (25/25)** | `/tmp/opencode/wp16-gate-03.log`; §4.17 |
+| gate-04 | FAILED (expected) | **PASSED (73/73)** | `/tmp/opencode/wp16-gate-04.log`; §4.17 |
+| gate-05 | FAILED (expected) | **PASSED (42/42)** | `/tmp/opencode/wp16-gate-05.log`; §4.17 |
+| gate-06 | FAILED (expected) | **PASSED (81/81)** (after regenerating `project-design/appendices/test-inventory.md`) | `/tmp/opencode/wp16-gate-06.log`; §4.17 |
+| gate-07 | FAILED (expected) | **PASSED (67/67)** | `/tmp/opencode/wp16-gate-07.log`; §4.17 |
+| gate-08 | FAILED (expected) | **PASSED (12/12)** | `/tmp/opencode/wp16-gate-08.log`; §4.17 |
+| gate-09 | FAILED (expected) | **PASSED (1 wrapper check / 20 browser assertions)** | `/tmp/opencode/wp16-gate-09.log`; §4.17 |
+| gate-10 | FAILED (Phase 5 gate) | **not run — Phase 5** (evidence directory absent; never faked) | §4.17; gate-10 remains the Phase 5 entry gate |
+| gate-11 | FAILED (expected) | **PASSED (29/29)** | `/tmp/opencode/wp16-gate-11.log`; §4.17 |
+| gate-12 | FAILED (expected) | **PASSED (44/44)** (scratch PG18/Redis from `test-env.sh`; builder-authored marker limit documented) | `/tmp/opencode/wp16-gate-12.log`; §4.17 |
