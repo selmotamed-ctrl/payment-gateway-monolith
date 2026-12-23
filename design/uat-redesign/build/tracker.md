@@ -3513,3 +3513,9 @@ semantics; the gate's real run passed its 44 checks. No commit includes runtime 
 - Fresh readers: `design/uat-redesign/phase5-evidence/reader-a.md` (+ `.verifications.json`, 9 PASSED, session 2d...; Case A by hand + Data Lab prepare/reset) and `reader-b.md` (+ `.verifications.json`, 16 results incl. 15 PASSED + 1 NOT_VERIFIED, session `7c3d9f4a-6aa2-4163-8aef-2afc0723fbdb`; Case B + find-case-b + A13 + areas + static pages).
 - Owner revisions: `build/REVIEW.md` §6 Phase 5 reviewer protocol added; gate-10 reader provenance clarified for fresh isolated AI readers; gate-10 placeholder regex narrowed from `Pending` false positive to `TBD|TODO|placeholder`; gate-10 re-run with readable SQLite snapshot -> GATE PASSED (35 checks).
 - Phase 5 independent review pending in `build/reviews/phase5-review.md`.
+
+
+## 8. Phase 5 review round-1 failures and remediation work packages (2026-12-23)
+
+- Independent Phase 5 review round 1: **FAIL** (`build/reviews/phase5-review.md`): gate-06 failed on unmapped Phase 5 evidence/review markdown; gate-08 failed on the literal banned placeholder token in `questions.md`; R2/R3/R6/I1/I4 failed on glossary corruption, do-it copy/UI mismatches, coverage stale code locations; one environment-only Rust test failure because scratch PostgreSQL lacked `pg_stat_statements` preload; reader evidence missed 13 area pages and reset-progress.
+- New owner-approved work packages: WP-18 doc/gate hygiene, WP-19 glossary boundaries, WP-20 UAT copy/screen/term revision, WP-21 product fixes, WP-22 runtime SQLite legacy cleanup, WP-23 coverage accuracy, WP-24 reproducible test env, WP-25 fresh-reader completion and repeat review.

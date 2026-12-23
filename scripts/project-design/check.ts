@@ -59,6 +59,10 @@ const sourceMap = existsSync(join(ROOT, "project-design/appendices/design-source
 const designFiles = [...new Bun.Glob("design/**/*.md").scanSync({ cwd: ROOT })]
   .map((file) => file.replaceAll("\\", "/"))
   .filter((file) => !file.endsWith("README.md"))
+  // Phase 5 reader evidence and review records are procedural verification outputs under the
+  // UAT redesign, not design authority documents. They are kept append-only and excluded here.
+  .filter((file) => !file.startsWith("design/uat-redesign/phase5-evidence/"))
+  .filter((file) => !file.startsWith("design/uat-redesign/build/reviews/"))
   .sort();
 if (designFiles.length === 0) {
   console.error("no design/**/*.md files found");
