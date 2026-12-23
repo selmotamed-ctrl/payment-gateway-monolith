@@ -38,12 +38,22 @@ const MASTER: &str = "phase-test-master-key-value";
 const SCHEMA_VERSION: i32 = pg_types::generated::meta::REQUIRED_SCHEMA_VERSION as i32;
 
 async fn test_state() -> Option<Arc<AppState>> {
-    let pool = PgPoolOptions::new()
+    let url = test_db_url();
+    let strict = std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1");
+    let pool = match PgPoolOptions::new()
         .max_connections(2)
         .acquire_timeout(Duration::from_secs(2))
-        .connect(&test_db_url())
+        .connect(&url)
         .await
-        .ok()?;
+    {
+        Ok(pool) => pool,
+        Err(error) => {
+            if strict {
+                panic!("REQUIRE_DB_TESTS=1 but PostgreSQL is unreachable at {url}: {error}");
+            }
+            return None;
+        }
+    };
     let version: Option<i32> =
         sqlx::query_scalar("SELECT version FROM schema_versions ORDER BY version DESC LIMIT 1")
             .fetch_optional(&pool)
@@ -52,13 +62,24 @@ async fn test_state() -> Option<Arc<AppState>> {
             .flatten();
     pool.close().await;
     if version != Some(SCHEMA_VERSION) {
+        if strict {
+            panic!(
+                "REQUIRE_DB_TESTS=1 but schema version is {version:?}, expected {SCHEMA_VERSION}"
+            );
+        }
         return None;
     }
     // The vault helpers read the process environment exactly like the TS `Vault`.
     std::env::set_var("KMS_MASTER_KEY", MASTER);
-    AppState::connect(CoreConfig::for_tests(&test_db_url(), MASTER))
-        .await
-        .ok()
+    match AppState::connect(CoreConfig::for_tests(&url, MASTER)).await {
+        Ok(state) => Some(state),
+        Err(error) => {
+            if strict {
+                panic!("REQUIRE_DB_TESTS=1 but AppState::connect failed at {url}: {error}");
+            }
+            None
+        }
+    }
 }
 
 fn principal(user_id: Uuid, role: &str, authorities: &[&str]) -> Principal {
@@ -1799,4 +1820,161 @@ fn base64_helpers_round_trip() {
 fn fixture_dates_are_utc() {
     let date = NaiveDate::from_ymd_opt(2026, 11, 28).expect("date");
     assert_eq!(super::view::iso_date(date), "2026-11-28T00:00:00.000Z");
+}
+
+fn uuid_with_suffix(suffix8: &str) -> Uuid {
+    assert_eq!(suffix8.len(), 8);
+    let mut hex = Uuid::new_v4().simple().to_string();
+    let keep = hex.len() - suffix8.len();
+    hex.truncate(keep);
+    hex.push_str(suffix8);
+    let hyphenated = format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    );
+    Uuid::parse_str(&hyphenated).expect("uuid with suffix")
+}
+
+async fn delete_journal_entry(pool: &PgPool, id: Uuid) {
+    let mut tx = pool.begin().await.expect("begin journal cleanup");
+    sqlx::query("SET LOCAL pgw.ledger_maintenance = 'on'")
+        .execute(&mut *tx)
+        .await
+        .expect("ledger maintenance GUC");
+    sqlx::query("DELETE FROM journal_entries WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .expect("delete journal entry");
+    tx.commit().await.expect("commit journal cleanup");
+}
+
+#[tokio::test]
+async fn aml_case_detail_reads_hold_journal_entry_ref_type() {
+    let Some(state) = test_state().await else {
+        return;
+    };
+    let fixture = create_fixture(&state.pools.main).await;
+    let actor = principal(fixture.user, "COMPLIANCE", &[]);
+    let journal_id = Uuid::new_v4();
+    let case_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, updated_at, ref_type, ref_id, description) \
+         VALUES ($1, now(), 'ADJUSTMENT'::\"JournalRefType\", $2, $3)",
+    )
+    .bind(journal_id)
+    .bind(format!("aml-hold-{}", fixture.suffix))
+    .bind(format!("AML hold journal {}", fixture.suffix))
+    .execute(&state.pools.main)
+    .await
+    .expect("insert hold journal entry");
+    sqlx::query(
+        "INSERT INTO aml_cases (id, created_at, updated_at, subject_type, subject_id, trigger_reason, severity, severity_inputs_json, hold_journal_entry_id, status, sla_due_at, confidential) \
+         VALUES ($1, now() - interval '1 hour', now() - interval '1 hour', 'MERCHANT'::\"AmlSubjectType\", $2, $3, 'HIGH'::\"AmlSeverity\", '{}'::jsonb, $4, 'OPEN'::\"AmlCaseStatus\", now() + interval '1 hour', true)",
+    )
+    .bind(case_id)
+    .bind(fixture.merchant.to_string())
+    .bind(format!("AML_RULE:TEST_HOLD_{}", fixture.suffix))
+    .bind(journal_id)
+    .execute(&state.pools.main)
+    .await
+    .expect("insert hold case");
+
+    let response = case_detail_impl(
+        &state,
+        &request(&format!("/internal/admin/aml/cases/{case_id}")),
+        Some(&actor),
+    )
+    .await
+    .expect("detail must return 200 for a case with a hold journal entry");
+    assert_eq!(response.status(), ntex::http::StatusCode::OK);
+    let value = body(response).await;
+    assert_eq!(value["case"]["id"], json!(case_id.to_string()));
+    assert_eq!(
+        value["case"]["holdJournalEntry"]["id"],
+        json!(journal_id.to_string())
+    );
+    assert_eq!(
+        value["case"]["holdJournalEntry"]["refType"],
+        json!("ADJUSTMENT")
+    );
+
+    sqlx::query("DELETE FROM aml_cases WHERE id = $1")
+        .bind(case_id)
+        .execute(&state.pools.main)
+        .await
+        .expect("delete hold case");
+    delete_journal_entry(&state.pools.main, journal_id).await;
+    cleanup(&state.pools.main, &fixture).await;
+}
+
+#[tokio::test]
+async fn aml_case_search_by_case_ref_returns_the_case() {
+    let Some(state) = test_state().await else {
+        return;
+    };
+    let fixture = create_fixture(&state.pools.main).await;
+    let actor = principal(fixture.user, "COMPLIANCE", &[]);
+    let case_id = uuid_with_suffix("00021565");
+    sqlx::query(
+        "INSERT INTO aml_cases (id, created_at, updated_at, subject_type, subject_id, trigger_reason, severity, severity_inputs_json, status, sla_due_at, confidential) \
+         VALUES ($1, now() - interval '2 hours', now() - interval '2 hours', 'MERCHANT'::\"AmlSubjectType\", $2, $3, 'HIGH'::\"AmlSeverity\", '{}'::jsonb, 'IN_REVIEW'::\"AmlCaseStatus\", now() + interval '1 hour', true)",
+    )
+    .bind(case_id)
+    .bind(fixture.merchant.to_string())
+    .bind(format!("AML_RULE:TEST_REF_{}", fixture.suffix))
+    .execute(&state.pools.main)
+    .await
+    .expect("insert case-ref case");
+
+    let response = cases_list_impl(
+        &state,
+        &request("/internal/admin/aml/cases?search=AML-00021565&page=1&pageSize=10"),
+        Some(&actor),
+    )
+    .await
+    .expect("search by case ref");
+    assert_eq!(response.status(), ntex::http::StatusCode::OK);
+    let value = body(response).await;
+    assert_eq!(value["total"], json!(1));
+    assert_eq!(value["cases"][0]["caseRef"], json!("AML-00021565"));
+    assert_eq!(value["cases"][0]["id"], json!(case_id.to_string()));
+
+    let response = cases_list_impl(
+        &state,
+        &request("/internal/admin/aml/cases?search=AML-FFFFFFFF&page=1&pageSize=10"),
+        Some(&actor),
+    )
+    .await
+    .expect("unknown case ref");
+    let value = body(response).await;
+    assert_eq!(value["total"], json!(0));
+    assert_eq!(value["cases"].as_array().map(Vec::len), Some(0));
+
+    let response = cases_list_impl(
+        &state,
+        &request("/internal/admin/aml/cases?page=1&pageSize=200"),
+        Some(&actor),
+    )
+    .await
+    .expect("unfiltered cases list");
+    let value = body(response).await;
+    let cases = value["cases"].as_array().cloned().unwrap_or_default();
+    assert!(
+        cases
+            .iter()
+            .any(|row| row["id"] == json!(case_id.to_string())),
+        "unfiltered list must still contain the case-ref case"
+    );
+
+    sqlx::query("DELETE FROM aml_cases WHERE id = $1")
+        .bind(case_id)
+        .execute(&state.pools.main)
+        .await
+        .expect("delete case-ref case");
+    cleanup(&state.pools.main, &fixture).await;
 }

@@ -97,7 +97,7 @@ product local test stack from `deploy/deploy.local.env`).
 | 2 | WP-02 Data Lab server actions | done (2026-12-23) | WP-01 | `l5-datalab.test.ts` + typecheck; live gate-03 waits WP-04 |
 | 3 | WP-03 Deploy credentials + `seed-uat` | done (2026-12-23) | WP-01, WP-02 | after operator refreshed GDrive OAuth, live `--update` deploy succeeded (v0.1.0-84237f02, 16/16 verify, GDrive backup + server drill PASSED, `seed-uat` 4 accounts active, UAT v2 deployed); live gate-01 44/44 and gate-02 20/20 pass; preflight `prepare-case-a` 5/5 green |
 | 4 | WP-04 Read-only verifiers | done (2026-12-23; gate-11 29/29, live gate-03 25/25, deploy exit 0; after owner-approved verifier `compliance:read` authority revision + core redeploy live gate-04 53/7, remaining 7 are expected WP-05/06/08 failures) | WP-01, WP-02, WP-03 | gate-11; rebuild UAT + deploy; live gate-03; gate-04 after WP-05..08 + WP-17 deploy |
-| 5 | WP-05 Product AML detail/search | not started | — (deploy with WP-06..08) | named AML DB tests/source checks; deploy core; full gate-05 only after WP-08 deploy |
+| 5 | WP-05 Product AML detail/search | done (2026-12-23; named AML DB tests 3/3 pass, clippy clean, core deployed v0.1.0-ba278dac with 16/16 fleet verify, live detail 200 + search total 1, gate-04 57 passed/3 failed with Case B reviewer list/detail PASS, gate-05 WP-05 source/Rust checks all PASS; remaining gate-04 3 failures and gate-05 31 failures are WP-06/07/08/17 pending) | — (core deployed alone; full gate-05 waits WP-06..08 deploy) | named AML DB tests/source checks; deploy core; full gate-05 only after WP-08 deploy |
 | 6 | WP-06 Product checkout return/OTP | not started | WP-05 for combined deploy | named checkout tests/source checks; deploy core/checkout; front builds; full gate-05 after WP-08 |
 | 7 | WP-07 Product Fake Rails `/ready` proxy | not started | — | named nginx test + deploy + live `/ready` JSON; full gate-05 after WP-08 |
 | 8 | WP-08 Product poll-race UNKNOWN | not started | — | named poll-race tests; deploy core; full gate-05 passes; gate-04 live after WP-17 |
@@ -682,7 +682,7 @@ expected unmodified-tree failures; attack-report-5 findings are mapped in
 | WP-02 | done | 2026-12-23 | one focused WP-02 commit (files: `uat-studio/server/credentials.ts`, `uat-studio/server/product-client.ts`, `uat-studio/server/datalab/{catalog,preflight,actions}.ts`, `uat-studio/server/routes/datalab.ts`, `uat-studio/server/index.ts`, `uat-studio/test/l5-datalab.test.ts`, `design/uat-redesign/build/tracker.md`) | `cd /home/salem/payment-gateway-monolith && (cd uat-studio && bun test test/l5-datalab.test.ts && bunx --bun tsc --noEmit)` | `11 pass / 0 fail / 376 expect() calls`; `bunx --bun tsc --noEmit` exit 0; live gate-03 waits for WP-03/WP-04 (its unit-test check passes; deployed old v1 UAT still answers 404) | §4.2 below; `/tmp/opencode/wp-02-gate.log` |
 | WP-03 | done | 2026-12-23 (resumed after operator GDrive re-auth) | WP-03 initial commit `84237f02` + resumed fix in same WP-03 package commit (adds testing-server attestation injection to stage 13d `seed-uat` env; gate-01 session-A CSRF restore revision approved by owner) | `cargo fmt --all --check`; `cargo clippy -p pgctl --all-targets -- -D warnings`; `cargo test -p pgctl --bin pgctl`; `source /tmp/opencode/uat-test-env/env.sh && REQUIRE_DB_TESTS=1 cargo test -p core-rs --test seed_uat_db`; `./deploy/deploy.sh deploy/deploy.local.env --update --yes --verbose`; `bash design/uat-redesign/build/gates/gate-01-server-contract.sh`; `bash design/uat-redesign/build/gates/gate-02-security-redaction.sh`; live `/api/health` + `prepare-case-a/preflight` | fmt 0; clippy 0; pgctl 558 pass; seed_uat_db 3 pass; deploy exit 0 in 179s, 16/16 fleet verify, GDrive state backup round-trip PASSED, pre-deploy server full backup + scratch drill PASSED, seed-uat 4 accounts active, UAT v2 booted; gate-01 44/44 PASS; gate-02 20/20 PASS; live `/api/health` schemaVersion 2 dbPath `/var/lib/pg-uat/uat-studio.sqlite`; preflight `prepare-case-a` ok=true 5/5 checks | §4.3 below; `/tmp/opencode/wp-03-deploy2.log`; `/tmp/opencode/wp03-gate01b.log`; `/tmp/opencode/wp03-gate02.log` |
 | WP-04 | done | 2026-12-23 | one focused WP-04 commit (files: `uat-studio/catalog/l5/{verifiers,index}.ts`, `uat-studio/server/verifiers/{types,registry,support,case-a,case-b,a13,areas,datalab}.ts`, `uat-studio/server/routes/verify.ts`, `uat-studio/server/product-client.ts`, `uat-studio/server/index.ts`, `uat-studio/test/l5-verifiers.test.ts`, `design/uat-redesign/build/{tracker,questions}.md`; follow-up owner revision: `backend-rs/bins/core-rs/src/cli/admin.rs` + `tests/seed_uat_db.rs` (verifier authority `compliance:read`), `design/uat-redesign/build/data/verifiers.md`) | `cd uat-studio && bun test test/l5-verifiers.test.ts && bun run typecheck && bun run build`; `bash design/uat-redesign/build/gates/gate-11-verifier-contract.sh`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose`; `bash design/uat-redesign/build/gates/gate-03-datalab-live.sh`; `bash design/uat-redesign/build/gates/gate-04-verifiers-live.sh` | unit 21 pass / 0 fail / 2426 expect(); typecheck exit 0; build exit 0; deploy exit 0 in 142 s, release `v0.1.0-b9141500`, fleet verify 2/2, watch 11 samples/0 errors, `seed-uat` 4 accounts, UAT health v2 schema 2 verifiers 40 dbPath `/var/lib/pg-uat/uat-studio.sqlite`; gate-11 29/29 PASS; gate-03 25/25 PASS; gate-04 initially 52 passed / 8 failed; owner-approved revision added `compliance:read` to the 14-key verifier session (`admin.rs`/`seed_uat_db.rs`/`data/verifiers.md`), rebuilt/redeployed core (`--only=core`, seed-uat 4 accounts active), re-ran gate-04 = 53 passed / 7 failed (remaining expected: `case-b-reviewer-list`/`case-b-reviewer-detail`/`case-b-same-record` pending WP-05, `case-b-merchant-row` seed row `VERIFYING` vs `CREATED` pending WP-08 held-attempt poll fix/fixture reset, live Case A Action 1 initiate HTTP 400 pending WP-06); gate-04 expected red until WP-05..08 + WP-17 | §4.4 below; `/tmp/opencode/wp-04-verifiers-test.log`; `/tmp/opencode/wp-04-gate-11.log`; `/tmp/opencode/wp-04-deploy.log`; `/tmp/opencode/wp-04-gate-03.log`; `/tmp/opencode/wp-04-gate-04.log` |
-| WP-05 | not started | — | — | — | — | — |
+| WP-05 | done | 2026-12-23 | one focused WP-05 commit (files: `backend-rs/bins/core-rs/src/routes/admin_aml.rs`, `backend-rs/bins/core-rs/src/routes/admin_aml/list.rs`, `backend-rs/bins/core-rs/src/routes/admin_aml/tests.rs`, `design/uat-redesign/build/tracker.md`) | `bash design/uat-redesign/build/gates/test-env.sh setup && source /tmp/opencode/uat-test-env/env.sh`; `cd backend-rs && cargo fmt --all --check`; `cargo clippy -p core-rs --all-targets -- -D warnings`; `cargo test -q -p core-rs --lib admin_aml::tests::aml_case_detail_reads_hold_journal_entry_ref_type`; `cargo test -q -p core-rs --lib admin_aml::tests::aml_case_search_by_case_ref_returns_the_case`; `cargo test -q -p core-rs --lib admin_aml::list::tests::case_ref_search_filters_by_uuid_suffix`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=core --yes --verbose`; live verifier read of canonical Case B detail + case-ref search; `bash design/uat-redesign/build/gates/gate-04-verifiers-live.sh`; `bash design/uat-redesign/build/gates/gate-05-product-fixes.sh` | fmt exit 0; clippy exit 0 (`Finished dev profile ... in 1m 22s`); named tests 1 passed each (0 failed/ignored; 1399 filtered out), `admin_aml::tests` 14/14 and `admin_aml::list::tests` 3/3; deploy exit 0 in 432 s, release `v0.1.0-ba278dac`, 16/16 fleet verify (3/3 checks), GDrive round-trip + server drill PASSED, `seed-uat` 4 accounts active; live detail HTTP 200 (`caseRef AML-00021565`, `status IN_REVIEW`, `severity HIGH`, `holdJournalEntry.refType PAYMENT_ATTEMPT`, `triggerReason`/`reviewerNotes` keys present) and `search=AML-00021565` total 1 / `AML-FFFFFFFF` total 0; gate-04 57 passed / 3 failed (Case B `case-b-reviewer-list` + `case-b-reviewer-detail` now PASS; remaining `case-b-merchant-row` status drift `VERIFYING` vs `CREATED`, `case-b-same-record` same row status, live Case A Action 1 HTTP 400 are WP-08/WP-06 pending); gate-05 WP-05 source + Rust checks all PASS, overall 11 passed / 31 failed (all 31 are WP-06/07/08 missing patterns/live checks; full gate-05 waits WP-08) | §4.5 below; `/tmp/opencode/wp-05-deploy.log`; `/tmp/opencode/wp-05-gate-04.log`; `/tmp/opencode/wp-05-gate-05.log` |
 | WP-06 | not started | — | — | — | — | — |
 | WP-07 | not started | — | — | — | — | — |
 | WP-08 | not started | — | — | — | — | — |
@@ -1148,6 +1148,219 @@ merchant row), `case-b-merchant-row` status drift (`VERIFYING` vs `CREATED`, rec
 WP-06/WP-08). `area-a03-merchants` fails because the verifier-session response redacts
 `kybStatus` (product shape mismatch with `data/verifiers.md`; exact JSON and proposed owner
 question recorded in `questions.md` §4). `git diff --check` exit 0.
+
+### 4.5 WP-05 verification — 2026-12-23 (AML case detail `ref_type` + case-ref search)
+
+Implemented `ref_type::text AS ref_type` in the `admin_aml.rs` hold-journal-entry query,
+`split_case_ref_search` + `push_case_ref_condition` in `admin_aml/list.rs`, the `cases_page`
+search mapping (`AML-XXXXXXXX` → lowered 8-hex UUID-suffix predicate with the free-text `search`
+removed; ordinary text search unchanged; empty/whitespace search removed), the strict
+`REQUIRE_DB_TESTS=1` gate in the `admin_aml` test helper, and the three named tests. No
+`plan.md`, `screens/**`, `data/**`, `coverage-matrix.md` or `gates/**` file was edited. The WP-05
+text placed `--nocapture` before cargo's `--` separator (cargo rejects that placement:
+`error: unexpected argument '--nocapture' found`); the named tests were run with the gate-05 exact
+form (`cargo test -q -p core-rs --lib <test>`) and passed.
+
+```text
+$ cd backend-rs && cargo fmt --all --check
+exit 0
+
+$ cd backend-rs && cargo clippy -p core-rs --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 22s
+exit 0
+
+$ source /tmp/opencode/uat-test-env/env.sh
+$ cd backend-rs && cargo test -q -p core-rs --lib admin_aml::tests::aml_case_detail_reads_hold_journal_entry_ref_type
+running 1 test
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1399 filtered out; finished in 0.62s
+
+$ cargo test -q -p core-rs --lib admin_aml::tests::aml_case_search_by_case_ref_returns_the_case
+running 1 test
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1399 filtered out; finished in 0.22s
+
+$ cargo test -q -p core-rs --lib admin_aml::list::tests::case_ref_search_filters_by_uuid_suffix
+running 1 test
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1399 filtered out; finished in 0.00s
+
+$ cargo test -q -p core-rs --lib admin_aml::tests
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 1386 filtered out; finished in 0.50s
+
+$ cargo test -q -p core-rs --lib admin_aml::list::tests
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1397 filtered out; finished in 0.00s
+```
+
+Scratch test PostgreSQL/Redis was provisioned with `bash design/uat-redesign/build/gates/test-env.sh setup`
+(83 migrations applied, schema version 54/required 54; env at `/tmp/opencode/uat-test-env/env.sh`).
+
+```text
+$ ./deploy/deploy.sh deploy/deploy.local.env --update --only=core --yes --verbose > /tmp/opencode/wp-05-deploy.log 2>&1
+exit 0
+[6b/16] state backup & Google Drive round-trip drill PASSED (8 checks)
+[6c/16] pre-deploy server full backup & scratch restore drill PASSED
+  seed-uat: seed-uat: 4 accounts active: uat.operator@pg.dev, uat.datalab@pg.dev, uat.verifier@pg.dev, uat.caseb.owner@uat.local
+[14/16] zero-downtime SO_REUSEPORT rolling handoff complete & old releases pruned
+[15/16] fleet verify passed (3/3 checks)
+[16/16] watch window passed (2 min cleanly observed)
+DONE: deployed v0.1.0-ba278dac (update) across 1 host(s) in 432s
+```
+
+Live verifier read after deploy (credentials read from `deploy/deploy.local.env` inside the
+script; token/password never printed):
+
+```text
+verifier_login_status 200
+detail_status 200
+detail_caseRef AML-00021565
+detail_status_field IN_REVIEW
+detail_severity HIGH
+detail_holdJournalEntry_refType PAYMENT_ATTEMPT
+detail_has_triggerReason True
+detail_has_reviewerNotes True
+detail_merchantName زينب الغرياني للمواد الغذائية - مصراتة
+search_status 200
+search_total 1
+search_first_caseRef AML-00021565
+search_first_id 10be6c18-d37b-747e-8889-000000021565
+search_miss_status 200
+search_miss_total 0
+```
+
+```text
+$ bash design/uat-redesign/build/gates/gate-04-verifiers-live.sh
+== Gate 04: live read-only verifiers ==
+PASS: GET /api/verify/catalog lists all 40 verifier ids with non-empty expected arrays
+PASS: Data Lab prepare-case-a set up a fresh Sandbox link sbx_…
+PASS: Data Lab find-case-b resolved canonical case AML-00021565
+PASS: admin session established for live Case A harness (token not logged)
+PASS: case-a-ready PASSED
+PASS: case-a-ready observed names 125.0000 and edfali
+PASS: case-b-lookup PASSED
+PASS: case-b-reviewer-list PASSED
+PASS: case-b-reviewer-list observed reflects the live list row
+PASS: case-b-reviewer-detail PASSED
+PASS: case-b-reviewer-detail observed reports presence without confidential values
+PASS: case-b-operator-denied PASSED
+  observed: subject reference read from case detail merchant payments row reference=PA-MXVMDH1X-9D1A69552A status=VERIFYING substatus=AML_HOLD merchantId matches canonical=true customerLabel present=true confidential keys leaked=0 admin-edge admin AML call status=401 code=AUTH_INVALID merchant-edge admin path status=404 code=NOT_F
+  reason: The merchant payments row is missing or carries confidential keys, or an admin AML call was not refused with 401/404.
+FAIL: case-b-merchant-row expected PASSED, got FAILED
+  observed: caseRef=AML-00021565 confidential=true status=IN_REVIEW severity=HIGH ruleCode=AML-SINGLE-LARGE-SYNTHV1 amount=19530.0000 merchantName=زينب الغرياني للمواد الغذائية - مصراتة subjectReferenceMatches=true triggerReason key present (value not shown) reviewerNotes key present (value not show
+  reason: The reviewer detail and merchant row do not refer to the same subject attempt or the field split does not match.
+FAIL: case-b-same-record expected PASSED, got FAILED
+PASS: datalab-credentials PASSED
+PASS: datalab-case-a-ready PASSED
+PASS: datalab-case-b-ready PASSED
+PASS: a13-vault-summary PASSED
+PASS: a13-vault-controls PASSED
+PASS: a13-backup-overview PASSED
+PASS: a13-delta-status PASSED
+PASS: a13-restore-drill PASSED
+PASS: a13-vault-summary observed carries live mode/counts
+PASS: a13-backup-overview observed carries pg-native, PASSED status and exact numeric WAL fields (lagBytes=0, archiveLagSeconds=0, walArchiveHealthy=true)
+PASS: a13-limits is NOT_VERIFIED with the exact accurate single-host limit reason and fixHint
+PASS: area-a01-jobs-outbox PASSED
+PASS: area-a02-routes PASSED
+PASS: area-a03-merchants PASSED
+PASS: area-a04-pay-summary PASSED
+PASS: area-a05-transactions PASSED
+PASS: area-a06-journal-entry PASSED
+PASS: area-a07-cashouts PASSED
+PASS: area-a08-approvals PASSED
+PASS: area-a09-aml-queue PASSED
+PASS: area-a10-aml-reports PASSED
+PASS: area-a11-operator-cases PASSED
+PASS: area-a12-fake-rails PASSED
+PASS: area-a14-platform-settings PASSED
+PASS: area-a15-users PASSED
+PASS: area-a16-communication PASSED
+PASS: area-a17-portals PASSED
+PASS: area-a18-guide PASSED
+PASS: case-a-healthy-scenario honestly FAILED while timeout scenario is active
+PASS: case-a-initiate negative probe honestly FAILED
+PASS: case-a-timeout negative probe honestly FAILED
+PASS: case-a-no-charge negative probe honestly FAILED
+PASS: case-a-bank-approve negative probe honestly FAILED
+PASS: case-a-resolved negative probe honestly FAILED
+PASS: case-a-replay negative probe honestly FAILED
+PASS: case-a-ready negative probe honestly FAILED
+PASS: case-b-reviewer-detail negative probe honestly FAILED
+PASS: case-b-same-record negative probe honestly FAILED
+PASS: unknown checkId -> 404 VERIFIER_NOT_FOUND
+PASS: disallowed verifier param -> 400 INVALID_PARAMS
+PASS: top-level param outside params object -> 400 INVALID_PARAMS
+FAIL: live Case A Action 1 initiate failed (HTTP 400)
+PASS: case-a-healthy-scenario PASSED
+PASS: case-a-healthy-scenario observed default SUBMIT weight 40 and timeout weight 14
+PASS: case-a-ready for old link honestly FAILED after reset
+PASS: datalab-case-a-ready honestly BLOCKED after reset cleared lastPreparedLinkKey
+GATE FAILED (3 failed, 57 passed)
+exit 1
+```
+
+Gate-04 improved from 53 passed / 7 failed (WP-04) to **57 passed / 3 failed**: the WP-05 Case B
+`case-b-reviewer-list` and `case-b-reviewer-detail` checks now PASS. The remaining 3 failures are
+the deferred WP-08 Case B merchant-row status drift (`case-b-merchant-row` and the same row inside
+`case-b-same-record` show `status=VERIFYING substatus=AML_HOLD` instead of
+`CREATED`/`AML_HOLD`, per `questions.md` §4) and the unpublished live Case A Action 1 initiate
+HTTP 400 (WP-06/WP-08 pending).
+
+```text
+$ bash design/uat-redesign/build/gates/gate-05-product-fixes.sh
+== Gate 05: product fixes (AML detail/search, checkout return/OTP, Fake Rails /ready, poll race) ==
+PASS: AML detail selects ref_type::text
+PASS: old AML ref_type query removed
+PASS: case-ref search splitter exists
+PASS: case-ref SQL condition helper exists
+PASS: case-ref SQL filters UUID suffix
+PASS: AML detail regression test exists
+PASS: AML case-ref DB regression test exists
+FAIL: missing pattern in backend-rs/crates/pg-deploy-plan/src/service_env.rs: CHECKOUT_FRONT_BASE_URL
+FAIL: missing pattern in backend-rs/crates/pg-deploy-plan/src/service_env.rs: checkout_front_base_url
+FAIL: missing pattern in backend-rs/bins/pgctl/src/commands_local.rs: service_env::checkout_front_base_url
+FAIL: commands_local.rs still has stale LOCAL_CHECKOUT_FRONT_PORT helper (:5103)
+FAIL: missing pattern in backend-rs/crates/pg-deploy-plan/src/service_env.rs: checkout_edge_env_renders_front_base_url_from_the_local_port
+FAIL: missing pattern in backend-rs/crates/pg-deploy-plan/src/service_env.rs: local_deploy_env_renders_loopback_checkout_front_base_url
+FAIL: missing pattern in backend-rs/bins/pgctl/src/commands_local.rs: local_edge_env_uses_the_shared_checkout_front_base_url
+FAIL: missing pattern in backend-rs/bins/checkout-edge/tests/certificate_and_return.rs: return_format_json_returns_the_core_payload_without_redirect
+FAIL: missing pattern in backend-rs/bins/checkout-edge/tests/certificate_and_return.rs: return_redirect_uses_configured_front_base
+FAIL: checkout-edge service missing JSON format branch near handle_return
+FAIL: missing pattern in checkout-front/src/pages/pay/status/index.tsx: format=json
+FAIL: missing pattern in backend-rs/bins/core-rs/src/routes/checkout/pay.rs: eq_ignore_ascii_case\("OTP"\)
+FAIL: missing pattern in backend-rs/bins/core-rs/src/routes/checkout/initiate_writes.rs: eq_ignore_ascii_case\("OTP"\)
+FAIL: missing pattern in backend-rs/bins/core-rs/src/routes/checkout/initiate_writes.rs: otp_fields_are_not_required_on_initiate
+FAIL: checkout ACTION SurfaceCard does not call renderReference()
+FAIL: missing pattern in backend-rs/crates/pg-deploy-plan/src/nginx.rs: location = /ready
+FAIL: missing pattern in backend-rs/crates/pg-deploy-plan/src/nginx.rs: fake_rails_vhost_proxies_ready_and_health
+FAIL: missing pattern in backend-rs/crates/pg-flow-engine/src/engine.rs: submit_timeout_records_unknown_when_a_poll_moves_attempt_to_verifying
+FAIL: missing pattern in backend-rs/crates/pg-domain-flow/src/transition.rs: verifying_can_become_unknown_on_ambiguous_submit
+FAIL: missing pattern in backend-rs/crates/pg-flow-engine/src/engine.rs: PaymentStatus::Verifying \| PaymentStatus::Authorizing
+FAIL: rust test: checkout_edge_env_renders_front_base_url_from_the_local_port (test marker missing in backend-rs/crates/pg-deploy-plan/src/service_env.rs; test not run)
+FAIL: rust test: local_deploy_env_renders_loopback_checkout_front_base_url (test marker missing in backend-rs/crates/pg-deploy-plan/src/service_env.rs; test not run)
+FAIL: rust test: local_edge_env_uses_the_shared_checkout_front_base_url (test marker missing in backend-rs/bins/pgctl/src/commands_local.rs; test not run)
+FAIL: rust test: fake_rails_vhost_proxies_ready_and_health (test marker missing in backend-rs/crates/pg-deploy-plan/src/nginx.rs; test not run)
+FAIL: rust test: submit_timeout_records_unknown_when_a_poll_moves_attempt_to_verifying (test marker missing in backend-rs/crates/pg-flow-engine/src/engine.rs; test not run)
+FAIL: rust test: verifying_can_become_unknown_on_ambiguous_submit (test marker missing in backend-rs/crates/pg-domain-flow/src/transition.rs; test not run)
+FAIL: rust test: otp_fields_are_not_required_on_initiate (test marker missing in backend-rs/bins/core-rs/src/routes/checkout/initiate_writes.rs; test not run)
+PASS: rust test: case_ref_search_filters_by_uuid_suffix
+FAIL: rust test: return_format_json_returns_the_core_payload_without_redirect (test marker missing in backend-rs/bins/checkout-edge/tests/certificate_and_return.rs; test not run)
+... scratch test-env setup migrated 83 migrations (schema 54) ...
+PASS: rust test: aml_case_detail_reads_hold_journal_entry_ref_type
+PASS: rust test: aml_case_search_by_case_ref_returns_the_case
+FAIL: live https://127.0.0.1:8447/ready returned HTTP 200 content-type='text/html' jsonReady=
+PASS: live checkout return ?format=json answers JSON 404 without redirect
+FAIL: live checkout return ?format=json success path returned HTTP 302 content-type='text/plain; charset=utf-8' location=1 status=
+FAIL: live checkout return 302 Location mismatch (HTTP 302 location='http://localhost:5103/pay/status?attempt_token=PA-MXVJB6MB-507DC8762D&reference=PA-MXVJB6MB-507DC8762D' expected='http://127.0.0.1:8083/pay/status?attempt_token=PA-MXVJB6MB-507DC8762D&reference=PA-MXVJB6MB-507DC8762D')
+GATE FAILED (31 failed, 11 passed)
+exit 1
+```
+
+All WP-05 checks in gate-05 pass (7 source/static assertions, `case_ref_search_filters_by_uuid_suffix`,
+`aml_case_detail_reads_hold_journal_entry_ref_type`, and `aml_case_search_by_case_ref_returns_the_case`).
+The 31 failures are all the not-yet-implemented WP-06 (checkout return JSON/OTP/front base URL),
+WP-07 (Fake Rails `/ready` Nginx) and WP-08 (poll-race UNKNOWN) checks plus their live probes;
+full gate-05 stays red until WP-08 deploys WP-05..WP-08 together, as specified.
 
 ## 5. Owner checkpoint after WP-09
 

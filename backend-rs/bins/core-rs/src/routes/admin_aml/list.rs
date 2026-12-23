@@ -225,6 +225,38 @@ pub(super) fn cases_columns() -> ColumnMap {
 pub(super) const CASES_TABLE: &str =
     "aml_cases c LEFT JOIN aml_rules ar ON ar.id = c.rule_id LEFT JOIN users u ON u.id = c.assigned_reviewer_id";
 
+/// Splits a raw `search` value for the AML cases list.
+/// - `None` when trimmed input is empty.
+/// - `Some((None, Some(suffix)))` when trimmed input matches `^AML-[0-9A-Fa-f]{8}$`;
+///   `suffix` is the 8 hex chars lowercased.
+/// - `Some((Some(raw.to_owned()), None))` otherwise (the residual search is passed through unchanged).
+pub(super) fn split_case_ref_search(raw: &str) -> Option<(Option<String>, Option<String>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(suffix) = trimmed.strip_prefix("AML-") {
+        if suffix.len() == 8 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Some((None, Some(suffix.to_ascii_lowercase())));
+        }
+    }
+    Some((Some(raw.to_owned()), None))
+}
+
+/// Append `AND right(replace(c.id::text, '-', ''), 8) = lower($n::text)` and push the suffix bind.
+pub(super) fn push_case_ref_condition(built: &mut BuiltListQuery, suffix: &str) {
+    built
+        .binds
+        .push(pg_db::list_query::SqlBind::Text(suffix.to_owned()));
+    let placeholder = built.binds.len();
+    let clause = format!("right(replace(c.id::text, '-', ''), 8) = lower(${placeholder}::text)");
+    if built.where_sql.is_empty() {
+        built.where_sql = format!("WHERE {clause}");
+    } else {
+        built.where_sql = format!("{} AND ({clause})", built.where_sql);
+    }
+}
+
 fn case_status_ordinal() -> &'static str {
     "CASE c.status WHEN 'OPEN' THEN 0 WHEN 'IN_REVIEW' THEN 1 WHEN 'PENDING_CHECKER' THEN 2 WHEN 'RELEASED' THEN 3 WHEN 'REJECTED_VOID' THEN 4 WHEN 'FROZEN' THEN 5 WHEN 'ESCALATED_STR' THEN 6 ELSE 7 END"
 }
@@ -422,5 +454,65 @@ mod tests {
         raw.insert("sortKey".into(), Value::String("status".into()));
         let built = build(&raw, &cases_spec(), &cases_columns()).expect("build");
         assert!(built.order_by_sql.starts_with("CASE c.status"));
+    }
+
+    #[test]
+    fn case_ref_search_filters_by_uuid_suffix() {
+        // Exact case reference: split yields the lowered 8-hex suffix and the handler drops the
+        // free-text `search` key so no ILIKE over the non-existent caseRef column is emitted.
+        assert_eq!(
+            split_case_ref_search("AML-00021565"),
+            Some((None, Some("00021565".to_owned())))
+        );
+        assert_eq!(
+            split_case_ref_search("AML-0002ABcd"),
+            Some((None, Some("0002abcd".to_owned())))
+        );
+        assert_eq!(
+            split_case_ref_search("AML-FFFFFFFF"),
+            Some((None, Some("ffffffff".to_owned())))
+        );
+        assert_eq!(split_case_ref_search(""), None);
+        assert_eq!(split_case_ref_search("   "), None);
+
+        let mut raw = Map::new();
+        raw.insert("search".into(), Value::String("AML-00021565".into()));
+        let split = split_case_ref_search("AML-00021565").expect("case ref");
+        let (residual, suffix) = split;
+        assert!(residual.is_none());
+        let suffix = suffix.expect("suffix");
+        raw.remove("search");
+        let mut built = build(&raw, &cases_spec(), &cases_columns()).expect("build");
+        push_case_ref_condition(&mut built, &suffix);
+        assert!(built.where_sql.contains("replace(c.id::text"));
+        assert!(!built.where_sql.contains("ILIKE"));
+        assert_eq!(
+            built.binds.last(),
+            Some(&SqlBind::Text("00021565".to_owned()))
+        );
+        let select_sql = built.select_sql(CASES_TABLE, &["c.id"]);
+        assert!(
+            select_sql.ends_with(&format!(
+                "LIMIT ${} OFFSET ${}",
+                built.binds.len() + 1,
+                built.binds.len() + 2
+            )),
+            "{select_sql}"
+        );
+        let count_sql = built.count_sql(CASES_TABLE);
+        assert!(count_sql.contains("replace(c.id::text"));
+        assert!(count_sql.contains("$1"));
+
+        // Ordinary text search is passed through unchanged with its ILIKE clause and bind.
+        assert_eq!(
+            split_case_ref_search("ordinary"),
+            Some((Some("ordinary".to_owned()), None))
+        );
+        let mut ordinary = Map::new();
+        ordinary.insert("search".into(), Value::String("ordinary".into()));
+        let built = build(&ordinary, &cases_spec(), &cases_columns()).expect("build");
+        assert!(built.where_sql.contains("ILIKE"));
+        assert!(!built.where_sql.contains("replace(c.id::text"));
+        assert_eq!(built.binds, vec![SqlBind::Text("%ordinary%".to_owned())]);
     }
 }

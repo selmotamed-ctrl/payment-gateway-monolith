@@ -904,7 +904,27 @@ async fn cases_page(
     ),
     ApiError,
 > {
-    let mut built = list::build(query, &list::cases_spec(), &list::cases_columns())?;
+    let mut query = query.clone();
+    let mut case_ref_suffix: Option<String> = None;
+    if let Some(raw) = query.get("search").and_then(Value::as_str) {
+        match list::split_case_ref_search(raw) {
+            None => {
+                query.remove("search");
+            }
+            Some((residual, suffix)) => {
+                if let Some(suffix) = suffix {
+                    query.remove("search");
+                    case_ref_suffix = Some(suffix);
+                } else if residual.is_none() {
+                    query.remove("search");
+                }
+            }
+        }
+    }
+    let mut built = list::build(&query, &list::cases_spec(), &list::cases_columns())?;
+    if let Some(suffix) = case_ref_suffix.as_deref() {
+        list::push_case_ref_condition(&mut built, suffix);
+    }
     if let Some(take) = take {
         built.take = take;
         built.skip = 0;
@@ -1201,7 +1221,7 @@ async fn case_detail_impl(
         None => Value::Null,
         Some(journal_id) => {
             let row = sqlx::query(
-                "SELECT id, ref_type, ref_id, description FROM journal_entries WHERE id = $1",
+                "SELECT id, ref_type::text AS ref_type, ref_id, description FROM journal_entries WHERE id = $1",
             )
             .bind(journal_id)
             .fetch_optional(&state.pools.main)
