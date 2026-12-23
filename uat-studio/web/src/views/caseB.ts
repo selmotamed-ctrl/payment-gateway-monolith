@@ -180,10 +180,10 @@ export function renderCaseBPrep(ctx: ViewContext): HTMLElement {
   quickBranch.appendChild(h("p", null, prep.dataLabCopy.actionLine));
   quickBranch.appendChild(h("h4", null, prep.dataLabCopy.whatHeading));
   quickBranch.appendChild(renderFactsBlock(ctx, prep.dataLabCopy.facts));
-  quickBranch.appendChild(h("p", null, h("strong", null, prep.dataLabCopy.didForYouHeading)));
-  const didList = h("ol");
-  for (const line of prep.dataLabCopy.didForYou) didList.appendChild(h("li", null, line));
-  quickBranch.appendChild(didList);
+  quickBranch.appendChild(h("p", null, h("strong", null, prep.dataLabCopy.willDoHeading)));
+  const willList = h("ol");
+  for (const line of prep.dataLabCopy.willDo) willList.appendChild(h("li", null, line));
+  quickBranch.appendChild(willList);
   readySection.appendChild(handBranch);
   readySection.appendChild(quickBranch);
 

@@ -158,7 +158,7 @@ export const HOME_CONTENT: HomeContent = {
       ]
     }
   ],
-  "wallIntro": "Each outline below is a link. Opening it fills the outline solid and moves the brass pin. Nothing is locked; a senior engineer can open any outline first.",
+  "wallIntro": "This wall is one picture: the bare rail is the ordinary shop → payment gateway → bank path before parts are added; a solid plaque is a part that exists; a dashed outline with a red tag is a missing part and its pain; the brass pin marks your place; the red room is the confidential AML room behind its one-way mirror; and the time machine is the backup and restore machinery under the floor. Each outline below is a link. Opening it fills the outline solid and moves the brass pin. Nothing is locked; a senior engineer can open any outline first.",
   "wallGroups": [
     {
       "heading": "On the rail",

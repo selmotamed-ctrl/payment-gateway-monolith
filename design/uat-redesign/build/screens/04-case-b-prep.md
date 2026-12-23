@@ -82,9 +82,9 @@ Action page: `/data-lab/actions/find-case-b`, titled **Find one confidential AML
 Exact page copy: `screens/08-data-lab.md`. What the tester does:
 
 - **Where:** UAT Studio → **Data Lab** → **Find one confidential AML case** (`/data-lab/actions/find-case-b`).
-- **Do:** press `Preflight` (optional), then `Run`.
-- **Enter:** nothing.
-- **See:** result card with non-confidential identifiers only: case id, case reference (`AML-…`), subject attempt reference (`PA-…`), owning merchant email, `confidential: true`, allowed role (`COMPLIANCE`/`MLRO`), denied role (`OPERATOR`), and the exact list:
+- **Do:** press **Preflight** and wait until all four checks are green (`Preflight passed — ready to run.`). This action has no confirmation phrase; then press **Run**.
+- **Enter:** nothing (read-only action; no confirmation phrase; Preflight is still required on the action page before Run enables).
+- **See:** before Run, this preparation screen lists the three lookup results under **What Run will do:**. After Run succeeds, a result card with non-confidential identifiers only: case id, case reference (`AML-…`), subject attempt reference (`PA-…`), owning merchant email, `confidential: true`, allowed role (`COMPLIANCE`/`MLRO`), denied role (`OPERATOR`), and the completed list:
   > **Data Lab just did these for you:**
   > 1. Found one seeded confidential open AML case and returned only its non-confidential identifiers.
   > 2. Confirmed the owning merchant account and the non-AML `OPERATOR` account exist.

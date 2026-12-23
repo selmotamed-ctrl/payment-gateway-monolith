@@ -1,6 +1,6 @@
 import type { Term } from "./types.ts";
 
-// Transcribed verbatim from design/uat-redesign/build/data/terms.md (184 rows).
+// Transcribed verbatim from design/uat-redesign/build/data/terms.md (199 rows).
 export const TERMS: Term[] = [
   {
     "term": "Payment gateway",
@@ -1105,5 +1105,95 @@ export const TERMS: Term[] = [
     "short": "Fresh reader performs steps without help",
     "full": "Independent weaker-model reader completes both ways with zero guesses, then answers teach-back questions.",
     "ref": "build/plan.md §6"
+  },
+  {
+    "term": "OTP_PULL",
+    "short": "Rail mode where buyer enters an OTP code",
+    "full": "Collection mode where the provider sends a one-time code to the buyer; the confirm request carries the OTP to the bank.",
+    "ref": "backend-rs/crates/pg-types/src/generated/enums.rs (CollectionMode); backend-rs/bins/fake-rails-rs/src/rails.rs"
+  },
+  {
+    "term": "TIMEOUT_HANG_ABOVE_STEP_TTL",
+    "short": "Failure where bank never answers before step timeout",
+    "full": "Fake Rails failure mode that holds the response longer than the step timeout so a money-moving step becomes UNKNOWN and is never retried automatically.",
+    "ref": "backend-rs/bins/fake-rails-rs/src/chaos.rs:17-38; backend-rs/crates/pg-flow-engine/src/step.rs:9-12"
+  },
+  {
+    "term": "INITIATE phase",
+    "short": "Phase starting payment or requesting customer OTP",
+    "full": "First flow phase that starts an attempt with the provider or asks the buyer to complete an OTP or redirect step.",
+    "ref": "backend-rs/crates/pg-flow-engine/src/step.rs; backend-rs/crates/pg-types/src/generated/enums.rs (FlowPhase)"
+  },
+  {
+    "term": "SUBMIT phase",
+    "short": "Phase sending the money-moving bank confirm request",
+    "full": "Flow phase that moves money or confirms the payment at the provider; timeout, 5xx or missing required output becomes UNKNOWN and is never retried by the machine.",
+    "ref": "backend-rs/crates/pg-flow-engine/src/step.rs; backend-rs/crates/pg-types/src/generated/enums.rs (FlowPhase)"
+  },
+  {
+    "term": "WEBHOOK phase",
+    "short": "Phase handling provider callback notifications asynchronously",
+    "full": "Flow phase for provider callbacks that arrive later than the synchronous payment response; inbound callbacks are verified and deduplicated before effect.",
+    "ref": "backend-rs/bins/fake-rails-rs/src/chaos.rs; backend-rs/bins/core-rs/src/routes/checkout/inbound_writes.rs"
+  },
+  {
+    "term": "REFUND phase",
+    "short": "Phase returning captured money back to the buyer",
+    "full": "Flow phase or governance action that reverses captured money to the buyer, proportionally or fully, with matching ledger entries.",
+    "ref": "backend-rs/crates/pg-flow-engine/src/step.rs; backend-rs/crates/pg-gov-exec/src/finance.rs"
+  },
+  {
+    "term": "GATEWAY_CLEARING",
+    "short": "Money held at gateway clearing awaiting settlement",
+    "full": "GL account type holding money collected from the buyer at the gateway until settlement to the merchant and fee accounts.",
+    "ref": "backend-rs/db/schema-snapshot.sql (gl_accounts); backend-rs/crates/pg-types/src/generated/enums.rs (GlAccountType)"
+  },
+  {
+    "term": "GATEWAY_FEE_EXPENSE",
+    "short": "Expense booked for the gateway processing fee",
+    "full": "GL account type recording the gateway fee cost incurred when a payment is confirmed, equal to the fee accrual credit.",
+    "ref": "backend-rs/db/schema-snapshot.sql (gl_accounts); backend-rs/crates/pg-types/src/generated/enums.rs (GlAccountType)"
+  },
+  {
+    "term": "GATEWAY_FEE_ACCRUAL",
+    "short": "Liability owed for the gateway processing fee",
+    "full": "GL account type recording the gateway fee amount accrued as a liability until it is settled with the provider.",
+    "ref": "backend-rs/db/schema-snapshot.sql (gl_accounts); backend-rs/crates/pg-types/src/generated/enums.rs (GlAccountType)"
+  },
+  {
+    "term": "MERCHANT_WALLET",
+    "short": "Ledger account holding the shop's available money",
+    "full": "GL account type for a merchant wallet; credits increase the shop's available balance and debits reduce it for refunds or payouts.",
+    "ref": "backend-rs/db/schema-snapshot.sql (gl_accounts); backend-rs/crates/pg-types/src/generated/enums.rs (GlAccountType)"
+  },
+  {
+    "term": "PLATFORM_INCOME",
+    "short": "Ledger account for the platform's earned commission",
+    "full": "GL account type where the platform posts its commission income when a payment is confirmed.",
+    "ref": "backend-rs/db/schema-snapshot.sql (gl_accounts); backend-rs/crates/pg-types/src/generated/enums.rs (GlAccountType)"
+  },
+  {
+    "term": "Bare rail",
+    "short": "Plain shop-to-bank line before parts are added",
+    "full": "The Part Wall's starting picture: shop to payment gateway to bank with no pressure lamps, vault, detectors or offices added yet.",
+    "ref": "design/uat-redesign/build/screens/01-home.md; design/uat-redesign/build/screens/10-reset-help-notes.md"
+  },
+  {
+    "term": "Red room",
+    "short": "Confidential AML workspace behind a badge-checked door",
+    "full": "Wall metaphor for the restricted anti-money-laundering workspace reachable only by compliance and MLRO roles with the named authorities.",
+    "ref": "design/uat-redesign/build/screens/04-case-b-prep.md; design/uat-redesign/build/screens/06-a13.md"
+  },
+  {
+    "term": "One-way mirror",
+    "short": "Shop sees its payment; compliance sees the case",
+    "full": "Wall metaphor for strict data scoping: the owning merchant sees only its own ordinary payment row, never the confidential case or reviewer fields.",
+    "ref": "design/uat-redesign/build/screens/05-case-b-walk.md; backend-rs/crates/pg-domain-comms/src/tipping_off.rs"
+  },
+  {
+    "term": "Time machine",
+    "short": "Backup and restore machinery under the floor",
+    "full": "Wall metaphor for the backup daemon's encrypted full, delta and WAL copies plus the restore drill that proves the books, audit and vault return together.",
+    "ref": "design/uat-redesign/build/screens/06-a13.md; backend-rs/bins/backup-daemon-rs/src/main.rs"
   }
 ];

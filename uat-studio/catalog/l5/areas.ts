@@ -243,7 +243,7 @@ export const AREAS: AreaPage[] = [
         {
           "key": "proof",
           "title": "Proof",
-          "body": "GET /api/v1/pay/PLSYNTHV0000519 → 200 payer summary (merchant trade name عمر الورفي للإلكترونيات - بنغازي, amount 26.0000, currency LYD, visible rails). POST /api/v1/pay/<key>/initiate → 201 with attemptId, reference, clientAction.kind: SHOW_OTP_FORM; the attempt row and GET /api/v1/pay/<key>/logs/<attemptId> read AWAITING_CUSTOMER. Sources: core-rs/src/routes/checkout/{pay,service,initiate_writes,confirm_writes}.rs; crates/pg-guard/src/pipeline.rs:1-45; live 8,500 links / 14,915 attempts. - Where the wall strains: one counter has to hold links, guard checks, OTP steps, return pages, POS screens and the status stream. - Related parts: A02 switchboard, A05 signal lamps, A12 rehearsal stage, A16 post office."
+          "body": "GET /api/v1/pay/PLSYNTHV0000519 → 200 payer summary (merchant trade name عمر الورفي للإلكترونيات - بنغازي, amount 26.0000, currency LYD, visible rails). POST /api/v1/pay/<key>/initiate → 201 with attemptId, reference, clientAction.kind: SHOW_OTP_FORM; the attempt row and GET /api/v1/pay/<key>/logs/<attemptId> read AWAITING_CUSTOMER. Sources: core-rs/src/routes/checkout/{pay,service,initiate_writes,confirm_writes}.rs; crates/pg-guard/src/pipeline.rs:1-45; seed snapshot about 8,500 links / 14,915 attempts (point-in-time; live counts drift). - Where the wall strains: one counter has to hold links, guard checks, OTP steps, return pages, POS screens and the status stream. - Related parts: A02 switchboard, A05 signal lamps, A12 rehearsal stage, A16 post office."
         }
       ],
       "obstacles": [],
@@ -260,7 +260,7 @@ export const AREAS: AreaPage[] = [
       {
         "key": "proof",
         "title": "Proof",
-        "body": "GET /api/v1/pay/PLSYNTHV0000519 → 200 payer summary (merchant trade name عمر الورفي للإلكترونيات - بنغازي, amount 26.0000, currency LYD, visible rails). POST /api/v1/pay/<key>/initiate → 201 with attemptId, reference, clientAction.kind: SHOW_OTP_FORM; the attempt row and GET /api/v1/pay/<key>/logs/<attemptId> read AWAITING_CUSTOMER. Sources: core-rs/src/routes/checkout/{pay,service,initiate_writes,confirm_writes}.rs; crates/pg-guard/src/pipeline.rs:1-45; live 8,500 links / 14,915 attempts. - Where the wall strains: one counter has to hold links, guard checks, OTP steps, return pages, POS screens and the status stream. - Related parts: A02 switchboard, A05 signal lamps, A12 rehearsal stage, A16 post office."
+        "body": "GET /api/v1/pay/PLSYNTHV0000519 → 200 payer summary (merchant trade name عمر الورفي للإلكترونيات - بنغازي, amount 26.0000, currency LYD, visible rails). POST /api/v1/pay/<key>/initiate → 201 with attemptId, reference, clientAction.kind: SHOW_OTP_FORM; the attempt row and GET /api/v1/pay/<key>/logs/<attemptId> read AWAITING_CUSTOMER. Sources: core-rs/src/routes/checkout/{pay,service,initiate_writes,confirm_writes}.rs; crates/pg-guard/src/pipeline.rs:1-45; seed snapshot about 8,500 links / 14,915 attempts (point-in-time; live counts drift). - Where the wall strains: one counter has to hold links, guard checks, OTP steps, return pages, POS screens and the status stream. - Related parts: A02 switchboard, A05 signal lamps, A12 rehearsal stage, A16 post office."
       }
     ],
     "strain": "one counter has to hold links, guard checks, OTP steps, return pages, POS screens and the status stream.",
@@ -302,9 +302,9 @@ export const AREAS: AreaPage[] = [
       "plate": null,
       "facts": {
         "where": "Admin portal, signed in as dev-admin@payment-gateway.local; menu Operations → Transactions & Webhooks; direct link http://127.0.0.1:8080/transactions.",
-        "do": "open Transactions & Webhooks and open one attempt row (any row; the seeded history holds about 14,915 attempts).",
+        "do": "open Transactions & Webhooks and open one attempt row (any row; the seeded history holds thousands of attempts, and the page's live count is authoritative).",
         "enter": "nothing.",
-        "see": "the summary loads (about 14,915 attempts in the seeded snapshot; 8,625 SUCCEEDED, 2,906 FAILED, 1,576 EXPIRED, 643 CANCELLED, 519 BLOCKED, 203 DISPUTED, 163 UNKNOWN, 159 REFUNDED, 114 PARTIALLY_REFUNDED, 7 CREATED). Each row carries one status label; opening it shows its steps and any substatus.",
+        "see": "the summary loads the live attempt history (a point-in-time seed snapshot showed about 14,915 attempts, mostly SUCCEEDED/FAILED/EXPIRED with smaller groups for the other states; read the live totals because they drift as sessions run). Each row carries one status label; opening it shows its steps and any substatus.",
         "meaning": "every attempt has exactly one current lamp, so “did the buyer pay?” always has a named answer — including UNKNOWN when the truth is not yet known.",
         "ifNot": "empty list → the database has no seeded history or a filter hides rows; clear filters or check the seed. A Sandbox attempt is never in this Live list — open Admin → Sandbox Live Mirror → Sandbox Transactions (/sandbox/mirror/transactions). A row that jumps between states without a legal move, or an UNKNOWN silently turning FAILED, is a P0/P1 defect: record both states and stop."
       },
@@ -740,7 +740,7 @@ export const AREAS: AreaPage[] = [
         "where": "Admin portal, signed in as dev-admin@payment-gateway.local; menu Operations → Operator Cases; direct link http://127.0.0.1:8080/operator-cases.",
         "do": "open Operator Cases, read the summary strip and open one case (for example a case whose type is ATTEMPT_UNKNOWN or BACKUP_FAILED).",
         "enter": "nothing.",
-        "see": "the summary loads 1,176 cases (417 open, 157 in progress, 41 pending checker, 561 resolved; P1 747 / P2 386 / P3 43); the row shows a CASE-YYYY-##### reference, a case type, priority and SLA; the opened case shows its timeline of events, links to the subject record and allowed resolution actions.",
+        "see": "the summary loads the live operator-case history (a point-in-time seed snapshot showed about 1,176 cases with hundreds open and a mix of P1/P2/P3 priorities; read the live totals because they drift as workers and sessions run); the row shows a CASE-YYYY-##### reference, a case type, priority and SLA; the opened case shows its timeline of events, links to the subject record and allowed resolution actions.",
         "meaning": "the night watch turns a silent failure into an owned, timed ticket; no alarm light is left without a paper.",
         "ifNot": "empty list → filter or missing seed; a confidential AML case is hidden from ordinary staff (the operator walk in Case B got 404 OPERATOR_CASE_NOT_FOUND; confidential case types are refused with 403 CASE_CONFIDENTIAL), which is correct. A P1 case with no owner and past SLA with no escalation is worth reporting as a process defect."
       },
@@ -753,7 +753,7 @@ export const AREAS: AreaPage[] = [
         {
           "key": "proof",
           "title": "Proof",
-          "body": "GET /api/v1/admin/operator-cases/summary → summary.total: 1,176 and the state/priority counts above; GET /api/v1/admin/system/jobs-outbox/summary → workers/outbox health; operator_cases / operator_case_events / operator_case_links tables. Sources: core-rs/src/routes/admin_operations/operator_cases.rs; pg-workers/src/cases.rs; pg-workers/src/monitor.rs; pg-workers/src/lifecycle_workers/deadline.rs:1-12; migration 20261116130000_case_management_taxonomy. - Where the wall strains: the alarm board is a strong picture for monitoring but a weak one for the ticket lifecycle; 64 case types are a workflow engine. - Related parts: A01 engine block; A13 failed delta; A05 stale UNKNOWN."
+          "body": "GET /api/v1/admin/operator-cases/summary → live summary.total and state/priority counts (seed snapshot about 1,176 cases; counts drift as workers and sessions run); GET /api/v1/admin/system/jobs-outbox/summary → workers/outbox health; operator_cases / operator_case_events / operator_case_links tables. Sources: core-rs/src/routes/admin_operations/operator_cases.rs; pg-workers/src/cases.rs; pg-workers/src/monitor.rs; pg-workers/src/lifecycle_workers/deadline.rs:1-12; migration 20261116130000_case_management_taxonomy. - Where the wall strains: the alarm board is a strong picture for monitoring but a weak one for the ticket lifecycle; 64 case types are a workflow engine. - Related parts: A01 engine block; A13 failed delta; A05 stale UNKNOWN."
         }
       ],
       "obstacles": [],
@@ -770,7 +770,7 @@ export const AREAS: AreaPage[] = [
       {
         "key": "proof",
         "title": "Proof",
-        "body": "GET /api/v1/admin/operator-cases/summary → summary.total: 1,176 and the state/priority counts above; GET /api/v1/admin/system/jobs-outbox/summary → workers/outbox health; operator_cases / operator_case_events / operator_case_links tables. Sources: core-rs/src/routes/admin_operations/operator_cases.rs; pg-workers/src/cases.rs; pg-workers/src/monitor.rs; pg-workers/src/lifecycle_workers/deadline.rs:1-12; migration 20261116130000_case_management_taxonomy. - Where the wall strains: the alarm board is a strong picture for monitoring but a weak one for the ticket lifecycle; 64 case types are a workflow engine. - Related parts: A01 engine block; A13 failed delta; A05 stale UNKNOWN."
+        "body": "GET /api/v1/admin/operator-cases/summary → live summary.total and state/priority counts (seed snapshot about 1,176 cases; counts drift as workers and sessions run); GET /api/v1/admin/system/jobs-outbox/summary → workers/outbox health; operator_cases / operator_case_events / operator_case_links tables. Sources: core-rs/src/routes/admin_operations/operator_cases.rs; pg-workers/src/cases.rs; pg-workers/src/monitor.rs; pg-workers/src/lifecycle_workers/deadline.rs:1-12; migration 20261116130000_case_management_taxonomy. - Where the wall strains: the alarm board is a strong picture for monitoring but a weak one for the ticket lifecycle; 64 case types are a workflow engine. - Related parts: A01 engine block; A13 failed delta; A05 stale UNKNOWN."
       }
     ],
     "strain": "the alarm board is a strong picture for monitoring but a weak one for the ticket lifecycle; 64 case types are a workflow engine.",

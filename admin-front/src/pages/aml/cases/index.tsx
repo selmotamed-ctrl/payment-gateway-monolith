@@ -37,6 +37,7 @@ import {StatusBadge, type BadgeTone} from "@pg/ui";
 import {SectionFields} from "@pg/ui";
 import {JsonValueList} from "@pg/ui";
 import { describeSeverityInputs } from "./severityInputs";
+import { confidentialFlagLabel, reviewerNotesDisplay } from "./context";
 type AmlCase = {
     id: string;
     caseRef: string;
@@ -773,6 +774,9 @@ const AmlCasesPage = dc(() => {
                                     { label: t("Amount"), value: <MoneyDisplay amount={selected.value.amount} currency={selected.value.currency ?? "LYD"} size="sm" colorSign /> },
                                     { label: t("Rule"), value: selected.value.ruleCode ? <ThemedView style={{ flexDirection: "row", gap: "4px", alignItems: "center", justifyContent: "flex-end" }}><MonoRef value={selected.value.ruleCode} copyable={false} /><ThemedText style={{ fontSize: "11px" }}>{selected.value.ruleName ?? ""}</ThemedText></ThemedView> : "—" },
                                     { label: t("Rule version"), value: selected.value.ruleVersion ?? "—" },
+                                    { label: t("Confidential"), value: <ThemedText class="pg-mono">{confidentialFlagLabel(selected.value.confidential)}</ThemedText> },
+                                    { label: t("Trigger reason"), value: <MonoRef value={selected.value.triggerReason} copyable={false} /> },
+                                    { label: t("Reviewer notes"), value: reviewerNotesDisplay(selected.value.reviewerNotes) },
                                     { label: t("Opened"), value: formatDateTime(selected.value.openedAt) },
                                     { label: t("SLA due"), value: formatDateTime(selected.value.slaDueAt) },
                                     { label: t("Reviewer"), value: selected.value.assignedReviewerName || "—" },

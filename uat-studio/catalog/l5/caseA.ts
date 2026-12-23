@@ -279,7 +279,7 @@ export const CASE_A_PREP = {
         "where": "Fake Rails portal https://127.0.0.1:8447/ (note https; accept the internal test certificate). Sign in with Username tester_admin, Password ‹handed›, button Sign in. Menu Behaviour → Scenarios & chaos; direct link https://127.0.0.1:8447/scenarios.",
         "do": "in the Rail scenarios table find the Edfali row and press its Edit scenario button (clicking the row does nothing). In the drawer Scenario editor, under Rail presets, press Timeout on confirm. Press Close; reload the page.",
         "enter": "nothing.",
-        "see": "toast Preset applied: Timeout on confirm. The drawer shows Overall failure chance: 100%, latency min 40 / max 250 ms, phase weights INITIATE 0 / SUBMIT 100 / VERIFY 0 / WEBHOOK 0 / REFUND 0, failure mode Timeout hang above step TTL weight 100. After reload the Edfali row reads 100%, Faults possible, 40–250 ms; top summary Rails with scripted failures 1. Do not use the Global presets row at the top; it changes every rail.",
+        "see": "toast Preset applied: Timeout on confirm. The drawer shows Overall failure chance: 100%, latency min 40 / max 250 ms, phase weights INITIATE (start request) 0 / SUBMIT (money-moving confirm) 100 / VERIFY (status check) 0 / WEBHOOK (provider callback) 0 / REFUND (money back) 0, failure mode Timeout hang above step TTL weight 100. After reload the Edfali row reads 100%, Faults possible, 40–250 ms; top summary Rails with scripted failures 1. Do not use the Global presets row at the top; it changes every rail.",
         "meaning": "the pretend bank takes the confirm request and never answers within the step timeout — a dead network with no real money.",
         "ifNot": "sign-in fails → use https and accept the certificate. Preset or drawer missing → stale page or older deployment; fallback API with your admin session: POST http://127.0.0.1:8080/api/v1/admin/sandbox/fake-rails/scenarios/preset/edfali/timeout_on_confirm body {}. An Admin Chaos tab showing only Healthy/Flaky/Outage is a known limit; use this portal or the API."
       }
@@ -290,11 +290,17 @@ export const CASE_A_PREP = {
     "heading": "Data Lab (quick) — one click away",
     "actionLine": "Action page: /data-lab/actions/prepare-case-a, titled Prepare timeout-on-confirm Sandbox payment. Banner: Preparation only — Data Lab never performs the behaviour under test.",
     "whatHeading": "What the tester does here:",
+    "willDoHeading": "What Run will do:",
+    "willDo": [
+      "Reset the fixed Sandbox lab merchant workspace and seed a fresh 125.0000 LYD payment link.",
+      "Apply timeout_on_confirm to edfali on the Sandbox plane.",
+      "Return the link key and rail so the shared ready check can prove both facts."
+    ],
     "facts": {
       "where": "UAT Studio → Data Lab → Prepare timeout-on-confirm Sandbox payment (/data-lab/actions/prepare-case-a).",
-      "do": "press Preflight (optional), then Run.",
-      "enter": "nothing. Default amount is fixed at 125.0000 LYD; rail fixed at Edfali; plan fixed at Sandbox.",
-      "see": "a result card listing the fresh sbx_… link key, checkout URL http://127.0.0.1:8083/pay/<key>, amount 125.0000 LYD, rail edfali, plane Sandbox, scenario timeout_on_confirm active (overallFailureChancePercent 100, submit fail weight 100, TIMEOUT_HANG_ABOVE_STEP_TTL 100), workspace 1 wallet, 1 application, 3 payment links, 0 payments, and the exact list:",
+      "do": "press Preflight and wait until all five checks are green (Preflight passed — ready to run.). Then type the exact phrase PREPARE CASE A in Confirmation phrase and press Run.",
+      "enter": "the exact phrase PREPARE CASE A in Confirmation phrase (Preflight is required on the action page before Run enables). Amount is fixed at 125.0000 LYD; rail fixed at Edfali; plan fixed at Sandbox; nothing else is entered.",
+      "see": "before Run, this preparation screen lists the three steps under What Run will do:. After Run succeeds, a result card lists the fresh sbx_… link key, checkout URL http://127.0.0.1:8083/pay/<key>, amount 125.0000 LYD, rail edfali, plane Sandbox, scenario timeout_on_confirm active (overallFailureChancePercent 100, submit fail weight 100, TIMEOUT_HANG_ABOVE_STEP_TTL 100), workspace 1 wallet, 1 application, 3 payment links, 0 payments, and the completed list:",
       "meaning": "replaces the three preparation actions above with one server-side preparation action; it never starts, confirms or approves the payment under test — you still do every behaviour step by hand.",
       "ifNot": "action says Not available or an error → read the exact reason line (it names the missing credential or product endpoint) and use By hand. Report the action id and reason in Notes. Running it again performs a fresh reset+seed and returns a new link key."
     }

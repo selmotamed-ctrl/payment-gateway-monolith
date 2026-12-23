@@ -3,7 +3,7 @@ import type { NotesContent } from "./types.ts";
 // Transcribed verbatim from design/uat-redesign/build/screens/10-reset-help-notes.md.
 export const NOTES_CONTENT: NotesContent = {
   "h1": "Notes and limits",
-  "purpose": "records what the UAT cannot prove or that product seeds cannot be assumed. It is a read-only list; the tester records observations in their own notes outside the app (no “mark done” boxes).",
+  "purpose": "Records what the UAT cannot prove or that product seeds cannot be assumed. It is a read-only list; the tester records observations in their own notes outside the app (no “mark done” boxes).",
   "sections": [
     {
       "title": "Honest product limits",

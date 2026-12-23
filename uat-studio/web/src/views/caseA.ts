@@ -28,12 +28,6 @@ export const CASE_A_COPY_TOKENS = [
   "FK-EDFALI-1797969515561-72c58666",
 ];
 
-const DATA_LAB_RESULT_LINES = [
-  "Reset the fixed Sandbox lab merchant workspace and seeded a fresh 125.0000 LYD payment link.",
-  "Applied timeout_on_confirm to edfali on the Sandbox plane.",
-  "Returned the link key and rail so the shared ready check can prove both facts.",
-];
-
 export function renderCaseAPrep(ctx: ViewContext): HTMLElement {
   const prep = CASE_A_PREP;
   const root = h("article", { class: "screen case-a-prep" });
@@ -136,10 +130,10 @@ export function renderCaseAPrep(ctx: ViewContext): HTMLElement {
   quickBranch.appendChild(h("p", null, "Action page: /data-lab/actions/prepare-case-a, titled Prepare timeout-on-confirm Sandbox payment. Banner: Preparation only — Data Lab never performs the behaviour under test."));
   quickBranch.appendChild(h("h4", null, prep.dataLabCopy.whatHeading));
   quickBranch.appendChild(renderFactsBlock(ctx, prep.dataLabCopy.facts));
-  quickBranch.appendChild(h("p", null, h("strong", null, "Data Lab just did these for you:")));
-  const didList = h("ol");
-  for (const line of DATA_LAB_RESULT_LINES) didList.appendChild(h("li", null, line));
-  quickBranch.appendChild(didList);
+  quickBranch.appendChild(h("p", null, h("strong", null, prep.dataLabCopy.willDoHeading)));
+  const willList = h("ol");
+  for (const line of prep.dataLabCopy.willDo) willList.appendChild(h("li", null, line));
+  quickBranch.appendChild(willList);
   readySection.appendChild(handBranch);
   readySection.appendChild(quickBranch);
 

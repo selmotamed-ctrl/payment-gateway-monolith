@@ -46,7 +46,7 @@ Controls: links only, folds, term panel. No actions.
 ## `/notes` — Notes and limits
 
 H1: `Notes and limits`
-Purpose: records what the UAT cannot prove or that product seeds cannot be assumed. It is a
+Purpose: Records what the UAT cannot prove or that product seeds cannot be assumed. It is a
 read-only list; the tester records observations in their own notes outside the app (no “mark
 done” boxes).
 

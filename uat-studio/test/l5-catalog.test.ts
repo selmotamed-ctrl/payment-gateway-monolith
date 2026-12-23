@@ -238,7 +238,7 @@ describe("L5 catalog slice — WP-09/WP-10", () => {
   });
 
   test("terms, recipes, chrome and predictions metadata are complete", () => {
-    expect(TERMS.length).toBe(184);
+    expect(TERMS.length).toBe(199);
     expect(new Set(TERMS.map((t) => t.term.toLowerCase())).size).toBe(TERMS.length);
     for (const term of TERMS) {
       expect(term.term.length).toBeGreaterThan(0);
@@ -561,8 +561,8 @@ describe("L5 catalog slice — WP-09/WP-10", () => {
       "dev-admin@payment-gateway.local",
       "http://127.0.0.1:8080/aml/cases",
       "/portal/sandbox/overview",
-      "GATEWAY_CLEARING and MERCHANT_WALLET and PLATFORM_INCOME",
-      "TIMEOUT_HANG_ABOVE_STEP_TTL",
+      "GATEWAY_CLEARING_X and prefix_MERCHANT_WALLET",
+      "PREFIX_TIMEOUT_HANG_ABOVE_STEP_TTL",
       "PA-MXVMDH1X-9D1A69552A",
       "timeout_on_confirm",
       "GATEWAY_FEE_EXPENSE/GATEWAY_FEE_ACCRUAL",
@@ -575,6 +575,11 @@ describe("L5 catalog slice — WP-09/WP-10", () => {
     const punctuated = GLOSS_TEXT("A Payment gateway. Another Payment gateway: works.", new Set());
     expect(punctuated.filter((n) => n.type === "term").length).toBe(2);
     expect(punctuated.filter((n) => n.type === "term").every((n) => n.term?.term === "Payment gateway")).toBe(true);
+    // added codes and GL account terms gloss when they stand alone in prose
+    for (const code of ["OTP_PULL", "TIMEOUT_HANG_ABOVE_STEP_TTL", "GATEWAY_CLEARING", "GATEWAY_FEE_EXPENSE", "GATEWAY_FEE_ACCRUAL", "MERCHANT_WALLET", "PLATFORM_INCOME"]) {
+      const codeNodes = GLOSS_TEXT(`The code ${code} applies.`, new Set());
+      expect(codeNodes.some((n) => n.type === "term" && n.term?.term === code), code).toBe(true);
+    }
 
     // wall-card descriptions produce term nodes when glossed (they are sibling <p>, not inside anchors)
     const wallDescNodes = GLOSS_TEXT(HOME_WALL_CARDS.A18.description, new Set());
