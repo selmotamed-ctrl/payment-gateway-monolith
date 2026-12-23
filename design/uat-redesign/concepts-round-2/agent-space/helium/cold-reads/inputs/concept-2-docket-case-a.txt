@@ -1,0 +1,47 @@
+UAT GUIDE: FALSIFICATION DOCKET PREVIEW FIXTURE — NOT LIVE
+Index (16)
+Claim A: Silent Bank
+Claim B: AML Wall
+Preview:
+Unproven
+Pass
+Fail
+Blocked
+
+PAYMENT GATEWAY UAT · CLAIM A: SILENT BANK (KEEPS MERCHANT MONEY SAFE ACROSS 20 BANKS)
+
+A silent bank never causes a double charge.
+UNPROVEN
+
+If a bank stalls during a 25.000 LYD1 Sandbox2 payment, we hold UNKNOWN3, keep the slot hold4, and wait for a status inquiry5.
+
+Manual test · zero auto-actions
+Method: read-only proof6
+← Index (16)
+I. MANUAL TEST PROCEDURE
+You act in real tools; this guide never mutates
+Seed a 25.000 LYD link in Data Lab7 (:5299).
+Set edfali (bank rail) to timeout_on_confirm in Fake Rails8 (:8447).
+Pay in Sandbox Checkout (:8083) with OTP 408408; copy idempotency key (DevTools).
+Verify operator case9 open, link locked, zero charge.
+Approve late in Fake Rails; click Inquire in Admin Cases (:8080).
+Replay confirm with same idempotency10 key (Fold 2); reset edfali healthy.
+Data Lab (:5299) ↗
+Fake Rails (:8447) ↗
+Sandbox Checkout (:8083) ↗
+Admin Cases (:8080) ↗
+Admin Ledger (:8080) ↗
+Before testing: during silence, is it safe to open a new link and pay again?
+Yes
+No
+II. READ-ONLY EXHIBITS (WHERE TO CHECK)
+Preview: UNPROVEN
+EX.	CHECK	WHERE & EXPECTED	OBSERVED
+E-1	During timeout	Admin attempt/ledger: UNKNOWN, locked, 0.000 LYD	Waiting
+E-2	During timeout	Admin Cases: 1 priority-1 ATTEMPT_UNKNOWN	Waiting
+E-3	After Inquire	Admin Ledger: 24.000 merchant + 1.000 fee = 25.000 LYD	Waiting
+E-4	After replay	Confirm API (Fold 2): SUCCEEDED; 1 charge in Ledger	Waiting
+If blocked or failed: Stop retrying payments; reset edfali healthy if aborting. Check Fake Rails /ready ↗ returns JSON status (not HTML), Admin Cases lists your attempt, and Data Lab shows the seeded link.
+Next Case: Claim B (AML Wall) →
+§I Fold 1: How It Works
+§II Fold 2: Rust Proof

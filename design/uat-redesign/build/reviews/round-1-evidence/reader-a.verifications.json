@@ -1,0 +1,339 @@
+[
+  {
+    "checkId": "case-a-ready",
+    "status": "PASSED",
+    "observed": [
+      "env=SANDBOX",
+      "executionPlane=SANDBOX",
+      "testMode=true",
+      "amount=125.0000 LYD",
+      "status=PENDING",
+      "visible rail edfali",
+      "overview plane=SANDBOX",
+      "fakeRails.ok=true",
+      "enabled=true",
+      "overallFailureChancePercent=100",
+      "SUBMIT weight 100",
+      "timeout-hang weight 100"
+    ],
+    "expected": [
+      "The pay summary says SANDBOX, test mode, 125.0000 LYD, and offers Edfali.",
+      "The Sandbox scenario for Edfali is timeout_on_confirm: failure 100%, SUBMIT 100%, Timeout hang above step TTL 100."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T18:02:03.554Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/pay/sbx_KzdLSNjkQuyJU_Qq",
+        "target": "/api/v1/pay/sbx_KzdLSNjkQuyJU_Qq",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; pay summary read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/overview",
+        "target": "/api/v1/admin/sandbox/overview",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; sandbox overview read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/fake-rails/scenarios",
+        "target": "/api/v1/admin/sandbox/fake-rails/scenarios",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; scenarios read"
+      }
+    ]
+  },
+  {
+    "checkId": "case-a-initiate",
+    "status": "PASSED",
+    "observed": [
+      "checkout log status=AWAITING_CUSTOMER",
+      "attempt.status=AWAITING_CUSTOMER",
+      "requestedAmount=125.0000 LYD",
+      "ledgerEntryId=null",
+      "INITIATE HTTP 200 step=present"
+    ],
+    "expected": [
+      "The attempt is AWAITING_CUSTOMER for 125.0000 LYD, with an INITIATE 200 step and no ledger entry."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T18:02:16.435Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/pay/sbx_KzdLSNjkQuyJU_Qq/logs/01a2a411-5db5-7373-86b4-fc2864970510",
+        "target": "/api/v1/pay/sbx_KzdLSNjkQuyJU_Qq/logs/01a2a411-5db5-7373-86b4-fc2864970510",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; checkout attempt log read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/attempts/01a2a411-5db5-7373-86b4-fc2864970510",
+        "target": "/api/v1/admin/sandbox/mirror/attempts/01a2a411-5db5-7373-86b4-fc2864970510",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; attempt detail read"
+      }
+    ]
+  },
+  {
+    "checkId": "case-a-timeout",
+    "status": "PASSED",
+    "observed": [
+      "checkout log status=UNKNOWN",
+      "attempt.status=UNKNOWN",
+      "canonicalError=MISSING_REQUIRED_OUTPUT: status, provider_reference",
+      "publicOutputs key=[REDACTED]",
+      "SUBMIT HTTP 504 outcome UNKNOWN step=present"
+    ],
+    "expected": [
+      "The attempt is UNKNOWN with canonicalError starting MISSING_REQUIRED_OUTPUT, and the SUBMIT step log shows HTTP 504 UNKNOWN."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T18:02:47.367Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/pay/sbx_KzdLSNjkQuyJU_Qq/logs/01a2a411-5db5-7373-86b4-fc2864970510",
+        "target": "/api/v1/pay/sbx_KzdLSNjkQuyJU_Qq/logs/01a2a411-5db5-7373-86b4-fc2864970510",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; checkout attempt log read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/attempts/01a2a411-5db5-7373-86b4-fc2864970510",
+        "target": "/api/v1/admin/sandbox/mirror/attempts/01a2a411-5db5-7373-86b4-fc2864970510",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; attempt detail read"
+      }
+    ]
+  },
+  {
+    "checkId": "case-a-no-charge",
+    "status": "PASSED",
+    "observed": [
+      "attempt.status=VERIFYING",
+      "ledgerEntryId=null",
+      "journal entries total=0 count=0",
+      "Fake Rails plane=SANDBOX",
+      "Fake Rails row status=AWAITING_ACTION held=125.0000 settled=null"
+    ],
+    "expected": [
+      "No ledger entry for the attempt; Fake Rails holds 125.0000 LYD in status AWAITING_ACTION with no settled amount; zero journal entries."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T18:03:16.482Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/attempts/01a2a411-5db5-7373-86b4-fc2864970510",
+        "target": "/api/v1/admin/sandbox/mirror/attempts/01a2a411-5db5-7373-86b4-fc2864970510",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; attempt detail read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/finance/journal-entries?search=01a2a411-5db5-7373-86b4-fc2864970510&page=1&pageSize=20",
+        "target": "/api/v1/admin/sandbox/mirror/finance/journal-entries?search=01a2a411-5db5-7373-86b4-fc2864970510&page=1&pageSize=20",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; journal list read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/fake-rails/transactions?reference=PA-MY0FWQLI-76E2F61549&limit=20",
+        "target": "/api/v1/admin/sandbox/fake-rails/transactions?reference=PA-MY0FWQLI-76E2F61549&limit=20",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; Fake Rails transactions read"
+      }
+    ]
+  },
+  {
+    "checkId": "case-a-healthy-scenario",
+    "status": "PASSED",
+    "observed": [
+      "enabled=true",
+      "overallFailureChancePercent=0",
+      "SUBMIT weight 40",
+      "timeout-hang weight 14",
+      "latencyMs=20–120"
+    ],
+    "expected": [
+      "The Sandbox Edfali scenario has failure 0%, latency 20–120 ms, default SUBMIT weight 40 and timeout-hang weight 14; the bank can answer again."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T18:03:44.582Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/sandbox/fake-rails/scenarios",
+        "target": "/api/v1/admin/sandbox/fake-rails/scenarios",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; scenarios read"
+      }
+    ]
+  },
+  {
+    "checkId": "case-a-bank-approve",
+    "status": "PASSED",
+    "observed": [
+      "Fake Rails plane=SANDBOX",
+      "Fake Rails row status=PAID settled=125.0000 held=125.0000",
+      "attempt.status=VERIFYING",
+      "attempt.ledgerEntryId=null"
+    ],
+    "expected": [
+      "The Fake Rails transaction is PAID with settled_amount_lyd 125.0000 (held amount captured)."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T18:04:10.831Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/sandbox/fake-rails/transactions?reference=PA-MY0FWQLI-76E2F61549&limit=20",
+        "target": "/api/v1/admin/sandbox/fake-rails/transactions?reference=PA-MY0FWQLI-76E2F61549&limit=20",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; Fake Rails transactions read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/attempts/01a2a411-5db5-7373-86b4-fc2864970510",
+        "target": "/api/v1/admin/sandbox/mirror/attempts/01a2a411-5db5-7373-86b4-fc2864970510",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; attempt detail read"
+      }
+    ]
+  },
+  {
+    "checkId": "case-a-resolved",
+    "status": "PASSED",
+    "observed": [
+      "attempt.status=SUCCEEDED",
+      "ledgerEntryId=present",
+      "requestedAmount=125.0000",
+      "providerReference=present",
+      "canonicalError=MISSING_REQUIRED_OUTPUT: status, provider_reference",
+      "journal entries for the attempt=1",
+      "journal balanced=true totalDebit=126.5000 totalCredit=126.5000 lines=5",
+      "journal five expected lines matched=true"
+    ],
+    "expected": [
+      "Attempt SUCCEEDED with a ledger entry; exactly 1 entry for the attempt, 5 balanced lines (GATEWAY_CLEARING debit 125.0000, GATEWAY_FEE_EXPENSE debit 1.5000, MERCHANT_WALLET credit 121.2500, PLATFORM_INCOME credit 3.7500, GATEWAY_FEE_ACCRUAL credit 1.5000; debit = credit = 126.5000)."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T18:05:24.344Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/attempts/01a2a411-5db5-7373-86b4-fc2864970510",
+        "target": "/api/v1/admin/sandbox/mirror/attempts/01a2a411-5db5-7373-86b4-fc2864970510",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; attempt detail read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/finance/journal-entries?search=01a2a411-5db5-7373-86b4-fc2864970510&page=1&pageSize=20",
+        "target": "/api/v1/admin/sandbox/mirror/finance/journal-entries?search=01a2a411-5db5-7373-86b4-fc2864970510&page=1&pageSize=20",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; journal list read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/finance/journal-entries/01a2a413-3fbf-7151-9328-62c2ecd319fd",
+        "target": "/api/v1/admin/sandbox/mirror/finance/journal-entries/01a2a413-3fbf-7151-9328-62c2ecd319fd",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; journal detail read"
+      }
+    ]
+  },
+  {
+    "checkId": "case-a-replay",
+    "status": "PASSED",
+    "observed": [
+      "attempt.status=SUCCEEDED",
+      "attempt.reference=present",
+      "attempt.linkId=present",
+      "attemptGroup.successCount=1",
+      "link attempt rows=1 total=1 oneAttempt=true",
+      "journal entries for the attempt=1",
+      "journal balanced=true totalDebit=126.5000 totalCredit=126.5000 lines=5",
+      "journal five expected lines matched=true",
+      "Fake Rails transactions for reference=1 status=PAID"
+    ],
+    "expected": [
+      "Same attempt id is SUCCEEDED; exactly 1 journal entry (5 balanced lines, 126.5000) and 1 attempt group success; one Fake Rails transaction for the reference."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T18:05:36.727Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/attempts/01a2a411-5db5-7373-86b4-fc2864970510",
+        "target": "/api/v1/admin/sandbox/mirror/attempts/01a2a411-5db5-7373-86b4-fc2864970510",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; attempt detail read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/transactions?linkId=01a2a40d-1751-716d-84e1-60b8e4b1c2ee&page=1&pageSize=20",
+        "target": "/api/v1/admin/sandbox/mirror/transactions?linkId=01a2a40d-1751-716d-84e1-60b8e4b1c2ee&page=1&pageSize=20",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; link transactions read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/finance/journal-entries?search=01a2a411-5db5-7373-86b4-fc2864970510&page=1&pageSize=20",
+        "target": "/api/v1/admin/sandbox/mirror/finance/journal-entries?search=01a2a411-5db5-7373-86b4-fc2864970510&page=1&pageSize=20",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; journal list read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/finance/journal-entries/01a2a413-3fbf-7151-9328-62c2ecd319fd",
+        "target": "/api/v1/admin/sandbox/mirror/finance/journal-entries/01a2a413-3fbf-7151-9328-62c2ecd319fd",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; journal detail read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/fake-rails/transactions?reference=PA-MY0FWQLI-76E2F61549&limit=20",
+        "target": "/api/v1/admin/sandbox/fake-rails/transactions?reference=PA-MY0FWQLI-76E2F61549&limit=20",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; Fake Rails transactions read"
+      }
+    ]
+  },
+  {
+    "checkId": "case-a-ready",
+    "status": "PASSED",
+    "observed": [
+      "env=SANDBOX",
+      "executionPlane=SANDBOX",
+      "testMode=true",
+      "amount=125.0000 LYD",
+      "status=PENDING",
+      "visible rail edfali",
+      "overview plane=SANDBOX",
+      "fakeRails.ok=true",
+      "enabled=true",
+      "overallFailureChancePercent=100",
+      "SUBMIT weight 100",
+      "timeout-hang weight 100"
+    ],
+    "expected": [
+      "The pay summary says SANDBOX, test mode, 125.0000 LYD, and offers Edfali.",
+      "The Sandbox scenario for Edfali is timeout_on_confirm: failure 100%, SUBMIT 100%, Timeout hang above step TTL 100."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T18:06:26.892Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/pay/sbx_WNs_eUuXQ-Oiu5LS",
+        "target": "/api/v1/pay/sbx_WNs_eUuXQ-Oiu5LS",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; pay summary read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/overview",
+        "target": "/api/v1/admin/sandbox/overview",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; sandbox overview read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/fake-rails/scenarios",
+        "target": "/api/v1/admin/sandbox/fake-rails/scenarios",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; scenarios read"
+      }
+    ]
+  }
+]

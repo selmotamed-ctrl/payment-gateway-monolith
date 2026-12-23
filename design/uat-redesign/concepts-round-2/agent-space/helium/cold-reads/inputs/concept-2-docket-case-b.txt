@@ -1,0 +1,45 @@
+UAT GUIDE: FALSIFICATION DOCKET PREVIEW FIXTURE — NOT LIVE
+Index (16)
+Claim A: Silent Bank
+Claim B: AML Wall
+Preview:
+Unproven
+Pass
+Fail
+Blocked
+
+PAYMENT GATEWAY UAT · CLAIM B · ANTI-MONEY LAUNDERING (AML) & OUTBOUND MAIL
+
+Unapproved staff cannot view or leak AML reviews.
+UNPROVEN
+
+The confidential AML zone1 denies unauthorized roles neutrally, while the anti-tipping-off guard2 blocks AML hints inside outbound messages.
+
+Manual test · zero auto-actions
+Method: read-only proof3
+← Index (16)
+I. MANUAL TEST PROCEDURE
+You act in real tools; this guide never mutates
+Sign into Admin (:8080) as FINANCE without aml:read authority.
+Open Admin AML Cases and record the HTTP refusal.
+Draft a merchant email template containing an AML variable.
+Try linking a merchant alert to an AML operator case.
+Confirm zero hints appear in replies or mail sink (:1080).
+Read the same case as COMPLIANCE or MLRO.
+Admin AML Cases (:8080) ↗
+Email Templates (:8080) ↗
+Mail Sink (:1080) ↗
+Before testing: if FINANCE lacks aml:read, should the reply say why the record is flagged?
+Yes
+No
+II. READ-ONLY EXHIBITS (WHERE TO CHECK)
+Preview: UNPROVEN
+EX.	CHECK	WHERE & EXPECTED	OBSERVED
+E-1	FINANCE read	API reply: 403 AML_CONFIDENTIAL_ROLE_REQUIRED	Waiting
+E-2	AML variable	Template save: TIPPING_OFF_TEMPLATE_REJECTED	Waiting
+E-3	Case email	Mail sink (:1080): blocked (no AML alert)	Waiting
+E-4	MLRO control	Admin AML Cases: 200 OK for MLRO	Waiting
+If blocked or failed: Treat any 200 leak or sent mail as a security defect. Check grants in Admin Roles and pause outbound dispatch.
+Return to Index (16)
+§I Fold 1: How It Works
+§II Fold 2: Rust Proof

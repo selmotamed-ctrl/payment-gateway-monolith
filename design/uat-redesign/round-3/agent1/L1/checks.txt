@@ -1,0 +1,163 @@
+L1 Phase 2 prototype checks — real command output
+=================================================
+Date: 2026-12-22/23 (local test host)
+Browser: Chromium 156.0.8078.4 (Playwright 1.64.1 headless; executable /home/salem/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome)
+Page: design/uat-redesign/round-3/agent1/L1/index.html (self-contained file, file:// URL, no external script/style)
+Harness: node /tmp/opencode/verify-l1-final.mjs (headless Playwright; file:///…/L1/index.html)
+
+1. NO PAGE ERRORS / DIRECT ADDRESSES / OFFLINE
+------------------------------------------------
+pageErrors: []
+consoleErrors: []
+consoleWarnings: []
+offline context (context offline=true) #case-a: {"visible": ["page-case-a"], "h1": "Case A \u00b7 Days 1\u20134: the 125.0000 LYD payment that went quiet", "pageErrors": 0}
+
+Direct load of each required address (new page per address):
+  #home: visible=['page-home'] pageErrors=0 consoleErrors=0 requests=['file:///home/salem/payment-gateway-monolith/design/uat-redesign/round-3/agent1/L1/index.html'] h1='One shop, one week'
+  #case-a: visible=['page-case-a'] pageErrors=0 consoleErrors=0 requests=['file:///home/salem/payment-gateway-monolith/design/uat-redesign/round-3/agent1/L1/index.html'] h1='Case A · Days 1–4: the 125.0000 LYD payment that went quiet'
+  #case-b: visible=['page-case-b'] pageErrors=0 consoleErrors=0 requests=['file:///home/salem/payment-gateway-monolith/design/uat-redesign/round-3/agent1/L1/index.html'] h1='Case B · Day 5: the sealed envelope'
+  #states: visible=['page-states'] pageErrors=0 consoleErrors=0 requests=['file:///home/salem/payment-gateway-monolith/design/uat-redesign/round-3/agent1/L1/index.html'] h1='Failure & blocked wording'
+
+Home -> Case A -> Next case -> Case B:
+  Home internal links to #case-a/*: 19; room links: 18; promises: 6
+  Case A links to #case-b: ["Next case \u2192 Day 5 \u00b7 Case B: the sealed envelope"]
+  After following the target #case-b, visible page id: page-case-b
+
+2. ALL INTERNAL LINKS RESOLVE / ROUTES / NO SIDEWAYS SCROLL
+------------------------------------------------------------
+Routes defined and checked: 22 (home, case-a, case-b, states, room-a01..room-a18)
+Route checks (22 routes x 2 widths = 44): 44; route mismatches: []; overflow failures: []
+Internal hash links: {"anchorCount": 232, "uniqueHashLinks": 68, "externalOccurrences": 93, "externalUnique": 46, "externalUnexpected": []}
+Broken internal links: []
+External test-server links: only origins on 127.0.0.1 expected ports; unexpected: []
+External link check (curl -sk -o /dev/null -w "%{http_code}" for every unique href; 8448 is basic-auth protected, 401 expected without credentials):
+  200 http://127.0.0.1:1080/
+  200 http://127.0.0.1:4101/health
+  200 http://127.0.0.1:4102/health
+  200 http://127.0.0.1:4103/health
+  200 http://127.0.0.1:4104/health
+  200 http://127.0.0.1:4104/rails/edfali
+  200 http://127.0.0.1:5299/
+  200 http://127.0.0.1:8080/
+  200 http://127.0.0.1:8080/adjustments
+  200 http://127.0.0.1:8080/aml/cases
+  200 http://127.0.0.1:8080/aml/reporting-studio
+  200 http://127.0.0.1:8080/aml/reports
+  200 http://127.0.0.1:8080/approvals
+  200 http://127.0.0.1:8080/cashouts
+  200 http://127.0.0.1:8080/disputes
+  200 http://127.0.0.1:8080/finance/invariant
+  200 http://127.0.0.1:8080/finance/journal-entries
+  200 http://127.0.0.1:8080/gateways
+  200 http://127.0.0.1:8080/guide
+  200 http://127.0.0.1:8080/operator-cases
+  200 http://127.0.0.1:8080/reconciliation
+  200 http://127.0.0.1:8080/sandbox/fake-rails
+  200 http://127.0.0.1:8080/sandbox/merchants
+  200 http://127.0.0.1:8080/sandbox/mirror/finance/journal-entries
+  200 http://127.0.0.1:8080/sandbox/mirror/transactions
+  200 http://127.0.0.1:8080/sandbox/overview
+  200 http://127.0.0.1:8080/settings/platform
+  200 http://127.0.0.1:8080/system/backups
+  200 http://127.0.0.1:8080/system/jobs-outbox
+  200 http://127.0.0.1:8080/system/object-storage
+  200 http://127.0.0.1:8080/transactions
+  200 http://127.0.0.1:8080/users
+  200 http://127.0.0.1:8082/
+  200 http://127.0.0.1:8082/forgot-password
+  200 http://127.0.0.1:8082/login
+  200 http://127.0.0.1:8082/portal/onboarding
+  200 http://127.0.0.1:8082/portal/payments
+  200 http://127.0.0.1:8082/portal/sandbox/links
+  200 http://127.0.0.1:8082/portal/sandbox/overview
+  200 http://127.0.0.1:8083/
+  401 http://127.0.0.1:8448/
+  200 https://127.0.0.1:8447/
+  200 https://127.0.0.1:8447/dashboard
+  200 https://127.0.0.1:8447/health
+  200 https://127.0.0.1:8447/scenarios
+  200 https://127.0.0.1:8447/transactions
+
+3. SCREENSHOTS UNDER shots/ (real Playwright screenshots, not mockups)
+-----------------------------------------------------------------------
+  shots/case-a-1440.png: PNG image data, 1440 x 900, 8-bit/color RGB, non-interlaced
+  shots/case-a-390.png:  PNG image data, 390 x 844, 8-bit/color RGB, non-interlaced
+  shots/case-b-1440.png: PNG image data, 1440 x 900, 8-bit/color RGB, non-interlaced
+  shots/case-b-390.png:  PNG image data, 390 x 844, 8-bit/color RGB, non-interlaced
+  shots/home-1440.png:   PNG image data, 1440 x 900, 8-bit/color RGB, non-interlaced
+  shots/home-390.png:    PNG image data, 390 x 844, 8-bit/color RGB, non-interlaced
+  shots/states-1440.png: PNG image data, 1440 x 900, 8-bit/color RGB, non-interlaced
+  shots/states-390.png:  PNG image data, 390 x 844, 8-bit/color RGB, non-interlaced
+  screenshots: file:///home/salem/payment-gateway-monolith/design/uat-redesign/round-3/agent1/L1/index.html at 1440x900 and 390x844 for #home, #case-a, #case-b, #states (viewport top screen; see README for limits)
+
+4. EVERY BUTTON / FORM / NETWORK CALL / EVENT HANDLER — 4.5 BAN CHECK
+--------------------------------------------------------------------
+Counts (after term decoration in the running DOM): {"buttons": 329, "termChips": 314, "uniqueTermLabels": 220, "nonTermButtons": 15, "forms": 0, "inputs": 0, "checkboxes": 0, "details": 47, "tabButtons": 6, "copyButtons": 8, "termClose": 1}
+All buttons fall into exactly four groups (329 total):
+  - term-definition chips: 314 instances / 220 unique labels — click, hover or keyboard focus only opens the dictionary panel in #term-panel; no other action
+  - view switch tabs: 6 buttons (By hand / Data Lab on Case A, Case B, A13) — only toggles which tab-panel is visible; by-hand is default
+  - copy-only buttons: 8 — call clipboard writeText(data-copy) and show 'Copied.'/failure text; copy literal values only (no secrets/passwords/tokens)
+  - definition panel close: 1 button — hides the definition panel
+  All 15 non-term buttons (class / label / data / id):
+    (no class) | 'By hand (open first)' | data-tab=byhand data-copy-attached=False id=case-a-tab-byhand
+    (no class) | 'Data Lab (quick)' | data-tab=datalab data-copy-attached=False id=case-a-tab-datalab
+    copy-btn | 'Copy merchant name' | data-tab=None data-copy-attached=True id=None
+    copy-btn | 'Copy walked reference' | data-tab=None data-copy-attached=True id=None
+    copy-btn | 'Copy walked attempt ID' | data-tab=None data-copy-attached=True id=None
+    copy-btn | 'Copy walked confirm body' | data-tab=None data-copy-attached=True id=None
+    copy-btn | 'Copy walked Fake Rails transaction ID' | data-tab=None data-copy-attached=True id=None
+    (no class) | 'By hand (open first)' | data-tab=byhand data-copy-attached=False id=case-b-tab-byhand
+    (no class) | 'Data Lab (quick)' | data-tab=datalab data-copy-attached=False id=case-b-tab-datalab
+    copy-btn | 'Copy case row ID' | data-tab=None data-copy-attached=True id=None
+    copy-btn | 'Copy walked payment reference' | data-tab=None data-copy-attached=True id=None
+    (no class) | 'By hand (open first)' | data-tab=byhand data-copy-attached=False id=a13-tab-byhand
+    (no class) | 'Data Lab (quick)' | data-tab=datalab data-copy-attached=False id=a13-tab-datalab
+    copy-btn | 'Copy exact delta error' | data-tab=None data-copy-attached=True id=None
+    term-close | 'Close' | data-tab=None data-copy-attached=False id=term-close
+  Term-chip unique labels (every chip shows only its term definition; labels are data, not actions):
+    125.0000 LYD, ACL, AML, AML case, AML cases, AML_HOLD, AML_VOID, API tokens, AUTHORIZING, AWAITING_CUSTOMER, Academy, Admin portal, BLOCKED, CAMT.053, CANCELLED, CBL, COMPLIANCE role, CREATED, CRL, CSRF, CSRF token, CSV, Cash-outs, Checkout portal, Commission, Companion app, Confidential AML data, DISPUTED, DOCX, Data Lab, Disputes / chargebacks, EXPIRED, Ed25519, Evolution (v2), FAILED, FINALIZING, Fake Rails, Fake Rails portal, GL account, GL accounts, Guide, HS256, INITIATING, JWKS, KMS, KYB, KYB document, Live plane, MFA, MLRO, MT940, Maildev, Maildev / mail sink, Merchant portal, OPEN_BREAKER, OPERATOR_RESOLVED_FAILED, OPERATOR_RESOLVED_SUCCEEDED, OTP, OpenAPI, Operator cases, P1, P2, P3, PARTIALLY_REFUNDED, PGBKv2, PGBKv3, PII, PKI, POS screens, POS terminals, Paged.js, Provider policy, QA gate / verification, RBAC, REFUNDED, Reconciliation, Refunds, Regulatory reports, SERVER_PDF 501, SLA, SMTP, SSE, SUCCEEDED, SUSPENSE_SETTLEMENT, Sandbox Live Mirror, Sandbox plane, Screening, Sessions, Settlement, Standard Webhooks, TTL, UAT Studio, UNKNOWN, VERIFYING, WAL, XLSX, XML, action block, adjustments, admin edge, antivirus scan, append-only, application, approval, attempt group, attempt reference, audit anchor, audit log, authority, authority *, background workers, backup, beneficial owners, buyer, canonical error, case types, catalog, chaos presets, checker, checklist, checklists, checkout edge, checkpoint, chrome, circuit breaker, collection modes, confidential AML data, config definitions, core service, daily ceiling, deploy engine (pgctl), deployment state backup, dispute / chargeback, double-entry ledger, egress, emulated provider, escrow, failure modes, feature flags, fee bearer, filing adapters, firewall plan, flow, flow phase, flow phases, fold, four-eyes, gateway, guard pipeline, health state, hold substatus, idempotency key, invariant check, join request, journal entry, journal lines, key-encryption key (KEK), late-success handling, legal hold, link key, link slot, mTLS, maker, manifest, merchant, merchant edge, merchant posture, namespaces, notification templates, notifications, object storage (vault), operator case, payment attempt, payment gateway, payment link, pg-native, pgos1, pgos2, pinned public egress, plane ACL, plane fence, point-in-time restore, policy, provider, provider families, provider family, provider reference, provisional schemas, quarantine, rail, reconciliation, report engine SDK, report spec, report transcript, restore drill, route, sandbox inspector, sandbox:read, sandbox:write, scratch database, screening, session audience, shards, statement runs, statement sources, step log, storage object, substatus, summarize_wal, surcharge, test server, testing server, tipping-off guard, velocity limits, wal-fetch, wallet, whitelisted, wire log, wire logs, worker controls
+
+Folds / interactive HTML (not buttons): 47 <details class="fold"> with 47 native <summary>; opening/closing was verified in browser (see interaction below).
+Forms and data-entry controls (static file and running DOM): forms=0, inputs/selects/textareas=0, checkboxes=0. No mark-as-done controls exist.
+
+Network calls:
+  Browser requests captured over the whole run (all routes + interactions): ["file:///home/salem/payment-gateway-monolith/design/uat-redesign/round-3/agent1/L1/index.html"]
+  Requests during term/tab/fold/copy interactions: []
+  Static call scan (fetch(/XMLHttpRequest(/WebSocket(/sendBeacon(/EventSource(): []
+  Static storage scan (localStorage/sessionStorage/indexedDB): []
+  External <script src>: 0; external <link href>: 0; inline on* attributes: []
+
+Event handlers (extracted from the inline script by addEventListener): ["click", "mouseover", "mouseout", "focusin", "focusout", "keydown", "hashchange"]
+  click         → branches only: .term-chip (open/toggle definition), #term-close (hide definition), .switch button[data-tab] (switch visible tab panel), .copy-btn (clipboard copy); nothing else
+  mouseover/mouseout/focusin/focusout → preview/hide the term definition panel when a term chip is hovered/focused and not pinned
+  keydown       → Escape closes the definition panel only
+  hashchange    → show the internal page section named by location.hash and scroll to its anchor; no network, no storage
+  (native <details>/<summary> toggles its own fold; anchor links only navigate within file or to the real test-server apps)
+
+Browser-verified interactions:
+  term chip click: {"panelHidden": false, "title": "merchant", "short": "Short meaning: business that receives the buyer's money", "full": "A merchant account with a wallet, application, users and onboarding/KYB status.", "ref": "Rust reference: backend-rs/db/schema-snapshot.sql (merchants); backend-rs/crates/pg-types/src/generated/enums.rs (MerchantStatus)", "expanded": "merchant"}
+  Escape hides panel: true
+  hover opens panel: {"hidden": false, "title": "buyer"}; mouse-out hides: true
+  Case A tabs initial: {"byhandHidden": false, "datalabHidden": true, "selected": "true"}
+  Case A tabs after Data Lab: {"byhandHidden": true, "datalabHidden": false, "selected": "true"}
+  Case A tabs after By hand: {"byhandHidden": false, "datalabHidden": true}
+  Case B tabs after Data Lab: {"byhandHidden": true, "datalabHidden": false}
+  A13 tabs after Data Lab: {"byhandHidden": true, "datalabHidden": false, "tag": "No Data Lab action for this room \u2014 by-hand only"}
+  fold open/close: before=False after click=True
+  copy button: {"status": "Copied.", "clipboardExactMatch": true, "expectedPreview": "delta backup needs summarize_wal = on on the postgres_core\u2026", "readbackPreview": "delta backup needs summarize_wal = on on the postgres_core\u2026"}
+  banned-action label scan over non-term buttons (seed/create/pay/approve/replay/reset/sign in/run/mark done/submit/delete/execute): []
+
+4.5 verdict: no control seeds, creates, pays, approves, replays, resets, changes a fake bank, signs in or runs a script; no mark-as-done boxes; no pretend results. Allowed controls only: navigation links, folds, definition chips, view switches, copy buttons (copy only), described read-only checks.
+
+5. READABILITY / FOCUS / FIXED CHECKS
+-------------------------------------
+First screenful check (above-the-fold where-bar and an a.btn/a.next-link visible; 7 routes x 2 widths = 14): failures=[]
+Keyboard focus (Tab from fresh #home): {"tag": "A", "cls": "brand", "text": "One shop, one week", "outlineStyle": "solid", "outlineWidth": "3px", "outlineColor": "rgb(11, 87, 208)"}
+Contrast ratios (WCAG): {"body": "16.31", "link": "16.31", "muted": "7.02"} (body text/background, nav link/background, muted kicker/background)
+C-61 occurrences in tester-facing file: 0
+Term keys used in HTML: 206; defined in TERMS: 206; missing: []
+JS syntax check: PASS (node new Function(script) exit 0)
+File: 327182 bytes; sha256 a5b8565f533daf876d5297a542b8abdd9f17505a7c8cf3a063dca025c305107e
+
+Limits / not verified (see README.md): this prototype does not run real server checks or Data Lab; those are described as Phase 4 work; screenshots are viewport top screens only; Arabic is not included; some room-page UI labels and the primary Sandbox seed entry path need live do-it verification.
+Result: PASS for Phase 2 prototype checks (0 page errors, 0 broken internal links, 0 overflow at both widths, 0 banned controls, 0 network calls).

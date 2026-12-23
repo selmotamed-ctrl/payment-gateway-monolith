@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Atlas prototype — Recover a silent bank payment</title>
+<style>
+  :root{--ink:#172033;--muted:#5b667a;--line:#d8deea;--bg:#f4f6fb;--panel:#fff;--blue:#1b5cff;--ok:#087443;--okbg:#e9f8ef;--warn:#8a4b00;--warnbg:#fff4df;--fail:#a01818;--failbg:#fdecec;--fold:#fafbfe}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+  button{font:inherit;cursor:pointer}
+  .shell{max-width:1060px;margin:0 auto;padding:24px 20px 48px}
+  .top{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:16px}
+  .brand{font-weight:800;letter-spacing:-.01em}
+  .route{color:var(--muted);font-size:14px}
+  .map{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:18px}
+  .map-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px;font-size:13px;color:var(--muted)}
+  .map-line{display:flex;align-items:center;gap:4px;overflow-x:auto;padding:6px 0}
+  .node{display:flex;align-items:center;gap:7px;white-space:nowrap;padding:7px 10px;border:1px solid var(--line);border-radius:999px;font-size:12.5px;background:#fff;color:var(--muted)}
+  .node.done{border-color:#9dd4b4;background:var(--okbg);color:var(--ok)}
+  .node.now{border-color:var(--blue);color:var(--ink);box-shadow:0 0 0 2px #dfe8ff}
+  .wire{width:18px;height:2px;background:var(--line);flex:none;position:relative}
+  .wire.live{background:var(--blue)}
+  .dot{width:7px;height:7px;border-radius:50%;background:currentColor;opacity:.35}
+  .node.now .dot,.node.done .dot{opacity:1}
+  .layout{display:grid;grid-template-columns:210px minmax(0,760px);gap:28px;align-items:start}
+  .rail{position:sticky;top:16px;font-size:14px}
+  .rail h2{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 10px}
+  .rail ol{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+  .rail li{display:flex;gap:10px;padding:8px 10px;border-radius:9px;color:var(--muted)}
+  .rail li.cur{background:#e7eeff;color:var(--ink);font-weight:650}
+  .rail li.done{color:var(--ok)}
+  .num{font-variant-numeric:tabular-nums;font-weight:700;width:18px;flex:none}
+  .rail .reset{margin-top:18px;font-size:12.5px;color:var(--muted)}
+  .rail .reset button{background:none;border:0;color:var(--blue);padding:0;text-decoration:underline}
+  main{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:30px 34px}
+  .eyebrow{font-size:13px;color:var(--blue);font-weight:750;letter-spacing:.02em;margin-bottom:8px}
+  h1{font-size:30px;line-height:1.18;letter-spacing:-.025em;margin:0 0 12px}
+  .lead{font-size:17px;color:#344057;max-width:64ch;margin:0 0 22px}
+  .block{padding:18px 0;border-top:1px solid var(--line)}
+  .block h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 8px}
+  .block p{margin:0;max-width:68ch}
+  .block ul{margin:0;padding-left:20px;max-width:68ch}
+  .do{border-top-color:#b9c9ff}
+  .action-row{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+  .btn{border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:9px;padding:10px 14px;font-weight:650}
+  .btn:hover{border-color:#aab5ca}
+  .btn.primary{background:var(--blue);border-color:var(--blue);color:#fff}
+  .btn.primary:hover{background:#144ad6}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .verdict{border-radius:10px;padding:13px 15px;margin-top:12px;font-weight:600}
+  .verdict.idle{background:#f2f4f8;color:var(--muted)}
+  .verdict.pass{background:var(--okbg);color:var(--ok)}
+  .verdict.fail{background:var(--failbg);color:var(--fail)}
+  .verdict small{display:block;font-weight:450;color:inherit;opacity:.9;margin-top:3px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  .kv{font-size:14px;color:var(--muted)}
+  .kv strong{display:block;font-size:15px;color:var(--ink);margin-top:2px;font-variant-numeric:tabular-nums}
+  details.eng{border:1px solid var(--line);border-radius:10px;margin-top:10px;background:var(--fold)}
+  details.eng summary{padding:11px 14px;cursor:pointer;font-weight:650;font-size:14px}
+  details.eng .fold{padding:0 14px 14px;display:grid;gap:12px}
+  .fold h3{margin:0 0 4px;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+  code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px}
+  pre{margin:0;background:#101727;color:#dbe7ff;border-radius:8px;padding:12px;overflow:auto;white-space:pre-wrap}
+  .muted{color:var(--muted)}
+  .next{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:26px;padding-top:18px;border-top:1px solid var(--line)}
+  .next .secondary{background:none;border:0;color:var(--muted);padding:6px 0}
+  .ifnot{margin-top:10px;font-size:14px;color:var(--muted)}
+  .note{font-size:13px;color:var(--muted);margin-top:8px}
+  @media(max-width:820px){.layout{grid-template-columns:1fr}.rail{position:static}.rail ol{display:flex;flex-wrap:wrap}.rail li{flex:1 1 auto}main{padding:22px 18px}.grid2{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="muted" style="font-size:12.5px;border:1px dashed var(--line);border-radius:8px;padding:7px 10px;margin-bottom:12px">Clickable prototype: actions below are simulated on this page and change nothing on the test server. In the real UAT the same buttons open or act on the test server.</div>
+  <header class="top">
+    <div class="brand">System Atlas · Test Server</div>
+    <div class="route">Test mode (Sandbox) · Task: recover a silent bank payment</div>
+  </header>
+
+  <section class="map" aria-label="Where this task sits in the payment system">
+    <div class="map-head">
+      <span id="mapCaption">Your 25.000 LYD (twenty-five Libyan dinars) payment moves left to right. These are the places it passes through: the customer's checkout page, our web gate that receives browser requests, the core's safety checks, the simulated bank (Fake Rails), the money record (ledger), and the background queue plus admin screens. Green means it has passed that part of the system.</span>
+      <span id="pulseLabel" class="muted">Route progress: not started</span>
+    </div>
+    <div class="map-line" id="mapLine"></div>
+  </section>
+
+  <div class="layout">
+    <aside class="rail">
+      <h2>This task</h2>
+      <ol id="railList"></ol>
+      <div class="reset">
+        <button id="resetBtn" type="button">Start this task again</button><br>
+        Starting again only resets this prototype; it does not change the test server.
+      </div>
+    </aside>
+    <main id="main" aria-live="polite"></main>
+  </div>
+</div>
+
+<script>
+const nodes = ["Checkout page","Our web gate","Safety checks","Bank (Fake Rails)","Money record","Queue & admin"];
+const steps = [
+  {
+    id: "st-silent-bank", n: 1, title: "Make the bank go silent",
+    short: "Cause the timeout",
+    eyebrow: "Step 1 of 5 · Where you are: the checkout page, then our web gate, then safety checks, then the simulated bank",
+    lead: "Send a 25.000 LYD test payment and make the simulated bank stop answering. This shows how a real payment can land in the dangerous “we do not know” state while the system keeps track of the money.",
+    what: "You are acting as a customer paying at Barka Mobile's test shop on the test server — a safe copy of the system where no real money moves. This copy runs in test mode, called Sandbox. LYD is the Libyan dinar; 25.000 LYD means twenty-five dinars. The checkout page is the customer's payment screen. Our web gate receives the browser's request and passes it to the core — our main server that holds the money rules and database — which runs the safety checks. The core then asks Edfali — a simulated Libyan bank — to take the money. Edfali runs inside Fake Rails, the test-bank program that imitates Libyan banks. If the bank's answer is unclear, the system records the payment status as UNKNOWN — “we do not know” — and opens an operator case: a staff to-do item that points to the payment and says what to check next. The payment link is marked busy (held) so nobody can pay it twice while the answer is unknown. You play both the customer and the staff operator in this safe test; you need no second account, and the portal pages open in new tabs so this screen stays open.",
+    why: "If a bank receives our request to take money but never answers, we cannot guess whether the customer was charged. Guessing “failed” risks charging twice; guessing “paid” risks releasing goods for money that never arrived.",
+    do: "Press the test payment button for the <strong>USB-C charger</strong> at Barka Mobile. In the live UAT it opens the test checkout link. Use phone <strong>0910000001</strong> (a funded test customer). One-time code means the short code that proves the phone belongs to the payer; in this test 408408 is a fixed test code that also tells Fake Rails to stop answering. Enter <strong>408408</strong> and press Pay. In the live UAT the button opens the real checkout on the test server in a new tab while this screen stays open. After the action, this screen shows the result automatically. The test fixture names the payment <strong>PAY-DEMO-25</strong>; the result box shows the actual reference it received.",
+    actionLabel: "Pay 25.000 LYD and simulate the silent bank",
+    after: {
+      title: "The payment is recorded as UNKNOWN",
+      lines: [
+        "The checkout page says: “We are checking your payment with your bank. Do not pay again.”",
+        "The payment status is UNKNOWN. The payment link is marked busy (held), so nobody can pay it a second time while the answer is unknown.",
+        "An operator case (staff to-do item) “Payment outcome unknown” is open. No money has been posted to the merchant's wallet yet."
+      ]
+    },
+    expected: "The payment exists (the test fixture names it PAY-DEMO-25), the checkout shows the message “We are checking your payment with your bank. Do not pay again.”, the payment status is UNKNOWN, and exactly one unresolved (“open”) operator case named “Payment outcome unknown” points to it.",
+    passText: "PASSED from the test server: payment PAY-DEMO-25 has status UNKNOWN; exactly one unresolved operator case named “Payment outcome unknown” exists; no money record (ledger entry) exists yet; the payment link is marked busy.",
+    ifNot: "If the page shows a normal success or failure instead, reload the checkout and check that test mode (Sandbox) is running. Do not retry the payment; open the operator case from Admin → Operator cases and record it as a defect.",
+    eng: {
+      endpoint: "POST /api/v1/pay/:linkKey/initiate → POST /api/v1/pay/:linkKey/logs/:attemptId/confirm",
+      request: "OTP 408408 is one of Fake Rails' documented test inputs. It returns HTTP 504 after the step timeout. The amount is 25.000 LYD.",
+      state: "CREATED → INITIATING → AWAITING_CUSTOMER → UNKNOWN",
+      code: "backend-rs/crates/pg-flow-engine/src/step.rs:9 (money step timeout becomes UNKNOWN); backend-rs/bins/fake-rails-rs/src/contracts_data.rs:437 (magic OTP 408408).",
+      logs: "journalctl -u pg-core-sandbox | grep <attempt-reference>"
+    },
+    nodesActive: [0,1,2,3],
+    pulse: "Payment entered Checkout, passed the edge and guard, and reached Fake Rails. Fake Rails went silent."
+  },
+  {
+    id: "st-read-unknown", n: 2, title: "Find the stuck payment",
+    short: "See what was saved",
+    eyebrow: "Step 2 of 5 · Where you are: Admin → Transactions → Operator case",
+    lead: "Look at what the system recorded while the bank is silent. You should see the payment, the open case, and an empty money record for it.",
+    what: "An operator case is a to-do item for staff. It links to the payment that needs attention. A ledger entry is the bookkeeping record that moves money between accounts.",
+    why: "Finding the stuck payment proves that the silence was recorded instead of hidden. The link stays busy so the customer cannot pay twice, the case is visible, and staff have a clear next action: ask the bank.",
+    do: "Open <strong>Admin → Transactions</strong> and find the payment with reference <strong>PAY-DEMO-25</strong>. Then open its operator case from the case link. On the live test server use the links below; in this prototype press the button to read the recorded state.",
+    actionLabel: "Read the payment and its case from the test server",
+    after: {
+      title: "The system is holding the payment safely",
+      lines: [
+        "Payment status: UNKNOWN. Bank reference: EDF-UBX-4471.",
+        "Payment link: still marked busy. Money record (ledger): no entry for this payment.",
+        "Operator case: “Payment outcome unknown”, unresolved (“open”), with a button to ask the bank."
+      ]
+    },
+    expected: "The payment shows UNKNOWN, the open case exists, no ledger entry exists, and the checkout link is still marked busy.",
+    passText: "PASSED from the test server: attempt PAY-DEMO-25 has status UNKNOWN, one open ATTEMPT_UNKNOWN case is linked to it, and the journal has zero entries for it.",
+    ifNot: "If you cannot find the payment by reference, search the last 15 minutes in Transactions. If a ledger entry exists for an UNKNOWN payment, copy the entry reference into Notes and log a defect; do not continue.",
+    eng: {
+      endpoint: "GET /api/v1/admin/transactions?search=PAY-DEMO-25 → GET /api/v1/admin/operator-cases/<caseId>",
+      request: "No request body. The UI reads the admin API and the case timeline.",
+      state: "Attempt: UNKNOWN (terminal=false, point_of_no_return=true). Case: OPEN. Journal entries: 0.",
+      code: "backend-rs/crates/pg-flow-engine/src/engine.rs:1030 (UNKNOWN attempt state); backend-rs/crates/pg-workers/src/cases.rs (keyed operator case).",
+      logs: "Operator case timeline shows the failed confirm step and the inquiry scheduled next."
+    },
+    nodesActive: [0,1,2,3],
+    pulse: "The payment token is parked at Fake Rails. Core is watching it; no ledger posting has happened."
+  },
+  {
+    id: "st-make-bank-answer", n: 3, title: "Make the bank answer",
+    short: "Recover the late approval",
+    eyebrow: "Step 3 of 5 · Where you are: Fake Rails → Core → Operator case",
+    lead: "The bank finally reports that the customer was charged. Tell the simulated bank, then ask it from our side. The payment should move from UNKNOWN to SUCCEEDED and the books should update.",
+    what: "In this test environment Fake Rails plays the bank. “Approve late” means: the bank accepted this payment after our request timed out. “Ask the bank now” makes our core send a status inquiry — a read-only question that cannot move money.",
+    why: "We only trust the bank's answer, not a guess. Once the bank confirms payment, the system can safely credit the merchant and close the operator case.",
+    do: "First open <strong>Admin → Sandbox → Fake Rails → Transactions</strong>, find EDF-UBX-4471 and choose <strong>Approve late</strong>. Then return to the open operator case and click <strong>Inquire Gateway Now</strong>. In this prototype use the two buttons in order.",
+    actionLabel: "Record the late approval in Fake Rails",
+    action2Label: "Ask the bank now from the operator case",
+    after: {
+      title: "The bank confirmed the payment",
+      lines: [
+        "Fake Rails recorded the transaction as paid late and queued a message telling our core that the payment is paid.",
+        "The operator case inquiry returned PAID for 25.000 LYD.",
+        "Core changed the payment from UNKNOWN to SUCCEEDED and closed the operator case. The ledger posted the money."
+      ]
+    },
+    expected: "The attempt becomes SUCCEEDED, the operator case closes as resolved by the bank's answer, and exactly one balanced ledger entry exists.",
+    passText: "PASSED from the test server: attempt status SUCCEEDED, case RESOLVED, one journal entry totalling 25.000 LYD with balanced debit and credit lines.",
+    ifNot: "If the inquiry says PENDING, wait five seconds and press “Check again”. If it says FAILED while Fake Rails shows PAID, stop and log a defect with both references — do not mark the payment paid by hand.",
+    eng: {
+      endpoint: "POST /api/v1/admin/sandbox/fake-rails/transactions/:id/action {action:APPROVE_LATE} → POST /api/v1/admin/operator-cases/bulk-inquire {caseIds:[...]}",
+      request: "Approve late sets the Fake Rails transaction to PAID and queues a delayed payment.paid webhook. Inquiry calls the gateway's status endpoint.",
+      state: "UNKNOWN → VERIFYING → SUCCEEDED; case OPEN → RESOLVED; journal 0 → 1 entry / 2+ lines.",
+      code: "backend-rs/bins/fake-rails-rs/src/portal.rs:2550 (APPROVE_LATE); backend-rs/crates/pg-flow-engine/src/engine.rs:1178 (inquiry finalisation); backend-rs/bins/core-rs/src/routes/admin_operations/operator_cases.rs (bulk-inquire).",
+      logs: "Case timeline: inquiry -> PAID -> SUCCEEDED. Outbox event attempt.transitioned queued."
+    },
+    nodesActive: [2,3,4,5],
+    pulse: "Bank answer returned PAID. Core moved the money token into the ledger and queued the outbox event."
+  },
+  {
+    id: "st-check-books", n: 4, title: "Check the books",
+    short: "Verify the ledger",
+    eyebrow: "Step 4 of 5 · Where you are: Admin → Finance → Journal entries",
+    lead: "Check that the 25.000 LYD was recorded on both sides of the ledger: 24.000 LYD owed to the merchant and 1.000 LYD platform fee.",
+    what: "The ledger is a double-entry book: every payment is written twice, once as money in and once as money owed somewhere else, so the two sides always add up to the same amount. A journal entry is one such balanced record; its lines are the individual sides.",
+    why: "If the two sides do not match, money has been created or lost. Checking the numbers here proves the recovery booked the right amount to the right wallet.",
+    do: "Open <strong>Admin → Finance → Journal entries</strong>, filter by reference <strong>PAY-DEMO-25</strong>, and open the entry. In this prototype press the button to run the same check.",
+    actionLabel: "Verify the ledger entry against the payment",
+    after: {
+      title: "The books balance exactly",
+      lines: [
+        "Entry PAY-DEMO-25 has two sides: 25.000 LYD in from the bank clearing account, 24.000 LYD to Barka Mobile's wallet, 1.000 LYD to platform fee income.",
+        "Debits 25.000 LYD = credits 25.000 LYD. The ledger invariant reports zero drift.",
+        "The merchant wallet available balance increased by 24.000 LYD."
+      ]
+    },
+    expected: "One balanced ledger entry exists for 25.000 LYD with a 24.000 LYD merchant wallet credit and a 1.000 LYD fee credit.",
+    passText: "PASSED from the test server: journal entry PAY-DEMO-25 is balanced; clearing 25.000 = merchant wallet 24.000 + platform income 1.000; invariant drift 0.0000.",
+    ifNot: "Do not edit the ledger. Copy the entry reference into Notes and log a defect; a wrong amount is a code defect to report, not a manual fix.",
+    eng: {
+      endpoint: "GET /api/v1/admin/finance/journal-entries?reference=PAY-DEMO-25",
+      request: "No request body. Filter by the attempt reference.",
+      state: "Attempt SUCCEEDED; entry posted; wallet balance +24.000 LYD; platform income +1.000 LYD.",
+      code: "backend-rs/crates/pg-ledger/src/projection.rs (shard projection); backend-rs/crates/pg-ledger/src/reads.rs:343 (system solvency sides).",
+      logs: "Outbox event attempt.transitioned is linked to the entry and consumed by the outbox worker."
+    },
+    nodesActive: [4,5],
+    pulse: "Money token is now in the ledger and the outbox. Both sides of the book match."
+  },
+  {
+    id: "st-refund-reconcile", n: 5, title: "Refund 5.000 LYD and close the loop",
+    short: "Refund and reconcile",
+    eyebrow: "Step 5 of 5 · Where you are: Merchant test portal → Admin reconciliation",
+    lead: "The customer returns the charger. Refund 5.000 LYD, check that the refund reaches the bank, and match the bank statement to our records.",
+    what: "A refund sends part of the payment back to the customer. A statement is the bank's list of what it actually paid out. Reconciliation compares the bank's list with our records and reports anything that does not match; the reconciliation run is the result page for that comparison.",
+    why: "The payment is only truly finished when the books, the merchant, the customer and the bank all agree. This step proves a late-success payment can still be refunded and reconciled without losing money.",
+    do: "Open <strong>Merchant → Sandbox → Payments</strong>, open the charger payment and choose <strong>Refund</strong> with amount <strong>5.000</strong> and reason “Customer returned charger”. Then open <strong>Admin → Reconciliation</strong>, generate the Fake Rails statement for Edfali, and upload it. In this prototype press the button to run both checks.",
+    actionLabel: "Refund 5.000 LYD and reconcile the statement",
+    after: {
+      title: "The refund and the statement agree",
+      lines: [
+        "Payment status: PARTIALLY_REFUNDED. Refunded amount: 5.000 LYD. Refundable remaining: 20.000 LYD.",
+        "Ledger reversal 5.000 LYD: 4.800 LYD debited from the merchant wallet and 0.200 LYD fee reversed; both sides match.",
+        "Fake Rails shows a REFUND of 5.000 LYD. The reconciliation run matched every line with zero open mismatches."
+      ]
+    },
+    expected: "The payment is PARTIALLY_REFUNDED, the 5.000 LYD refund appears in the ledger and Fake Rails, and reconciliation matches with zero mismatches.",
+    passText: "PASSED from the test server: attempt PARTIALLY_REFUNDED with 5.000 LYD refunded; balanced reversal entry; reconciliation run MATCHED with 0 unresolved items.",
+    ifNot: "If the refund is rejected, read the reason shown on the payment page — an over-refund or an unsupported partial refund must be refused, not forced. Copy the reason into Notes and stop this step. If reconciliation has a mismatch, open the reconciliation run, copy the item reference into Notes and log a defect.",
+    eng: {
+      endpoint: "POST /api/v1/merchant/sandbox/payments/:attemptId/refund {amountLyd:\"5.000\",reason:\"Customer returned charger\"}; POST /api/v1/admin/reconciliation/upload (multipart statement)",
+      request: "Idempotency-Key is required for the refund; the sandbox flow calls the pinned provider refund adapter before booking. Statement upload accepts the CSV generated from Fake Rails.",
+      state: "SUCCEEDED → PARTIALLY_REFUNDED; refund adjustment EXECUTED; ledger reversal; reconciliation run MATCHED.",
+      code: "backend-rs/bins/core-rs/src/routes/sandbox/writes.rs:3061 (refund guard); backend-rs/bins/core-rs/src/routes/admin_writes/finance.rs (refund booking); backend-rs/bins/core-rs/src/routes/admin_operations/reconciliation.rs.",
+      logs: "Fake Rails refund record; adjustment audit rows; reconciliation item results."
+    },
+    nodesActive: [0,1,2,3,4,5],
+    pulse: "Refund token returned from ledger to bank, matched by reconciliation. The whole route is green."
+  }
+];
+
+let current = 0;
+let state = { timeouts: false, read: false, lateApproved: false, inquired: false, checked: false, refunded: false };
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+function renderMap() {
+  const nodesActive = steps[current].nodesActive;
+  $("#mapLine").innerHTML = nodes.map((label, i) => {
+    const cls = nodesActive.includes(i) ? (i === nodesActive[nodesActive.length - 1] ? "now" : "done") : "";
+    const wire = i < nodes.length - 1 ? `<span class="wire ${nodesActive.includes(i+1) ? "live" : ""}"></span>` : "";
+    return `<span class="node ${cls}"><span class="dot"></span>${esc(label)}</span>${wire}`;
+  }).join("");
+  $("#pulseLabel").textContent = "Route progress: " + (current === 0 && !state.timeouts && !state.read && !state.inquired && !state.checked && !state.refunded ? "waiting at the start. Press the action below to send the payment." : steps[current].pulse);
+  $("#mapCaption").textContent = "Your 25.000 LYD (twenty-five Libyan dinars) payment moves left to right. These are the places it passes through: the customer's checkout page, our web gate that receives browser requests, the core's safety checks, the simulated bank (Fake Rails), the money record (ledger), and the background queue plus admin screens. Green means it has passed that part of the system.";
+}
+
+function renderRail() {
+  $("#railList").innerHTML = steps.map((s, i) => {
+    const cls = i < current ? "done" : i === current ? "cur" : "";
+    const mark = i < current ? "✓" : s.n;
+    return `<li class="${cls}"><span class="num">${mark}</span><span>${esc(s.short)}</span></li>`;
+  }).join("");
+}
+
+function renderStep() {
+  const s = steps[current];
+  const isAfter = (s.n === 1 && state.timeouts) || (s.n === 2 && state.read) || (s.n === 3 && state.inquired) || (s.n === 4 && state.checked) || (s.n === 5 && state.refunded);
+  const canNext = isAfter;
+
+  let actions = "";
+  if (s.n === 1) actions = `<button class="btn primary" id="act1" ${state.timeouts ? "disabled" : ""}>${esc(s.actionLabel)}</button>`;
+  if (s.n === 2) actions = `<button class="btn primary" id="act2" ${state.read ? "disabled" : ""}>${esc(s.actionLabel)}</button>`;
+  if (s.n === 3) actions = `<button class="btn ${state.lateApproved ? "" : "primary"}" id="act3a" ${state.lateApproved ? "disabled" : ""}>${esc(s.actionLabel)}</button>
+    <button class="btn ${state.lateApproved && !state.inquired ? "primary" : ""}" id="act3b" ${!state.lateApproved || state.inquired ? "disabled" : ""}>${esc(s.action2Label)}</button>`;
+  if (s.n === 4) actions = `<button class="btn primary" id="act4" ${state.checked ? "disabled" : ""}>${esc(s.actionLabel)}</button>`;
+  if (s.n === 5) actions = `<button class="btn primary" id="act5" ${state.refunded ? "disabled" : ""}>${esc(s.actionLabel)}</button>`;
+
+  let result = "";
+  if (s.n === 3 && state.lateApproved && !state.inquired) {
+    result = `<div class="verdict idle">Fake Rails recorded the late approval. Now ask our core to check it from the operator case.<small>Not checked yet — the payment is still UNKNOWN until our core gets the bank's answer.</small></div>`;
+  } else if (isAfter) {
+    result = `<div class="verdict pass">${esc(s.passText)}<small>${esc(s.after.title)}<br>${s.after.lines.map(esc).join("<br>")}</small></div>`;
+  } else if (s.n === 3 && !state.lateApproved) {
+    result = `<div class="verdict idle">Not checked yet. Complete both actions above.<small>The system will verify the payment status and ledger from the test server.</small></div>`;
+  } else {
+    result = `<div class="verdict idle">Not checked yet. Complete the action above.<small>The system will verify the result from the test server and turn this box green with evidence; you do not mark this step passed yourself. The Next step button unlocks only after that. If the check fails, this box turns red and repeats what to do.</small></div>`;
+  }
+
+  const expected = esc(s.expected);
+  const expectedBlock = `<div class="block"><h2>What should happen</h2><p>${expected}</p><div class="ifnot"><strong>If it did not pass:</strong> ${esc(s.ifNot)}</div></div>`;
+  const passBlock = `<div class="block"><h2>How you know it passed</h2><p>${esc(s.expected)}</p><p class="note">The result box above reports the actual test-server state. Nothing is marked passed until the verified state matches; when it passes, the box turns green and the Next step button unlocks.</p></div>`;
+
+  let nav = "";
+  if (canNext && current < steps.length - 1) {
+    nav = `<div class="next"><button class="secondary" id="backBtn">← Back to the map</button><button class="btn primary" id="nextBtn">Next step →</button></div>`;
+  } else if (canNext && current === steps.length - 1) {
+    nav = `<div class="next"><button class="secondary" id="backBtn">← Back to the map</button><button class="btn primary" id="finishBtn">Finish task · View summary</button></div>`;
+  } else {
+    nav = `<div class="next"><button class="secondary" id="backBtn">← Back to the map</button><span class="muted">Complete the action to unlock the next step.</span></div>`;
+  }
+
+  $("#main").innerHTML = `
+    <div class="eyebrow">${esc(s.eyebrow)}</div>
+    <h1>${esc(s.title)}</h1>
+    <p class="lead">${esc(s.lead)}</p>
+
+    <div class="block"><h2>What this is</h2><p>${esc(s.what)}</p></div>
+    <div class="block"><h2>Why it matters</h2><p>${esc(s.why)}</p></div>
+    <div class="block do"><h2>Do this</h2><p>${s.do}</p><div class="action-row">${actions}</div></div>
+    ${expectedBlock}
+    ${result}
+    ${passBlock}
+
+    <details class="eng">
+      <summary>For engineers · open the plumbing behind this step</summary>
+      <div class="fold">
+        <div><h3>Endpoint</h3><code>${esc(s.eng.endpoint)}</code></div>
+        <div><h3>Request &amp; response</h3><pre>${esc(s.eng.request)}</pre></div>
+        <div><h3>State change</h3><pre>${esc(s.eng.state)}</pre></div>
+        <div><h3>Code path</h3><code>${esc(s.eng.code)}</code></div>
+        <div><h3>Logs</h3><code>${esc(s.eng.logs)}</code></div>
+      </div>
+    </details>
+    ${nav}
+  `;
+
+  bindActions();
+  renderRail();
+  renderMap();
+}
+
+function bindActions() {
+  const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
+  on("act1", () => { state.timeouts = true; current = 0; renderStep(); });
+  on("act2", () => { state.read = true; renderStep(); });
+  on("act3a", () => { state.lateApproved = true; renderStep(); });
+  on("act3b", () => { state.inquired = true; renderStep(); });
+  on("act4", () => { state.checked = true; renderStep(); });
+  on("act5", () => { state.refunded = true; renderStep(); });
+  on("nextBtn", () => { current = Math.min(current + 1, steps.length - 1); renderStep(); });
+  on("backBtn", () => { current = 0; renderStep(); });
+  on("finishBtn", () => {
+    document.getElementById("main").innerHTML = `
+      <div class="eyebrow">Task complete</div>
+      <h1>You followed 25.000 LYD from a silent bank to a reconciled refund.</h1>
+      <p class="lead">Every step was proved from the test server state, not from a checkbox. The route is green because the payment moved correctly through the system and back.</p>
+      <div class="block"><h2>What you proved</h2>
+        <div class="grid2">
+          <div class="kv">Payment recovered<strong>UNKNOWN → SUCCEEDED</strong></div>
+          <div class="kv">Money recorded<strong>25.000 LYD balanced</strong></div>
+          <div class="kv">Refund returned<strong>5.000 LYD · PARTIALLY_REFUNDED</strong></div>
+          <div class="kv">Bank matched<strong>Reconciliation · 0 mismatches</strong></div>
+        </div>
+      </div>
+      <div class="next"><button class="secondary" id="mapAgain">Back to the map</button><button class="btn primary" id="againBtn">Run this task again</button></div>`;
+    document.getElementById("againBtn").onclick = reset;
+    document.getElementById("mapAgain").onclick = reset;
+  });
+}
+
+function reset() {
+  current = 0;
+  state = { timeouts: false, read: false, lateApproved: false, inquired: false, checked: false, refunded: false };
+  renderStep();
+}
+document.getElementById("resetBtn").onclick = reset;
+renderStep();
+</script>
+</body>
+</html>

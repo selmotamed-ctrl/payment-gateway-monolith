@@ -1,0 +1,52 @@
+UAT Guide: Telegraph Event Tape PREVIEW FIXTURE — NOT LIVE
+Domains (16)
+Tape A: Silent Bank
+Tape B: AML Wall
+Preview:
+Before
+Pass
+Fail
+Blocked
+
+Payment Gateway UAT · Tape A: Silent Bank (moves merchant money across 20 banks) · ← Domains (16)
+
+Tape A: Pause Instead of Guessing
+Next: Tape B (AML Wall) →
+
+A 25.000 LYD Sandbox payment pauses inside UNKNOWN during bank silence until a status inquiry writes one double-entry ledger entry.
+
+ACTOR LANE	STEP 1 · SEED	STEP 2 · CONFIRM	STEP 3 · SILENCE	STEP 4 · LATE OK	STEP 5 · REPLAY
+Buyer	Link 25.000	OTP 408408	Wait	Done	Re-send
+Gateway Core	Ready	Slot held	UNKNOWN	SUCCEEDED	Same reply
+Fake Rails	Ready	edfali timeout	Silence	Late OK	Not called
+Ledger	0.000 LYD	0.000 LYD	0.000 LYD	24+1 LYD	1x only
+MANUAL STEPS · ZERO AUTO-ACTIONS
+Seed a 25.000 LYD link in Data Lab (:5299).
+Set edfali (bank rail) to timeout_on_confirm in Fake Rails (:8447).
+Pay in Sandbox Checkout (:8083) with OTP 408408; copy idempotency key (DevTools).
+Check Admin Cases (:8080): UNKNOWN, slot hold, zero charge.
+Approve late in Fake Rails; click Inquire in Admin Cases (:8080).
+Replay confirm with same idempotency key (Fold 2); reset edfali healthy.
+Data Lab (:5299) ↗
+Fake Rails (:8447) ↗
+Sandbox Checkout (:8083) ↗
+Admin Cases (:8080) ↗
+Admin Ledger (:8080) ↗
+Before testing: during silence, is it safe to open a new link and pay again? 
+Yes
+No
+READ-ONLY PROOF · details · PREVIEW: BEFORE
+CHECK	WHERE & EXPECTED	OBSERVED
+During timeout	Admin attempt/ledger: UNKNOWN, locked, 0.000 LYD	Waiting
+During timeout	Admin Cases: 1 priority-1 ATTEMPT_UNKNOWN	Waiting
+After Inquire	Admin Ledger: 24.000 merchant + 1.000 fee = 25.000 LYD	Waiting
+After replay	Confirm API (Fold 2): SUCCEEDED; 1 charge total	Waiting
+If blocked or failed: Stop retrying checkout; reset edfali healthy if aborting. Check Fake Rails /ready ↗ returns JSON status (not HTML), Admin Cases lists your attempt, and Data Lab shows the seeded link.
+DETAILS INSPECTOR
+Fold 1: Why
+Fold 2: Rust
+Glossary
+Depth folds are collapsed. Pick a tab above or click any underlined term or event cell.
+Selected Event
+Tape A · Silent Bank
+Preview buttons show static snapshots only; zero API mutations happen.

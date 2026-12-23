@@ -1,0 +1,54 @@
+UAT Guide: Safety Interlock Bench PREVIEW FIXTURE — NOT LIVE
+Bus Map (16)
+Circuit A: Silent Bank
+Circuit B: AML Cutoff
+Preview:
+Before
+Pass
+Fail
+Blocked
+
+Payment Gateway UAT · Circuit A: Silent Bank (moves merchant funds across 20 banks)
+
+Circuit A: Hold Before Re-Charging
+
+This circuit stops a silent 25.000 LYD Sandbox payment from charging twice. Relays hold UNKNOWN until a status inquiry proves truth.
+
+Next: Circuit B (AML Cutoff) →
+START
+PROVEN
+1. Timeout Guard
+IDLE
+2. Operator Case
+IDLE
+3. Ledger Entry
+0.000 AT START
+4. Idempotency Key
+IDLE
+MANUAL CHECKLIST
+Zero auto-actions
+Seed a 25.000 LYD link in Data Lab (:5299).
+Set edfali (bank rail) to timeout_on_confirm in Fake Rails (:8447).
+Pay in Sandbox Checkout (:8083) with OTP 408408; copy idempotency key (DevTools).
+Check Admin Cases (:8080): slot hold active, zero charge.
+Approve late in Fake Rails; click Inquire in Admin Cases (:8080).
+Replay confirm with same idempotency key (Fold 2); reset edfali healthy.
+Data Lab (:5299) ↗
+Fake Rails (:8447) ↗
+Sandbox Checkout (:8083) ↗
+Admin Cases (:8080) ↗
+Admin Ledger (:8080) ↗
+Before testing: during silence, is it safe to open a new link and pay again? Yes No
+INTERLOCK METER · read-only
+Preview: before
+INTERLOCK	WHERE & EXPECTED	OBSERVED
+1. Timeout Guard	During timeout · Admin attempt/ledger: UNKNOWN, locked, 0.000 LYD	Waiting
+2. Operator Case	During timeout · Admin Cases: 1 priority-1 ATTEMPT_UNKNOWN	Waiting
+3. Ledger Entry	After Inquire · Admin Ledger: 24.000 merchant + 1.000 fee = 25.000 LYD	Waiting
+4. Idempotency Key	After replay · Confirm API (Fold 2): SUCCEEDED; 1 charge total	Waiting
+If blocked or failed: Do not resend payments; reset edfali healthy if aborting. Check Fake Rails /ready ↗ returns JSON status (not HTML), Admin Cases lists your attempt, and Data Lab shows the seeded link.
+DETAILS TRAY:
+Fold 1: How It Works
+Fold 2: Rust Proof
+Glossary Readout
+Engineering proof stays closed until opened

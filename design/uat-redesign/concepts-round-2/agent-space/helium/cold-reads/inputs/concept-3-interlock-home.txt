@@ -1,0 +1,77 @@
+UAT Guide: Safety Interlock Bench PREVIEW FIXTURE — NOT LIVE
+Bus Map (16)
+Circuit A: Silent Bank
+Circuit B: AML Cutoff
+Preview:
+Before
+Pass
+Fail
+Blocked
+
+PAYMENT GATEWAY UAT GUIDE · 16 DOMAINS · 60 CAPABILITIES · 672 ROUTES · MIGRATION PARITY REMOVED
+
+Five runtime buses guarding money and secrets.
+
+Our Payment Gateway protects merchants and buyers across 20 banks by refusing unsafe transitions. Start Day 1 with Circuit A, or click any bus node below.
+
+Start Circuit A: Silent Bank →
+Circuit B: AML Cutoff →
+BUS 1 · BOUNDARY
+SYS-01 · 3 caps
+Boot, Topology & Plane
+Fence
+SYS-02 · 5 caps
+Identity, Sessions &
+Access Keys
+BUS 2 · COMMERCE
+SYS-04 · 4 caps
+Merchant Onboarding &
+KYB
+SYS-05 · 4 caps
+Merchant Workspace &
+Webhooks
+SYS-06 · 6 caps
+Catalog, Routes, Pricing
+& Limits
+BUS 3 · MONEY
+SYS-07 · 5 caps
+Checkout & Payment
+Execution
+SYS-08 · 4 caps
+Async Timeouts, UNKNOWN
+& Recovery
+SYS-09 · 4 caps
+Double-Entry Ledger &
+Reconciliation
+SYS-10 · 3 caps
+Refunds, Disputes &
+Payouts
+BUS 4 · GOVERNANCE
+SYS-03 · 3 caps
+Settings & Outbound
+Messages
+SYS-11 · 3 caps
+Governance,
+Maker-Checker & Audit
+SYS-12 · 3 caps
+Confidential AML & CBL
+Reporting
+BUS 5 · OPS & LAB
+SYS-13 · 3 caps
+Report Engine & Exports
+SYS-14 · 5 caps
+Vault, Backups, Workers
+& Evolution
+SYS-15 · 3 caps
+Sandbox & Fake Rails
+Emulator
+SYS-16 · 2 caps
+Guide, Academy & Offline
+App
+SYS-01 — Boot, Topology & Plane Fence (3 caps): Starts the gateway cleanly, enforces encrypted internal calls, and blocks Sandbox from touching Live. [bins/core-rs/src/{config,state,main}.rs; crates/pg-mtls]
+Cataloged (6 Rust contract tests & 63 checks kept)
+DETAILS TRAY:
+Fold 1: How It Works
+Fold 2: Rust Proof
+Glossary Readout
+Engineering proof stays closed until opened

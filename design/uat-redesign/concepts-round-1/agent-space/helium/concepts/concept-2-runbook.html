@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Concept 2 — Single-Focus Mission Runbook (Prototype)</title>
+  <style>
+    :root {
+      --bg: #fafbfc;
+      --surface: #ffffff;
+      --border: #dfe4ea;
+      --text: #16202a;
+      --muted: #52606d;
+      --accent: #0f62fe;
+      --ok: #198038;
+      --ok-bg: #defbe6;
+      --warn: #b28600;
+      --warn-bg: #fcf4d6;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      padding: 20px;
+    }
+    .proto-bar {
+      max-width: 720px;
+      margin: 0 auto 18px;
+      padding: 8px 12px;
+      border: 1px dashed var(--warn);
+      background: var(--warn-bg);
+      border-radius: 6px;
+      font-size: 12.5px;
+      color: #5c4600;
+    }
+    main {
+      max-width: 720px;
+      margin: 0 auto;
+    }
+    .crumb {
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 10px;
+    }
+    .crumb strong { color: var(--text); }
+    .progress {
+      height: 5px;
+      background: #e5e9ee;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 20px;
+    }
+    .progress > div {
+      height: 100%;
+      width: 25%;
+      background: var(--accent);
+      transition: width 0.25s ease;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: 28px;
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+    }
+    .meta {
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 22px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .block {
+      margin-bottom: 20px;
+    }
+    .label {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+    p { margin: 0; font-size: 16px; }
+    .active-step {
+      background: var(--surface);
+      border: 2px solid var(--accent);
+      border-radius: 10px;
+      padding: 20px;
+      margin: 22px 0;
+    }
+    .step-kicker {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-bottom: 6px;
+    }
+    .active-step h2 {
+      margin: 0 0 8px;
+      font-size: 21px;
+    }
+    .btn {
+      margin-top: 16px;
+      font-family: var(--sans);
+      font-size: 15px;
+      font-weight: 650;
+      padding: 11px 20px;
+      border-radius: 8px;
+      border: none;
+      cursor: pointer;
+      background: var(--accent);
+      color: #fff;
+    }
+    .btn:disabled { background: var(--ok); cursor: default; }
+    .btn-link {
+      background: none;
+      border: none;
+      color: var(--muted);
+      font-size: 13px;
+      cursor: pointer;
+      text-decoration: underline;
+      margin-left: 12px;
+    }
+    .result-box {
+      margin-top: 14px;
+      padding: 12px 14px;
+      border-radius: 8px;
+      background: #f1f5f9;
+      font-size: 14px;
+    }
+    .result-box.pass {
+      background: var(--ok-bg);
+      color: #0e4a1f;
+      border: 1px solid #a7f0ba;
+    }
+    .checklist {
+      list-style: none;
+      padding: 0;
+      margin: 10px 0 22px;
+    }
+    .checklist li {
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .checklist li.done { color: var(--ok); font-weight: 600; }
+    .checklist li.now { color: var(--text); font-weight: 700; }
+    .tag {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #e9edf2;
+      color: var(--muted);
+    }
+    .checklist li.done .tag { background: var(--ok-bg); color: var(--ok); }
+    .checklist li.now .tag { background: #dbeafe; color: var(--accent); }
+    details {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 10px;
+    }
+    summary {
+      padding: 12px 16px;
+      font-weight: 600;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    .fold {
+      padding: 0 16px 14px;
+      font-size: 13.5px;
+      color: #334155;
+    }
+    pre {
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 12px;
+      border-radius: 6px;
+      font-family: var(--mono);
+      font-size: 12px;
+      overflow-x: auto;
+      margin: 8px 0 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="proto-bar">
+    <strong>CONCEPT 2 PROTOTYPE — Single-Focus Mission Runbook.</strong> Offline design prototype: buttons advance a realistic replay. In the built app, every check queries the real test server.
+  </div>
+
+  <main>
+    <div class="crumb">All missions &rsaquo; <strong>Payments &amp; Failures</strong> &rsaquo; Mission 4 of 6: Recover from a silent bank</div>
+    <div class="progress" aria-label="Mission progress"><div id="bar"></div></div>
+
+    <h1>Recover safely when a bank goes silent</h1>
+    <div class="meta">Environment: <strong>Practice Area (Sandbox)</strong> &middot; Pretend money (LYD) &middot; Automatic checks &middot; Direct link: <code>/missions/silent-bank</code></div>
+
+    <div class="block">
+      <div class="label">What this is</div>
+      <p>A 4-step safety test. We send a pretend <strong>25.000 LYD</strong> payment while our Fake Bank stops answering, then prove the gateway recovers once the bank comes back.</p>
+    </div>
+
+    <div class="block">
+      <div class="label">Why it matters</div>
+      <p>If a network drops right after the bank takes a customer's money, guessing "Failed" could charge the customer twice. The gateway must pause in <strong>UNKNOWN</strong> (meaning: "we are not sure yet") and verify with the bank before finishing.</p>
+    </div>
+
+    <section class="active-step" aria-live="polite">
+      <div class="step-kicker" id="kicker">Do this now · Step 1 of 4</div>
+      <h2 id="title">Pause the Fake Bank's reply</h2>
+      <p id="instruction">Click the button below to turn on a temporary "no reply" fault on our Fake Bank (<code>edfali</code>) in the Practice Area. No payment has been sent yet.</p>
+      <p id="expect" style="margin-top:10px; font-size:14px; color:#52606d;"><strong>Expected result:</strong> Confirmation that the Fake Bank is now holding replies. Next step unlocks automatically.</p>
+      <button class="btn" id="act-btn" onclick="advance()">Turn on Fake Bank timeout</button>
+      <button class="btn-link" onclick="resetAll()">Restart mission</button>
+      <div class="result-box" id="status">Not run yet. Waiting for you to click the button above.</div>
+    </section>
+
+    <div class="label">All 4 steps in this mission</div>
+    <ul class="checklist">
+      <li id="c1" class="now"><span>1. Pause Fake Bank replies</span><span class="tag" id="t1">Next</span></li>
+      <li id="c2"><span>2. Send 25.000 LYD &rarr; verify status is UNKNOWN (not Failed)</span><span class="tag" id="t2">Waiting</span></li>
+      <li id="c3"><span>3. Restore Fake Bank replies</span><span class="tag" id="t3">Waiting</span></li>
+      <li id="c4"><span>4. Check payment &rarr; verify SUCCEEDED and exactly 1 money entry</span><span class="tag" id="t4">Waiting</span></li>
+    </ul>
+
+    <details>
+      <summary>What to do if a step fails</summary>
+      <div class="fold">
+        <ul>
+          <li>If Step 1 fails with "unauthorized": test server is missing Fake Rails control access. Stop and check service setup.</li>
+          <li>If Step 2 marks the payment <strong>FAILED</strong> instead of <strong>UNKNOWN</strong>: that is a real bug. Copy the Payment ID and log a Critical defect.</li>
+          <li>If Step 4 stays <strong>UNKNOWN</strong>: wait 30 seconds for the background checker or rerun Step 4 once. If still stuck, check Operator Cases.</li>
+        </ul>
+      </div>
+    </details>
+
+    <details>
+      <summary>Behind the hood (for engineers)</summary>
+      <div class="fold">
+        <p>Endpoints: <code>POST /control/scenarios/preset/edfali/timeout_on_confirm</code>, <code>POST /api/v1/pay/:linkKey/confirm</code>, <code>POST /control/scenarios/preset/edfali/healthy</code>, Poll worker.</p>
+        <p style="margin-top:6px;">Code: <code>pg-domain-flow/src/transition.rs</code>, <code>pg-workers/src/poll.rs</code>, <code>fake-rails-rs/src/chaos.rs</code>. Storage precision: <code>NUMERIC(18,4)</code> (displayed as 3 decimals <code>25.000 LYD</code>, stored as <code>25.0000</code>).</p>
+        <pre id="eng-out">// Latest command output appears here.</pre>
+      </div>
+    </details>
+  </main>
+
+  <script>
+    let idx = 0;
+    const steps = [
+      {
+        kicker: "Do this now · Step 2 of 4",
+        title: "Send a 25.000 LYD practice payment",
+        instruction: "Send a pretend customer payment through the silent Fake Bank and let the gateway check what happened.",
+        expect: "Expected result: The gateway saves the payment as UNKNOWN (waiting safely) and does NOT record a final charge yet.",
+        btn: "Send 25.000 LYD test payment",
+        status: "Step 1 passed: Fake Bank (edfali) is now silent on confirmation.",
+        log: "POST /control/scenarios/preset/edfali/timeout_on_confirm → 200 OK"
+      },
+      {
+        kicker: "Do this now · Step 3 of 4",
+        title: "Restore Fake Bank replies",
+        instruction: "The payment paused safely in UNKNOWN. Now turn the Fake Bank back to normal answering mode so we can ask it what happened.",
+        expect: "Expected result: Fake Bank answers normally again. Payment stays UNKNOWN until Step 4 asks the bank.",
+        btn: "Restore Fake Bank to normal",
+        status: "Step 2 passed: Payment att_0195c8a2 paused at UNKNOWN (0 notebook entries yet).",
+        log: "POST /api/v1/pay/lnk_demo_25lyd/confirm → 202 Accepted (state=UNKNOWN)"
+      },
+      {
+        kicker: "Do this now · Step 4 of 4",
+        title: "Verify recovery and single money entry",
+        instruction: "Run the bank status check and verify the payment finishes once with zero duplicate charges.",
+        expect: "Expected result: Payment becomes SUCCEEDED, exactly 1 notebook entry exists for 25.0000 LYD, drift is 0.0000.",
+        btn: "Check bank status & verify",
+        status: "Step 3 passed: Fake Bank (edfali) is answering normally again.",
+        log: "POST /control/scenarios/preset/edfali/healthy → 200 OK"
+      },
+      {
+        kicker: "Mission Complete",
+        title: "Passed — 4 of 4 automatic checks verified",
+        instruction: "The gateway safely handled a silent bank without losing money or double-charging. Every check was verified from real payment and notebook records.",
+        expect: "Next mission: Check how this 25.000 LYD appears in the merchant's balance and payouts.",
+        btn: "Passed",
+        status: "Step 4 passed: SUCCEEDED | 1 ledger entry (25.0000 LYD) | drift 0.0000.",
+        log: "Poll OK: att_0195c8a2 UNKNOWN → VERIFYING → SUCCEEDED | journal_entries=1 | drift=0.0000"
+      }
+    ];
+
+    function advance() {
+      if (idx >= 4) return;
+      const s = steps[idx];
+      idx += 1;
+      document.getElementById("bar").style.width = (idx === 4 ? 100 : (idx + 1) * 25) + "%";
+      document.getElementById("kicker").textContent = s.kicker;
+      document.getElementById("title").textContent = s.title;
+      document.getElementById("instruction").textContent = s.instruction;
+      document.getElementById("expect").innerHTML = "<strong>" + s.expect.split(":")[0] + ":</strong>" + s.expect.split(":").slice(1).join(":");
+      document.getElementById("status").textContent = s.status;
+      document.getElementById("status").className = "result-box pass";
+      document.getElementById("eng-out").textContent = s.log;
+      const btn = document.getElementById("act-btn");
+      btn.textContent = s.btn;
+      if (idx === 4) btn.disabled = true;
+
+      for (let i = 1; i <= 4; i++) {
+        const li = document.getElementById("c" + i);
+        const tg = document.getElementById("t" + i);
+        if (i <= idx) {
+          li.className = "done";
+          tg.textContent = "Passed";
+        } else if (i === idx + 1) {
+          li.className = "now";
+          tg.textContent = "Next";
+        } else {
+          li.className = "";
+          tg.textContent = "Waiting";
+        }
+      }
+    }
+
+    function resetAll() {
+      idx = 0;
+      document.getElementById("bar").style.width = "25%";
+      document.getElementById("kicker").textContent = "Do this now · Step 1 of 4";
+      document.getElementById("title").textContent = "Pause the Fake Bank's reply";
+      document.getElementById("instruction").innerHTML = "Click the button below to turn on a temporary \"no reply\" fault on our Fake Bank (<code>edfali</code>) in the Practice Area. No payment has been sent yet.";
+      document.getElementById("expect").innerHTML = "<strong>Expected result:</strong> Confirmation that the Fake Bank is now holding replies. Next step unlocks automatically.";
+      const btn = document.getElementById("act-btn");
+      btn.textContent = "Turn on Fake Bank timeout";
+      btn.disabled = false;
+      document.getElementById("status").textContent = "Not run yet. Waiting for you to click the button above.";
+      document.getElementById("status").className = "result-box";
+      document.getElementById("eng-out").textContent = "// Latest command output appears here.";
+      for (let i = 1; i <= 4; i++) {
+        document.getElementById("c" + i).className = i === 1 ? "now" : "";
+        document.getElementById("t" + i).textContent = i === 1 ? "Next" : "Waiting";
+      }
+    }
+  </script>
+</body>
+</html>

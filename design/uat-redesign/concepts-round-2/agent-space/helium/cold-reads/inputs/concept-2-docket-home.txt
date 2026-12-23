@@ -1,0 +1,46 @@
+UAT GUIDE: FALSIFICATION DOCKET PREVIEW FIXTURE — NOT LIVE
+Index (16)
+Claim A: Silent Bank
+Claim B: AML Wall
+Preview:
+Unproven
+Pass
+Fail
+Blocked
+
+PAYMENT GATEWAY UAT GUIDE · 16 VERIFIED DOMAINS · 60 CAPABILITIES · MIGRATION PARITY EXCLUDED
+
+Every guarantee the payment gateway must keep.
+UNPROVEN
+
+This software moves merchant payments across 20 banks without losing money or leaking secrets. Start Day 1 with Claim A, or inspect any domain row below.
+
+Day-1 entry: Claim A: Silent Bank →
+Unrelated claim: Claim B: AML Wall →
+672 routes · 83 migrations · 29+1 workers
+Scope:
+All 16
+boundary
+commerce
+money
+governance
+ops
+6 Rust contract tests & 63 reclassified checks retained
+REF	DOMAIN GUARANTEE	CAPS	RUST ANCHOR	STOP
+SYS-01	Boot, Topology & Plane Fence	3	bins/core-rs/src/{config,state,main}.rs; crates/pg-mtls	Cataloged
+SYS-02	Identity, Sessions & Access Keys	5	crates/pg-domain-auth; routes/auth_v2.rs; routes/admin_system/{users,roles}.rs	Claim B
+SYS-03	Settings & Outbound Messages	3	routes/admin_system/settings.rs; crates/pg-domain-comms	Claim B
+SYS-04	Merchant Onboarding & KYB	4	routes/merchant/onboarding_writes.rs; routes/admin_operations/onboarding.rs; kyb_scan.rs	Cataloged
+SYS-05	Merchant Workspace & Webhooks	4	routes/merchant/{account,commerce,wallets,pos_stream}.rs; pg-egress	Cataloged
+SYS-06	Catalog, Routes, Pricing & Limits	6	routes/admin_gateways/**; pg-spec-importer; pg-provider-policy	Cataloged
+SYS-07	Checkout & Payment Execution	5	routes/checkout/**; crates/pg-guard; pg-flow-engine; pg-domain-flow	Claim A
+SYS-08	Async Timeouts, UNKNOWN & Recovery	4	confirm_writes.rs; inbound_writes.rs; crates/pg-workers/src/{poll,cases,inbox}.rs	Claim A
+SYS-09	Double-Entry Ledger & Reconciliation	4	crates/pg-domain-ledger; pg-ledger; pg-domain-recon	Claim A
+SYS-10	Refunds, Disputes & Payouts	3	routes/admin_operations/{finance,disputes}.rs; routes/sandbox/writes.rs	Cataloged
+SYS-11	Governance, Maker-Checker & Audit	3	crates/pg-domain-gov; pg-gov-exec; pg-crypto/src/audit_anchor.rs	Cataloged
+SYS-12	Confidential AML & CBL Reporting	3	routes/admin_aml/**; crates/pg-compliance; pg-office; incidents.rs	Claim B
+SYS-13	Report Engine & Exports	3	crates/pg-report-engine; routes/admin_report_engine/**; routes/merchant/report_*.rs	Cataloged
+SYS-14	Vault, Backups, Workers & Evolution	5	pg-objstore; backup-daemon-rs; wal-fetch; worker_runtime.rs; pg-config; pgctl; pg-bench	Cataloged
+SYS-15	Sandbox & Fake Rails Emulator	3	routes/sandbox/**; bins/fake-rails-rs/**; seed/data/emulator/providers.json	Claim A
+SYS-16	Guide, Academy & Offline App	2	crates/pg-domain-academy; routes/admin_academy/**; companion-app/	Cataloged
+SYS-01 (Boot, Topology & Plane Fence): Starts the gateway cleanly, enforces encrypted internal calls, and blocks Sandbox from touching Live. Risk if broken: Cross-plane leak or unencrypted core access. Full docket stop added after Gate A.

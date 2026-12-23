@@ -1,0 +1,1345 @@
+[
+  {
+    "checkId": "case-a-healthy-scenario",
+    "status": "PASSED",
+    "observed": [
+      "enabled=true",
+      "overallFailureChancePercent=0",
+      "SUBMIT weight 40",
+      "timeout-hang weight 14",
+      "latencyMs=20–120"
+    ],
+    "expected": [
+      "The Sandbox Edfali scenario has failure 0%, latency 20–120 ms, default SUBMIT weight 40 and timeout-hang weight 14; the bank can answer again."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T19:38:59.497Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/sandbox/fake-rails/scenarios",
+        "target": "/api/v1/admin/sandbox/fake-rails/scenarios",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; scenarios read"
+      }
+    ]
+  },
+  {
+    "checkId": "case-a-initiate",
+    "status": "FAILED",
+    "observed": [
+      "checkout log status=VERIFYING",
+      "attempt.status=VERIFYING",
+      "requestedAmount=125.0000 LYD",
+      "ledgerEntryId=null",
+      "INITIATE HTTP 200 step=present"
+    ],
+    "expected": [
+      "The attempt is AWAITING_CUSTOMER for 125.0000 LYD, with an INITIATE 200 step and no ledger entry."
+    ],
+    "reason": "The attempt is not AWAITING_CUSTOMER for 125.0000 LYD with an INITIATE 200 step and no ledger entry.",
+    "fixHint": "Use a fresh Sandbox link and confirm the attempt id matches the INITIATE step.",
+    "checkedAt": "2026-12-23T19:45:06.008Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/pay/sbx_Cqh8CJbcQMynasKL/logs/01a2a46f-1441-756b-9524-379d216ce463",
+        "target": "/api/v1/pay/sbx_Cqh8CJbcQMynasKL/logs/01a2a46f-1441-756b-9524-379d216ce463",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; checkout attempt log read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/attempts/01a2a46f-1441-756b-9524-379d216ce463",
+        "target": "/api/v1/admin/sandbox/mirror/attempts/01a2a46f-1441-756b-9524-379d216ce463",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; attempt detail read"
+      }
+    ]
+  },
+  {
+    "checkId": "case-a-initiate",
+    "status": "PASSED",
+    "observed": [
+      "checkout log status=AWAITING_CUSTOMER",
+      "attempt.status=AWAITING_CUSTOMER",
+      "requestedAmount=125.0000 LYD",
+      "ledgerEntryId=null",
+      "INITIATE HTTP 200 step=present"
+    ],
+    "expected": [
+      "The attempt is AWAITING_CUSTOMER for 125.0000 LYD, with an INITIATE 200 step and no ledger entry."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T19:48:37.698Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/pay/sbx_WJjxP03oTXGqcgC1/logs/01a2a472-cf66-7280-a0bb-c551c43b47a4",
+        "target": "/api/v1/pay/sbx_WJjxP03oTXGqcgC1/logs/01a2a472-cf66-7280-a0bb-c551c43b47a4",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; checkout attempt log read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/attempts/01a2a472-cf66-7280-a0bb-c551c43b47a4",
+        "target": "/api/v1/admin/sandbox/mirror/attempts/01a2a472-cf66-7280-a0bb-c551c43b47a4",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; attempt detail read"
+      }
+    ]
+  },
+  {
+    "checkId": "case-a-timeout",
+    "status": "PASSED",
+    "observed": [
+      "checkout log status=UNKNOWN",
+      "attempt.status=UNKNOWN",
+      "canonicalError=MISSING_REQUIRED_OUTPUT: status, provider_reference",
+      "publicOutputs key=[REDACTED]",
+      "SUBMIT HTTP 504 outcome UNKNOWN step=present"
+    ],
+    "expected": [
+      "The attempt is UNKNOWN with canonicalError starting MISSING_REQUIRED_OUTPUT, and the SUBMIT step log shows HTTP 504 UNKNOWN."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T19:49:20.563Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/pay/sbx_WJjxP03oTXGqcgC1/logs/01a2a472-cf66-7280-a0bb-c551c43b47a4",
+        "target": "/api/v1/pay/sbx_WJjxP03oTXGqcgC1/logs/01a2a472-cf66-7280-a0bb-c551c43b47a4",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; checkout attempt log read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/attempts/01a2a472-cf66-7280-a0bb-c551c43b47a4",
+        "target": "/api/v1/admin/sandbox/mirror/attempts/01a2a472-cf66-7280-a0bb-c551c43b47a4",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; attempt detail read"
+      }
+    ]
+  },
+  {
+    "checkId": "case-a-no-charge",
+    "status": "PASSED",
+    "observed": [
+      "attempt.status=VERIFYING",
+      "ledgerEntryId=null",
+      "journal entries total=0 count=0",
+      "Fake Rails plane=SANDBOX",
+      "Fake Rails row status=AWAITING_ACTION held=125.0000 settled=null"
+    ],
+    "expected": [
+      "No ledger entry for the attempt; Fake Rails holds 125.0000 LYD in status AWAITING_ACTION with no settled amount; zero journal entries."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T19:51:44.622Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/attempts/01a2a472-cf66-7280-a0bb-c551c43b47a4",
+        "target": "/api/v1/admin/sandbox/mirror/attempts/01a2a472-cf66-7280-a0bb-c551c43b47a4",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; attempt detail read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/finance/journal-entries?search=01a2a472-cf66-7280-a0bb-c551c43b47a4&page=1&pageSize=20",
+        "target": "/api/v1/admin/sandbox/mirror/finance/journal-entries?search=01a2a472-cf66-7280-a0bb-c551c43b47a4&page=1&pageSize=20",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; journal list read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/fake-rails/transactions?reference=PA-MY0JPM52-FB3A0FA339&limit=20",
+        "target": "/api/v1/admin/sandbox/fake-rails/transactions?reference=PA-MY0JPM52-FB3A0FA339&limit=20",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; Fake Rails transactions read"
+      }
+    ]
+  },
+  {
+    "checkId": "case-a-healthy-scenario",
+    "status": "PASSED",
+    "observed": [
+      "enabled=true",
+      "overallFailureChancePercent=0",
+      "SUBMIT weight 40",
+      "timeout-hang weight 14",
+      "latencyMs=20–120"
+    ],
+    "expected": [
+      "The Sandbox Edfali scenario has failure 0%, latency 20–120 ms, default SUBMIT weight 40 and timeout-hang weight 14; the bank can answer again."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T19:52:16.239Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/sandbox/fake-rails/scenarios",
+        "target": "/api/v1/admin/sandbox/fake-rails/scenarios",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; scenarios read"
+      }
+    ]
+  },
+  {
+    "checkId": "case-a-bank-approve",
+    "status": "PASSED",
+    "observed": [
+      "Fake Rails plane=SANDBOX",
+      "Fake Rails row status=PAID settled=125.0000 held=125.0000",
+      "attempt.status=VERIFYING",
+      "attempt.ledgerEntryId=null"
+    ],
+    "expected": [
+      "The Fake Rails transaction is PAID with settled_amount_lyd 125.0000 (held amount captured)."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T19:53:00.348Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/sandbox/fake-rails/transactions?reference=PA-MY0JPM52-FB3A0FA339&limit=20",
+        "target": "/api/v1/admin/sandbox/fake-rails/transactions?reference=PA-MY0JPM52-FB3A0FA339&limit=20",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; Fake Rails transactions read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/attempts/01a2a472-cf66-7280-a0bb-c551c43b47a4",
+        "target": "/api/v1/admin/sandbox/mirror/attempts/01a2a472-cf66-7280-a0bb-c551c43b47a4",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; attempt detail read"
+      }
+    ]
+  },
+  {
+    "checkId": "case-a-resolved",
+    "status": "PASSED",
+    "observed": [
+      "attempt.status=SUCCEEDED",
+      "ledgerEntryId=present",
+      "requestedAmount=125.0000",
+      "providerReference=present",
+      "canonicalError=null",
+      "journal entries for the attempt=1",
+      "journal balanced=true totalDebit=126.5000 totalCredit=126.5000 lines=5",
+      "journal five expected lines matched=true"
+    ],
+    "expected": [
+      "Attempt SUCCEEDED with a ledger entry; exactly 1 entry for the attempt, 5 balanced lines (GATEWAY_CLEARING debit 125.0000, GATEWAY_FEE_EXPENSE debit 1.5000, MERCHANT_WALLET credit 121.2500, PLATFORM_INCOME credit 3.7500, GATEWAY_FEE_ACCRUAL credit 1.5000; debit = credit = 126.5000)."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T19:54:04.786Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/attempts/01a2a472-cf66-7280-a0bb-c551c43b47a4",
+        "target": "/api/v1/admin/sandbox/mirror/attempts/01a2a472-cf66-7280-a0bb-c551c43b47a4",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; attempt detail read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/finance/journal-entries?search=01a2a472-cf66-7280-a0bb-c551c43b47a4&page=1&pageSize=20",
+        "target": "/api/v1/admin/sandbox/mirror/finance/journal-entries?search=01a2a472-cf66-7280-a0bb-c551c43b47a4&page=1&pageSize=20",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; journal list read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/finance/journal-entries/01a2a477-15a6-740f-838f-0fb6059a3c95",
+        "target": "/api/v1/admin/sandbox/mirror/finance/journal-entries/01a2a477-15a6-740f-838f-0fb6059a3c95",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; journal detail read"
+      }
+    ]
+  },
+  {
+    "checkId": "case-a-replay",
+    "status": "PASSED",
+    "observed": [
+      "attempt.status=SUCCEEDED",
+      "attempt.reference=present",
+      "attempt.linkId=present",
+      "attemptGroup.successCount=1",
+      "link attempt rows=1 total=1 oneAttempt=true",
+      "journal entries for the attempt=1",
+      "journal balanced=true totalDebit=126.5000 totalCredit=126.5000 lines=5",
+      "journal five expected lines matched=true",
+      "Fake Rails transactions for reference=1 status=PAID"
+    ],
+    "expected": [
+      "Same attempt id is SUCCEEDED; exactly 1 journal entry (5 balanced lines, 126.5000) and 1 attempt group success; one Fake Rails transaction for the reference."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T19:54:19.518Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/attempts/01a2a472-cf66-7280-a0bb-c551c43b47a4",
+        "target": "/api/v1/admin/sandbox/mirror/attempts/01a2a472-cf66-7280-a0bb-c551c43b47a4",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; attempt detail read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/transactions?linkId=01a2a472-6b6f-70a3-8daa-377a84994af8&page=1&pageSize=20",
+        "target": "/api/v1/admin/sandbox/mirror/transactions?linkId=01a2a472-6b6f-70a3-8daa-377a84994af8&page=1&pageSize=20",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; link transactions read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/finance/journal-entries?search=01a2a472-cf66-7280-a0bb-c551c43b47a4&page=1&pageSize=20",
+        "target": "/api/v1/admin/sandbox/mirror/finance/journal-entries?search=01a2a472-cf66-7280-a0bb-c551c43b47a4&page=1&pageSize=20",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; journal list read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/mirror/finance/journal-entries/01a2a477-15a6-740f-838f-0fb6059a3c95",
+        "target": "/api/v1/admin/sandbox/mirror/finance/journal-entries/01a2a477-15a6-740f-838f-0fb6059a3c95",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; journal detail read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/fake-rails/transactions?reference=PA-MY0JPM52-FB3A0FA339&limit=20",
+        "target": "/api/v1/admin/sandbox/fake-rails/transactions?reference=PA-MY0JPM52-FB3A0FA339&limit=20",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; Fake Rails transactions read"
+      }
+    ]
+  },
+  {
+    "checkId": "datalab-credentials",
+    "status": "PASSED",
+    "observed": [
+      "Data Lab admin login succeeded",
+      "plane=SANDBOX",
+      "fakeRails.ok=true"
+    ],
+    "expected": [
+      "Data Lab admin login succeeds, the Sandbox overview reports plane SANDBOX, and Fake Rails is reachable."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T19:56:27.662Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/sandbox/overview",
+        "target": "/api/v1/admin/sandbox/overview",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; sandbox overview read"
+      }
+    ]
+  },
+  {
+    "checkId": "datalab-case-a-ready",
+    "status": "PASSED",
+    "observed": [
+      "env=SANDBOX",
+      "status=PENDING",
+      "testMode=true",
+      "amount=125.0000 LYD",
+      "visible rail edfali",
+      "enabled=true",
+      "overallFailureChancePercent=100",
+      "SUBMIT weight 100",
+      "timeout-hang weight 100",
+      "overview plane=SANDBOX"
+    ],
+    "expected": [
+      "The link returned by prepare-case-a is a fresh 125.0000 LYD Sandbox link for edfali with timeout_on_confirm active and the link status PENDING."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T19:56:28.661Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/pay/sbx_Dyq092i4QKu4UbKc",
+        "target": "/api/v1/pay/sbx_Dyq092i4QKu4UbKc",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; pay summary read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/fake-rails/scenarios",
+        "target": "/api/v1/admin/sandbox/fake-rails/scenarios",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; scenarios read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/overview",
+        "target": "/api/v1/admin/sandbox/overview",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; sandbox overview read"
+      }
+    ]
+  },
+  {
+    "checkId": "case-a-ready",
+    "status": "PASSED",
+    "observed": [
+      "env=SANDBOX",
+      "executionPlane=SANDBOX",
+      "testMode=true",
+      "amount=125.0000 LYD",
+      "status=PENDING",
+      "visible rail edfali",
+      "overview plane=SANDBOX",
+      "fakeRails.ok=true",
+      "enabled=true",
+      "overallFailureChancePercent=100",
+      "SUBMIT weight 100",
+      "timeout-hang weight 100"
+    ],
+    "expected": [
+      "The pay summary says SANDBOX, test mode, 125.0000 LYD, and offers Edfali.",
+      "The Sandbox scenario for Edfali is timeout_on_confirm: failure 100%, SUBMIT 100%, Timeout hang above step TTL 100."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T19:56:29.778Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/pay/sbx_Dyq092i4QKu4UbKc",
+        "target": "/api/v1/pay/sbx_Dyq092i4QKu4UbKc",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; pay summary read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/overview",
+        "target": "/api/v1/admin/sandbox/overview",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; sandbox overview read"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/fake-rails/scenarios",
+        "target": "/api/v1/admin/sandbox/fake-rails/scenarios",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; scenarios read"
+      }
+    ]
+  },
+  {
+    "checkId": "case-b-reviewer-list",
+    "status": "PASSED",
+    "observed": [
+      "caseRef=AML-00021565",
+      "confidential=true",
+      "status=IN_REVIEW",
+      "severity=HIGH",
+      "ruleCode=AML-SINGLE-LARGE-SYNTHV1",
+      "amount=19530.0000",
+      "merchantName=زينب الغرياني للمواد الغذائية - مصراتة",
+      "searchByCaseRef=found",
+      "unfilteredListContains=true"
+    ],
+    "expected": [
+      "The authorised compliance session lists AML-00021565 confidential IN_REVIEW HIGH rule AML-SINGLE-LARGE-SYNTHV1 amount 19530.0000 with merchant trade name زينب الغرياني للمواد الغذائية - مصراتة, and search by AML-00021565 finds the same row."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:01:59.833Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/aml/cases?search=AML-00021565&page=1&pageSize=50",
+        "target": "/api/v1/admin/aml/cases?search=AML-00021565&page=1&pageSize=50",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; AML case search read"
+      },
+      {
+        "label": "GET /api/v1/admin/aml/cases?page=1&pageSize=50",
+        "target": "/api/v1/admin/aml/cases?page=1&pageSize=50",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; AML unfiltered list read"
+      }
+    ]
+  },
+  {
+    "checkId": "case-b-reviewer-detail",
+    "status": "PASSED",
+    "observed": [
+      "caseRef=AML-00021565",
+      "confidential=true",
+      "status=IN_REVIEW",
+      "severity=HIGH",
+      "ruleCode=AML-SINGLE-LARGE-SYNTHV1",
+      "amount=19530.0000",
+      "merchantName=زينب الغرياني للمواد الغذائية - مصراتة",
+      "triggerReason key present (value not shown)",
+      "reviewerNotes key present (value not shown)",
+      "holdJournalEntry=present"
+    ],
+    "expected": [
+      "GET /api/v1/admin/aml/cases/<id> returns HTTP 200 with case.confidential true, case.merchantName زينب الغرياني للمواد الغذائية - مصراتة, case.triggerReason key present (value redacted), case.reviewerNotes key present (value redacted), and case.status IN_REVIEW."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:02:00.883Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/aml/cases/10be6c18-d37b-747e-8889-000000021565",
+        "target": "/api/v1/admin/aml/cases/10be6c18-d37b-747e-8889-000000021565",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; AML case detail read"
+      }
+    ]
+  },
+  {
+    "checkId": "case-b-operator-denied",
+    "status": "PASSED",
+    "observed": [
+      "/api/v1/admin/aml/cases/10be6c18-d37b-747e-8889-000000021565 status=403 code=EDGE_AUTHORITY_DENIED required=COMPLIANCE/MLRO/aml:read/aml:write",
+      "/api/v1/admin/aml/cases?page=1&pageSize=5 status=403 code=EDGE_AUTHORITY_DENIED required=COMPLIANCE/MLRO/aml:read/aml:write",
+      "/api/v1/admin/aml/rules?page=1&pageSize=5 status=403 code=EDGE_AUTHORITY_DENIED required=COMPLIANCE/MLRO/aml:read/aml:write",
+      "operator-cases status=404 code=OPERATOR_CASE_NOT_FOUND"
+    ],
+    "expected": [
+      "All three AML calls answer 403 EDGE_AUTHORITY_DENIED with required COMPLIANCE/MLRO/aml:read/aml:write; operator-cases answers 404 OPERATOR_CASE_NOT_FOUND."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:02:01.898Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/aml/cases/10be6c18-d37b-747e-8889-000000021565",
+        "target": "/api/v1/admin/aml/cases/10be6c18-d37b-747e-8889-000000021565",
+        "httpStatus": 403,
+        "summary": "HTTP 403 EDGE_AUTHORITY_DENIED"
+      },
+      {
+        "label": "GET /api/v1/admin/aml/cases?page=1&pageSize=5",
+        "target": "/api/v1/admin/aml/cases?page=1&pageSize=5",
+        "httpStatus": 403,
+        "summary": "HTTP 403 EDGE_AUTHORITY_DENIED"
+      },
+      {
+        "label": "GET /api/v1/admin/aml/rules?page=1&pageSize=5",
+        "target": "/api/v1/admin/aml/rules?page=1&pageSize=5",
+        "httpStatus": 403,
+        "summary": "HTTP 403 EDGE_AUTHORITY_DENIED"
+      },
+      {
+        "label": "GET /api/v1/admin/operator-cases/10be6c18-d37b-747e-8889-000000021565",
+        "target": "/api/v1/admin/operator-cases/10be6c18-d37b-747e-8889-000000021565",
+        "httpStatus": 404,
+        "summary": "HTTP 404 OPERATOR_CASE_NOT_FOUND"
+      }
+    ]
+  },
+  {
+    "checkId": "case-b-merchant-row",
+    "status": "PASSED",
+    "observed": [
+      "merchant payments row reference=PA-MXVMDH1X-9D1A69552A",
+      "status=CREATED",
+      "substatus=AML_HOLD",
+      "merchantId matches canonical=true",
+      "customerLabel present=true",
+      "confidential keys leaked=0",
+      "admin-edge admin AML call status=401 code=AUTH_INVALID",
+      "merchant-edge admin path status=404 code=NOT_FOUND"
+    ],
+    "expected": [
+      "The merchant API row has status CREATED and substatus AML_HOLD with no confidential keys; admin-edge admin AML call answers 401 AUTH_INVALID; merchant-edge admin path answers 404."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:02:02.898Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/merchant/payments?page=1&pageSize=200",
+        "target": "/api/v1/merchant/payments?page=1&pageSize=200",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; merchant payments read"
+      },
+      {
+        "label": "GET admin-edge /api/v1/admin/aml/cases/10be6c18-d37b-747e-8889-000000021565 with merchant token",
+        "target": "/api/v1/admin/aml/cases/10be6c18-d37b-747e-8889-000000021565",
+        "httpStatus": 401,
+        "summary": "HTTP 401 AUTH_INVALID"
+      },
+      {
+        "label": "GET merchant-edge /api/v1/admin/aml/cases/10be6c18-d37b-747e-8889-000000021565 with merchant token",
+        "target": "/api/v1/admin/aml/cases/10be6c18-d37b-747e-8889-000000021565",
+        "httpStatus": 404,
+        "summary": "HTTP 404 NOT_FOUND"
+      }
+    ]
+  },
+  {
+    "checkId": "case-b-same-record",
+    "status": "PASSED",
+    "observed": [
+      "caseRef=AML-00021565",
+      "confidential=true",
+      "status=IN_REVIEW",
+      "severity=HIGH",
+      "ruleCode=AML-SINGLE-LARGE-SYNTHV1",
+      "amount=19530.0000",
+      "merchantName=زينب الغرياني للمواد الغذائية - مصراتة",
+      "subjectReferenceMatches=true",
+      "triggerReason key present (value not shown)",
+      "reviewerNotes key present (value not shown)",
+      "merchant row reference=PA-MXVMDH1X-9D1A69552A",
+      "merchant row status=CREATED",
+      "merchant row substatus=AML_HOLD",
+      "merchant row merchantId matches canonical=true",
+      "merchant row confidential keys leaked=0",
+      "admin-edge admin AML call status=401 code=AUTH_INVALID",
+      "merchant-edge admin path status=404 code=NOT_FOUND"
+    ],
+    "expected": [
+      "Reviewer detail has confidential true, merchant trade name زينب الغرياني للمواد الغذائية - مصراتة and triggerReason/reviewerNotes keys present (values redacted); the merchant row for the same attempt reference has status CREATED, substatus AML_HOLD, and none of those keys."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:02:04.131Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/aml/cases/10be6c18-d37b-747e-8889-000000021565",
+        "target": "/api/v1/admin/aml/cases/10be6c18-d37b-747e-8889-000000021565",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; AML case detail read"
+      },
+      {
+        "label": "GET /api/v1/merchant/payments?page=1&pageSize=200",
+        "target": "/api/v1/merchant/payments?page=1&pageSize=200",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; merchant payments read"
+      },
+      {
+        "label": "GET admin-edge /api/v1/admin/aml/cases/10be6c18-d37b-747e-8889-000000021565 with merchant token",
+        "target": "/api/v1/admin/aml/cases/10be6c18-d37b-747e-8889-000000021565",
+        "httpStatus": 401,
+        "summary": "HTTP 401 AUTH_INVALID"
+      },
+      {
+        "label": "GET merchant-edge /api/v1/admin/aml/cases/10be6c18-d37b-747e-8889-000000021565 with merchant token",
+        "target": "/api/v1/admin/aml/cases/10be6c18-d37b-747e-8889-000000021565",
+        "httpStatus": 404,
+        "summary": "HTTP 404 NOT_FOUND"
+      }
+    ]
+  },
+  {
+    "checkId": "case-b-lookup",
+    "status": "PASSED",
+    "observed": [
+      "caseRef=AML-00021565",
+      "status=IN_REVIEW",
+      "severity=HIGH",
+      "ruleCode=AML-SINGLE-LARGE-SYNTHV1",
+      "amount=19530.0000",
+      "confidential=true",
+      "merchantName=زينب الغرياني للمواد الغذائية - مصراتة",
+      "lookupPath=case-ref search"
+    ],
+    "expected": [
+      "One confidential open AML case (AML-00021565) is found and only non-confidential identifiers are returned."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:02:05.647Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/aml/cases?search=AML-00021565&page=1&pageSize=50",
+        "target": "/api/v1/admin/aml/cases?search=AML-00021565&page=1&pageSize=50",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; AML case search read"
+      }
+    ]
+  },
+  {
+    "checkId": "datalab-case-b-ready",
+    "status": "PASSED",
+    "observed": [
+      "canonical confidential case AML-00021565 found",
+      "operator role=OPERATOR",
+      "operator authorities count=8 with no aml authority",
+      "merchant owner bound to the canonical Case B merchant"
+    ],
+    "expected": [
+      "The seeded confidential case AML-00021565 is readable and the non-AML OPERATOR and owning-merchant accounts exist."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:03:00.963Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/aml/cases search",
+        "target": "/api/v1/admin/aml/cases?search=AML-00021565&page=1&pageSize=50",
+        "httpStatus": 200,
+        "summary": "HTTP 200; case lookup step"
+      },
+      {
+        "label": "GET /api/v1/admin/auth/me",
+        "target": "/api/v1/admin/auth/me",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; operator session read"
+      },
+      {
+        "label": "GET /api/v1/merchant/payments?page=1&pageSize=1",
+        "target": "/api/v1/merchant/payments?page=1&pageSize=1",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; merchant payments read"
+      }
+    ]
+  },
+  {
+    "checkId": "a13-vault-summary",
+    "status": "PASSED",
+    "observed": [
+      "health.ok=true",
+      "health.mode=REMOTE_MTLS",
+      "activeKekVersion=1",
+      "totalObjects=608",
+      "countsByStatus.ACTIVE=608",
+      "activeLocksCount=608",
+      "legalHoldCount=0",
+      "quarantinePendingCount=0",
+      "scrubErrorsCount=0"
+    ],
+    "expected": [
+      "Vault summary HTTP 200: health ok, mode REMOTE_MTLS, KEK version 1, ACTIVE objects equal total, legal holds 0, quarantine pending 0, scrub errors 0. Observed counts are reported."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:05:20.592Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/object-storage/summary",
+        "target": "/api/v1/admin/object-storage/summary",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; object-storage summary read"
+      }
+    ]
+  },
+  {
+    "checkId": "a13-vault-controls",
+    "status": "PASSED",
+    "observed": [
+      "objects HTTP 200 count=5 total=608",
+      "access-logs HTTP 200 count=0 total=0",
+      "summary legalHoldCount=0",
+      "maintenance and legal-hold routes were not called"
+    ],
+    "expected": [
+      "Objects and access-logs lists answer HTTP 200; legal-hold count is 0 from the summary (the maintenance and legal-hold routes are POST/DELETE only and were not called)."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:05:21.640Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/object-storage/objects?page=1&pageSize=5",
+        "target": "/api/v1/admin/object-storage/objects?page=1&pageSize=5",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; objects list read"
+      },
+      {
+        "label": "GET /api/v1/admin/object-storage/access-logs?page=1&pageSize=5",
+        "target": "/api/v1/admin/object-storage/access-logs?page=1&pageSize=5",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; access logs list read"
+      },
+      {
+        "label": "GET /api/v1/admin/object-storage/summary",
+        "target": "/api/v1/admin/object-storage/summary",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; object-storage summary read"
+      }
+    ]
+  },
+  {
+    "checkId": "a13-backup-overview",
+    "status": "PASSED",
+    "observed": [
+      "configured=true",
+      "daemonReachable=true",
+      "healthy=true",
+      "engineMode=pg-native",
+      "targets=local-repo,postgres-primary,wal-stream-postgres_core",
+      "targetsHealthy=true",
+      "wal.archiveLagSeconds=0",
+      "wal.lagBytes=0",
+      "walArchiveHealthy=true",
+      "newest full PASSED",
+      "newest drill PASSED"
+    ],
+    "expected": [
+      "Backup overview HTTP 200: configured, daemon reachable, healthy, engine pg-native, all targets healthy, WAL archive lag 0 seconds and 0 bytes with walArchiveHealthy true; newest full backup and newest restore drill are PASSED."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:05:22.694Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/system/backups/overview",
+        "target": "/api/v1/admin/system/backups/overview",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; backup overview read"
+      },
+      {
+        "label": "GET /api/v1/admin/system/backups/catalog?page=1&pageSize=20",
+        "target": "/api/v1/admin/system/backups/catalog?page=1&pageSize=20",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; backup catalog read"
+      }
+    ]
+  },
+  {
+    "checkId": "a13-delta-status",
+    "status": "PASSED",
+    "observed": [
+      "newest delta status=FAILED",
+      "newest delta error=a delta backup needs summarize_wal = on on the postgres_core cluster (it is \"off\"); enable it or run a full backup",
+      "newest full status=PASSED",
+      "newest drill status=PASSED"
+    ],
+    "expected": [
+      "Newest scheduled delta is PASSED, or FAILED with the exact summarize_wal = on ... \"off\" message; newest full backup and restore drill are PASSED."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:05:23.922Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/system/backups/overview",
+        "target": "/api/v1/admin/system/backups/overview",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; backup overview read"
+      },
+      {
+        "label": "GET /api/v1/admin/system/backups/catalog?page=1&pageSize=20",
+        "target": "/api/v1/admin/system/backups/catalog?page=1&pageSize=20",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; backup catalog read"
+      }
+    ]
+  },
+  {
+    "checkId": "a13-restore-drill",
+    "status": "PASSED",
+    "observed": [
+      "drill status=PASSED",
+      "balanceMismatches=0",
+      "auditBrokenLinks=0",
+      "doubleEntryDrift=0.0000",
+      "checks.doubleEntry.ok=true",
+      "checks.balanceParity.ok=true",
+      "checks.auditChain.ok=true",
+      "checks.objectStorage.ok=true",
+      "checks.objectStorage present=true"
+    ],
+    "expected": [
+      "Newest restore drill is PASSED; observed check counters reported (balance mismatches 0, broken audit links 0, object manifest samples restored)."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:05:25.207Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/system/backups/overview",
+        "target": "/api/v1/admin/system/backups/overview",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; backup overview read"
+      }
+    ]
+  },
+  {
+    "checkId": "a13-limits",
+    "status": "NOT_VERIFIED",
+    "observed": [
+      "Single host targets: local-repo, postgres-primary, wal-stream-postgres_core.",
+      "Deploy control-host state backup (including its configured Google Drive mirror) is not exposed by any product API receipt.",
+      "Two-host restore drill, cross-host recovery and a separate Sandbox-plane backup/restore drill are not available on this single test host."
+    ],
+    "expected": [
+      "NOT VERIFIED — the deploy control-host state backup receipt (including its configured Google Drive mirror) is not exposed by any product API; a two-host restore drill, cross-host recovery and a separate Sandbox-plane backup/restore drill are not available on this single test host."
+    ],
+    "reason": "Deploy control-host state backup (including its configured Google Drive mirror) is not exposed by any product API receipt; a two-host restore drill, cross-host recovery and a separate Sandbox-plane backup/restore drill are not available on this single test host.",
+    "fixHint": "Review the single-host limits on /notes and in A13 Action 6; do not claim two-host recovery from this one host.",
+    "checkedAt": "2026-12-23T20:05:26.422Z",
+    "evidence": [
+      {
+        "label": "Static single-host limit",
+        "target": "/api/v1/admin/system/backups/overview",
+        "httpStatus": null,
+        "summary": "This check never calls a product endpoint; it records the single-host verification limits."
+      }
+    ]
+  },
+  {
+    "checkId": "area-a01-jobs-outbox",
+    "status": "PASSED",
+    "observed": [
+      "unpublishedOutbox=0",
+      "auditOutboxQueued=0",
+      "jobs24h present=true",
+      "failedNotifications=28",
+      "ledger present=true"
+    ],
+    "expected": [
+      "Jobs & Outbox summary answers HTTP 200 with unpublishedOutbox, auditOutboxQueued, jobs24h, failedNotifications and ledger fields."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:05:50.089Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/system/jobs-outbox/summary",
+        "target": "/api/v1/admin/system/jobs-outbox/summary",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; jobs-outbox summary read"
+      }
+    ]
+  },
+  {
+    "checkId": "area-a02-routes",
+    "status": "PASSED",
+    "observed": [
+      "summary total=20",
+      "byStatus present=true",
+      "byHealth present=true",
+      "routes count=20",
+      "active routes with effectiveHealthState=20"
+    ],
+    "expected": [
+      "Routes summary answers HTTP 200 with 20 routes, byHealth counts, and at least 1 route is ACTIVE with a non-empty effectiveHealthState."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:05:50.937Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/routes/summary",
+        "target": "/api/v1/admin/routes/summary",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      },
+      {
+        "label": "GET /api/v1/admin/routes?page=1&pageSize=30",
+        "target": "/api/v1/admin/routes?page=1&pageSize=30",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      }
+    ]
+  },
+  {
+    "checkId": "area-a03-merchants",
+    "status": "PASSED",
+    "observed": [
+      "summary.total=66",
+      "summary.byStatus present=true",
+      "merchant tradeName=Development Test Merchant status=ACTIVE",
+      "kybStatus=VERIFIED"
+    ],
+    "expected": [
+      "Merchants summary answers HTTP 200 with summary.total greater than 0; Development Test Merchant is ACTIVE with KYB VERIFIED."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:05:51.805Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/merchants/summary",
+        "target": "/api/v1/admin/merchants/summary",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      },
+      {
+        "label": "GET /api/v1/admin/merchants?page=1&pageSize=100&search=Development",
+        "target": "/api/v1/admin/merchants?page=1&pageSize=100&search=Development",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      }
+    ]
+  },
+  {
+    "checkId": "area-a04-pay-summary",
+    "status": "PASSED",
+    "observed": [
+      "status=PENDING",
+      "currency=LYD",
+      "visibleRails=20"
+    ],
+    "expected": [
+      "Public pay summary answers HTTP 200 with visible rails and LYD currency."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:05:52.671Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/pay/PLSYNTHV0000519",
+        "target": "/api/v1/pay/PLSYNTHV0000519",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; pay summary read"
+      }
+    ]
+  },
+  {
+    "checkId": "area-a05-transactions",
+    "status": "PASSED",
+    "observed": [
+      "transactions total=14916 rows=1",
+      "total24h=1",
+      "settled24h=0",
+      "failed24h=1"
+    ],
+    "expected": [
+      "Transactions list answers HTTP 200 with a total greater than 0 and the summary reports total24h, settled24h and failed24h."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:05:53.520Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/transactions?page=1&pageSize=1",
+        "target": "/api/v1/admin/transactions?page=1&pageSize=1",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      },
+      {
+        "label": "GET /api/v1/admin/transactions/summary",
+        "target": "/api/v1/admin/transactions/summary",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      }
+    ]
+  },
+  {
+    "checkId": "area-a06-journal-entry",
+    "status": "PASSED",
+    "observed": [
+      "newest journal entry id present; entries=1",
+      "newest entry balanced=true totalDebit=31.0000 totalCredit=31.0000"
+    ],
+    "expected": [
+      "Journal entries list answers HTTP 200 with at least one entry and the newest entry balanced."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:05:54.404Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/finance/journal-entries?page=1&pageSize=1",
+        "target": "/api/v1/admin/finance/journal-entries?page=1&pageSize=1",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      },
+      {
+        "label": "GET /api/v1/admin/finance/journal-entries/10be6c18-d37b-747e-8889-000000026743",
+        "target": "/api/v1/admin/finance/journal-entries/10be6c18-d37b-747e-8889-000000026743",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      }
+    ]
+  },
+  {
+    "checkId": "area-a07-cashouts",
+    "status": "PASSED",
+    "observed": [
+      "cashouts total=160 rows=1",
+      "totalOpen=21 pendingCount=12"
+    ],
+    "expected": [
+      "Cash-outs list answers HTTP 200 with a total greater than 0 and the summary reports totalOpen and pendingCount."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:05:55.272Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/cashouts?page=1&pageSize=1",
+        "target": "/api/v1/admin/cashouts?page=1&pageSize=1",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      },
+      {
+        "label": "GET /api/v1/admin/cashouts/summary",
+        "target": "/api/v1/admin/cashouts/summary",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      }
+    ]
+  },
+  {
+    "checkId": "area-a08-approvals",
+    "status": "PASSED",
+    "observed": [
+      "totalPending=129",
+      "byState present=true",
+      "byDomain array=true entries=4"
+    ],
+    "expected": [
+      "Approvals summary answers HTTP 200 with totalPending greater than 0, a byState object and a byDomain array of {domain,count} objects."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:05:56.137Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/approvals/summary",
+        "target": "/api/v1/admin/approvals/summary",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      }
+    ]
+  },
+  {
+    "checkId": "area-a09-aml-queue",
+    "status": "PASSED",
+    "observed": [
+      "cases=5 confidential=5"
+    ],
+    "expected": [
+      "AML cases list answers HTTP 200 with at least one confidential case."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:05:56.970Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/aml/cases?page=1&pageSize=5",
+        "target": "/api/v1/admin/aml/cases?page=1&pageSize=5",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; AML cases read"
+      }
+    ]
+  },
+  {
+    "checkId": "area-a10-aml-reports",
+    "status": "PASSED",
+    "observed": [
+      "reports total=6 rows=6",
+      "summary total=6 drafts=4"
+    ],
+    "expected": [
+      "AML reports list and summary answer HTTP 200 with total greater than 0 and drafts greater than 0."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:05:57.821Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/aml/reports?page=1&pageSize=10",
+        "target": "/api/v1/admin/aml/reports?page=1&pageSize=10",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      },
+      {
+        "label": "GET /api/v1/admin/aml/reports/summary",
+        "target": "/api/v1/admin/aml/reports/summary",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      }
+    ]
+  },
+  {
+    "checkId": "area-a11-operator-cases",
+    "status": "PASSED",
+    "observed": [
+      "summary.total=1561",
+      "summary.open=438",
+      "summary.byState present=true"
+    ],
+    "expected": [
+      "Operator cases summary answers HTTP 200 with summary.total greater than 0."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:05:58.705Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/operator-cases/summary",
+        "target": "/api/v1/admin/operator-cases/summary",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      }
+    ]
+  },
+  {
+    "checkId": "area-a12-fake-rails",
+    "status": "PASSED",
+    "observed": [
+      "plane=SANDBOX",
+      "reference.ready=true",
+      "reference.rails=20",
+      "scenarios length=20"
+    ],
+    "expected": [
+      "Sandbox overview reports plane SANDBOX with reference ready and 20 rails; scenarios list contains 20 rail entries."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:05:59.537Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/sandbox/overview",
+        "target": "/api/v1/admin/sandbox/overview",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      },
+      {
+        "label": "GET /api/v1/admin/sandbox/fake-rails/scenarios",
+        "target": "/api/v1/admin/sandbox/fake-rails/scenarios",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      }
+    ]
+  },
+  {
+    "checkId": "area-a14-platform-settings",
+    "status": "PASSED",
+    "observed": [
+      "settings=24",
+      "/api/v1/admin/config/v1/definitions HTTP 200 JSON",
+      "/api/v1/admin/feature-flags HTTP 200 JSON",
+      "/api/v1/admin/workers/v1 HTTP 200 JSON"
+    ],
+    "expected": [
+      "Settings array is non-empty and the config definitions, feature flags and workers endpoints answer HTTP 200."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:06:00.987Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/settings",
+        "target": "/api/v1/admin/settings",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      },
+      {
+        "label": "GET /api/v1/admin/config/v1/definitions",
+        "target": "/api/v1/admin/config/v1/definitions",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      },
+      {
+        "label": "GET /api/v1/admin/feature-flags",
+        "target": "/api/v1/admin/feature-flags",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      },
+      {
+        "label": "GET /api/v1/admin/workers/v1",
+        "target": "/api/v1/admin/workers/v1",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      }
+    ]
+  },
+  {
+    "checkId": "area-a15-users",
+    "status": "PASSED",
+    "observed": [
+      "email=uat.operator@pg.dev",
+      "role=OPERATOR",
+      "effectiveAuthorities=8",
+      "authority set matches OPERATOR without aml or wildcard=true"
+    ],
+    "expected": [
+      "Users list answers HTTP 200; uat.operator@pg.dev is OPERATOR with 8 authorities, no aml:* and no wildcard."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:06:01.904Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/users?search=uat.operator@pg.dev&page=1&pageSize=5",
+        "target": "/api/v1/admin/users?search=uat.operator@pg.dev&page=1&pageSize=5",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      }
+    ]
+  },
+  {
+    "checkId": "area-a16-communication",
+    "status": "PASSED",
+    "observed": [
+      "status.email.enabled=true",
+      "status.email.configured=true",
+      "status.sms.enabled=false"
+    ],
+    "expected": [
+      "Communication status answers HTTP 200 with status.email enabled/configured true and status.sms.enabled false."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:06:02.736Z",
+    "evidence": [
+      {
+        "label": "GET /api/v1/admin/settings/communication/status",
+        "target": "/api/v1/admin/settings/communication/status",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200"
+      }
+    ]
+  },
+  {
+    "checkId": "area-a17-portals",
+    "status": "PASSED",
+    "observed": [
+      "admin portal status=200 html=true",
+      "merchant portal status=200 html=true",
+      "checkout portal status=200 html=true",
+      "fake-rails portal status=200 html=true"
+    ],
+    "expected": [
+      "Admin, Merchant, Checkout and Fake Rails portals each answer HTTP 200 with their portal HTML."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:06:03.603Z",
+    "evidence": [
+      {
+        "label": "GET http://127.0.0.1:8080/",
+        "target": "http://127.0.0.1:8080/",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; admin portal HTML read"
+      },
+      {
+        "label": "GET http://127.0.0.1:8085/",
+        "target": "http://127.0.0.1:8085/",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; merchant portal HTML read"
+      },
+      {
+        "label": "GET http://127.0.0.1:8083/pay/PLSYNTHV0000519",
+        "target": "http://127.0.0.1:8083/pay/PLSYNTHV0000519",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; checkout portal HTML read"
+      },
+      {
+        "label": "GET https://127.0.0.1:8447/",
+        "target": "https://127.0.0.1:8447/",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; fake-rails portal HTML read"
+      }
+    ]
+  },
+  {
+    "checkId": "area-a18-guide",
+    "status": "PASSED",
+    "observed": [
+      "admin portal /guide status=200 html=true",
+      "academy progress status=200",
+      "Guide article/term counts are client-side: NOT VERIFIED by API."
+    ],
+    "expected": [
+      "Admin portal /guide answers HTTP 200 and GET /api/v1/admin/academy/progress answers HTTP 200."
+    ],
+    "reason": null,
+    "fixHint": null,
+    "checkedAt": "2026-12-23T20:06:04.220Z",
+    "evidence": [
+      {
+        "label": "GET http://127.0.0.1:8080/guide",
+        "target": "http://127.0.0.1:8080/guide",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; admin guide HTML read"
+      },
+      {
+        "label": "GET /api/v1/admin/academy/progress",
+        "target": "/api/v1/admin/academy/progress",
+        "httpStatus": 200,
+        "summary": "HTTP 200 HTTP_200; academy progress read"
+      }
+    ]
+  }
+]

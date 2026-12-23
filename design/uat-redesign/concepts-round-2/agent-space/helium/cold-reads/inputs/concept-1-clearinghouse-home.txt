@@ -1,0 +1,47 @@
+UAT Guide: Dual-Book Clearinghouse PREVIEW FIXTURE — NOT LIVE
+Register (16)
+Case A: Silent Bank
+Case B: AML Wall
+Preview:
+Before
+Pass
+Fail
+Blocked
+
+UAT Guide for Payment Gateway · 16 verified domains (60 capabilities) · Migration parity removed
+
+Preview mode: before
+
+Global Balance & Boundary Register
+
+Our Payment Gateway moves merchant money across 20 banks so internal books never drift from reality. Pick any domain row below, or follow the Day-1 start to verify Sandbox vs. Live and gateway core without auto-actions.
+
+Day-1 Start
+Walk one silent-bank payment end to end, then jump to an unrelated anti-money-laundering access wall.
+Start Case A: Silent Bank → Jump to Case B →
+Layer:
+All (16)
+boundary
+commerce
+money
+governance
+ops
+672 routes · 83 migrations · 67/62 case types · 6 Rust contract tests kept
+ID	INTERNAL DOMAIN	EXTERNAL BOUNDARY / RISK	CAPS	STOP
+SYS-01	Boot, Topology & Plane Fence	Cross-plane leak or unencrypted core access	3	Cataloged
+SYS-02	Identity, Sessions & Access Keys	Forged session, stale token reuse, or wrong role	5	Case B →
+SYS-03	Settings & Outbound Messages	Leaked secret or forbidden AML hint in email	3	Case B →
+SYS-04	Merchant Onboarding & KYB	Infected upload or unvetted business going live	4	Cataloged
+SYS-05	Merchant Workspace & Webhooks	Unsigned webhook or missing merchant event	4	Cataloged
+SYS-06	Catalog, Routes, Pricing & Limits	Exposed API key or broken route still receiving traffic	6	Cataloged
+SYS-07	Checkout & Payment Execution	Invalid amount/PAN accepted or illegal state jump	5	Case A →
+SYS-08	Async Timeouts, UNKNOWN & Recovery	Double-charging a silent payment or dropping a late approval	4	Case A →
+SYS-09	Double-Entry Ledger & Reconciliation	Unbalanced books or silent settlement drift	4	Case A →
+SYS-10	Refunds, Disputes & Payouts	Over-refund or payout sent during open hold	3	Cataloged
+SYS-11	Governance, Maker-Checker & Audit	Self-approved sensitive change or tampered history	3	Cataloged
+SYS-12	Confidential AML & CBL Reporting	Insider leak, tipping off a subject, or unconfirmed filing	3	Case B →
+SYS-13	Report Engine & Exports	Cross-merchant data leak or missing PDF renderer	3	Cataloged
+SYS-14	Vault, Backups, Workers & Evolution	Deleted evidence, failing delta backup, or broken lab bridge	5	Cataloged
+SYS-15	Sandbox & Fake Rails Emulator	Real funds touched or simulator pretending healthy	3	Case A →
+SYS-16	Guide, Academy & Offline App	Stale training facts or leaked exam answers	2	Cataloged
+SYS-01 — Boot, Topology & Plane Fence: Starts the gateway cleanly, enforces encrypted internal calls, and blocks Sandbox from touching Live. [bins/core-rs/src/{config,state,main}.rs; crates/pg-mtls] Full interactive stop scheduled after Gate A.

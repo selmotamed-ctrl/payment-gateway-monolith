@@ -1,0 +1,432 @@
+Commands run (real outputs below):
+  cd /home/salem/payment-gateway-monolith/tests && node --input-type=module < ../design/uat-redesign/round-3/agent4/L4/verify.mjs   # Playwright + Chromium headless checks
+  curl status loop over the linked test-server apps (appended at end)
+  sha256sum design/uat-redesign/round-3/agent4/L4/index.html
+
+L4 Phase 2 verification checks (real headless Chromium run)
+Date: 2026-12-22T21:29:24.542Z
+File: /home/salem/payment-gateway-monolith/design/uat-redesign/round-3/agent4/L4/index.html
+Bytes: 278884 | SHA-256: 040c0daf7684668912c3cfd3d20f42beb2216246e9b3bc92462161cc1a19dc61
+Browser: /home/salem/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome
+Playwright version: 1.64.1
+
+===== STATIC SOURCE EXTRACTION (index.html) =====
+forms=0 | checkbox inputs=0 | radio inputs=9 | select=0 | textarea=0
+inline event handler attributes (on*=)=0
+external script tags=0 | external stylesheet links=0 | img tags=0 | iframes=0
+script network API hits=0
+browser storage/cookie API hits in source=0
+password-like literal assignments=0
+event listeners registered in script: {"click":6,"keydown":1,"hashchange":1}
+all <button> elements in source (23):
+  definition buttons (static inline terms)= 3 -> ["UNKNOWN","MISSING_REQUIRED_OUTPUT","provider_reference"]
+  tab buttons= ["By hand (opens first)","Data Lab (quick)","By hand (opens first)","Data Lab (quick)","By hand (opens first)","Data Lab (quick)"]
+  copy buttons= ["Copy confirm command","Copy status query","Copy journal-count query","Copy Fake Rails query","Copy attempt-count query","Copy entry-count query","Copy line-totals query","Copy case query","Copy status-count query","Copy plane-count query"]
+  stories buttons= ["Show what the records say","Show what the records say","Show what the records say"]
+  dialog close buttons= ["Close definition"]
+  unclassified buttons= []
+copy targets (10): ["cmd-confirm","sql-a3-1","sql-a3-2","sql-a4","sql-a8-1","sql-a8-2","sql-a8-3","sql-b4","sql-a13-1","sql-a13-2"]
+summary/fold headings (49): ["How it works — why four questions stay separate","Proof — source references and live snapshot (2026-12-22)","Proof — A-P1","Proof — A-P3","How it works — A1","Proof — A1 (documented API equivalent used for the walked run)","How it works — A2","Proof — A2 (walked logs and source)","Proof — A3 (read-only checks)","Proof — A4 (Fake Rails store read-only check)","How it works — the verdict","Proof — the verdict","How it works — A7","Proof — A7","How it works — A8","Proof — A8 (read-only checks and source)","How it works — Case B authorities","Proof — B-P1","Proof — B-P2","How it works — B-P3","Proof — B-P3","How it works — B1","Proof — B1 (known defect)","How it works — Case B verdict","How it works — B2","Proof — B2","How it works — B3","Proof — B3","How it works — B4","Proof — B4 (read-only query from the walked run)","Proof — A13-P1","Proof — A13-P2","How it works — A13-1","Proof — A13-1","How it works — A13-2","Proof — A13-2","How it works — A13-3","Proof — A13-3","How it works — A13-4","Proof — A13-4","How it works — A13-5","Proof — A13-5 (read-only SQL) and source","How it works — A13-6","Proof — A13-6","How it works — A13-7","Proof — A13-7","How it works — A13-8","Proof — A13-8 (sources and Strain limits)","How it works — A13 verdict"]
+inline data-term spans in source: 24
+details.fold tags: 49
+
+===== ROUTES, ERRORS, OVERFLOW AND SCREENSHOTS =====
+[1440px] #home -> active=home activeCount=1 | h1="The slip that says UNKNOWN" | scrollWidth=1440/1440 | over=[] | whereVisible=true actionVisible=true | rk=108 folds=2 buttons=111
+PASS | route #home loads with single active screen at 1440px | title="Home — The slip that says UNKNOWN — Torn Slip UAT"
+PASS | no sideways scroll at 1440px #home | scrollWidth 1440 <= 1440
+PASS | first screenful shows location and next-action link at 1440px #home | whereVisible=true actionVisible=true
+[1440px] #case-a -> active=case-a activeCount=1 | h1="Case A — The slip that says UNKNOWN" | scrollWidth=1440/1440 | over=[] | whereVisible=true actionVisible=true | rk=61 folds=14 buttons=73
+PASS | route #case-a loads with single active screen at 1440px | title="Case A — The slip that says UNKNOWN — Torn Slip UAT"
+PASS | no sideways scroll at 1440px #case-a | scrollWidth 1440 <= 1440
+PASS | first screenful shows location and next-action link at 1440px #case-a | whereVisible=true actionVisible=true
+[1440px] #case-b -> active=case-b activeCount=1 | h1="Case B — The held payment nobody will explain" | scrollWidth=1440/1440 | over=[] | whereVisible=true actionVisible=true | rk=42 folds=14 buttons=52
+PASS | route #case-b loads with single active screen at 1440px | title="Case B — The held payment nobody will explain — Torn Slip UAT"
+PASS | no sideways scroll at 1440px #case-b | scrollWidth 1440 <= 1440
+PASS | first screenful shows location and next-action link at 1440px #case-b | whereVisible=true actionVisible=true
+[1440px] #states -> active=states activeCount=1 | h1="Failure and blocked wording" | scrollWidth=1440/1440 | over=[] | whereVisible=true actionVisible=true | rk=46 folds=0 buttons=46
+PASS | route #states loads with single active screen at 1440px | title="Failure and blocked wording — Torn Slip UAT"
+PASS | no sideways scroll at 1440px #states | scrollWidth 1440 <= 1440
+PASS | first screenful shows location and next-action link at 1440px #states | whereVisible=true actionVisible=true
+[1440px] #a13 -> active=a13 activeCount=1 | h1="A13 — The slip that says healthy while its delta failed" | scrollWidth=1440/1440 | over=[] | whereVisible=true actionVisible=true | rk=47 folds=19 buttons=52
+PASS | route #a13 loads with single active screen at 1440px | title="A13 — The slip that says healthy while its delta failed — Torn Slip UAT"
+PASS | no sideways scroll at 1440px #a13 | scrollWidth 1440 <= 1440
+PASS | first screenful shows location and next-action link at 1440px #a13 | whereVisible=true actionVisible=true
+[1440px] #evidence -> active=evidence activeCount=1 | h1="Evidence Index — every station's strange record and first door" | scrollWidth=1440/1440 | over=[] | whereVisible=true actionVisible=true | rk=58 folds=0 buttons=71
+PASS | route #evidence loads with single active screen at 1440px | title="Evidence Index — all 18 stations — Torn Slip UAT"
+PASS | no sideways scroll at 1440px #evidence | scrollWidth 1440 <= 1440
+PASS | first screenful shows location and next-action link at 1440px #evidence | whereVisible=true actionVisible=true
+PASS | no page errors / console errors-warnings / failed requests at 1440px | 0 errors
+PASS | no non-file network requests during load of all routes at 1440px | requests=["file:///home/salem/payment-gateway-monolith/design/uat-redesign/round-3/agent4/L4/index.html"]
+[390px] #home -> active=home activeCount=1 | h1="The slip that says UNKNOWN" | scrollWidth=390/390 | over=[] | whereVisible=true actionVisible=true | rk=108 folds=2 buttons=111
+PASS | route #home loads with single active screen at 390px | title="Home — The slip that says UNKNOWN — Torn Slip UAT"
+PASS | no sideways scroll at 390px #home | scrollWidth 390 <= 390
+PASS | first screenful shows location and next-action link at 390px #home | whereVisible=true actionVisible=true
+[390px] #case-a -> active=case-a activeCount=1 | h1="Case A — The slip that says UNKNOWN" | scrollWidth=390/390 | over=[] | whereVisible=true actionVisible=true | rk=61 folds=14 buttons=73
+PASS | route #case-a loads with single active screen at 390px | title="Case A — The slip that says UNKNOWN — Torn Slip UAT"
+PASS | no sideways scroll at 390px #case-a | scrollWidth 390 <= 390
+PASS | first screenful shows location and next-action link at 390px #case-a | whereVisible=true actionVisible=true
+[390px] #case-b -> active=case-b activeCount=1 | h1="Case B — The held payment nobody will explain" | scrollWidth=390/390 | over=[] | whereVisible=true actionVisible=true | rk=42 folds=14 buttons=52
+PASS | route #case-b loads with single active screen at 390px | title="Case B — The held payment nobody will explain — Torn Slip UAT"
+PASS | no sideways scroll at 390px #case-b | scrollWidth 390 <= 390
+PASS | first screenful shows location and next-action link at 390px #case-b | whereVisible=true actionVisible=true
+[390px] #states -> active=states activeCount=1 | h1="Failure and blocked wording" | scrollWidth=390/390 | over=[] | whereVisible=true actionVisible=true | rk=46 folds=0 buttons=46
+PASS | route #states loads with single active screen at 390px | title="Failure and blocked wording — Torn Slip UAT"
+PASS | no sideways scroll at 390px #states | scrollWidth 390 <= 390
+PASS | first screenful shows location and next-action link at 390px #states | whereVisible=true actionVisible=true
+[390px] #a13 -> active=a13 activeCount=1 | h1="A13 — The slip that says healthy while its delta failed" | scrollWidth=390/390 | over=[] | whereVisible=true actionVisible=true | rk=47 folds=19 buttons=52
+PASS | route #a13 loads with single active screen at 390px | title="A13 — The slip that says healthy while its delta failed — Torn Slip UAT"
+PASS | no sideways scroll at 390px #a13 | scrollWidth 390 <= 390
+PASS | first screenful shows location and next-action link at 390px #a13 | whereVisible=true actionVisible=true
+[390px] #evidence -> active=evidence activeCount=1 | h1="Evidence Index — every station's strange record and first door" | scrollWidth=390/390 | over=[] | whereVisible=true actionVisible=true | rk=58 folds=0 buttons=71
+PASS | route #evidence loads with single active screen at 390px | title="Evidence Index — all 18 stations — Torn Slip UAT"
+PASS | no sideways scroll at 390px #evidence | scrollWidth 390 <= 390
+PASS | first screenful shows location and next-action link at 390px #evidence | whereVisible=true actionVisible=true
+PASS | no page errors / console errors-warnings / failed requests at 390px | 0 errors
+PASS | no non-file network requests during load of all routes at 390px | requests=["file:///home/salem/payment-gateway-monolith/design/uat-redesign/round-3/agent4/L4/index.html"]
+
+===== SCREENSHOTS SAVED =====
+home-1440.png | 2552769 bytes
+PASS | screenshot home-1440.png exists and non-empty | 2552769 bytes
+home-390.png | 2473185 bytes
+PASS | screenshot home-390.png exists and non-empty | 2473185 bytes
+case-a-1440.png | 2681220 bytes
+PASS | screenshot case-a-1440.png exists and non-empty | 2681220 bytes
+case-a-390.png | 2617703 bytes
+PASS | screenshot case-a-390.png exists and non-empty | 2617703 bytes
+case-b-1440.png | 2435696 bytes
+PASS | screenshot case-b-1440.png exists and non-empty | 2435696 bytes
+case-b-390.png | 2351349 bytes
+PASS | screenshot case-b-390.png exists and non-empty | 2351349 bytes
+states-1440.png | 1893594 bytes
+PASS | screenshot states-1440.png exists and non-empty | 1893594 bytes
+states-390.png | 1797624 bytes
+PASS | screenshot states-390.png exists and non-empty | 1797624 bytes
+a13-1440.png | 3107506 bytes
+PASS | screenshot a13-1440.png exists and non-empty | 3107506 bytes
+a13-390.png | 2994369 bytes
+PASS | screenshot a13-390.png exists and non-empty | 2994369 bytes
+evidence-1440.png | 1520898 bytes
+PASS | screenshot evidence-1440.png exists and non-empty | 1520898 bytes
+evidence-390.png | 1488842 bytes
+PASS | screenshot evidence-390.png exists and non-empty | 1488842 bytes
+
+===== LINKS AUDIT =====
+internal hash links found (6 unique): ["#a13","#case-a","#case-b","#evidence","#home","#states"]
+external http(s) links found (48 unique):
+  http://127.0.0.1:1080/
+  http://127.0.0.1:4101/health
+  http://127.0.0.1:4102/health
+  http://127.0.0.1:4103/health
+  http://127.0.0.1:4104/health
+  http://127.0.0.1:8080/
+  http://127.0.0.1:8080/academy
+  http://127.0.0.1:8080/aml/cases
+  http://127.0.0.1:8080/aml/reports
+  http://127.0.0.1:8080/aml/rules
+  http://127.0.0.1:8080/approvals
+  http://127.0.0.1:8080/audit-logs
+  http://127.0.0.1:8080/cashouts
+  http://127.0.0.1:8080/dashboard
+  http://127.0.0.1:8080/disputes
+  http://127.0.0.1:8080/finance/invariant
+  http://127.0.0.1:8080/finance/journal-entries
+  http://127.0.0.1:8080/gateways
+  http://127.0.0.1:8080/guide
+  http://127.0.0.1:8080/kyb
+  http://127.0.0.1:8080/merchants
+  http://127.0.0.1:8080/operator-cases
+  http://127.0.0.1:8080/rails
+  http://127.0.0.1:8080/reconciliation
+  http://127.0.0.1:8080/reports/catalog
+  http://127.0.0.1:8080/roles
+  http://127.0.0.1:8080/routes
+  http://127.0.0.1:8080/sandbox/fake-rails
+  http://127.0.0.1:8080/sandbox/mirror/finance/journal-entries
+  http://127.0.0.1:8080/sandbox/mirror/transactions
+  http://127.0.0.1:8080/sandbox/overview
+  http://127.0.0.1:8080/settings/platform
+  http://127.0.0.1:8080/system/backups
+  http://127.0.0.1:8080/system/jobs-outbox
+  http://127.0.0.1:8080/system/object-storage
+  http://127.0.0.1:8080/transactions
+  http://127.0.0.1:8080/users
+  http://127.0.0.1:8082/
+  http://127.0.0.1:8082/forgot-password
+  http://127.0.0.1:8082/login
+  http://127.0.0.1:8083/
+  https://127.0.0.1:8447/
+  https://127.0.0.1:8447/health
+  https://127.0.0.1:8447/login?redirect=/dashboard
+  https://127.0.0.1:8447/providers
+  https://127.0.0.1:8447/ready
+  https://127.0.0.1:8447/scenarios
+  https://127.0.0.1:8447/transactions
+PASS | all internal links resolve to a real route | 0 bad
+PASS | all internal routes exist as sections | routes=home,case-a,case-b,states,a13,evidence
+PASS | external links only point to allowed test-server URLs | hosts verified
+PASS | no javascript: links
+PASS | no passwords/tokens in external URLs
+
+===== BROWSER DOM CONTROL INVENTORY (all routes, rendered) =====
+#home: buttons=111 definition=111 tabs=[] copy=[] stories=[] other=[] | inputs=[] | forms=0 checkboxes=0 folds=2
+PASS | #home every rendered button is an allowed type | other=[]
+#case-a: buttons=73 definition=63 tabs=["By hand (opens first)","Data Lab (quick)"] copy=["Copy confirm command","Copy status query","Copy journal-count query","Copy Fake Rails query","Copy attempt-count query","Copy entry-count query","Copy line-totals query"] stories=["Show what the records say"] other=[] | inputs=["radio:story-a","radio:story-a","radio:story-a"] | forms=0 checkboxes=0 folds=14
+PASS | #case-a every rendered button is an allowed type | other=[]
+#case-b: buttons=52 definition=48 tabs=["By hand (opens first)","Data Lab (quick)"] copy=["Copy case query"] stories=["Show what the records say"] other=[] | inputs=["radio:story-b","radio:story-b","radio:story-b"] | forms=0 checkboxes=0 folds=14
+PASS | #case-b every rendered button is an allowed type | other=[]
+#states: buttons=46 definition=46 tabs=[] copy=[] stories=[] other=[] | inputs=[] | forms=0 checkboxes=0 folds=0
+PASS | #states every rendered button is an allowed type | other=[]
+#a13: buttons=52 definition=47 tabs=["By hand (opens first)","Data Lab (quick)"] copy=["Copy status-count query","Copy plane-count query"] stories=["Show what the records say"] other=[] | inputs=["radio:story-a13","radio:story-a13","radio:story-a13"] | forms=0 checkboxes=0 folds=19
+PASS | #a13 every rendered button is an allowed type | other=[]
+#evidence: buttons=71 definition=71 tabs=[] copy=[] stories=[] other=[] | inputs=[] | forms=0 checkboxes=0 folds=0
+PASS | #evidence every rendered button is an allowed type | other=[]
+
+===== BANNED-CONTROL CHECKS (4.5) =====
+total rendered buttons=405 | unique non-definition texts= ["By hand (opens first)","Data Lab (quick)","Copy confirm command","Copy status query","Copy journal-count query","Copy Fake Rails query","Copy attempt-count query","Copy entry-count query","Copy line-totals query","Show what the records say","Copy case query","Copy status-count query","Copy plane-count query"]
+rendered definition chips=386
+button texts matching forbidden action words (excluding Copy ...): []
+radio inputs (prediction only): 9 | checkbox=0 | forms=0
+PASS | no control triggers seed/create/pay/approve/replay/reset/sign-in/script | matches=[]
+PASS | no mark-as-done checkboxes or forms
+PASS | only allowed button categories present (definitions, tabs, copy, prediction, close)
+PASS | script registers no network, storage or form-submit handlers | listeners={"click":6,"keydown":1,"hashchange":1}
+
+===== WORKING INTERACTIONS =====
+PASS | top navigation link opens #case-a | active=case-a
+PASS | top navigation link opens #case-b | active=case-b
+PASS | top navigation link opens #a13 | active=a13
+PASS | top navigation link opens #evidence | active=evidence
+PASS | top navigation link opens #states | active=states
+PASS | top navigation link opens #home | active=home
+term dialog #home: open=true title="payment gateway" short="In short: Platform that safely moves money between buyer, shop, bank" fullLen=211 ref="Source reference: backend-rs/bins/core-rs/src/main.rs; backend-rs/crates/pg-guard/src/pipeline.rs" afterEscOpen=false
+PASS | term definition opens with full meaning and closes with Escape #home
+term dialog #case-a: open=true title="buyer (payer)" short="In short: Person paying for something at checkout" fullLen=121 ref="Source reference: backend-rs/bins/core-rs/src/routes/checkout/service.rs" afterEscOpen=false
+PASS | term definition opens with full meaning and closes with Escape #case-a
+term dialog #case-b: open=true title="Admin portal" short="In short: Staff web app for operating the gateway" fullLen=97 ref="Source reference: admin-front/src/router/index.ts; admin-edge/src/routes.rs" afterEscOpen=false
+PASS | term definition opens with full meaning and closes with Escape #case-b
+term dialog #states: open=true title="test server" short="In short: Non-production machine for all UAT actions" fullLen=97 ref="Source reference: deploy/deploy.local.env; truth/_testenv.md" afterEscOpen=false
+PASS | term definition opens with full meaning and closes with Escape #states
+term dialog #a13: open=true title="backup" short="In short: Saved copy of database/files that can be restored" fullLen=123 ref="Source reference: backup-daemon-rs/src/{main,crypto,server}.rs; catalog.rs" afterEscOpen=false
+PASS | term definition opens with full meaning and closes with Escape #a13
+term dialog #evidence: open=true title="Admin portal" short="In short: Staff web app for operating the gateway" fullLen=97 ref="Source reference: admin-front/src/router/index.ts; admin-edge/src/routes.rs" afterEscOpen=false
+PASS | term definition opens with full meaning and closes with Escape #evidence
+folds #home: 2 | sample headings: ["How it works","Proof"]
+folds #case-a: 14 | sample headings: ["Proof","How it works"]
+folds #case-b: 14 | sample headings: ["How it works","Proof"]
+folds #states: 0 | sample headings: []
+folds #a13: 19 | sample headings: ["Proof","How it works"]
+folds #evidence: 0 | sample headings: []
+folds total=49 opened by summary click=49 | heading families=["How it works","Proof"]
+PASS | all folds open by summary click | 49/49
+PASS | fold headings are only How it works / Proof | ["How it works","Proof"]
+switch #case-a: default={"selected":["true","false"],"visiblePanels":["panel-a-hand"],"tabs":["By hand (opens first)","Data Lab (quick)"]} | after Data Lab={"selected":["false","true"],"visiblePanels":["panel-a-lab"],"tabs":["By hand (opens first)","Data Lab (quick)"]} | labTextChecks=true | back={"selected":["true","false"],"visiblePanels":["panel-a-hand"],"tabs":["By hand (opens first)","Data Lab (quick)"]}
+PASS | switch on #case-a opens By hand first and shows one panel at a time | ["panel-a-hand"]
+PASS | switch on #case-a shows only Data Lab panel when selected | ["panel-a-lab"]
+PASS | Data Lab panel wording on #case-a says Not working yet + exact planned action
+PASS | switch on #case-a returns to By hand panel
+switch #case-b: default={"selected":["true","false"],"visiblePanels":["panel-b-hand"],"tabs":["By hand (opens first)","Data Lab (quick)"]} | after Data Lab={"selected":["false","true"],"visiblePanels":["panel-b-lab"],"tabs":["By hand (opens first)","Data Lab (quick)"]} | labTextChecks=true | back={"selected":["true","false"],"visiblePanels":["panel-b-hand"],"tabs":["By hand (opens first)","Data Lab (quick)"]}
+PASS | switch on #case-b opens By hand first and shows one panel at a time | ["panel-b-hand"]
+PASS | switch on #case-b shows only Data Lab panel when selected | ["panel-b-lab"]
+PASS | Data Lab panel wording on #case-b says Not working yet + exact planned action
+PASS | switch on #case-b returns to By hand panel
+switch #a13: default={"selected":["true","false"],"visiblePanels":["panel-a13-hand"],"tabs":["By hand (opens first)","Data Lab (quick)"]} | after Data Lab={"selected":["false","true"],"visiblePanels":["panel-a13-lab"],"tabs":["By hand (opens first)","Data Lab (quick)"]} | labTextChecks=true | back={"selected":["true","false"],"visiblePanels":["panel-a13-hand"],"tabs":["By hand (opens first)","Data Lab (quick)"]}
+PASS | switch on #a13 opens By hand first and shows one panel at a time | ["panel-a13-hand"]
+PASS | switch on #a13 shows only Data Lab panel when selected | ["panel-a13-lab"]
+PASS | Data Lab panel wording on #a13 says no A13 action / by-hand only
+PASS | switch on #a13 returns to By hand panel
+copy test: buttonsOnStep=7 status="Copied." hash=#case-a
+copied text matches code block: true | clipboard value: "curl -s -X POST 'http://127.0.0.1:8083/api/v1/pay/<key>/logs/<attemptId>/confirm' -H 'content-type: application/json' -d '{\"otp\":\"1234\",\"idempotencyKey\":\"confirm-case-a-<your-unique-suffix>\"}'"
+PASS | copy button copies the long value and does nothing else | status=Copied.
+stories a: noChoice hidden=false text="Choose A, B or C above first. This is a comparison against the records you opene" | chosenB hidden=false firstLine="Your chosen story: B. Compare it with the records you opened:"
+PASS | three stories on a asks for a prediction first
+PASS | three stories on a compares records for chosen B without fake server pass/score
+stories b: noChoice hidden=false text="Choose A, B or C above first. This is a comparison against the records you opene" | chosenB hidden=false firstLine="Your chosen story: B. Compare it with the records you opened:"
+PASS | three stories on b asks for a prediction first
+PASS | three stories on b compares records for chosen B without fake server pass/score
+stories a13: noChoice hidden=false text="Choose A, B or C above first. This is a comparison against the records you opene" | chosenB hidden=false firstLine="Your chosen story: B. Compare it with the records you opened:"
+PASS | three stories on a13 asks for a prediction first
+PASS | three stories on a13 compares records for chosen B without fake server pass/score
+keyboard focus sample: {"tag":"A","text":"What happened here? / the torn slip","outlineStyle":"solid","outlineWidth":"3px","outlineColor":"rgb(10, 85, 199)"}
+PASS | visible keyboard focus outline present | {"tag":"A","text":"What happened here? / the torn slip","outlineStyle":"solid","outlineWidth":"3px","outlineColor":"rgb(10, 85, 199)"}
+PASS | no page errors / console errors / external requests during all interactions | errors=[] externalRequests=[]
+
+===== CONTENT AND CORRECTION CHECKS =====
+PASS | unsupported "828" number removed
+PASS | "one second later" timing narrative removed/clarified
+PASS | #home contains clarified ~20 second timeout
+PASS | #case-a contains 20 second confirm wait
+PASS | #case-a contains walked reference
+PASS | #case-a contains canonical error
+PASS | #case-a contains walked attempt id
+PASS | #case-a contains walked link key
+PASS | #case-a contains OTP 1234
+PASS | #case-a contains mobile 0912345678
+PASS | #case-a contains masked phone
+PASS | #case-a contains chosen confirm idempotency key
+PASS | #case-a contains walked key example
+PASS | #case-a contains bank transaction expected OTP 1808
+PASS | #case-a contains bank AWAITING_ACTION
+PASS | #case-a contains ledger 126.5000
+PASS | #case-a contains 125.0000
+PASS | #case-a contains 1.5000 commission
+PASS | #case-a contains 1 entry / 5 lines
+PASS | #case-a contains dead redirect host
+PASS | #case-a contains sandbox inquire 404
+PASS | #case-a contains step log gateway_timeout
+PASS | #case-a contains provider reference
+PASS | #case-a contains Seed demo workspace button
+PASS | #case-a contains admin sign-in field label
+PASS | #case-a contains Fake Rails sign-in field label
+PASS | #case-a contains sign-in button labels
+PASS | #case-b contains case reference
+PASS | #case-b contains case id
+PASS | #case-b contains attempt reference
+PASS | #case-b contains AML_HOLD
+PASS | #case-b contains CREATED
+PASS | #case-b contains IN_REVIEW
+PASS | #case-b contains badge
+PASS | #case-b contains rule code
+PASS | #case-b contains amount
+PASS | #case-b contains amount 4dp truth
+PASS | #case-b contains merchant owner email
+PASS | #case-b contains merchant name
+PASS | #case-b contains operator account
+PASS | #case-b contains authority list
+PASS | #case-b contains edge 403 code
+PASS | #case-b contains operator-case 404
+PASS | #case-b contains 403
+PASS | #case-b contains 401
+PASS | #case-b contains AUTH_INVALID
+PASS | #case-b contains ref_type defect
+PASS | #case-b contains detail 500
+PASS | #case-b contains search by reference defect
+PASS | #case-b contains reviewer_notes field
+PASS | #case-b contains trigger_reason field
+PASS | #case-b contains Forgot password flow
+PASS | #case-b contains Verification code
+PASS | #case-b contains admin login field
+PASS | #case-b contains merchant Email field
+PASS | #case-b contains Fake Rails sign in
+PASS | #a13 contains engine
+PASS | #a13 contains healthy true
+PASS | #a13 contains configured true
+PASS | #a13 contains daemonReachable true
+PASS | #a13 contains delta timestamp
+PASS | #a13 contains exact delta message
+PASS | #a13 contains full/drill timestamp
+PASS | #a13 contains 608 objects
+PASS | #a13 contains ACTIVE
+PASS | #a13 contains REMOTE_MTLS
+PASS | #a13 contains latency 3.79
+PASS | #a13 contains KEK version 1
+PASS | #a13 contains 448 KYB docs
+PASS | #a13 contains 160 reconciliation
+PASS | #a13 contains namespace KYB_DOCUMENTS
+PASS | #a13 contains namespace RECON_STATEMENTS
+PASS | #a13 contains 0 quarantine
+PASS | #a13 contains 0 scrub errors
+PASS | #a13 contains legal holds 0
+PASS | #a13 contains pgos1/pgos2
+PASS | #a13 contains plane ACL
+PASS | #a13 contains scratch database
+PASS | #a13 contains manifest
+PASS | #a13 contains port 4090
+PASS | #a13 contains port 4095
+PASS | #a13 contains old PKI error 20
+PASS | #a13 contains release binary mtime
+PASS | #a13 contains daemon start time
+PASS | #a13 contains NOT VERIFIED limits
+PASS | #a13 contains access log table
+PASS | #a13 contains no A13 Data Lab action
+PASS | #a13 contains by-hand only
+PASS | Admin login fields and Login button present
+PASS | Merchant login fields and Login button present
+PASS | Fake Rails login fields and Sign in button present
+PASS | checklist requirements named (tick every required item + confirm button)
+PASS | slip codes glossed before first question on each case screen
+
+===== READING KEY AND TERM DEFINITION COVERAGE =====
+#home Reading Key terms: 108
+#case-a Reading Key terms: 61
+#case-b Reading Key terms: 42
+#states Reading Key terms: 46
+#a13 Reading Key terms: 47
+#evidence Reading Key terms: 58
+required/flagged terms present in Reading Keys (39/39): ["screening","velocity-limits","slot","finalizing","journal-line","chaos-preset","guide","academy","companion-app","flow","csv","mt940","camt053","xml","xlsx","docx","kms","sandbox-live-mirror","key-escrow","aml-escrow","step-log","wire-log","session-audience","compliance-role","maker-checker","wildcard","mfa","ledger","scratch-db","manifest","pgos","plane-acl","audit-log","operator-role","confidential-aml","in-review","edge-authority-denied","provider-reference","missing-required-output"]
+PASS | all flagged Reading Key terms present across screens
+PASS | Home Reading Key has no unused glossary entries (manual trim + all used in text) | home count=108
+tested 164 unique Reading Key terms via chip click; failures=[]
+PASS | every Reading Key term opens a full definition and source reference | []
+
+===== CONTRAST AND LAYOUT CHECKS =====
+ink on paper #191815 on #f4f1e8 = 15.72:1
+PASS | contrast ink on paper >= 4.5:1 | 15.72:1
+muted on paper #545046 on #f4f1e8 = 7.12:1
+PASS | contrast muted on paper >= 4.5:1 | 7.12:1
+blue link on paper #184a73 on #f4f1e8 = 8.21:1
+PASS | contrast blue link on paper >= 4.5:1 | 8.21:1
+red accent on paper #8c1f18 on #f4f1e8 = 8.00:1
+PASS | contrast red accent on paper >= 4.5:1 | 8.00:1
+ink on paper-2 #191815 on #fdfbf5 = 17.16:1
+PASS | contrast ink on paper-2 >= 4.5:1 | 17.16:1
+white on ink #ffffff on #191815 = 17.75:1
+PASS | contrast white on ink >= 4.5:1 | 17.75:1
+muted on paper-2 #545046 on #fdfbf5 = 7.77:1
+PASS | contrast muted on paper-2 >= 4.5:1 | 7.77:1
+PASS | no horizontal scroll on active page | {"sw":1440,"cw":1440}
+
+===== SUMMARY =====
+Checks: 206 | PASS: 206 | FAIL: 0
+ALL CHECKS PASSED
+
+===== EXTERNAL TEST-SERVER LINK REACHABILITY (curl, 2026-12-22) =====
+200  http://127.0.0.1:8080/
+200  http://127.0.0.1:8080/dashboard
+200  http://127.0.0.1:8082/
+200  http://127.0.0.1:8082/login
+200  http://127.0.0.1:8082/forgot-password
+200  http://127.0.0.1:8083/
+200  https://127.0.0.1:8447/
+200  https://127.0.0.1:8447/health
+200  http://127.0.0.1:1080/
+200  http://127.0.0.1:4101/health
+200  http://127.0.0.1:4102/health
+200  http://127.0.0.1:4103/health
+200  http://127.0.0.1:4104/health
+
+===== SOURCE FILE HASH AND SIZE =====
+040c0daf7684668912c3cfd3d20f42beb2216246e9b3bc92462161cc1a19dc61  design/uat-redesign/round-3/agent4/L4/index.html
+278884 design/uat-redesign/round-3/agent4/L4/index.html
+
+===== SCREENSHOT FILES =====
+total 27288
+-rw-r--r-- 1 salem salem 3107506 Dec 22 23:29 a13-1440.png
+-rw-r--r-- 1 salem salem 2994369 Dec 22 23:29 a13-390.png
+-rw-r--r-- 1 salem salem 2681220 Dec 22 23:29 case-a-1440.png
+-rw-r--r-- 1 salem salem 2617703 Dec 22 23:29 case-a-390.png
+-rw-r--r-- 1 salem salem 2435696 Dec 22 23:29 case-b-1440.png
+-rw-r--r-- 1 salem salem 2351349 Dec 22 23:29 case-b-390.png
+-rw-r--r-- 1 salem salem 1520898 Dec 22 23:29 evidence-1440.png
+-rw-r--r-- 1 salem salem 1488842 Dec 22 23:29 evidence-390.png
+-rw-r--r-- 1 salem salem 2552769 Dec 22 23:29 home-1440.png
+-rw-r--r-- 1 salem salem 2473185 Dec 22 23:29 home-390.png
+-rw-r--r-- 1 salem salem 1893594 Dec 22 23:29 states-1440.png
+-rw-r--r-- 1 salem salem 1797624 Dec 22 23:29 states-390.png
+
+===== EVENT HANDLER SOURCE LINES (grep from index.html) =====
+1604:  document.getElementById("term-close").addEventListener("click", function () {
+1608:    dialog.addEventListener("click", function (e) {
+1645:    btn.addEventListener("click", function () {
+1707:      tab.addEventListener("click", function () { select(tab); });
+1708:      tab.addEventListener("keydown", function (e) {
+1727:  document.addEventListener("click", function (e) {
+1746:  document.addEventListener("click", function (e) {
+1792:  window.addEventListener("hashchange", showRoute);
+
+===== BUTTON / INPUT / SUMMARY QUICK INVENTORY (grep counts) =====
+button tags in source: 23
+form tags in source: 0
+checkbox inputs in source: 0
+radio inputs in source: 9
+copy buttons in source: 10
+stories buttons in source: 3

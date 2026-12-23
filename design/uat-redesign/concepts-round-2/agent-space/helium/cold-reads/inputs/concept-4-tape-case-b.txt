@@ -1,0 +1,51 @@
+UAT Guide: Telegraph Event Tape PREVIEW FIXTURE — NOT LIVE
+Domains (16)
+Tape A: Silent Bank
+Tape B: AML Wall
+Preview:
+Before
+Pass
+Fail
+Blocked
+
+Payment Gateway UAT · Tape B: AML Wall (protects merchant funds & regulated records) · ← Domains (16)
+
+Tape B: Bounce Readers & Stop Hints
+Back to Domains (16)
+
+When unapproved staff request compliance cases or a template mentions an investigation, the confidential AML zone and anti-tipping-off guard block unauthorized reads and leaking notices.
+
+ACTOR LANE	STEP 1 · FINANCE READ	STEP 2 · TEMPLATE SAVE	STEP 3 · CASE ALERT	STEP 4 · MLRO READ
+Staff / Caller	FINANCE GET	AML var draft	AML case alert	MLRO / COMPLIANCE
+AML Core	403 block	— (template)	BLOCKED	200 OK
+Template Guard	—	REJECTED	BLOCKED	—
+Mail Sink (inbox)	0 bytes	0 sent	0 sent	— (read only)
+MANUAL STEPS · ZERO AUTO-ACTIONS
+Sign into Admin (:8080) as FINANCE without aml:read authority.
+Request Admin AML Cases; note 403 refusal (Fold 2).
+Save an external template using an AML variable (Fold 2).
+Try binding a merchant alert to an AML operator case.
+Check Mail Sink (test inbox :1080) for zero AML alerts.
+Read the same case as COMPLIANCE or MLRO (reporting officer).
+Admin AML Cases (:8080) ↗
+Email Templates (:8080) ↗
+Mail Sink (:1080) ↗
+Admin Roles (:8080) ↗
+Before testing: should FINANCE learn whether a specific AML case exists? 
+Yes
+No
+READ-ONLY PROOF · details · PREVIEW: BEFORE
+CHECK	WHERE & EXPECTED	OBSERVED
+FINANCE read	API (Fold 2): 403 AML_CONFIDENTIAL_ROLE_REQUIRED	Waiting
+AML variable	Template save: TIPPING_OFF_TEMPLATE_REJECTED	Waiting
+Case alert	Mail Sink (:1080): blocked (0 AML alerts sent)	Waiting
+MLRO / Compliance	Admin AML Cases: 200 OK for MLRO or COMPLIANCE	Waiting
+If blocked or failed: Escalate any leak as a security bug. Check Admin Roles ↗, disable email dispatch in Settings, or verify Mail Sink (:1080) is running.
+DETAILS INSPECTOR
+Fold 1: Why
+Fold 2: Rust
+Glossary
+Depth folds are collapsed. Pick a tab above or click any underlined term or event cell.
+Selected Event
+Tape B · AML Wall
+Preview buttons show static snapshots only; zero API mutations happen.

@@ -1,0 +1,65 @@
+UAT Guide: Dual-Book Clearinghouse PREVIEW FIXTURE — NOT LIVE
+Register (16)
+Case A: Silent Bank
+Case B: AML Wall
+Preview:
+Before
+Pass
+Fail
+Blocked
+
+UAT Guide for Payment Gateway (keeps books equal to 20 banks) · Case A: Silent Bank
+
+read-only proof check · Register (16)
+
+Silent Bank: Hold Until Truth Arrives
+
+A buyer pays 25.000 LYD in Sandbox and the bank rail stalls. This test confirms we hold UNKNOWN and lock the link until a status inquiry reconciles both sides.
+
+Next Case: AML Wall →
+GATEWAY RECORD (INTERNAL)
+LEFT
+Attempt status
+Not started
+Ledger entry
+0.000 LYD posted
+Slot hold
+Open for payer
+Operator case
+None yet
+Payment Boundary
+IDLE — preview before test
+Fold 1: How It Works
+Fold 2: Rust Proof
+FAKE RAILS (SIMULATED BANK)
+RIGHT
+Fake Rails (edfali)
+Healthy preset
+Bank charge
+None yet
+Late approval
+Not sent
+Idempotency key
+Unused
+MANUAL STEPS
+Guide performs zero actions
+Seed a 25.000 LYD link in Data Lab (:5299).
+Set edfali (bank rail) to timeout_on_confirm in Fake Rails (:8447).
+Pay in Sandbox Checkout (:8083) with OTP 408408; copy idempotency key (DevTools).
+Check Admin (:8080): link locked (slot hold), zero charge.
+Approve late in Fake Rails; click Inquire in Admin Cases (:8080).
+Replay confirm with same idempotency key (Fold 2); reset edfali healthy.
+Data Lab (:5299) ↗
+Fake Rails (:8447) ↗
+Sandbox Checkout (:8083) ↗
+Admin Cases (:8080) ↗
+Admin Ledger (:8080) ↗
+Before testing: during silence, is it safe to open a new checkout link and pay again? Yes No
+READ-ONLY VERIFICATION
+Observed (before)
+CHECK	WHERE & EXPECTED	OBSERVED
+During timeout	Admin attempt/ledger: UNKNOWN, locked, 0.000 LYD	Waiting
+During timeout	Admin Cases: 1 priority-1 ATTEMPT_UNKNOWN	Waiting
+After Inquire	Admin Ledger: 24.000 merchant + 1.000 fee = 25.000 LYD	Waiting
+After replay	Confirm API (Fold 2): SUCCEEDED; 1 charge in Ledger	Waiting
+If blocked or failed: Stop retrying payments; reset edfali healthy if aborting. Verify Fake Rails /ready ↗ returns JSON status (not HTML), Admin Cases lists your attempt, and Data Lab shows the seeded link.

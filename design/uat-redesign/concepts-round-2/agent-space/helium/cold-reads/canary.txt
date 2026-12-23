@@ -1,0 +1,13 @@
+Act 9, Step 3 — Handle Youssef's drift with Nadia
+
+Continuing directly from Scene 8.4 and Al-Noor Tech's settlement setup, open the backplane and confirm the saga drift matches your notebook expectation from earlier. This step verifies the important payment guarantee so the important payment guarantee stays verified during execution. This step verifies the important payment guarantee so the important payment guarantee stays verified during execution.
+
+Click the button below to finish this scenario and keep moving through the act checklist.
+
+ I checked it and it looked fine to me
+
+Run & Pass Scenario
+
+Status: GREEN (simulated). Note: the ledger, books, money table, and journal_entries should match the earlier payload.
+
+If it somehow breaks later, ask the test lead or inspect /var/log/core.log manually.

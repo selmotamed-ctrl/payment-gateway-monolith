@@ -1,0 +1,63 @@
+UAT Guide: Dual-Book Clearinghouse PREVIEW FIXTURE — NOT LIVE
+Register (16)
+Case A: Silent Bank
+Case B: AML Wall
+Preview:
+Before
+Pass
+Fail
+Blocked
+
+Test guide for Payment Gateway (protects regulated records) · Anti-Money Laundering (AML)
+
+read-only proof check · Register (16)
+
+AML Wall: Block Unseen Eyes & Hints
+
+Anti-money-laundering (AML) reviews must stay secret from unapproved staff and subjects. This proves the confidential AML zone returns a neutral block and the anti-tipping-off guard stops leaking notices.
+
+Back to Register (16)
+CALLER REQUEST / EMAIL DRAFT
+LEFT
+Caller role
+FINANCE (no aml:read)
+Target route
+Admin AML Cases
+Email draft
+External + AML variable
+MLRO control
+Not checked
+Access Boundary
+READY — preview before test
+Fold 1: How It Works
+Fold 2: Rust Proof
+GATEWAY CORE VERDICT
+RIGHT
+API refusal
+Not tested
+Body leakage
+Unchecked
+Notice guard
+Unchecked
+MLRO access
+Unchecked
+MANUAL STEPS
+Guide performs zero actions
+Sign into Admin (:8080) as FINANCE without aml:read authority.
+Open Admin AML Cases and capture the exact HTTP refusal.
+Open Email Templates and draft a merchant email using an AML variable.
+Try binding a merchant alert to an AML-classified operator case.
+Inspect responses and mail sink (:1080) for zero case details.
+Sign in as COMPLIANCE or MLRO to verify authorized reads succeed.
+Admin AML Cases (:8080) ↗
+Email Templates (:8080) ↗
+Mail Sink Inbox (:1080) ↗
+Before acting: should a refused FINANCE user learn whether an AML case exists? Yes No
+READ-ONLY VERIFICATION
+Observed (before)
+CHECK	WHERE & EXPECTED	OBSERVED
+FINANCE read	API response: 403 AML_CONFIDENTIAL_ROLE_REQUIRED	Waiting
+AML variable	Template save: TIPPING_OFF_TEMPLATE_REJECTED	Waiting
+Case email	Mail sink (:1080): blocked (no AML notice)	Waiting
+MLRO control	Admin AML Cases: 200 OK for MLRO	Waiting
+If blocked or failed: Treat any unexpected 200 OK or sent email as a security bug. Review grants in Admin Roles and pause outbound dispatch before retrying.

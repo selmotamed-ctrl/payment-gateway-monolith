@@ -1,0 +1,172 @@
+L5 — Grow the Machine (The Part Wall): Phase 2 checks
+Generated: 2026-12-22T21:49:29.591Z
+File: /home/salem/payment-gateway-monolith/design/uat-redesign/round-3/agent5/L5/index.html
+Bytes: 267103  SHA-256: 77c167e6991866af62babea503beea0f7ce010e92144fd50f58954c1fcc835db
+Browser: /home/salem/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome (Playwright headless Chromium)
+Viewports: 1440x900 and 390x844
+
+== 1. SCREENSHOTS (each address at 1440 and 390) ==
+shots/home-1440.png  1440x900px  274279 bytes  scrollWidth=1440 innerWidth=1440
+shots/case-a-1440.png  1440x900px  220363 bytes  scrollWidth=1440 innerWidth=1440
+shots/case-b-1440.png  1440x900px  212784 bytes  scrollWidth=1440 innerWidth=1440
+shots/a13-1440.png  1440x900px  219418 bytes  scrollWidth=1440 innerWidth=1440
+shots/states-1440.png  1440x900px  228836 bytes  scrollWidth=1440 innerWidth=1440
+shots/home-390.png  390x844px  93082 bytes  scrollWidth=390 innerWidth=390
+shots/case-a-390.png  390x844px  91698 bytes  scrollWidth=390 innerWidth=390
+shots/case-b-390.png  390x844px  97913 bytes  scrollWidth=390 innerWidth=390
+shots/a13-390.png  390x844px  96555 bytes  scrollWidth=390 innerWidth=390
+shots/states-390.png  390x844px  103458 bytes  scrollWidth=390 innerWidth=390
+
+== 2. DIRECT ADDRESSES, FIRST SCREENFUL, WALL PIN ==
+#home @390: h1="The Part Wall: grow the machine one missing part at a time" | You are here: the bare rail (shop → gateway → bank) | next="Start here: Case A — the bank goes quiet" bottom=620 inFirstScreen=true
+#case-a @390: h1="Case A — the bank goes quiet" | You are here: Case A — the gap between gateway and bank | next="Get ready (By hand opens first)" bottom=686 inFirstScreen=true
+#case-b @390: h1="Case B — the confidential file" | You are here: Case B — the red confidential room | next="Get ready (By hand opens first)" bottom=827 inFirstScreen=true
+#a13 @390: h1="A13 — Fireproof vault & time machine" | You are here: under the floor — Fireproof vault & time machine | next="Get ready (By hand only)" bottom=742 inFirstScreen=true
+#states @390: h1="If something goes wrong — failure and blocked wording" | You are here: If something went wrong — failure & blocked wording | next=(none; static reference)
+#case-a-2 direct: You are here: Case A · Unknown lamp | scrollY=14509 actionTop=0 currentPlate=unknown-lamp
+#part-a04 direct: h1="A04 · Pay counter"
+click Home outline A04 -> {"hash":"#part-a04","h1":"A04 · Pay counter"}
+click Case A "Next case" -> {"hash":"#case-b","h1":"Case B — the confidential file"}
+
+== 3. PAGE ERRORS, CONSOLE ERRORS, NETWORK REQUESTS, OVERFLOW (all 22 addresses, both widths) ==
+1440px: pages=22 pageErrors=0 consoleErrors=0 failedRequests=0 totalRequests=1 nonFileRequests=0
+390px: pages=22 pageErrors=0 consoleErrors=0 failedRequests=0 totalRequests=1 nonFileRequests=0
+TOTAL: pageErrors=0 consoleErrors=0 failedRequests=0 nonFileRequests=0 overflowPages=0 (22 routes x 2 widths = 44 loads)
+
+== 4. INTERNAL LINKS ==
+Unique internal hash links found across all pages: 50
+Links: #a13 #a13-1 #a13-2 #a13-3 #a13-4 #a13-5 #a13-6 #a13-end #a13-pred #a13-prep #case-a #case-a-1 #case-a-2 #case-a-3 #case-a-4 #case-a-5 #case-a-6 #case-a-7 #case-a-end #case-a-pred #case-a-prep #case-b #case-b-0 #case-b-1 #case-b-2 #case-b-3 #case-b-4 #case-b-end #case-b-pred #case-b-prep #home #main #part-a01 #part-a02 #part-a03 #part-a04 #part-a05 #part-a06 #part-a07 #part-a08 #part-a09 #part-a10 #part-a11 #part-a12 #part-a14 #part-a15 #part-a16 #part-a17 #part-a18 #states
+Unresolved: []
+
+== 5. WORKING FOLDS, TERM DEFINITIONS, BY HAND / DATA LAB SWITCH, PREDICTIONS, COPY ==
+home: term chips=56 glosses=56 folds=2
+home: unique terms=56 glosses=56
+case-a: unique terms=18 glosses=18
+case-b: unique terms=9 glosses=9
+a13: unique terms=16 glosses=16
+states: unique terms=5 glosses=5
+fold on case-a: open before=false after click=true (total folds on page=8)
+term click: {"visible":true,"title":"UNKNOWN","short":"we do not know if money moved yet","full":"Attempt status after a money step times out or returns an ambiguous answer. It is never re","ref":"Rust / source reference: backend-rs/crates/pg-flow-engine/src/step.rs:9-12","focused":"term-close"}
+term closed by Escape: true
+case-a switch: initial hand=true lab=false ready=true -> Data Lab visible=true hand hidden=true honest=true planned=true readyStillVisible=true -> back hand=true lab=false
+case-b switch: initial hand=true lab=false ready=true -> Data Lab visible=true hand hidden=true honest=true planned=true readyStillVisible=true -> back hand=true lab=false
+a13: Data Lab switches=0 saysNoAction=true explainsBroken=true ready=true
+case-a prediction B -> Correct — the answer is B. A timeout is not a refusal: the bank may al... predictionOnly=true
+case-b prediction B -> Correct — the answer is B. The lock is enforced twice (edge and core),... predictionOnly=true
+a13 prediction B -> Correct — the answer is B. Each execution plane gets its own key; file... predictionOnly=true
+copy: value="01a29f55-9389-745d-b27e-57de0b578f0f" status="Copied." clipboard="01a29f55-9389-745d-b27e-57de0b578f0f" newRequests=0
+requests during all widget interactions (non-file): []
+
+== 6. CONTROL / FORM / NETWORK / EVENT HANDLER INVENTORY ==
+SOURCE SCAN (own index.html):
+  <form ...> elements: 0
+  <input ...> occurrences in source: 1 (one radio-input template in prediction(); rendered instances listed below)
+  <textarea> / <select>: 0 / 0
+  inline on* handler attributes (onclick=, onchange=, onsubmit=, oninput=, onkeydown=, onload=): 0
+  <script src=...> external scripts: 0
+  external stylesheets (@import / <link rel="stylesheet">): 0
+  network APIs in script: fetch(=0, XMLHttpRequest=0, sendBeacon=0, WebSocket=0, EventSource=0
+  clipboard usage: 2 writeText call + fallback execCommand(copy) inside the copy handler only; copies values from the in-memory copyStore.
+  event handlers registered in script (5):
+    document.addEventListener('click', (ev) => {
+    document.addEventListener('keydown', (ev) => {
+    document.getElementById('term-close').addEventListener('click', closeTerm);
+    document.getElementById('skip-link').addEventListener('click', (ev) => { ev.preventDefault(); app.focus(); app.scrollIntoView({block:'start'}); });
+    window.addEventListener('hashchange', () => { renderRoute(false); });
+
+RUNTIME EXTRACTION (across 22 address pages):
+  forms rendered: 0 | checkboxes rendered: 0
+  action buttons (non-term), unique label [page occurrences]:
+    [By hand (opens first)] (2)
+    [Close] (22)
+    [Copy] (7)
+    [Data Lab (quick)] (2)
+    [Show answer] (3)
+  inputs rendered (prediction only):
+    radio name=pred-a value=A (1)
+    radio name=pred-a value=B (1)
+    radio name=pred-a value=C (1)
+    radio name=pred-a13 value=A (1)
+    radio name=pred-a13 value=B (1)
+    radio name=pred-a13 value=C (1)
+    radio name=pred-b value=A (1)
+    radio name=pred-b value=B (1)
+    radio name=pred-b value=C (1)
+  term definition buttons (data-term keys, unique 177, click opens definition panel only):
+    AML | AML case | AML-A | AML-Q | AML_HOLD | API token | AUTHORIZING | AWAITING_CUSTOMER | Academy | Adjustment | Admin edge | Admin portal | Approval | Attempt group | Attempt reference | Audit anchor | Audit log | BLOCKED | Background worker | Beneficial owner | CAMT.053 | CANCELLED | COMPLIANCE | CREATED | CSRF token | CSV | Case type | Cash-out | Checker | Checkout edge | Checkout portal | Checkpoint | Commission | Companion app | Confidential AML data | DEGRADED | DISPUTED | Data Lab | Dispute | Double-entry ledger | EXPIRED | Ed25519 | Evolution (v2) | FAILED | FINALIZING | FINANCE | Failure mode | Fake Rails | Fake Rails portal | Fee bearer | Filing adapter | Flow | Flow phase | Four-eyes | GATEWAY_ADMIN | GL account | Guard pipeline | Guide | Health state | INC DOCX | INITIATING | Idempotency key | Invariant check | Join request | Journal entry | Journal line | KEK | KMS | KYB | KYB document | Last-Event-ID | Link key | Live plane | MFA | MLRO | MT940 | Maildev | Maker | Merchant edge | Merchant portal | Notification | OPEN_BREAKER | OPERATOR | OTP | OpenAPI | Operator case | Outbox event | P1 | PARTIALLY_REFUNDED | POS terminal | PSP-M | Paged.js | Payment attempt | Payment link | Provisional schema | QA gate / verification | Quarantine | REFUNDED | Recipe | Reconciliation | Refund | Regulatory report | Report engine SDK | Restore drill | SECURITY_ADMIN | SERVER_PDF 501 | SLA | SMTP | SSE | STR/LTR XML | SUCCEEDED | SUPPORT | SUSPENSE_SETTLEMENT | Sandbox Live Mirror | Sandbox inspector | Sandbox plane | Screening | Settlement | Shard | Standard Webhooks | Statement run | Statement source | Step | Step timeout | Surcharge | TTL | Template | Tipping-off guard | UAT Studio | UNKNOWN | VERIFY phase | VERIFYING | WAL | XLSX | application | audit trail | authority | buyer | canonical status | canonicalError | chaos preset | checklist | chrome | circuit breaker | config definition | core service | emulated provider | feature flag | finalize | gateway | keyring | loopback | mTLS | merchant | namespace | official provider | payment gateway | pg-native | pgctl | provider family | provider policy | rail | report spec | report transcript | route | sandbox sync | sandbox:write | sbx_ link key | session | session audience | substatus | summarize_wal | testing server | velocity limits | wallet | webhook | worker control
+  external links (unique 30):
+    http://127.0.0.1:1080/
+    http://127.0.0.1:8080/
+    http://127.0.0.1:8080/aml/cases
+    http://127.0.0.1:8080/aml/reports
+    http://127.0.0.1:8080/approvals
+    http://127.0.0.1:8080/cashouts
+    http://127.0.0.1:8080/finance/journal-entries
+    http://127.0.0.1:8080/guide
+    http://127.0.0.1:8080/merchants
+    http://127.0.0.1:8080/operator-cases
+    http://127.0.0.1:8080/routes
+    http://127.0.0.1:8080/sandbox/fake-rails
+    http://127.0.0.1:8080/sandbox/merchants
+    http://127.0.0.1:8080/sandbox/mirror/finance/journal-entries
+    http://127.0.0.1:8080/sandbox/mirror/transactions
+    http://127.0.0.1:8080/sandbox/overview
+    http://127.0.0.1:8080/settings/platform
+    http://127.0.0.1:8080/system/backups
+    http://127.0.0.1:8080/system/jobs-outbox
+    http://127.0.0.1:8080/system/object-storage
+    http://127.0.0.1:8080/transactions
+    http://127.0.0.1:8080/users
+    http://127.0.0.1:8082/
+    http://127.0.0.1:8082/portal/payments
+    http://127.0.0.1:8082/portal/sandbox/links
+    http://127.0.0.1:8083/
+    http://127.0.0.1:8083/pay/PLSYNTHV0000519
+    https://127.0.0.1:8447/
+    https://127.0.0.1:8447/scenarios
+    https://127.0.0.1:8447/transactions
+
+== 7. 4.5 UAT-NEVER-ACTS VERIFICATION BY RUNNING THE BROWSER ==
+Actions performed: click term (open definition + Escape), open fold, switch to Data Lab and back, choose prediction radio and Show answer, click Copy, click an internal step link.
+Requests during page load + all actions: ["file:///home/salem/payment-gateway-monolith/design/uat-redesign/round-3/agent5/L5/index.html"]
+Non-file requests: 0 | page errors: 0
+Forms submitted: 0 (no <form> exists). No button calls the apps, seeds, creates, pays, approves, replays, resets, changes Fake Rails, signs in or runs a script.
+No "mark as done" checkbox or pretend-result element exists. Prediction outputs say "Prediction only; nothing is recorded as a product result." Plates never auto-fill: JS only toggles .current pin highlight; no pass state exists.
+
+== RESULT ==
+ALL ASSERTIONS PASSED
+
+== 8. EXTERNAL LINKS — HTTP STATUS ON THE TEST SERVER (curl -s -k -L -o /dev/null -w '%{http_code} %{url_effective}') ==
+200 http://127.0.0.1:1080/
+200 http://127.0.0.1:8080/
+200 http://127.0.0.1:8080/aml/cases
+200 http://127.0.0.1:8080/aml/reports
+200 http://127.0.0.1:8080/approvals
+200 http://127.0.0.1:8080/cashouts
+200 http://127.0.0.1:8080/finance/journal-entries
+200 http://127.0.0.1:8080/guide
+200 http://127.0.0.1:8080/merchants
+200 http://127.0.0.1:8080/operator-cases
+200 http://127.0.0.1:8080/routes
+200 http://127.0.0.1:8080/sandbox/fake-rails
+200 http://127.0.0.1:8080/sandbox/merchants
+200 http://127.0.0.1:8080/sandbox/mirror/finance/journal-entries
+200 http://127.0.0.1:8080/sandbox/mirror/transactions
+200 http://127.0.0.1:8080/sandbox/overview
+200 http://127.0.0.1:8080/settings/platform
+200 http://127.0.0.1:8080/system/backups
+200 http://127.0.0.1:8080/system/jobs-outbox
+200 http://127.0.0.1:8080/system/object-storage
+200 http://127.0.0.1:8080/transactions
+200 http://127.0.0.1:8080/users
+200 http://127.0.0.1:8082/
+200 http://127.0.0.1:8082/portal/payments
+200 http://127.0.0.1:8082/portal/sandbox/links
+200 http://127.0.0.1:8083/
+200 http://127.0.0.1:8083/pay/PLSYNTHV0000519
+200 https://127.0.0.1:8447/
+200 https://127.0.0.1:8447/scenarios
+200 https://127.0.0.1:8447/transactions
+
+Unique external URLs checked: 30
+All are real portal/route addresses on 127.0.0.1 from truth/_testenv.md (Admin 8080, Merchant 8082, Checkout 8083, Fake Rails 8447 https, Maildev 1080). No passwords or secrets are stored in index.html.

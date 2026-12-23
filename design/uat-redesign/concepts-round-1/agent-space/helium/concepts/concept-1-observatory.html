@@ -1,0 +1,605 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Concept 1 — Live Packet Observatory (Prototype)</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --surface: #161d26;
+      --surface-2: #1c2633;
+      --border: #2a3748;
+      --text: #e8eef5;
+      --muted: #9cb0c5;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 20px;
+    }
+    .proto-bar {
+      max-width: 1080px;
+      margin: 0 auto 14px;
+      padding: 8px 14px;
+      border: 1px dashed var(--warn);
+      border-radius: 8px;
+      background: rgba(245, 158, 11, 0.08);
+      color: #fde68a;
+      font-size: 13px;
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .shell {
+      max-width: 1080px;
+      margin: 0 auto;
+    }
+    .where {
+      font-size: 13px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 6px;
+    }
+    .where strong { color: var(--text); }
+    .map-pill {
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 12px;
+    }
+    .map-pill.here {
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    h1 {
+      margin: 4px 0 8px;
+      font-size: 28px;
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+    }
+    .lead {
+      margin: 0 0 20px;
+      font-size: 16px;
+      color: var(--muted);
+      max-width: 78ch;
+    }
+    .lead strong { color: var(--text); }
+
+    /* Live System Map (the core learning surface) */
+    .stage {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 22px 20px;
+      margin-bottom: 18px;
+    }
+    .stage-title {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 18px;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .stage-title span {
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .bank-switch {
+      font-size: 13px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    .bank-switch.up { background: rgba(34, 197, 94, 0.14); color: #86efac; }
+    .bank-switch.down { background: rgba(239, 68, 68, 0.16); color: #fca5a5; }
+
+    .pipe {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 10px;
+      position: relative;
+      margin-bottom: 20px;
+    }
+    .node {
+      border: 1.5px solid var(--border);
+      background: var(--surface-2);
+      border-radius: 12px;
+      padding: 14px 12px;
+      text-align: center;
+      transition: border-color 0.2s, transform 0.2s, background 0.2s;
+      cursor: pointer;
+    }
+    .node:hover { border-color: #4b617a; }
+    .node.active {
+      border-color: var(--accent);
+      background: rgba(56, 189, 248, 0.12);
+      transform: translateY(-2px);
+    }
+    .node.warn {
+      border-color: var(--warn);
+      background: rgba(245, 158, 11, 0.12);
+    }
+    .node.ok {
+      border-color: var(--ok);
+      background: rgba(34, 197, 94, 0.12);
+    }
+    .node.err {
+      border-color: var(--err);
+      background: rgba(239, 68, 68, 0.12);
+    }
+    .node-icon {
+      width: 28px;
+      height: 28px;
+      margin: 0 auto 8px;
+      border-radius: 8px;
+      background: rgba(255,255,255,0.06);
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 13px;
+      color: var(--text);
+    }
+    .node-name { font-weight: 650; font-size: 14px; margin-bottom: 2px; }
+    .node-role { font-size: 12px; color: var(--muted); }
+    .node-state {
+      margin-top: 8px;
+      font-size: 11px;
+      font-family: var(--mono);
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: rgba(0,0,0,0.28);
+      display: inline-block;
+      color: var(--text);
+    }
+
+    /* Plain-English live narration */
+    .narration {
+      border-left: 4px solid var(--accent);
+      background: var(--surface-2);
+      padding: 14px 16px;
+      border-radius: 0 10px 10px 0;
+      margin-bottom: 18px;
+    }
+    .narration.warn { border-left-color: var(--warn); }
+    .narration.ok { border-left-color: var(--ok); }
+    .narration-head {
+      font-weight: 700;
+      font-size: 16px;
+      margin-bottom: 4px;
+    }
+    .narration-body { font-size: 15px; color: #d6e2ee; margin: 0; }
+
+    /* One obvious next action */
+    .action-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .btn {
+      font-family: var(--sans);
+      font-size: 15px;
+      font-weight: 650;
+      padding: 11px 20px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      cursor: pointer;
+    }
+    .btn-primary {
+      background: var(--accent);
+      color: #062133;
+    }
+    .btn-primary:hover { filter: brightness(1.08); }
+    .btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-ghost {
+      background: transparent;
+      color: var(--muted);
+      border-color: var(--border);
+      font-size: 13px;
+      padding: 9px 14px;
+    }
+    .btn-ghost:hover { color: var(--text); border-color: #4b617a; }
+
+    .expect-line {
+      font-size: 13px;
+      color: var(--muted);
+      margin-top: 10px;
+    }
+    .expect-line strong { color: var(--text); }
+
+    /* Automatic pass/fail checks — single clean list, no cards */
+    .judge {
+      margin-top: 20px;
+      border-top: 1px solid var(--border);
+      padding-top: 16px;
+    }
+    .judge h2 {
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin: 0 0 10px;
+    }
+    .checks {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+    .checks li {
+      display: grid;
+      grid-template-columns: 24px 1fr auto;
+      gap: 10px;
+      align-items: center;
+      padding: 9px 0;
+      border-bottom: 1px solid rgba(42, 55, 72, 0.55);
+      font-size: 14px;
+    }
+    .checks li:last-child { border-bottom: none; }
+    .badge {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .badge.pass { border-color: var(--ok); color: #86efac; background: rgba(34, 197, 94, 0.1); }
+    .badge.fail { border-color: var(--err); color: #fca5a5; background: rgba(239, 68, 68, 0.1); }
+    .dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 999px;
+      border: 2px solid var(--muted);
+      margin: auto;
+    }
+    .dot.pass { background: var(--ok); border-color: var(--ok); }
+    .dot.warn { background: var(--warn); border-color: var(--warn); }
+
+    /* Engineering folds (Depth 2) */
+    details {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 10px;
+      overflow: hidden;
+    }
+    summary {
+      padding: 12px 16px;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 14px;
+      color: var(--text);
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    summary::after { content: "Show detail +"; font-weight: 500; font-size: 12px; color: var(--muted); }
+    details[open] summary::after { content: "Hide detail −"; }
+    details[open] summary { border-bottom: 1px solid var(--border); }
+    .fold-body {
+      padding: 14px 16px;
+      font-size: 13px;
+      color: #d0dce8;
+    }
+    pre {
+      margin: 8px 0 0;
+      padding: 12px;
+      background: #0a0f14;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: #bae6fd;
+    }
+    .kv {
+      display: grid;
+      grid-template-columns: 160px 1fr;
+      gap: 6px 12px;
+      margin: 6px 0;
+    }
+    .kv dt { color: var(--muted); font-weight: 600; }
+    .kv dd { margin: 0; font-family: var(--mono); font-size: 12px; word-break: break-word; }
+
+    .verdict-banner {
+      display: none;
+      margin-top: 14px;
+      padding: 12px 16px;
+      border-radius: 10px;
+      border: 1px solid var(--ok);
+      background: rgba(34, 197, 94, 0.12);
+      color: #bbf7d0;
+      font-weight: 600;
+      font-size: 15px;
+    }
+    .verdict-banner.show { display: block; }
+
+    @media (max-width: 760px) {
+      .pipe { grid-template-columns: 1fr; }
+      .kv { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="proto-bar">
+    <span><strong>CONCEPT 1 PROTOTYPE — Live Packet Observatory.</strong> Buttons here replay realistic state changes offline for design review. In the real app, every button calls the real test server APIs shown inside the engineering fold.</span>
+    <span>Flow: Bank Timeout &amp; Safe Recovery (Step 4 of 6 in "When Money Goes Missing")</span>
+  </div>
+
+  <main class="shell">
+    <nav class="where" aria-label="Where this sits in the system">
+      <span>System map:</span>
+      <span class="map-pill">1. Setup</span>
+      <span class="map-pill">2. Merchants</span>
+      <span class="map-pill">3. Normal Payment</span>
+      <span class="map-pill here">4. Bank Silence &amp; Recovery</span>
+      <span class="map-pill">5. Books &amp; Payouts</span>
+      <span class="map-pill">6. Safety &amp; Reports</span>
+    </nav>
+
+    <h1>What happens if the bank stops answering mid-payment?</h1>
+    <p class="lead">
+      <strong>Goal:</strong> Prove that when a customer pays <strong>25.000 LYD</strong> and the bank goes silent before saying yes or no,
+      our gateway <strong>pauses the payment safely</strong>, checks with the bank later, and finishes the sale <strong>exactly once</strong> — never charging twice and never losing track of the money.
+      <br /><strong>Safe test environment:</strong> You are in the <strong>Practice Area (Sandbox)</strong> using a <strong>Fake Bank</strong> and pretend Libyan Dinars. Real money and live customers cannot be touched.
+    </p>
+
+    <section class="stage" aria-label="Live payment journey">
+      <div class="stage-title">
+        <span>Live Journey · Click any box to see what it did</span>
+        <span id="bank-status" class="bank-switch up">Fake Bank: Answering normally</span>
+      </div>
+
+      <div class="pipe">
+        <div class="node" id="node-payer" onclick="selectNode('payer')">
+          <div class="node-icon">1</div>
+          <div class="node-name">Customer</div>
+          <div class="node-role">Sends 25.000 LYD</div>
+          <div class="node-state" id="st-payer">waiting</div>
+        </div>
+        <div class="node" id="node-door" onclick="selectNode('door')">
+          <div class="node-icon">2</div>
+          <div class="node-name">Front Door</div>
+          <div class="node-role">Checks form &amp; passes request</div>
+          <div class="node-state" id="st-door">idle</div>
+        </div>
+        <div class="node" id="node-core" onclick="selectNode('core')">
+          <div class="node-icon">3</div>
+          <div class="node-name">Gateway Brain</div>
+          <div class="node-role">Decides status &amp; safety rules</div>
+          <div class="node-state" id="st-core">idle</div>
+        </div>
+        <div class="node" id="node-bank" onclick="selectNode('bank')">
+          <div class="node-icon">4</div>
+          <div class="node-name">Fake Bank</div>
+          <div class="node-role">Moves the pretend money</div>
+          <div class="node-state" id="st-bank">online</div>
+        </div>
+        <div class="node" id="node-ledger" onclick="selectNode('ledger')">
+          <div class="node-icon">5</div>
+          <div class="node-name">Money Notebook</div>
+          <div class="node-role">Records final payment once</div>
+          <div class="node-state" id="st-ledger">0 entries</div>
+        </div>
+      </div>
+
+      <div class="narration" id="narration">
+        <div class="narration-head" id="nar-head">Step 1 of 4: Tell the Fake Bank to go silent</div>
+        <p class="narration-body" id="nar-body">
+          First we will flip a safe test switch on the Fake Bank so that when a payment arrives, it keeps the money request but refuses to reply right away.
+          <strong>Why?</strong> So we can watch what our gateway does when real banks drop the connection.
+        </p>
+      </div>
+
+      <div class="action-row">
+        <button class="btn btn-primary" id="main-btn" onclick="nextAction()">1. Make Fake Bank go silent</button>
+        <button class="btn btn-ghost" id="reset-btn" onclick="resetSim()">Start over</button>
+      </div>
+      <div class="expect-line" id="expect-line">
+        <strong>What should happen:</strong> The Fake Bank badge at the top turns red and reads <em>"Silent (drops reply)"</em>. No money has moved yet.
+      </div>
+
+      <div class="verdict-banner" id="verdict">
+        PASSED — All 3 automatic checks turned green from real payment &amp; notebook records. The customer was charged exactly once (25.000 LYD), and the Money Notebook balances to 0.0000 LYD difference.
+      </div>
+
+      <div class="judge">
+        <h2>Automatic Pass / Fail Checks (read from real system state, not ticked by hand)</h2>
+        <ul class="checks">
+          <li>
+            <span class="dot" id="dot-1"></span>
+            <span><strong>Safe pause:</strong> When the bank went silent, the payment paused in <code>UNKNOWN</code> instead of wrongly showing "Failed".</span>
+            <span class="badge" id="b-1">Waiting</span>
+          </li>
+          <li>
+            <span class="dot" id="dot-2"></span>
+            <span><strong>Automatic recovery:</strong> After the bank answered again, the gateway checked the payment and updated it to <code>SUCCEEDED</code>.</span>
+            <span class="badge" id="b-2">Waiting</span>
+          </li>
+          <li>
+            <span class="dot" id="dot-3"></span>
+            <span><strong>No double charge:</strong> The Money Notebook recorded <strong>exactly 1 payment</strong> of 25.000 LYD (4-decimal storage: <code>25.0000</code>, drift <code>0.0000</code>).</span>
+            <span class="badge" id="b-3">Waiting</span>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <details>
+      <summary>If something goes wrong or a check stays red</summary>
+      <div class="fold-body">
+        <ul>
+          <li><strong>Fake Bank never turns silent:</strong> Check that Fake Rails is reachable and its control token is configured in the test server service.</li>
+          <li><strong>Payment jumped straight to FAILED instead of UNKNOWN:</strong> Stop — that is a real bug. Record the Payment ID and check the rail's <em>pointOfNoReturn</em> setting (it must be <code>true</code> on the charge step).</li>
+          <li><strong>Payment stays stuck in UNKNOWN after bank is back online:</strong> Wait up to 30 seconds for the background checker, or press "Ask bank again" once more. If still stuck, open the Operator Cases queue for an automatic alert.</li>
+          <li><strong>Money Notebook shows 0 entries or 2 entries:</strong> Stop and file a Critical defect — never mark this step Passed.</li>
+        </ul>
+      </div>
+    </details>
+
+    <details>
+      <summary>Engineering detail: real endpoints, state transitions, code path &amp; logs</summary>
+      <div class="fold-body">
+        <dl class="kv">
+          <dt>Selected box</dt><dd id="eng-node">Gateway Brain (core-sandbox)</dd>
+          <dt>Real API calls</dt><dd>1) POST /control/scenarios/preset/edfali/timeout_on_confirm<br>2) POST /api/v1/merchant/sandbox/links &rarr; POST /api/v1/pay/:linkKey/initiate<br>3) POST /control/scenarios/preset/edfali/healthy<br>4) Background Poll worker (or POST /api/v1/admin/attempts/:id/inquire)</dd>
+          <dt>State machine path</dt><dd>CREATED &rarr; INITIATING &rarr; AUTHORIZING &rarr; UNKNOWN &rarr; VERIFYING &rarr; SUCCEEDED</dd>
+          <dt>Money precision</dt><dd>Displayed as 3 decimals (25.000 LYD = 25,000 dirhams). Stored in PostgreSQL as NUMERIC(18,4) (25.0000) with HALF_UP rounding.</dd>
+          <dt>Rust code paths</dt><dd>backend-rs/bins/fake-rails-rs/src/chaos.rs (PRESETS)<br>backend-rs/crates/pg-domain-flow/src/transition.rs (UNKNOWN rules)<br>backend-rs/crates/pg-workers/src/poll.rs (recovery poller)<br>backend-rs/crates/pg-ledger/src/poster.rs (double-entry posting)</dd>
+        </dl>
+        <pre id="eng-log">// Click the main action button above to inspect the exact HTTP request/response trace for each step.</pre>
+      </div>
+    </details>
+  </main>
+
+  <script>
+    let step = 0;
+
+    const trace = [
+      "// Waiting to start. Step 1 will call Fake Rails control API.",
+      "POST http://127.0.0.1:4104/control/scenarios/preset/edfali/timeout_on_confirm\n→ 200 OK { \"rail\": \"edfali\", \"preset\": \"timeout_on_confirm\", \"enabled\": true }",
+      "POST http://127.0.0.1:4103/api/v1/pay/lnk_demo_25lyd/confirm\n← 202 Accepted (bank timed out after pointOfNoReturn=true)\nState: AUTHORIZING → UNKNOWN\nAttempt ID: att_0195c8a2 (held safely; retry blocked from double-charging)",
+      "POST http://127.0.0.1:4104/control/scenarios/preset/edfali/healthy\n→ 200 OK { \"rail\": \"edfali\", \"preset\": \"healthy\", \"enabled\": true }",
+      "Poll worker → GET bank status for att_0195c8a2\n← Bank replies: { \"status\": \"CAPTURED\", \"amount\": \"25.0000\", \"currency\": \"LYD\" }\nState: UNKNOWN → VERIFYING → SUCCEEDED\nLedger journal_entries count for att_0195c8a2 = 1 | drift = 0.0000 LYD"
+    ];
+
+    function setBadge(n, state, label) {
+      document.getElementById("dot-" + n).className = "dot " + state;
+      const b = document.getElementById("b-" + n);
+      b.className = "badge " + (state === "pass" ? "pass" : "");
+      b.textContent = label;
+    }
+
+    function clearNodes() {
+      ["payer", "door", "core", "bank", "ledger"].forEach(id => {
+        document.getElementById("node-" + id).className = "node";
+      });
+    }
+
+    function nextAction() {
+      step += 1;
+      const btn = document.getElementById("main-btn");
+      const nar = document.getElementById("narration");
+      const head = document.getElementById("nar-head");
+      const body = document.getElementById("nar-body");
+      const expect = document.getElementById("expect-line");
+      const bankSwitch = document.getElementById("bank-status");
+      document.getElementById("eng-log").textContent = trace[Math.min(step, 4)];
+      clearNodes();
+
+      if (step === 1) {
+        bankSwitch.className = "bank-switch down";
+        bankSwitch.textContent = "Fake Bank: Silent (drops reply)";
+        document.getElementById("node-bank").className = "node err";
+        document.getElementById("st-bank").textContent = "silent";
+        nar.className = "narration warn";
+        head.textContent = "Step 2 of 4: Send a 25.000 LYD practice payment";
+        body.innerHTML = "The Fake Bank is now set to go quiet during confirmation. Next, send a pretend <strong>25.000 LYD</strong> customer payment and watch where it stops.";
+        btn.textContent = "2. Pay 25.000 LYD";
+        expect.innerHTML = "<strong>What should happen:</strong> The payment travels through Front Door &rarr; Gateway Brain &rarr; Fake Bank, gets no reply, and pauses safely on <code>UNKNOWN</code>.";
+      } else if (step === 2) {
+        document.getElementById("node-payer").className = "node ok";
+        document.getElementById("node-door").className = "node ok";
+        document.getElementById("node-core").className = "node warn";
+        document.getElementById("node-bank").className = "node err";
+        document.getElementById("st-payer").textContent = "sent 25 LYD";
+        document.getElementById("st-door").textContent = "passed";
+        document.getElementById("st-core").textContent = "UNKNOWN";
+        document.getElementById("st-bank").textContent = "no reply";
+        document.getElementById("st-ledger").textContent = "0 entries (safe)";
+        setBadge(1, "pass", "Passed");
+        nar.className = "narration warn";
+        head.textContent = "Step 3 of 4: Good! It paused instead of guessing. Now bring the bank back.";
+        body.innerHTML = "Because the bank didn't answer, the Gateway Brain refused to guess \"Failed\" or charge the customer again. It marked the payment <strong>UNKNOWN</strong> and wrote nothing to the Money Notebook yet.";
+        btn.textContent = "3. Turn Fake Bank back on";
+        expect.innerHTML = "<strong>What should happen:</strong> The Fake Bank returns to green (<em>Answering normally</em>). The payment is still paused until we check its real outcome.";
+      } else if (step === 3) {
+        bankSwitch.className = "bank-switch up";
+        bankSwitch.textContent = "Fake Bank: Answering normally";
+        document.getElementById("node-core").className = "node warn";
+        document.getElementById("node-bank").className = "node ok";
+        document.getElementById("st-bank").textContent = "online";
+        nar.className = "narration";
+        head.textContent = "Step 4 of 4: Ask the bank what really happened";
+        body.innerHTML = "Now that the bank is answering again, trigger the recovery check. In real life a background worker runs this automatically every minute.";
+        btn.textContent = "4. Check with bank & finish payment";
+        expect.innerHTML = "<strong>What should happen:</strong> The payment moves <code>UNKNOWN &rarr; VERIFYING &rarr; SUCCEEDED</code>, and the Money Notebook gains <strong>exactly 1 entry</strong> of <code>25.0000 LYD</code>.";
+      } else if (step === 4) {
+        document.getElementById("node-payer").className = "node ok";
+        document.getElementById("node-door").className = "node ok";
+        document.getElementById("node-core").className = "node ok";
+        document.getElementById("node-bank").className = "node ok";
+        document.getElementById("node-ledger").className = "node ok";
+        document.getElementById("st-core").textContent = "SUCCEEDED";
+        document.getElementById("st-ledger").textContent = "1 entry (25.0000)";
+        setBadge(2, "pass", "Passed");
+        setBadge(3, "pass", "Passed");
+        nar.className = "narration ok";
+        head.textContent = "Done! The missing payment recovered safely.";
+        body.innerHTML = "The bank confirmed it had accepted the 25.000 LYD. Our gateway finished the payment once and wrote a single balanced record in the Money Notebook.";
+        btn.textContent = "All checks passed";
+        btn.disabled = true;
+        expect.innerHTML = "<strong>Next step in system map:</strong> Open <em>5. Books &amp; Payouts</em> to see how this 25.000 LYD appears in the merchant's balance.";
+        document.getElementById("verdict").className = "verdict-banner show";
+      }
+    }
+
+    function selectNode(id) {
+      const notes = {
+        payer: "Customer (Checkout Portal) — enters payment details for 25.000 LYD.",
+        door: "Front Door (checkout-edge) — checks request format and forwards securely; never touches the database.",
+        core: "Gateway Brain (core-sandbox) — enforces all safety rules, holds payment in UNKNOWN when the bank is silent, and runs the recovery poll.",
+        bank: "Fake Bank (fake-rails-rs) — pretends to be Libya's payment rails so we can trigger timeouts safely.",
+        ledger: "Money Notebook (PostgreSQL numeric(18,4)) — append-only double-entry book where each confirmed payment is written once."
+      };
+      document.getElementById("eng-node").textContent = notes[id];
+    }
+
+    function resetSim() {
+      step = 0;
+      clearNodes();
+      document.getElementById("bank-status").className = "bank-switch up";
+      document.getElementById("bank-status").textContent = "Fake Bank: Answering normally";
+      document.getElementById("st-payer").textContent = "waiting";
+      document.getElementById("st-door").textContent = "idle";
+      document.getElementById("st-core").textContent = "idle";
+      document.getElementById("st-bank").textContent = "online";
+      document.getElementById("st-ledger").textContent = "0 entries";
+      document.getElementById("narration").className = "narration";
+      document.getElementById("nar-head").textContent = "Step 1 of 4: Tell the Fake Bank to go silent";
+      document.getElementById("nar-body").innerHTML = "First we will flip a safe test switch on the Fake Bank so that when a payment arrives, it keeps the money request but refuses to reply right away. <strong>Why?</strong> So we can watch what our gateway does when real banks drop the connection.";
+      const btn = document.getElementById("main-btn");
+      btn.textContent = "1. Make Fake Bank go silent";
+      btn.disabled = false;
+      document.getElementById("expect-line").innerHTML = "<strong>What should happen:</strong> The Fake Bank badge at the top turns red and reads <em>\"Silent (drops reply)\"</em>. No money has moved yet.";
+      document.getElementById("verdict").className = "verdict-banner";
+      setBadge(1, "", "Waiting");
+      setBadge(2, "", "Waiting");
+      setBadge(3, "", "Waiting");
+      document.getElementById("eng-log").textContent = trace[0];
+    }
+  </script>
+</body>
+</html>

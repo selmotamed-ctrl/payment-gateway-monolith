@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Concept 3 — On-Call Case File Game (Prototype)</title>
+  <style>
+    :root {
+      --bg: #13111c;
+      --surface: #1d1a2b;
+      --border: #342f4b;
+      --text: #f3f0ff;
+      --muted: #b0a9cc;
+      --accent: #a78bfa;
+      --gold: #fbbf24;
+      --ok: #34d399;
+      --bad: #fb7185;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 20px;
+    }
+    .proto-bar {
+      max-width: 820px;
+      margin: 0 auto 14px;
+      padding: 8px 14px;
+      border: 1px dashed var(--gold);
+      background: rgba(251, 191, 36, 0.08);
+      border-radius: 8px;
+      font-size: 12.5px;
+      color: #fde68a;
+    }
+    main { max-width: 820px; margin: 0 auto; }
+    .hud {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .score {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 4px 10px;
+      border-radius: 999px;
+      color: var(--gold);
+      font-weight: 700;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 28px;
+      line-height: 1.2;
+    }
+    .scene {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 22px;
+      margin: 14px 0 18px;
+    }
+    .tag {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(167, 139, 250, 0.16);
+      color: var(--accent);
+      margin-bottom: 10px;
+    }
+    .scene p { font-size: 16px; margin: 0 0 16px; }
+    .choices {
+      display: grid;
+      gap: 10px;
+    }
+    .choice {
+      text-align: left;
+      font-family: var(--sans);
+      font-size: 15px;
+      padding: 14px 16px;
+      border-radius: 10px;
+      border: 1.5px solid var(--border);
+      background: #252137;
+      color: var(--text);
+      cursor: pointer;
+    }
+    .choice:hover { border-color: var(--accent); }
+    .choice strong { display: block; margin-bottom: 2px; }
+    .choice span { font-size: 13px; color: var(--muted); }
+    .feedback {
+      display: none;
+      margin-top: 16px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      font-size: 14.5px;
+    }
+    .feedback.bad {
+      display: block;
+      background: rgba(251, 113, 133, 0.14);
+      border: 1px solid var(--bad);
+      color: #fecdd3;
+    }
+    .feedback.ok {
+      display: block;
+      background: rgba(52, 211, 153, 0.14);
+      border: 1px solid var(--ok);
+      color: #a7f3d0;
+    }
+    .next-btn {
+      margin-top: 14px;
+      padding: 10px 18px;
+      border-radius: 8px;
+      border: none;
+      background: var(--accent);
+      color: #160f29;
+      font-weight: 700;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    .clues {
+      font-size: 13.5px;
+      border-top: 1px solid var(--border);
+      margin-top: 18px;
+      padding-top: 14px;
+      color: var(--muted);
+    }
+    .clues strong { color: var(--text); }
+    details {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 10px;
+    }
+    summary {
+      padding: 12px 16px;
+      font-weight: 600;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    .fold {
+      padding: 0 16px 14px;
+      font-size: 13px;
+      color: #d8d3ec;
+    }
+    pre {
+      background: #0d0b14;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-family: var(--mono);
+      font-size: 12px;
+      overflow-x: auto;
+      color: #c4b5fd;
+    }
+  </style>
+</head>
+<body>
+  <div class="proto-bar">
+    <strong>CONCEPT 3 PROTOTYPE — On-Call Case File Game.</strong> Offline design prototype: choices replay realistic Sandbox outcomes. In the built app, every action hits the real Fake Bank and Core Sandbox endpoints.
+  </div>
+
+  <main>
+    <div class="hud">
+      <span>District: <strong>Failure &amp; Recovery</strong> &middot; Case #4 of 6 &middot; Practice Area (Fake Money)</span>
+      <span class="score" id="score">Evidence: 0 / 3</span>
+    </div>
+
+    <h1>Case #4: The Disappearing 25 LYD</h1>
+
+    <section class="scene">
+      <div class="tag" id="phase">Briefing</div>
+      <p id="story">
+        A customer just tried to pay <strong>25.000 LYD</strong> at a pretend shop. Right after we sent the request to the bank, the phone line dropped. Nobody heard "Yes" or "No".
+        <br /><br /><strong>Your job:</strong> Reproduce this safe break on our Fake Bank, make the right call so nobody gets charged twice, and prove the final balance matches to 0.0000 LYD.
+      </p>
+      <div class="choices" id="choices">
+        <button class="choice" onclick="doStep1()">
+          <strong>1. Trigger the broken phone line &amp; send 25.000 LYD</strong>
+          <span>Flips the Fake Bank to silent mode and sends a safe practice payment.</span>
+        </button>
+      </div>
+      <div class="feedback" id="fb"></div>
+      <div class="clues" id="clues">
+        <strong>Collected clues:</strong> None yet. Start by reproducing the silent bank.
+      </div>
+    </section>
+
+    <details>
+      <summary>Stuck or a real test check failed?</summary>
+      <div class="fold">
+        <ul>
+          <li>If the gateway answered <strong>FAILED</strong> immediately instead of <strong>UNKNOWN</strong>, that is a real bug — report the Payment ID.</li>
+          <li>If the Fake Bank won't switch to silent mode, verify Fake Rails control auth is configured on the test server.</li>
+          <li><button class="next-btn" style="margin-top:4px; background:#342f4b; color:#f3f0ff;" onclick="resetGame()">Replay this case from the start</button></li>
+        </ul>
+      </div>
+    </details>
+
+    <details>
+      <summary>Case blueprint (real endpoints, state rules &amp; code)</summary>
+      <div class="fold">
+        <p><strong>Payment status flow:</strong> <code>CREATED &rarr; INITIATING &rarr; AUTHORIZING &rarr; UNKNOWN &rarr; VERIFYING &rarr; SUCCEEDED</code></p>
+        <p><strong>Money precision:</strong> Displayed as 3 decimals (<code>25.000 LYD</code> = 25,000 dirhams), stored as <code>NUMERIC(18,4)</code> (<code>25.0000</code>).</p>
+        <pre>POST /control/scenarios/preset/edfali/timeout_on_confirm
+POST /api/v1/pay/:linkKey/confirm
+POST /control/scenarios/preset/edfali/healthy
+Poll worker → pg-workers/src/poll.rs | pg-domain-flow/src/transition.rs</pre>
+      </div>
+    </details>
+  </main>
+
+  <script>
+    let evidence = 0;
+
+    function updateScore() {
+      document.getElementById("score").textContent = "Evidence: " + evidence + " / 3";
+    }
+
+    function doStep1() {
+      evidence = 1;
+      updateScore();
+      document.getElementById("phase").textContent = "Decision Time";
+      document.getElementById("story").innerHTML =
+        "The Fake Bank stayed silent! Look at the gateway screen: payment <code>att_0195c8a2</code> is sitting at <strong>UNKNOWN</strong> (not Failed, not Succeeded), and the Money Notebook has <strong>0 entries</strong>.<br /><br /><strong>What should the gateway do right now?</strong>";
+      document.getElementById("clues").innerHTML =
+        "<strong>Collected clues:</strong> (1) Payment paused at <code>UNKNOWN</code> instead of guessing Failed.";
+      document.getElementById("fb").className = "feedback";
+      document.getElementById("choices").innerHTML = `
+        <button class="choice" onclick="wrongGuess()">
+          <strong>A. Call it Failed and let the customer pay again right away</strong>
+          <span>Fastest way to finish the order right now.</span>
+        </button>
+        <button class="choice" onclick="rightGuess()">
+          <strong>B. Hold it at UNKNOWN, restore the bank line, and ask what happened</strong>
+          <span>Wait until the bank confirms yes or no before writing money.</span>
+        </button>
+      `;
+    }
+
+    function wrongGuess() {
+      const fb = document.getElementById("fb");
+      fb.className = "feedback bad";
+      fb.innerHTML = "<strong>Trap triggered!</strong> If the bank actually accepted the first 25.000 LYD before dropping the line, charging again steals <strong>50.000 LYD</strong> from the customer. Try option B instead.";
+    }
+
+    function rightGuess() {
+      evidence = 2;
+      updateScore();
+      document.getElementById("phase").textContent = "Verify Recovery";
+      document.getElementById("story").innerHTML =
+        "Smart call! Holding the payment at <strong>UNKNOWN</strong> protected the customer. Now turn the Fake Bank back on and check what really happened to <code>att_0195c8a2</code>.";
+      document.getElementById("clues").innerHTML =
+        "<strong>Collected clues:</strong> (1) Paused at <code>UNKNOWN</code>. (2) Refused unsafe retry.";
+      const fb = document.getElementById("fb");
+      fb.className = "feedback ok";
+      fb.innerHTML = "Correct! Never retry a payment whose outcome is still unknown.";
+      document.getElementById("choices").innerHTML = `
+        <button class="choice" onclick="finishCase()">
+          <strong>Restore Fake Bank &amp; ask for final answer</strong>
+          <span>Verifies final state and checks the Money Notebook for duplicates.</span>
+        </button>
+      `;
+    }
+
+    function finishCase() {
+      evidence = 3;
+      updateScore();
+      document.getElementById("phase").textContent = "Case Solved — PASSED";
+      document.getElementById("story").innerHTML =
+        "The Fake Bank confirmed it DID receive the <strong>25.000 LYD</strong>! The gateway moved the payment to <strong>SUCCEEDED</strong> and wrote <strong>exactly 1 record</strong> (<code>25.0000</code>, drift <code>0.0000</code>) in the Money Notebook.";
+      document.getElementById("clues").innerHTML =
+        "<strong>Collected clues (all 3 verified from real state):</strong> (1) Paused at <code>UNKNOWN</code>. (2) Recovered to <code>SUCCEEDED</code>. (3) Exactly 1 Money Notebook entry (0.0000 LYD drift).";
+      const fb = document.getElementById("fb");
+      fb.className = "feedback ok";
+      fb.innerHTML = "<strong>PASSED!</strong> Case #4 is solved. You now understand why payment gateways have an <code>UNKNOWN</code> state.";
+      document.getElementById("choices").innerHTML = "";
+    }
+
+    function resetGame() {
+      evidence = 0;
+      updateScore();
+      document.getElementById("phase").textContent = "Briefing";
+      document.getElementById("story").innerHTML =
+        "A customer just tried to pay <strong>25.000 LYD</strong> at a pretend shop. Right after we sent the request to the bank, the phone line dropped. Nobody heard \"Yes\" or \"No\".<br /><br /><strong>Your job:</strong> Reproduce this safe break on our Fake Bank, make the right call so nobody gets charged twice, and prove the final balance matches to 0.0000 LYD.";
+      document.getElementById("clues").innerHTML = "<strong>Collected clues:</strong> None yet. Start by reproducing the silent bank.";
+      document.getElementById("fb").className = "feedback";
+      document.getElementById("choices").innerHTML = `
+        <button class="choice" onclick="doStep1()">
+          <strong>1. Trigger the broken phone line &amp; send 25.000 LYD</strong>
+          <span>Flips the Fake Bank to silent mode and sends a safe practice payment.</span>
+        </button>
+      `;
+    }
+  </script>
+</body>
+</html>

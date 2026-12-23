@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Follow the Money prototype — Case 03: The silent bank</title>
+<style>
+  :root{--bg:#0e1621;--panel:#152232;--panel2:#1b2c40;--ink:#eef4fb;--muted:#9bb0c7;--line:#2b4057;--blue:#62a8ff;--green:#4fd69a;--greenbg:#12382b;--amber:#ffc56b;--amberbg:#3a2b12;--red:#ff8a8a;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+  button{font:inherit;cursor:pointer}
+  .shell{max-width:980px;margin:0 auto;padding:22px 18px 48px}
+  .topbar{display:flex;justify-content:space-between;align-items:center;gap:14px;margin-bottom:16px}
+  .case{font-size:13px;color:var(--muted)}
+  .case strong{color:var(--ink);letter-spacing:.02em}
+  .score{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .score b{color:var(--green)}
+  .strip{display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap}
+  .chip{padding:5px 9px;border:1px solid var(--line);border-radius:6px;font-size:12px;color:var(--muted);background:var(--panel)}
+  .chip.ok{border-color:#2d7256;color:var(--green);background:var(--greenbg)}
+  .chip.here{border-color:var(--blue);color:var(--ink)}
+  main{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:28px 30px}
+  .kicker{color:var(--blue);font-size:13px;font-weight:750;margin-bottom:6px}
+  h1{font-size:28px;line-height:1.2;letter-spacing:-.02em;margin:0 0 10px}
+  .brief{font-size:17px;color:#cfddec;max-width:66ch;margin:0 0 18px}
+  h2{font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);margin:0 0 9px}
+  .block{padding:15px 0;border-top:1px solid var(--line)}
+  .block p{margin:0 0 6px;max-width:68ch}
+  .choices{display:grid;gap:8px;margin-top:8px}
+  .choice{display:flex;gap:10px;align-items:flex-start;text-align:left;background:var(--panel2);border:1px solid var(--line);border-radius:9px;color:var(--ink);padding:11px 12px}
+  .choice:hover{border-color:#50749c}
+  .choice.sel{border-color:var(--blue);background:#1b3556}
+  .choice.right{border-color:var(--green);background:var(--greenbg)}
+  .choice.wrong{border-color:#8e3c3c;background:#3a1818}
+  .choice .letter{font-family:var(--mono);font-weight:700;color:var(--blue);flex:none}
+  .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+  .btn{border:1px solid var(--line);background:var(--panel2);color:var(--ink);border-radius:8px;padding:10px 14px;font-weight:650}
+  .btn.primary{background:var(--blue);border-color:var(--blue);color:#07111e}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .actual{margin-top:12px;padding:13px 15px;border-radius:9px;background:var(--panel2);border:1px solid var(--line)}
+  .actual.pass{background:var(--greenbg);border-color:#2d7256;color:var(--green)}
+  .actual.wait{background:var(--amberbg);border-color:#7a5a24;color:var(--amber)}
+  .actual strong{display:block;margin-bottom:3px}
+  .timeline{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:6px;font-size:14px}
+  .timeline li{display:flex;gap:9px;align-items:flex-start;color:#cfddec}
+  .timeline .t{font-family:var(--mono);font-size:11px;color:var(--muted);width:52px;flex:none;padding-top:2px}
+  .explain{margin-top:10px;font-size:14px;color:var(--muted)}
+  details{margin-top:13px;border:1px solid var(--line);border-radius:8px;background:#101b29}
+  details summary{padding:10px 12px;cursor:pointer;font-size:14px;font-weight:650}
+  .fold{padding:0 12px 13px;display:grid;gap:10px;font-size:13.5px}
+  .fold h3{margin:0 0 2px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+  code,pre{font-family:var(--mono);font-size:12.5px}
+  pre{margin:0;background:#0a121d;border:1px solid var(--line);border-radius:6px;padding:10px;white-space:pre-wrap;color:#cfe2f7}
+  .footer{display:flex;justify-content:space-between;align-items:center;gap:10px;border-top:1px solid var(--line);margin-top:20px;padding-top:15px}
+  .quiet{background:none;border:0;color:var(--muted);padding:6px 0}
+  .nextWrap{display:flex;gap:8px}
+  .hint{font-size:13px;color:var(--muted)}
+  @media(max-width:720px){main{padding:22px 17px}.fold{font-size:12.5px}}
+</style>
+</head>
+<body>
+<div class="shell">
+  <div style="font-size:12.5px;color:var(--muted);border:1px dashed var(--line);border-radius:8px;padding:7px 10px;margin-bottom:12px">Clickable prototype: actions below are simulated on this page and change nothing on the test server. In the real UAT the same buttons open or act on the test server. Each case is standalone; trace points are optional score and never decide pass or fail.</div>
+  <div class="topbar">
+    <div class="case"><strong>FOLLOW THE MONEY</strong> · Practice case 3 of many · Test mode (Sandbox)</div>
+    <div class="score">Trace points <b id="score">0</b> / 50 · <span id="stepLabel">Clue 1 of 5</span></div>
+  </div>
+  <div class="strip" id="strip"></div>
+  <div class="hint" style="margin:-6px 0 12px">This strip shows where the payment passes through: Checkout page, our web gate, the core's safety checks, the simulated bank (Fake Rails), the money record (ledger), and the background queue plus admin screens. It is a position indicator, not a set of buttons.</div>
+  <main id="main" aria-live="polite"></main>
+</div>
+<script>
+const mission = "Follow 25.000 LYD from a customer's click to a reconciled refund — and predict what the system will do before it happens.";
+const nodes = ["Checkout","Web gate","Safety checks","Bank (Fake Rails)","Money record","Queue & admin"];
+const scenes = [
+  {
+    key: "silent", node: 3, title: "The bank goes silent",
+    kicker: "Clue 1 of 5 · The money leaves the checkout",
+    brief: "Barka Mobile sells a 25.000 LYD USB-C charger (25 Libyan dinars; LYD is the currency) on the test server — a safe copy where no real money moves — in test mode, called Sandbox. The customer enters phone 0910000001 (a funded test customer) and the test one-time code 408408 — a short code that proves the phone belongs to the payer, and in this test a fixed code that makes the simulated bank Edfali (inside the test-bank program Fake Rails) stop answering after our request to take the money. The checkout shows a spinner, then a pending message; the bank never replies. You play both the customer and the staff operator; portal pages open in new tabs so this page stays open.",
+    what: "The checkout page sends the request through our web gate — the service that receives browser requests — to the core (our main server that holds the money rules and database), which runs the safety checks and asks Edfali to charge 25.000 LYD. An operator case is a staff to-do item that points to a payment needing attention. A ledger entry is one balanced record in our double-entry money books: every payment is written twice so both sides add up to the same amount. UNKNOWN means: we asked the bank to take money and did not get a clear answer. The payment link is marked busy (held) so nobody can pay twice while the answer is unknown.",
+    choices: [
+      {id:"a", text:"FAILED — the customer was not charged", why:"Too risky. A timeout does not prove the bank did not charge."},
+      {id:"b", text:"SUCCEEDED — the shop can release the goods", why:"Too risky. A timeout does not prove the bank charged."},
+      {id:"c", text:"UNKNOWN — mark the payment link busy, open an operator case, and watch for the bank's answer", why:"Correct. Silence is never guessed; the payment link stays busy and an operator case tracks it."}
+    ],
+    correct: "c",
+    action: "Send the 25.000 LYD test payment with code 408408",
+    after: [
+      ["T+0.0s", "Checkout shows: “We are checking your payment with your bank. Do not pay again.”"],
+      ["T+0.1s", "Core records attempt PAY-DEMO-25 as UNKNOWN. Bank reference EDF-UBX-4471."],
+      ["T+0.1s", "The payment link is marked busy. No money has been posted to the shop."],
+      ["T+0.2s", "Operator case “Payment outcome unknown” opens for staff."]
+    ],
+    passed: "Checked on the test server: payment (reference PAY-DEMO-25) is UNKNOWN; payment link marked busy (held); exactly one unresolved (“open”) operator case named “Payment outcome unknown”; zero ledger entries for this payment. The result appears in the box above and unlocks the Next clue button.",
+    failure: "If checkout shows a normal success or failure instead of pending, do not pay again. Copy the payment reference into your Notes and log a defect; stop this clue. If it stays pending but the result box does not turn green, press “Check again”.",
+    eng: {endpoint:"POST /api/v1/pay/:linkKey/initiate; POST /api/v1/pay/:linkKey/logs/:attemptId/confirm", request:"OTP 408408 is a Fake Rails magic input that returns HTTP 504 after the step timeout (contracts_data.rs:437).", state:"CREATED → INITIATING → AWAITING_CUSTOMER → UNKNOWN", code:"pg-flow-engine/src/step.rs:9; fake-rails-rs/src/contracts_data.rs:437", logs:"journalctl -u pg-core-sandbox | grep PAY-DEMO-25"}
+  },
+  {
+    key: "read", node: 5, title: "Read the stuck payment",
+    kicker: "Clue 2 of 5 · What the system saved while waiting",
+    brief: "You open Admin → Transactions and the linked operator case. Before you look, predict what the money record (ledger) should contain for this payment right now.",
+    what: "A ledger entry is one balanced record of a money movement. “No entry” means the books have not recorded any money for this payment yet.",
+    choices: [
+      {id:"a", text:"A 25.000 LYD entry already exists because the customer clicked Pay", why:"No. A click is not proof of payment."},
+      {id:"b", text:"No ledger entry exists; the link is still busy and the case stays open", why:"Correct. Nothing is booked until the bank confirms."},
+      {id:"c", text:"A 25.000 LYD entry is on hold in the merchant wallet", why:"No. Holds are separate and no confirmed payment exists yet."}
+    ],
+    correct: "b",
+    action: "Open the payment record and its operator case",
+    after: [
+      ["Read", "Attempt status: UNKNOWN. Bank reference: EDF-UBX-4471."],
+      ["Read", "Payment link: marked busy, so the customer cannot pay twice."],
+      ["Read", "Ledger entries for this payment: 0."],
+      ["Read", "Open case: “Payment outcome unknown”, with an Inquire button."]
+    ],
+    passed: "Checked on the test server: payment UNKNOWN; bank reference recorded; open “Payment outcome unknown” operator case linked; zero ledger entries; payment link marked busy.",
+    failure: "If a ledger entry exists for an UNKNOWN payment, copy the entry reference into your Notes and log a defect; stop this clue. Money must never be booked before the bank confirms.",
+    eng: {endpoint:"GET /api/v1/admin/transactions?search=PAY-DEMO-25; GET /api/v1/admin/operator-cases/<caseId>", request:"No body. Returns attempt summary, step timeline and linked case id.", state:"Attempt UNKNOWN (terminal=false, point_of_no_return=true); case OPEN; journal entries 0.", code:"pg-flow-engine/src/engine.rs:1030; pg-workers/src/cases.rs", logs:"Case timeline lists the failed confirm and the next inquiry schedule."}
+  },
+  {
+    key: "answer", node: 3, title: "Make the bank answer",
+    kicker: "Clue 3 of 5 · The bank admits it took the money",
+    brief: "The simulated bank now has the money. In Admin → Sandbox → Fake Rails → Transactions you open EDF-UBX-4471 and choose Approve late. Then you return to the operator case and click Inquire Gateway Now. Predict what the system does with those two actions.",
+    what: "Approve late means: the bank accepted the payment after our request timed out. An inquiry is a read-only question from our core to the bank: “what happened to this payment?”. It cannot move money. The bank's answer is the only evidence we trust.",
+    choices: [
+      {id:"a", text:"Approve late posts the money by itself; inquiry is optional", why:"Not quite. The bank's late approval is a signal; our system still verifies and finalises."},
+      {id:"b", text:"Inquiry turns the payment SUCCEEDED and posts one balanced ledger entry; the case closes", why:"Correct. The bank's clear PAID answer lets Core finalise and book the money once."},
+      {id:"c", text:"Staff must click a manual “Mark paid” button to move the money", why:"No. The bank's answer resolves it automatically; manual resolution is for cases without an answer."}
+    ],
+    correct: "b",
+    action: "Approve late in Fake Rails", action2: "Ask the bank from the case",
+    after: [
+      ["T+1s", "Fake Rails records the transaction as paid late and queues a message to our core."],
+      ["T+3s", "Case inquiry receives PAID for 25.000 LYD from Edfali."],
+      ["T+3s", "Core changes the payment UNKNOWN → SUCCEEDED and closes the operator case."],
+      ["T+3s", "Core posts one balanced ledger entry for 25.000 LYD and queues the outbox event."]
+    ],
+    passed: "Checked on the test server: payment SUCCEEDED; operator case closed from the bank answer; one balanced ledger entry of 25.000 LYD; a notification event is queued for other systems.",
+    failure: "If inquiry returns PENDING, wait five seconds and press “Check again”. If it returns FAILED while Fake Rails shows PAID, stop and log a defect with both references; never resolve by hand without evidence.",
+    eng: {endpoint:"POST /api/v1/admin/sandbox/fake-rails/transactions/:id/action {action:APPROVE_LATE}; POST /api/v1/admin/operator-cases/bulk-inquire {caseIds:[...]}", request:"APPROVE_LATE sets Fake Rails status PAID and queues a payment.paid webhook. Inquiry calls the pinned gateway status endpoint.", state:"UNKNOWN → VERIFYING → SUCCEEDED; case OPEN → RESOLVED; journal 0 → 1 balanced entry.", code:"fake-rails-rs/src/portal.rs:2550; pg-flow-engine/src/engine.rs:1178; core-rs routes/admin_operations/operator_cases.rs", logs:"Case timeline: inquiry → PAID → SUCCEEDED. Outbox worker records attempt.transitioned."}
+  },
+  {
+    key: "books", node: 4, title: "Check the books",
+    kicker: "Clue 4 of 5 · Where the 25.000 LYD went",
+    brief: "Open Admin → Finance → Journal entries and find PAY-DEMO-25. Before you look, predict how the 25.000 LYD is split in a balanced book. The test fixture charges a flat 1.000 LYD platform fee per successful payment.",
+    what: "A journal entry is one balanced record of a money movement. Its lines are the sides of that movement. Debits and credits must always add up to the same total.",
+    choices: [
+      {id:"a", text:"One line only: 25.000 LYD into the merchant wallet", why:"No. Every payment needs at least two sides so the book stays balanced."},
+      {id:"b", text:"25.000 LYD from bank clearing = 24.000 LYD merchant wallet + 1.000 LYD platform fee", why:"Correct. The customer's 25.000 is split; both sides equal 25.000."},
+      {id:"c", text:"25.000 LYD from bank clearing = 25.000 LYD merchant wallet + 1.000 LYD fee", why:"No. That adds up to 26.000, creating 1.000 LYD from nowhere."}
+    ],
+    correct: "b",
+    action: "Verify the ledger entry and balances",
+    after: [
+      ["Read", "Entry PAY-DEMO-25: bank clearing 25.000 LYD in."],
+      ["Read", "Barka Mobile wallet 24.000 LYD; platform fee income 1.000 LYD."],
+      ["Read", "Debits 25.000 LYD = credits 25.000 LYD. Invariant drift 0.0000."],
+      ["Read", "Merchant wallet available balance rose by 24.000 LYD."]
+    ],
+    passed: "Checked on the test server: ledger entry PAY-DEMO-25 balanced; bank clearing 25.000 = merchant wallet 24.000 + platform fee 1.000; ledger invariant drift 0.0000.",
+    failure: "Do not edit the ledger. Copy the entry reference into Notes and log a defect; a wrong amount is a defect to report.",
+    eng: {endpoint:"GET /api/v1/admin/finance/journal-entries?reference=PAY-DEMO-25", request:"No body. Lines carry account type, direction and NUMERIC(18,4) amount.", state:"Attempt SUCCEEDED; one balanced entry; wallet +24.000 LYD; platform income +1.000 LYD.", code:"pg-ledger/src/projection.rs; pg-ledger/src/reads.rs:343", logs:"Outbox event attempt.transitioned linked to the entry; relay marks it consumed."}
+  },
+  {
+    key: "refund", node: 1, title: "Return 5.000 LYD and check the bank agrees",
+    kicker: "Clue 5 of 5 · Closing the loop",
+    brief: "The customer returns the charger. In Merchant → Sandbox → Payments you refund 5.000 LYD with reason “Customer returned charger”. Then in Admin → Reconciliation you generate the Edfali statement from Fake Rails and upload it. Predict what the books and the statement should show.",
+    what: "A refund sends part of the payment back to the customer. A statement is the bank's list of what it actually paid and refunded. Reconciliation compares that list with our records and produces a reconciliation run; a matched line means both sides agree.",
+    choices: [
+      {id:"a", text:"Payment stays SUCCEEDED, no ledger reversal, statement shows 25.000 only", why:"No. A refund changes the payment and the books."},
+      {id:"b", text:"Payment becomes PARTIALLY_REFUNDED; a balanced 5.000 LYD reversal is booked; the statement matches with zero unresolved items", why:"Correct. The customer is refunded, the fee reverses proportionally (0.200), and the bank line matches."},
+      {id:"c", text:"Payment becomes REFUNDED for the full 25.000 LYD", why:"No. Only 5.000 was refunded; 20.000 remains refundable."}
+    ],
+    correct: "b",
+    action: "Refund 5.000 LYD and reconcile",
+    after: [
+      ["Read", "Payment status: PARTIALLY_REFUNDED. Refunded 5.000 LYD. Still refundable 20.000 LYD."],
+      ["Read", "Ledger reversal: merchant wallet −4.800 LYD, platform fee −0.200 LYD; both sides total 5.000 LYD."],
+      ["Read", "Fake Rails shows a 5.000 LYD REFUND with a provider reference."],
+      ["Read", "Reconciliation run: every line matched; unresolved mismatches 0."]
+    ],
+    passed: "Checked on the test server: payment PARTIALLY_REFUNDED with 5.000 LYD refunded; balanced reversal entry; Fake Rails refund present; reconciliation matched with 0 unresolved items.",
+    failure: "If the refund is refused, read the reason on the payment page — over-refunds and unsupported partial refunds must be refused, not forced. If a statement line is mismatched, open the reconciliation run, copy the item reference into Notes and log a defect.",
+    eng: {endpoint:"POST /api/v1/merchant/sandbox/payments/:attemptId/refund {amountLyd:\"5.000\",reason:\"Customer returned charger\"}; POST /api/v1/admin/reconciliation/upload (multipart)", request:"Refund requires Idempotency-Key; the sandbox path calls the pinned provider refund adapter before booking. Upload accepts the Fake Rails CSV statement.", state:"SUCCEEDED → PARTIALLY_REFUNDED; adjustment EXECUTED; ledger reversal; reconciliation run MATCHED.", code:"core-rs routes/sandbox/writes.rs:3061; routes/admin_writes/finance.rs; routes/admin_operations/reconciliation.rs", logs:"Fake Rails refund record; adjustment audit; reconciliation item results."}
+  }
+];
+let current = 0;
+let score = 0;
+let picked = null;
+let triggered = false;
+let approved = false;
+let state = [false, false, false, false, false];
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function render() {
+  const s = scenes[current];
+  document.getElementById("score").textContent = String(score);
+  document.getElementById("stepLabel").textContent = `Clue ${current+1} of 5`;
+  document.getElementById("strip").innerHTML = nodes.map((n,i)=>`<span class="chip ${i<s.node?"ok":i===s.node?"here":""}">${esc(n)}</span>`).join("");
+  const correct = picked === s.correct;
+  const isDone = state[current];
+  const choices = s.choices.map(c => {
+    let cls = "choice";
+    if (picked === c.id) cls += " sel";
+    if (picked && picked !== null) {
+      if (c.id === s.correct) cls += " right";
+      else if (picked === c.id) cls += " wrong";
+    }
+    return `<button class="${cls}" data-choice="${c.id}" ${triggered ? "disabled" : ""}><span class="letter">${c.id.toUpperCase()}</span><span>${esc(c.text)}${picked === c.id && picked !== s.correct ? `<br><small>${esc(c.why)}</small>` : ""}</span></button>`;
+  }).join("");
+  let actionHtml = "";
+  if (!triggered) {
+    actionHtml = `<div class="actions"><button class="btn primary" id="trigger" ${picked ? "" : "disabled"}>${esc(s.action)}</button>${s.action2 ? `<span class="hint">then “${esc(s.action2)}”</span>` : ""}</div>`;
+  }
+  let actualHtml = "";
+  if (triggered && s.action2 && !approved) {
+    actualHtml = `<div class="actual wait"><strong>Step 1 of 2 done</strong>Fake Rails recorded the late approval. The payment is still UNKNOWN until our core asks the bank.<div class="actions"><button class="btn primary" id="approve">${esc(s.action2)}</button></div></div>`;
+  } else if (isDone) {
+    actualHtml = `<div class="actual pass"><strong>${correct ? "Prediction right +10 points" : "Prediction missed — here is the real answer (+0 points)"}</strong>${esc(s.passed)}<ul class="timeline">${s.after.map(([t,x])=>`<li><span class="t">${esc(t)}</span><span>${esc(x)}</span></li>`).join("")}</ul><div class="explain">${esc(s.choices.find(c=>c.id===s.correct).why)}</div></div>`;
+  } else if (triggered) {
+    actualHtml = `<div class="actual wait"><strong>Running against the test server…</strong>Waiting for the proof.</div>`;
+  } else {
+    actualHtml = `<div class="actual"><strong>Not run yet</strong>Choose your prediction, then trigger the action. The test server will decide whether the step passed and turn the result box green with evidence; you cannot tick it yourself. The Next clue button unlocks only after it passes.</div>`;
+  }
+  const nextOn = isDone;
+  document.getElementById("main").innerHTML = `
+    <div class="kicker">${esc(s.kicker)}</div>
+    <h1>${esc(s.title)}</h1>
+    <p class="brief">${esc(s.brief)}</p>
+    <div class="block"><h2>What this is</h2><p>${esc(s.what)}</p></div>
+    <div class="block"><h2>Predict what will happen</h2><div class="choices">${choices}</div></div>
+    <div class="block"><h2>Do this</h2>${actionHtml}${actualHtml}</div>
+    <div class="block"><h2>How you know it passed</h2><p>${esc(s.passed)}</p><p><strong>If it did not pass:</strong> ${esc(s.failure)}</p></div>
+    <details><summary>Flight recorder · engineer trace for this clue</summary><div class="fold">
+      <div><h3>Endpoint</h3><code>${esc(s.eng.endpoint)}</code></div>
+      <div><h3>Request &amp; response</h3><pre>${esc(s.eng.request)}</pre></div>
+      <div><h3>State change</h3><pre>${esc(s.eng.state)}</pre></div>
+      <div><h3>Code path</h3><code>${esc(s.eng.code)}</code></div>
+      <div><h3>Logs</h3><code>${esc(s.eng.logs)}</code></div>
+    </div></details>
+    <div class="footer">
+      <button class="quiet" id="restart">Restart case</button>
+      <div class="nextWrap">
+        ${nextOn && current < scenes.length-1 ? `<button class="btn primary" id="next">Next clue →</button>` : ""}
+        ${nextOn && current === scenes.length-1 ? `<button class="btn primary" id="finish">Finish case · See score</button>` : ""}
+        ${!nextOn ? `<span class="hint">The Next clue button unlocks when the test server passes this clue.</span>` : ""}
+      </div>
+    </div>`;
+  document.querySelectorAll("[data-choice]").forEach(el => el.onclick = () => {
+    if (triggered) return;
+    picked = el.getAttribute("data-choice");
+    render();
+  });
+  const trig = document.getElementById("trigger");
+  if (trig) trig.onclick = () => {
+    if (!picked) return;
+    triggered = true;
+    if (s.action2) { render(); } else { complete(); }
+  };
+  const appr = document.getElementById("approve");
+  if (appr) appr.onclick = () => { approved = true; complete(); };
+  const nx = document.getElementById("next"); if (nx) nx.onclick = () => { current++; resetScene(); render(); };
+  const fin = document.getElementById("finish"); if (fin) fin.onclick = () => { finish(); };
+  document.getElementById("restart").onclick = () => { current = 0; score = 0; state = [false,false,false,false,false]; triggered = false; picked = null; approved = false; render(); };
+}
+function complete() {
+  const s = scenes[current];
+  triggered = true;
+  if (!state[current]) {
+    state[current] = true;
+    if (picked === s.correct) score += 10;
+  }
+  render();
+}
+function resetScene(){ picked=null; triggered=false; approved=false; }
+function finish(){
+  document.getElementById("main").innerHTML = `
+    <div class="kicker">Case closed</div>
+    <h1>You followed 25.000 LYD from a silent bank to a reconciled refund.</h1>
+    <p class="brief">Final score: <strong id="finalScore">${score} / 50</strong> trace points. More importantly, every clue was proved from real test-server state, not from a checkbox.</p>
+    <div class="block"><h2>What the case proved</h2>
+      <ul class="timeline">
+        <li><span class="t">1</span><span>A silent bank becomes UNKNOWN, never a guess; the link stays busy and a case opens.</span></li>
+        <li><span class="t">2</span><span>No money is booked while the answer is unknown.</span></li>
+        <li><span class="t">3</span><span>The bank's own PAID answer resolves it; core posts one balanced entry.</span></li>
+        <li><span class="t">4</span><span>25.000 LYD = 24.000 LYD merchant wallet + 1.000 LYD platform fee.</span></li>
+        <li><span class="t">5</span><span>A 5.000 LYD refund reverses 4.800 + 0.200 exactly; the statement matches with zero unresolved items.</span></li>
+      </ul>
+    </div>
+    <div class="footer"><button class="quiet" id="again">Play the case again</button></div>`;
+  document.getElementById("again").onclick = () => { current = 0; score = 0; state=[false,false,false,false,false]; resetScene(); render(); };
+}
+render();
+</script>
+</body>
+</html>

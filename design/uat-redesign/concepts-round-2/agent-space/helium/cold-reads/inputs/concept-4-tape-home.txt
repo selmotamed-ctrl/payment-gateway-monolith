@@ -1,0 +1,50 @@
+UAT Guide: Telegraph Event Tape PREVIEW FIXTURE — NOT LIVE
+Domains (16)
+Tape A: Silent Bank
+Tape B: AML Wall
+Preview:
+Before
+Pass
+Fail
+Blocked
+
+PAYMENT GATEWAY UAT GUIDE · 16 DOMAINS · 60 CAPABILITIES · MIGRATION PARITY REMOVED
+
+Where every domain touches real actors.
+Start Tape A: Silent Bank →
+Tape B: AML Wall →
+
+Our Payment Gateway coordinates buyers, merchants, and 20 banks so events stay ordered and secrets stay sealed. Dots mark which actors each domain touches; click a domain to inspect it in the side rail.
+
+DOMAIN	CAPS	BUYER	EDGE	CORE	BANK / OPS	LEDGER / AUDIT	STOP
+SYS-01Boot, Topology & Plane Fence	3						Catalog
+SYS-02Identity, Sessions & Access Keys	5						Tape B
+SYS-03Settings & Outbound Messages	3						Tape B
+SYS-04Merchant Onboarding & KYB	4						Catalog
+SYS-05Merchant Workspace & Webhooks	4						Catalog
+SYS-06Catalog, Routes, Pricing & Limits	6						Catalog
+SYS-07Checkout & Payment Execution	5						Tape A
+SYS-08Async Timeouts, UNKNOWN & Recovery	4						Tape A
+SYS-09Double-Entry Ledger & Reconciliation	4						Tape A
+SYS-10Refunds, Disputes & Payouts	3						Catalog
+SYS-11Governance, Maker-Checker & Audit	3						Catalog
+SYS-12Confidential AML & CBL Reporting	3						Tape B
+SYS-13Report Engine & Exports	3						Catalog
+SYS-14Vault, Backups, Workers & Evolution	5						Catalog
+SYS-15Sandbox & Fake Rails Emulator	3						Tape A
+SYS-16Guide, Academy & Offline App	2						Catalog
+
+672 routes · 83 migrations · 29+1 workers · 6 Rust contract tests & 63 checks retained
+
+DETAILS INSPECTOR
+Fold 1: Why
+Fold 2: Rust
+Glossary
+Depth folds are collapsed. Pick a tab above or click any underlined term or event cell.
+Selected Domain
+SYS-01 · Boot, Topology & Plane Fence
+
+Starts the gateway cleanly, enforces encrypted internal calls, and blocks Sandbox from touching Live.
+
+bins/core-rs/src/{config,state,main}.rs; crates/pg-mtls
+Preview buttons show static snapshots only; zero API mutations happen.
