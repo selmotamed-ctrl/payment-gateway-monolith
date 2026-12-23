@@ -23,6 +23,11 @@ import {
   CASE_A_PREDICTION,
   CASE_A_PREP,
 } from "./caseA.ts";
+import {
+  CASE_B_ACTIONS,
+  CASE_B_PREDICTION,
+  CASE_B_PREP,
+} from "./caseB.ts";
 import { AREAS } from "./areas.ts";
 import { A13_ACTIONS, A13_PREDICTION, A13_PAGE } from "./a13.ts";
 import { DATA_LAB_ACTIONS, DATA_LAB_COPY } from "./datalab.ts";
@@ -46,13 +51,10 @@ export type {
   Term,
 };
 
-// WP-09 implements 36 routes. WP-10 appends the six Case B screens.
-export const SCREENS: ScreenMeta[] = STEPS_METADATA.filter(
-  (screen) => !screen.id.startsWith("case-b"),
-);
+// All 42 canonical screens in data/steps.md order (WP-09 36 + WP-10 six Case B screens).
+export const SCREENS: ScreenMeta[] = STEPS_METADATA;
 
-export { AREAS, CASE_A_ACTIONS };
-export const CASE_B_ACTIONS: ActionBlock[] = [];
+export { AREAS, CASE_A_ACTIONS, CASE_B_ACTIONS };
 export { A13_ACTIONS };
 
 export { DATA_LAB_ACTIONS };
@@ -68,14 +70,15 @@ export function getExpected(checkId: string): string[] {
 export { CHROME_EN, CHROME_AR };
 export { RECIPES };
 
-export { CASE_A_PREDICTION, A13_PREDICTION };
-export const PREDICTIONS: { caseA: Prediction; a13: Prediction; caseB?: Prediction } = {
+export { CASE_A_PREDICTION, CASE_B_PREDICTION, A13_PREDICTION };
+export const PREDICTIONS: { caseA: Prediction; caseB: Prediction; a13: Prediction } = {
   caseA: CASE_A_PREDICTION,
+  caseB: CASE_B_PREDICTION,
   a13: A13_PREDICTION,
 };
 
 export { STATES_CONTENT, HELP_CONTENT, NOTES_CONTENT, GLOSS_TEXT };
-export { STEPS_METADATA, HOME_WALL_CARDS, CASE_A_PREP, A13_PAGE, DATA_LAB_COPY };
+export { STEPS_METADATA, HOME_WALL_CARDS, CASE_A_PREP, CASE_B_PREP, A13_PAGE, DATA_LAB_COPY };
 
 export function getCatalogSummary() {
   return {

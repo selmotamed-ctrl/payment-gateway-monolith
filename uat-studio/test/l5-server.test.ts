@@ -86,7 +86,7 @@ describe("UAT server core", () => {
     expect(body.schemaVersion).toBe(2);
     expect(body.dbPath).toBe(":memory:");
     expect(typeof body.now).toBe("string");
-    expect(body.summary).toEqual({ screens: 36, steps: 13, areas: 18, actions: 3, verifiers: 40 });
+    expect(body.summary).toEqual({ screens: 42, steps: 18, areas: 18, actions: 3, verifiers: 40 });
   });
 
   test("bootstrap creates a session cookie with csrf and HttpOnly SameSite=Strict", async () => {
@@ -282,11 +282,13 @@ describe("UAT server core", () => {
     });
     expect(cat.status).toBe(200);
     const body = (await cat.json()) as any;
-    expect(body.summary).toEqual({ screens: 36, steps: 13, areas: 18, actions: 3, verifiers: 40 });
-    expect(body.screens.length).toBe(36);
+    expect(body.summary).toEqual({ screens: 42, steps: 18, areas: 18, actions: 3, verifiers: 40 });
+    expect(body.screens.length).toBe(42);
     expect(body.areas.length).toBe(18);
     expect(body.screens.some((screen: any) => screen.path === "/")).toBe(true);
-    expect(body.screens.some((screen: any) => screen.id.startsWith("case-b"))).toBe(false);
+    expect(body.screens.filter((screen: any) => screen.id.startsWith("case-b")).map((screen: any) => screen.path)).toEqual([
+      "/case-b", "/case-b/0", "/case-b/1", "/case-b/2", "/case-b/3", "/case-b/4",
+    ]);
     expect(body.areas.some((area: any) => area.id === "A13")).toBe(true);
   });
 

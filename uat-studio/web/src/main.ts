@@ -23,6 +23,7 @@ import {
 } from "./views/shell.ts";
 import { renderHome } from "./views/home.ts";
 import { getCaseAAction, renderCaseAAction, renderCaseAPrep } from "./views/caseA.ts";
+import { getCaseBAction, renderCaseBAction, renderCaseBPrep } from "./views/caseB.ts";
 import { renderArea, renderAreasIndex } from "./views/area.ts";
 import { renderDataLabAction, renderDataLabIndex } from "./views/dataLab.ts";
 import { renderStates } from "./views/states.ts";
@@ -46,6 +47,8 @@ function renderView(ctx: ViewContext): HTMLElement {
       return renderHome(ctx);
     case "case-a":
       return renderCaseAPrep(ctx);
+    case "case-b":
+      return renderCaseBPrep(ctx);
     case "areas-index":
       return renderAreasIndex(ctx);
     case "data-lab":
@@ -65,6 +68,11 @@ function renderView(ctx: ViewContext): HTMLElement {
     const number = Number(screen.id.replace("case-a-step-", ""));
     const action = getCaseAAction(number);
     if (action) return renderCaseAAction(ctx, action, number);
+  }
+  if (screen.id.startsWith("case-b-step-")) {
+    const number = Number(screen.id.replace("case-b-step-", ""));
+    const action = getCaseBAction(number);
+    if (action) return renderCaseBAction(ctx, action, number);
   }
   if (screen.id.startsWith("area-")) {
     const id = screen.id.replace("area-", "");

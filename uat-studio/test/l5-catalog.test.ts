@@ -10,6 +10,8 @@ import {
   CASE_A_PREDICTION,
   CASE_A_PREP,
   CASE_B_ACTIONS,
+  CASE_B_PREDICTION,
+  CASE_B_PREP,
   CHROME_AR,
   CHROME_EN,
   DATA_LAB_ACTIONS,
@@ -57,14 +59,41 @@ function readView(name: string): string {
   return readFileSync(resolve(repoRoot, "uat-studio/web/src/views", name), "utf8");
 }
 
-describe("L5 catalog slice — WP-09", () => {
-  test("catalog summary and 36 implemented screens", () => {
-    expect(getCatalogSummary()).toEqual({ screens: 36, steps: 13, areas: 18, actions: 3, verifiers: 40 });
-    expect(SCREENS.length).toBe(36);
-    expect(new Set(SCREENS.map((s) => s.id)).size).toBe(36);
-    expect(new Set(SCREENS.map((s) => s.path)).size).toBe(36);
+describe("L5 catalog slice — WP-09/WP-10", () => {
+  test("catalog summary and 42 implemented screens with exact data/steps.md metadata", () => {
+    expect(getCatalogSummary()).toEqual({ screens: 42, steps: 18, areas: 18, actions: 3, verifiers: 40 });
+    expect(SCREENS.length).toBe(42);
+    expect(new Set(SCREENS.map((s) => s.id)).size).toBe(42);
+    expect(new Set(SCREENS.map((s) => s.path)).size).toBe(42);
     expect(SCREENS.every((s) => s.id && s.path.startsWith("/") && s.title && s.wallCaption)).toBe(true);
-    expect(SCREENS.some((s) => s.id.startsWith("case-b"))).toBe(false);
+    const stepsMd = readFileSync(resolve(buildDir, "data/steps.md"), "utf8");
+    const expected: Array<{ id: string; path: string; title: string; wallCaption: string; nextPath: string | null }> = [];
+    let inTable = false;
+    for (const line of stepsMd.split(/\r?\n/)) {
+      if (line.startsWith("## Global routes")) { inTable = true; continue; }
+      if (inTable && line.startsWith("## ")) break;
+      if (!inTable || !line.startsWith("| `")) continue;
+      const cells = line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+      if (cells.length < 5) continue;
+      const unh = (s: string) => s.replace(/^`|`$/g, "");
+      expected.push({
+        id: unh(cells[0]),
+        path: unh(cells[1]),
+        title: cells[2],
+        wallCaption: unh(cells[3]),
+        nextPath: cells[4] === "`null`" ? null : unh(cells[4]),
+      });
+    }
+    expect(expected.length).toBe(42);
+    expect(SCREENS.map((s) => ({ id: s.id, path: s.path, title: s.title, wallCaption: s.wallCaption, nextPath: s.nextPath }))).toEqual(expected);
+    expect(SCREENS.filter((s) => s.id.startsWith("case-b")).map((s) => [s.id, s.path, s.nextPath])).toEqual([
+      ["case-b", "/case-b", "/case-b/0"],
+      ["case-b-step-0", "/case-b/0", "/case-b/1"],
+      ["case-b-step-1", "/case-b/1", "/case-b/2"],
+      ["case-b-step-2", "/case-b/2", "/case-b/3"],
+      ["case-b-step-3", "/case-b/3", "/case-b/4"],
+      ["case-b-step-4", "/case-b/4", "/areas/A13"],
+    ]);
     const home = SCREENS.find((s) => s.path === "/");
     expect(home?.title).toBe("Grow the Machine — The Part Wall");
     expect(home?.wallCaption).toBe("the bare rail");
@@ -72,7 +101,8 @@ describe("L5 catalog slice — WP-09", () => {
     const paths = new Set(SCREENS.map((s) => s.path));
     for (const required of [
       "/", "/case-a", "/case-a/1", "/case-a/2", "/case-a/3", "/case-a/4", "/case-a/5",
-      "/case-a/6", "/case-a/7", "/areas", "/data-lab", "/data-lab/actions/prepare-case-a",
+      "/case-a/6", "/case-a/7", "/case-b", "/case-b/0", "/case-b/1", "/case-b/2",
+      "/case-b/3", "/case-b/4", "/areas", "/data-lab", "/data-lab/actions/prepare-case-a",
       "/data-lab/actions/reset-case-a", "/data-lab/actions/find-case-b", "/states", "/help",
       "/reset", "/notes",
     ]) {
@@ -86,6 +116,10 @@ describe("L5 catalog slice — WP-09", () => {
       SCREENS,
       AREAS,
       CASE_A_ACTIONS,
+      CASE_B_ACTIONS,
+      CASE_B_PREP,
+      CASE_B_PREDICTION,
+      PREDICTIONS,
       A13_ACTIONS,
       DATA_LAB_ACTIONS,
       HOME_CONTENT,
@@ -220,7 +254,130 @@ describe("L5 catalog slice — WP-09", () => {
     expect(CHROME_AR.languageSwitch).toBe("English");
     expect(CHROME_EN.progressVisited).toBe("{visited} of {total} screens visited");
     expect(PREDICTIONS.caseA).toEqual(CASE_A_PREDICTION);
+    expect(PREDICTIONS.caseB).toEqual(CASE_B_PREDICTION);
     expect(PREDICTIONS.a13).toEqual(A13_PREDICTION);
+  });
+
+  test("Case B has prep, prediction, 5 steps with exact obstacle distribution and required copy", () => {
+    expect(CASE_B_ACTIONS.length).toBe(5);
+    expect(CASE_B_ACTIONS.map((a) => a.id)).toEqual(["case-b-0", "case-b-1", "case-b-2", "case-b-3", "case-b-4"]);
+    expect(CASE_B_ACTIONS.map((a) => a.plate)).toEqual([
+      null, "Red confidential room", "Role badge lock", "One-way mirror", "Marker on the payment",
+    ]);
+    expect(CASE_B_ACTIONS.map((a) => a.obstacles.length)).toEqual([2, 3, 1, 1, 0]);
+    expect(CASE_B_ACTIONS.reduce((sum, a) => sum + a.obstacles.length, 0)).toBe(7);
+    expect(CASE_B_ACTIONS.map((a) => a.verifierIds)).toEqual([
+      [],
+      ["case-b-reviewer-list", "case-b-reviewer-detail"],
+      ["case-b-operator-denied"],
+      ["case-b-merchant-row"],
+      ["case-b-same-record"],
+    ]);
+    const verifierSet = new Set(VERIFIER_IDS);
+    for (const action of CASE_B_ACTIONS) {
+      expect(action.title.startsWith(`Step B${action.id.split("-").pop()} · `)).toBe(true);
+      for (const key of ["where", "do", "enter", "see", "meaning", "ifNot"] as const) {
+        expect(action.facts[key].trim().length).toBeGreaterThan(0);
+      }
+      expect(action.folds.map((f) => f.key)).toEqual(["howItWorks", "proof"]);
+      expect(action.folds.map((f) => f.title)).toEqual(["How it works", "Proof"]);
+      expect(action.folds.every((f) => f.body.trim().length > 0)).toBe(true);
+      expect(action.verifierIds.every((id) => verifierSet.has(id))).toBe(true);
+    }
+    expect(CASE_B_ACTIONS[0]?.verifierIds).toEqual([]);
+    expect(CASE_B_ACTIONS[1]?.verifierIds).toEqual(["case-b-reviewer-list", "case-b-reviewer-detail"]);
+    expect(CASE_B_PREDICTION.question).toBe(
+      "A suspicious-payment case is opened. What must stand between the file and everyone else?",
+    );
+    expect(CASE_B_PREDICTION.options).toEqual([
+      "A — A note asking staff not to tell anyone.",
+      "B — A locked room with named key-holders, a second lock at every door, and a one-way mirror that shows the shop only its own payment row.",
+      "C — Delete the case so nobody can see it.",
+    ]);
+    expect(CASE_B_PREDICTION.answer).toBe(
+      "B. The lock is enforced twice (edge and core), on the menu, on the route and on the API; the shop sees only its own ordinary payment row and is never told why.",
+    );
+    expect(CASE_B_PREDICTION.note).toBe("Prediction only; nothing is recorded as a product result.");
+    expect(CASE_B_PREP.h1).toBe("Case B — The confidential file");
+    expect(CASE_B_PREP.wallCaption).toBe("the red room");
+    expect(CASE_B_PREP.verifierId).toBe("case-b-lookup");
+    expect(CASE_B_PREP.viewpoints.length).toBe(4);
+    expect(CASE_B_PREP.readyLines.length).toBe(3);
+    expect(CASE_B_PREP.lookupReminderHeading).toBe("Case B identifiers found");
+    const serialized = JSON.stringify({ CASE_B_ACTIONS, CASE_B_PREP, CASE_B_PREDICTION });
+    for (const required of [
+      "Governance → AML Cases",
+      "reviewer_notes",
+      "Created",
+      "substatus",
+      "AML_HOLD",
+      "The merchant screen displays only Created; it does not render AML_HOLD anywhere.",
+      "uat.caseb.owner@uat.local",
+      "/data-lab/actions/find-case-b",
+    ]) {
+      expect(serialized.includes(required)).toBe(true);
+    }
+    expect(serialized.includes("AML & Compliance")).toBe(false);
+    expect(serialized.includes("case-b-owner-ready")).toBe(false);
+  });
+
+  test("Case B views render prediction, prep-only button switches, verify cards and Use last lookup", () => {
+    const caseBView = readView("caseB.ts");
+    const mainSource = readFileSync(resolve(repoRoot, "uat-studio/web/src/main.ts"), "utf8");
+    const verifySource = readFileSync(resolve(repoRoot, "uat-studio/web/src/verify.ts"), "utf8");
+    expect(caseBView).toContain("renderPrediction(ctx, CASE_B_PREDICTION");
+    expect(caseBView).toContain('"aria-pressed": "true"');
+    expect(caseBView).toContain('"aria-pressed": "false"');
+    expect(caseBView).toContain('"By hand"');
+    expect(caseBView).toContain('"Data Lab (quick)"');
+    expect(caseBView).toContain("prep-switch");
+    expect(caseBView).toContain("attachUseLastLookup");
+    expect(caseBView).toContain('"Use last lookup"');
+    expect(caseBView).toContain("disabled: true");
+    expect(caseBView).toContain('params.includes("caseId")');
+    expect(caseBView).toContain("getLastCaseBLookup()");
+    expect(caseBView).toContain("prep.lookupReminderHeading");
+    expect(caseBView).toContain("for (const checkId of action.verifierIds)");
+    expect(caseBView).not.toContain("<form");
+    expect(caseBView).not.toContain("<select");
+    expect(caseBView).not.toContain("<textarea");
+    const actionSource = caseBView.slice(caseBView.indexOf("export function renderCaseBAction"));
+    expect(actionSource.includes("By hand")).toBe(false);
+    expect(actionSource.includes("Data Lab (quick)")).toBe(false);
+    expect(actionSource.includes("prep-switch")).toBe(false);
+    expect(actionSource.includes("renderPrediction")).toBe(false);
+    expect(mainSource).toContain('case "case-b":');
+    expect(mainSource).toContain('screen.id.startsWith("case-b-step-")');
+    expect(mainSource).toContain("renderCaseBAction(ctx, action, number)");
+    // Every caseId? card gets labelled Case id input + Use last lookup; case-b-lookup has no params/inputs.
+    const caseIdSpecs = Object.values(VERIFIER_SPECS)
+      .filter((spec) => spec.params.includes("caseId"))
+      .map((spec) => spec.checkId)
+      .sort();
+    expect(caseIdSpecs).toEqual([
+      "case-b-merchant-row", "case-b-operator-denied", "case-b-reviewer-detail",
+      "case-b-reviewer-list", "case-b-same-record",
+    ]);
+    expect(VERIFIER_SPECS["case-b-lookup"]?.params).toEqual([]);
+    expect(VERIFIER_SPECS["case-b-merchant-row"]?.params).toEqual(["caseId", "reference"]);
+    for (const id of caseIdSpecs) {
+      expect(caseBView).toContain('params.includes("caseId")');
+      expect(VERIFIER_IDS.includes(id)).toBe(true);
+    }
+    expect(verifySource).toContain('dataset: { verifyCard: "true", checkId: options.checkId }');
+    expect(verifySource).toContain('caseId: "Case id"');
+    expect(verifySource).toContain('reference: "Reference"');
+    expect(verifySource).toContain('h("label", { htmlFor: inputId }, labelText)');
+    expect(verifySource).toContain('type: "text"');
+    // Find-case-b result joins allowedRole with " or " and includes the accounts line.
+    const dataLabView = readView("dataLab.ts");
+    expect(dataLabView).toContain('.join(" or ")');
+    expect(dataLabView).toContain('accounts: ${String(accounts.operator');
+    expect(HOME_CONTENT.startSection.some((s) => s.href === "/case-b")).toBe(true);
+    // B0 is observational: no verifier card and the view renders the authored fallback note.
+    expect(CASE_B_ACTIONS[0]?.verifierIds).toEqual([]);
+    expect(caseBView).toContain("No read-only verifier for the human action");
+    expect(caseBView).toContain("action.verifierIds.length === 0");
   });
 
   test("DATA_LAB_ACTIONS metadata and exact page copy", () => {
@@ -407,11 +564,11 @@ describe("L5 catalog slice — WP-09", () => {
     const verifierSet = new Set(VERIFIER_IDS);
     expect(verifierSet.size).toBe(40);
     expect(Object.keys(VERIFIER_SPECS).length).toBe(40);
-    for (const list of [CASE_A_ACTIONS, A13_ACTIONS, AREAS]) {
+    for (const list of [CASE_A_ACTIONS, CASE_B_ACTIONS, A13_ACTIONS, AREAS]) {
       for (const item of list) {
         for (const id of item.verifierIds) expect(verifierSet.has(id)).toBe(true);
       }
     }
-    expect(CASE_B_ACTIONS.length).toBe(0);
+    expect(CASE_B_ACTIONS.length).toBe(5);
   });
 });
