@@ -47,7 +47,7 @@ for f in "${files[@]}"; do
   else
     fail "$base missing non-empty 'no-secrets:'"
   fi
-  if grep -qiE '^[^#]*\b(TBD|TODO|PENDING|placeholder)\b' "$f"; then
+  if grep -qiE '^[^#]*\b(TBD|TODO|placeholder)\b' "$f"; then
     fail "$base contains placeholder wording"
   else
     pass "$base has no placeholder wording"

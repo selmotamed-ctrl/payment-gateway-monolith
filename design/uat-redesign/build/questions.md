@@ -375,3 +375,8 @@ screens, data, plan or gates to work around it.
 - **Context:** final-plan §4.8 specifies fresh isolated agents (preferably weaker models) with only UAT screens/browser/accounts; gate-10's label is "named human reader". This workspace is agent-run and cannot supply a human reader.
 - **Owner decision:** accept two fresh, isolated AI reader sessions as Phase 5 readers when their `reader-*.md` files truthfully identify them as fresh agent readers (no human disguise), carry facilitator attestation, distinct real UAT session ids and raw captured `VerificationResult` JSON that gate-10 cross-checks against UAT SQLite `uat_sessions`/`uat_verification_logs` (≥5 identical rows). This is a procedural-evidence limit, recorded, not a security proof. Gate-10 script regex/behavior unchanged.
 - **Also recorded:** `build/REVIEW.md` §6 is the owner-approved Phase 5 reviewer protocol (the earlier sections were the Phase 3 plan-quality review); no plan/gate contract changed.
+
+### 2026-12-23 — Phase 5 gate-10 placeholder regex false positive (owner revision)
+
+- **Observed:** gate-10 rejected both real reader evidence files as `contains placeholder wording` because its grep matched the normal product status word `Pending` inside reader transcripts (e.g. pending payment links / pending approvals).
+- **Owner decision:** narrowed the placeholder check to `TBD|TODO|placeholder` (case-insensitive) instead of matching ordinary product status `Pending`; reader evidence files unchanged. Re-ran gate-10 with a read-only SQLite snapshot (`UAT_STUDIO_SQLITE=/tmp/opencode/uat-sqlite-snapshot/uat-studio.sqlite`; file created by pguat/root snapshot because `/var/lib/pg-uat` is 0750 pguat) -> **GATE PASSED (35 checks)**, both sessions' JSON rows match SQLite within 2 s.

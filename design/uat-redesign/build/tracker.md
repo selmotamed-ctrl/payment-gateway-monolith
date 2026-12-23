@@ -3506,3 +3506,10 @@ semantics; the gate's real run passed its 44 checks. No commit includes runtime 
 | gate-10 | FAILED (Phase 5 gate) | **not run — Phase 5** (evidence directory absent; never faked) | §4.17; gate-10 remains the Phase 5 entry gate |
 | gate-11 | FAILED (expected) | **PASSED (29/29)** | `/tmp/opencode/wp16-gate-11.log`; §4.17 |
 | gate-12 | FAILED (expected) | **PASSED (44/44)** (scratch PG18/Redis from `test-env.sh`; builder-authored marker limit documented) | `/tmp/opencode/wp16-gate-12.log`; §4.17 |
+
+
+## 7. Phase 5 evidence and owner revisions (2026-12-23)
+
+- Fresh readers: `design/uat-redesign/phase5-evidence/reader-a.md` (+ `.verifications.json`, 9 PASSED, session 2d...; Case A by hand + Data Lab prepare/reset) and `reader-b.md` (+ `.verifications.json`, 16 results incl. 15 PASSED + 1 NOT_VERIFIED, session `7c3d9f4a-6aa2-4163-8aef-2afc0723fbdb`; Case B + find-case-b + A13 + areas + static pages).
+- Owner revisions: `build/REVIEW.md` §6 Phase 5 reviewer protocol added; gate-10 reader provenance clarified for fresh isolated AI readers; gate-10 placeholder regex narrowed from `Pending` false positive to `TBD|TODO|placeholder`; gate-10 re-run with readable SQLite snapshot -> GATE PASSED (35 checks).
+- Phase 5 independent review pending in `build/reviews/phase5-review.md`.
