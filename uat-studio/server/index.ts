@@ -13,6 +13,7 @@ import {
   requestHostAllowed,
 } from "./session.ts";
 import { UatStore } from "./store.ts";
+import { handleDatalabRequest } from "./routes/datalab.ts";
 
 export interface UatServerOptions {
   port?: number;
@@ -134,7 +135,12 @@ export function createUatServer(options: UatServerOptions = {}): UatServerInstan
   const distDir = options.distDir ?? path.join(process.cwd(), "dist");
   const store = new UatStore(resolvedDbPath);
 
-  const handleApi = async (req: Request, method: string, pathname: string): Promise<Response> => {
+  const handleApi = async (
+    req: Request,
+    method: string,
+    pathname: string,
+    url: URL,
+  ): Promise<Response> => {
     if (!requestHostAllowed(req)) {
       return errorJson(req, 421, "UAT_HOST_NOT_ALLOWED", "Host is not allowed.");
     }
@@ -221,6 +227,16 @@ export function createUatServer(options: UatServerOptions = {}): UatServerInstan
       return json(req, { ok: true });
     }
 
+    const datalabResponse = await handleDatalabRequest(
+      req,
+      method,
+      pathname,
+      url,
+      session,
+      store,
+    );
+    if (datalabResponse) return datalabResponse;
+
     return errorJson(req, 404, "NOT_FOUND", `No API route matches ${method} ${pathname}`);
   };
 
@@ -232,7 +248,7 @@ export function createUatServer(options: UatServerOptions = {}): UatServerInstan
     let response: Response;
     try {
       if (pathname === "/api" || pathname.startsWith("/api/")) {
-        response = await handleApi(req, method, pathname);
+        response = await handleApi(req, method, pathname, url);
       } else if (method === "GET" || method === "HEAD") {
         response = serveStatic(req, pathname, distDir);
       } else {

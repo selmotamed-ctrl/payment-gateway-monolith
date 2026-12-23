@@ -679,7 +679,7 @@ expected unmodified-tree failures; attack-report-5 findings are mapped in
 | Package | Status | Date | Commit / diff | Gate command(s) | Real result | Evidence path(s) |
 |---|---|---|---|---|---|---|
 | WP-01 | done | 2026-12-23 | one focused WP-01 commit (files: `uat-studio/catalog/l5/{types,verifiers,index}.ts`, `uat-studio/server/{http,redact,store,session,index}.ts`, `uat-studio/test/l5-server.test.ts`, deleted `uat-studio/test/server.test.ts`, `uat-studio/package.json`, `design/uat-redesign/build/tracker.md`) | `cd uat-studio && bun test test/l5-server.test.ts && bun run typecheck`; `bash design/uat-redesign/build/gates/gate-01-server-contract.sh`; `bash design/uat-redesign/build/gates/gate-02-security-redaction.sh` | `13 pass / 0 fail / 130 expect() calls`; typecheck exit 0; gate-01 33 passed / 9 failed (all 9 live HTTP checks expected red on old deployed v1 server until WP-03); gate-02 13 passed / 3 failed (live Host/CSRF/session checks expected red until WP-03) | §4.1 below; `/tmp/opencode/wp-01-gate-01.log`; `/tmp/opencode/wp-01-gate-02.log` |
-| WP-02 | not started | — | — | — | — | — |
+| WP-02 | done | 2026-12-23 | one focused WP-02 commit (files: `uat-studio/server/credentials.ts`, `uat-studio/server/product-client.ts`, `uat-studio/server/datalab/{catalog,preflight,actions}.ts`, `uat-studio/server/routes/datalab.ts`, `uat-studio/server/index.ts`, `uat-studio/test/l5-datalab.test.ts`, `design/uat-redesign/build/tracker.md`) | `cd /home/salem/payment-gateway-monolith && (cd uat-studio && bun test test/l5-datalab.test.ts && bunx --bun tsc --noEmit)` | `11 pass / 0 fail / 376 expect() calls`; `bunx --bun tsc --noEmit` exit 0; live gate-03 waits for WP-03/WP-04 (its unit-test check passes; deployed old v1 UAT still answers 404) | §4.2 below; `/tmp/opencode/wp-02-gate.log` |
 | WP-03 | not started | — | — | — | — | — |
 | WP-04 | not started | — | — | — | — | — |
 | WP-05 | not started | — | — | — | — | — |
@@ -809,6 +809,105 @@ Expected-red note: the remaining live gate-01 (9) and gate-02 (3) failures are t
 UAT v1 service answers (health version 1.0.0, 404 on `/api/bootstrap` and session routes); they go
 green only after WP-03 rebuilds and deploys the new bundle. All WP-01 static/source checks, the
 redaction matrix and `l5-server.test.ts` pass.
+
+### 4.2 WP-02 verification — 2026-12-23 (Data Lab server actions)
+
+Commands and real output from the repo root after implementing WP-02 only. No deploy was run;
+live gate-03 waits for WP-03 (credentials/deploy) and WP-04 (verifier routes). The WP-02 unit test
+starts a local Bun HTTP stub that emulates only the used product endpoints and asserts the
+preflight, confirmation, action-order/body, canonical lookup, redaction and SQLite-log contracts.
+
+```text
+$ cd /home/salem/payment-gateway-monolith && (cd uat-studio && bun test test/l5-datalab.test.ts && bunx --bun tsc --noEmit)
+bun test v1.4.4 (38afee6c8)
+
+test/l5-datalab.test.ts:
+GET /api/bootstrap -> 200 10.7ms
+GET /api/datalab/actions -> 401 0.2ms
+GET /api/datalab/actions -> 200 0.5ms
+POST /api/datalab/actions/prepare-databases/run -> 404 0.6ms
+POST /api/datalab/actions/prepare-case-a/preflight -> 403 0.2ms
+POST /api/datalab/actions/prepare-case-a/preflight -> 400 0.4ms
+POST /api/datalab/actions/prepare-case-a/run -> 400 0.2ms
+POST /api/datalab/actions/prepare-case-a/run -> 400 0.1ms
+POST /api/datalab/actions/prepare-case-a/preflight -> 413 0.1ms
+GET /api/datalab/logs?limit=1000 -> 200 0.3ms
+GET /api/bootstrap -> 200 9.0ms
+POST /api/datalab/actions/prepare-case-a/preflight -> 200 1.0ms
+POST /api/datalab/actions/prepare-case-a/run -> 409 0.4ms
+GET /api/bootstrap -> 200 9.6ms
+GET /api/bootstrap -> 200 8.8ms
+POST /api/datalab/actions/prepare-case-a/run -> 400 0.2ms
+POST /api/datalab/actions/prepare-case-a/preflight -> 200 2.9ms
+POST /api/datalab/actions/prepare-case-a/run -> 400 0.3ms
+POST /api/datalab/actions/prepare-case-a/run -> 400 0.3ms
+POST /api/datalab/actions/prepare-case-a/run -> 400 0.1ms
+POST /api/datalab/actions/prepare-case-a/run -> 400 0.1ms
+POST /api/datalab/actions/prepare-case-a/run -> 400 0.2ms
+GET /api/bootstrap -> 200 8.2ms
+POST /api/datalab/actions/find-case-b/preflight -> 200 2.6ms
+GET /api/bootstrap -> 200 8.7ms
+POST /api/datalab/actions/prepare-case-a/preflight -> 200 1.5ms
+POST /api/datalab/actions/prepare-case-a/run -> 409 0.3ms
+GET /api/bootstrap -> 200 8.7ms
+POST /api/datalab/actions/prepare-case-a/preflight -> 200 3.3ms
+GET /api/bootstrap -> 200 8.8ms
+POST /api/datalab/actions/prepare-case-a/preflight -> 200 3.0ms
+POST /api/datalab/actions/prepare-case-a/preflight -> 200 2.1ms
+GET /api/bootstrap -> 200 8.6ms
+POST /api/datalab/actions/prepare-case-a/preflight -> 200 3.1ms
+GET /api/bootstrap -> 200 9.0ms
+POST /api/datalab/actions/prepare-case-a/preflight -> 200 2.9ms
+GET /api/bootstrap -> 200 9.0ms
+POST /api/datalab/actions/find-case-b/preflight -> 200 7.1ms
+POST /api/datalab/actions/find-case-b/preflight -> 200 3.7ms
+POST /api/datalab/actions/find-case-b/preflight -> 200 4.0ms
+POST /api/datalab/actions/find-case-b/preflight -> 200 3.4ms
+POST /api/datalab/actions/find-case-b/preflight -> 200 3.4ms
+POST /api/datalab/actions/find-case-b/preflight -> 200 2.6ms
+POST /api/datalab/actions/find-case-b/preflight -> 200 3.6ms
+POST /api/datalab/actions/find-case-b/preflight -> 200 3.5ms
+POST /api/datalab/actions/find-case-b/preflight -> 200 3.8ms
+POST /api/datalab/actions/find-case-b/preflight -> 200 4.4ms
+POST /api/datalab/actions/find-case-b/preflight -> 200 4.4ms
+GET /api/bootstrap -> 200 8.8ms
+POST /api/datalab/actions/prepare-case-a/preflight -> 200 2.8ms
+POST /api/datalab/actions/prepare-case-a/run -> 200 13.9ms
+POST /api/datalab/actions/prepare-case-a/run -> 200 10.8ms
+POST /api/datalab/actions/reset-case-a/preflight -> 200 2.2ms
+POST /api/datalab/actions/reset-case-a/run -> 400 0.2ms
+POST /api/datalab/actions/reset-case-a/run -> 200 9.4ms
+GET /api/bootstrap -> 200 8.5ms
+POST /api/datalab/actions/prepare-case-a/preflight -> 200 2.4ms
+POST /api/datalab/actions/prepare-case-a/run -> 200 6.3ms
+POST /api/datalab/actions/prepare-case-a/run -> 200 5.4ms
+GET /api/bootstrap -> 200 10.9ms
+POST /api/datalab/actions/reset-case-a/preflight -> 200 3.1ms
+POST /api/datalab/actions/reset-case-a/run -> 200 5.1ms
+GET /api/bootstrap -> 200 9.7ms
+POST /api/datalab/actions/find-case-b/preflight -> 200 3.4ms
+POST /api/datalab/actions/find-case-b/run -> 200 6.3ms
+GET /api/bootstrap -> 200 9.0ms
+POST /api/datalab/actions/find-case-b/preflight -> 200 3.9ms
+POST /api/datalab/actions/find-case-b/run -> 200 8.4ms
+GET /api/bootstrap -> 200 9.7ms
+POST /api/datalab/actions/find-case-b/preflight -> 200 10.2ms
+POST /api/datalab/actions/find-case-b/run -> 200 19.2ms
+GET /api/bootstrap -> 200 8.6ms
+POST /api/datalab/actions/find-case-b/preflight -> 200 4.0ms
+POST /api/datalab/actions/find-case-b/run -> 200 9.4ms
+GET /api/bootstrap -> 200 8.6ms
+POST /api/datalab/actions/find-case-b/preflight -> 200 2.8ms
+POST /api/datalab/actions/find-case-b/run -> 200 5.8ms
+GET /api/bootstrap -> 200 8.6ms
+POST /api/datalab/actions/prepare-case-a/preflight -> 200 1.8ms
+
+ 11 pass
+ 0 fail
+ 376 expect() calls
+Ran 11 tests across 1 file. [600.00ms]
+exit 0
+```
 
 ## 5. Owner checkpoint after WP-09
 
