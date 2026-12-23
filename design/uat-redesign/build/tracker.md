@@ -3519,3 +3519,6 @@ semantics; the gate's real run passed its 44 checks. No commit includes runtime 
 
 - Independent Phase 5 review round 1: **FAIL** (`build/reviews/phase5-review.md`): gate-06 failed on unmapped Phase 5 evidence/review markdown; gate-08 failed on the literal banned placeholder token in `questions.md`; R2/R3/R6/I1/I4 failed on glossary corruption, do-it copy/UI mismatches, coverage stale code locations; one environment-only Rust test failure because scratch PostgreSQL lacked `pg_stat_statements` preload; reader evidence missed 13 area pages and reset-progress.
 - New owner-approved work packages: WP-18 doc/gate hygiene, WP-19 glossary boundaries, WP-20 UAT copy/screen/term revision, WP-21 product fixes, WP-22 runtime SQLite legacy cleanup, WP-23 coverage accuracy, WP-24 reproducible test env, WP-25 fresh-reader completion and repeat review.
+
+- **WP-18 done (`e24290dc`):** excluded Phase 5 evidence/review markdown from `project-design/check.ts` source-map scan; reworded the gate-10 placeholder note. `project-design check.ts` exit 0; gate-08 12/12 PASS.
+- **WP-19 done:** glossary token-boundary fix in `uat-studio/catalog/l5/gloss.ts` (emails, URLs, paths, `_ - @ / \ : .` technical tokens stay contiguous and unglossed; sentence punctuation still glosses); regression tests in `l5-catalog.test.ts` 20 pass / 0 fail.

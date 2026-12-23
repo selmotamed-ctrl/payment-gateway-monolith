@@ -556,6 +556,26 @@ describe("L5 catalog slice — WP-09/WP-10", () => {
     expect(GLOSS_TEXT("", new Set())).toEqual([]);
     expect(GLOSS_TEXT("plain words", new Set())).toEqual([{ type: "text", text: "plain words" }]);
 
+    // emails, URLs, paths and technical identifiers must stay contiguous and unglossed
+    for (const tokenText of [
+      "dev-admin@payment-gateway.local",
+      "http://127.0.0.1:8080/aml/cases",
+      "/portal/sandbox/overview",
+      "GATEWAY_CLEARING and MERCHANT_WALLET and PLATFORM_INCOME",
+      "TIMEOUT_HANG_ABOVE_STEP_TTL",
+      "PA-MXVMDH1X-9D1A69552A",
+      "timeout_on_confirm",
+      "GATEWAY_FEE_EXPENSE/GATEWAY_FEE_ACCRUAL",
+    ]) {
+      const nodes = GLOSS_TEXT(tokenText, new Set());
+      expect(nodes.some((n) => n.type === "term"), tokenText).toBe(false);
+      expect(nodes.map((n) => n.text).join("")).toBe(tokenText);
+    }
+    // ordinary sentence punctuation around a term still glosses
+    const punctuated = GLOSS_TEXT("A Payment gateway. Another Payment gateway: works.", new Set());
+    expect(punctuated.filter((n) => n.type === "term").length).toBe(2);
+    expect(punctuated.filter((n) => n.type === "term").every((n) => n.term?.term === "Payment gateway")).toBe(true);
+
     // wall-card descriptions produce term nodes when glossed (they are sibling <p>, not inside anchors)
     const wallDescNodes = GLOSS_TEXT(HOME_WALL_CARDS.A18.description, new Set());
     expect(wallDescNodes.some((n) => n.type === "term")).toBe(true);

@@ -21,6 +21,43 @@ function isAsciiWordChar(ch: string): boolean {
   );
 }
 
+// Characters that join a token into an email, URL, path or technical identifier.
+// A term match touching any of these is part of the larger token, not prose, so it must
+// stay as untouched text (for example `dev-admin@payment-gateway.local`, `/aml/cases`,
+// `GATEWAY_CLEARING` or `TIMEOUT_HANG_ABOVE_STEP_TTL`).
+function isIdentifierChar(ch: string): boolean {
+  return (
+    isAsciiWordChar(ch) ||
+    ch === "_" ||
+    ch === "-" ||
+    ch === "@" ||
+    ch === "/" ||
+    ch === "\\"
+  );
+}
+
+// A trailing/leading dot or colon only binds when it continues a token (domain, path segment,
+// host:port, URL scheme or a dotted identifier). Sentence punctuation followed by space/end
+// stays ordinary punctuation so terms at the end of a sentence still gloss.
+function isJoiningPunctuation(text: string, pos: number, step: 1 | -1): boolean {
+  const ch = text[pos] ?? "";
+  if (ch !== "." && ch !== ":") return false;
+  const neighbour = text[pos + step] ?? "";
+  return isAsciiWordChar(neighbour) || neighbour === "_" || neighbour === "-";
+}
+
+function isTokenBoundaryBlocked(text: string, start: number, end: number): boolean {
+  const before = start > 0 ? text[start - 1] ?? "" : "";
+  if (before && (isIdentifierChar(before) || isJoiningPunctuation(text, start - 1, -1))) {
+    return true;
+  }
+  const after = end < text.length ? text[end] ?? "" : "";
+  if (after && (isIdentifierChar(after) || isJoiningPunctuation(text, end, 1))) {
+    return true;
+  }
+  return false;
+}
+
 const SORTED_TERMS: Array<{ term: Term; lower: string }> = [...TERMS]
   .sort((a, b) => {
     if (b.term.length !== a.term.length) return b.term.length - a.term.length;
@@ -49,10 +86,7 @@ export function GLOSS_TEXT(text: string, seen: Set<string>): GlossNode[] {
       const len = entry.term.term.length;
       if (index + len > text.length) continue;
       if (lowerText.slice(index, index + len) !== entry.lower) continue;
-      const before = index > 0 ? text[index - 1] ?? "" : "";
-      const after = index + len < text.length ? text[index + len] ?? "" : "";
-      if (before && isAsciiWordChar(before)) continue;
-      if (after && isAsciiWordChar(after)) continue;
+      if (isTokenBoundaryBlocked(text, index, index + len)) continue;
       matched = entry.term;
       break;
     }
