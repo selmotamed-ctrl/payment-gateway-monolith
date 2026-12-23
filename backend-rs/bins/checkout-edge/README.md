@@ -41,7 +41,7 @@ the TypeScript `notFoundHandler`:
 | 13 | `POST /api/v1/pay/:linkKey/sandbox-accounts` | `Route::SandboxAccountsCreate` | `sbx_` only; **201** |
 | 14 | `PATCH /api/v1/pay/:linkKey/sandbox-accounts/:accountId` | `Route::SandboxAccountPatch` | `sbx_` only |
 | 15 | `GET /api/v1/pay/:linkKey/sandbox-accounts/:accountId/movements` | `Route::SandboxAccountMovements` | `sbx_` only |
-| 16 | `GET /api/v1/return/:attemptToken` | `Route::Return` | core `GET /internal/checkout/return/:token`, 302 to the front |
+| 16 | `GET /api/v1/return/:attemptToken` | `Route::Return` | core `GET /internal/checkout/return/:token`; `?format=json` returns the core JSON (`200`, no redirect), otherwise 302 to the front |
 | 17 | `POST /api/v1/return/:attemptToken` | `Route::Return` | `{hint:"browser_return"}` then 302 |
 | 18 | `GET /api/v1/verify/certificate/:publicId` | `Route::Certificate` | core `GET /internal/checkout/academy/certificates/:id`, `cache-control: no-store` |
 | 19 | `GET /health` | `Route::Health` | `{status,service,release,commit,uptime,implementation}` |
@@ -115,13 +115,19 @@ client-event and returns `400 AMOUNT_NOT_ACCEPTED` with `details.field`.
 | `MAX_STREAMS_PER_IP` | `5` | concurrent SSE streams per address |
 | `MAX_JSON_BODY_BYTES` | `1048576` | checkout JSON limit (1 MiB) |
 | `MAX_INBOUND_BODY_BYTES` | `1048576` | inflated inbound limit |
-| `CHECKOUT_FRONT_BASE_URL` | `http://localhost:5103` | return redirect base |
+| `CHECKOUT_FRONT_BASE_URL` | derived by deploy | return redirect base, rendered by `pg-deploy-plan::service_env::checkout_front_base_url` (explicit `CHECKOUT_PUBLIC_BASE_URL` → TLS/staging/production `checkout.public_host` → planned checkout listener; local `http://127.0.0.1:8083`); `pgctl local up` uses the same derivation |
 | `CHECKOUT_FRONT_STATUS_PATH` | `/pay/status` | return redirect path |
 | `PAY_RATE_LIMIT_MAX` / `PAY_RATE_LIMIT_WINDOW_MS` | `120` / `60000` | pay routes |
 | `INBOUND_RATE_LIMIT_MAX` / `INBOUND_RATE_LIMIT_WINDOW_MS` | `600` / `60000` | per channel; the per-IP ceiling is ×5 |
 | `METRICS_BIND` | unset | optional loopback-only Prometheus listener (`127.0.0.1:<port>`); a non-loopback address fails startup |
 | `APP_RELEASE` / `APP_COMMIT` / `GIT_COMMIT` | `dev` / `unknown` | health |
 | `DOTENV_PATH` | `.env` when present | never overrides the process environment |
+
+The deployment renders `CHECKOUT_FRONT_BASE_URL` from the single shared
+`pg-deploy-plan::service_env::checkout_front_base_url` rule (the same function feeds
+`pgctl local up`); it is not hand-edited. Local development/test plain HTTP uses
+`http://127.0.0.1:8083`, while public TLS or staging/production uses `checkout.public_host` unless
+the optional `CHECKOUT_PUBLIC_BASE_URL` override is set.
 
 `config validate` prints `config OK (...)` and exits non-zero with a key name (never a value) on a
 bad configuration.

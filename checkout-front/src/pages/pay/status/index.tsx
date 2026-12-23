@@ -82,7 +82,7 @@ const PayStatusPage = dc(() => {
             return;
         }
         try {
-            const response = await api.get(`v1/return/${encodeURIComponent(attemptToken.value)}`);
+            const response = await api.get(`v1/return/${encodeURIComponent(attemptToken.value)}?format=json`);
             snapshot.value = (response.data?.data ?? response.data) as ReturnedStatus;
             error.value = null;
         } catch (e) {

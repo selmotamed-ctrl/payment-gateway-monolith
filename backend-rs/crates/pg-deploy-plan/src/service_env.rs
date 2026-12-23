@@ -62,6 +62,84 @@ fn fake_rails_allowed_hosts(config: &PgctlConfig, plan: &Plan) -> Vec<String> {
     hosts
 }
 
+/// Derive the payer-facing Checkout portal origin used by `CHECKOUT_FRONT_BASE_URL`.
+///
+/// Priority:
+/// 1. an explicit `checkout.public_base_url` override (trimmed, trailing `/` removed);
+/// 2. the public `checkout.public_host` when the checkout vhost uses TLS or the deployment is
+///    staging/production (the standard port is omitted; other ports are appended);
+/// 3. the planned checkout edge listener address and the matching public port.
+#[must_use]
+pub fn checkout_front_base_url(config: &PgctlConfig, plan: &Plan) -> String {
+    let checkout = &config.services.edges.checkout;
+    if let Some(explicit) = checkout
+        .public_base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return explicit.trim_end_matches('/').to_owned();
+    }
+    let public_host = checkout
+        .public_host
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let public_host_allowed = checkout.ssl
+        || matches!(
+            config.deployment.environment,
+            pg_deploy_config::Environment::Staging | pg_deploy_config::Environment::Production
+        );
+    if let Some(host) = public_host.filter(|_| public_host_allowed) {
+        return origin_with_port(
+            if checkout.ssl { "https" } else { "http" },
+            host,
+            if checkout.ssl {
+                checkout.nginx_port
+            } else {
+                checkout.http_port
+            },
+        );
+    }
+    let listener_host = plan
+        .services
+        .iter()
+        .find(|service| service.name.starts_with("pg-checkout-back"))
+        .and_then(|service| plan.host(&service.host))
+        .map(|host| {
+            let private_ip = host.private_ip.trim();
+            if private_ip.is_empty() {
+                host.address.trim()
+            } else {
+                private_ip
+            }
+        })
+        .filter(|host| !host.is_empty())
+        .unwrap_or("127.0.0.1");
+    let scheme = if checkout.ssl { "https" } else { "http" };
+    let port = if checkout.ssl {
+        checkout.nginx_port
+    } else {
+        checkout.http_port
+    };
+    origin_with_port(scheme, listener_host, port)
+}
+
+fn origin_with_port(scheme: &str, host: &str, port: u16) -> String {
+    let host = host.trim();
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    };
+    let standard_port = (scheme == "https" && port == 443) || (scheme == "http" && port == 80);
+    if standard_port {
+        format!("{scheme}://{host}")
+    } else {
+        format!("{scheme}://{host}:{port}")
+    }
+}
+
 /// Render sorted `KEY=VALUE` lines for `/etc/pg/<service>/config.env`.
 ///
 /// Guarantees zero plaintext secrets appear in the output: database/redis URLs rendered here are
@@ -590,6 +668,10 @@ pub fn render_service_env_map(
             );
         }
         if name.starts_with("pg-checkout-back") {
+            env.insert(
+                "CHECKOUT_FRONT_BASE_URL".to_owned(),
+                checkout_front_base_url(config, plan),
+            );
             env.insert(
                 "PAY_RATE_LIMIT_MAX".to_owned(),
                 config
@@ -1365,6 +1447,134 @@ mod tests {
         assert!(ids.contains(&"fake-rails-client-cert"));
         assert!(ids.contains(&"fake-rails-client-key"));
         assert!(ids.contains(&"TESTING_SERVER_ATTESTATION"));
+    }
+
+    #[test]
+    fn local_deploy_env_renders_loopback_checkout_front_base_url() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../deploy/deploy.local.env");
+        let real_file = path.is_file();
+        let parsed = if real_file {
+            pg_deploy_config::parse_env_file(&path).expect("deploy.local.env parses")
+        } else {
+            pg_deploy_config::parse_env_source(
+                "DEPLOY_ENV=development\nCHECKOUT_DOMAIN=checkout.pg.lan\nCHECKOUT_SSL=false\nCHECKOUT_HTTP_PORT=8083\n",
+            )
+        };
+        let config = pg_deploy_config::import_env_detailed(&parsed).config;
+        if real_file {
+            assert_eq!(
+                config.services.edges.checkout.public_host.as_deref(),
+                Some("checkout.pg.lan")
+            );
+        }
+        assert!(!config.services.edges.checkout.ssl);
+        assert_eq!(config.services.edges.checkout.http_port, 8083);
+        let p = plan(&config);
+        let r = ResourcePlan::compute(&config, &BTreeMap::new());
+        let svc = p.service("pg-checkout-back").expect("checkout edge");
+        let env = render_service_env_map(
+            &config,
+            &p,
+            svc,
+            &r,
+            EnvTargetMode::RemoteSystemd,
+            "0.1.0",
+            "deadbeef",
+        );
+        assert_eq!(
+            env.get("CHECKOUT_FRONT_BASE_URL").map(String::as_str),
+            Some("http://127.0.0.1:8083")
+        );
+        assert!(
+            !env.get("CHECKOUT_FRONT_BASE_URL")
+                .is_some_and(|value| value.contains("checkout.pg.lan")),
+            "local dev must not render the non-routable checkout.pg.lan domain"
+        );
+        assert!(!env
+            .get("CHECKOUT_FRONT_BASE_URL")
+            .is_some_and(|value| value.contains(":5103")));
+    }
+
+    #[test]
+    fn checkout_edge_env_renders_front_base_url_from_the_local_port() {
+        let render = |cfg: &PgctlConfig| {
+            let p = plan(cfg);
+            let r = ResourcePlan::compute(cfg, &BTreeMap::new());
+            let svc = p.service("pg-checkout-back").expect("checkout edge");
+            render_service_env_map(
+                cfg,
+                &p,
+                svc,
+                &r,
+                EnvTargetMode::RemoteSystemd,
+                "0.1.0",
+                "deadbeef",
+            )
+        };
+        let mut local = PgctlConfig::new(pg_deploy_config::Environment::Development);
+        local.hosts = vec![pg_deploy_config::Host {
+            name: "local-1".to_owned(),
+            address: "127.0.0.1".to_owned(),
+            private_ip: "127.0.0.1".to_owned(),
+            roles: vec![Role::Core, Role::PgPrimary, Role::Checkout],
+            ..pg_deploy_config::Host::default()
+        }];
+        local.services.edges.checkout.public_host = Some("checkout.pg.lan".to_owned());
+        local.services.edges.checkout.ssl = false;
+        local.services.edges.checkout.http_port = 8083;
+        let env = render(&local);
+        assert_eq!(
+            env.get("CHECKOUT_FRONT_BASE_URL").map(String::as_str),
+            Some("http://127.0.0.1:8083")
+        );
+
+        local.services.edges.checkout.public_base_url = Some("https://pay.example.ly/".to_owned());
+        let env = render(&local);
+        assert_eq!(
+            env.get("CHECKOUT_FRONT_BASE_URL").map(String::as_str),
+            Some("https://pay.example.ly")
+        );
+
+        let mut public = PgctlConfig::new(pg_deploy_config::Environment::Development);
+        public.hosts = vec![pg_deploy_config::Host {
+            name: "edge-1".to_owned(),
+            address: "10.0.0.5".to_owned(),
+            private_ip: "10.0.0.5".to_owned(),
+            roles: vec![Role::Core, Role::PgPrimary, Role::Checkout],
+            ..pg_deploy_config::Host::default()
+        }];
+        public.services.edges.checkout.public_host = Some("pay.example.ly".to_owned());
+        public.services.edges.checkout.ssl = true;
+        public.services.edges.checkout.nginx_port = 443;
+        let env = render(&public);
+        assert_eq!(
+            env.get("CHECKOUT_FRONT_BASE_URL").map(String::as_str),
+            Some("https://pay.example.ly")
+        );
+        public.services.edges.checkout.nginx_port = 8443;
+        let env = render(&public);
+        assert_eq!(
+            env.get("CHECKOUT_FRONT_BASE_URL").map(String::as_str),
+            Some("https://pay.example.ly:8443")
+        );
+
+        let mut staging = PgctlConfig::new(pg_deploy_config::Environment::Staging);
+        staging.hosts = public.hosts.clone();
+        staging.services.edges.checkout.public_host = Some("pay.example.ly".to_owned());
+        staging.services.edges.checkout.ssl = false;
+        staging.services.edges.checkout.http_port = 8080;
+        let env = render(&staging);
+        assert_eq!(
+            env.get("CHECKOUT_FRONT_BASE_URL").map(String::as_str),
+            Some("http://pay.example.ly:8080")
+        );
+        staging.services.edges.checkout.http_port = 80;
+        let env = render(&staging);
+        assert_eq!(
+            env.get("CHECKOUT_FRONT_BASE_URL").map(String::as_str),
+            Some("http://pay.example.ly")
+        );
     }
 
     #[test]

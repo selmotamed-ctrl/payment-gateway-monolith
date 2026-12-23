@@ -68,9 +68,6 @@ const DEFAULT_STOP_TIMEOUT_MS: u64 = 10_000;
 /// Hard cap for both timeouts, so a typo cannot hang a terminal forever.
 const MAX_TIMEOUT_MS: u64 = 600_000;
 
-/// Local checkout front listener used by the checkout edge's redirects (`scripts/codespaces-start.sh`).
-const LOCAL_CHECKOUT_FRONT_PORT: u16 = 5103;
-
 /// Restore-drill scratch ports used when the configuration keeps the deploy defaults (55432/55433
 /// are commonly occupied by a local test cluster).
 const LOCAL_BACKUP_SCRATCH_PORT: u16 = 56432;
@@ -2050,7 +2047,7 @@ fn edge_env(
             env.insert("BIND_HOST".to_owned(), host);
             env.insert(
                 "CHECKOUT_FRONT_BASE_URL".to_owned(),
-                checkout_front_base_url(ctx),
+                pg_deploy_plan::service_env::checkout_front_base_url(&ctx.config, &ctx.plan),
             );
             env.insert(
                 "CHECKOUT_FRONT_STATUS_PATH".to_owned(),
@@ -2159,17 +2156,6 @@ fn read_local_ram_total_mb() -> Option<u64> {
         }
     }
     None
-}
-
-fn checkout_front_base_url(ctx: &LocalContext) -> String {
-    let checkout = &ctx.config.services.edges.checkout;
-    match checkout.public_host.as_deref().map(str::trim) {
-        Some(host) if !host.is_empty() => {
-            let scheme = if checkout.ssl { "https" } else { "http" };
-            format!("{scheme}://{host}")
-        }
-        _ => format!("http://127.0.0.1:{}", LOCAL_CHECKOUT_FRONT_PORT),
-    }
 }
 
 /// Persisted PKCS#8 RSA-2048 PEM key for Fake Rails RSA_SHA256 webhook signing.
@@ -5139,6 +5125,32 @@ enabled = false
             env.get("REQUEST_LOG_STDOUT").map(String::as_str),
             Some("false")
         );
+    }
+
+    #[test]
+    fn local_edge_env_uses_the_shared_checkout_front_base_url() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut config = development_config();
+        config.services.edges.checkout.public_host = Some("checkout.pg.lan".to_owned());
+        config.services.edges.checkout.ssl = false;
+        config.services.edges.checkout.http_port = 8083;
+        let ctx = test_context(config, dir.path());
+        let service = ctx
+            .plan
+            .services
+            .iter()
+            .find(|service| service.name == "pg-checkout-back")
+            .expect("planned checkout edge");
+        let env = render_env(&ctx, service, ServiceKind::CheckoutEdge).expect("env");
+        assert_eq!(
+            env.get("CHECKOUT_FRONT_BASE_URL").map(String::as_str),
+            Some("http://127.0.0.1:8083")
+        );
+        let value = env
+            .get("CHECKOUT_FRONT_BASE_URL")
+            .expect("checkout front base url");
+        assert!(!value.contains(":5103"), "{value}");
+        assert!(!value.contains("checkout.pg.lan"), "{value}");
     }
 
     #[test]

@@ -807,6 +807,9 @@ pub struct PublicEdge {
     pub lan_port: Option<u16>,
     /// Public hostname; must be present in `tls.certbot_domains` in certbot mode.
     pub public_host: Option<String>,
+    /// Optional explicit payer origin override (`CHECKOUT_PUBLIC_BASE_URL`; checkout only).
+    #[serde(default)]
+    pub public_base_url: Option<String>,
     /// Public plain-HTTP listener (`MERCHANT_HTTP_PORT`/`CHECKOUT_HTTP_PORT`, usually 80).
     pub http_port: u16,
     /// Serve the LAN-only listener over TLS (`*_LAN_SSL`).
@@ -834,6 +837,7 @@ impl Default for PublicEdge {
             nginx_port: ports::MERCHANT_HTTPS_PORT,
             lan_port: None,
             public_host: None,
+            public_base_url: None,
             http_port: ports::MERCHANT_HTTP_PORT,
             lan_ssl: true,
             ssl: true,

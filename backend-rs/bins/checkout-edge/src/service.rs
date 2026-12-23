@@ -835,6 +835,16 @@ impl EdgeService {
             }
             Err(failure) => return Err(failure),
         };
+        if single_query_value(&meta.query, "format")
+            .is_some_and(|format| format.trim().eq_ignore_ascii_case("json"))
+        {
+            let body = serde_json::to_vec(&value).unwrap_or_default();
+            let mut response = HttpResponse::builder(StatusCode::OK);
+            response.header("cache-control", "no-store");
+            return Ok(response
+                .content_type("application/json; charset=utf-8")
+                .body(body));
+        }
         let reference = value
             .get("reference")
             .and_then(serde_json::Value::as_str)

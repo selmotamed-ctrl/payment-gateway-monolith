@@ -575,12 +575,12 @@ const SANDBOX_ACTIONS: [&str; 6] = [
 
 /// `confirmSchema` (`checkout.ts:110`), `.strict()`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ConfirmBody {
+pub(super) struct ConfirmBody {
     otp: Option<String>,
     idempotency_key: String,
 }
 
-fn parse_confirm_body(body: Option<&Value>) -> Result<ConfirmBody, ApiError> {
+pub(super) fn parse_confirm_body(body: Option<&Value>) -> Result<ConfirmBody, ApiError> {
     let mut issues = Issues::default();
     let Some(map) = object_field(body, &mut issues) else {
         return Err(issues.into_error());

@@ -1974,6 +1974,7 @@ fn validate_rail_form(
         .map(|entries| {
             entries
                 .iter()
+                .filter(|entry| !entry.field_type.eq_ignore_ascii_case("OTP"))
                 .map(|entry| pg_guard::form::RailField {
                     key: entry.key.clone(),
                     field_type: entry.field_type.clone(),
@@ -2047,6 +2048,71 @@ mod tests {
             map.insert((*key).to_owned(), value.clone());
         }
         map
+    }
+
+    #[test]
+    fn otp_fields_are_not_required_on_initiate() {
+        let rail_id = Uuid::now_v7();
+        let field = |key: &str, field_type: &str, regex: &str, length: i32| {
+            visible_rails::RailFieldRecord {
+                key: key.to_owned(),
+                field_type: field_type.to_owned(),
+                label_ar: key.to_owned(),
+                label_en: key.to_owned(),
+                placeholder_ar: None,
+                placeholder_en: None,
+                checksum: None,
+                regex: Some(regex.to_owned()),
+                min_length: Some(length),
+                max_length: Some(length),
+                required: Some(true),
+                options_json: None,
+                sensitivity: "SENSITIVE".to_owned(),
+                normalizer: None,
+            }
+        };
+        let metadata = visible_rails::CheckoutMetadata {
+            rails: Vec::new(),
+            routes: Vec::new(),
+            credential_sets: Vec::new(),
+            commission_profiles: Vec::new(),
+            rail_fields: std::collections::HashMap::from([(
+                rail_id,
+                vec![
+                    field("customer_mobile", "PHONE", "^09[0-9]{8}$", 10),
+                    field("otp", "OTP", "^[0-9]{4}$", 4),
+                ],
+            )]),
+            gateway_timezone: "Africa/Tripoli".to_owned(),
+            routing_policy: visible_rails::RouteHealthRouting::default(),
+            support_config: None,
+            active_gateway_versions: std::collections::HashMap::new(),
+            gateway_session_ttls: std::collections::HashMap::new(),
+        };
+
+        let mut mobile_only = form(&[("customer_mobile", json!("0912345678"))]);
+        validate_rail_form(&metadata, rail_id, &mut mobile_only)
+            .expect("a mobile-only initiate form is accepted; OTP is not an initial field");
+
+        // An OTP-typed field stored on rail_fields is not validated at initiate; the confirm
+        // request body validates `otp` with ^\d{4,8}$.
+        let mut with_invalid_otp = form(&[
+            ("customer_mobile", json!("0912345678")),
+            ("otp", json!("123")),
+        ]);
+        validate_rail_form(&metadata, rail_id, &mut with_invalid_otp)
+            .expect("invalid OTP is ignored on initiate and checked on confirm");
+
+        let error = super::super::confirm_writes::parse_confirm_body(Some(&json!({
+            "otp": "123",
+            "idempotencyKey": "abcdefgh",
+        })))
+        .expect_err("confirm still rejects a bad OTP");
+        assert_eq!(error.status, 400);
+        assert_eq!(error.code, "INVALID_BODY");
+        let details = error.details.expect("details");
+        assert_eq!(details[0]["path"], json!(["otp"]));
+        assert_eq!(details[0]["code"], json!("invalid_format"));
     }
 
     // ---- TTL ---------------------------------------------------------------------------

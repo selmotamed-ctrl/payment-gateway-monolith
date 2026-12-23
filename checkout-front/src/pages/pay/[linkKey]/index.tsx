@@ -1238,6 +1238,7 @@ const PayPage = dc(() => {
                                             {String(remainingSeconds.value % 60).padStart(2, "0")}
                                         </ThemedText>
                                     )}
+                                    {renderReference()}
                                     {renderAction()}
                                 </div>
                             </SurfaceCard>

@@ -317,6 +317,9 @@ fn rail_fields_for_visible(metadata: &CheckoutMetadata, rail_ids: &[Uuid]) -> Ve
             continue;
         };
         for entry in entries {
+            if entry.field_type.eq_ignore_ascii_case("OTP") {
+                continue;
+            }
             let options = entry
                 .options_json
                 .as_ref()
@@ -839,6 +842,94 @@ mod tests {
         }));
         let breakdown = build_breakdown(&link("MERCHANT_ABSORBS"), &fees);
         assert_eq!(breakdown.commission, "3.0000");
+    }
+
+    #[test]
+    fn visible_rail_fields_skip_otp_and_keep_phone() {
+        let rail_id = Uuid::now_v7();
+        let field = |key: &str, field_type: &str, label: &str| visible_rails::RailFieldRecord {
+            key: key.to_owned(),
+            field_type: field_type.to_owned(),
+            label_ar: label.to_owned(),
+            label_en: label.to_owned(),
+            placeholder_ar: None,
+            placeholder_en: None,
+            checksum: None,
+            regex: None,
+            min_length: None,
+            max_length: None,
+            required: Some(true),
+            options_json: None,
+            sensitivity: "SENSITIVE".to_owned(),
+            normalizer: None,
+        };
+        let metadata = CheckoutMetadata {
+            rails: Vec::new(),
+            routes: Vec::new(),
+            credential_sets: Vec::new(),
+            commission_profiles: Vec::new(),
+            rail_fields: std::collections::HashMap::from([(
+                rail_id,
+                vec![
+                    field("customer_mobile", "PHONE", "Mobile number"),
+                    field("otp", "OTP", "Verification code"),
+                ],
+            )]),
+            gateway_timezone: "Africa/Tripoli".to_owned(),
+            routing_policy: visible_rails::RouteHealthRouting::default(),
+            support_config: None,
+            active_gateway_versions: std::collections::HashMap::new(),
+            gateway_session_ttls: std::collections::HashMap::new(),
+        };
+        let fields = rail_fields_for_visible(&metadata, &[rail_id]);
+        let profile_id = Uuid::now_v7();
+        let rail = VisibleRail {
+            rail: visible_rails::RailRecord {
+                id: rail_id,
+                code: "edfali".to_owned(),
+                name_ar: Some("إدفالي".to_owned()),
+                name_en: Some("Edfali".to_owned()),
+                currency: "LYD".to_owned(),
+                blocked: false,
+                display_order: 1,
+                collection_mode: Some("OTP_PULL".to_owned()),
+                help_guide: None,
+                instructions_ar: None,
+                instructions_en: None,
+            },
+            commission_profile: CommissionProfileRecord {
+                id: profile_id,
+                merchant_id: None,
+                application_id: None,
+                rail_code: "edfali".to_owned(),
+                effective_from: chrono::NaiveDate::from_ymd_opt(2026, 1, 1)
+                    .expect("date")
+                    .and_hms_opt(0, 0, 0)
+                    .expect("time"),
+                effective_to: None,
+                calc_type: "FLAT".to_owned(),
+                flat_fee: Decimal::from(0),
+                percentage_rate: Decimal::from(0),
+                min_fee: Decimal::from(0),
+                max_fee: None,
+                tiers_json: None,
+                rounding_mode: None,
+            },
+            routes: Vec::new(),
+        };
+        let value = visible_rail_json(
+            &rail,
+            &fields,
+            &std::collections::HashMap::new(),
+            &link("MERCHANT_ABSORBS"),
+        );
+        let visible_fields = value["fields"].as_array().expect("fields");
+        assert_eq!(visible_fields.len(), 1);
+        assert_eq!(visible_fields[0]["key"], json!("customer_mobile"));
+        assert_eq!(visible_fields[0]["inputType"], json!("phone"));
+        assert!(visible_fields
+            .iter()
+            .all(|field| field["key"] != json!("otp")));
     }
 
     #[test]

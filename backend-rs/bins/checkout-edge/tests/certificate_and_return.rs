@@ -135,6 +135,69 @@ async fn a_short_attempt_token_is_a_validation_failure() {
     assert_eq!(core.count(), 0);
 }
 
+fn return_core() -> Arc<MockTransport> {
+    MockTransport::new(|call| {
+        if call.path.starts_with("/internal/checkout/return/") {
+            return MockReply::ok(json!({
+                "attemptId": "a",
+                "reference": "PA-1",
+                "status": "SUCCEEDED",
+            }));
+        }
+        MockReply::json(404, json!({ "code": "NOT_FOUND", "message": "missing" }))
+    })
+}
+
+#[ntex::test]
+async fn return_format_json_returns_the_core_payload_without_redirect() {
+    let mut config =
+        CheckoutConfig::for_tests(vec!["https://core.live.internal:4000".to_owned()], None);
+    config.checkout_front_base_url = "https://pay.example.test".to_owned();
+    let app = TestApp::start(config, return_core()).await;
+    // The edge token validator requires at least 8 characters; the core payload keeps PA-1.
+    let json_response = app
+        .call(get("/api/v1/return/PA-1-token?format=json").to_request())
+        .await;
+    assert_eq!(json_response.status, StatusCode::OK);
+    assert!(json_response
+        .header("content-type")
+        .is_some_and(|value| value.starts_with("application/json")));
+    assert_eq!(json_response.header("cache-control"), Some("no-store"));
+    assert!(json_response.header("location").is_none());
+    assert_eq!(json_response.json()["attemptId"], "a");
+    assert_eq!(json_response.json()["reference"], "PA-1");
+    assert_eq!(json_response.json()["status"], "SUCCEEDED");
+
+    let upper = app
+        .call(get("/api/v1/return/PA-1-token?format=JSON").to_request())
+        .await;
+    assert_eq!(upper.status, StatusCode::OK);
+    assert_eq!(upper.json()["status"], "SUCCEEDED");
+
+    let redirect = app
+        .call(get("/api/v1/return/PA-1-token").to_request())
+        .await;
+    assert_eq!(redirect.status, StatusCode::FOUND);
+    let location = redirect.header("location").expect("location");
+    assert!(location.starts_with("https://pay.example.test/pay/status?"));
+}
+
+#[ntex::test]
+async fn return_redirect_uses_configured_front_base() {
+    let mut config =
+        CheckoutConfig::for_tests(vec!["https://core.live.internal:4000".to_owned()], None);
+    config.checkout_front_base_url = "https://pay.example.test".to_owned();
+    let app = TestApp::start(config, return_core()).await;
+    let response = app
+        .call(get("/api/v1/return/PA-1-token").to_request())
+        .await;
+    assert_eq!(response.status, StatusCode::FOUND);
+    let location = response.header("location").expect("location");
+    assert!(location.starts_with("https://pay.example.test/pay/status?"));
+    assert!(!location.contains("localhost:5103"));
+    assert!(response.text().contains("Found. Redirecting to"));
+}
+
 #[ntex::test]
 async fn the_redirect_uses_the_configured_front_base_url_and_path() {
     let mut config =

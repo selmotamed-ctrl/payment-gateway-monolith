@@ -34,6 +34,7 @@
 //! | `OBJECT_STORAGE_ROOT_DIR` / `OBJECT_STORAGE_DAEMON_BIND_HOST` / `OBJECT_STORAGE_ACTIVE_KEK_VERSION` / `OBJECT_STORAGE_ALLOW_INSECURE_HTTP` / `OBJECT_STORAGE_ALLOWED_CLIENT_CNS` / `OBJECT_STORAGE_TRASH_RETENTION_DAYS` / `OBJECT_STORAGE_GC_GRACE_HOURS` | `object_storage.*` |
 //! | `BACKUP_ENGINE_MODE` (`auto` -> `pg-native`) / `BACKUP_LOCAL_REPO_DIR` / `BACKUP_FULL_CRON` / `BACKUP_DELTA_CRON` / `BACKUP_DRILL_CRON` / `BACKUP_RETENTION_FULL_COUNT` / `BACKUP_RETENTION_WAL_DAYS` / `BACKUP_PRIMARY_S3_*` / `BACKUP_S3_MODE` / `BACKUP_ALLOW_INSECURE_HTTP` | `backup.*` |
 //! | `MERCHANT_DOMAIN` / `CHECKOUT_DOMAIN` | `services.edges.merchant.public_host` / `.checkout.public_host`, and `tls.certbot_domains` |
+//! | `CHECKOUT_PUBLIC_BASE_URL` | `services.edges.checkout.public_base_url` |
 //! | `MERCHANT_SSL_MODE` / `CHECKOUT_SSL_MODE` | `tls.mode` |
 //! | `CORE_BACK_URLS` / `SANDBOX_CORE_BACK_URLS` / `TRUSTED_PROXY_CIDRS` / `CORS_ORIGINS` | `network.*` |
 //! | `SANDBOX_ENABLED` / `SANDBOX_DB_NAME` / `SANDBOX_NODE` | `sandbox.enabled` / `.db_name` / `.host` |
@@ -126,6 +127,10 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
     ("CHECKOUT_HTTPS_PORT", "services.edges.checkout.nginx_port"),
     ("CHECKOUT_LAN_PORT", "services.edges.checkout.lan_port"),
     ("CHECKOUT_DOMAIN", "services.edges.checkout.public_host"),
+    (
+        "CHECKOUT_PUBLIC_BASE_URL",
+        "services.edges.checkout.public_base_url",
+    ),
     ("MERCHANT_SSL", "tls.mode"),
     ("MERCHANT_SSL_MODE", "tls.mode"),
     ("CHECKOUT_SSL", "tls.mode"),
@@ -1756,6 +1761,9 @@ fn import_tls(
     }
     if let Some(value) = reader.raw("CHECKOUT_DOMAIN") {
         config.services.edges.checkout.public_host = Some(value);
+    }
+    if let Some(value) = reader.raw("CHECKOUT_PUBLIC_BASE_URL") {
+        config.services.edges.checkout.public_base_url = Some(value);
     }
     if let Some(value) = reader.raw("ADMIN_DOMAIN") {
         // The admin `server_name` is LAN-only; it is not a public TLS identity, so it is never
