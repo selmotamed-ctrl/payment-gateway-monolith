@@ -14,6 +14,7 @@ import {
 } from "./session.ts";
 import { UatStore } from "./store.ts";
 import { handleDatalabRequest } from "./routes/datalab.ts";
+import { handleVerifyRequest } from "./routes/verify.ts";
 
 export interface UatServerOptions {
   port?: number;
@@ -236,6 +237,9 @@ export function createUatServer(options: UatServerOptions = {}): UatServerInstan
       store,
     );
     if (datalabResponse) return datalabResponse;
+
+    const verifyResponse = await handleVerifyRequest(req, method, pathname, session, store);
+    if (verifyResponse) return verifyResponse;
 
     return errorJson(req, 404, "NOT_FOUND", `No API route matches ${method} ${pathname}`);
   };

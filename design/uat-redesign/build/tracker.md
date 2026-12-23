@@ -96,7 +96,7 @@ product local test stack from `deploy/deploy.local.env`).
 | 1 | WP-01 UAT server core | done (2026-12-23) | — | `bun test test/l5-server.test.ts` + typecheck; gate-01/02 source/static checks (live checks stay red until WP-03 deploy) |
 | 2 | WP-02 Data Lab server actions | done (2026-12-23) | WP-01 | `l5-datalab.test.ts` + typecheck; live gate-03 waits WP-04 |
 | 3 | WP-03 Deploy credentials + `seed-uat` | done (2026-12-23) | WP-01, WP-02 | after operator refreshed GDrive OAuth, live `--update` deploy succeeded (v0.1.0-84237f02, 16/16 verify, GDrive backup + server drill PASSED, `seed-uat` 4 accounts active, UAT v2 deployed); live gate-01 44/44 and gate-02 20/20 pass; preflight `prepare-case-a` 5/5 green |
-| 4 | WP-04 Read-only verifiers | not started | WP-01, WP-02, WP-03 | gate-11; rebuild UAT + deploy; live gate-03; gate-04 after WP-05..08 + WP-17 deploy |
+| 4 | WP-04 Read-only verifiers | done (2026-12-23; gate-11 29/29, live gate-03 25/25, deploy exit 0; after owner-approved verifier `compliance:read` authority revision + core redeploy live gate-04 53/7, remaining 7 are expected WP-05/06/08 failures) | WP-01, WP-02, WP-03 | gate-11; rebuild UAT + deploy; live gate-03; gate-04 after WP-05..08 + WP-17 deploy |
 | 5 | WP-05 Product AML detail/search | not started | — (deploy with WP-06..08) | named AML DB tests/source checks; deploy core; full gate-05 only after WP-08 deploy |
 | 6 | WP-06 Product checkout return/OTP | not started | WP-05 for combined deploy | named checkout tests/source checks; deploy core/checkout; front builds; full gate-05 after WP-08 |
 | 7 | WP-07 Product Fake Rails `/ready` proxy | not started | — | named nginx test + deploy + live `/ready` JSON; full gate-05 after WP-08 |
@@ -681,7 +681,7 @@ expected unmodified-tree failures; attack-report-5 findings are mapped in
 | WP-01 | done | 2026-12-23 | one focused WP-01 commit (files: `uat-studio/catalog/l5/{types,verifiers,index}.ts`, `uat-studio/server/{http,redact,store,session,index}.ts`, `uat-studio/test/l5-server.test.ts`, deleted `uat-studio/test/server.test.ts`, `uat-studio/package.json`, `design/uat-redesign/build/tracker.md`) | `cd uat-studio && bun test test/l5-server.test.ts && bun run typecheck`; `bash design/uat-redesign/build/gates/gate-01-server-contract.sh`; `bash design/uat-redesign/build/gates/gate-02-security-redaction.sh` | `13 pass / 0 fail / 130 expect() calls`; typecheck exit 0; gate-01 33 passed / 9 failed (all 9 live HTTP checks expected red on old deployed v1 server until WP-03); gate-02 13 passed / 3 failed (live Host/CSRF/session checks expected red until WP-03) | §4.1 below; `/tmp/opencode/wp-01-gate-01.log`; `/tmp/opencode/wp-01-gate-02.log` |
 | WP-02 | done | 2026-12-23 | one focused WP-02 commit (files: `uat-studio/server/credentials.ts`, `uat-studio/server/product-client.ts`, `uat-studio/server/datalab/{catalog,preflight,actions}.ts`, `uat-studio/server/routes/datalab.ts`, `uat-studio/server/index.ts`, `uat-studio/test/l5-datalab.test.ts`, `design/uat-redesign/build/tracker.md`) | `cd /home/salem/payment-gateway-monolith && (cd uat-studio && bun test test/l5-datalab.test.ts && bunx --bun tsc --noEmit)` | `11 pass / 0 fail / 376 expect() calls`; `bunx --bun tsc --noEmit` exit 0; live gate-03 waits for WP-03/WP-04 (its unit-test check passes; deployed old v1 UAT still answers 404) | §4.2 below; `/tmp/opencode/wp-02-gate.log` |
 | WP-03 | done | 2026-12-23 (resumed after operator GDrive re-auth) | WP-03 initial commit `84237f02` + resumed fix in same WP-03 package commit (adds testing-server attestation injection to stage 13d `seed-uat` env; gate-01 session-A CSRF restore revision approved by owner) | `cargo fmt --all --check`; `cargo clippy -p pgctl --all-targets -- -D warnings`; `cargo test -p pgctl --bin pgctl`; `source /tmp/opencode/uat-test-env/env.sh && REQUIRE_DB_TESTS=1 cargo test -p core-rs --test seed_uat_db`; `./deploy/deploy.sh deploy/deploy.local.env --update --yes --verbose`; `bash design/uat-redesign/build/gates/gate-01-server-contract.sh`; `bash design/uat-redesign/build/gates/gate-02-security-redaction.sh`; live `/api/health` + `prepare-case-a/preflight` | fmt 0; clippy 0; pgctl 558 pass; seed_uat_db 3 pass; deploy exit 0 in 179s, 16/16 fleet verify, GDrive state backup round-trip PASSED, pre-deploy server full backup + scratch drill PASSED, seed-uat 4 accounts active, UAT v2 booted; gate-01 44/44 PASS; gate-02 20/20 PASS; live `/api/health` schemaVersion 2 dbPath `/var/lib/pg-uat/uat-studio.sqlite`; preflight `prepare-case-a` ok=true 5/5 checks | §4.3 below; `/tmp/opencode/wp-03-deploy2.log`; `/tmp/opencode/wp03-gate01b.log`; `/tmp/opencode/wp03-gate02.log` |
-| WP-04 | not started | — | — | — | — | — |
+| WP-04 | done | 2026-12-23 | one focused WP-04 commit (files: `uat-studio/catalog/l5/{verifiers,index}.ts`, `uat-studio/server/verifiers/{types,registry,support,case-a,case-b,a13,areas,datalab}.ts`, `uat-studio/server/routes/verify.ts`, `uat-studio/server/product-client.ts`, `uat-studio/server/index.ts`, `uat-studio/test/l5-verifiers.test.ts`, `design/uat-redesign/build/{tracker,questions}.md`; follow-up owner revision: `backend-rs/bins/core-rs/src/cli/admin.rs` + `tests/seed_uat_db.rs` (verifier authority `compliance:read`), `design/uat-redesign/build/data/verifiers.md`) | `cd uat-studio && bun test test/l5-verifiers.test.ts && bun run typecheck && bun run build`; `bash design/uat-redesign/build/gates/gate-11-verifier-contract.sh`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose`; `bash design/uat-redesign/build/gates/gate-03-datalab-live.sh`; `bash design/uat-redesign/build/gates/gate-04-verifiers-live.sh` | unit 21 pass / 0 fail / 2426 expect(); typecheck exit 0; build exit 0; deploy exit 0 in 142 s, release `v0.1.0-b9141500`, fleet verify 2/2, watch 11 samples/0 errors, `seed-uat` 4 accounts, UAT health v2 schema 2 verifiers 40 dbPath `/var/lib/pg-uat/uat-studio.sqlite`; gate-11 29/29 PASS; gate-03 25/25 PASS; gate-04 initially 52 passed / 8 failed; owner-approved revision added `compliance:read` to the 14-key verifier session (`admin.rs`/`seed_uat_db.rs`/`data/verifiers.md`), rebuilt/redeployed core (`--only=core`, seed-uat 4 accounts active), re-ran gate-04 = 53 passed / 7 failed (remaining expected: `case-b-reviewer-list`/`case-b-reviewer-detail`/`case-b-same-record` pending WP-05, `case-b-merchant-row` seed row `VERIFYING` vs `CREATED` pending WP-08 held-attempt poll fix/fixture reset, live Case A Action 1 initiate HTTP 400 pending WP-06); gate-04 expected red until WP-05..08 + WP-17 | §4.4 below; `/tmp/opencode/wp-04-verifiers-test.log`; `/tmp/opencode/wp-04-gate-11.log`; `/tmp/opencode/wp-04-deploy.log`; `/tmp/opencode/wp-04-gate-03.log`; `/tmp/opencode/wp-04-gate-04.log` |
 | WP-05 | not started | — | — | — | — | — |
 | WP-06 | not started | — | — | — | — | — |
 | WP-07 | not started | — | — | — | — | — |
@@ -994,6 +994,160 @@ rules the package is marked **blocked**, not done, and WP-04 was not started.
   the reset request (false 403). The gate now saves/restores session A's CSRF token across the
   session B isolation probe; assertion unchanged. Recorded in `questions.md` §4.
 - WP-03 marked **done**. No secrets were printed or committed.
+
+### 4.4 WP-04 verification — 2026-12-23 (read-only verifiers)
+
+Implemented the 40-entry `VERIFIER_SPECS` transcription from `data/verifiers.md` (exact `expected`,
+`failedReason`, `failedFixHint`, `params`, `requiredParams`, plus `a13-limits`
+`notVerifiedReason`/`notVerifiedFixHint`), `VERIFIER_IDS` + `getExpected`, the five read-only
+verifier modules (`case-a.ts`, `case-b.ts`, `a13.ts`, `areas.ts`, `datalab.ts`), `registry.ts`
+(`VERIFIER_IDS`, `PARAMS_BY_CHECK`, `runVerifier` with missing-required-param 200 FAILED and
+unknown-id 404 `VERIFIER_NOT_FOUND`), `routes/verify.ts` (session + CSRF through the central
+handler, 8 KiB body, exact `{}`/`{params}` validation, 400 `INVALID_PARAMS`, catalog endpoint,
+redacted `uat_verification_logs` write), wired `handleVerifyRequest` in `server/index.ts`,
+added `checkoutPost`/`operatorPost` read-only-guarded write helpers to `ProductClient` (existing
+`createReadOnlyClients({ readOnly: true })` factory retained), and added the local-stub
+`test/l5-verifiers.test.ts` suite. No secrets were printed or committed; no `plan.md`, `screens/**`,
+`data/**`, `coverage-matrix.md` or `gates/**` file was edited.
+
+```text
+$ cd /home/salem/payment-gateway-monolith/uat-studio && bun test test/l5-verifiers.test.ts
+ 21 pass
+ 0 fail
+ 2426 expect() calls
+Ran 21 tests across 1 file. [349.00ms]
+exit 0
+
+$ bun run typecheck
+exit 0
+
+$ bun run build
+[uat-studio/web] Built 2 bundle artifact(s) + index.html + app.css -> /home/salem/payment-gateway-monolith/uat-studio/dist
+exit 0
+```
+
+```text
+$ bash design/uat-redesign/build/gates/gate-11-verifier-contract.sh
+== Gate 11: verifier engine contract (read-only) ==
+PASS: file exists: uat-studio/server/verifiers/types.ts
+... (29 checks; static contract, read-only factory, 40-id test contract) ...
+PASS: l5-verifiers.test.ts passes
+GATE PASSED (29 checks)
+exit 0
+```
+
+```text
+$ ./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose
+[6b/16] state backup & Google Drive round-trip drill PASSED (... 8 checks)
+[6c/16] pre-deploy server full backup & scratch restore drill PASSED
+  seed-uat: seed-uat: 4 accounts active: uat.operator@pg.dev, uat.datalab@pg.dev, uat.verifier@pg.dev, uat.caseb.owner@uat.local
+  uat: pg-uat-studio.service, pg-mail-sink.service started
+[15/16] fleet verify passed (2/2 checks)
+[16/16] watch window passed (2 min cleanly observed: 11 samples, 0 requests, 0 errors)
+DONE: deployed v0.1.0-b9141500 (update) across 1 host(s) in 142s
+exit 0
+```
+
+Live UAT health: `systemctl is-active pg-uat-studio` = `active`;
+`GET http://127.0.0.1:5299/api/health` returns `version:"2.0.0"`, `schemaVersion:2`,
+`dbPath:"/var/lib/pg-uat/uat-studio.sqlite"`, `summary.verifiers:40`.
+
+```text
+$ bash design/uat-redesign/build/gates/gate-03-datalab-live.sh
+== Gate 03: live Data Lab ==
+PASS: l5-datalab.test.ts passes
+PASS: isolated live preflight fails honestly with exact missing credential detail
+PASS: isolated live run after failed preflight -> 409 PREFLIGHT_FAILED
+PASS: prepare-case-a preflight 5/5 checks pass
+PASS: prepare-case-a passes preflight+confirmation and returns ready Sandbox link sbx_… without testToken
+PASS: repeat prepare-case-a returns a new sbx_ link key
+PASS: verify datalab-credentials PASSED
+PASS: verify datalab-case-a-ready PASSED
+PASS: verify case-a-ready PASSED for prepared link
+PASS: reset-case-a resets workspace and restores Edfali healthy baseline
+PASS: case-a-ready honestly FAILED after reset (stale link, Healthy scenario)
+PASS: datalab-case-a-ready honestly BLOCKED after reset cleared lastPreparedLinkKey
+PASS: find-case-b returns only non-confidential identifiers with expected role facts
+PASS: verify datalab-case-b-ready PASSED
+PASS: Data Lab logs contain redacted entries for all three actions and no secret/confidential value
+PASS: Data Lab run without CSRF -> 403 UAT_CSRF_INVALID
+GATE PASSED (25 checks)
+exit 0
+```
+
+```text
+$ bash design/uat-redesign/build/gates/gate-04-verifiers-live.sh
+== Gate 04: live read-only verifiers ==
+PASS: GET /api/verify/catalog lists all 40 verifier ids with non-empty expected arrays
+PASS: case-a-ready PASSED
+PASS: case-b-lookup PASSED
+FAIL: case-b-reviewer-list expected PASSED, got FAILED
+  observed: case-ref search rows=0 case-ref search returned no row for AML-00021565
+FAIL: case-b-reviewer-list observed lacks live case facts: ...
+FAIL: case-b-reviewer-detail expected PASSED, got FAILED
+  observed: detail HTTP 500 SERVER_ERROR
+FAIL: case-b-reviewer-detail observed lacks key-presence facts: detail http 500 server_error
+PASS: case-b-operator-denied PASSED
+FAIL: case-b-merchant-row expected PASSED, got FAILED
+  observed: ... merchant payments row reference=PA-MXVMDH1X-9D1A69552A status=VERIFYING substatus=AML_HOLD ...
+FAIL: case-b-same-record expected PASSED, got FAILED
+  observed: detail HTTP 500 SERVER_ERROR ... merchant row status=VERIFYING ...
+PASS: datalab-credentials PASSED
+PASS: datalab-case-a-ready PASSED
+PASS: datalab-case-b-ready PASSED
+PASS: a13-vault-summary PASSED
+PASS: a13-vault-controls PASSED
+PASS: a13-backup-overview PASSED
+PASS: a13-delta-status PASSED
+PASS: a13-restore-drill PASSED
+PASS: a13-limits is NOT_VERIFIED with the exact accurate single-host limit reason and fixHint
+PASS: area-a01-jobs-outbox PASSED
+PASS: area-a02-routes PASSED
+FAIL: area-a03-merchants expected PASSED, got FAILED
+  observed: summary.total=66 summary.byStatus present=true merchant tradeName=Development Test Merchant status=ACTIVE kybStatus=key absent
+PASS: area-a04-pay-summary PASSED
+PASS: area-a05-transactions PASSED
+PASS: area-a06-journal-entry PASSED
+PASS: area-a07-cashouts PASSED
+PASS: area-a08-approvals PASSED
+PASS: area-a09-aml-queue PASSED
+PASS: area-a10-aml-reports PASSED
+PASS: area-a11-operator-cases PASSED
+PASS: area-a12-fake-rails PASSED
+PASS: area-a14-platform-settings PASSED
+PASS: area-a15-users PASSED
+PASS: area-a16-communication PASSED
+PASS: area-a17-portals PASSED
+PASS: area-a18-guide PASSED
+PASS: case-a-healthy-scenario honestly FAILED while timeout scenario is active
+PASS: case-a-initiate negative probe honestly FAILED
+PASS: case-a-timeout negative probe honestly FAILED
+PASS: case-a-no-charge negative probe honestly FAILED
+PASS: case-a-bank-approve negative probe honestly FAILED
+PASS: case-a-resolved negative probe honestly FAILED
+PASS: case-a-replay negative probe honestly FAILED
+PASS: case-a-ready negative probe honestly FAILED
+PASS: case-b-reviewer-detail negative probe honestly FAILED
+PASS: case-b-same-record negative probe honestly FAILED
+PASS: unknown checkId -> 404 VERIFIER_NOT_FOUND
+PASS: disallowed verifier param -> 400 INVALID_PARAMS
+PASS: top-level param outside params object -> 400 INVALID_PARAMS
+FAIL: live Case A Action 1 initiate failed (HTTP 400)
+PASS: case-a-healthy-scenario PASSED
+PASS: case-a-healthy-scenario observed default SUBMIT weight 40 and timeout weight 14
+PASS: case-a-ready for old link honestly FAILED after reset
+PASS: datalab-case-a-ready honestly BLOCKED after reset cleared lastPreparedLinkKey
+GATE FAILED (8 failed, 52 passed)
+exit 1
+```
+
+Expected-unfixed product checks are honest red: `case-b-reviewer-list` search (WP-05),
+`case-b-reviewer-detail` ref_type::text detail HTTP 500 (WP-05), `case-b-same-record` (WP-05 +
+merchant row), `case-b-merchant-row` status drift (`VERIFYING` vs `CREATED`, recorded in
+`questions.md` §4), and live Case A Action 1 initiate HTTP 400 (checkout/OTP product work pending
+WP-06/WP-08). `area-a03-merchants` fails because the verifier-session response redacts
+`kybStatus` (product shape mismatch with `data/verifiers.md`; exact JSON and proposed owner
+question recorded in `questions.md` §4). `git diff --check` exit 0.
 
 ## 5. Owner checkpoint after WP-09
 

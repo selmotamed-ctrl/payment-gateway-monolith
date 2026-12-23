@@ -143,3 +143,85 @@ screens, data, plan or gates to work around it.
   values); the update deploy then succeeded (exit 0, 16/16 verify, GDrive + server drills PASSED,
   `seed-uat` 4 accounts, UAT v2). Live gate-01 (after an owner-approved gate-01 CSRF-restore fix)
   and gate-02 pass; preflight 5/5. No open blocker remains for WP-03.
+
+### 2026-12-23 — WP-04 live `area-a03-merchants` product shape vs `data/verifiers.md` (redacted `kybStatus`)
+
+- **Package:** WP-04 Read-only verifiers (gate-04 live run after gate-11 29/29 and gate-03 25/25
+  passed; implementation and deploy completed; this is a stop-and-record for this verifier, not
+  weakened in code).
+- **File / line:** `design/uat-redesign/build/data/verifiers.md:250` (`area-a03-merchants` source
+  row: `{admin}/api/v1/admin/merchants?page=1&pageSize=100&search=Development` → `merchants[]` row
+  `tradeName == "Development Test Merchant"`, `status`, `kybStatus`; expected “ACTIVE with KYB
+  VERIFIED”); verifier session authorities fixed at `data/verifiers.md:107-113` (13 keys; no
+  `compliance:read`/`merchant:write`/`*`); product redaction at
+  `backend-rs/bins/core-rs/src/routes/admin_commerce/merchants.rs:280-320` and
+  `common.rs:43-64` (`can_sensitive` requires `*`, `merchant:write`, `compliance:read` or
+  `compliance:write`).
+- **Command:** `bash design/uat-redesign/build/gates/gate-04-verifiers-live.sh`
+  (log `/tmp/opencode/wp-04-gate-04.log`).
+- **Observed text:**
+  ```text
+  FAIL: area-a03-merchants expected PASSED, got FAILED
+    observed: summary.total=66 summary.byStatus present=true merchant tradeName=Development Test Merchant status=ACTIVE kybStatus=key absent
+    reason: Merchants summary did not return summary.total greater than 0, or Development Test Merchant was not found as ACTIVE with KYB VERIFIED.
+  ```
+  Exact live response for the verifier session (`uat.verifier@pg.dev`) against the Admin edge:
+  ```json
+  {
+    "merchants": [
+      {
+        "id": "01a292ae-bb99-7724-b78d-facfd7e4f509",
+        "tradeName": "Development Test Merchant",
+        "status": "ACTIVE",
+        "redactedFields": [
+          "taxId", "registrationNo", "businessCategory", "riskTier", "kybStatus",
+          "nextKybReviewAt", "suspensionNotes", "closedReasonCode", "closedNotes"
+        ]
+      }
+    ],
+    "total": 1,
+    "page": 1,
+    "pageSize": 100
+  }
+  ```
+  `GET /api/v1/admin/merchants/01a292ae-bb99-7724-b78d-facfd7e4f509` with the same verifier
+  session also returns HTTP 200 with `redactedFields` containing `kybStatus` and no `kybStatus`
+  key. With `dev-admin@payment-gateway.local` the same list row includes
+  `"kybStatus":"VERIFIED"` and `redactedFields: []`, confirming this is authority redaction, not a
+  missing DB column.
+- **Stop rule:** §2 conditional stop rule 1 (product response field shape does not match
+  `data/verifiers.md`). `area-a03-merchants` was implemented strictly requiring `kybStatus ===
+  "VERIFIED"` per the authored contract and now honestly returns FAILED live; no verifier field was
+  weakened, mapped or renamed.
+- **Minimal question:** Which side should the owner reconcile — should the verifier session gain
+  the sensitive-merchant authority (e.g. `compliance:read` or `merchant:write`, requiring an
+  explicit change to `data/verifiers.md:107-113` and WP-03 `seed-uat`), should admin commerce treat
+  `kyb:read` as `can_sensitive`, or should `area-a03-merchants` expect the redacted shape? Until
+  owner reconciliation this one gate-04 verifier cannot pass.
+- **Owner reconciliation (2026-12-23):** added read-only `compliance:read` as the 14th effective
+  authority of the dedicated verifier session `uat.verifier@pg.dev` (still no write/maker/checker
+  authority; operator refusal verifier unaffected). Updated `data/verifiers.md`, `admin.rs`,
+  `seed_uat_db.rs` tests; rebuilt/redeployed core and reran `seed-uat` (4 accounts active).
+  `area-a03-merchants` now passes live gate-04; no product redaction change was made.
+
+### 2026-12-23 — WP-04 observed seed drift: Case B merchant payment row is `VERIFYING`, not `CREATED`
+
+- **Package:** WP-04 (gate-04 live observation; verifier kept strict per `data/verifiers.md:197-198`
+  and `data/expected-states.md:34`).
+- **Command:** `bash design/uat-redesign/build/gates/gate-04-verifiers-live.sh`.
+- **Observed text:**
+  ```text
+  FAIL: case-b-merchant-row expected PASSED, got FAILED
+    observed: ... merchant payments row reference=PA-MXVMDH1X-9D1A69552A status=VERIFYING substatus=AML_HOLD ...
+  ```
+  `GET /api/v1/merchant/payments?page=1&pageSize=200` (owning merchant session) returns the
+  canonical Reference row with `"status":"VERIFYING"`, `"substatus":"AML_HOLD"`,
+  `"customerLabel":"094****863"`, `"merchantId":"10be6c18-d37b-747e-8889-0000000000e2"` and no
+  confidential keys; data drift is outside WP-04 (no product data was mutated by WP-04).
+  Gate-04 `case-b-same-record` also fails on the same status plus the WP-05 pending AML detail
+  HTTP 500. Proposed question: re-check whether the seeded Case B attempt should be reset to
+  `CREATED`/`AML_HOLD` or the expected-states snapshot updated before gate-04 sign-off.
+- **Owner reconciliation (2026-12-23):** keep the authored `CREATED`/`AML_HOLD` fixture stable;
+  WP-08 will exclude `AML_HOLD`/`AML_VOID` held attempts from `PollWorker` polling (and reset the
+  canonical Case B attempt fixture to `CREATED` on the local test server) instead of weakening the
+  verifier. Re-run gate-04 after WP-05 and WP-08 deploy.

@@ -318,8 +318,16 @@ export class ProductClient {
     return request(this.state, "checkout", "GET", helperPath("/api/v1", path));
   }
 
+  async checkoutPost(path: string, body: unknown): Promise<ProductResponse> {
+    return request(this.state, "checkout", "POST", helperPath("/api/v1", path), { body });
+  }
+
   async operatorGet(path: string): Promise<ProductResponse> {
     return this.adminGet(path);
+  }
+
+  async operatorPost(path: string, body: unknown): Promise<ProductResponse> {
+    return request(this.state, "admin", "POST", helperPath("/api/v1/admin", path), { body });
   }
 
   async edgeGet(plane: ApiPlane, fullPath: string): Promise<ProductResponse> {

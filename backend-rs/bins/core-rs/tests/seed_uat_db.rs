@@ -677,6 +677,7 @@ async fn seed_uat_on_empty_db_creates_three_staff_accounts_and_reports_case_b_no
                 "attempt:read",
                 "case:read",
                 "cashout:read",
+                "compliance:read",
                 "finance:read",
                 "gateway:read",
                 "kyb:read",
@@ -690,6 +691,7 @@ async fn seed_uat_on_empty_db_creates_three_staff_accounts_and_reports_case_b_no
                 "aml:read",
                 "approval:read",
                 "cashout:read",
+                "compliance:read",
                 "finance:read",
                 "gateway:read",
                 "sandbox:read",
@@ -709,7 +711,7 @@ async fn seed_uat_on_empty_db_creates_three_staff_accounts_and_reports_case_b_no
         )
         .await;
         assert_eq!(UAT_DATA_LAB_AUTHORITIES.len(), 8);
-        assert_eq!(UAT_VERIFIER_AUTHORITIES.len(), 13);
+        assert_eq!(UAT_VERIFIER_AUTHORITIES.len(), 14);
     })
     .catch_unwind()
     .await;

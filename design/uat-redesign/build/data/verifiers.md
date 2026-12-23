@@ -108,8 +108,10 @@ start `/api/v1/...`. Verifiers never call core `/internal/...` paths directly.
   direct authorities exactly:
   `attempt:read`, `merchant:read`, `kyb:read`, `case:read`, `finance:read`, `settings:read`,
   `gateway:read`, `security:read`, `aml:read`, `cashout:read`, `approval:read`,
-  `system:storage:read`, `sandbox:read`. Every key exists in the canonical admin authority
-  catalogue. This session is used by all `case-a-*` (except merchant-only calls), `case-b-*`
+  `system:storage:read`, `sandbox:read`, `compliance:read`. Every key exists in the canonical admin
+  authority catalogue; `compliance:read` is the read-only authority that makes sensitive merchant
+  fields such as `kybStatus` visible to the verifier session (owner revision after WP-04 live
+  gate-04 observation; still no write/maker/checker authority). This session is used by all `case-a-*` (except merchant-only calls), `case-b-*`
   reviewer checks, `a13-*` and `area-*` reads.
 - **Data Lab session** — `uat.datalab@pg.dev`, role `OPERATOR`, `is_maker=true,is_checker=false`,
   direct authorities exactly: `sandbox:read`, `sandbox:write`, `sandbox:secrets`,

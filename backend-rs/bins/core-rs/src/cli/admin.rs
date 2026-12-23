@@ -506,12 +506,13 @@ pub const UAT_DATA_LAB_AUTHORITIES: [&str; 8] = [
     "sandbox:write",
 ];
 /// Exact effective (sorted) authorities materialized for `uat.verifier@pg.dev`.
-pub const UAT_VERIFIER_AUTHORITIES: [&str; 13] = [
+pub const UAT_VERIFIER_AUTHORITIES: [&str; 14] = [
     "aml:read",
     "approval:read",
     "attempt:read",
     "case:read",
     "cashout:read",
+    "compliance:read",
     "finance:read",
     "gateway:read",
     "kyb:read",
@@ -1536,6 +1537,7 @@ mod tests {
                 "attempt:read",
                 "case:read",
                 "cashout:read",
+                "compliance:read",
                 "finance:read",
                 "gateway:read",
                 "kyb:read",
@@ -1565,6 +1567,7 @@ mod tests {
                 "aml:read",
                 "approval:read",
                 "cashout:read",
+                "compliance:read",
                 "finance:read",
                 "gateway:read",
                 "sandbox:read",

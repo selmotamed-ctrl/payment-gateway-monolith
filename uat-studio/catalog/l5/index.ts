@@ -12,6 +12,7 @@ import type {
   StatesContent,
   Term,
 } from "./types.ts";
+import { VERIFIER_SPECS } from "./verifiers.ts";
 
 const EMPTY_HOME: HomeContent = {
   eyebrow: "",
@@ -70,8 +71,11 @@ export const DATA_LAB_ACTIONS: DataLabActionMeta[] = [];
 export const HOME_CONTENT: HomeContent = EMPTY_HOME;
 export const HOME_PROMISES: string[] = [];
 export const TERMS: Term[] = [];
-export const VERIFIER_IDS: string[] = [];
-export { VERIFIER_SPECS } from "./verifiers.ts";
+export const VERIFIER_IDS: string[] = Object.keys(VERIFIER_SPECS).sort();
+export { VERIFIER_SPECS };
+export function getExpected(checkId: string): string[] {
+  return VERIFIER_SPECS[checkId]?.expected ?? [];
+}
 export const CHROME_EN: Record<string, string> = {};
 export const CHROME_AR: Record<string, string> = {};
 export const RECIPES: Recipe[] = [];
