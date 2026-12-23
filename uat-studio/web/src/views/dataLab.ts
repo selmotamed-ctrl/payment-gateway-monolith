@@ -20,6 +20,7 @@ import {
   type ViewContext,
 } from "../dom.ts";
 import { createVerifyCard, renderVerificationResult } from "../verify.ts";
+import { createCopyButton } from "../copy.ts";
 
 function banner(): HTMLElement {
   return h("div", { class: "datalab-header" },
@@ -28,42 +29,8 @@ function banner(): HTMLElement {
   );
 }
 
-function copyText(text: string): void {
-  const nav = navigator as Navigator & { clipboard?: Clipboard };
-  if (nav.clipboard && typeof nav.clipboard.writeText === "function") {
-    void nav.clipboard.writeText(text).catch(() => fallbackCopy(text));
-    return;
-  }
-  fallbackCopy(text);
-}
-
-function fallbackCopy(text: string): void {
-  const area = document.createElement("textarea");
-  area.value = text;
-  area.setAttribute("readonly", "");
-  area.style.position = "fixed";
-  area.style.opacity = "0";
-  document.body.appendChild(area);
-  area.select();
-  try {
-    document.execCommand("copy");
-  } catch {
-    // clipboard unavailable
-  }
-  area.remove();
-}
-
 function copyButton(label: string, text: string): HTMLButtonElement {
-  const btn = h("button", { type: "button", class: "btn copy-btn" }, "Copy") as HTMLButtonElement;
-  btn.addEventListener("click", () => {
-    copyText(text);
-    btn.textContent = "Copied";
-    setTimeout(() => {
-      if (document.contains(btn)) btn.textContent = "Copy";
-    }, 1500);
-  });
-  btn.setAttribute("aria-label", `${label} Copy`);
-  return btn;
+  return createCopyButton(text, label);
 }
 
 function renderLogsTable(host: HTMLElement): void {

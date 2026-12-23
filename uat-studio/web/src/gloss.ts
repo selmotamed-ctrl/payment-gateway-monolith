@@ -1,6 +1,7 @@
 import { GLOSS_TEXT, TERMS } from "../../catalog/l5/index.ts";
 import type { Term } from "../../catalog/l5/types.ts";
 import { h } from "./dom.ts";
+import { t } from "./i18n.ts";
 
 const TERM_BY_NAME = new Map<string, Term>();
 for (const term of TERMS) TERM_BY_NAME.set(term.term, term);
@@ -65,7 +66,7 @@ export function openTermPanel(termEl: HTMLElement): void {
         closeTermPanel();
       },
     },
-    "Close",
+    t("close"),
   );
   const root = h(
     "div",

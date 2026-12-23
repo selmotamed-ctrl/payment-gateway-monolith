@@ -19,10 +19,23 @@ export function navigateTo(href: string, replace = false): void {
 
 let routerInstalled = false;
 
+export function closeDisclosures(): void {
+  for (const details of Array.from(document.querySelectorAll("details[data-jump-menu]"))) {
+    (details as HTMLDetailsElement).open = false;
+  }
+  const mobileLinks = document.querySelector(".wall-strip .wall-links");
+  if (mobileLinks) mobileLinks.classList.remove("open");
+  const mobileToggle = document.querySelector("#all-areas-toggle");
+  if (mobileToggle) mobileToggle.setAttribute("aria-expanded", "false");
+}
+
 export function installRouter(onNavigate: () => void): void {
   if (routerInstalled) return;
   routerInstalled = true;
-  window.addEventListener("popstate", () => onNavigate());
+  window.addEventListener("popstate", () => {
+    closeDisclosures();
+    onNavigate();
+  });
   window.addEventListener("uat:navigate", () => onNavigate());
   document.addEventListener("click", (event: MouseEvent) => {
     if (event.defaultPrevented || event.button !== 0) return;
@@ -35,11 +48,7 @@ export function installRouter(onNavigate: () => void): void {
     if (!href || href.startsWith("#")) return;
     if (!href.startsWith("/")) return;
     event.preventDefault();
-    for (const details of Array.from(document.querySelectorAll("details[data-jump-menu]"))) {
-      (details as HTMLDetailsElement).open = false;
-    }
-    const mobileLinks = document.querySelector(".wall-strip .wall-links");
-    if (mobileLinks) mobileLinks.classList.remove("open");
+    closeDisclosures();
     navigateTo(href);
   });
 }

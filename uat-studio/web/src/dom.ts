@@ -72,18 +72,36 @@ const FACT_LABELS: Array<[keyof Facts, string]> = [
   ["ifNot", "If not"],
 ];
 
-export function renderFactsBlock(ctx: ViewContext, facts: Facts): HTMLElement {
+export interface TextRenderOptions {
+  renderText?: (parent: Node, text: string) => void;
+}
+
+export function defaultRenderText(ctx: ViewContext): (parent: Node, text: string) => void {
+  return (parent, text) => parent.appendChild(ctx.gloss(text));
+}
+
+export function renderFactsBlock(
+  ctx: ViewContext,
+  facts: Facts,
+  options: TextRenderOptions = {},
+): HTMLElement {
+  const renderText = options.renderText ?? defaultRenderText(ctx);
   const dl = h("dl", { class: "facts" });
   for (const [key, label] of FACT_LABELS) {
     dl.appendChild(h("dt", null, label));
     const dd = h("dd");
-    dd.appendChild(ctx.gloss(facts[key] ?? ""));
+    renderText(dd, facts[key] ?? "");
     dl.appendChild(dd);
   }
   return dl;
 }
 
-export function renderFolds(ctx: ViewContext, folds: Fold[]): HTMLElement {
+export function renderFolds(
+  ctx: ViewContext,
+  folds: Fold[],
+  options: TextRenderOptions = {},
+): HTMLElement {
+  const renderText = options.renderText ?? defaultRenderText(ctx);
   const wrap = h("div", { class: "folds" });
   for (const fold of folds) {
     const body = h("div", { class: "fold-body", hidden: true });
@@ -99,7 +117,7 @@ export function renderFolds(ctx: ViewContext, folds: Fold[]): HTMLElement {
               populated = true;
               body.removeAttribute("hidden");
               const p = h("p");
-              p.appendChild(ctx.gloss(fold.body));
+              renderText(p, fold.body);
               body.appendChild(p);
             } else {
               body.removeAttribute("hidden");
@@ -117,13 +135,18 @@ export function renderFolds(ctx: ViewContext, folds: Fold[]): HTMLElement {
   return wrap;
 }
 
-export function renderObstacles(ctx: ViewContext, obstacles: string[]): HTMLElement | null {
+export function renderObstacles(
+  ctx: ViewContext,
+  obstacles: string[],
+  options: TextRenderOptions = {},
+): HTMLElement | null {
   if (!obstacles || obstacles.length === 0) return null;
+  const renderText = options.renderText ?? defaultRenderText(ctx);
   const section = h("section", { class: "obstacles" }, h("h3", null, "Obstacles for this action"));
   const ul = h("ul");
   for (const obstacle of obstacles) {
     const li = h("li");
-    li.appendChild(ctx.gloss(obstacle));
+    renderText(li, obstacle);
     ul.appendChild(li);
   }
   section.appendChild(ul);

@@ -17,6 +17,17 @@ import {
 } from "../dom.ts";
 import { nextTitleFor } from "./shell.ts";
 import { createVerifyCard } from "../verify.ts";
+import { appendCopyableText } from "../copy.ts";
+
+// Visible long example identifiers/timestamps printed on A13 (non-secret).
+export const A13_COPY_TOKENS = [
+  "2026-12-22T07:33:19Z",
+  "2026-12-20 12:47Z",
+  "DEPLOY_STATE_BACKUP_ENABLED",
+  "KYB_DOCUMENTS",
+  "RECON_STATEMENTS",
+  "REMOTE_MTLS",
+];
 
 export function renderAreasIndex(ctx: ViewContext): HTMLElement {
   const root = h("article", { class: "screen areas-index" });
@@ -123,15 +134,19 @@ function renderAreaTemplate(ctx: ViewContext, area: AreaPage): HTMLElement {
 function renderA13(ctx: ViewContext): HTMLElement {
   const root = h("article", { class: "screen area-page a13-page", dataset: { areaId: "A13" } });
   const page = A13_PAGE;
+  const copyUsed = new Set<string>();
+  const renderText = (parent: Node, text: string) =>
+    appendCopyableText(parent, ctx.gloss, text, A13_COPY_TOKENS, copyUsed);
+  const textOptions = { renderText };
 
   root.appendChild(h("h1", { tabindex: "-1" }, page.h1));
   const lead = h("p", { class: "lead" });
-  lead.appendChild(ctx.gloss(page.lead));
+  renderText(lead, page.lead);
   root.appendChild(lead);
 
   root.appendChild(h("h2", null, "What you will prove"));
   const surface = h("p", { class: "prose" });
-  surface.appendChild(ctx.gloss(page.surface));
+  renderText(surface, page.surface);
   root.appendChild(surface);
 
   root.appendChild(renderPrediction(ctx, A13_PREDICTION, page.predictionHeading));
@@ -147,14 +162,14 @@ function renderA13(ctx: ViewContext): HTMLElement {
   byHand.appendChild(document.createTextNode(page.byHandHeading ? "" : ""));
   byHand.appendChild(ctx.gloss(page.byHandHeading));
   ready.appendChild(byHand);
-  ready.appendChild(renderFactsBlock(ctx, page.byHandFacts));
+  ready.appendChild(renderFactsBlock(ctx, page.byHandFacts, textOptions));
   const note = h("p", { class: "a13-datalab-note" });
   note.appendChild(h("strong", null, "Data Lab (quick) — not available for this area. "));
-  note.appendChild(document.createTextNode(page.dataLabNote));
+  renderText(note, page.dataLabNote);
   ready.appendChild(note);
   const readyWhen = h("p");
   readyWhen.appendChild(h("strong", null, "You are ready when: "));
-  readyWhen.appendChild(document.createTextNode(page.readyWhen));
+  renderText(readyWhen, page.readyWhen);
   ready.appendChild(readyWhen);
   root.appendChild(ready);
 
@@ -169,10 +184,10 @@ function renderA13(ctx: ViewContext): HTMLElement {
     if (action.plate) {
       block.appendChild(h("p", { class: "plate-line" }, "Plate: ", h("strong", null, action.plate)));
     }
-    block.appendChild(renderFactsBlock(ctx, action.facts));
-    const obstacles = renderObstacles(ctx, action.obstacles);
+    block.appendChild(renderFactsBlock(ctx, action.facts, textOptions));
+    const obstacles = renderObstacles(ctx, action.obstacles, textOptions);
     if (obstacles) block.appendChild(obstacles);
-    block.appendChild(renderFolds(ctx, action.folds));
+    block.appendChild(renderFolds(ctx, action.folds, textOptions));
     for (const checkId of action.verifierIds) {
       block.appendChild(
         createVerifyCard({
@@ -191,14 +206,14 @@ function renderA13(ctx: ViewContext): HTMLElement {
   const ul = h("ul");
   for (const item of page.provedBullets) {
     const li = h("li");
-    li.appendChild(ctx.gloss(item));
+    renderText(li, item);
     ul.appendChild(li);
   }
   proved.appendChild(ul);
   const failure = h("p");
   failure.appendChild(h("strong", null, "A real failure to report immediately: "));
   const failureText = h("span");
-  failureText.appendChild(ctx.gloss(page.realFailure));
+  renderText(failureText, page.realFailure);
   failure.appendChild(failureText);
   proved.appendChild(failure);
   const end = h("p", { class: "a13-end" });

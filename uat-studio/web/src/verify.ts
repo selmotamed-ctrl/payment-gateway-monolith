@@ -2,6 +2,7 @@ import { STATES_CONTENT, VERIFIER_SPECS } from "../../catalog/l5/index.ts";
 import type { VerificationResult, VerificationStatus } from "../../catalog/l5/types.ts";
 import { runVerify, UatApiError } from "./api.ts";
 import { h } from "./dom.ts";
+import { t } from "./i18n.ts";
 
 export const LOADING_LINE = "Checking the real server state…";
 export const AUTH_REQUIRED_MESSAGE = "Open the UAT Studio page first.";
@@ -14,11 +15,11 @@ const SHARED_LABELS: Record<string, string> = {
 };
 
 const STATUS_ORDER: VerificationStatus[] = ["PASSED", "FAILED", "BLOCKED", "NOT_VERIFIED"];
-const STATUS_LABEL: Record<VerificationStatus, string> = {
-  PASSED: "Passed",
-  FAILED: "Failed",
-  BLOCKED: "Blocked",
-  NOT_VERIFIED: "NOT VERIFIED",
+const STATUS_LABEL_KEY: Record<VerificationStatus, string> = {
+  PASSED: "statusPassed",
+  FAILED: "statusFailed",
+  BLOCKED: "statusBlocked",
+  NOT_VERIFIED: "statusNotVerified",
 };
 
 export function statusLineFor(status: VerificationStatus): string {
@@ -27,7 +28,16 @@ export function statusLineFor(status: VerificationStatus): string {
 }
 
 export function statusLabelFor(status: VerificationStatus): string {
-  return STATUS_LABEL[status] ?? status;
+  const key = STATUS_LABEL_KEY[status];
+  return key ? t(key) : status;
+}
+
+// The verifier returns an ISO-8601 UTC timestamp; normalize it so the card always
+// shows a UTC time (Z) even if a caller supplies an equivalent offset timestamp.
+export function formatCheckedAtUtc(value: string): string {
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value;
+  return parsed.toISOString();
 }
 
 export function renderVerificationResult(
@@ -68,7 +78,9 @@ export function renderVerificationResult(
     expectedList.appendChild(h("li", null, line));
   }
   root.appendChild(h("div", { class: "verify-list-block" }, h("h4", null, "Expected"), expectedList));
-  root.appendChild(h("p", { class: "checked-at" }, `Checked at ${result.checkedAt}`));
+  root.appendChild(
+    h("p", { class: "checked-at" }, `Checked at ${formatCheckedAtUtc(result.checkedAt)}`),
+  );
   return root;
 }
 
@@ -121,7 +133,7 @@ export function createVerifyCard(options: VerifyCardOptions): HTMLElement {
     card.appendChild(fields);
   }
 
-  const resultHost = h("div", { class: "verify-result-host" });
+  const resultHost = h("div", { class: "verify-result-host", "aria-live": "polite" });
   if (options.initialStatusText) {
     resultHost.appendChild(h("span", { class: "status-badge status-neutral" }, options.initialStatusText));
   }
@@ -129,7 +141,7 @@ export function createVerifyCard(options: VerifyCardOptions): HTMLElement {
   const checkButton = h(
     "button",
     { type: "button", class: "btn verify-check" },
-    "Check now",
+    t("checkNow"),
   ) as HTMLButtonElement;
 
   card.appendChild(h("div", { class: "verify-actions" }, checkButton));
@@ -151,7 +163,7 @@ export function createVerifyCard(options: VerifyCardOptions): HTMLElement {
     if (running) return;
     running = true;
     checkButton.disabled = true;
-    checkButton.textContent = "Checking…";
+    checkButton.textContent = t("checking");
     resultHost.replaceChildren(h("p", { class: "verify-loading" }, LOADING_LINE));
     const paramsObject: Record<string, string> = {};
     for (const name of params) {
@@ -168,7 +180,7 @@ export function createVerifyCard(options: VerifyCardOptions): HTMLElement {
     } finally {
       running = false;
       checkButton.disabled = false;
-      checkButton.textContent = "Check now";
+      checkButton.textContent = t("checkNow");
     }
   });
 

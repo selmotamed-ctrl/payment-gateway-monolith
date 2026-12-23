@@ -5,6 +5,18 @@ import {
 } from "../../../catalog/l5/index.ts";
 import { h, renderFolds, renderScreenNav, type ViewContext } from "../dom.ts";
 import { t } from "../i18n.ts";
+import { appendCopyableText } from "../copy.ts";
+
+// Visible long example table/identifier names on Home that are safe to copy.
+export const HOME_COPY_TOKENS = [
+  "payment_links",
+  "payment_attempts",
+  "gateway_wire_logs",
+  "attempt_step_logs",
+  "journal_entries",
+  "journal_lines",
+  "SERVER_PDF_NOT_CONFIGURED",
+];
 
 function glossedParagraph(ctx: ViewContext, text: string, cls = "prose"): HTMLElement {
   const p = h("p", { class: cls });
@@ -15,6 +27,9 @@ function glossedParagraph(ctx: ViewContext, text: string, cls = "prose"): HTMLEl
 export function renderHome(ctx: ViewContext): HTMLElement {
   const root = h("article", { class: "screen home-screen" });
   const home = HOME_CONTENT;
+  const copyUsed = new Set<string>();
+  const renderText = (parent: Node, text: string) =>
+    appendCopyableText(parent, ctx.gloss, text, HOME_COPY_TOKENS, copyUsed);
 
   const hero = h("section", { class: "hero" });
   hero.appendChild(h("p", { class: "eyebrow" }, home.eyebrow));
@@ -60,10 +75,14 @@ export function renderHome(ctx: ViewContext): HTMLElement {
   );
   s1.appendChild(miniRail);
   s1.appendChild(
-    renderFolds(ctx, [
-      { key: "howItWorks", title: t("foldHowItWorks"), body: home.howItWorks },
-      { key: "proof", title: t("foldProof"), body: home.proof },
-    ]),
+    renderFolds(
+      ctx,
+      [
+        { key: "howItWorks", title: t("foldHowItWorks"), body: home.howItWorks },
+        { key: "proof", title: t("foldProof"), body: home.proof },
+      ],
+      { renderText },
+    ),
   );
   root.appendChild(s1);
 
@@ -186,7 +205,7 @@ export function renderHome(ctx: ViewContext): HTMLElement {
   const limits = h("ul", { class: "limits-list" });
   for (const limit of home.limits) {
     const li = h("li");
-    li.appendChild(ctx.gloss(limit));
+    renderText(li, limit);
     limits.appendChild(li);
   }
   s6.appendChild(limits);

@@ -31,6 +31,15 @@ import {
   VERIFIER_SPECS,
   getCatalogSummary,
 } from "../catalog/l5/index.ts";
+import { FOOTER_LINKS, jumpLinks, NAV_LINKS } from "../web/src/nav.ts";
+import { CASE_A_COPY_TOKENS } from "../web/src/views/caseA.ts";
+import { HOME_COPY_TOKENS } from "../web/src/views/home.ts";
+import { A13_COPY_TOKENS } from "../web/src/views/area.ts";
+import {
+  formatCheckedAtUtc,
+  statusLabelFor,
+  statusLineFor,
+} from "../web/src/verify.ts";
 
 const repoRoot = resolve(import.meta.dir, "../..");
 const buildDir = resolve(repoRoot, "design/uat-redesign/build");
@@ -570,5 +579,319 @@ describe("L5 catalog slice — WP-09/WP-10", () => {
       }
     }
     expect(CASE_B_ACTIONS.length).toBe(5);
+  });
+
+  test("all nav/footer/jump routes resolve and the jump menu has the exact authored list", () => {
+    const paths = new Set(SCREENS.map((s) => s.path));
+    expect(NAV_LINKS.map(([key]) => key)).toEqual([
+      "navHome", "navCaseA", "navCaseB", "navAllAreas", "navDataLab",
+      "navStates", "navHelp", "navNotes", "navReset",
+    ]);
+    expect(NAV_LINKS.map(([, href]) => href)).toEqual([
+      "/", "/case-a", "/case-b", "/areas", "/data-lab", "/states", "/help", "/notes", "/reset",
+    ]);
+    expect(FOOTER_LINKS.map(([key]) => key)).toEqual([
+      "navHome", "navAllAreas", "navDataLab", "navStates", "navReset", "navHelp", "navNotes",
+    ]);
+    expect(FOOTER_LINKS.map(([, href]) => href)).toEqual([
+      "/", "/areas", "/data-lab", "/states", "/reset", "/help", "/notes",
+    ]);
+    for (const [key, href] of [...NAV_LINKS, ...FOOTER_LINKS]) {
+      expect(CHROME_EN[key]?.length ?? 0).toBeGreaterThan(0);
+      expect(paths.has(href)).toBe(true);
+    }
+
+    const stepScreens = SCREENS.filter(
+      (s) => /^case-a-step-[1-7]$/.test(s.id) || /^case-b-step-[0-4]$/.test(s.id),
+    );
+    expect(stepScreens.map((s) => s.id)).toEqual([
+      "case-a-step-1", "case-a-step-2", "case-a-step-3", "case-a-step-4",
+      "case-a-step-5", "case-a-step-6", "case-a-step-7",
+      "case-b-step-0", "case-b-step-1", "case-b-step-2", "case-b-step-3", "case-b-step-4",
+    ]);
+    const expectedJump = [
+      { label: CHROME_EN.navHome, href: "/" },
+      { label: CHROME_EN.navCaseA, href: "/case-a" },
+      { label: CHROME_EN.navCaseB, href: "/case-b" },
+      { label: "A13", href: "/areas/A13" },
+      { label: CHROME_EN.navAllAreas, href: "/areas" },
+      { label: CHROME_EN.navDataLab, href: "/data-lab" },
+      { label: CHROME_EN.navStates, href: "/states" },
+      { label: CHROME_EN.navHelp, href: "/help" },
+      { label: CHROME_EN.navReset, href: "/reset" },
+      { label: CHROME_EN.navNotes, href: "/notes" },
+      ...stepScreens.map((s) => ({ label: s.title, href: s.path })),
+    ];
+    const actualJump = jumpLinks();
+    expect(actualJump).toEqual(expectedJump);
+    expect(actualJump.length).toBe(22);
+    expect(actualJump.every((item) => paths.has(item.href))).toBe(true);
+
+    const shellSource = readView("shell.ts");
+    expect(shellSource).toContain('dataset: { jumpMenu: "true" }');
+    expect(shellSource).toContain('t("jumpToScreen")');
+    expect(shellSource).toContain("jumpLinks()");
+    expect(shellSource).toContain("Escape");
+    expect(shellSource).toContain('"aria-controls": "wall-links"');
+    expect(shellSource).toContain('"aria-expanded": "false"');
+    const routerSource = readFileSync(resolve(repoRoot, "uat-studio/web/src/router.ts"), "utf8");
+    expect(routerSource).toContain("closeDisclosures");
+    expect(routerSource).toContain("details[data-jump-menu]");
+    expect(routerSource).toContain('querySelector(".wall-strip .wall-links")');
+    expect(routerSource).toContain("classList.remove(\"open\")");
+  });
+
+  test("link audit: every internal href resolves to a built route (no dead links)", () => {
+    const paths = new Set(SCREENS.map((s) => s.path));
+    const refs: Array<{ source: string; href: string }> = [];
+    for (const screen of SCREENS) {
+      if (screen.nextPath) refs.push({ source: `screen:${screen.id}.nextPath`, href: screen.nextPath });
+    }
+    for (const entry of HOME_CONTENT.startSection) {
+      refs.push({ source: "home.startSection", href: entry.href });
+    }
+    for (const promise of HOME_CONTENT.promises) {
+      for (const link of promise.links) refs.push({ source: "home.promise", href: link.href });
+    }
+    for (const area of AREAS) {
+      for (const link of area.related) refs.push({ source: `area:${area.id}.related`, href: link.href });
+    }
+    for (const [, href] of NAV_LINKS) refs.push({ source: "nav", href });
+    for (const [, href] of FOOTER_LINKS) refs.push({ source: "footer", href });
+    for (const item of jumpLinks()) refs.push({ source: "jump", href: item.href });
+    const areaIds = AREAS.map((a) => a.id);
+    const actionIds = DATA_LAB_ACTIONS.map((a) => a.id);
+    const expand = (href: string): string[] => {
+      if (href.includes("${area.id}")) return areaIds.map((id) => href.replace("${area.id}", id));
+      if (href.includes("${areaId}")) return areaIds.map((id) => href.replace("${areaId}", id));
+      if (href.includes("${action.id}")) return actionIds.map((id) => href.replace("${action.id}", id));
+      return [href];
+    };
+    const viewFiles = [
+      "shell.ts", "home.ts", "caseA.ts", "caseB.ts", "area.ts", "dataLab.ts",
+      "states.ts", "help.ts", "reset.ts", "notes.ts",
+    ];
+    const sources: Array<{ name: string; source: string }> = viewFiles.map((file) => ({
+      name: file,
+      source: readView(file),
+    }));
+    sources.push({
+      name: "dom.ts",
+      source: readFileSync(resolve(repoRoot, "uat-studio/web/src/dom.ts"), "utf8"),
+    });
+    // Guard against dynamic expressions the audit does not know how to expand.
+    const rawViewTemplates: string[] = [];
+    for (const { source } of sources) {
+      for (const match of source.matchAll(/href:\s*`(\/[^`]*)`/g)) rawViewTemplates.push(match[1] ?? "");
+    }
+    for (const raw of rawViewTemplates) {
+      expect(/\$\{(?!area\.id\}|areaId|action\.id)[^}]+\}/.test(raw)).toBe(false);
+    }
+    for (const { name: file, source } of sources) {
+      for (const match of source.matchAll(/href:\s*"(\/[^"]*)"/g)) {
+        refs.push({ source: `view:${file}`, href: match[1] ?? "" });
+      }
+      for (const match of source.matchAll(/href:\s*`(\/[^`]*)`/g)) {
+        const raw = match[1] ?? "";
+        for (const href of expand(raw)) refs.push({ source: `view:${file}`, href });
+      }
+    }
+    const broken = refs.filter((ref) => {
+      const pathPart = ref.href.split("#")[0] || "/";
+      return !paths.has(pathPart);
+    });
+    expect(broken).toEqual([]);
+    for (const ref of refs) {
+      if (!ref.href.includes("#")) continue;
+      const target = ref.href.split("#")[1] ?? "";
+      if (ref.href.startsWith("#content") || target === "content") {
+        expect(readView("shell.ts")).toContain('id: "content"');
+      } else if (ref.href.startsWith("/case-a#")) {
+        expect(readView("caseA.ts")).toContain(`id: "${target}"`);
+      }
+    }
+    const reachable = new Set(refs.map((r) => r.href.split("#")[0] || "/"));
+    const missingScreens = SCREENS.filter((s) => !reachable.has(s.path)).map((s) => s.path);
+    expect(missingScreens).toEqual([]);
+    console.log(
+      `LINK MAP: ${SCREENS.length} routes, ${refs.length} internal references, ${reachable.size} reachable paths, ${broken.length} broken`,
+    );
+  });
+
+  test("states page renders every label, status line, wording row and the money-defect stop rule", () => {
+    const view = readView("states.ts");
+    expect(view).toContain("content.states");
+    expect(view).toContain("row.label");
+    expect(view).toContain("row.meaning");
+    expect(view).toContain("row.advice");
+    expect(view).toContain("content.statusLines");
+    expect(view).toContain("content.wording");
+    expect(view).toContain("row.text");
+    expect(view).toContain("row.fix");
+    expect(view).toContain("content.moneyDefectRule");
+    expect(STATES_CONTENT.states.map((row) => row.label)).toEqual([
+      "Passed", "Failed", "Blocked", "NOT VERIFIED",
+    ]);
+    expect(STATES_CONTENT.statusLines).toEqual([
+      "Passed. The server read the real state and every expected fact matched.",
+      "Failed. The server read the real state and one or more expected facts did not match. Read the observed lines below, fix the cause, then press Check now again.",
+      "Blocked. The check could not run. Read the reason and fix, then press Check now again.",
+      "NOT VERIFIED. This cannot be checked from this seat on this test server. It is not a pass.",
+    ]);
+    expect(STATES_CONTENT.wording.length).toBeGreaterThanOrEqual(20);
+    for (const row of STATES_CONTENT.wording) {
+      expect(row.text.trim().length).toBeGreaterThan(0);
+      expect(row.fix.trim().length).toBeGreaterThan(0);
+    }
+    expect(STATES_CONTENT.moneyDefectRule).toContain("Record the timestamp (UTC), ids");
+    expect(STATES_CONTENT.moneyDefectRule).toContain("merchant/wrong-role user seeing confidential AML data");
+  });
+
+  test("notes page covers purpose, every section/line and Home honest limits; help has all topics", () => {
+    const notesView = readView("notes.ts");
+    expect(notesView).toContain("NOTES_CONTENT.purpose");
+    expect(notesView).toContain("NOTES_CONTENT.sections");
+    expect(notesView).toContain("section.title");
+    expect(notesView).toContain("section.lines");
+    expect(NOTES_CONTENT.sections.map((s) => s.title)).toEqual([
+      "Honest product limits", "Single-host limits (A13)", "Seed notes", "What the tester does with findings",
+    ]);
+    for (const section of NOTES_CONTENT.sections) {
+      expect(section.title.trim().length).toBeGreaterThan(0);
+      expect(section.lines.length).toBeGreaterThan(0);
+      for (const line of section.lines) expect(line.trim().length).toBeGreaterThan(0);
+    }
+    const notesText = NOTES_CONTENT.sections.flatMap((s) => s.lines).join("\n");
+    for (const token of [
+      "XLSX_PARSER_UNAVAILABLE", "SERVER_PDF_NOT_CONFIGURED", "REPORT_SCHEMA_NOT_CONFIRMED",
+    ]) {
+      expect(notesText).toContain(token);
+    }
+    const homeLimitTopics: Array<[string, string]> = [
+      ["SERVER_PDF_NOT_CONFIGURED", "SERVER_PDF_NOT_CONFIGURED"],
+      ["Regulatory schemas are provisional", "REPORT_SCHEMA_NOT_CONFIRMED"],
+      ["Excel (XLSX) statement upload", "XLSX_PARSER_UNAVAILABLE"],
+      ["Deploy control-host state backup", "Deploy control-host state backup"],
+      ["Direct mTLS health", "Direct mTLS health"],
+      ["SMS and Google sign-in", "SMS delivery and Google sign-in"],
+    ];
+    expect(HOME_CONTENT.limits.length).toBe(6);
+    for (const [homePhrase, notesPhrase] of homeLimitTopics) {
+      expect(HOME_CONTENT.limits.some((line) => line.includes(homePhrase))).toBe(true);
+      expect(notesText).toContain(notesPhrase);
+    }
+    const homeView = readView("home.ts");
+    expect(homeView).toContain("for (const limit of home.limits)");
+    expect(homeView).toContain("renderText(li, limit)");
+
+    expect(HELP_CONTENT.sections.map((s) => s.title)).toEqual([
+      "The wall", "Terms", "Action blocks", "Folds", "By hand and Data Lab",
+      "Read-only verification", "Secrets", "Language", "Direct links", "Where the records live",
+    ]);
+    const helpText = HELP_CONTENT.sections.map((s) => `${s.title}\n${s.body}`).join("\n");
+    for (const phrase of [
+      "shop → payment gateway → bank",
+      "For developers",
+      "Where, Do, Enter, See, Meaning, If not",
+      "closed by default",
+      "opens on the By hand tab first",
+      "Passed, Failed, Blocked or NOT VERIFIED",
+      "Never write passwords",
+      "Arabic (right-to-left)",
+      "Every screen has its own address",
+      "Admin portal (:8080)",
+    ]) {
+      expect(helpText).toContain(phrase);
+    }
+    const helpView = readView("help.ts");
+    expect(helpView).toContain("HELP_CONTENT.sections");
+    expect(helpView).toContain("section.title");
+    expect(helpView).toContain("section.body");
+  });
+
+  test("copy buttons use Copy/Copied labels, restore after 1.5s and copy only safe visible values", () => {
+    expect(CHROME_EN.copy).toBe("Copy");
+    expect(CHROME_EN.copied).toBe("Copied");
+    expect(CHROME_AR.copy).toBe("نسخ");
+    expect(CHROME_AR.copied).toBe("تم النسخ");
+    const copySource = readFileSync(resolve(repoRoot, "uat-studio/web/src/copy.ts"), "utf8");
+    expect(copySource).toContain('t("copy")');
+    expect(copySource).toContain('t("copied")');
+    expect(copySource).toContain("COPY_FEEDBACK_MS = 1500");
+    expect(copySource).toContain("writeText");
+    expect(copySource).toContain("execCommand");
+    expect(copySource).not.toContain("localStorage");
+    expect(copySource).not.toContain("sessionStorage");
+
+    expect(CASE_A_COPY_TOKENS.length).toBe(5);
+    for (const token of CASE_A_COPY_TOKENS) {
+      expect(CASE_A_PREP.walkedExample).toContain(token);
+      expect(token).not.toMatch(/password|secret|otp|pg_test_|bearer/i);
+    }
+    const homeCorpus = JSON.stringify(HOME_CONTENT);
+    for (const token of HOME_COPY_TOKENS) {
+      expect(homeCorpus).toContain(token);
+      expect(token).not.toMatch(/password|secret|otp|pg_test_|bearer/i);
+    }
+    const a13Corpus = JSON.stringify({ A13_ACTIONS, A13_PAGE });
+    for (const token of A13_COPY_TOKENS) {
+      expect(a13Corpus).toContain(token);
+      expect(token).not.toMatch(/password|secret|otp|pg_test_|bearer/i);
+    }
+    expect(readView("caseA.ts")).toContain("appendCopyableText");
+    expect(readView("caseA.ts")).toContain("CASE_A_COPY_TOKENS");
+    expect(readView("area.ts")).toContain("appendCopyableText");
+    expect(readView("area.ts")).toContain("A13_COPY_TOKENS");
+    expect(readView("home.ts")).toContain("appendCopyableText");
+    expect(readView("home.ts")).toContain("HOME_COPY_TOKENS");
+    expect(readView("dataLab.ts")).toContain("createCopyButton");
+    expect(readView("reset.ts")).toContain("Progress reset. Only visit marks were cleared.");
+    expect(CHROME_EN.progressResetSuccess).toBe("Progress reset. Only visit marks were cleared.");
+  });
+
+  test("shared controls: verification card, term panel, mobile header and Back to top contracts", () => {
+    const verifySource = readFileSync(resolve(repoRoot, "uat-studio/web/src/verify.ts"), "utf8");
+    expect(verifySource).toContain('dataset: { verifyCard: "true", checkId: options.checkId }');
+    expect(verifySource).toContain('t("checkNow")');
+    expect(verifySource).toContain('t("checking")');
+    expect(verifySource).toContain("STATES_CONTENT.statusLines");
+    expect(verifySource).toContain("formatCheckedAtUtc");
+    expect(verifySource).toContain("Checked at");
+    expect(verifySource).toContain("observed");
+    expect(verifySource).toContain("expected");
+    expect(verifySource).not.toContain("localStorage");
+    expect(verifySource).not.toContain("sessionStorage");
+    expect(formatCheckedAtUtc("2026-12-23T15:00:05.080Z")).toBe("2026-12-23T15:00:05.080Z");
+    expect(formatCheckedAtUtc("2026-12-23T17:00:05+02:00")).toBe("2026-12-23T15:00:05.000Z");
+    expect(statusLineFor("PASSED")).toBe(STATES_CONTENT.statusLines[0]);
+    expect(statusLineFor("FAILED")).toBe(STATES_CONTENT.statusLines[1]);
+    expect(statusLineFor("BLOCKED")).toBe(STATES_CONTENT.statusLines[2]);
+    expect(statusLineFor("NOT_VERIFIED")).toBe(STATES_CONTENT.statusLines[3]);
+    expect(statusLabelFor("PASSED")).toBe("Passed");
+    expect(statusLabelFor("FAILED")).toBe("Failed");
+    expect(statusLabelFor("BLOCKED")).toBe("Blocked");
+    expect(statusLabelFor("NOT_VERIFIED")).toBe("NOT VERIFIED");
+
+    const glossSource = readFileSync(resolve(repoRoot, "uat-studio/web/src/gloss.ts"), "utf8");
+    expect(glossSource).toContain('termPanel: "true"');
+    expect(glossSource).toContain('role: "dialog"');
+    expect(glossSource).toContain('"aria-modal": "false"');
+    expect(glossSource).toContain('t("close")');
+    expect(glossSource).toContain("Escape");
+    expect(glossSource).toContain("closeTermPanel");
+    expect(glossSource).toContain("origin.focus()");
+    expect(glossSource).toContain("preventDefault()");
+    expect(glossSource).toContain("stopPropagation()");
+
+    const css = readFileSync(resolve(repoRoot, "uat-studio/web/src/styles.css"), "utf8");
+    expect(css).toContain("position: sticky");
+    expect(css).toContain("max-height: 96px");
+    expect(css).toContain(".wall-links { display: none; }");
+    expect(css).toContain(".wall-links.open");
+    expect(css).toContain("top: var(--topbar-h)");
+    const mainSource = readFileSync(resolve(repoRoot, "uat-studio/web/src/main.ts"), "utf8");
+    expect(mainSource).toContain("window.scrollY > 400");
+    expect(mainSource).toContain("heading.focus");
+    expect(mainSource).toContain("window.scrollTo(0, 0)");
   });
 });

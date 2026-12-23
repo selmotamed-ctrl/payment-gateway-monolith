@@ -105,6 +105,7 @@ pre { padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; overflow-wrap
   top: 0;
   z-index: 50;
   height: var(--topbar-h);
+  max-height: 96px;
   background: var(--bg);
   border-bottom: 1px solid var(--border-strong);
   display: flex;
@@ -573,7 +574,16 @@ pre { padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; overflow-wrap
 .running-line { font-weight: 700; }
 .action-result { margin-top: 12px; }
 .result-line { margin: 5px 0; overflow-wrap: anywhere; }
-.copy-btn { margin-inline-start: 6px; padding: 3px 8px; min-height: 28px; font-size: 12px; }
+.copyable-value {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 4px;
+  max-width: 100%;
+  vertical-align: baseline;
+}
+.copyable-token { overflow-wrap: anywhere; font-family: var(--mono); font-size: 0.92em; }
+.copy-btn { margin-inline-start: 4px; padding: 2px 7px; min-height: 26px; font-size: 12px; }
 .did-for-you { margin-top: 10px; }
 .result-code { font-size: 13px; }
 .redaction-note { font-size: 13px; color: var(--muted); }
@@ -630,7 +640,7 @@ pre { padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; overflow-wrap
     flex-direction: column;
     align-items: stretch;
     position: fixed;
-    top: 76px;
+    top: var(--topbar-h);
     inset-inline: 0;
     max-height: 62vh;
     overflow-y: auto;

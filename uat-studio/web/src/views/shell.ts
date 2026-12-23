@@ -3,6 +3,7 @@ import type { ScreenMeta } from "../../../catalog/l5/types.ts";
 import type { CatalogSummary, ProgressState } from "../api.ts";
 import { h } from "../dom.ts";
 import { t } from "../i18n.ts";
+import { FOOTER_LINKS, jumpLinks, NAV_LINKS } from "../nav.ts";
 
 export interface ShellOptions {
   screen: ScreenMeta | null;
@@ -18,53 +19,6 @@ export interface ShellParts {
   main: HTMLElement;
   footer: HTMLElement;
   backToTop: HTMLButtonElement;
-}
-
-const NAV_LINKS: Array<[string, string]> = [
-  ["navHome", "/"],
-  ["navCaseA", "/case-a"],
-  ["navCaseB", "/case-b"],
-  ["navAllAreas", "/areas"],
-  ["navDataLab", "/data-lab"],
-  ["navStates", "/states"],
-  ["navHelp", "/help"],
-  ["navNotes", "/notes"],
-  ["navReset", "/reset"],
-];
-
-const FOOTER_LINKS: Array<[string, string]> = [
-  ["navHome", "/"],
-  ["navAllAreas", "/areas"],
-  ["navDataLab", "/data-lab"],
-  ["navStates", "/states"],
-  ["navReset", "/reset"],
-  ["navHelp", "/help"],
-  ["navNotes", "/notes"],
-];
-
-const JUMP_BASE: Array<{ label: string; href: string }> = [
-  { label: t("navHome"), href: "/" },
-  { label: t("navCaseA"), href: "/case-a" },
-  { label: t("navCaseB"), href: "/case-b" },
-  { label: "A13", href: "/areas/A13" },
-  { label: t("navAllAreas"), href: "/areas" },
-  { label: t("navDataLab"), href: "/data-lab" },
-  { label: t("navStates"), href: "/states" },
-  { label: t("navHelp"), href: "/help" },
-  { label: t("navReset"), href: "/reset" },
-  { label: t("navNotes"), href: "/notes" },
-];
-
-function jumpLinks(): Array<{ label: string; href: string }> {
-  const stepIds = [
-    ...Array.from({ length: 7 }, (_, i) => `case-a-step-${i + 1}`),
-    ...Array.from({ length: 5 }, (_, i) => `case-b-step-${i}`),
-  ];
-  const steps = stepIds
-    .map((id) => STEPS_METADATA.find((s) => s.id === id))
-    .filter((s): s is ScreenMeta => Boolean(s))
-    .map((s) => ({ label: s.title, href: s.path }));
-  return [...JUMP_BASE, ...steps];
 }
 
 export function progressText(progress: ProgressState, summary: CatalogSummary): string {
@@ -88,15 +42,44 @@ export function renderShell(options: ShellOptions): ShellParts {
   }
 
   const jumpList = h("ul", { class: "jump-list" });
-  for (const item of jumpLinks()) {
-    jumpList.appendChild(h("li", null, h("a", { href: item.href }, item.label)));
-  }
+  const jumpItems = jumpLinks();
+  let jumpSummary: HTMLElement | null = null;
   const jumpMenu = h(
     "details",
-    { class: "jump-menu", dataset: { jumpMenu: "true" } },
+    {
+      class: "jump-menu",
+      dataset: { jumpMenu: "true" },
+      onKeydown: (event: Event) => {
+        const key = (event as KeyboardEvent).key;
+        if (key === "Escape" && (jumpMenu as HTMLDetailsElement).open) {
+          event.preventDefault();
+          (jumpMenu as HTMLDetailsElement).open = false;
+          if (jumpSummary) jumpSummary.focus();
+        }
+      },
+    },
     h("summary", null, t("jumpToScreen")),
     jumpList,
   );
+  jumpSummary = jumpMenu.querySelector("summary");
+  for (const item of jumpItems) {
+    jumpList.appendChild(
+      h(
+        "li",
+        null,
+        h(
+          "a",
+          {
+            href: item.href,
+            onClick: () => {
+              (jumpMenu as HTMLDetailsElement).open = false;
+            },
+          },
+          item.label,
+        ),
+      ),
+    );
+  }
 
   const localeButton = h(
     "button",
@@ -118,7 +101,7 @@ export function renderShell(options: ShellOptions): ShellParts {
     localeButton,
   );
 
-  const wallLinks = h("div", { class: "wall-links" });
+  const wallLinks = h("div", { class: "wall-links", id: "wall-links" });
   for (const area of AREAS) {
     const visited = progress.visited.includes(`area-${area.id}`);
     const current = pathname === `/areas/${area.id}`;
@@ -137,18 +120,32 @@ export function renderShell(options: ShellOptions): ShellParts {
     wallLinks.appendChild(link);
   }
 
+  const setAreasOpen = (open: boolean): void => {
+    wallLinks.classList.toggle("open", open);
+    mobileAreasButton.setAttribute("aria-expanded", open ? "true" : "false");
+  };
+
   const mobileAreasButton = h(
     "button",
     {
       type: "button",
       class: "btn all-areas-toggle",
       id: "all-areas-toggle",
+      "aria-controls": "wall-links",
+      "aria-expanded": "false",
       onClick: () => {
-        wallLinks.classList.toggle("open");
+        setAreasOpen(!wallLinks.classList.contains("open"));
       },
     },
     t("navAllAreas"),
   );
+
+  wallLinks.addEventListener("click", (event: Event) => {
+    const target = event.target as Element | null;
+    if (target && target.closest && target.closest("a[href]")) {
+      setAreasOpen(false);
+    }
+  });
 
   const wallStrip = h(
     "div",

@@ -16,6 +16,16 @@ import {
   type ViewContext,
 } from "../dom.ts";
 import { createVerifyCard } from "../verify.ts";
+import { appendCopyableText } from "../copy.ts";
+
+// Long example IDs printed in CASE_A_PREP.walkedExample (visible, non-secret).
+export const CASE_A_COPY_TOKENS = [
+  "sbx_KG4YmKILT2qFVzCW",
+  "01a29f55-9389-745d-b27e-57de0b578f0f",
+  "PA-MXZ4MKXE-6F84012524",
+  "01a29f55-9429-775c-ac25-eceabd9060d6",
+  "FK-EDFALI-1797969515561-72c58666",
+];
 
 const DATA_LAB_RESULT_LINES = [
   "Reset the fixed Sandbox lab merchant workspace and seeded a fresh 125.0000 LYD payment link.",
@@ -40,7 +50,7 @@ export function renderCaseAPrep(ctx: ViewContext): HTMLElement {
   const walked = h("p", { class: "walked-example" });
   walked.appendChild(h("strong", null, "Walked example (your run will have its own ids): "));
   const walkedText = h("span");
-  walkedText.appendChild(ctx.gloss(prep.walkedExample));
+  appendCopyableText(walkedText, ctx.gloss, prep.walkedExample, CASE_A_COPY_TOKENS, new Set<string>());
   walked.appendChild(walkedText);
   prove.appendChild(walked);
   root.appendChild(prove);
