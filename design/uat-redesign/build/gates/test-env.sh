@@ -73,6 +73,8 @@ setup() {
   redisport="$(free_port)"
 
   "$initdb_bin" -D "$PGDATA" -U postgres -A trust --encoding=UTF8 --locale=C >/dev/null
+  # The merchant export statistics test needs pg_stat_statements loaded at server start.
+  printf "shared_preload_libraries = 'pg_stat_statements'\n" >> "$PGDATA/postgresql.conf"
   "$pg_ctl_bin" -D "$PGDATA" -l "$PGLOG" \
     -o "-h 127.0.0.1 -p $pgport -k $SOCKDIR -c fsync=on -c synchronous_commit=on -c listen_addresses=127.0.0.1" \
     start >/dev/null
