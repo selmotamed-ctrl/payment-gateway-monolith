@@ -93,7 +93,7 @@ product local test stack from `deploy/deploy.local.env`).
 
 | Order | Package | Status | Depends on | Completion gates (truthful expectations) |
 |---|---|---|---|---|
-| 1 | WP-01 UAT server core | not started | — | `bun test test/l5-server.test.ts` + typecheck; gate-01/02 source/static checks (live checks stay red until WP-03 deploy) |
+| 1 | WP-01 UAT server core | done (2026-12-23) | — | `bun test test/l5-server.test.ts` + typecheck; gate-01/02 source/static checks (live checks stay red until WP-03 deploy) |
 | 2 | WP-02 Data Lab server actions | not started | WP-01 | `l5-datalab.test.ts` + typecheck; live gate-03 waits WP-04 |
 | 3 | WP-03 Deploy credentials + `seed-uat` | not started | WP-01, WP-02 | crate tests; local `--update` deploy (stages 13a–13e, 0400 credential files, inline env, stdin-only seed-uat env); live gate-01, gate-02; health/preflight live; gate-03 waits WP-04 |
 | 4 | WP-04 Read-only verifiers | not started | WP-01, WP-02, WP-03 | gate-11; rebuild UAT + deploy; live gate-03; gate-04 after WP-05..08 + WP-17 deploy |
@@ -678,7 +678,7 @@ expected unmodified-tree failures; attack-report-5 findings are mapped in
 
 | Package | Status | Date | Commit / diff | Gate command(s) | Real result | Evidence path(s) |
 |---|---|---|---|---|---|---|
-| WP-01 | not started | — | — | — | — | — |
+| WP-01 | done | 2026-12-23 | one focused WP-01 commit (files: `uat-studio/catalog/l5/{types,verifiers,index}.ts`, `uat-studio/server/{http,redact,store,session,index}.ts`, `uat-studio/test/l5-server.test.ts`, deleted `uat-studio/test/server.test.ts`, `uat-studio/package.json`, `design/uat-redesign/build/tracker.md`) | `cd uat-studio && bun test test/l5-server.test.ts && bun run typecheck`; `bash design/uat-redesign/build/gates/gate-01-server-contract.sh`; `bash design/uat-redesign/build/gates/gate-02-security-redaction.sh` | `13 pass / 0 fail / 130 expect() calls`; typecheck exit 0; gate-01 33 passed / 9 failed (all 9 live HTTP checks expected red on old deployed v1 server until WP-03); gate-02 13 passed / 3 failed (live Host/CSRF/session checks expected red until WP-03) | §4.1 below; `/tmp/opencode/wp-01-gate-01.log`; `/tmp/opencode/wp-01-gate-02.log` |
 | WP-02 | not started | — | — | — | — | — |
 | WP-03 | not started | — | — | — | — | — |
 | WP-04 | not started | — | — | — | — | — |
@@ -695,6 +695,120 @@ expected unmodified-tree failures; attack-report-5 findings are mapped in
 | WP-14 | not started | — | — | — | — | — |
 | WP-15 | not started | — | — | — | — | — |
 | WP-16 | not started | — | — | — | — | — |
+
+### 4.1 WP-01 verification — 2026-12-23 (UAT server core)
+
+Commands and real output from the repo root / `uat-studio` after implementing WP-01 only. No
+deploy was run; live gate-01/gate-02 checks stay expected-red against the still-deployed old v1
+UAT service until WP-03 rebuilds and deploys the new service.
+
+```text
+$ cd /home/salem/payment-gateway-monolith/uat-studio && bun test test/l5-server.test.ts
+bun test v1.4.4 (38afee6c8)
+
+test/l5-server.test.ts:
+
+ 13 pass
+ 0 fail
+ 130 expect() calls
+Ran 13 tests across 1 file. [138.00ms]
+exit 0
+
+$ bun run typecheck
+$ bunx --bun tsc --noEmit
+exit 0
+```
+
+```text
+$ bash design/uat-redesign/build/gates/gate-01-server-contract.sh
+== Gate 01: UAT server core contract ==
+PASS: file exists: uat-studio/server/http.ts
+PASS: file exists: uat-studio/server/session.ts
+PASS: file exists: uat-studio/server/store.ts
+PASS: file exists: uat-studio/server/redact.ts
+PASS: file exists: uat-studio/server/index.ts
+PASS: file exists: uat-studio/catalog/l5/types.ts
+PASS: file exists: uat-studio/catalog/l5/index.ts
+PASS: file exists: uat-studio/test/l5-server.test.ts
+PASS: index.ts exports createUatServer
+PASS: index.ts resolves DB path explicitly (resolveDbPath)
+PASS: index.ts honors env UAT_DB_PATH default
+PASS: index.ts defaults to /var/lib/pg-uat/uat-studio.sqlite
+PASS: session cookie name uat_sid
+PASS: CSRF header check x-pg-uat-csrf
+PASS: constant-time CSRF compare
+PASS: non-loopback bind guard in session.ts
+PASS: Host allowlist env
+PASS: session cookie SameSite=Strict
+PASS: session cookie HttpOnly
+PASS: SQLite table declared: uat_schema_meta
+PASS: SQLite table declared: uat_sessions
+PASS: SQLite table declared: uat_progress
+PASS: SQLite table declared: uat_session_state
+PASS: SQLite table declared: uat_verification_logs
+PASS: SQLite table declared: uat_action_logs
+PASS: SQLite user_version=2 marker
+PASS: store.ts creates no old run/verdict tables
+PASS: index.ts wires no removed /api/runs or track_body route
+PASS: CSP frame-ancestors none
+PASS: nosniff header
+PASS: Referrer-Policy header
+GET /client/app.js -> 200 0.1ms
+HEAD /notes -> 200 0.1ms
+GET /%2e%2e%2fsecret.txt -> 400 0.1ms
+GET /%00notes -> 400 0.0ms
+GET /assets/missing.js -> 404 0.1ms
+GET / -> 503 0.1ms
+GET /api/health -> 200 0.1ms
+
+ 13 pass
+ 0 fail
+ 130 expect() calls
+Ran 13 tests across 1 file. [136.00ms]
+PASS: l5-server.test.ts passes
+FAIL: live /api/health wrong contract: version=1.0.0 schemaVersion= summaryKeysOk=False
+PASS: live /api/health dbPath equals deployed UAT_DB_PATH (/var/lib/pg-uat/uat-studio.sqlite)
+bootstrap status: 404
+FAIL: live /api/bootstrap returned HTTP 404 or empty csrf
+FAIL: GET /api/progress without session returned HTTP 404 code=NOT_FOUND
+FAIL: POST without CSRF returned HTTP 404 code=NOT_FOUND
+FAIL: GET /api/catalog returned HTTP 200
+FAIL: POST /api/progress/visit returned HTTP 404
+FAIL: progress after visit missing home (HTTP 404 visited=False)
+FAIL: progress leaked between sessions (HTTP 404 visited=None)
+FAIL: progress reset failed (post=404 get=404 cleared=False)
+GATE FAILED (9 failed, 33 passed)
+exit 1
+```
+
+```text
+$ bash design/uat-redesign/build/gates/gate-02-security-redaction.sh
+== Gate 02: security and redaction ==
+PASS: file exists: uat-studio/server/redact.ts
+PASS: file exists: uat-studio/server/session.ts
+PASS: file exists: uat-studio/server/http.ts
+PASS: redact.ts exports redactString
+PASS: redact.ts exports redactValue
+PASS: redact.ts REDACTED marker
+PASS: Cache-Control no-store on responses
+PASS: constant-time CSRF comparison
+PASS: Origin/Sec-Fetch-Site check
+PASS: server emits no Access-Control-Allow-Origin header
+REDACTION_OK
+PASS: redaction unit matrix passes
+PASS: redaction includes sk_live/sk_test prefixes
+PASS: redaction includes query password/token assignments
+FAIL: no session check returned HTTP 404
+FAIL: Host guard returned HTTP 404 code=NOT_FOUND
+FAIL: cannot bootstrap session for CSRF/Origin matrix (HTTP 404)
+GATE FAILED (3 failed, 13 passed)
+exit 1
+```
+
+Expected-red note: the remaining live gate-01 (9) and gate-02 (3) failures are the old deployed
+UAT v1 service answers (health version 1.0.0, 404 on `/api/bootstrap` and session routes); they go
+green only after WP-03 rebuilds and deploys the new bundle. All WP-01 static/source checks, the
+redaction matrix and `l5-server.test.ts` pass.
 
 ## 5. Owner checkpoint after WP-09
 

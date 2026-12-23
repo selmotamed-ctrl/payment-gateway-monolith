@@ -1,9 +1,9 @@
 {
   "name": "payment-gateway-uat-studio",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "Standalone 18-Act / 80-Step / 550-Check story-driven UAT Studio (SPA + Backend) for the Payment Gateway Monolith Rust/ntex stack: 145 portal routes, 27 Data Lab actions, 9 Evolution v2 features, LOCAL/STAGING/RELEASE runs",
+  "description": "The Part Wall — UAT Studio for the Payment Gateway Monolith (identity, read-only verifiers, Data Lab preparation)",
   "scripts": {
     "build": "bun run web/build.ts",
     "start": "bun run build && bun run server/index.ts",
