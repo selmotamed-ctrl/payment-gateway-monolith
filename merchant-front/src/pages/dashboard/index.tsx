@@ -67,7 +67,7 @@ const DashboardPage = dc(() => {
             });
             overview.value = (response.data?.data ?? response.data ?? {}) as Overview;
         } catch (e) {
-            if (isAppScopeRestrictedError(extractApiError(e))) {
+            if (isAppScopeRestrictedError(e) || isAppScopeRestrictedError(extractApiError(e))) {
                 overview.value = null;
                 scopedRestricted.value = true;
             } else {

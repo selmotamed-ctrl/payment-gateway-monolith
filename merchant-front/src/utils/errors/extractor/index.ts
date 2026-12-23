@@ -99,9 +99,12 @@ export const isAppSuspendedError = (error: ApiError | null | undefined): boolean
 };
 
 
-export const isAppScopeRestrictedError = (error: ApiError | null | undefined): boolean => {
-    if (!error) {
+export const isAppScopeRestrictedError = (error: unknown): boolean => {
+    if (!error || typeof error !== "object") {
         return false;
     }
-    return String(error.code || "").toUpperCase() === "APP_SCOPE_RESTRICTED";
+    const candidate = error as { code?: unknown; response?: { data?: { code?: unknown } } };
+    const direct = String(candidate.code ?? "").toUpperCase();
+    const response = String(candidate.response?.data?.code ?? "").toUpperCase();
+    return direct === "APP_SCOPE_RESTRICTED" || response === "APP_SCOPE_RESTRICTED";
 };
