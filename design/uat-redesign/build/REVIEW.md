@@ -260,3 +260,24 @@ expected missing-implementation reasons; full real outputs are in `tracker.md`:
 6. WP-17 requires a core redeploy before gate-04's full live Case A Actions 1–7 can pass; gate-05's
    live return success check needs at least one seeded SUCCEEDED attempt (the local test stack
    seed provides this; a fresh empty database fails the check with a clear message).
+
+---
+
+## 6. Phase 5 reviewer instructions (owner revision, 2026-12-23)
+
+**Why this section exists:** the file above was used during Phase 3 as the plan-quality review; final-plan §Phase 5 requires the Phase 5 reviewer instructions in `build/REVIEW.md`. This section is the binding Phase 5 review protocol and does not change the approved plan/gates or the Phase 3 record above.
+
+**Who:** a fresh, strong reviewer who did not build the UAT. **Writes only:** `design/uat-redesign/build/reviews/`.
+
+**Protocol — trust nothing in `tracker.md` or any builder claim:**
+1. Diff `plan.md`, `screens/**`, `data/**`, `coverage-matrix.md` and `gates/**` against the approved Gate B commit `b296e959`; list every change and check it was an owner-approved revision recorded in `tracker.md`/`questions.md` (expected: gate-01 CSRF restore, gate-08 `.length`, gate-04 Sandbox mirror link list, data/verifiers `compliance:read` + bank-approve display held field, Phase 4 evidence notes). Any unauthorized plan/gate change is a failure.
+2. Compare every git commit from `b296e959` onward (Phase 4 WP commits + WP-17 + WP-16 + owner revisions) with its package file list; flag commits touching files outside the package/plan scope or missing required files.
+3. Rerun every gate `gate-01` … `gate-12` against the currently deployed local test server (`deploy/deploy.local.env`, loopback); record exact command/output. Gate-10 runs after fresh Phase 5 readers write `design/uat-redesign/phase5-evidence/reader-*.md` + `.verifications.json`; cross-check SQLite rows. Gates 01–12 must pass (gate-10 is Phase 5 entry evidence); a gate that cannot run is a failure.
+4. Run the full regression commands from WP-16 (fmt, clippy, workspace tests on scratch PG18+Redis, UAT tests/typecheck/build, root Vitest, frontends typecheck/unit/build, UI audit gates, project-design build --check/check.ts, git diff --check) and record real counts/failures. Report environment-only skipped suites explicitly.
+5. Do-it test: review the Phase 5 fresh-reader evidence (`phase5-evidence/reader-*.md` + raw `.verifications.json`) and compare against the UAT screens; verify the readers were isolated, used real browser/UAT flows, covered Home/Case A (by hand + Data Lab)/Case B/A13/all 18 areas/states-help-reset-notes, answered teach-back, reported every guess/failure, and that any reported failure is fixed or honestly recorded. The deleted-step method validity was proven in `round-3/reviews/review-2.md`; Phase 5 readers record their observation without hiding new gaps.
+6. Check every row of `coverage-matrix.md` against real code/tests/verifiers; no blank cells, no false claims, no ghost verifier ids, all 64 rows evidenced.
+7. Exercise every Data Lab capability live (prepare-case-a, reset-case-a, find-case-b): real preflight, typed confirmation, mutation effect, repeat/second run, read-only verifier result, redaction/log check, second-session behavior, CSRF/origin refusal. No browser secrets, no pasted tokens/DB URLs, no hardcoded success.
+8. Search for mocks, hardcoded verifier results, weak/skipped tests, fake evidence, banned controls (final-plan 4.5), old UAT/parity leftovers (R8), secrets in tracked files/logs, and authored-text drift; report exact file/line and why.
+9. Write `design/uat-redesign/build/reviews/phase5-review.md` with evidence for every check, including a requirement-by-requirement verdict for **R1–R9** and **I1–I8** (PASS/FAIL + evidence), gate table, commit/file-list audit, coverage audit, Data Lab live evidence, do-it summary (with reader file paths), residual risks, and any failures as new work packages with exact owner decision. Stop if any requirement fails; failures become new packages and repeat review until all pass.
+
+**Gate-10 reader provenance (owner clarification, same revision):** final-plan §4.8 defines the reader as a fresh agent, preferably a weaker model, isolated from the repo/plan/history; gate-10's label text says "named human reader". Because this workspace is agent-run, owner accepts two fresh, isolated AI reader sessions as the Phase 5 readers provided their evidence files truthfully identify them as fresh agent readers (not disguised as human), include facilitator attestation and distinct real UAT session ids, and the raw captured VerificationResult rows cross-check the UAT SQLite session/log rows as gate-10 enforces. No fabricated human identity is permitted. Full `reader-*.md` evidence must be produced only by those isolated readers/facilitators after the Phase 4 build.

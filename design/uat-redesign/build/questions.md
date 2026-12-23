@@ -369,3 +369,9 @@ screens, data, plan or gates to work around it.
   (`total = summary.screens`).
 
 - **Owner resolution (2026-12-23):** fixed the three gate-08 comparisons to use `.length`; gate-08 rerun now shows only the expected WP-10 Case B/42-screen failures (21). WP-10 proceeds.
+
+### 2026-12-23 — Phase 5 gate-10 reader provenance clarification (owner)
+
+- **Context:** final-plan §4.8 specifies fresh isolated agents (preferably weaker models) with only UAT screens/browser/accounts; gate-10's label is "named human reader". This workspace is agent-run and cannot supply a human reader.
+- **Owner decision:** accept two fresh, isolated AI reader sessions as Phase 5 readers when their `reader-*.md` files truthfully identify them as fresh agent readers (no human disguise), carry facilitator attestation, distinct real UAT session ids and raw captured `VerificationResult` JSON that gate-10 cross-checks against UAT SQLite `uat_sessions`/`uat_verification_logs` (≥5 identical rows). This is a procedural-evidence limit, recorded, not a security proof. Gate-10 script regex/behavior unchanged.
+- **Also recorded:** `build/REVIEW.md` §6 is the owner-approved Phase 5 reviewer protocol (the earlier sections were the Phase 3 plan-quality review); no plan/gate contract changed.
