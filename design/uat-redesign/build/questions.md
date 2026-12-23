@@ -1,0 +1,110 @@
+# QUESTIONS — Phase 3 build plan
+
+**Status:** no open design questions. Phase 3 closed every choice below, including all findings from
+`attack-report-1.md`, `attack-report-2.md`, `attack-report-3.md`, `attack-report-4.md` and
+`attack-report-5.md` (see `attack-report-1-fixes.md`, `attack-report-2-fixes.md`,
+`attack-report-3-fixes.md`, `attack-report-4-fixes.md`, `attack-report-5-fixes.md`). A Phase 4
+builder must not guess: if one of the conditional stop conditions occurs, append an entry here and
+stop that package.
+
+## 1. Decisions already made (do not reopen in Phase 4)
+
+| Topic | Decision | Source |
+|---|---|---|
+| Concept | L5 “Grow the Machine — The Part Wall” with definitions on demand, prediction-before-check and the one carried 125.0000 LYD payment; no layout merge | Gate A owner decision; `plan.md`; `screens/01`–`07` |
+| Arabic | Tutorial body English only; chrome, nav, buttons, fold titles, state labels, progress/reset/jump/not-found bilingual EN+AR with RTL; `brand` = `THE PART WALL` and `languageSwitch` = `English` in AR are the two authored exceptions to Arabic-character checking | Gate A owner decision; `plan.md`; `screens/00`; `gate-08` |
+| R8 cleanup | Remove TS-to-Rust migration-parity UI/docs/tests/scripts; keep money/backup/storage parity, frozen golden fixtures and historical TRACKER rows; replace six parity tests + planner fixture + add SERVER_PDF/outbox/route-contract tests; generated `blueprint.md` files regenerated in WP-15; gate-06 final pass at WP-15 | Gate A owner decision; `plan.md` §7; WP-13/14/15; gate-06/12 |
+| Target | Local test server only via `deploy/deploy.local.env`; never production; never `--fresh`; missing inputs stop with `[INPUT_REQUIRED]` | `plan.md`; WP-03/16; `IMPLEMENT.md` |
+| UAT credentials | Each of the four `uat.*` passwords resolves per key from an explicit `UAT_*_PASSWORD` override when present, else the existing `DEV_PASSWORD` in `deploy/deploy.local.env` (non-production only); a present explicit ref that cannot be resolved is an error naming only key/ref (never falls back); LoadCredential ids are uppercase `UAT_DATA_LAB_PASSWORD` etc with lowercase files installed root-owned 0400 under `/etc/pg/credentials/pg-uat-studio/`; the UAT process reads only these four keys and there are **exactly four** ProductClient identities (`verifier`, `datalab`, `operator`, `caseBOwner`) mapped to the four emails/passwords — no `admin`/`merchant` identity, no `UAT_ADMIN_PASSWORD`/`UAT_MERCHANT_PASSWORD` credential key or fifth account; Data Lab admin writes use `datalab`/`UAT_DATA_LAB_PASSWORD`; `DEV_PASSWORD` is only WP-03's deploy-time fallback filling the same four files; no new operator secret is required for Phase 4; never printed | `plan.md`; WP-02/03; `IMPLEMENT.md` |
+| WP-03 deployment | Use the existing `Credential{id,path}`/`Credential::new(id,"pg-uat-studio",file)` model and `systemd::credentials_for`/`credentials_for_config`; unit has inline non-secret `Environment=` values plus `LoadCredential=` (no `EnvironmentFile`, no `config.env`); `service_uat::deploy` uploads the four password files with `RemoteRunner::upload(path, 0o400, bytes)` (root-owned 0400; PID 1 reads as root); no UAT `Role`/planner/`service_env`/`pgctl local up` change; `UatStudioConfig.lab_merchant_id` is a validated `String` (default `0192f6a0-1111-7111-8111-111111111111`, `uuid.workspace = true` in `pg-deploy-config`, no `schemars` UUID feature needed; imported as raw trimmed string via `UAT_LAB_MERCHANT_ID`, validated with `Uuid::parse_str`), `seed-uat` refuses production via `CoreConfig::deployment_environment.is_production()`; orchestration stages 13a sandbox providers, 13b testing-live providers, 13c synthetic seed, 13d always-run `seed-uat` (own marker `"seed-uat"`, remote env only on stdin via `stdin_env_block`/`STDIN_ENV_PRELUDE` + `run_privileged_with_stdin`), 13e UAT Studio + mail sink (**no tracks**: `track_body` and the `/api/runs` loop are removed; non-empty `uat_studio.tracks` is rejected by validation with the v2-unsupported error); `seed_uat_db.rs` has three strict `REQUIRE_DB_TESTS=1` tests with exact fixtures (empty DB fallback `CASE_B_MERCHANT_NOT_FOUND`, canonical merchant row binding, full case/attempt join graph binding) | `plan.md` §4; WP-03; `IMPLEMENT.md` §4 |
+| Attack-report-4 decisions | Redaction: value-only header rule stopping at whitespace, `cookie=`/bare `key=` assignments, literal `password|token` static grep compatibility, gate-02 exact matrix unit test; WP-08 new test uses HTTP 504 response missing required outputs (`MISSING_REQUIRED_OUTPUT: status, provider_reference`) while `EgressError::timeout()` keeps `Gateway request timed out`; WP-17 exact attempt fixture graph/cleanup and assertions from inserted rows; gate-11 scans `routes/datalab.ts`, all non-allowlisted server files and process/fs/dynamic-import/computed bypasses; gate-08 exact Home limits, `/notes` sections/lines, `/states` statusLines/table/wording/rule, exact `params`/`requiredParams`, per-action obstacle lists authored inside screens/03/05/06; gate-09 best-effort interactive-element DOM scan; gate-06 checks all 11 blueprints non-vacuously; gate-12 procedural limit documented in C-62/WP-16 | WP-01/02/03/08/09/10/11/16/17; screens/01/03/05/06; `data/steps.md`; `data/verifiers.md`; `coverage-matrix.md`; gates 06/08/09/11/12 |
+| Attack-report-5 decisions | **DOM policy:** gate-09 permits only labelled `input[type=text]` inside `[data-verify-card]` (never inside `<form>`) and allowlisted safe buttons `By hand`, `Data Lab (quick)`, `Use last lookup`; removes the undocumented `data-allowed-control` escape; still bans form/select/textarea/non-prediction radios/other inputs/inline onclick/mutation controls. **Canonical names:** `data/steps.md` `Title (exact)` is the single H1 + `ScreenMeta.title` (Home `Grow the Machine — The Part Wall`; area `wallName` = heading text after the trailing parenthetical scope descriptor removed, `title = AXX — wallName`); gate-08 compares all 18 areas + Home. **UAT DB path:** `resolveDbPath(explicit)` = trimmed explicit → `UAT_DB_PATH` → `/var/lib/pg-uat/uat-studio.sqlite`; createUatServer/main use it; gate-01 static + live health dbPath. **Checkout base:** canonical shared `checkout_front_base_url` rule (explicit override → TLS/staging/production public host → planned checkout listener; local yields `http://127.0.0.1:8083`); gate-05 local env test + live 302 `Location`. **Tracks test:** WP-03 negative source test builds needles with `concat!` so gate-03 whole-file grep passes after removal. **Data Lab failure copy:** canonical full `detail` sentences including fix in screens/08/09 + WP-02 + gate-03/09 (no separate fix field/mapping). | WP-01/02/03/06/09/10/11/15/16; screens/00/02/03/04/05/06/07/08/09; `data/areas.md`; `data/steps.md`; gates 01/03/05/08/09 |
+| Checkout base URL | Shared derivation `checkout_front_base_url(config, plan)` in `service_env` (used by systemd env and `commands_local`): explicit `CHECKOUT_PUBLIC_BASE_URL`/`checkout.public_base_url` (trimmed, trailing `/` removed) wins; else `checkout.public_host` with public scheme/port (443/80 omitted) when `checkout.ssl=true` OR environment is staging/production; else planned checkout service listener (`http://127.0.0.1:8083` with the real local `deploy/deploy.local.env`: `DEPLOY_ENV=development`, `CHECKOUT_DOMAIN=checkout.pg.lan`, `CHECKOUT_SSL=false`, `CHECKOUT_HTTP_PORT=8083`). Never `checkout.pg.lan` or `:5103` locally; builder never edits `deploy/deploy.local.env` | WP-06; gate-05 live 302 `Location` + local env regression test |
+| Data Lab | Exactly three server-side actions (`prepare-case-a`, `reset-case-a`, `find-case-b`) with real per-session preflight, typed confirmations, redaction and systemd credentials; old 27 actions removed (old route 404); no reset 404 branch; deterministic canonical Case B selection via search `AML-00021565` with full-pagination `pageSize=200` fallback; gate-03 also boots an isolated live UAT process without credential env/`CREDENTIALS_DIRECTORY` and asserts the exact failed preflight + cached `409 PREFLIGHT_FAILED` | `screens/08`; WP-02/03; `data/verifiers.md`; gate-03 |
+| Verification | Read-only server verifiers; step screens never act for the tester; Data Lab is preparation only; verifier session authority list is the exact 13-key read set in `data/verifiers.md`; all verifier paths are edge `/api/v1/...`; verify body is `{}` or `{params}` only; `ctx.clients = { verifier, datalab, operator, caseBOwner }` from `createReadOnlyClients({readOnly:true})` with per-client fixed identity sessions, cross-edge GET only via `edgeGet(plane, fullPath)` (no token accessor), portal HTML via `ctx.clients.verifier.publicGet(url, opts)`; Case B canonical `merchantName` is the live Arabic trade name `زينب الغرياني للمواد الغذائية - مصراتة` (English legal name is secondary only) | `plan.md` §5/§6; `data/verifiers.md`; WP-03/04 |
+| Product fixes | AML `ref_type::text` + case-ref search (`split_case_ref_search`/`push_case_ref_condition`); checkout return JSON/302 + shared `checkout_front_base_url` derivation (explicit override → TLS/staging/production public host → planned checkout listener; local `http://127.0.0.1:8083`) + status page + initial OTP field skip + OTP reference; Fake Rails Nginx `/ready`; poll-race UNKNOWN (`VERIFYING→UNKNOWN` already allowed; only conflict arm fix); WP-17 attempt detail enum casts (`status`, `env`, `feeBearer`, `settlementTarget`, `providerSource`, `providerEnvironment`), `attemptGroup.successCount` increment once/rollback on second success with typed `StoreError::AttemptGroupAlreadySucceeded` -> 409 `ATTEMPT_GROUP_ALREADY_SUCCEEDED` (never 500 `STORE_FAILURE`), and real `/transactions?linkId` filter; replacement tests: DB-backed SERVER_PDF 501 handlers and strict `REQUIRE_DB_TESTS=1` helpers | WP-05..WP-08, WP-17; gate-05/04/12 |
+| Area & WAL verifier contracts | `area-a03` reads `summary.total`; `area-a08` reads `byDomain` as array of `{domain,count}` objects; `area-a02` reads `effectiveHealthState`/`byHealth`; `a13-backup-overview` reads `wal.archiveLagSeconds`, `wal.lagBytes`, `walArchiveHealthy` (no `?? 0` fallback); `a13-limits` uses the accurate reason: deploy control-host state backup receipt (including configured Google Drive mirror) is not exposed by any product API; two-host drill, cross-host recovery and separate Sandbox-plane drill are not available on this single test host; observed targets are dynamic (`local-repo`, `postgres-primary`, `wal-stream-postgres_core` in the snapshot) | `data/verifiers.md`; WP-04; gate-04; gate-08 |
+| Exact copy conformance | `screens/06` authors folds for all six A13 actions; `screens/05` authors folds for B0 as well; `data/recipes.md` R1/R5 each combine into one six-fact procedure; `data/areas.md` authors no obstacle bullets (`firstAction.obstacles` is empty); `screens/03/05/06` author each action's obstacles verbatim in its own `**Obstacles for this action:**` list (no flat case-level list; 7/7/8 bullets distributed across actions; `none.` → `[]`); `a13-limits` carries authored fixed `failedReason`/`failedFixHint` schema strings; gate-08 compares normalized catalog copy exactly against authored screens/data for every fact, fold, per-action obstacle list and order, Home limits (6), `/states` statusLines/table/wording/moneyDefectRule, `/notes` sections/titles/lines/purpose, recipe, area field/first action, verifier params/requiredParams/expected and all 40 FAILED/fixHint rows, terms and chrome table; Case B prep card is `case-b-lookup` only and B1 has `case-b-reviewer-list`+`case-b-reviewer-detail` | `screens/03/04/05/06/09/10`, `screens/01`, `data/recipes.md`, `data/verifiers.md`, WP-01/09/10/11; gate-08 |
+| Phase 5 | gate-10 is a Phase 5 fresh-reader evidence gate with cross-checked `reader-*.verifications.json` plus SQLite cross-check of session-id and ≥5 matching `uat_verification_logs` rows (`checkId`/`status`/`checkedAt` within 2 s) against `UAT_STUDIO_SQLITE` (default `/var/lib/pg-uat/uat-studio.sqlite`); named reader/facilitator attestation; procedural beyond SQLite cross-check because a builder controlling files and DB could forge both, operator owns outside attestation; never synthesised in Phase 4 | `plan.md` §8; gate-10 |
+| Test DB | Scratch PostgreSQL 18 + Redis is provisioned by `gates/test-env.sh setup`; source `/tmp/opencode/uat-test-env/env.sh`; no hardcoded cluster URL/port; `REQUIRE_DB_TESTS=1` makes `state_or_skip`/`test_pool` helpers panic instead of skipping (WP-03 `seed_uat_db`, WP-14 admin/merchant SERVER_PDF + local `outbox_read_model_pg` pool, WP-17 admin_operations and pg-flow-engine adapters helpers) | `plan.md` §8; `IMPLEMENT.md` §0.1; WP-03/05/14/17 |
+| Outbox replacement marker residual | WP-14's live-PG test is builder-authored; gate-12 requires the exact structured marker `OUTBOX_READ_MODEL_PG_OK inserted_merchant=1 inserted_route=1 updated_merchant=1 updated_route=1 rollback_absent=2` only after SQL assertions and rollback, plus source scans for both read-model tables and rollback; accepted residual: a malicious test author could still fake the body. This procedural limit is stated explicitly in `coverage-matrix.md` C-62 and WP-16 | `plan.md` §9; WP-14; `coverage-matrix.md`; WP-16; gate-12; `REVIEW.md` |
+
+## 2. Conditional stop rules (not open questions today)
+
+If any of these occurs in Phase 4, write the exact file, line, command, observed text and question
+here, mark the package blocked in `tracker.md`, and stop that package. Do not change authored
+screens, data, plan or gates to work around it.
+
+1. A live verifier endpoint returns 404 or its response field names/shape do not match the exact
+   paths and keys in `data/verifiers.md` (for example AML detail `{case:{...}}`, attempt detail
+   `{attempt:{...}, stepLogs:[...], attemptGroup:{successCount}}`, object-storage
+   `health.mode`/`activeKekVersion`/`scrubErrorsCount`, backup `engineMode`/`wal.archiveLagSeconds`/
+   `wal.lagBytes`/`latestDrill`, journal `lines[].glAccount.accountType`, approvals `byDomain`
+   array, merchants `summary.total`). Record the exact JSON shape observed, the file and line, and
+   stop. Do not guess, rename, map or rewrite verifier fields/copy to fit the observed payload,
+   and do not update `data/verifiers.md` or authored screen copy to match it; only the owner may
+   reconcile the contract.
+2. `deploy/deploy.local.env` has neither an explicit `UAT_*_PASSWORD` nor `DEV_PASSWORD` for a
+   required UAT key (source absent for that key), or an explicit `UAT_*_PASSWORD` ref does not
+   resolve in the secret store. The operator must add/fix it; the builder must not generate,
+   guess or write a secret or silently fall back. Record `[INPUT_REQUIRED]` or the naming error
+   and stop.
+3. `gates/test-env.sh setup` reports `[INPUT_REQUIRED] test PostgreSQL 18 / Redis unavailable` or
+   fails to migrate the scratch databases. Record the exact error and stop; never skip DB tests.
+4. A live product label differs from the exact text in `screens/**` (for example a menu path, page
+   header, button label or stored status string). Record the live text; do not paraphrase or
+   silently update the screen.
+5. An existing product test asserts behaviour that contradicts an exact WP-05..WP-08 or WP-17
+   change (for example a test expecting OTP on initiate, `(VERIFYING, UNKNOWN)` forbidden, or
+   `attempt_groups.success_count` staying 0 after a committed success). Record the test and stop;
+   only the owner may approve changing the contract.
+6. A frozen golden-vector file or `MANIFEST.sha256` would need to change to pass a replacement
+   test. Stop; frozen fixtures are byte-identical.
+7. The deploy engine emits `[INPUT_REQUIRED]` or `AGENT_BYPASS_FORBIDDEN`, or a preflight/sudo/
+   credential check fails. Never bypass.
+8. The owner requests a change to the approved slice at the WP-09 checkpoint. Record the request
+   here; Phase 3 plan/screens/data must be revised by the owner before WP-10 starts.
+
+## 3. Phase 3 consistency notes (closed in this revision)
+
+- Verifier catalog count is **40** ids (Case A 8 + Case B 6 + A13 6 + Data Lab 3 + areas 17).
+  Area A13 uses its six `a13-*` verifiers; there is no `area-a13-*` or ghost
+  `case-b-owner-ready` id. `data/steps.md`, WP-01/04/10, gate-04 and gate-08 all use 40; step B0
+  has no verifier card.
+- Work-package count is **17**: WP-01..WP-16 plus WP-17 (attempt projection, group success
+  counter, real link filter); WP-17 is deployed with WP-05..WP-08 before gate-04 can pass live
+  Case A Actions 1–7.
+- Sandbox reset uses the product’s exact `RESET_CHECKLIST` codes
+  (`MERCHANT_SCOPE_VERIFIED`, `LIVE_ISOLATION_CONFIRMED`, `RESET_IMPACT_ACKNOWLEDGED`,
+  `AUTHORITY_CONFIRMED`) and `confirm: "RESET"`; admin-edge forwards `confirm`/`checklist` and
+  moves `merchantId` to the query. No 404 missing-envelope branch.
+- `case-a-healthy-scenario` expects the real baseline: failure 0%, latency 20–120 ms, SUBMIT
+  weight 40, timeout-hang weight 14. `datalab-case-a-ready` checks link `status == "PENDING"` and
+  the timeout scenario, not a use counter.
+- Created screens: 42 routes exactly (Home, 7 Case A steps + prep, Case B + 5 steps, 18 areas incl.
+  A13, areas index, Data Lab + 3 actions, states, help, reset, notes). All shell labels including
+  progress/reset/jump/not-found are in `screens/00-shell-navigation.md`; no builder-written prose.
+  Screens/06 and screens/10 state that snapshot counts/timestamps are point-in-time illustrations
+  and gates do not require exact current counts (zero invariants such as WAL lag 0 are explicit).
+- `case-b-reviewer-list` verifier card is on B1 (with `case-b-reviewer-detail`); the prep `/case-b`
+  card is `case-b-lookup` only, matching `data/steps.md`, `screens/04` and `WP-10`.
+- External file `data/verifiers.md` fixes `a13-limits`'s two required `failedReason`/`failedFixHint`
+  schema strings and the `A01` proof uses the real top-level Jobs & Outbox field names
+  (`unpublishedOutbox`, `auditOutboxQueued`, `jobs24h`, `failedNotifications`, `ledger`).
+- Every Case A action, every Case B step (including B0), every A13 action and every area first
+  action has exactly six authored facts and two authored folds; obstacles live ONLY inside each
+  action's authored `**Obstacles for this action:**` block (per-action counts in `screens/03`,
+  `05`, `06`; total Case A 7, Case B 7, A13 8; actions with `none.` have `[]`; areas none).
+  R1 and R5 recipes each carry one six-fact procedure; gate-08 checks exact per-action normalized
+  equality and flattened counts. Home has no prediction card/switches/verifier controls;
+  `/states` exact copy includes the four `statusLines` and all 24 wording rows; `/notes` includes
+  all four authored sections/lines; `VerifierSpec` carries `params` and `requiredParams`.
+- Attack-report-4 closure notes: WP-01 redaction rules/unit test; WP-02 four fixed identities only
+  (`verifier`/`datalab`/`operator`/`caseBOwner`) with `operatorGet` on every client and writable
+  `datalab` client for Data Lab admin writes; WP-03 three strict `seed_uat_db` fixture tests and
+  removal of `track_body`/`/api/runs`/tracks loop (non-empty tracks rejected); WP-08 HTTP-504
+  missing-output fake for `MISSING_REQUIRED_OUTPUT`; WP-17 exact attempt fixture/cleanup; gate-11
+  expanded scans; gate-08 exact limits/requiredParams/per-action obstacles; gate-09 best-effort
+  interactive DOM scan; gate-06 11 blueprints; C-62/WP-16 gate-12 procedural limit.
+- Test secrets: never print passwords, cookies, tokens or env values. Gate-10 evidence is Phase 5
+  only, cross-checked against raw captured verifications JSON and UAT SQLite session/log rows.

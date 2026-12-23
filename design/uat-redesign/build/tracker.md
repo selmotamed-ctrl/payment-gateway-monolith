@@ -1,0 +1,723 @@
+# TRACKER — UAT redesign Phase 3 build plan
+
+**Date opened:** 2026-12-23. **Phase 3 status:** complete after adversarial attack-report-1,
+attack-report-2, attack-report-3, attack-report-4 and attack-report-5 remediation
+(`build/attack-report-1-fixes.md`, `build/attack-report-2-fixes.md`,
+`build/attack-report-3-fixes.md`, `build/attack-report-4-fixes.md`,
+`build/attack-report-5-fixes.md`),
+ready for Gate B review (17 work packages, WP-01..WP-17). **Phase 4:** not started. **Phase 5:**
+not started. **Repo HEAD when gates were run:** `135f1570` (unchanged by this work; all edits are
+under `design/uat-redesign/build/`; no commits made). **Target during gates:** local loopback
+UAT Studio at `http://127.0.0.1:5299` (old deployed UAT: health version `1.0.0`, no `schemaVersion`;
+product local test stack from `deploy/deploy.local.env`).
+
+**Recorded decisions for project-design (applied in Phase 4 WP-15):**
+- Concept L5 “Grow the Machine — The Part Wall”.
+- Arabic scope: tutorial body English only; application chrome, navigation, buttons, fold titles,
+  state labels, progress/reset/jump/not-found bilingual EN+AR with RTL chrome (brand and
+  languageSwitch are the two authored non-Arabic-value exceptions).
+- R8 boundary: remove TypeScript-to-Rust migration-parity UI/docs/tests/scripts, keep real
+  money/backup/storage parity, frozen golden fixtures byte-identical and historical append-only
+  TRACKER rows; add Rust replacement tests; regenerate all 11 `blueprint.md` files in WP-15.
+- Test server: `deploy/deploy.local.env` only; never production; never `--fresh`; missing
+  credentials/preflight stop with `[INPUT_REQUIRED]` and are never bypassed. UAT passwords resolve
+  from explicit `UAT_*_PASSWORD` overrides or the existing `DEV_PASSWORD`;
+  `CHECKOUT_PUBLIC_BASE_URL` is optional and uses the shared derivation: explicit override → TLS
+  or staging/production `checkout.public_host` → planned checkout listener; the real local
+  `deploy/deploy.local.env` (`DEPLOY_ENV=development`, `CHECKOUT_DOMAIN=checkout.pg.lan`,
+  `CHECKOUT_SSL=false`, `CHECKOUT_HTTP_PORT=8083`) therefore renders `http://127.0.0.1:8083`
+  (never `checkout.pg.lan`/`:5103`); no new operator secret is needed for Phase 4.
+- Gates were revised for attack reports 1, 2, 3, 4 and 5; gates 01–12 all fail today for the
+  expected reason. Test DB/Redis is provisioned by `gates/test-env.sh setup`.
+- Canonical Case B `merchantName` is the Arabic trade name `زينب الغرياني للمواد الغذائية - مصراتة`;
+  English legal name is secondary only (live API resolves `trade_name`).
+- WP-17 product fix: attempt detail enum text casts, attempt-group success count once with rollback
+  on second success returning typed 409 `ATTEMPT_GROUP_ALREADY_SUCCEEDED` (via
+  `StoreError::AttemptGroupAlreadySucceeded` -> `FlowError::attempt_group_already_succeeded`), real
+  `/transactions?linkId` filter; strict `REQUIRE_DB_TESTS=1` DB helpers in WP-17/WP-14 (panic on
+  unreachable DB instead of skip); WP-03 credentials use existing
+  `Credential{id,path}`/`Credential::new`, 0400 root-owned files uploaded in `service_uat::deploy`,
+  inline non-secret unit env, no `EnvironmentFile`/`config.env`/`pgctl local up` change; WP-03
+  `lab_merchant_id` is a validated `String` with `uuid.workspace = true`, `seed-uat` checks
+  `CoreConfig::deployment_environment.is_production()`; `CHECKOUT_FRONT_BASE_URL` uses the shared
+  `checkout_front_base_url` rule above; WP-14 SERVER_PDF 501 tests are DB-backed real-handler tests against the
+  scratch PostgreSQL; stages 13a–13e with always-run 13d `seed-uat` and stdin-only remote env.
+- Round-4 closure decisions: WP-01 redaction is value-only headers stopping at whitespace
+  (preserve `userId=1`), with `cookie=`/bare `key=`, literal `password|token` static-grep
+  compatibility and gate-02 matrix unit test; WP-02/WP-03 have exactly four ProductClient
+  identities/emails/passwords/LoadCredential files (no `admin`/`merchant` identity or extra
+  credential; Data Lab writes use `datalab`/`UAT_DATA_LAB_PASSWORD`; `DEV_PASSWORD` is only the
+  deploy-time fallback filling the same four files); WP-03 removes `track_body`/`/api/runs` and
+  rejects non-empty `UAT_STUDIO_TRACKS`; WP-03 `seed_uat_db.rs` has three strict fixtures/tests
+  (empty DB fallback, canonical merchant binding, full AML-case/attempt join binding); WP-08's new
+  test models the live HTTP 504 response missing required outputs (`MISSING_REQUIRED_OUTPUT:
+  status, provider_reference`), while `EgressError::timeout()` keeps `Gateway request timed out`;
+  WP-17 specifies the exact FK-valid attempt fixture/cleanup and assertions from inserted rows;
+  gate-08 enforces exact Home limits, `/notes` sections/lines, `/states`
+  statusLines/table/wording/rule, exact `params`/`requiredParams` and per-action obstacle lists
+  authored inside screens/03/05/06 (7/7/8); gate-11 scans routes/datalab.ts, all non-allowlisted
+  server files and process/fs/dynamic-import/computed bypasses (static defense-in-depth);
+  gate-09 scans all non-Data-Lab interactive elements as best-effort hygiene; gate-06 checks all
+  11 blueprints non-vacuously; gate-12's builder-authored marker limit is stated in C-62/WP-16.
+- Round-5 closure decisions: gate-09 allows only labelled `input[type=text]` inside
+  `[data-verify-card]` plus allowlisted safe buttons `By hand`, `Data Lab (quick)`,
+  `Use last lookup` (removes undocumented `data-allowed-control`), still bans forms/selects/
+  textareas/non-prediction radios/other inputs/onclick/mutation controls; `data/steps.md` is the
+  single canonical H1/`ScreenMeta.title` (Home `Grow the Machine — The Part Wall`) and area
+  `wallName` strips the trailing `data/areas.md` scope parenthetical (`gate-08` compares all 18 +
+  Home); `resolveDbPath(explicit)` = explicit → `UAT_DB_PATH` → `/var/lib/pg-uat/uat-studio.sqlite`
+  (`createUatServer`/`main`, gate-01 static + live health dbPath); shared
+  `checkout_front_base_url` derivation used by `service_env` and `commands_local`, local renders
+  `http://127.0.0.1:8083` (WP-06 local-env test + gate-05 live 302 `Location`); WP-03's
+  `v2_deploy_has_no_tracks_api_calls` test builds needles via `concat!` so gate-03's whole-file
+  grep passes after removal; Data Lab preflight failure details are canonical full sentences (fix
+  included in `detail`, no separate fix field/mapping) across screens/08/09, WP-02, gate-03/09.
+
+## 1. Phase 3 deliverables
+
+| Deliverable | File(s) | Status |
+|---|---|---|
+| Build plan | `design/uat-redesign/build/plan.md` | complete (revised after attack reports 1–5; 17 WPs) |
+| Execution protocol | `design/uat-redesign/build/IMPLEMENT.md` | complete (includes test-env bootstrap, WP-17 ordering + truthful gates) |
+| Quality review | `design/uat-redesign/build/REVIEW.md` | complete (updated after attack 1–5 fixes) |
+| Attack remediation maps | `design/uat-redesign/build/attack-report-1-fixes.md`, `attack-report-2-fixes.md`, `attack-report-3-fixes.md`, `attack-report-4-fixes.md`, `attack-report-5-fixes.md` | complete |
+| Canonical terms / areas / recipes / steps / verifiers / expected states | `data/terms.md` (184 rows), `data/areas.md` (18 areas), `data/recipes.md` (R1–R8), `data/steps.md` (42 screens + metadata), `data/verifiers.md` (40 ids + exact expected/failure strings), `data/expected-states.md` | complete |
+| Exact screen copy | `screens/00`–`10` | complete (no banned strings; new shell/not-found/progress/jump copy authored) |
+| Coverage matrix | `coverage-matrix.md` (64 rows, truthful gate/test citations) | complete |
+| Work packages | `work-packages/WP-01` … `WP-17` | complete |
+| Gates | `gates/gate-01` … `gate-12`, `gates/_lib.sh`, `gates/gate-08-content-check.ts`, `gates/gate-09-browser-check.ts`, `gates/test-env.sh` | complete (strengthened after attack report 2); all runnable; all failed today for expected reasons |
+| Tracker | `tracker.md` (this file) | complete for Phase 3; Phase 4 columns pending |
+| Questions | `questions.md` | no open blocking questions; closure decisions + conditional stop rules recorded |
+
+## 2. Work packages (Phase 4 execution state)
+
+| Order | Package | Status | Depends on | Completion gates (truthful expectations) |
+|---|---|---|---|---|
+| 1 | WP-01 UAT server core | not started | — | `bun test test/l5-server.test.ts` + typecheck; gate-01/02 source/static checks (live checks stay red until WP-03 deploy) |
+| 2 | WP-02 Data Lab server actions | not started | WP-01 | `l5-datalab.test.ts` + typecheck; live gate-03 waits WP-04 |
+| 3 | WP-03 Deploy credentials + `seed-uat` | not started | WP-01, WP-02 | crate tests; local `--update` deploy (stages 13a–13e, 0400 credential files, inline env, stdin-only seed-uat env); live gate-01, gate-02; health/preflight live; gate-03 waits WP-04 |
+| 4 | WP-04 Read-only verifiers | not started | WP-01, WP-02, WP-03 | gate-11; rebuild UAT + deploy; live gate-03; gate-04 after WP-05..08 + WP-17 deploy |
+| 5 | WP-05 Product AML detail/search | not started | — (deploy with WP-06..08) | named AML DB tests/source checks; deploy core; full gate-05 only after WP-08 deploy |
+| 6 | WP-06 Product checkout return/OTP | not started | WP-05 for combined deploy | named checkout tests/source checks; deploy core/checkout; front builds; full gate-05 after WP-08 |
+| 7 | WP-07 Product Fake Rails `/ready` proxy | not started | — | named nginx test + deploy + live `/ready` JSON; full gate-05 after WP-08 |
+| 8 | WP-08 Product poll-race UNKNOWN | not started | — | named poll-race tests; deploy core; full gate-05 passes; gate-04 live after WP-17 |
+| 8b | WP-17 Product attempt projection, group success counter, link filter | not started | — (deploy with WP-05..08) | named DB tests (`attempt_detail_projects_enum_columns_as_text`, `transaction_list_filters_by_link_id`, `slot_commit_increments_attempt_group_success_count_once`); deploy core; gate-04 full live Case A Actions 1–7 |
+| 9 | WP-09 Home + Case A + Data Lab UI + areas + A13 + static pages | not started | WP-01..08, WP-17 | build/typecheck/slice tests, gate-01/02, live demo; **OWNER CHECKPOINT**; gate-07 waits WP-13, gate-08 waits WP-10, gate-09 waits WP-12 |
+| 10 | WP-10 Case B screens + lookup | not started | WP-09 owner approval, WP-05 deployed, WP-03 accounts | build/tests; live gate-04 Case B; gate-08 passes |
+| 11 | WP-11 Shared controls/copy/mobile/link audit | not started | WP-09, WP-10 | build/typecheck/tests; gate-08 remains PASS; gate-09 waits WP-12 |
+| 12 | WP-12 Arabic chrome + locale/RTL | not started | WP-09..11 | build/typecheck/tests; deploy UAT; gate-09 passes; gate-08 remains PASS |
+| 13 | WP-13 R8 cleanup UAT | not started | WP-09..12 | `l5-no-parity.test.ts`; old files absent; gate-07 passes |
+| 14 | WP-14 R8 cleanup backend + Rust replacements | not started | WP-05..08, WP-17 committed | gate-12 passes (scratch test-env; exact structured outbox marker + source scans); workspace fmt/clippy/replacements; gate-06 waits WP-15 |
+| 15 | WP-15 Docs/project-design/TRACKER/blueprints/Guide+Companion | not started | WP-01..14, WP-17 | delete design/14-rust-port, update design-source-map + parts, regenerate generators/blueprints, check.ts, content/root tests; gate-06 passes |
+| 16 | WP-16 Tests, Playwright config, local deploy, all live gates | not started | WP-01..15, WP-17 | gates 01–09, 11–12 pass; gate-10 remains Phase 5 (SQLite cross-check + procedural attestation documented) |
+
+## 3. Historical gate run against today’s tree (2026-12-23, after attack-report-2 gate revisions — superseded by the latest rerun counts in §4; use §4 for current gate state)
+
+Every gate was run from the repo root as `bash design/uat-redesign/build/gates/<gate>.sh` with
+default `UAT_BASE=http://127.0.0.1:5299` and the cached Chromium
+(`/home/salem/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome`; Playwright package under
+`tests/node_modules`). All 12 gates exited non-zero for the expected reasons. Outputs below are
+the real captured stdout/stderr from this revision (no secrets; gate scripts redact tokens/JWTs
+and never print cookies, CSRF values or passwords). Gate-10 is the Phase 5 entry gate and is
+expected to stay failed through Phase 4. Gates 05/12 did not provision the scratch test DB on this
+unmodified tree because the required source/test markers are absent (they provision it once
+markers exist). `gates/test-env.sh setup` was separately exercised on 2026-12-23 (scratch
+PostgreSQL 18 reached schema 54/83 migrations, private Redis answered PONG, teardown removed the
+directory). Gate-06 also runs `bun scripts/project-design/build.ts --check` (passes today) and
+`bun scripts/project-design/check.ts` (fails today because `design/uat-redesign/**/*.md` and the
+historical parity docs are not yet in the hand-maintained design source map; WP-15 owns that
+mapping after deleting `design/14-rust-port/**`).
+
+<!-- GATE_LOGS_START -->
+### `gate-01-server-contract.sh` — exit 1
+
+Command: `bash design/uat-redesign/build/gates/gate-01-server-contract.sh`
+
+```text
+== Gate 01: UAT server core contract ==
+FAIL: missing file: uat-studio/server/http.ts
+FAIL: missing file: uat-studio/server/session.ts
+FAIL: missing file: uat-studio/server/store.ts
+FAIL: missing file: uat-studio/server/redact.ts
+PASS: file exists: uat-studio/server/index.ts
+FAIL: missing file: uat-studio/catalog/l5/types.ts
+FAIL: missing file: uat-studio/catalog/l5/index.ts
+FAIL: missing file: uat-studio/test/l5-server.test.ts
+PASS: index.ts exports createUatServer
+FAIL: missing pattern in uat-studio/server/session.ts: uat_sid
+FAIL: missing pattern in uat-studio/server/session.ts: x-pg-uat-csrf
+FAIL: missing pattern in uat-studio/server/session.ts: timingSafeEqual
+FAIL: missing pattern in uat-studio/server/session.ts: UAT_ALLOW_NON_LOOPBACK
+FAIL: missing pattern in uat-studio/server/session.ts: UAT_ALLOWED_HOSTS
+FAIL: missing pattern in uat-studio/server/session.ts: SameSite=Strict
+FAIL: missing pattern in uat-studio/server/session.ts: HttpOnly
+FAIL: missing pattern in uat-studio/server/store.ts: uat_schema_meta
+FAIL: missing pattern in uat-studio/server/store.ts: uat_sessions
+FAIL: missing pattern in uat-studio/server/store.ts: uat_progress
+FAIL: missing pattern in uat-studio/server/store.ts: uat_session_state
+FAIL: missing pattern in uat-studio/server/store.ts: uat_verification_logs
+FAIL: missing pattern in uat-studio/server/store.ts: uat_action_logs
+FAIL: missing pattern in uat-studio/server/store.ts: user_version
+PASS: store.ts creates no old run/verdict tables
+FAIL: missing pattern in uat-studio/server/http.ts: frame-ancestors 'none'
+FAIL: missing pattern in uat-studio/server/http.ts: X-Content-Type-Options
+FAIL: missing pattern in uat-studio/server/http.ts: Referrer-Policy
+FAIL: cannot run l5-server.test.ts: file missing
+FAIL: live /api/health wrong contract: version=1.0.0 schemaVersion= summaryKeysOk=False
+bootstrap status: 404
+FAIL: live /api/bootstrap returned HTTP 404 or empty csrf
+FAIL: GET /api/progress without session returned HTTP 404 code=NOT_FOUND
+FAIL: POST without CSRF returned HTTP 404 code=NOT_FOUND
+FAIL: GET /api/catalog returned HTTP 200
+FAIL: POST /api/progress/visit returned HTTP 404
+FAIL: progress after visit missing home (HTTP 404 visited=False)
+FAIL: progress leaked between sessions (HTTP 404 visited=None)
+FAIL: progress reset failed (post=404 get=404 cleared=False)
+GATE FAILED (34 failed, 3 passed)
+```
+
+### `gate-02-security-redaction.sh` — exit 1
+
+Command: `bash design/uat-redesign/build/gates/gate-02-security-redaction.sh`
+
+```text
+== Gate 02: security and redaction ==
+FAIL: missing file: uat-studio/server/redact.ts
+FAIL: missing file: uat-studio/server/session.ts
+FAIL: missing file: uat-studio/server/http.ts
+FAIL: missing pattern in uat-studio/server/redact.ts: redactString
+FAIL: missing pattern in uat-studio/server/redact.ts: redactValue
+FAIL: missing pattern in uat-studio/server/redact.ts: REDACTED
+FAIL: missing pattern in uat-studio/server/http.ts: no-store
+FAIL: missing pattern in uat-studio/server/session.ts: timingSafeEqual
+FAIL: missing pattern in uat-studio/server/session.ts: Sec-Fetch-Site|Origin
+FAIL: server code emits an Access-Control-Allow-Origin header
+FAIL: cannot run redaction matrix: redact.ts missing
+FAIL: missing pattern in uat-studio/server/redact.ts: sk_\(live\|test\)_
+FAIL: missing pattern in uat-studio/server/redact.ts: password\|token
+FAIL: no session check returned HTTP 404
+FAIL: Host guard returned HTTP 404 code=NOT_FOUND
+FAIL: cannot bootstrap session for CSRF/Origin matrix (HTTP 404)
+GATE FAILED (16 failed, 0 passed)
+```
+
+### `gate-03-datalab-live.sh` — exit 1
+
+Command: `bash design/uat-redesign/build/gates/gate-03-datalab-live.sh`
+
+```text
+== Gate 03: live Data Lab ==
+FAIL: uat-studio/test/l5-datalab.test.ts missing
+FAIL: cannot bootstrap UAT session (bootstrap HTTP 404)
+GATE FAILED (2 failed, 0 passed)
+```
+
+### `gate-04-verifiers-live.sh` — exit 1
+
+Command: `bash design/uat-redesign/build/gates/gate-04-verifiers-live.sh`
+
+```text
+== Gate 04: live read-only verifiers ==
+FAIL: cannot bootstrap UAT session (bootstrap HTTP 404)
+GATE FAILED (1 failed, 0 passed)
+```
+
+### `gate-05-product-fixes.sh` — exit 1
+
+Command: `bash design/uat-redesign/build/gates/gate-05-product-fixes.sh`
+
+```text
+== Gate 05: product fixes (AML detail/search, checkout return/OTP, Fake Rails /ready, poll race) ==
+FAIL: missing pattern in backend-rs/bins/core-rs/src/routes/admin_aml.rs: ref_type::text
+FAIL: AML detail still has the old ref_type query without ::text
+FAIL: missing pattern in backend-rs/bins/core-rs/src/routes/admin_aml/list.rs: split_case_ref_search
+FAIL: missing pattern in backend-rs/bins/core-rs/src/routes/admin_aml/list.rs: push_case_ref_condition
+FAIL: missing pattern in backend-rs/bins/core-rs/src/routes/admin_aml/list.rs: replace\(c\.id::text
+FAIL: missing pattern in backend-rs/bins/core-rs/src/routes/admin_aml/tests.rs: aml_case_detail_reads_hold_journal_entry_ref_type
+FAIL: missing pattern in backend-rs/bins/core-rs/src/routes/admin_aml/tests.rs: aml_case_search_by_case_ref_returns_the_case
+FAIL: missing pattern in backend-rs/crates/pg-deploy-plan/src/service_env.rs: CHECKOUT_FRONT_BASE_URL
+FAIL: missing pattern in backend-rs/crates/pg-deploy-plan/src/service_env.rs: checkout_edge_env_renders_front_base_url_from_the_local_port
+FAIL: missing pattern in backend-rs/bins/checkout-edge/tests/certificate_and_return.rs: return_format_json_returns_the_core_payload_without_redirect
+FAIL: missing pattern in backend-rs/bins/checkout-edge/tests/certificate_and_return.rs: return_redirect_uses_configured_front_base
+FAIL: checkout-edge service missing JSON format branch near handle_return
+FAIL: missing pattern in checkout-front/src/pages/pay/status/index.tsx: format=json
+FAIL: missing pattern in backend-rs/bins/core-rs/src/routes/checkout/pay.rs: eq_ignore_ascii_case\("OTP"\)
+FAIL: missing pattern in backend-rs/bins/core-rs/src/routes/checkout/initiate_writes.rs: eq_ignore_ascii_case\("OTP"\)
+FAIL: missing pattern in backend-rs/bins/core-rs/src/routes/checkout/initiate_writes.rs: otp_fields_are_not_required_on_initiate
+FAIL: checkout ACTION SurfaceCard does not call renderReference()
+FAIL: missing pattern in backend-rs/crates/pg-deploy-plan/src/nginx.rs: location = /ready
+FAIL: missing pattern in backend-rs/crates/pg-deploy-plan/src/nginx.rs: fake_rails_vhost_proxies_ready_and_health
+FAIL: missing pattern in backend-rs/crates/pg-flow-engine/src/engine.rs: submit_timeout_records_unknown_when_a_poll_moves_attempt_to_verifying
+FAIL: missing pattern in backend-rs/crates/pg-domain-flow/src/transition.rs: verifying_can_become_unknown_on_ambiguous_submit
+FAIL: missing pattern in backend-rs/crates/pg-flow-engine/src/engine.rs: PaymentStatus::Verifying \| PaymentStatus::Authorizing
+FAIL: rust test: checkout_edge_env_renders_front_base_url_from_the_local_port (test marker missing in backend-rs/crates/pg-deploy-plan/src/service_env.rs; test not run)
+FAIL: rust test: fake_rails_vhost_proxies_ready_and_health (test marker missing in backend-rs/crates/pg-deploy-plan/src/nginx.rs; test not run)
+FAIL: rust test: submit_timeout_records_unknown_when_a_poll_moves_attempt_to_verifying (test marker missing in backend-rs/crates/pg-flow-engine/src/engine.rs; test not run)
+FAIL: rust test: verifying_can_become_unknown_on_ambiguous_submit (test marker missing in backend-rs/crates/pg-domain-flow/src/transition.rs; test not run)
+FAIL: rust test: otp_fields_are_not_required_on_initiate (test marker missing in backend-rs/bins/core-rs/src/routes/checkout/initiate_writes.rs; test not run)
+FAIL: rust test: case_ref_search_filters_by_uuid_suffix (test marker missing in backend-rs/bins/core-rs/src/routes/admin_aml/list.rs; test not run)
+FAIL: rust test: return_format_json_returns_the_core_payload_without_redirect (test marker missing in backend-rs/bins/checkout-edge/tests/certificate_and_return.rs; test not run)
+FAIL: rust test: AML DB tests not run (markers missing)
+FAIL: live https://127.0.0.1:8447/ready returned HTTP 200 content-type='text/html' jsonReady=
+PASS: live checkout return ?format=json answers JSON 404 without redirect
+FAIL: live checkout return ?format=json success path returned HTTP 302 content-type='text/plain; charset=utf-8' location=1 status=
+GATE FAILED (32 failed, 1 passed)
+```
+
+### `gate-06-r8-parity.sh` — exit 1
+
+Command: `bash design/uat-redesign/build/gates/gate-06-r8-parity.sh`
+
+```text
+== Gate 06: R8 migration-parity removal boundary ==
+FAIL: path still present: backend-rs/PARITY.md
+FAIL: path still present: backend-rs/DEVIATIONS.md
+FAIL: path still present: backend-rs/IMPLEMENTATION_TRACKER.md
+FAIL: path still present: backend-rs/tests/parity
+FAIL: path still present: backend-rs/tests/parity-fixtures
+FAIL: path still present: backend-rs/crates/pg-deploy-plan/tests/planner_parity.rs
+FAIL: path still present: backend-rs/crates/pg-guard/tests/resolver_parity.rs
+FAIL: path still present: backend-rs/crates/pg-report-engine/tests/spec_hash_parity.rs
+FAIL: path still present: backend-rs/crates/pg-spec-importer/tests/schema_parity.rs
+FAIL: path still present: backend-rs/crates/pg-spec-importer/tests/transcript_parity.rs
+FAIL: path still present: backend-rs/bins/core-rs/tests/inventory_parity.rs
+FAIL: path still present: backend-rs/bins/pgctl/src/cutover.rs
+FAIL: path still present: backend-rs/bins/pgctl/src/commands_cutover.rs
+FAIL: path still present: backend-rs/bins/pgctl/src/cutover
+FAIL: path still present: backend-rs/crates/pg-upstream/src/shadow.rs
+FAIL: path still present: scripts/dev-cutover-to-rust.sh
+FAIL: path still present: docs/runbooks/dev-cutover-to-rust.md
+FAIL: path still present: design/14-rust-port
+FAIL: path still present: uat-studio/catalog/types.ts
+FAIL: path still present: uat-studio/catalog/coverage.ts
+FAIL: path still present: uat-studio/catalog/index.ts
+FAIL: path still present: uat-studio/catalog/acts-01-04.ts
+FAIL: path still present: uat-studio/catalog/acts-05-06.ts
+FAIL: path still present: uat-studio/catalog/act-07-integration.ts
+FAIL: path still present: uat-studio/catalog/acts-08-11.ts
+FAIL: path still present: uat-studio/catalog/acts-12-15.ts
+FAIL: path still present: uat-studio/catalog/act-16-evolution.ts
+FAIL: path still present: uat-studio/catalog/acts-17-18.ts
+FAIL: path still present: uat-studio/server/db.ts
+FAIL: path still present: uat-studio/server/dataControl.ts
+FAIL: path still present: uat-studio/server/parityRunner.ts
+FAIL: path still present: uat-studio/server/stackProbe.ts
+FAIL: path still present: uat-studio/test/catalog.test.ts
+FAIL: path still present: uat-studio/test/server.test.ts
+FAIL: path still present: uat-studio/web/src/views/DashboardView.ts
+FAIL: path still present: uat-studio/web/src/views/StoryView.ts
+FAIL: path still present: uat-studio/web/src/views/DataLabView.ts
+FAIL: path still present: uat-studio/web/src/views/CoverageView.ts
+FAIL: path still present: uat-studio/web/src/views/ExportView.ts
+FAIL: missing file: backend-rs/bins/core-rs/tests/route_contract.rs
+FAIL: missing file: backend-rs/crates/pg-deploy-plan/tests/planner_expected_plan.rs
+FAIL: missing file: backend-rs/crates/pg-deploy-plan/tests/fixtures/expected_plan/example.env
+FAIL: missing file: backend-rs/crates/pg-deploy-plan/tests/fixtures/expected_plan/example.plan.json
+FAIL: missing file: backend-rs/crates/pg-guard/tests/resolver_contract.rs
+FAIL: missing file: backend-rs/crates/pg-report-engine/tests/spec_hash_contract.rs
+FAIL: missing file: backend-rs/crates/pg-spec-importer/tests/schema_issue_contract.rs
+FAIL: missing file: backend-rs/crates/pg-spec-importer/tests/transcript_golden.rs
+FAIL: missing file: backend-rs/crates/pg-workers/tests/outbox_read_model_pg.rs
+FAIL: missing file: uat-studio/catalog/l5/index.ts
+FAIL: missing file: uat-studio/server/http.ts
+FAIL: missing file: uat-studio/server/session.ts
+FAIL: missing file: uat-studio/server/store.ts
+FAIL: missing file: uat-studio/server/redact.ts
+FAIL: missing file: uat-studio/server/credentials.ts
+FAIL: missing file: uat-studio/server/datalab/actions.ts
+FAIL: missing file: uat-studio/server/verifiers/registry.ts
+FAIL: UAT active source has no parity/old strings (12 match(es) shown below)
+uat-studio/server/parityRunner.ts:5:  RUST_DEVIATIONS,
+uat-studio/server/parityRunner.ts:15:  RustParityStatus,
+uat-studio/server/parityRunner.ts:132:  | "EXPECTED_RUST_501"
+uat-studio/server/parityRunner.ts:144:  expectedRustParity: RustParityStatus;
+uat-studio/server/parityRunner.ts:145:  rustParityNote: string;
+uat-studio/server/parityRunner.ts:207:    case "RUST_501_EXPECTED":
+uat-studio/server/parityRunner.ts:250:    else if (v === "RUST_501_EXPECTED") rust501Expected += 1;
+uat-studio/server/parityRunner.ts:402:    rustDeviations: buildCoverageGroup(RUST_DEVIATIONS, verdictByStep),
+uat-studio/server/parityRunner.ts:444:    verdictB === "RUST_501_EXPECTED" ||
+uat-studio/server/parityRunner.ts:445:    verdictA === "RUST_501_EXPECTED" ||
+uat-studio/server/parityRunner.ts:446:    (step.rustParity.status === "RUST_501_DEFERRED" &&
+uat-studio/server/parityRunner.ts:450:    return "EXPECTED_RUST_501";
+FAIL: backend source/blueprints have no removed parity/cutover artifacts (12 match(es) shown below)
+backend-rs/README.md:3:Rust/ntex port of the payment-gateway backend. The plan is `design/14-rust-port/porting_to_ntex_rust.md`.
+backend-rs/README.md:13:workers are registered. See `IMPLEMENTATION_TRACKER.md`, `PARITY.md` and `DEVIATIONS.md`.
+backend-rs/README.md:16:`scripts/dev-cutover-to-rust.sh` is kept as an inspect-only helper; use
+backend-rs/README.md:17:`docs/runbooks/dev-cutover-to-rust.md` and `pgctl local up|down` for the development stack.
+backend-rs/README.md:104:content now that the TypeScript generator is gone. The Rust consumers are listed in `PARITY.md`
+backend-rs/README.md:327:- Adding a dependency requires a `DEVIATIONS.md` entry.
+backend-rs/tools/live/run.ts:910:        " hash above is part of the evidence), then regenerate `PARITY.md`.",
+backend-rs/IMPLEMENTATION_TRACKER.md:10:> Plan: `design/14-rust-port/porting_to_ntex_rust.md` and chapters 1-9.
+backend-rs/IMPLEMENTATION_TRACKER.md:16:1. Read this file, then `backend-rs/DEVIATIONS.md` and the design chapter for the task you pick.
+backend-rs/IMPLEMENTATION_TRACKER.md:24:5. Keep `DEVIATIONS.md` current for every intentional difference from the TS specification.
+backend-rs/IMPLEMENTATION_TRACKER.md:34:- Only the pinned workspace dependencies. Add a `DEVIATIONS.md` entry for anything else.
+backend-rs/IMPLEMENTATION_TRACKER.md:138:   cached once per process) and `bins/core-rs/tests/inventory_parity.rs` (every mounted route must
+FAIL: backend live-runner tools have no parity-ledger vocabulary (12 match(es) shown below)
+backend-rs/tools/live/collection.ts:14: * - `covers` uses the exact `backend-rs/tools/parity/status.json` keys the request proves (core
+backend-rs/tools/live/README.md:79:  `tools/parity/live-contract.test.ts` pins both orderings.
+backend-rs/tools/live/lib/scratch-db.ts:68:  if (raw.length === 0) throw new Error("PARITY_DATABASE_URL_INVALID: the URL has no database name");
+backend-rs/tools/live/lib/scratch-db.ts:77:      `PARITY_DATABASE_URL_INVALID: expected postgresql://, got ${parsed.protocol}`,
+backend-rs/tools/live/lib/scratch-db.ts:105:    throw new Error(`PARITY_DATABASE_NAME_INVALID: generated name ${a}/${b}`);
+backend-rs/tools/live/lib/scratch-db.ts:113:    throw new Error(`PARITY_DATABASE_NAME_INVALID: ${name}`);
+backend-rs/tools/live/lib/scratch-db.ts:191:      `PARITY_DATABASE_CREATE_FAILED: ${(error as Error).message} (admin ${redactUrl(adminUrl)})`,
+backend-rs/tools/live/lib/binaries.ts:26:  const configured = process.env.PARITY_RS_CORE_BIN;
+backend-rs/tools/live/lib/binaries.ts:47:  const configured = process.env.PARITY_FAKE_RAILS_BIN;
+backend-rs/tools/live/lib/http-client.ts:60:      `PARITY_READ_ONLY_VIOLATION: ${upper} is not allowed in a read replay; ` +
+backend-rs/tools/live/lib/http-client.ts:61:        "use tools/parity/write-replay.ts for mutations",
+backend-rs/tools/live/lib/http-client.ts:70:    throw new Error(`PARITY_TLS_${label.toUpperCase()}_UNREADABLE: ${file}: ${(error as Error).message}`);
+FAIL: generated blueprint still contains removed parity wording: backend-rs/bins/core-rs/blueprint.md (update project-design/parts and regenerate)
+FAIL: generated blueprint still contains removed parity wording: backend-rs/bins/admin-edge/blueprint.md (update project-design/parts and regenerate)
+FAIL: generated blueprint still contains removed parity wording: backend-rs/bins/merchant-edge/blueprint.md (update project-design/parts and regenerate)
+FAIL: generated blueprint still contains removed parity wording: backend-rs/bins/checkout-edge/blueprint.md (update project-design/parts and regenerate)
+PASS: generated blueprint clean: backend-rs/bins/fake-rails-rs/blueprint.md
+FAIL: generated blueprint still contains removed parity wording: backend-rs/bins/pgctl/blueprint.md (update project-design/parts and regenerate)
+FAIL: generated blueprint still contains removed parity wording: backend-rs/bins/backup-daemon-rs/blueprint.md (update project-design/parts and regenerate)
+FAIL: docs have no removed parity/cutover artifacts (12 match(es) shown below)
+docs/developer/rust-release.md:5:(D1-T01) described in `backend-rs/README.md` and `design/14-rust-port/07_deploy_engine_v2.md` §10.
+docs/developer/rust-release.md:70:`design/14-rust-port/07_deploy_engine_v2.md` §10. The archive's embedded `sbom.json` is the
+docs/developer/rust-release.md:190:  are present; see `backend-rs/IMPLEMENTATION_TRACKER.md`.
+docs/runbooks/dev-cutover-to-rust.md:10:See `design/14-rust-port/10_retiring_typescript_backend.md` for the retirement record and
+docs/runbooks/dev-cutover-to-rust.md:13:`scripts/dev-cutover-to-rust.sh` is kept under its historical name but is **inspect-only**: it
+docs/runbooks/dev-cutover-to-rust.md:29:./scripts/dev-cutover-to-rust.sh preflight      # binaries, config, PKI, database reachability
+docs/runbooks/dev-cutover-to-rust.md:30:./scripts/dev-cutover-to-rust.sh status         # loopback listeners (read-only)
+docs/runbooks/dev-cutover-to-rust.md:31:./scripts/dev-cutover-to-rust.sh certs          # PKI presence and the inventory command
+docs/runbooks/dev-cutover-to-rust.md:32:./scripts/dev-cutover-to-rust.sh verify         # pgctl local smoke against a running stack
+docs/runbooks/dev-cutover-to-rust.md:40:./scripts/dev-cutover-to-rust.sh start
+docs/runbooks/dev-cutover-to-rust.md:54:`./scripts/dev-cutover-to-rust.sh verify` runs `pgctl local smoke`, which probes every loopback
+docs/runbooks/dev-cutover-to-rust.md:61:./scripts/dev-cutover-to-rust.sh stop
+FAIL: project-design parts have no removed parity/cutover artifacts (12 match(es) shown below)
+project-design/parts/01-core-back/11-tests-and-benchmarks.md:327:- `backend-rs/BENCHMARKS.md`, `PARITY.md`, `DEVIATIONS.md`
+project-design/parts/01-core-back/01-api-surface.md:40:  - backend-rs/bins/core-rs/tests/inventory_parity.rs
+project-design/parts/01-core-back/01-api-surface.md:352:- `bins/core-rs/tests/inventory_parity.rs` — every core/edge inventory route is mounted and the counts agree.
+project-design/parts/01-core-back/02-engine.md:40:  - backend-rs/crates/pg-guard/tests/resolver_parity.rs
+project-design/parts/01-core-back/02-engine.md:419:- `crates/pg-guard/tests/resolver_parity.rs` — visible-route/resolver policy parity against PostgreSQL.
+project-design/parts/01-core-back/02-engine.md:429:Verified 2026-12-17 campaign closure: `pg-flow-engine` lib/tests and `pg-guard` (114 lib + resolver_parity), `egress_policy`, `gateway_contract` and core checkout 127 lib tests pass; integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored). Historical baseline 2026-12-02: 5,301 passed / 3 skipped / 0 failed.
+project-design/parts/01-core-back/04-governance-compliance.md:49:  - backend-rs/crates/pg-guard/tests/resolver_parity.rs
+project-design/parts/01-core-back/04-governance-compliance.md:351:- `crates/pg-guard/tests/resolver_parity.rs` — route-resolver parity with core checkout.
+project-design/parts/08-testing/02-fixtures-and-live-stack.md:24:  - design/14-rust-port/08_verification_benchmarks_and_cutover.md
+project-design/parts/08-testing/02-fixtures-and-live-stack.md:303:- `design/14-rust-port/08_verification_benchmarks_and_cutover.md`.
+project-design/parts/08-testing/03-benchmarks.md:20:  - design/14-rust-port/08_verification_benchmarks_and_cutover.md
+project-design/parts/08-testing/03-benchmarks.md:63:`design/14-rust-port/08_verification_benchmarks_and_cutover.md` adds the Rust acceptance targets:
+PASS: route policy provenance tsOrigin retained
+PASS: ImplKind compatibility enum retained
+PASS: ledger shard parity status retained
+PASS: backup manifest parity check retained
+FAIL: pg-upstream lib.rs still declares shadow module
+FAIL: pgctl cli.rs still exposes Cutover
+PASS: frozen golden-vector MANIFEST.sha256 intact (55 files)
+PASS: project-design build --check (all generated artifacts and 7 blueprints current)
+FAIL: project-design check.ts failed
+design source not mapped: design/uat-redesign/round-3/truth/_system-map.md
+design source not mapped: design/uat-redesign/round-3/truth/_testenv.md
+design source not mapped: design/uat-redesign/round-3/truth/areas-draft.md
+design source not mapped: design/uat-redesign/round-3/truth/areas.md
+design source not mapped: design/uat-redesign/round-3/truth/audit.md
+design source not mapped: design/uat-redesign/round-3/truth/case-a.md
+design source not mapped: design/uat-redesign/round-3/truth/case-b.md
+design source not mapped: design/uat-redesign/round-3/truth/coverage-matrix.md
+design source not mapped: design/uat-redesign/round-3/truth/questions.md
+design source not mapped: design/uat-redesign/round-3/truth/teach-back.md
+design source not mapped: design/uat-redesign/round-3/truth/terms.md
+project-design check failed
+GATE FAILED (70 failed, 7 passed)
+```
+
+### `gate-07-uat-build-tests.sh` — exit 1
+
+Command: `bash design/uat-redesign/build/gates/gate-07-uat-build-tests.sh`
+
+```text
+== Gate 07: UAT build, typecheck and tests ==
+FAIL: missing file: uat-studio/catalog/l5/index.ts
+FAIL: missing file: uat-studio/catalog/l5/types.ts
+FAIL: missing file: uat-studio/catalog/l5/terms.ts
+FAIL: missing file: uat-studio/catalog/l5/chrome.ts
+FAIL: missing file: uat-studio/catalog/l5/home.ts
+FAIL: missing file: uat-studio/catalog/l5/caseA.ts
+FAIL: missing file: uat-studio/catalog/l5/caseB.ts
+FAIL: missing file: uat-studio/catalog/l5/areas.ts
+FAIL: missing file: uat-studio/catalog/l5/a13.ts
+FAIL: missing file: uat-studio/catalog/l5/datalab.ts
+FAIL: missing file: uat-studio/catalog/l5/states.ts
+FAIL: missing file: uat-studio/catalog/l5/help.ts
+FAIL: missing file: uat-studio/catalog/l5/notes.ts
+FAIL: missing file: uat-studio/catalog/l5/gloss.ts
+FAIL: missing file: uat-studio/catalog/l5/recipes.ts
+FAIL: missing file: uat-studio/catalog/l5/verifiers.ts
+FAIL: missing file: uat-studio/server/http.ts
+FAIL: missing file: uat-studio/server/session.ts
+FAIL: missing file: uat-studio/server/store.ts
+FAIL: missing file: uat-studio/server/redact.ts
+FAIL: missing file: uat-studio/server/credentials.ts
+FAIL: missing file: uat-studio/server/product-client.ts
+FAIL: missing file: uat-studio/server/datalab/catalog.ts
+FAIL: missing file: uat-studio/server/datalab/preflight.ts
+FAIL: missing file: uat-studio/server/datalab/actions.ts
+FAIL: missing file: uat-studio/server/routes/datalab.ts
+FAIL: missing file: uat-studio/server/routes/verify.ts
+FAIL: missing file: uat-studio/server/verifiers/registry.ts
+FAIL: missing file: uat-studio/server/verifiers/case-a.ts
+FAIL: missing file: uat-studio/server/verifiers/case-b.ts
+FAIL: missing file: uat-studio/server/verifiers/a13.ts
+FAIL: missing file: uat-studio/server/verifiers/areas.ts
+FAIL: missing file: uat-studio/server/verifiers/datalab.ts
+PASS: file exists: uat-studio/web/index.html
+PASS: file exists: uat-studio/web/src/main.ts
+FAIL: missing file: uat-studio/web/src/router.ts
+PASS: file exists: uat-studio/web/src/i18n.ts
+FAIL: missing file: uat-studio/web/src/views/shell.ts
+FAIL: missing file: uat-studio/web/src/views/home.ts
+FAIL: missing file: uat-studio/web/src/views/caseA.ts
+FAIL: missing file: uat-studio/web/src/views/caseB.ts
+FAIL: missing file: uat-studio/web/src/views/area.ts
+FAIL: missing file: uat-studio/web/src/views/dataLab.ts
+FAIL: missing file: uat-studio/web/src/views/states.ts
+FAIL: missing file: uat-studio/web/src/views/help.ts
+FAIL: missing file: uat-studio/web/src/views/reset.ts
+FAIL: missing file: uat-studio/web/src/views/notes.ts
+FAIL: missing file: uat-studio/test/l5-server.test.ts
+FAIL: missing file: uat-studio/test/l5-datalab.test.ts
+FAIL: missing file: uat-studio/test/l5-verifiers.test.ts
+FAIL: missing file: uat-studio/test/l5-catalog.test.ts
+FAIL: missing file: uat-studio/test/l5-i18n.test.ts
+FAIL: missing file: uat-studio/test/l5-no-parity.test.ts
+FAIL: uat-studio/package.json version/description wrong (version=1.0.0)
+PASS: uat-studio adds no runtime dependencies
+PASS: packages/ui has no working-tree changes
+FAIL: new L5 UAT cannot be built: catalog/l5/index.ts missing
+GATE FAILED (52 failed, 5 passed)
+```
+
+### `gate-08-content-conformance.sh` — exit 1
+
+Command: `bash design/uat-redesign/build/gates/gate-08-content-conformance.sh`
+
+```text
+== Gate 08: content conformance ==
+PASS: file exists: design/uat-redesign/build/plan.md
+PASS: file exists: design/uat-redesign/build/data/terms.md
+PASS: file exists: design/uat-redesign/build/data/areas.md
+PASS: file exists: design/uat-redesign/build/data/recipes.md
+PASS: file exists: design/uat-redesign/build/data/steps.md
+PASS: file exists: design/uat-redesign/build/data/verifiers.md
+PASS: file exists: design/uat-redesign/build/data/expected-states.md
+PASS: file exists: design/uat-redesign/build/coverage-matrix.md
+PASS: coverage matrix has all 64 rows (C-01..C-64), no blank cells, valid gate references, no ?/ghost claims
+PASS: authored plan/screens/data/work-packages contain no placeholder wording
+PASS: terms doc short meanings all 5-12 words
+FAIL: cannot run catalog content checks: uat-studio/catalog/l5/index.ts missing
+GATE FAILED (1 failed, 11 passed)
+```
+
+### `gate-09-browser.sh` — exit 1
+
+Command: `bash design/uat-redesign/build/gates/gate-09-browser.sh`
+
+```text
+== Gate 09: browser verification ==
+FAIL: new L5 catalog missing; browser check cannot pass (old UAT does not have The Part Wall)
+FAIL: Home exact title, H1, lead and first-screen CTA/legend — title='UAT Studio — Payment Gateway Monolith'
+FAIL: Home shows all nav/footer chrome labels, 6 promises, 18 area links and wall visuals — missing chrome label 'THE PART WALL'
+FAIL: Home terms render outside links and open a panel, Escape closes and restores focus — no [data-term] chips rendered
+FAIL: Jump to a screen menu opens and navigates — missing [data-jump-menu]
+FAIL: Every route renders exact H1, no overflow, no mutation controls outside Data Lab — / title=UAT Studio — Payment Gateway Monolith | /case-a title=UAT Studio — Payment Gateway Monolith | /case-a/1 title=UAT Studio — Payment Gateway Monolith | /case-a/2 title=UAT Studio — Payment Gateway Monolith | /case-a/3 title=UAT Studio — Payment Gateway Monolith
+FAIL: Case A prediction Show answer reveals exact answer; switch shows Data Lab action — missing prediction block
+FAIL: Case B prediction and B1 Governance → AML Cases and reviewer_notes — missing Case B prediction block
+FAIL: Case A Action 3 Check now calls the server and renders a real result status — wall caption missing
+FAIL: /areas/A13 shows six actions, corrected labels, prediction and no orphan-sweep claim — A13 H1 missing
+FAIL: /states, /notes and /help render authored content — missing states text 'Passed. The server read the real state a'
+FAIL: /data-lab lists exactly three actions; prepare page preflight passes live and phrase gate enables Run — Data Lab banner missing
+FAIL: Data Lab failed preflight shows failure and keeps Run disabled even with exact phrase (mocked negative) — click: Timeout 6000ms exceeded.
+Call log:
+[2m  - waiting for getByRole('button', { name: /^Preflight$/ }).first()[22m
+
+FAIL: /reset clears visit marks only, updates progress line and shows success line — Reset my progress button missing
+FAIL: Back to top appears after scroll, scrolls up and focuses H1 — Back to top control not visible after scroll
+FAIL: Unknown route renders authored Not found and Back to Home link — unknown route title='UAT Studio — Payment Gateway Monolith'
+FAIL: Arabic chrome switches html to rtl, Arabic labels, English body LTR, reset line, then back — language button missing [data-uat-locale-toggle]
+FAIL: Mobile 390 Home: H1+CTA first screen, topbar <=96, no overflow, All areas control — title='UAT Studio — Payment Gateway Monolith'
+FAIL: Mobile 390 direct routes have no horizontal overflow and keep six facts — /notes-390 horizontal overflow scrollWidth=564 innerWidth=390
+FAIL: no browser console/page errors — desktop: console.error: Refused to apply style from 'http://127.0.0.1:5299/case-a/app.css' because its MIME type ('text/plain') is not a supported stylesheet MIME t | desktop: console.error: Refused to apply style from 'http://127.0.0.1:5299/case-a/app.css' because its MIME type
+BROWSER CHECK FAILED (19 failures)
+FAIL: Chromium checks failed (exit 1)
+GATE FAILED (2 failed, 0 passed)
+```
+
+### `gate-10-doit-evidence.sh` — exit 1
+
+Command: `bash design/uat-redesign/build/gates/gate-10-doit-evidence.sh`
+
+```text
+== Gate 10: Phase 5 fresh-reader evidence ==
+FAIL: Phase 5 evidence directory missing: design/uat-redesign/phase5-evidence (created only by real fresh-reader sessions in Phase 5)
+GATE FAILED (1 failed, 0 passed)
+```
+
+### `gate-11-verifier-contract.sh` — exit 1
+
+Command: `bash design/uat-redesign/build/gates/gate-11-verifier-contract.sh`
+
+```text
+== Gate 11: verifier engine contract (read-only) ==
+FAIL: missing file: uat-studio/server/verifiers/types.ts
+FAIL: missing file: uat-studio/server/verifiers/registry.ts
+FAIL: missing file: uat-studio/server/verifiers/case-a.ts
+FAIL: missing file: uat-studio/server/verifiers/case-b.ts
+FAIL: missing file: uat-studio/server/verifiers/a13.ts
+FAIL: missing file: uat-studio/server/verifiers/areas.ts
+FAIL: missing file: uat-studio/server/verifiers/datalab.ts
+FAIL: missing file: uat-studio/server/routes/verify.ts
+FAIL: missing file: uat-studio/server/product-client.ts
+FAIL: missing file: uat-studio/test/l5-verifiers.test.ts
+FAIL: missing pattern in uat-studio/server/product-client.ts: readOnly
+FAIL: missing pattern in uat-studio/server/product-client.ts: READ_ONLY_VIOLATION
+FAIL: missing pattern in uat-studio/server/routes/verify.ts: readOnly
+FAIL: verifiers directory missing
+FAIL: missing pattern in uat-studio/test/l5-verifiers.test.ts: VERIFIER_NOT_FOUND
+FAIL: missing pattern in uat-studio/test/l5-verifiers.test.ts: INVALID_PARAMS
+FAIL: missing pattern in uat-studio/test/l5-verifiers.test.ts: NOT_VERIFIED
+FAIL: missing pattern in uat-studio/test/l5-verifiers.test.ts: VERIFYING
+FAIL: missing pattern in uat-studio/test/l5-verifiers.test.ts: READ_ONLY_VIOLATION
+FAIL: missing pattern in uat-studio/test/l5-verifiers.test.ts: 40
+GATE FAILED (20 failed, 0 passed)
+```
+
+### `gate-12-r8-replacements.sh` — exit 1
+
+Command: `bash design/uat-redesign/build/gates/gate-12-r8-replacements.sh`
+
+```text
+== Gate 12: R8 replacement tests ==
+PASS: replacement file exists: backend-rs/bins/core-rs/src/routes/admin_report_engine/writes.rs
+PASS: replacement file exists: backend-rs/bins/core-rs/src/routes/merchant/report_writes.rs
+FAIL: missing replacement file: backend-rs/crates/pg-workers/tests/outbox_read_model_pg.rs
+FAIL: missing replacement file: backend-rs/bins/core-rs/tests/route_contract.rs
+FAIL: missing replacement file: backend-rs/crates/pg-deploy-plan/tests/planner_expected_plan.rs
+FAIL: missing replacement file: backend-rs/crates/pg-deploy-plan/tests/fixtures/expected_plan/example.env
+FAIL: missing replacement file: backend-rs/crates/pg-deploy-plan/tests/fixtures/expected_plan/example.plan.json
+FAIL: missing replacement file: backend-rs/crates/pg-guard/tests/resolver_contract.rs
+FAIL: missing replacement file: backend-rs/crates/pg-report-engine/tests/spec_hash_contract.rs
+FAIL: missing replacement file: backend-rs/crates/pg-spec-importer/tests/schema_issue_contract.rs
+FAIL: missing replacement file: backend-rs/crates/pg-spec-importer/tests/transcript_golden.rs
+GATE FAILED (9 failed, 2 passed)
+```
+
+<!-- GATE_LOGS_END -->
+
+**Final Phase 3 verification (2026-12-23):** all 12 gates re-run with final gate scripts
+(`gate-final-*.log` captured under `/tmp/opencode`); results above match the summary table in
+`REVIEW.md`. `bash -n` passes for every gate shell script, the gate-10 embedded Python compiles,
+gate-08 TypeScript parses, and `git diff --check` passes. `git status --short` shows only the
+untracked `design/uat-redesign/` tree; all edits for this pass are under
+`design/uat-redesign/build/`. Attack report 2 findings are mapped in
+`attack-report-2-fixes.md` (20 findings: BL-01..05, M-01..09, m-01..06). Attack report 3 findings
+are mapped in `attack-report-3-fixes.md` (13 findings: BL-01..02, MJ-01..06, m-01..05).
+
+### Attack-report-3 gate rerun (2026-12-23)
+
+Re-ran every gate after the round-3 fixes (logs in `/tmp/opencode/attack3-gates/gate-*.log`):
+`gate-01` exit 1 (34 failed/3 passed), `gate-02` exit 1 (16/0), `gate-03` exit 1 (2/0),
+`gate-04` exit 1 (1/0), `gate-05` exit 1 (32/1), `gate-06` exit 1 (70/7), `gate-07` exit 1
+(52/5), `gate-08` exit 1 (1 failed/11 passed — only missing `uat-studio/catalog/l5/index.ts`;
+coverage matrix, placeholder, terms and authored-data checks pass after the corrected A01 proof,
+`a13-limits` schema strings and `?`-free coverage cells), `gate-09` exit 1 (wrapper 2 failed/0
+passed; Chromium 20 failures on the old UAT including the new Checkout `/pay/status` check
+reporting `status page did not request the return endpoint with ?format=json`), `gate-10` exit 1
+(1 failed/0 passed; Phase 5 evidence absent), `gate-11` exit 1 (26 failed/0 passed; verifier/
+ProductClient/test files missing plus new static contract output), `gate-12` exit 1 (9 failed/2
+passed; missing replacement files including new outbox test). `gate-06` was rerun after its
+message label changed to 11 blueprints: same 70 failed/7 passed, with `project-design build
+--check (all generated artifacts and 11 blueprints current)` passing. All exits are the expected
+unmodified-tree failures; `bash -n` on all gate scripts, gate-10 embedded Python compile, and
+`bun build` parse of gate-08/gate-09 TS helpers pass; `git diff --check` passes. Reprovisioning
+of scratch PG/Redis was not needed because marker-gated DB commands did not run on missing files
+(this was separately exercised in the attack-2 pass).
+
+### Attack-report-4 gate rerun (2026-12-23)
+
+Re-ran every gate after the round-4 fixes (final logs in `/tmp/opencode/attack4-gate-final-*.log`):
+`gate-01` exit 1 (35 failed/3 passed; new `index.ts` `/api/runs` absence check failed on old
+index), `gate-02` exit 1 (16/0), `gate-03` exit 1 (3/0; new `service_uat.rs` `/api/runs`/
+`track_body` check failed on the current stale file), `gate-04` exit 1 (1/0), `gate-05` exit 1
+(32/1), `gate-06` exit 1 (70 failed/11 passed; all 11 generated blueprints including the four
+frontend portals checked non-vacuously), `gate-07` exit 1 (52/5), `gate-08` exit 1 (1 failed/11
+passed; `catalog/l5/index.ts` missing; TS helper parsed with `bun build` and its new exact-copy/
+requiredParams/per-action-obstacle parsers validated separately), `gate-09` exit 1 (wrapper 2
+failed/0 passed; Chromium 20 failures on old UAT; TS helper parses with the hardened best-effort
+interactive DOM scan), `gate-10` exit 1 (1/0; Phase 5), `gate-11` exit 1 (28 failed/0 passed;
+new required `routes/datalab.ts`/`credentials.ts` files and expanded static contract; Python
+block compiles and ran), `gate-12` exit 1 (9/2; missing replacement files). `bash -n` passes for
+every gate shell script, all embedded Python blocks compile, and both TS helpers parse with
+`bun build`. All exits are expected unmodified-tree failures; `git diff --check` passes.
+Attack report 4 findings are mapped in `attack-report-4-fixes.md` (14 findings: 1 blocker,
+8 majors, 5 material minors).
+
+### Attack-report-5 gate rerun (2026-12-23)
+
+Re-ran every gate after the round-5 fixes (logs in `/tmp/opencode/attack5-gates/gate-*.log`):
+`gate-01` exit 1 (38 failed/4 passed; new `resolveDbPath`/`UAT_DB_PATH`/default-path greps fail on
+old `index.ts` and old live health lacks the v2 contract, while old live `dbPath` happens to
+match the deployed path), `gate-02` exit 1 (16/0), `gate-03` exit 1 (3/0; old `service_uat.rs`
+still contains banned tracks code and old live UAT 404s), `gate-04` exit 1 (1/0), `gate-05` exit
+1 (40 failed/1 passed; new shared local base tests/stale helper checks fail, live return JSON
+success returns 302, and new live 302 Location assertion observed old
+`http://localhost:5103/pay/status?...`; 404 JSON path still passes), `gate-06` exit 1 (70/11),
+`gate-07` exit 1 (52/5), `gate-08` exit 1 (1 failed/11 passed; `catalog/l5/index.ts` missing;
+coverage/placeholder/terms pass with the new wording/coverage text; new home/area/steps/title
+checks are in the TS helper and were syntax-checked), `gate-09` exit 1 (wrapper 2 failed/0
+passed; Chromium 20 failures on old UAT; the TS helper's new `[data-verify-card]`/labelled-input/
+`By hand`/`Use last lookup` checks parse with `bun build` and old UAT fails earlier on missing
+prediction/Data Lab), `gate-10` exit 1 (1/0; Phase 5), `gate-11` exit 1 (28/0),
+`gate-12` exit 1 (9/2). `bash -n` passes for every gate shell script, all embedded Python blocks
+compile, both TS helpers parse with `bun build`, and the WP-03 test snippet was checked against
+gate-03's grep (`SNIPPET_CLEAN`, current old file `CURRENT_FAILS_EXPECTED`). All exits are the
+expected unmodified-tree failures; attack-report-5 findings are mapped in
+`attack-report-5-fixes.md` (2 blockers, 4 majors, plus cross-file consistency fixes).
+
+## 4. Phase 4 evidence log (to be filled package by package)
+
+| Package | Status | Date | Commit / diff | Gate command(s) | Real result | Evidence path(s) |
+|---|---|---|---|---|---|---|
+| WP-01 | not started | — | — | — | — | — |
+| WP-02 | not started | — | — | — | — | — |
+| WP-03 | not started | — | — | — | — | — |
+| WP-04 | not started | — | — | — | — | — |
+| WP-05 | not started | — | — | — | — | — |
+| WP-06 | not started | — | — | — | — | — |
+| WP-07 | not started | — | — | — | — | — |
+| WP-08 | not started | — | — | — | — | — |
+| WP-17 | not started | — | — | — | — | — |
+| WP-09 | not started | — | — | — | — | — |
+| WP-10 | not started | — | — | — | — | — |
+| WP-11 | not started | — | — | — | — | — |
+| WP-12 | not started | — | — | — | — | — |
+| WP-13 | not started | — | — | — | — | — |
+| WP-14 | not started | — | — | — | — | — |
+| WP-15 | not started | — | — | — | — | — |
+| WP-16 | not started | — | — | — | — | — |
+
+## 5. Owner checkpoint after WP-09
+
+- Status: pending (not started).
+- Slice shown: Home, Case A by hand and Data Lab quick path, read-only verifier results, A13,
+  area A01, states/help/reset/notes, jump menu and progress line.
+- Owner verdict: pending.
+- Gate note: gate-07 expected red until WP-13; gate-08 expected red until WP-10; gate-09 expected
+  red until WP-12; slice uses build/typecheck/slice unit tests, gate-01/02/04 and the live demo.
+
+## 6. Final Phase 4 gate status (to fill in WP-16)
+
+| Gate | Initial run 2026-12-23 | Final run status | Real output location |
+|---|---|---|---|
+| gate-01 | FAILED (expected) | pending | section 3 / WP-16 entry |
+| gate-02 | FAILED (expected) | pending | section 3 / WP-16 entry |
+| gate-03 | FAILED (expected) | pending | section 3 / WP-16 entry |
+| gate-04 | FAILED (expected) | pending | section 3 / WP-16 entry |
+| gate-05 | FAILED (expected) | pending | section 3 / WP-16 entry |
+| gate-06 | FAILED (expected) | pending | section 3 / WP-16 entry |
+| gate-07 | FAILED (expected) | pending | section 3 / WP-16 entry |
+| gate-08 | FAILED (expected) | pending | section 3 / WP-16 entry |
+| gate-09 | FAILED (expected) | pending | section 3 / WP-16 entry |
+| gate-10 | FAILED (Phase 5 gate) | must remain Phase 5 | section 3 |
+| gate-11 | FAILED (expected) | pending | section 3 / WP-16 entry |
+| gate-12 | FAILED (expected) | pending | section 3 / WP-16 entry |
