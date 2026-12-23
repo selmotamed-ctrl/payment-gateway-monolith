@@ -440,6 +440,10 @@ async fn admin_command(command: cli::admin::AdminCommand) -> std::io::Result<()>
             cli::admin::print_start("admin dev-users");
             cli::admin::run_dev_users(&pool, &args, cli::admin::dev_password_from_env()).await
         }
+        cli::admin::AdminCommand::SeedUat(_) => {
+            cli::admin::print_start("admin seed-uat");
+            cli::admin::run_seed_uat(&pool, &config).await.map(|_| ())
+        }
     };
     pool.close().await;
     result.map_err(io_err)

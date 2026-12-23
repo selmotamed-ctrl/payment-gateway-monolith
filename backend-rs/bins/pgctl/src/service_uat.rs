@@ -2,14 +2,20 @@
 //!
 //! `pgctl up` ships the UAT Studio bundle (server, catalog, built SPA) and the zero-dependency mail
 //! sink, installs hardened systemd units, publishes an Nginx vhost (ACME certificate, HTTP basic
-//! auth in front of UAT Studio and the `/mail/` inbox) and finally creates the configured UAT runs
-//! ("tracks") idempotently through the UAT Studio API on loopback.
+//! auth in front of UAT Studio and the `/mail/` inbox), and delivers the four UAT fixture
+//! credentials as root-owned `0400` `LoadCredential=` files. UAT v2 has no configured run/track
+//! bootstrap; a non-empty `[uat_studio].tracks` input is rejected by configuration validation.
 //!
 //! Secrets never reach argv: the basic-auth password is hashed remotely (`openssl passwd -6`) from
-//! stdin.
+//! stdin, and the fixture passwords are uploaded with `RemoteRunner::upload` and never logged.
+//!
+//! A deployed UAT instance needs no separate database/connection credential beyond the four
+//! fixture passwords: the server holds no database connection string and reads only the
+//! non-secret inline environment rendered into its unit.
 
 #![forbid(unsafe_code)]
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -89,9 +95,100 @@ pub fn package_bundle(repo: &Path, out: &Path) -> Result<PathBuf, String> {
     Ok(out.to_path_buf())
 }
 
+/// Four resolved UAT fixture-account passwords. `Debug` redacts every value.
+pub struct UatPasswords {
+    pub data_lab: String,
+    pub operator: String,
+    pub verifier: String,
+    pub case_b_owner: String,
+}
+
+impl fmt::Debug for UatPasswords {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("UatPasswords")
+            .field("data_lab", &"<redacted>")
+            .field("operator", &"<redacted>")
+            .field("verifier", &"<redacted>")
+            .field("case_b_owner", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Resolve the four UAT fixture passwords from the secret store.
+///
+/// Each key independently uses its trimmed non-empty explicit `uat_studio.*_password` reference
+/// when present; otherwise `admin_bootstrap.dev_password` (`DEV_PASSWORD`). An explicit reference
+/// that was supplied never falls back when absent from the store, and neither is a password
+/// invented. Error messages name only the key and/or reference, never a value.
+pub fn resolve_uat_passwords(
+    config: &PgctlConfig,
+    secrets: &crate::secrets::SecretMap,
+) -> Result<UatPasswords, String> {
+    if config.is_production() {
+        return Err("UAT_STUDIO_IN_PRODUCTION".to_owned());
+    }
+    let resolve = |path: &str, explicit_ref: Option<&str>| -> Result<String, String> {
+        let explicit = explicit_ref
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let reference = match explicit {
+            Some(reference) => pg_deploy_config::uat_password_reference(config, Some(reference))
+                .ok_or_else(|| format!("{path}: explicit reference is empty"))?,
+            None => pg_deploy_config::uat_password_reference(config, None)
+                .ok_or_else(|| pg_deploy_config::UAT_PASSWORD_INPUT_REQUIRED.to_owned())?,
+        };
+        crate::db_urls::SecretLookup::value(secrets, reference).ok_or_else(|| {
+            if explicit.is_some() {
+                format!("{path}: secret {reference} is not in the secret store")
+            } else {
+                format!(
+                    "admin_bootstrap.dev_password: secret {reference} is not in the secret store"
+                )
+            }
+        })
+    };
+    Ok(UatPasswords {
+        data_lab: resolve(
+            "uat_studio.data_lab_password",
+            config.uat_studio.data_lab_password.as_deref(),
+        )?,
+        operator: resolve(
+            "uat_studio.operator_password",
+            config.uat_studio.operator_password.as_deref(),
+        )?,
+        verifier: resolve(
+            "uat_studio.verifier_password",
+            config.uat_studio.verifier_password.as_deref(),
+        )?,
+        case_b_owner: resolve(
+            "uat_studio.case_b_owner_password",
+            config.uat_studio.case_b_owner_password.as_deref(),
+        )?,
+    })
+}
+
 /// `pg-uat-studio.service`.
 #[must_use]
 pub fn uat_unit(config: &PgctlConfig) -> String {
+    let port = config.uat_studio.port;
+    let env = config.deployment.environment.as_str();
+    let allowed_hosts = config.uat_studio.allowed_hosts.join(",");
+    let public_origin = config
+        .uat_studio
+        .public_origin
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| format!("Environment=UAT_PUBLIC_ORIGIN={value}\n"))
+        .unwrap_or_default();
+    let mut load_credentials = String::new();
+    for credential in pg_deploy_plan::credentials_for_config(config, "pg-uat-studio") {
+        load_credentials.push_str(&format!(
+            "LoadCredential={}:{}\n",
+            credential.id, credential.path
+        ));
+    }
     format!(
         "# managed by pgctl\n\
          [Unit]\n\
@@ -103,11 +200,27 @@ pub fn uat_unit(config: &PgctlConfig) -> String {
          User=pguat\n\
          Group=pguat\n\
          WorkingDirectory={UAT_ROOT}/current/uat-studio\n\
+         {load_credentials}\
          Environment=UAT_HOST=127.0.0.1\n\
          Environment=PORT={port}\n\
          Environment=UAT_PORT={port}\n\
          Environment=UAT_DB_PATH={UAT_STATE_DIR}/uat-studio.sqlite\n\
          Environment=NODE_ENV={env}\n\
+         Environment=UAT_ADMIN_API={admin_api}\n\
+         Environment=UAT_MERCHANT_API={merchant_api}\n\
+         Environment=UAT_CHECKOUT_API={checkout_api}\n\
+         Environment=UAT_PUBLIC_CHECKOUT_URL={public_checkout}\n\
+         Environment=UAT_ADMIN_PORTAL_URL={admin_portal}\n\
+         Environment=UAT_MERCHANT_PORTAL_URL={merchant_portal}\n\
+         Environment=UAT_CHECKOUT_PORTAL_URL={checkout_portal}\n\
+         Environment=UAT_FAKE_RAILS_PORTAL_URL={fake_rails_portal}\n\
+         Environment=UAT_LAB_MERCHANT_ID={lab_merchant_id}\n\
+         Environment=UAT_ALLOWED_HOSTS={allowed_hosts}\n\
+         {public_origin}\
+         Environment=UAT_DATA_LAB_EMAIL={data_lab_email}\n\
+         Environment=UAT_OPERATOR_EMAIL={operator_email}\n\
+         Environment=UAT_VERIFIER_EMAIL={verifier_email}\n\
+         Environment=UAT_CASE_B_OWNER_EMAIL={case_b_owner_email}\n\
          ExecStart=/usr/local/bin/bun run server/index.ts\n\
          Restart=on-failure\n\
          RestartSec=3\n\
@@ -121,8 +234,19 @@ pub fn uat_unit(config: &PgctlConfig) -> String {
          MemoryMax=512M\n\n\
          [Install]\n\
          WantedBy=multi-user.target\n",
-        port = config.uat_studio.port,
-        env = config.deployment.environment.as_str(),
+        admin_api = config.uat_studio.admin_api_url,
+        merchant_api = config.uat_studio.merchant_api_url,
+        checkout_api = config.uat_studio.checkout_api_url,
+        public_checkout = config.uat_studio.public_checkout_url,
+        admin_portal = config.uat_studio.admin_portal_url,
+        merchant_portal = config.uat_studio.merchant_portal_url,
+        checkout_portal = config.uat_studio.checkout_portal_url,
+        fake_rails_portal = config.uat_studio.fake_rails_portal_url,
+        lab_merchant_id = config.uat_studio.lab_merchant_id,
+        data_lab_email = config.uat_studio.data_lab_email,
+        operator_email = config.uat_studio.operator_email,
+        verifier_email = config.uat_studio.verifier_email,
+        case_b_owner_email = config.uat_studio.case_b_owner_email,
     )
 }
 
@@ -230,72 +354,6 @@ pub fn vhost(config: &PgctlConfig) -> Option<String> {
     ))
 }
 
-/// JSON body of one UAT run ("track") pointed at the deployed stack.
-#[must_use]
-pub fn track_body(config: &PgctlConfig, name: &str) -> String {
-    let edges = &config.services.edges;
-    let public = |host: Option<&str>| {
-        host.map(|value| format!("https://{value}"))
-            .unwrap_or_default()
-    };
-    let admin_front = public(
-        edges
-            .admin
-            .public_host
-            .as_deref()
-            .filter(|_| edges.admin.is_public())
-            .or(edges.admin.domain.as_deref()),
-    );
-    let fake_front = config
-        .hosts
-        .iter()
-        .find(|host| host.has_role(pg_deploy_config::Role::FakeRails))
-        .map(|host| {
-            let address = if host.public_ip.trim().is_empty() {
-                host.peer_address().to_owned()
-            } else {
-                host.public_ip.clone()
-            };
-            let scheme = if config.services.fake_rails.ssl {
-                "https"
-            } else {
-                "http"
-            };
-            format!(
-                "{scheme}://{address}:{}",
-                config.services.fake_rails.nginx_port
-            )
-        })
-        .unwrap_or_default();
-    let urls = serde_json::json!({
-        "adminFront": admin_front,
-        "merchantFront": public(edges.merchant.public_host.as_deref()),
-        "checkoutFront": public(edges.checkout.public_host.as_deref()),
-        "fakeRailsFront": fake_front,
-        "adminApi": format!("http://127.0.0.1:{}", edges.admin.port),
-        "merchantApi": format!("http://127.0.0.1:{}", edges.merchant.port),
-        "checkoutApi": format!("http://127.0.0.1:{}", edges.checkout.port),
-        "fakeRailsApi": format!("http://127.0.0.1:{}", config.services.fake_rails.port),
-        "coreLive": format!("https://127.0.0.1:{}", config.services.core.port),
-        "coreSandbox": format!("https://127.0.0.1:{}", config.services.core.sandbox_port),
-        "objectStorage": format!("https://127.0.0.1:{}", config.services.object_storage.port),
-        "backupDaemon": format!("https://127.0.0.1:{}", config.services.backup.port),
-        "maildev": domain(config).map(|d| format!("https://{d}/mail/")).unwrap_or_default(),
-        "postgresHost": "127.0.0.1",
-        "postgresPort": config.database.port,
-        "redisHost": "127.0.0.1",
-        "redisPort": config.redis.port,
-    });
-    serde_json::json!({
-        "name": name,
-        "testerName": name,
-        "stackProfile": "STAGING",
-        "notes": format!("Track for {name} on {}", config.deployment.name),
-        "urls": urls,
-    })
-    .to_string()
-}
-
 fn htpasswd_script(user: &str, file: &str) -> String {
     format!(
         "set -eu\n\
@@ -333,10 +391,27 @@ pub fn deploy(
     bundle: &Path,
     release_id: &str,
     basic_auth_password: Option<&str>,
+    passwords: &UatPasswords,
 ) -> Result<Vec<String>, String> {
     let mut log = Vec::new();
     let release_dir = format!("{UAT_ROOT}/releases/{release_id}");
     let remote_bundle = format!("{release_dir}.tar.zst");
+
+    // 0. The four UAT fixture credential files, root-owned 0400, before the unit references them.
+    for (file, value) in [
+        ("uat_data_lab_password", passwords.data_lab.as_str()),
+        ("uat_operator_password", passwords.operator.as_str()),
+        ("uat_verifier_password", passwords.verifier.as_str()),
+        ("uat_case_b_owner_password", passwords.case_b_owner.as_str()),
+    ] {
+        runner
+            .upload(
+                &format!("/etc/pg/credentials/pg-uat-studio/{file}"),
+                0o400,
+                value.as_bytes(),
+            )
+            .map_err(|error| format!("upload UAT credential {file}: {error}"))?;
+    }
 
     // 1. Bundle, service account, current link.
     checked(
@@ -489,7 +564,7 @@ pub fn deploy(
         ));
     }
 
-    // 5. Health, then tracks (idempotent by name).
+    // 5. Health (no run/track bootstrap: UAT v2 has no runs API).
     let port = config.uat_studio.port;
     checked(
         runner,
@@ -499,33 +574,6 @@ pub fn deploy(
         ),
         Duration::from_secs(60),
     )?;
-    for track in config
-        .uat_studio
-        .tracks
-        .iter()
-        .map(|t| t.trim())
-        .filter(|t| !t.is_empty())
-    {
-        let needle = serde_json::to_string(&serde_json::json!({ "name": track }))
-            .map_err(|error| error.to_string())?;
-        // `{"name":"x"}` → `"name":"x"` (the substring the list response contains).
-        let needle = needle
-            .trim_start_matches('{')
-            .trim_end_matches('}')
-            .to_owned();
-        let body = track_body(config, track);
-        let out = checked(
-            runner,
-            &format!("UAT track {track}"),
-            &format!(
-                "set -eu\nruns=$(curl -fsS --max-time 10 http://127.0.0.1:{port}/api/runs)\nif printf '%s' \"$runs\" | grep -qF -- {needle}; then echo exists; else printf '%s' {body} | curl -fsS --max-time 10 -X POST -H 'content-type: application/json' --data-binary @- http://127.0.0.1:{port}/api/runs >/dev/null && echo created; fi",
-                needle = shell_quote(&needle),
-                body = shell_quote(&body),
-            ),
-            Duration::from_secs(30),
-        )?;
-        log.push(format!("  uat track {track}: {}", out.trim()));
-    }
     Ok(log)
 }
 
@@ -574,26 +622,149 @@ mod tests {
     }
 
     #[test]
-    fn track_body_points_at_public_portals() {
-        let body: serde_json::Value =
-            serde_json::from_str(&track_body(&config(), "salem")).expect("json");
-        assert_eq!(body["name"], "salem");
-        assert_eq!(body["testerName"], "salem");
-        assert_eq!(body["stackProfile"], "STAGING");
-        assert_eq!(body["urls"]["merchantFront"], "https://m.example.ly");
-        assert_eq!(body["urls"]["fakeRailsFront"], "http://203.0.113.5:8444");
-        assert_eq!(body["urls"]["maildev"], "https://uat.example.ly/mail/");
-    }
-
-    #[test]
     fn units_are_hardened_and_loopback_only() {
-        let unit = uat_unit(&config());
+        let mut cfg = config();
+        cfg.uat_studio.data_lab_password = Some("secret:uat_data_lab_password".to_owned());
+        cfg.uat_studio.operator_password = Some("secret:uat_operator_password".to_owned());
+        cfg.uat_studio.verifier_password = Some("secret:uat_verifier_password".to_owned());
+        cfg.uat_studio.case_b_owner_password = Some("secret:uat_case_b_owner_password".to_owned());
+        let unit = uat_unit(&cfg);
         assert!(unit.contains("User=pguat"));
         assert!(unit.contains("Environment=UAT_HOST=127.0.0.1"));
         assert!(unit.contains("ProtectSystem=strict"));
+        assert!(unit.contains("ProtectHome=true"));
+        assert!(unit.contains("ReadWritePaths=/var/lib/pg-uat"));
+        assert!(unit.contains("NoNewPrivileges=true"));
+        assert!(unit.contains("PrivateTmp=true"));
+        assert!(!unit.contains("EnvironmentFile="));
+        assert!(!unit.contains("/etc/pg/pg-uat-studio/config.env"));
+        for line in [
+            "LoadCredential=UAT_DATA_LAB_PASSWORD:/etc/pg/credentials/pg-uat-studio/uat_data_lab_password",
+            "LoadCredential=UAT_OPERATOR_PASSWORD:/etc/pg/credentials/pg-uat-studio/uat_operator_password",
+            "LoadCredential=UAT_VERIFIER_PASSWORD:/etc/pg/credentials/pg-uat-studio/uat_verifier_password",
+            "LoadCredential=UAT_CASE_B_OWNER_PASSWORD:/etc/pg/credentials/pg-uat-studio/uat_case_b_owner_password",
+        ] {
+            assert!(unit.contains(line), "missing {line}: {unit}");
+        }
+        for line in [
+            "Environment=UAT_DB_PATH=/var/lib/pg-uat/uat-studio.sqlite",
+            "Environment=NODE_ENV=staging",
+            "Environment=UAT_ADMIN_API=http://127.0.0.1:4101",
+            "Environment=UAT_MERCHANT_API=http://127.0.0.1:4102",
+            "Environment=UAT_CHECKOUT_API=http://127.0.0.1:4103",
+            "Environment=UAT_PUBLIC_CHECKOUT_URL=http://127.0.0.1:8083",
+            "Environment=UAT_ADMIN_PORTAL_URL=http://127.0.0.1:8080",
+            "Environment=UAT_MERCHANT_PORTAL_URL=http://127.0.0.1:8085",
+            "Environment=UAT_CHECKOUT_PORTAL_URL=http://127.0.0.1:8083",
+            "Environment=UAT_FAKE_RAILS_PORTAL_URL=https://127.0.0.1:8447",
+            "Environment=UAT_LAB_MERCHANT_ID=0192f6a0-1111-7111-8111-111111111111",
+            "Environment=UAT_ALLOWED_HOSTS=127.0.0.1,localhost,[::1],uat.pg.lan",
+            "Environment=UAT_DATA_LAB_EMAIL=uat.datalab@pg.dev",
+            "Environment=UAT_OPERATOR_EMAIL=uat.operator@pg.dev",
+            "Environment=UAT_VERIFIER_EMAIL=uat.verifier@pg.dev",
+            "Environment=UAT_CASE_B_OWNER_EMAIL=uat.caseb.owner@uat.local",
+        ] {
+            assert!(unit.contains(line), "missing {line}: {unit}");
+        }
+        assert!(!unit.contains("UAT_PUBLIC_ORIGIN"));
+        assert!(!unit.contains("secret:"));
+        cfg.uat_studio.public_origin = Some("https://uat.example.ly".to_owned());
+        let with_origin = uat_unit(&cfg);
+        assert!(with_origin.contains("Environment=UAT_PUBLIC_ORIGIN=https://uat.example.ly"));
         let mail = mail_unit(&config());
         assert!(mail.contains("--smtp-host 127.0.0.1"));
         assert!(mail.contains("DynamicUser=true"));
+    }
+
+    #[test]
+    fn resolve_uat_passwords_prefers_explicit_refs_and_falls_back_per_key() {
+        let mut cfg = config();
+        cfg.admin_bootstrap.dev_password = Some("secret:dev_password".to_owned());
+        cfg.uat_studio.data_lab_password = Some("secret:uat_data_lab_password".to_owned());
+        let secrets = crate::secrets::SecretMap::from([
+            ("DEV_PASSWORD".to_owned(), "fallback-pass".to_owned()),
+            (
+                "UAT_DATA_LAB_PASSWORD".to_owned(),
+                "data-lab-pass".to_owned(),
+            ),
+        ]);
+        let resolved = resolve_uat_passwords(&cfg, &secrets).expect("resolved");
+        assert_eq!(resolved.data_lab, "data-lab-pass");
+        assert_eq!(resolved.operator, "fallback-pass");
+        assert_eq!(resolved.verifier, "fallback-pass");
+        assert_eq!(resolved.case_b_owner, "fallback-pass");
+        let debug = format!("{resolved:?}");
+        for secret in ["data-lab-pass", "fallback-pass"] {
+            assert!(!debug.contains(secret), "{debug}");
+        }
+        assert!(debug.contains("<redacted>"));
+    }
+
+    #[test]
+    fn resolve_uat_passwords_never_falls_back_when_explicit_ref_is_missing() {
+        let mut cfg = config();
+        cfg.admin_bootstrap.dev_password = Some("secret:dev_password".to_owned());
+        cfg.uat_studio.data_lab_password = Some("secret:uat_data_lab_password".to_owned());
+        let secrets = crate::secrets::SecretMap::from([(
+            "DEV_PASSWORD".to_owned(),
+            "fallback-pass".to_owned(),
+        )]);
+        let error = resolve_uat_passwords(&cfg, &secrets).expect_err("must fail");
+        assert!(error.contains("uat_studio.data_lab_password"), "{error}");
+        assert!(error.contains("secret:uat_data_lab_password"), "{error}");
+        assert!(!error.contains("fallback-pass"), "{error}");
+    }
+
+    #[test]
+    fn resolve_uat_passwords_requires_input_when_no_dev_password_exists() {
+        let cfg = config();
+        let error = resolve_uat_passwords(&cfg, &crate::secrets::SecretMap::new())
+            .expect_err("must require input");
+        assert_eq!(error, pg_deploy_config::UAT_PASSWORD_INPUT_REQUIRED);
+        assert_eq!(
+            error,
+            "[INPUT_REQUIRED] Missing DEV_PASSWORD (or explicit UAT_*_PASSWORD) in deploy/deploy.local.env; the operator must add it."
+        );
+    }
+
+    #[test]
+    fn resolve_uat_passwords_refuses_production() {
+        let mut cfg = config();
+        cfg.deployment.environment = Environment::Production;
+        cfg.admin_bootstrap.dev_password = Some("secret:dev_password".to_owned());
+        let secrets = crate::secrets::SecretMap::from([(
+            "DEV_PASSWORD".to_owned(),
+            "fallback-pass".to_owned(),
+        )]);
+        assert_eq!(
+            resolve_uat_passwords(&cfg, &secrets).expect_err("production refused"),
+            "UAT_STUDIO_IN_PRODUCTION"
+        );
+    }
+
+    #[test]
+    fn v2_deploy_has_no_tracks_api_calls() {
+        let source = include_str!("service_uat.rs");
+        let runs_endpoint = concat!("/api/", "runs");
+        let track_helper = concat!("track", "_body");
+        let track_call = format!("{track_helper}(");
+        let track_definition = format!("fn {track_helper}");
+        assert!(
+            source.contains("pub fn deploy("),
+            "expected service_uat source"
+        );
+        assert!(
+            !source.contains(runs_endpoint),
+            "removed tracks endpoint returned"
+        );
+        assert!(
+            !source.contains(&track_call),
+            "removed tracks helper call returned"
+        );
+        assert!(
+            !source.contains(&track_definition),
+            "removed tracks helper definition returned"
+        );
     }
 
     #[test]

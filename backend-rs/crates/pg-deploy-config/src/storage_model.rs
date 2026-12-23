@@ -534,7 +534,35 @@ pub struct UatStudioConfig {
     pub basic_auth_user: Option<String>,
     /// Reference (`secret:<name>`) to the basic-auth password; required with a public `domain`.
     pub basic_auth_password: Option<String>,
-    /// UAT runs ("tracks") created idempotently after deploy, one per tester name.
+    /// Optional explicit reference for the `uat.datalab@pg.dev` fixture password.
+    pub data_lab_password: Option<String>,
+    /// Optional explicit reference for the `uat.operator@pg.dev` fixture password.
+    pub operator_password: Option<String>,
+    /// Optional explicit reference for the `uat.verifier@pg.dev` fixture password.
+    pub verifier_password: Option<String>,
+    /// Optional explicit reference for the `uat.caseb.owner@uat.local` fixture password.
+    pub case_b_owner_password: Option<String>,
+    /// Fixture account e-mails passed to the UAT server.
+    pub data_lab_email: String,
+    pub operator_email: String,
+    pub verifier_email: String,
+    pub case_b_owner_email: String,
+    /// Fixed Sandbox lab merchant id (`UAT_LAB_MERCHANT_ID`); validated as a UUID when enabled.
+    pub lab_merchant_id: String,
+    /// Endpoint URLs passed to the UAT server.
+    pub admin_api_url: String,
+    pub merchant_api_url: String,
+    pub checkout_api_url: String,
+    pub public_checkout_url: String,
+    pub admin_portal_url: String,
+    pub merchant_portal_url: String,
+    pub checkout_portal_url: String,
+    pub fake_rails_portal_url: String,
+    /// Hostnames the UAT server is allowed to serve.
+    pub allowed_hosts: Vec<String>,
+    /// Optional public origin override.
+    pub public_origin: Option<String>,
+    /// Legacy tracks input: non-empty values are rejected by validation (UAT v2 has no tracks API).
     pub tracks: Vec<String>,
 }
 
@@ -550,6 +578,30 @@ impl Default for UatStudioConfig {
             allowed_cidrs: Vec::new(),
             basic_auth_user: None,
             basic_auth_password: None,
+            data_lab_password: None,
+            operator_password: None,
+            verifier_password: None,
+            case_b_owner_password: None,
+            data_lab_email: "uat.datalab@pg.dev".to_owned(),
+            operator_email: "uat.operator@pg.dev".to_owned(),
+            verifier_email: "uat.verifier@pg.dev".to_owned(),
+            case_b_owner_email: "uat.caseb.owner@uat.local".to_owned(),
+            lab_merchant_id: "0192f6a0-1111-7111-8111-111111111111".to_owned(),
+            admin_api_url: "http://127.0.0.1:4101".to_owned(),
+            merchant_api_url: "http://127.0.0.1:4102".to_owned(),
+            checkout_api_url: "http://127.0.0.1:4103".to_owned(),
+            public_checkout_url: "http://127.0.0.1:8083".to_owned(),
+            admin_portal_url: "http://127.0.0.1:8080".to_owned(),
+            merchant_portal_url: "http://127.0.0.1:8085".to_owned(),
+            checkout_portal_url: "http://127.0.0.1:8083".to_owned(),
+            fake_rails_portal_url: "https://127.0.0.1:8447".to_owned(),
+            allowed_hosts: vec![
+                "127.0.0.1".to_owned(),
+                "localhost".to_owned(),
+                "[::1]".to_owned(),
+                "uat.pg.lan".to_owned(),
+            ],
+            public_origin: None,
             tracks: Vec::new(),
         }
     }

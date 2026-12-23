@@ -115,6 +115,11 @@ pub fn credentials_for(service_name: &str) -> Vec<Credential> {
             crate::fake_rails_webhook_key_credential_id(),
             crate::fake_rails_webhook_key_file(),
         );
+    } else if service_name == "pg-uat-studio" {
+        push("UAT_DATA_LAB_PASSWORD", "uat_data_lab_password");
+        push("UAT_OPERATOR_PASSWORD", "uat_operator_password");
+        push("UAT_VERIFIER_PASSWORD", "uat_verifier_password");
+        push("UAT_CASE_B_OWNER_PASSWORD", "uat_case_b_owner_password");
     } else if service_name.starts_with("pg-backup-daemon") {
         push("tls-ca", "internal-ca.crt");
         push("tls-server-cert", "backup-daemon.crt");
@@ -1275,6 +1280,41 @@ mod tests {
             .iter()
             .any(|credential| credential.id == "tls-client-cert"));
         assert!(credentials_for("pg-postgres-primary").is_empty());
+    }
+
+    #[test]
+    fn uat_studio_credentials_are_the_exact_four_password_files() {
+        let credentials = credentials_for("pg-uat-studio");
+        let pairs: Vec<(&str, &str)> = credentials
+            .iter()
+            .map(|credential| (credential.id.as_str(), credential.path.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                (
+                    "UAT_DATA_LAB_PASSWORD",
+                    "/etc/pg/credentials/pg-uat-studio/uat_data_lab_password"
+                ),
+                (
+                    "UAT_OPERATOR_PASSWORD",
+                    "/etc/pg/credentials/pg-uat-studio/uat_operator_password"
+                ),
+                (
+                    "UAT_VERIFIER_PASSWORD",
+                    "/etc/pg/credentials/pg-uat-studio/uat_verifier_password"
+                ),
+                (
+                    "UAT_CASE_B_OWNER_PASSWORD",
+                    "/etc/pg/credentials/pg-uat-studio/uat_case_b_owner_password"
+                ),
+            ]
+        );
+        let config = PgctlConfig::new(Environment::Development);
+        assert_eq!(
+            crate::credentials_for_config(&config, "pg-uat-studio"),
+            credentials
+        );
     }
 
     #[test]

@@ -77,6 +77,10 @@ pub const SECRET_FIELDS: &[&str] = &[
     "admin_bootstrap.password",
     "admin_bootstrap.dev_password",
     "uat_studio.basic_auth_password",
+    "uat_studio.data_lab_password",
+    "uat_studio.operator_password",
+    "uat_studio.verifier_password",
+    "uat_studio.case_b_owner_password",
     "storage.patroni.superuser_password",
     "storage.patroni.restapi_password",
     "storage.redis.core_password",
@@ -3269,6 +3273,22 @@ fn check_secret_references(config: &PgctlConfig, problems: &mut Vec<ConfigProble
             config.uat_studio.basic_auth_password.as_ref(),
         ),
         (
+            "uat_studio.data_lab_password",
+            config.uat_studio.data_lab_password.as_ref(),
+        ),
+        (
+            "uat_studio.operator_password",
+            config.uat_studio.operator_password.as_ref(),
+        ),
+        (
+            "uat_studio.verifier_password",
+            config.uat_studio.verifier_password.as_ref(),
+        ),
+        (
+            "uat_studio.case_b_owner_password",
+            config.uat_studio.case_b_owner_password.as_ref(),
+        ),
+        (
             "storage.patroni.superuser_password",
             config.storage.patroni.superuser_password.as_ref(),
         ),
@@ -3528,13 +3548,57 @@ fn check_auxiliary_tiers(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>
              UAT Studio has no login of its own and its data lab can run actions",
         ));
     }
-    for (index, track) in config.uat_studio.tracks.iter().enumerate() {
-        let trimmed = track.trim();
-        if trimmed.is_empty() || trimmed.len() > 80 || trimmed.chars().any(char::is_control) {
+    if config.uat_studio.enabled {
+        for (path, explicit) in [
+            (
+                "uat_studio.data_lab_password",
+                config.uat_studio.data_lab_password.as_deref(),
+            ),
+            (
+                "uat_studio.operator_password",
+                config.uat_studio.operator_password.as_deref(),
+            ),
+            (
+                "uat_studio.verifier_password",
+                config.uat_studio.verifier_password.as_deref(),
+            ),
+            (
+                "uat_studio.case_b_owner_password",
+                config.uat_studio.case_b_owner_password.as_deref(),
+            ),
+        ] {
+            if crate::uat::uat_password_reference(config, explicit).is_none() {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_ENV_VALUE,
+                    path,
+                    crate::uat::UAT_PASSWORD_INPUT_REQUIRED,
+                ));
+            }
+        }
+        if uuid::Uuid::parse_str(config.uat_studio.lab_merchant_id.trim()).is_err() {
             problems.push(ConfigProblem::error(
                 codes::INVALID_ENV_VALUE,
-                format!("uat_studio.tracks[{index}]"),
-                "a track name must be 1-80 printable characters",
+                "uat_studio.lab_merchant_id",
+                "must be a UUID",
+            ));
+        }
+        if config.uat_studio.allowed_hosts.is_empty() {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_ENV_VALUE,
+                "uat_studio.allowed_hosts",
+                "must list at least one allowed host",
+            ));
+        }
+        if config
+            .uat_studio
+            .tracks
+            .iter()
+            .any(|track| !track.is_empty())
+        {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_ENV_VALUE,
+                "uat_studio.tracks",
+                "UAT_STUDIO_TRACKS is not supported by the UAT v2 server; remove it from the env file.",
             ));
         }
     }
@@ -3669,7 +3733,7 @@ pub fn validate_secrets(
     secrets: &BTreeMap<String, String>,
 ) -> Vec<ConfigProblem> {
     let mut problems = Vec::new();
-    let refs: [(&str, Option<&String>); 28] = [
+    let refs: [(&str, Option<&String>); 32] = [
         (
             "database.owner_password",
             config.database.owner_password.as_ref(),
@@ -3767,6 +3831,22 @@ pub fn validate_secrets(
             config.uat_studio.basic_auth_password.as_ref(),
         ),
         (
+            "uat_studio.data_lab_password",
+            config.uat_studio.data_lab_password.as_ref(),
+        ),
+        (
+            "uat_studio.operator_password",
+            config.uat_studio.operator_password.as_ref(),
+        ),
+        (
+            "uat_studio.verifier_password",
+            config.uat_studio.verifier_password.as_ref(),
+        ),
+        (
+            "uat_studio.case_b_owner_password",
+            config.uat_studio.case_b_owner_password.as_ref(),
+        ),
+        (
             "storage.patroni.restapi_password",
             config.storage.patroni.restapi_password.as_ref(),
         ),
@@ -3782,6 +3862,36 @@ pub fn validate_secrets(
                     format!("secret for {path} {reason}"),
                 ));
             }
+        }
+    }
+    for (path, reference) in [
+        (
+            "uat_studio.data_lab_password",
+            config.uat_studio.data_lab_password.as_deref(),
+        ),
+        (
+            "uat_studio.operator_password",
+            config.uat_studio.operator_password.as_deref(),
+        ),
+        (
+            "uat_studio.verifier_password",
+            config.uat_studio.verifier_password.as_deref(),
+        ),
+        (
+            "uat_studio.case_b_owner_password",
+            config.uat_studio.case_b_owner_password.as_deref(),
+        ),
+    ] {
+        let Some(ref_str) = reference.map(str::trim).filter(|value| !value.is_empty()) else {
+            continue;
+        };
+        let key = ref_str.strip_prefix("secret:").unwrap_or(ref_str);
+        if crate::secrets_registry::lookup_secret(secrets, key).is_none() {
+            problems.push(ConfigProblem::error(
+                codes::SECRET_REFERENCE_INVALID,
+                format!("secrets.{path}"),
+                format!("secret for {path} ({ref_str}) is not present in the secret store"),
+            ));
         }
     }
     if config.object_storage_active() && config.is_production() {
@@ -4126,14 +4236,107 @@ mod tests {
     fn public_uat_studio_requires_basic_auth() {
         let mut config = base();
         config.uat_studio.enabled = true;
+        config.admin_bootstrap.dev_password = Some("secret:dev_password".to_owned());
         config.uat_studio.domain = Some("uat.example.ly".to_owned());
         assert!(codes(&config).contains(&codes::INVALID_ENV_VALUE));
         config.uat_studio.basic_auth_user = Some("uat".to_owned());
         config.uat_studio.basic_auth_password = Some("secret:uat_password".to_owned());
-        config.uat_studio.tracks = vec!["salem".to_owned()];
         assert!(!codes(&config).contains(&codes::INVALID_ENV_VALUE));
-        config.uat_studio.tracks = vec!["  ".to_owned()];
-        assert!(codes(&config).contains(&codes::INVALID_ENV_VALUE));
+        let problems = validate(&config);
+        assert!(problems
+            .iter()
+            .all(|problem| problem.message != crate::uat::UAT_PASSWORD_INPUT_REQUIRED));
+        config.uat_studio.tracks = vec!["salem".to_owned()];
+        let problems = validate(&config);
+        let track = problems
+            .iter()
+            .find(|problem| problem.path == "uat_studio.tracks")
+            .expect("non-empty tracks must be rejected");
+        assert_eq!(
+            track.message,
+            "UAT_STUDIO_TRACKS is not supported by the UAT v2 server; remove it from the env file."
+        );
+        config.uat_studio.tracks = vec![String::new()];
+        assert!(!codes(&config).contains(&codes::INVALID_ENV_VALUE));
+    }
+
+    #[test]
+    fn uat_fixture_passwords_fall_back_to_dev_password_or_explicit_overrides() {
+        let mut config = base();
+        config.uat_studio.enabled = true;
+        config.admin_bootstrap.dev_password = Some("secret:dev_password".to_owned());
+        assert!(!validate(&config)
+            .iter()
+            .any(|problem| { problem.message == crate::uat::UAT_PASSWORD_INPUT_REQUIRED }));
+
+        config.admin_bootstrap.dev_password = None;
+        let problems = validate(&config);
+        let missing: Vec<&ConfigProblem> = problems
+            .iter()
+            .filter(|problem| problem.message == crate::uat::UAT_PASSWORD_INPUT_REQUIRED)
+            .collect();
+        assert_eq!(missing.len(), 4, "{problems:?}");
+        for path in [
+            "uat_studio.data_lab_password",
+            "uat_studio.operator_password",
+            "uat_studio.verifier_password",
+            "uat_studio.case_b_owner_password",
+        ] {
+            assert!(missing.iter().any(|problem| problem.path == path), "{path}");
+        }
+
+        config.uat_studio.data_lab_password = Some("secret:uat_data_lab_password".to_owned());
+        config.uat_studio.operator_password = Some("secret:uat_operator_password".to_owned());
+        config.uat_studio.verifier_password = Some("secret:uat_verifier_password".to_owned());
+        config.uat_studio.case_b_owner_password =
+            Some("secret:uat_case_b_owner_password".to_owned());
+        assert!(!validate(&config)
+            .iter()
+            .any(|problem| { problem.message == crate::uat::UAT_PASSWORD_INPUT_REQUIRED }));
+    }
+
+    #[test]
+    fn uat_fixture_validation_checks_lab_merchant_hosts_and_explicit_secret_refs() {
+        let mut config = base();
+        config.uat_studio.enabled = true;
+        config.admin_bootstrap.dev_password = Some("secret:dev_password".to_owned());
+
+        config.uat_studio.lab_merchant_id = "not-a-uuid".to_owned();
+        let problems = validate(&config);
+        assert!(problems
+            .iter()
+            .any(|problem| problem.path == "uat_studio.lab_merchant_id"));
+        config.uat_studio.lab_merchant_id = "0192f6a0-1111-7111-8111-111111111111".to_owned();
+
+        config.uat_studio.allowed_hosts.clear();
+        let problems = validate(&config);
+        assert!(problems
+            .iter()
+            .any(|problem| problem.path == "uat_studio.allowed_hosts"));
+        config.uat_studio.allowed_hosts = vec!["127.0.0.1".to_owned()];
+
+        // An explicit reference that is present must resolve; it never falls back to
+        // `DEV_PASSWORD` in validation.
+        config.uat_studio.data_lab_password = Some("secret:uat_data_lab_password".to_owned());
+        let mut secrets = BTreeMap::new();
+        secrets.insert(
+            "DEV_PASSWORD".to_owned(),
+            "fallback-password-value".to_owned(),
+        );
+        let problems = validate_secrets(&config, &secrets);
+        let problem = problems
+            .iter()
+            .find(|problem| problem.path == "secrets.uat_studio.data_lab_password")
+            .expect("missing explicit UAT password secret must be reported");
+        assert!(problem.message.contains("secret:uat_data_lab_password"));
+        assert!(!problem.message.contains("fallback-password-value"));
+        secrets.insert(
+            "UAT_DATA_LAB_PASSWORD".to_owned(),
+            "Zx9#mQ2vLx7$Rw4nZt8B".to_owned(),
+        );
+        assert!(!validate_secrets(&config, &secrets)
+            .iter()
+            .any(|problem| problem.path == "secrets.uat_studio.data_lab_password"));
     }
 
     #[test]

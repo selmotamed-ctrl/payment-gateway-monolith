@@ -12,6 +12,8 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::config::CoreConfig;
+
 /// `core-rs admin …`.
 #[derive(Debug, Subcommand)]
 pub enum AdminCommand {
@@ -20,7 +22,14 @@ pub enum AdminCommand {
     /// Create or re-provision the development maker/checker/merchant users (`create-dev-users.ts`).
     #[command(name = "dev-users")]
     DevUsers(DevUsersArgs),
+    /// Seed the deterministic UAT fixture accounts (non-production only; passwords from env).
+    #[command(name = "seed-uat")]
+    SeedUat(SeedUatArgs),
 }
+
+/// `admin seed-uat` takes no flags or password arguments; fixture passwords come from process env.
+#[derive(Debug, Args, Default)]
+pub struct SeedUatArgs {}
 
 /// `ADMIN_*` inputs. The password is read from `ADMIN_PASSWORD` only (never argv).
 #[derive(Debug, Args)]
@@ -477,6 +486,307 @@ pub async fn run_create(
     Ok(())
 }
 
+/// Fixture e-mails for the four deterministic UAT v2 accounts.
+pub const UAT_DATA_LAB_EMAIL: &str = "uat.datalab@pg.dev";
+pub const UAT_OPERATOR_EMAIL: &str = "uat.operator@pg.dev";
+pub const UAT_VERIFIER_EMAIL: &str = "uat.verifier@pg.dev";
+pub const UAT_CASE_B_OWNER_EMAIL: &str = "uat.caseb.owner@uat.local";
+/// Canonical Case B AML case id and fallback merchant id used by `seed-uat`.
+pub const UAT_CASE_B_CASE_ID: &str = "10be6c18-d37b-747e-8889-000000021565";
+pub const UAT_CASE_B_CANONICAL_MERCHANT_ID: &str = "10be6c18-d37b-747e-8889-0000000000e2";
+/// Exact effective (sorted) authorities materialized for `uat.datalab@pg.dev`.
+pub const UAT_DATA_LAB_AUTHORITIES: [&str; 8] = [
+    "attempt:read",
+    "case:read",
+    "merchant:read",
+    "report_engine:run",
+    "sandbox:global_reset",
+    "sandbox:read",
+    "sandbox:secrets",
+    "sandbox:write",
+];
+/// Exact effective (sorted) authorities materialized for `uat.verifier@pg.dev`.
+pub const UAT_VERIFIER_AUTHORITIES: [&str; 13] = [
+    "aml:read",
+    "approval:read",
+    "attempt:read",
+    "case:read",
+    "cashout:read",
+    "finance:read",
+    "gateway:read",
+    "kyb:read",
+    "merchant:read",
+    "sandbox:read",
+    "security:read",
+    "settings:read",
+    "system:storage:read",
+];
+
+/// Process-environment keys read by `admin seed-uat` (never argv and never printed).
+pub const SEED_UAT_PASSWORD_ENV_KEYS: [&str; 4] = [
+    "UAT_DATA_LAB_PASSWORD",
+    "UAT_OPERATOR_PASSWORD",
+    "UAT_VERIFIER_PASSWORD",
+    "UAT_CASE_B_OWNER_PASSWORD",
+];
+
+/// Report of one `admin seed-uat` run: counts/e-mails only, never passwords.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeedUatOutcome {
+    pub processed_emails: Vec<String>,
+    pub case_b_merchant_not_found: bool,
+}
+
+/// One deterministic staff fixture account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SeedUatStaffSpec {
+    email: &'static str,
+    role: &'static str,
+    authorities: Vec<String>,
+    is_maker: bool,
+    is_checker: bool,
+    /// Index into the `[data_lab, operator, verifier, case_b_owner]` password array.
+    password_index: usize,
+}
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+fn seed_uat_staff_account_specs() -> Vec<SeedUatStaffSpec> {
+    vec![
+        SeedUatStaffSpec {
+            email: UAT_OPERATOR_EMAIL,
+            role: "OPERATOR",
+            authorities: strings(role_authorities("OPERATOR")),
+            is_maker: true,
+            is_checker: false,
+            password_index: 1,
+        },
+        SeedUatStaffSpec {
+            email: UAT_DATA_LAB_EMAIL,
+            role: "OPERATOR",
+            authorities: strings(&UAT_DATA_LAB_AUTHORITIES),
+            is_maker: true,
+            is_checker: false,
+            password_index: 0,
+        },
+        SeedUatStaffSpec {
+            email: UAT_VERIFIER_EMAIL,
+            role: "OPERATOR",
+            authorities: strings(&UAT_VERIFIER_AUTHORITIES),
+            is_maker: false,
+            is_checker: false,
+            password_index: 2,
+        },
+    ]
+}
+
+/// Fail closed if a hard-coded fixture authority key is not in the closed admin catalogue.
+fn validate_seed_uat_authority_catalogue(keys: &[&str]) -> Result<(), String> {
+    let owned = strings(keys);
+    let unknown = pg_domain_auth::unknown_admin_authorities(&owned);
+    if unknown.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "SEED_UAT_UNKNOWN_AUTHORITY: unknown admin authority key(s): {}",
+            unknown.join(", ")
+        ))
+    }
+}
+
+fn validate_seed_uat_definitions() -> Result<(), String> {
+    validate_seed_uat_authority_catalogue(role_authorities("OPERATOR"))?;
+    validate_seed_uat_authority_catalogue(&UAT_DATA_LAB_AUTHORITIES)?;
+    validate_seed_uat_authority_catalogue(&UAT_VERIFIER_AUTHORITIES)?;
+    Ok(())
+}
+
+/// Derive `(direct, denied)` from a role baseline and the desired effective authority keys.
+fn derive_role_overrides(map_keys: &[String], role_keys: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut effective: Vec<String> = map_keys.to_vec();
+    effective.sort();
+    effective.dedup();
+    let mut role: Vec<String> = role_keys.to_vec();
+    role.sort();
+    role.dedup();
+    let direct: Vec<String> = effective
+        .iter()
+        .filter(|key| !role.contains(key))
+        .cloned()
+        .collect();
+    let denied: Vec<String> = role
+        .iter()
+        .filter(|key| !effective.contains(key))
+        .cloned()
+        .collect();
+    (direct, denied)
+}
+
+fn ensure_seed_uat_not_production(
+    config: &CoreConfig,
+    node_env: Option<&str>,
+) -> Result<(), String> {
+    if config.deployment_environment.is_production()
+        || node_env.is_some_and(|value| value.trim().eq_ignore_ascii_case("production"))
+    {
+        return Err("SEED_UAT_FORBIDDEN_IN_PRODUCTION".to_owned());
+    }
+    Ok(())
+}
+
+fn required_seed_uat_passwords<F>(mut lookup: F) -> Result<[String; 4], String>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let mut values: Vec<String> = Vec::with_capacity(4);
+    for key in SEED_UAT_PASSWORD_ENV_KEYS {
+        match lookup(key).filter(|value| !value.trim().is_empty()) {
+            Some(value) => values.push(value),
+            None => {
+                return Err(format!("missing required environment variable {key}"));
+            }
+        }
+    }
+    Ok([
+        values[0].clone(),
+        values[1].clone(),
+        values[2].clone(),
+        values[3].clone(),
+    ])
+}
+
+fn hash_seed_uat_password(password: &str) -> Result<String, String> {
+    bcrypt::hash(password, 12).map_err(|error| format!("password hashing failed: {error}"))
+}
+
+/// Resolve the Case B merchant bound to the seeded merchant owner.
+///
+/// Uses the AML case/attempt join when the case row exists; only when that case row is absent
+/// does it fall back to the canonical seed merchant UUID. The resolved merchant must exist.
+async fn resolve_case_b_merchant_id(
+    connection: &mut sqlx::PgConnection,
+) -> Result<Option<Uuid>, String> {
+    let case_merchant: Option<Uuid> = sqlx::query_scalar(
+        "SELECT pa.merchant_id FROM aml_cases c JOIN payment_attempts pa ON pa.id::text = c.subject_id WHERE c.id = '10be6c18-d37b-747e-8889-000000021565' AND c.subject_type = 'PAYMENT_ATTEMPT'",
+    )
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
+    let candidate = match case_merchant {
+        Some(merchant_id) => merchant_id,
+        None => {
+            let case_exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM aml_cases WHERE id = '10be6c18-d37b-747e-8889-000000021565')",
+            )
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(|error| error.to_string())?;
+            if case_exists {
+                return Ok(None);
+            }
+            Uuid::parse_str(UAT_CASE_B_CANONICAL_MERCHANT_ID).map_err(|error| error.to_string())?
+        }
+    };
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM merchants WHERE id = $1)")
+        .bind(candidate)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(exists.then_some(candidate))
+}
+
+/// Seed the UAT fixture accounts from already-resolved passwords.
+///
+/// Password order: data lab, operator, verifier, Case B owner. Performs one transaction and
+/// prints nothing (used by `run_seed_uat` and the database tests).
+pub async fn run_seed_uat_with_passwords(
+    pool: &PgPool,
+    config: &CoreConfig,
+    passwords: &[&str; 4],
+) -> Result<SeedUatOutcome, String> {
+    let node_env = std::env::var("NODE_ENV").ok();
+    ensure_seed_uat_not_production(config, node_env.as_deref())?;
+    validate_seed_uat_definitions()?;
+    let password_hashes = [
+        hash_seed_uat_password(passwords[0])?,
+        hash_seed_uat_password(passwords[1])?,
+        hash_seed_uat_password(passwords[2])?,
+        hash_seed_uat_password(passwords[3])?,
+    ];
+    let specs = seed_uat_staff_account_specs();
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let mut processed_emails = Vec::new();
+    for spec in &specs {
+        let authorities = json!(spec.authorities);
+        upsert_user(
+            &mut tx,
+            spec.email,
+            spec.role,
+            &password_hashes[spec.password_index],
+            &authorities,
+            spec.is_maker,
+            spec.is_checker,
+            false,
+            None,
+            json!([]),
+        )
+        .await?;
+        processed_emails.push(spec.email.to_owned());
+    }
+    let mut case_b_merchant_not_found = true;
+    if let Some(merchant_id) = resolve_case_b_merchant_id(&mut tx).await? {
+        let authorities = json!(merchant_all_authorities());
+        upsert_user(
+            &mut tx,
+            UAT_CASE_B_OWNER_EMAIL,
+            "MERCHANT_ADMIN",
+            &password_hashes[3],
+            &authorities,
+            false,
+            false,
+            false,
+            Some(merchant_id),
+            json!([]),
+        )
+        .await?;
+        processed_emails.push(UAT_CASE_B_OWNER_EMAIL.to_owned());
+        case_b_merchant_not_found = false;
+    }
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(SeedUatOutcome {
+        processed_emails,
+        case_b_merchant_not_found,
+    })
+}
+
+/// Execute `core-rs admin seed-uat` reading the four passwords from process env only.
+///
+/// Reports only counts/e-mails (never passwords); prints `CASE_B_MERCHANT_NOT_FOUND` and exits
+/// successfully when the Case B merchant has not been seeded yet.
+pub async fn run_seed_uat(pool: &PgPool, config: &CoreConfig) -> Result<SeedUatOutcome, String> {
+    let node_env = std::env::var("NODE_ENV").ok();
+    ensure_seed_uat_not_production(config, node_env.as_deref())?;
+    let values = required_seed_uat_passwords(|key| std::env::var(key).ok())?;
+    let passwords: [&str; 4] = [
+        values[0].as_str(),
+        values[1].as_str(),
+        values[2].as_str(),
+        values[3].as_str(),
+    ];
+    let outcome = run_seed_uat_with_passwords(pool, config, &passwords).await?;
+    if outcome.case_b_merchant_not_found {
+        println!("CASE_B_MERCHANT_NOT_FOUND");
+    }
+    println!(
+        "seed-uat: {} accounts active: {}",
+        outcome.processed_emails.len(),
+        outcome.processed_emails.join(", ")
+    );
+    Ok(outcome)
+}
+
 /// Execute `admin dev-users`.
 pub async fn run_dev_users(
     pool: &PgPool,
@@ -769,16 +1079,9 @@ async fn sync_user_access_roles(
     .fetch_all(&mut *connection)
     .await
     .map_err(|error| error.to_string())?;
-    let direct: Vec<String> = map_keys
-        .iter()
-        .filter(|key| !role_keys.contains(key))
-        .cloned()
-        .collect();
-    let denied: Vec<String> = role_keys
-        .iter()
-        .filter(|key| !map_keys.contains(key))
-        .cloned()
-        .collect();
+    let (direct, denied) = derive_role_overrides(&map_keys, &role_keys);
+    map_keys.sort();
+    map_keys.dedup();
     sqlx::query("DELETE FROM user_access_roles WHERE user_id = $1::uuid")
         .bind(user_id)
         .execute(&mut *connection)
@@ -849,6 +1152,14 @@ async fn upsert_user(
         .map_err(|error| error.to_string())?;
         if merchant_id.is_none() {
             sync_user_access_roles(connection, id, role, authorities).await?;
+        } else {
+            sqlx::query(
+                "UPDATE users SET direct_authorities = '[]'::jsonb, denied_authorities = '[]'::jsonb WHERE id = $1",
+            )
+            .bind(id)
+            .execute(&mut *connection)
+            .await
+            .map_err(|error| error.to_string())?;
         }
         return Ok(id);
     }
@@ -1050,5 +1361,246 @@ mod tests {
         assert!(parse_dev_users(&args, Some("ValidPassword123-Aa1".to_owned())).is_err());
         args.extra_admin_emails = vec!["not-an-email".to_owned()];
         assert!(parse_dev_users(&args, Some("ValidPassword123-Aa1".to_owned())).is_err());
+    }
+
+    #[test]
+    fn seed_uat_missing_env_names_only_the_missing_key() {
+        let present = [
+            ("UAT_DATA_LAB_PASSWORD", "dummy-data-lab-value"),
+            ("UAT_OPERATOR_PASSWORD", "dummy-operator-value"),
+            ("UAT_VERIFIER_PASSWORD", "dummy-verifier-value"),
+        ];
+        for missing in SEED_UAT_PASSWORD_ENV_KEYS {
+            let error = required_seed_uat_passwords(|key| {
+                if key == missing {
+                    return None;
+                }
+                present
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| (*value).to_owned())
+            })
+            .expect_err("missing env key must fail");
+            assert!(error.contains(missing), "{error}");
+            for (_, value) in present {
+                assert!(!error.contains(value), "secret leaked in error: {error}");
+            }
+        }
+        let values = required_seed_uat_passwords(|key| {
+            SEED_UAT_PASSWORD_ENV_KEYS
+                .iter()
+                .position(|name| *name == key)
+                .map(|index| format!("value-number-{index}"))
+        })
+        .expect("all four keys present");
+        assert_eq!(
+            values,
+            [
+                "value-number-0".to_owned(),
+                "value-number-1".to_owned(),
+                "value-number-2".to_owned(),
+                "value-number-3".to_owned(),
+            ]
+        );
+        // Whitespace-only values count as missing and are still reported by key only.
+        let error = required_seed_uat_passwords(|key| {
+            if key == "UAT_CASE_B_OWNER_PASSWORD" {
+                Some("   ".to_owned())
+            } else {
+                Some("dummy".to_owned())
+            }
+        })
+        .expect_err("blank value must not be accepted");
+        assert!(error.contains("UAT_CASE_B_OWNER_PASSWORD"), "{error}");
+        assert!(!error.contains("dummy"), "{error}");
+    }
+
+    #[test]
+    fn seed_uat_refuses_production_configuration_or_node_env() {
+        let config = CoreConfig::for_tests(
+            "postgresql://postgres@127.0.0.1:1/unused",
+            "test-master-key",
+        );
+        assert!(ensure_seed_uat_not_production(&config, None).is_ok());
+        assert!(ensure_seed_uat_not_production(&config, Some("development")).is_ok());
+        assert_eq!(
+            ensure_seed_uat_not_production(&config, Some("production")).expect_err("node env"),
+            "SEED_UAT_FORBIDDEN_IN_PRODUCTION"
+        );
+        let mut prod = config;
+        prod.deployment_environment = pg_provider_policy::DeploymentEnvironment::Production;
+        assert_eq!(
+            ensure_seed_uat_not_production(&prod, None).expect_err("config env"),
+            "SEED_UAT_FORBIDDEN_IN_PRODUCTION"
+        );
+    }
+
+    #[tokio::test]
+    async fn seed_uat_production_refusal_happens_before_any_database_access() {
+        let lazy = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgresql://postgres@127.0.0.1:1/unreachable")
+            .expect("lazy pool");
+        let mut config = CoreConfig::for_tests(
+            "postgresql://postgres@127.0.0.1:1/unreachable",
+            "test-master-key",
+        );
+        config.deployment_environment = pg_provider_policy::DeploymentEnvironment::Production;
+        let error = run_seed_uat_with_passwords(
+            &lazy,
+            &config,
+            &["dummy-1", "dummy-2", "dummy-3", "dummy-4"],
+        )
+        .await
+        .expect_err("must refuse before touching the pool");
+        assert_eq!(error, "SEED_UAT_FORBIDDEN_IN_PRODUCTION");
+    }
+
+    #[test]
+    fn seed_uat_authority_sets_match_catalogue_and_derive_overrides() {
+        assert!(validate_seed_uat_definitions().is_ok());
+        let unknown = validate_seed_uat_authority_catalogue(&["attempt:read", "not:a:real:key"])
+            .expect_err("unknown key must fail loudly");
+        assert!(unknown.contains("not:a:real:key"), "{unknown}");
+
+        let specs = seed_uat_staff_account_specs();
+        let operator = specs
+            .iter()
+            .find(|spec| spec.email == UAT_OPERATOR_EMAIL)
+            .expect("operator");
+        let datalab = specs
+            .iter()
+            .find(|spec| spec.email == UAT_DATA_LAB_EMAIL)
+            .expect("datalab");
+        let verifier = specs
+            .iter()
+            .find(|spec| spec.email == UAT_VERIFIER_EMAIL)
+            .expect("verifier");
+        assert!(operator.is_maker && !operator.is_checker);
+        assert!(datalab.is_maker && !datalab.is_checker);
+        assert!(!verifier.is_maker && !verifier.is_checker);
+
+        let mut operator_keys = operator.authorities.clone();
+        operator_keys.sort();
+        assert_eq!(
+            operator_keys,
+            vec![
+                "attempt:inquire",
+                "attempt:read",
+                "case:read",
+                "case:write",
+                "kyb:read",
+                "kyb:write",
+                "merchant:read",
+                "report_engine:run",
+            ]
+        );
+
+        let mut datalab_keys = datalab.authorities.clone();
+        datalab_keys.sort();
+        assert_eq!(
+            datalab_keys,
+            vec![
+                "attempt:read",
+                "case:read",
+                "merchant:read",
+                "report_engine:run",
+                "sandbox:global_reset",
+                "sandbox:read",
+                "sandbox:secrets",
+                "sandbox:write",
+            ]
+        );
+        let role_keys = strings(role_authorities("OPERATOR"));
+        let (direct, denied) = derive_role_overrides(&datalab.authorities, &role_keys);
+        assert_eq!(
+            direct,
+            vec![
+                "sandbox:global_reset",
+                "sandbox:read",
+                "sandbox:secrets",
+                "sandbox:write",
+            ]
+        );
+        assert_eq!(
+            denied,
+            vec!["attempt:inquire", "case:write", "kyb:read", "kyb:write"]
+        );
+
+        let mut verifier_keys = verifier.authorities.clone();
+        verifier_keys.sort();
+        assert_eq!(
+            verifier_keys,
+            vec![
+                "aml:read",
+                "approval:read",
+                "attempt:read",
+                "case:read",
+                "cashout:read",
+                "finance:read",
+                "gateway:read",
+                "kyb:read",
+                "merchant:read",
+                "sandbox:read",
+                "security:read",
+                "settings:read",
+                "system:storage:read",
+            ]
+        );
+        assert!(!verifier_keys.iter().any(|key| matches!(
+            key.as_str(),
+            "*" | "aml:write"
+                | "aml.read_confidential"
+                | "approval:check"
+                | "cashout:review"
+                | "sandbox:write"
+                | "system:read"
+                | "ops:read"
+                | "security:storage:read"
+        )));
+        let (verifier_direct, verifier_denied) =
+            derive_role_overrides(&verifier.authorities, &role_keys);
+        assert_eq!(
+            verifier_direct,
+            vec![
+                "aml:read",
+                "approval:read",
+                "cashout:read",
+                "finance:read",
+                "gateway:read",
+                "sandbox:read",
+                "security:read",
+                "settings:read",
+                "system:storage:read",
+            ]
+        );
+        assert_eq!(
+            verifier_denied,
+            vec![
+                "attempt:inquire",
+                "case:write",
+                "kyb:write",
+                "report_engine:run"
+            ]
+        );
+        assert!(pg_domain_auth::unknown_admin_authorities(&verifier_keys).is_empty());
+    }
+
+    #[test]
+    fn seed_uat_account_specs_are_deterministic_for_idempotent_reruns() {
+        let first = seed_uat_staff_account_specs();
+        let second = seed_uat_staff_account_specs();
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 3);
+        assert_eq!(UAT_CASE_B_OWNER_EMAIL, "uat.caseb.owner@uat.local");
+        assert_eq!(UAT_CASE_B_CASE_ID, "10be6c18-d37b-747e-8889-000000021565");
+        assert_eq!(
+            UAT_CASE_B_CANONICAL_MERCHANT_ID,
+            "10be6c18-d37b-747e-8889-0000000000e2"
+        );
+        assert_eq!(
+            first.iter().map(|spec| spec.email).collect::<Vec<_>>(),
+            vec![UAT_OPERATOR_EMAIL, UAT_DATA_LAB_EMAIL, UAT_VERIFIER_EMAIL]
+        );
+        let _default_args = SeedUatArgs::default();
     }
 }

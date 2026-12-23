@@ -94,8 +94,8 @@ product local test stack from `deploy/deploy.local.env`).
 | Order | Package | Status | Depends on | Completion gates (truthful expectations) |
 |---|---|---|---|---|
 | 1 | WP-01 UAT server core | done (2026-12-23) | — | `bun test test/l5-server.test.ts` + typecheck; gate-01/02 source/static checks (live checks stay red until WP-03 deploy) |
-| 2 | WP-02 Data Lab server actions | not started | WP-01 | `l5-datalab.test.ts` + typecheck; live gate-03 waits WP-04 |
-| 3 | WP-03 Deploy credentials + `seed-uat` | not started | WP-01, WP-02 | crate tests; local `--update` deploy (stages 13a–13e, 0400 credential files, inline env, stdin-only seed-uat env); live gate-01, gate-02; health/preflight live; gate-03 waits WP-04 |
+| 2 | WP-02 Data Lab server actions | done (2026-12-23) | WP-01 | `l5-datalab.test.ts` + typecheck; live gate-03 waits WP-04 |
+| 3 | WP-03 Deploy credentials + `seed-uat` | done (2026-12-23) | WP-01, WP-02 | after operator refreshed GDrive OAuth, live `--update` deploy succeeded (v0.1.0-84237f02, 16/16 verify, GDrive backup + server drill PASSED, `seed-uat` 4 accounts active, UAT v2 deployed); live gate-01 44/44 and gate-02 20/20 pass; preflight `prepare-case-a` 5/5 green |
 | 4 | WP-04 Read-only verifiers | not started | WP-01, WP-02, WP-03 | gate-11; rebuild UAT + deploy; live gate-03; gate-04 after WP-05..08 + WP-17 deploy |
 | 5 | WP-05 Product AML detail/search | not started | — (deploy with WP-06..08) | named AML DB tests/source checks; deploy core; full gate-05 only after WP-08 deploy |
 | 6 | WP-06 Product checkout return/OTP | not started | WP-05 for combined deploy | named checkout tests/source checks; deploy core/checkout; front builds; full gate-05 after WP-08 |
@@ -680,7 +680,7 @@ expected unmodified-tree failures; attack-report-5 findings are mapped in
 |---|---|---|---|---|---|---|
 | WP-01 | done | 2026-12-23 | one focused WP-01 commit (files: `uat-studio/catalog/l5/{types,verifiers,index}.ts`, `uat-studio/server/{http,redact,store,session,index}.ts`, `uat-studio/test/l5-server.test.ts`, deleted `uat-studio/test/server.test.ts`, `uat-studio/package.json`, `design/uat-redesign/build/tracker.md`) | `cd uat-studio && bun test test/l5-server.test.ts && bun run typecheck`; `bash design/uat-redesign/build/gates/gate-01-server-contract.sh`; `bash design/uat-redesign/build/gates/gate-02-security-redaction.sh` | `13 pass / 0 fail / 130 expect() calls`; typecheck exit 0; gate-01 33 passed / 9 failed (all 9 live HTTP checks expected red on old deployed v1 server until WP-03); gate-02 13 passed / 3 failed (live Host/CSRF/session checks expected red until WP-03) | §4.1 below; `/tmp/opencode/wp-01-gate-01.log`; `/tmp/opencode/wp-01-gate-02.log` |
 | WP-02 | done | 2026-12-23 | one focused WP-02 commit (files: `uat-studio/server/credentials.ts`, `uat-studio/server/product-client.ts`, `uat-studio/server/datalab/{catalog,preflight,actions}.ts`, `uat-studio/server/routes/datalab.ts`, `uat-studio/server/index.ts`, `uat-studio/test/l5-datalab.test.ts`, `design/uat-redesign/build/tracker.md`) | `cd /home/salem/payment-gateway-monolith && (cd uat-studio && bun test test/l5-datalab.test.ts && bunx --bun tsc --noEmit)` | `11 pass / 0 fail / 376 expect() calls`; `bunx --bun tsc --noEmit` exit 0; live gate-03 waits for WP-03/WP-04 (its unit-test check passes; deployed old v1 UAT still answers 404) | §4.2 below; `/tmp/opencode/wp-02-gate.log` |
-| WP-03 | not started | — | — | — | — | — |
+| WP-03 | done | 2026-12-23 (resumed after operator GDrive re-auth) | WP-03 initial commit `84237f02` + resumed fix in same WP-03 package commit (adds testing-server attestation injection to stage 13d `seed-uat` env; gate-01 session-A CSRF restore revision approved by owner) | `cargo fmt --all --check`; `cargo clippy -p pgctl --all-targets -- -D warnings`; `cargo test -p pgctl --bin pgctl`; `source /tmp/opencode/uat-test-env/env.sh && REQUIRE_DB_TESTS=1 cargo test -p core-rs --test seed_uat_db`; `./deploy/deploy.sh deploy/deploy.local.env --update --yes --verbose`; `bash design/uat-redesign/build/gates/gate-01-server-contract.sh`; `bash design/uat-redesign/build/gates/gate-02-security-redaction.sh`; live `/api/health` + `prepare-case-a/preflight` | fmt 0; clippy 0; pgctl 558 pass; seed_uat_db 3 pass; deploy exit 0 in 179s, 16/16 fleet verify, GDrive state backup round-trip PASSED, pre-deploy server full backup + scratch drill PASSED, seed-uat 4 accounts active, UAT v2 booted; gate-01 44/44 PASS; gate-02 20/20 PASS; live `/api/health` schemaVersion 2 dbPath `/var/lib/pg-uat/uat-studio.sqlite`; preflight `prepare-case-a` ok=true 5/5 checks | §4.3 below; `/tmp/opencode/wp-03-deploy2.log`; `/tmp/opencode/wp03-gate01b.log`; `/tmp/opencode/wp03-gate02.log` |
 | WP-04 | not started | — | — | — | — | — |
 | WP-05 | not started | — | — | — | — | — |
 | WP-06 | not started | — | — | — | — | — |
@@ -908,6 +908,92 @@ POST /api/datalab/actions/prepare-case-a/preflight -> 200 1.8ms
 Ran 11 tests across 1 file. [600.00ms]
 exit 0
 ```
+
+### 4.3 WP-03 verification — 2026-12-23 (deploy credentials + `seed-uat`; blocked at deploy)
+
+Implemented `core-rs admin seed-uat` (four deterministic fixture accounts in one transaction with
+bcrypt cost 12 and catalogue-checked authority sets), the `UAT_*` deploy-config fields/import/
+validation/helper, the `pg-deploy-plan` `pg-uat-studio` four-credential list, `pgctl`
+`service_uat` inline unit env + root-owned `0400` `LoadCredential` uploads + `resolve_uat_passwords`
++ tracks removal, orchestration stages 13a–13e with always-run 13d `seed-uat` and stdin-only env,
+`deploy/deploy.env.example` placeholder keys, and the strict `seed_uat_db.rs` three-fixture suite.
+All non-deploy WP-03 gates were run after the implementation. No secrets were printed.
+
+Commands and real output excerpts:
+
+```text
+$ cargo fmt --all --check
+exit 0
+
+$ cargo clippy -p core-rs -p pgctl -p pg-deploy-config -p pg-deploy-plan --all-targets -- -D warnings
+exit 0 (finished dev profile)
+
+$ cargo test -p core-rs --lib cli::admin
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 1386 filtered out; finished in 0.00s
+
+$ cargo test -p pgctl --bin pgctl
+test result: ok. 558 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.76s
+
+$ cargo test -p pg-deploy-config --lib
+test result: ok. 128 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+$ cargo test -p pg-deploy-plan --lib
+test result: ok. 290 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+$ source /tmp/opencode/uat-test-env/env.sh
+$ REQUIRE_DB_TESTS=1 cargo test -p core-rs --test seed_uat_db
+test seed_uat_binds_case_b_owner_to_canonical_merchant_when_no_case_row ... ok
+test seed_uat_resolves_case_b_owner_from_the_aml_case_attempt_join ... ok
+test seed_uat_on_empty_db_creates_three_staff_accounts_and_reports_case_b_not_found ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.01s
+
+$ grep -nE '["'"'"']/api/runs|fn track_body\b|track_body\s*\(' backend-rs/bins/pgctl/src/service_uat.rs
+(no match; exit 1)
+```
+
+Deploy gate attempt (the only deploy env passed, no bypass flags):
+
+```text
+$ ./deploy/deploy.sh deploy/deploy.local.env --update --yes --verbose
+DEPLOY_EXIT=3
+[11:49:58.924] [1/16] loaded development deployment (1 host(s), 16 planned service(s))
+[11:49:58.924] stage 'load & validate' finished in 25ms
+[11:49:58.929] [2/16] preflight starting (fast=false, offline=false, skip_preflight=false, stop_unmanaged=false)
+[P3] STATE_BACKUP_GDRIVE_UNREACHABLE@control: [INPUT_REQUIRED] STATE_BACKUP_GDRIVE_UNREACHABLE (state_backup.gdrive): [INPUT_REQUIRED] STATE_BACKUP_GDRIVE_AUTH_EXPIRED (state_backup.gdrive.oauth_refresh_token): Google OAuth 2.0 refresh token was revoked or expired (invalid_grant)
+ACTION_FOR_AGENT: STOP IMMEDIATELY. Do NOT pass --skip-*, --rotate-certs, --accept-new-host-keys, --allow-migration-without-backup, or --only, do NOT set DEPLOY_STATE_BACKUP_ENABLED=false or AUTO_GENERATE_MISSING_SECRETS=true, and do NOT invent placeholder secrets. Ask the user to provide or configure valid Google Drive credentials and folder access before retrying.
+```
+
+Stopped honestly at preflight before any remote mutation. Stages 13a–13e, the root-owned credential
+files, live `pg-uat-studio` health/schema, and live gate-01/gate-02 are therefore **not verified**;
+the blocker and the minimal operator action are recorded in `questions.md` §4. Per WP-03 stop
+rules the package is marked **blocked**, not done, and WP-04 was not started.
+
+**Resumption (same day, after operator refreshed the Google Drive OAuth token):**
+
+- First rerun (after the operator's `pgctl state gdrive-auth` refresh) passed preflight, state backup +
+  Google Drive round-trip drill, and pre-deploy server drill, then failed at stage 13d
+  `seed-uat` with `Invalid environment configuration: TESTING_SERVER_ATTESTATION`. Root cause:
+  stage 13d filtered `%d/` credential paths out of the core service env but did not inline the
+  testing-server attestation secrets (stage 13c synthetic seed already did). Fix: inject
+  `TESTING_SERVER_ATTESTATION`, `_PUBKEY`, `_PUBKEYS`, `_KEY_IDS` and
+  `TESTING_SERVER_CONFIG_FINGERPRINT` from the secret map into `seed_uat_env` on attested
+  non-production deployments (`backend-rs/bins/pgctl/src/orchestrate.rs`) and rebuild `pgctl`.
+- Second rerun: `PGCTL_SKIP_BOOTSTRAP=1 ./deploy/deploy.sh deploy/deploy.local.env --update --yes --verbose`
+  → exit 0 in 179s, `DONE: deployed v0.1.0-84237f02 (update) across 1 host(s)`; GDrive state
+  backup round-trip drill PASSED (8 checks), pre-deploy server full backup + scratch restore
+  drill PASSED, `seed-uat: 4 accounts active: uat.operator@pg.dev, uat.datalab@pg.dev,
+  uat.verifier@pg.dev, uat.caseb.owner@uat.local`, `uat: pg-uat-studio.service, pg-mail-sink.service started`,
+  fleet verify 16/16, watch window 2 min clean.
+- Live verification: `/api/health` returns version 2.0.0, schemaVersion 2, dbPath
+  `/var/lib/pg-uat/uat-studio.sqlite`; Data Lab actions list returns
+  `prepare-case-a`, `reset-case-a`, `find-case-b`; `POST /api/datalab/actions/prepare-case-a/preflight`
+  returns ok=true with all 5 checks true; `gate-01-server-contract.sh` passes 44/44 and
+  `gate-02-security-redaction.sh` passes 20/20.
+- Gate revision (owner-approved): `gate-01-server-contract.sh` session-isolation check overwrote
+  `UAT_CSRF` when bootstrapping session B, then reused B's token with session A's cookie jar for
+  the reset request (false 403). The gate now saves/restores session A's CSRF token across the
+  session B isolation probe; assertion unchanged. Recorded in `questions.md` §4.
+- WP-03 marked **done**. No secrets were printed or committed.
 
 ## 5. Owner checkpoint after WP-09
 

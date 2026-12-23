@@ -108,3 +108,38 @@ screens, data, plan or gates to work around it.
   interactive DOM scan; gate-06 11 blueprints; C-62/WP-16 gate-12 procedural limit.
 - Test secrets: never print passwords, cookies, tokens or env values. Gate-10 evidence is Phase 5
   only, cross-checked against raw captured verifications JSON and UAT SQLite session/log rows.
+
+## 4. Phase 4 stop records
+
+### 2026-12-23 — WP-03 deploy blocked by expired Google Drive OAuth credential (`[INPUT_REQUIRED]`)
+
+- **Package:** WP-03 Deploy credentials + `seed-uat` (depends WP-01/WP-02).
+- **File / line:** `deploy/deploy.local.env` (git-ignored operator env; values not printed) enables
+  mandatory control-host state backup with Google Drive OAuth 2.0; the refresh token is rejected
+  for `state_backup.gdrive.oauth_refresh_token` during `pgctl up` preflight.
+- **Command:** `./deploy/deploy.sh deploy/deploy.local.env --update --yes --verbose` (from the
+  repo root; no other deploy env, no `--skip-*`/`--fresh`/`--force-fresh`/`--rotate-certs`).
+- **Exit code:** `3` (stopped at `[2/16] preflight`, before remote mutation/upload).
+- **Observed text:**
+  ```text
+  [P3] STATE_BACKUP_GDRIVE_UNREACHABLE@control: [INPUT_REQUIRED] STATE_BACKUP_GDRIVE_UNREACHABLE (state_backup.gdrive): [INPUT_REQUIRED] STATE_BACKUP_GDRIVE_AUTH_EXPIRED (state_backup.gdrive.oauth_refresh_token): Google OAuth 2.0 refresh token was revoked or expired (invalid_grant)
+  ACTION_FOR_AGENT: STOP IMMEDIATELY. Do NOT pass --skip-*, --rotate-certs, --accept-new-host-keys, --allow-migration-without-backup, or --only, do NOT set DEPLOY_STATE_BACKUP_ENABLED=false or AUTO_GENERATE_MISSING_SECRETS=true, and do NOT invent placeholder secrets. Ask the user to provide or configure valid Google Drive credentials and folder access before retrying.
+  ```
+- **Stop rule:** §2 conditional stop 7 (deploy engine `[INPUT_REQUIRED]`/preflight credential
+  failure) and `AGENTS.md` Deployment Safety (zero bypasses). The builder did not modify
+  `deploy/deploy.local.env`, did not disable state backup, and did not pass any bypass flag.
+- **Work completed before the stop:** WP-03 code, config/import/validation, unit env/credential
+  upload/tracks removal, stages 13a–13e wiring, `deploy/deploy.env.example` placeholders, and all
+  WP-03 crate/DB tests pass (`tracker.md` §4.3). Live deploy, stages 13a–13e, health/preflight and
+  live gate-01/gate-02 remain pending the credential fix.
+- **Minimal operator action/questions:** Can the operator refresh the Google Drive OAuth refresh
+  token in the operator environment (e.g. `pgctl state gdrive-auth --env deploy/deploy.local.env`)
+  or configure valid Google Drive credentials/folder access, then resume WP-03 by rerunning the
+  exact `./deploy/deploy.sh deploy/deploy.local.env --update --yes --verbose` update deploy and
+  the live gate-01/gate-02/health checks? WP-04 must not start until WP-03 is unblocked.
+- **Resolved (2026-12-23):** the operator refreshed the Google Drive OAuth token with
+  `pgctl state gdrive-auth --env deploy/deploy.local.env`; WP-03 resumed. A second defect surfaced
+  and was fixed inside WP-03 (stage 13d `seed-uat` env needed inline testing-server attestation
+  values); the update deploy then succeeded (exit 0, 16/16 verify, GDrive + server drills PASSED,
+  `seed-uat` 4 accounts, UAT v2). Live gate-01 (after an owner-approved gate-01 CSRF-restore fix)
+  and gate-02 pass; preflight 5/5. No open blocker remains for WP-03.

@@ -37,6 +37,7 @@ pub mod problem;
 pub mod schema;
 pub mod secrets_registry;
 pub mod storage_model;
+pub mod uat;
 pub mod validate;
 
 pub use fake_rails_key::{
@@ -79,6 +80,7 @@ pub use storage_model::{
     TierOverrides, TlsVerify, UatStudioConfig, CLAMD_PORT, ETCD_CLIENT_PORT, ETCD_PEER_PORT,
     PATRONI_RESTAPI_PORT, POSTGRES_MAJOR, SENTINEL_PORT,
 };
+pub use uat::{uat_password_reference, UAT_PASSWORD_INPUT_REQUIRED};
 pub use validate::{
     audit_topology, is_cidr, is_cron_like, is_fqdn, is_http_origin, is_http_url, is_https_url,
     is_identifier, is_pan_key, is_safe_abs_path, is_secret_reference, is_unix_user,

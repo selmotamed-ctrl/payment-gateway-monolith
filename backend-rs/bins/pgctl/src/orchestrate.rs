@@ -398,6 +398,29 @@ pub fn host_selected(nodes: &[String], host_name: &str) -> bool {
     nodes.is_empty() || nodes.iter().any(|n| n.trim() == host_name)
 }
 
+/// Whether the always-run Stage 13d `seed-uat` selection applies to this deployment/selection.
+///
+/// Deliberately independent of `--fast`, `resumed` and the `"uat"` checkpoint marker: the remote
+/// command is idempotent and cheap, and runs after Stage 13c on every deploy. The `"seed-uat"`
+/// marker is recorded after success for observability only.
+#[must_use]
+pub fn seed_uat_stage_requested(config: &pg_deploy_config::PgctlConfig, only: &[String]) -> bool {
+    crate::service_uat::enabled(config)
+        && want_tier(
+            only,
+            &[
+                "core",
+                "storage",
+                "postgres",
+                "migrate",
+                "seed",
+                "seed-uat",
+                "uat-studio",
+                "uat",
+            ],
+        )
+}
+
 /// The shared `/opt/pg/current` link is consumed by migrations, `wal-fetch` and non-handoff
 /// daemons. A UI-only or edge-only partial deploy must not move it to a release whose
 /// core/database binaries were neither migrated nor verified.
@@ -4517,7 +4540,176 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     }
 
     // -------------------------------------------------------------------------
-    // Stage 13d: UAT Studio + test mail sink + UAT tracks (non-production only)
+    // Stage 13d: UAT fixture accounts (always runs after 13c; idempotent, cheap)
+    // -------------------------------------------------------------------------
+    if seed_uat_stage_requested(&loaded.config, &args.only) {
+        if let Some(core_host) = loaded
+            .config
+            .hosts
+            .iter()
+            .find(|h| h.roles.contains(&Role::Core) && host_selected(&args.nodes, &h.name))
+        {
+            let secret_map = match effective_secrets_path
+                .as_deref()
+                .map(crate::secrets::load_secret_map_at)
+                .transpose()
+            {
+                Ok(map) => map.unwrap_or_default(),
+                Err(err) => return Report::failure(format!("load secrets for seed-uat: {err}")),
+            };
+            let passwords =
+                match crate::service_uat::resolve_uat_passwords(&loaded.config, &secret_map) {
+                    Ok(passwords) => passwords,
+                    Err(err) => return Report::failure(err),
+                };
+            let mut seed_uat_env: Vec<(String, String)> = plan_data
+                .services
+                .iter()
+                .find(|svc| svc.name.starts_with("pg-core-back") && svc.host == core_host.name)
+                .map(|svc| {
+                    pg_deploy_plan::service_env::render_service_env_map(
+                        &loaded.config,
+                        &plan_data,
+                        svc,
+                        &resource_plan,
+                        pg_deploy_plan::service_env::EnvTargetMode::RemoteSystemd,
+                        &release_id,
+                        &commit,
+                    )
+                    .into_iter()
+                    .filter(|(_, value)| !value.contains("%d/") && !value.contains('\n'))
+                    .collect()
+                })
+                .unwrap_or_default();
+            match crate::db_urls::migration_env(&loaded.config, &core_host.name, false, &secret_map)
+            {
+                Ok(env) => seed_uat_env.extend(env),
+                Err(err) => return Report::failure(format!("seed-uat env: {err}")),
+            }
+            if let Some(kms) = loaded
+                .config
+                .services
+                .core
+                .kms_master_key
+                .as_ref()
+                .and_then(|reference| crate::db_urls::SecretLookup::value(&secret_map, reference))
+            {
+                seed_uat_env.push(("KMS_MASTER_KEY".to_owned(), kms));
+            }
+            if let Some(keys) = loaded
+                .config
+                .services
+                .core
+                .kms_keys_json
+                .as_ref()
+                .and_then(|reference| crate::db_urls::SecretLookup::value(&secret_map, reference))
+            {
+                seed_uat_env.push(("KMS_KEYS_JSON".to_owned(), keys));
+            }
+            // The service env drops `%d/` credential paths, so the offline `admin seed-uat`
+            // CLI does not receive the testing-server attestation files; deliver the signed
+            // envelope, verifying keys and fingerprint inline exactly like the synthetic seed.
+            if loaded.config.is_testing_server() && !loaded.config.is_production() {
+                for key in [
+                    "TESTING_SERVER_ATTESTATION",
+                    "TESTING_SERVER_ATTESTATION_PUBKEY",
+                    "TESTING_SERVER_ATTESTATION_PUBKEYS",
+                    "TESTING_SERVER_ATTESTATION_KEY_IDS",
+                    "TESTING_SERVER_CONFIG_FINGERPRINT",
+                ] {
+                    if let Some(value) =
+                        crate::db_urls::SecretLookup::value(&secret_map, &format!("secret:{key}"))
+                    {
+                        seed_uat_env.retain(|(existing, _)| existing != key);
+                        seed_uat_env.push((key.to_owned(), value));
+                    }
+                }
+            }
+            seed_uat_env.push((
+                "UAT_DATA_LAB_PASSWORD".to_owned(),
+                passwords.data_lab.clone(),
+            ));
+            seed_uat_env.push((
+                "UAT_OPERATOR_PASSWORD".to_owned(),
+                passwords.operator.clone(),
+            ));
+            seed_uat_env.push((
+                "UAT_VERIFIER_PASSWORD".to_owned(),
+                passwords.verifier.clone(),
+            ));
+            seed_uat_env.push((
+                "UAT_CASE_B_OWNER_PASSWORD".to_owned(),
+                passwords.case_b_owner.clone(),
+            ));
+            let stdin = match crate::db_urls::stdin_env_block(&seed_uat_env) {
+                Ok(block) => block,
+                Err(err) => return Report::failure(format!("seed-uat env: {err}")),
+            };
+            let mut runner = match connect_host(
+                core_host,
+                &mut known_hosts,
+                Some(secrets_ref),
+                sudo_env_ref,
+                effective_policy,
+            ) {
+                Ok(runner) => runner,
+                Err(err) => return Report::failure(err),
+            };
+            let release_q = shell_quote(&remote_release_root);
+            let bin = format!("{release_q}/bin/core-rs");
+            let script = format!(
+                "set -eu\n\
+                 unset MTLS_CA_CERT_PATH MTLS_SERVER_CERT_PATH MTLS_SERVER_KEY_PATH MTLS_CRL_PATH \
+                 OBJECT_STORAGE_TLS_CA_PATH OBJECT_STORAGE_TLS_CLIENT_CERT_PATH OBJECT_STORAGE_TLS_CLIENT_KEY_PATH\n\
+                 {prelude}{bin} admin seed-uat\n",
+                prelude = crate::db_urls::STDIN_ENV_PRELUDE,
+            );
+            progress_log!(
+                "[13d/16] UAT fixture accounts seed starting (core_host={})",
+                core_host.name
+            );
+            let started = Instant::now();
+            match runner.run_privileged_with_stdin(&script, Duration::from_secs(600), &stdin) {
+                Ok(out) if out.success() => {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    for line in stdout
+                        .lines()
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty())
+                    {
+                        push_log!(log_lines, cli.verbose, format!("  seed-uat: {line}"));
+                    }
+                    if stdout.trim().is_empty() {
+                        push_log!(log_lines, cli.verbose, "  seed-uat: exit 0".to_owned());
+                    }
+                    progress_log!(
+                        "[13d/16] UAT fixture accounts seed finished in {}",
+                        format_duration(started.elapsed())
+                    );
+                    let _ = mark_done(&mut cp, &cp_path, "seed-uat");
+                }
+                Ok(out) => {
+                    let _ = runner.close();
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    let detail = stderr.lines().rev().take(8).collect::<Vec<_>>();
+                    return Report::failure(format!(
+                        "seed-uat failed (status {}): {}",
+                        out.status,
+                        detail.into_iter().rev().collect::<Vec<_>>().join(" | ")
+                    ));
+                }
+                Err(err) => {
+                    let _ = runner.close();
+                    return Report::failure(format!("seed-uat: {err}"));
+                }
+            }
+            let _ = runner.close();
+        }
+    }
+    stage_done!("UAT fixture accounts");
+
+    // -------------------------------------------------------------------------
+    // Stage 13e: UAT Studio + test mail sink (non-production only; no tracks API)
     // -------------------------------------------------------------------------
     if crate::service_uat::enabled(&loaded.config)
         && want_tier(&args.only, &["uat-studio", "uat"])
@@ -4537,7 +4729,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             .find(|h| h.name == host_name && host_selected(&args.nodes, &h.name))
         {
             progress_log!(
-                "[13d/16] packaging and deploying UAT Studio + test mail sink to {}",
+                "[13e/16] packaging and deploying UAT Studio + test mail sink to {}",
                 host.name
             );
             let bundle = match crate::service_uat::package_bundle(
@@ -4547,22 +4739,27 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 Ok(bundle) => bundle,
                 Err(err) => return Report::failure(format!("UAT bundle: {err}")),
             };
+            let secret_map = match effective_secrets_path
+                .as_deref()
+                .map(crate::secrets::load_secret_map_at)
+                .transpose()
+            {
+                Ok(map) => map.unwrap_or_default(),
+                Err(err) => return Report::failure(format!("load secrets for UAT: {err}")),
+            };
+            let passwords =
+                match crate::service_uat::resolve_uat_passwords(&loaded.config, &secret_map) {
+                    Ok(passwords) => passwords,
+                    Err(err) => return Report::failure(err),
+                };
             let password = match loaded.config.uat_studio.basic_auth_password.as_deref() {
                 Some(reference) => {
-                    let map = match effective_secrets_path
-                        .as_deref()
-                        .map(crate::secrets::load_secret_map_at)
-                        .transpose()
-                    {
-                        Ok(map) => map.unwrap_or_default(),
-                        Err(err) => return Report::failure(format!("load secrets for UAT: {err}")),
-                    };
-                    match crate::db_urls::SecretLookup::value(&map, reference) {
+                    match crate::db_urls::SecretLookup::value(&secret_map, reference) {
                         Some(value) => Some(value),
                         None => {
                             return Report::failure(format!(
-                                "uat_studio.basic_auth_password: {reference} is not in the secret store"
-                            ));
+                            "uat_studio.basic_auth_password: {reference} is not in the secret store"
+                        ));
                         }
                     }
                 }
@@ -4584,6 +4781,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 &bundle,
                 &release_id,
                 password.as_deref(),
+                &passwords,
             ) {
                 Ok(lines) => log_lines.extend(lines),
                 Err(err) => {
@@ -6513,5 +6711,55 @@ mod pki_stage_tests {
             "a resumed run whose PKI checkpoint completed must not rotate the CA again"
         );
         assert!(pki_stage_required(false, false, true));
+    }
+}
+
+#[cfg(test)]
+mod seed_uat_stage_tests {
+    use super::seed_uat_stage_requested;
+    use pg_deploy_config::{Environment, PgctlConfig};
+
+    fn config(environment: Environment, enabled: bool) -> PgctlConfig {
+        let mut config = PgctlConfig::new(environment);
+        config.uat_studio.enabled = enabled;
+        config
+    }
+
+    #[test]
+    fn seed_uat_runs_for_core_seed_and_uat_tiers_only_when_enabled() {
+        let dev = config(Environment::Development, true);
+        for alias in [
+            "core",
+            "storage",
+            "postgres",
+            "migrate",
+            "seed",
+            "seed-uat",
+            "uat-studio",
+            "uat",
+        ] {
+            assert!(
+                seed_uat_stage_requested(&dev, &[alias.to_owned()]),
+                "{alias} must select Stage 13d"
+            );
+        }
+        assert!(
+            seed_uat_stage_requested(&dev, &[]),
+            "full deploy selects it"
+        );
+        for alias in ["admin", "merchant", "checkout", "fake-rails", "backup"] {
+            assert!(
+                !seed_uat_stage_requested(&dev, &[alias.to_owned()]),
+                "{alias} must not run seed-uat"
+            );
+        }
+        assert!(!seed_uat_stage_requested(
+            &config(Environment::Development, false),
+            &[]
+        ));
+        assert!(!seed_uat_stage_requested(
+            &config(Environment::Production, true),
+            &[]
+        ));
     }
 }

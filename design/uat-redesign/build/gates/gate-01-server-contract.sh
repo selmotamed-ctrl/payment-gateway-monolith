@@ -139,6 +139,7 @@ fi
 
 # A second session must not see the first session's visit marks.
 UAT_TMP_A="$UAT_TMP"
+UAT_CSRF_A="$UAT_CSRF"
 UAT_TMP_B="$UAT_TMP/../uat-gate-b-$$"
 mkdir -p "$UAT_TMP_B"
 UAT_TMP="$UAT_TMP_B"
@@ -152,6 +153,7 @@ else
 fi
 rm -rf "$UAT_TMP_B"
 UAT_TMP="$UAT_TMP_A"
+UAT_CSRF="$UAT_CSRF_A"
 
 code="$(uat_curl POST /api/progress/reset '' "$UAT_TMP/reset.json")"
 code2="$(uat_curl GET /api/progress '' "$UAT_TMP/progress2.json")"

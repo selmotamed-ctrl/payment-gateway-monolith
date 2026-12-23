@@ -711,6 +711,31 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
         "UAT_STUDIO_BASIC_AUTH_PASSWORD",
         "uat_studio.basic_auth_password",
     ),
+    ("UAT_DATA_LAB_PASSWORD", "secret:uat_data_lab_password"),
+    ("UAT_OPERATOR_PASSWORD", "secret:uat_operator_password"),
+    ("UAT_VERIFIER_PASSWORD", "secret:uat_verifier_password"),
+    (
+        "UAT_CASE_B_OWNER_PASSWORD",
+        "secret:uat_case_b_owner_password",
+    ),
+    ("UAT_LAB_MERCHANT_ID", "uat_studio.lab_merchant_id"),
+    ("UAT_ALLOWED_HOSTS", "uat_studio.allowed_hosts"),
+    ("UAT_PUBLIC_ORIGIN", "uat_studio.public_origin"),
+    ("UAT_DATA_LAB_EMAIL", "uat_studio.data_lab_email"),
+    ("UAT_OPERATOR_EMAIL", "uat_studio.operator_email"),
+    ("UAT_VERIFIER_EMAIL", "uat_studio.verifier_email"),
+    ("UAT_CASE_B_OWNER_EMAIL", "uat_studio.case_b_owner_email"),
+    ("UAT_ADMIN_API", "uat_studio.admin_api_url"),
+    ("UAT_MERCHANT_API", "uat_studio.merchant_api_url"),
+    ("UAT_CHECKOUT_API", "uat_studio.checkout_api_url"),
+    ("UAT_PUBLIC_CHECKOUT_URL", "uat_studio.public_checkout_url"),
+    ("UAT_ADMIN_PORTAL_URL", "uat_studio.admin_portal_url"),
+    ("UAT_MERCHANT_PORTAL_URL", "uat_studio.merchant_portal_url"),
+    ("UAT_CHECKOUT_PORTAL_URL", "uat_studio.checkout_portal_url"),
+    (
+        "UAT_FAKE_RAILS_PORTAL_URL",
+        "uat_studio.fake_rails_portal_url",
+    ),
     ("UAT_STUDIO_TRACKS", "uat_studio.tracks"),
     ("UAT_STUDIO_ENABLED", "uat_studio.enabled"),
     ("UAT_STUDIO_PORT", "uat_studio.port"),
@@ -2991,6 +3016,63 @@ fn import_auxiliary(
     if let Some(value) = take_secret(reader, "UAT_STUDIO_BASIC_AUTH_PASSWORD", extracted) {
         config.uat_studio.basic_auth_password = Some(value);
     }
+    if let Some(value) = take_secret(reader, "UAT_DATA_LAB_PASSWORD", extracted) {
+        config.uat_studio.data_lab_password = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "UAT_OPERATOR_PASSWORD", extracted) {
+        config.uat_studio.operator_password = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "UAT_VERIFIER_PASSWORD", extracted) {
+        config.uat_studio.verifier_password = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "UAT_CASE_B_OWNER_PASSWORD", extracted) {
+        config.uat_studio.case_b_owner_password = Some(value);
+    }
+    if let Some(value) = reader.raw("UAT_LAB_MERCHANT_ID") {
+        config.uat_studio.lab_merchant_id = value.trim().to_owned();
+    }
+    if let Some(value) = reader.raw("UAT_ALLOWED_HOSTS") {
+        config.uat_studio.allowed_hosts = split_list(&value);
+    }
+    if let Some(value) = reader.raw("UAT_PUBLIC_ORIGIN") {
+        config.uat_studio.public_origin = Some(value);
+    }
+    if let Some(value) = reader.raw("UAT_DATA_LAB_EMAIL") {
+        config.uat_studio.data_lab_email = value;
+    }
+    if let Some(value) = reader.raw("UAT_OPERATOR_EMAIL") {
+        config.uat_studio.operator_email = value;
+    }
+    if let Some(value) = reader.raw("UAT_VERIFIER_EMAIL") {
+        config.uat_studio.verifier_email = value;
+    }
+    if let Some(value) = reader.raw("UAT_CASE_B_OWNER_EMAIL") {
+        config.uat_studio.case_b_owner_email = value;
+    }
+    if let Some(value) = reader.raw("UAT_ADMIN_API") {
+        config.uat_studio.admin_api_url = value;
+    }
+    if let Some(value) = reader.raw("UAT_MERCHANT_API") {
+        config.uat_studio.merchant_api_url = value;
+    }
+    if let Some(value) = reader.raw("UAT_CHECKOUT_API") {
+        config.uat_studio.checkout_api_url = value;
+    }
+    if let Some(value) = reader.raw("UAT_PUBLIC_CHECKOUT_URL") {
+        config.uat_studio.public_checkout_url = value;
+    }
+    if let Some(value) = reader.raw("UAT_ADMIN_PORTAL_URL") {
+        config.uat_studio.admin_portal_url = value;
+    }
+    if let Some(value) = reader.raw("UAT_MERCHANT_PORTAL_URL") {
+        config.uat_studio.merchant_portal_url = value;
+    }
+    if let Some(value) = reader.raw("UAT_CHECKOUT_PORTAL_URL") {
+        config.uat_studio.checkout_portal_url = value;
+    }
+    if let Some(value) = reader.raw("UAT_FAKE_RAILS_PORTAL_URL") {
+        config.uat_studio.fake_rails_portal_url = value;
+    }
     if let Some(value) = reader.raw("UAT_STUDIO_TRACKS") {
         config.uat_studio.tracks = split_list(&value);
     }
@@ -4759,6 +4841,157 @@ EMPTY=
         assert_eq!(config.seed.key, "libya-pg-2023-2026");
         assert_eq!(config.seed.years_span, "3.5");
         assert!(!config.seed.testing_live_emulators);
+    }
+
+    #[test]
+    fn uat_fixture_env_keys_import_and_extract_secrets() {
+        let outcome = import_env_detailed(&env(&[
+            ("UAT_STUDIO_ENABLED", "true"),
+            ("UAT_DATA_LAB_PASSWORD", "Dl-Test-Password-123"),
+            ("UAT_OPERATOR_PASSWORD", "Op-Test-Password-123"),
+            ("UAT_VERIFIER_PASSWORD", "Vr-Test-Password-123"),
+            ("UAT_CASE_B_OWNER_PASSWORD", "Cb-Test-Password-123"),
+            (
+                "UAT_LAB_MERCHANT_ID",
+                " 0192f6a0-1111-7111-8111-111111111111 ",
+            ),
+            ("UAT_ALLOWED_HOSTS", "127.0.0.1, localhost ,[::1]"),
+            ("UAT_PUBLIC_ORIGIN", "http://127.0.0.1:8083"),
+            ("UAT_DATA_LAB_EMAIL", "uat.datalab@pg.dev"),
+            ("UAT_OPERATOR_EMAIL", "uat.operator@pg.dev"),
+            ("UAT_VERIFIER_EMAIL", "uat.verifier@pg.dev"),
+            ("UAT_CASE_B_OWNER_EMAIL", "uat.caseb.owner@uat.local"),
+            ("UAT_ADMIN_API", "http://127.0.0.1:4101"),
+            ("UAT_MERCHANT_API", "http://127.0.0.1:4102"),
+            ("UAT_CHECKOUT_API", "http://127.0.0.1:4103"),
+            ("UAT_PUBLIC_CHECKOUT_URL", "http://127.0.0.1:8083"),
+            ("UAT_ADMIN_PORTAL_URL", "http://127.0.0.1:8080"),
+            ("UAT_MERCHANT_PORTAL_URL", "http://127.0.0.1:8085"),
+            ("UAT_CHECKOUT_PORTAL_URL", "http://127.0.0.1:8083"),
+            ("UAT_FAKE_RAILS_PORTAL_URL", "https://127.0.0.1:8447"),
+        ]));
+        let uat = &outcome.config.uat_studio;
+        assert_eq!(
+            uat.data_lab_password.as_deref(),
+            Some("secret:uat_data_lab_password")
+        );
+        assert_eq!(
+            uat.operator_password.as_deref(),
+            Some("secret:uat_operator_password")
+        );
+        assert_eq!(
+            uat.verifier_password.as_deref(),
+            Some("secret:uat_verifier_password")
+        );
+        assert_eq!(
+            uat.case_b_owner_password.as_deref(),
+            Some("secret:uat_case_b_owner_password")
+        );
+        assert_eq!(uat.lab_merchant_id, "0192f6a0-1111-7111-8111-111111111111");
+        assert_eq!(uat.allowed_hosts, vec!["127.0.0.1", "localhost", "[::1]"]);
+        assert_eq!(uat.public_origin.as_deref(), Some("http://127.0.0.1:8083"));
+        assert_eq!(uat.data_lab_email, "uat.datalab@pg.dev");
+        assert_eq!(uat.operator_email, "uat.operator@pg.dev");
+        assert_eq!(uat.verifier_email, "uat.verifier@pg.dev");
+        assert_eq!(uat.case_b_owner_email, "uat.caseb.owner@uat.local");
+        assert_eq!(uat.admin_api_url, "http://127.0.0.1:4101");
+        assert_eq!(uat.merchant_api_url, "http://127.0.0.1:4102");
+        assert_eq!(uat.checkout_api_url, "http://127.0.0.1:4103");
+        assert_eq!(uat.public_checkout_url, "http://127.0.0.1:8083");
+        assert_eq!(uat.admin_portal_url, "http://127.0.0.1:8080");
+        assert_eq!(uat.merchant_portal_url, "http://127.0.0.1:8085");
+        assert_eq!(uat.checkout_portal_url, "http://127.0.0.1:8083");
+        assert_eq!(uat.fake_rails_portal_url, "https://127.0.0.1:8447");
+        for key in [
+            "UAT_DATA_LAB_PASSWORD",
+            "UAT_OPERATOR_PASSWORD",
+            "UAT_VERIFIER_PASSWORD",
+            "UAT_CASE_B_OWNER_PASSWORD",
+        ] {
+            assert!(outcome.extracted_secrets.iter().any(|entry| entry == key));
+        }
+        let json = serde_json::to_string(&outcome.config).expect("serialisable");
+        for secret in [
+            "Dl-Test-Password-123",
+            "Op-Test-Password-123",
+            "Vr-Test-Password-123",
+            "Cb-Test-Password-123",
+        ] {
+            assert!(!json.contains(secret), "UAT password leaked into config");
+        }
+    }
+
+    #[test]
+    fn uat_fixture_defaults_and_track_rejection() {
+        let defaults = crate::storage_model::UatStudioConfig::default();
+        assert_eq!(defaults.data_lab_email, "uat.datalab@pg.dev");
+        assert_eq!(defaults.operator_email, "uat.operator@pg.dev");
+        assert_eq!(defaults.verifier_email, "uat.verifier@pg.dev");
+        assert_eq!(defaults.case_b_owner_email, "uat.caseb.owner@uat.local");
+        assert_eq!(
+            defaults.lab_merchant_id,
+            "0192f6a0-1111-7111-8111-111111111111"
+        );
+        assert_eq!(defaults.admin_api_url, "http://127.0.0.1:4101");
+        assert_eq!(defaults.merchant_api_url, "http://127.0.0.1:4102");
+        assert_eq!(defaults.checkout_api_url, "http://127.0.0.1:4103");
+        assert_eq!(defaults.public_checkout_url, "http://127.0.0.1:8083");
+        assert_eq!(defaults.admin_portal_url, "http://127.0.0.1:8080");
+        assert_eq!(defaults.merchant_portal_url, "http://127.0.0.1:8085");
+        assert_eq!(defaults.checkout_portal_url, "http://127.0.0.1:8083");
+        assert_eq!(defaults.fake_rails_portal_url, "https://127.0.0.1:8447");
+        assert_eq!(
+            defaults.allowed_hosts,
+            vec!["127.0.0.1", "localhost", "[::1]", "uat.pg.lan"]
+        );
+        assert_eq!(defaults.public_origin, None);
+
+        let mut config = PgctlConfig::new(crate::model::Environment::Development);
+        config.uat_studio.enabled = true;
+        config.admin_bootstrap.dev_password = Some("secret:dev_password".to_owned());
+        config.uat_studio.tracks = vec!["salem".to_owned()];
+        let problems = validate(&config);
+        assert!(problems.iter().any(|problem| {
+            problem.path == "uat_studio.tracks"
+                && problem.message
+                    == "UAT_STUDIO_TRACKS is not supported by the UAT v2 server; remove it from the env file."
+        }));
+
+        // Empty / imported-empty tracks stay valid.
+        let imported = import_env_detailed(&env(&[
+            ("UAT_STUDIO_ENABLED", "true"),
+            ("DEV_PASSWORD", "Fallback-Password-123"),
+            ("UAT_STUDIO_TRACKS", ""),
+        ]));
+        assert!(imported.config.uat_studio.tracks.is_empty());
+        let track_problems: Vec<ConfigProblem> = validate(&imported.config)
+            .into_iter()
+            .filter(|problem| problem.path == "uat_studio.tracks")
+            .collect();
+        assert!(track_problems.is_empty(), "{track_problems:?}");
+    }
+
+    #[test]
+    fn uat_password_reference_prefers_explicit_and_trims() {
+        let mut config = PgctlConfig::new(crate::model::Environment::Development);
+        assert_eq!(crate::uat::uat_password_reference(&config, None), None);
+        assert_eq!(
+            crate::uat::uat_password_reference(&config, Some("  ")),
+            None
+        );
+        config.admin_bootstrap.dev_password = Some(" secret:dev_password ".to_owned());
+        assert_eq!(
+            crate::uat::uat_password_reference(&config, None),
+            Some("secret:dev_password")
+        );
+        assert_eq!(
+            crate::uat::uat_password_reference(&config, Some(" secret:uat_data_lab_password ")),
+            Some("secret:uat_data_lab_password")
+        );
+        assert_eq!(
+            crate::uat::uat_password_reference(&config, Some("  ")),
+            Some("secret:dev_password")
+        );
     }
 
     #[test]
