@@ -54,7 +54,6 @@ design_sources:
   - design/13-sandbox/fake_rails_engine_and_sandbox_execution_plane_redesign_plan.md
   - design/13-sandbox/testing_live_emulator_and_synthetic_seed_plan.md
   - design/13-sandbox/parallel_sandbox_and_fake_rails_emulation_engine_plan.md
-  - design/14-rust-port/06_features_and_dynamic_configuration.md
   - design/15-system-finalization/00_full_system_finalization_plan.md
 tests:
   - backend-rs/crates/pg-provider-policy/src/lib.rs

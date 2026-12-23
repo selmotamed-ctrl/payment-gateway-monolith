@@ -235,7 +235,7 @@ The daemon suite covers the HTTP contract and roles, queue/idempotency, restart 
 
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` sections 5.1-5.2.
 - `design/02-storage-and-performance/backup_engine_reliability_architecture_and_test_plan.md`.
-- `design/14-rust-port/07_deploy_engine_v2.md`.
+- The historical Rust port deploy plan documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 

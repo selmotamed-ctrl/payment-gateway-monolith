@@ -46,7 +46,7 @@ tests:
   - backend-rs/crates/pg-domain-gov/src/**
   - backend-rs/crates/pg-gov-exec/tests/cashout_netting_live.rs
   - backend-rs/crates/pg-guard/tests/golden_screening.rs
-  - backend-rs/crates/pg-guard/tests/resolver_parity.rs
+  - backend-rs/crates/pg-guard/tests/resolver_contract.rs
   - backend-rs/crates/pg-workers/tests/worker_remediation.rs
   - backend-rs/crates/pg-workers/tests/db_workers.rs
   - backend-rs/bins/core-rs/tests/evolution_e2e.rs
@@ -172,6 +172,8 @@ AML case resolution:
 
 A confirmed sanctions match in periodic screening auto-drafts an STR (`DRAFT`) through the reporting engine.
 
+**AML detail projection and case-ref search (UAT redesign, 2026-12-23).** The AML case detail selects the pinned hold journal entry with `ref_type::text` (`admin_aml.rs`), avoiding an enum decode failure. The cases list splits `search=AML-<suffix>` (`split_case_ref_search`) and filters by the hyphen-stripped case-id suffix (`push_case_ref_condition`), so the canonical Case B reference `AML-00021565` returns exactly that case and a non-matching suffix returns none; `aml_case_detail_reads_hold_journal_entry_ref_type` and `aml_case_search_by_case_ref_returns_the_case` cover both paths.
+
 ### 3.7 Disputes and adjustments
 
 Dispute intake is `POST /admin/disputes`. The route queues an `ADJUSTMENT_EXECUTION`/`DISPUTE_INTAKE` job and answers `202`; the worker transaction:
@@ -244,7 +246,7 @@ Provider classification (`provider_source`/`provider_environment`) is immutable 
 ### 3.x Session invalidation, maker-checker and flow-guard remediation (2026-12-17)
 
 - Merchant suspension/closure/session/role changes and executed `USER`/`ACCESS_ROLE` approvals revoke refresh token families and advance `sessions_invalid_before` inside the same governance transaction; refresh-token rotation binds an optional device hash (mismatch revokes the family), replay of a rotated token revokes all the user's refresh families and cuts off older access tokens, and `logout all sessions`/password reset revoke older families while preserving the replacement session.
-- The route resolver used by `pg-guard`/`pg-gov-exec` is shared (credential policy/owner binding, route health/canary, commission hierarchy with effective windows and currency), with parity tests against the core checkout resolver. Effective-dated settings readers now filter on `effective_from`/`effective_to` in worker and governance paths.
+- The route resolver used by `pg-guard`/`pg-gov-exec` is shared (credential policy/owner binding, route health/canary, commission hierarchy with effective windows and currency), with contract tests against the core checkout resolver. Effective-dated settings readers now filter on `effective_from`/`effective_to` in worker and governance paths.
 - Approval subject context, one-open-per-record (`approval_requests_one_open_subject_idx`), canonical UUID checker comparison and wildcard checker authority are enforced with tests; `SYSTEM_AUTOMATION` remains unable to check.
 
 ## 4. Contracts and invariants
@@ -319,7 +321,7 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 - Incidents, operator cases, inquiry schedules and source-cleared resolution.
 - Confidential AML access and tipping-off guards.
 - Canonical UUID maker-checker comparison, wildcard staff authority, explicit withdraw authority and immediate session/refresh-family cut-off on user/merchant/role approval execution.
-- Shared route-resolver parity in `pg-guard`/`pg-gov-exec` and effective-dated settings reads.
+- Shared route-resolver contract in `pg-guard`/`pg-gov-exec` and effective-dated settings reads.
 
 ### Partial
 
@@ -348,7 +350,7 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 - `pg-workers` tests — AML monitoring, KYB scan/expiry, regulatory drafts, deadline/expiry housekeeping.
 - `bins/core-rs/tests/evolution_e2e.rs` — worker/flag/config/setting/cash-out approvals end to end.
 - `crates/pg-workers/tests/{worker_remediation,db_workers}.rs` and `bins/core-rs/tests/worker_remediation.rs` — strict statement/MT940/CAMT.053, reconciliation/chargeback/settlement follow-ups and effective-dated settings against PostgreSQL.
-- `crates/pg-guard/tests/resolver_parity.rs` — route-resolver parity with core checkout.
+- `crates/pg-guard/tests/resolver_contract.rs` — route-resolver contract checks with core checkout.
 - Campaign verification (2026-12-17 closure): `pg-gov-exec` and `pg-guard` tests pass; core `admin_operations` approval-action tests pass; final fresh-PG18 + Redis workspace suite results are recorded in `project-design/TRACKER.md`. Historical baseline 2026-12-02: 5,301 passed / 3 skipped / 0 failed.
 
 ## 9. Source references
@@ -379,7 +381,7 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 
 - 2026-12-17: provider classification immutability/policy enforcement in schema 51 and shared `pg-provider-policy`; testing-server designation is deployment attestation (production forbidden), not an approval subject.
 - 2026-12-18 (round-3 remediation): login/MFA/scope throttles fail closed when the configured shared auth-state store is unavailable; session idle and 90-day absolute lifetimes and MFA-required state without a process cache are enforced; Fake Rails lifecycle events/currency isolation/observability gauges and signed backup manifests are covered in their owning parts.
-- 2026-12-17 (audit remediation): canonical UUID checker comparison, wildcard staff authority, explicit approval withdraw authority, session/refresh-family cut-off on user/merchant/role changes and approval execution, refresh-family device binding/reuse revocation, shared route-resolver parity in `pg-guard`/`pg-gov-exec`, effective-dated settings readers and strict statement parsing; `DISPUTED` transitions no longer emit payment events and `PARTIALLY_REFUNDED` maps to `payment.refunded`.
+- 2026-12-17 (audit remediation): canonical UUID checker comparison, wildcard staff authority, explicit approval withdraw authority, session/refresh-family cut-off on user/merchant/role changes and approval execution, refresh-family device binding/reuse revocation, shared route-resolver contract in `pg-guard`/`pg-gov-exec`, effective-dated settings readers and strict statement parsing; `DISPUTED` transitions no longer emit payment events and `PARTIALLY_REFUNDED` maps to `payment.refunded`.
 
 - 2026-12-14 — v3opt 15: `pg-gov-exec` governance lifecycle notifications ensure the six rows (3 codes × IN_APP/EMAIL, EN) with one `jsonb_to_recordset` insert on the caller's connection before queueing, instead of one insert per row. The conflict clause is unchanged, and a failure still rolls back or retries with the caller's transaction.
 - 2026-12-14 — v3opt 14: the admin merchant lifecycle (six rows: 3 codes × IN_APP/EMAIL, EN) and KYB (twenty rows) notification helpers share an `ensure_templates` batch that inserts all rows with one `jsonb_to_recordset` statement on the caller's connection (`ON CONFLICT DO NOTHING` unchanged). The swallow-and-return behaviour on a seeding failure is preserved.
@@ -397,3 +399,4 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 - Velocity windows use one `UNION ALL` aggregate for all matching rules (4-7 scans/round trips per
   initiate reduced to one; a single rule keeps the original query). Predicates and Decimal sums are
   unchanged; `AmlEvaluationContext.window_stats` is an `Arc` (no per-initiate amount-vector copy).
+- 2026-12-23 (UAT redesign / R8): AML detail `ref_type::text` and case-ref search fixes; renamed resolver test to `resolver_contract.rs`.

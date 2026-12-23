@@ -25,8 +25,6 @@ code:
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#22-mutual-tls-mtls-inter-service-transport-architecture
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#4-automated-mtls-13-pki-generation-san-binding--least-privilege-distribution
-  - design/14-rust-port/05_security_v2.md
-  - design/14-rust-port/07_deploy_engine_v2.md
 tests:
   - backend-rs/bins/pgctl/src/pki/**
   - backend-rs/bins/pgctl/src/attestation.rs
@@ -292,7 +290,7 @@ Covered: CA/leaf shape, SAN sets per topology, idempotent issue, renewal window,
 
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.2.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 4.
-- `design/14-rust-port/05_security_v2.md`, `07_deploy_engine_v2.md`.
+- Current PKI behaviour is documented in this part; the historical Rust port security/deploy plan documents were removed in the 2026-12-23 R8 cleanup.
 
 ### Code paths
 

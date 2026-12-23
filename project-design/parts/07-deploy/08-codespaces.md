@@ -26,7 +26,6 @@ code:
   - .github/workflows/ci.yml
 design_sources:
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md
-  - design/14-rust-port/07_deploy_engine_v2.md
 tests:
   - scripts/codespaces-smoke.ts
   - backend-rs/bins/pgctl/src/commands_local.rs
@@ -218,7 +217,7 @@ CI parses the devcontainer/compose files, boots the `core` profile detached, pro
 ### Design sections
 
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md`.
-- `design/14-rust-port/07_deploy_engine_v2.md` (local supervisor).
+- The historical Rust port deploy plan documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 

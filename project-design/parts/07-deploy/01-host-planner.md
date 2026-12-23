@@ -18,7 +18,6 @@ design_sources:
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#1-flexible-1n-compute--storage-topology-model-same-server-vs-fully-distributed
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#2-complete-deploy-directory-structure
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#6-segment-5--horizontal-node-scaling--multi-host-storage-orchestration-in-deploydeployenv--deploydeployts
-  - design/14-rust-port/07_deploy_engine_v2.md
 tests:
   - backend-rs/crates/pg-deploy-plan/src/**
   - backend-rs/crates/pg-deploy-plan/tests/**
@@ -219,7 +218,7 @@ The plan crate's tests cover single-host, split and multi-host placements, multi
 
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 1-2.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.
-- `design/14-rust-port/07_deploy_engine_v2.md` (plan, diff, handoff).
+- The historical Rust port deploy plan documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 

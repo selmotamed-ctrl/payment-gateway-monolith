@@ -1,158 +1,199 @@
 ---
 id: testing.uat-studio
-title: Standalone Story-Driven UAT Studio
+title: Standalone Part Wall UAT Studio
 status: implemented
 confidence: high
-last_verified: 2026-12-20
-verified_against: uat-18-act-story-reorder-2026-12-20
+last_verified: 2026-12-23
+verified_against: uat-redesign-part-wall-2026-12-23
 code:
   - uat-studio/package.json
   - uat-studio/README.md
-  - uat-studio/catalog
   - uat-studio/server
+  - uat-studio/catalog/l5
   - uat-studio/web
-  - uat-studio/test/catalog.test.ts
+  - uat-studio/test
+  - backend-rs/bins/pgctl/src/service_uat.rs
+  - backend-rs/crates/pg-deploy-config/src/uat.rs
 design_sources:
+  - design/uat-redesign/build/plan.md
+  - design/uat-redesign/build/data/steps.md
+  - design/uat-redesign/build/data/verifiers.md
+  - design/13-sandbox/fake_rails_engine_and_sandbox_execution_plane_redesign_plan.md
   - project-design/parts/08-testing/00-strategy.md
   - project-design/parts/08-testing/01-suite-catalog.md
-  - design/13-sandbox/fake_rails_engine_and_sandbox_execution_plane_redesign_plan.md
-  - design/13-sandbox/fake_rails_and_sandbox_implementation_closure.md
-  - design/14-rust-port/10_retiring_typescript_backend.md
 tests:
-  - uat-studio/test/catalog.test.ts
-  - uat-studio/test/server.test.ts
-  - tests/unit/ci-content-playwright-gates.test.ts
+  - uat-studio/test/l5-server.test.ts
+  - uat-studio/test/l5-datalab.test.ts
+  - uat-studio/test/l5-verifiers.test.ts
+  - uat-studio/test/l5-catalog.test.ts
+  - uat-studio/test/l5-i18n.test.ts
+  - uat-studio/test/l5-no-parity.test.ts
+  - tests/unit/guide-academy-contracts.test.ts
 gaps:
-  - The provider-redesign, audit-closure and Act 7 provider-integration lab UAT truths (18 acts / 80 steps / 550 sub-checks / 145 portal routes / 27 safeguard cards / 1,613 estimated minutes; mandatory Fake Rails/Sandbox, 20-family `seed sandbox-providers`, provider policy/identity/attestation, schema 53, provider-contracts/docs, manual gateway UI/API boundary) are pinned in-process by `uat-studio/test/catalog.test.ts` and `tests/unit/guide-academy-contracts.test.ts`; no live-stack UAT run or provider-specific Playwright journey is recorded yet. Act 7 honestly marks manual connector mapping, full status predicates, reference-format settings, environment base-URL key naming and route poll-policy persistence as wizard UI gaps completed via Admin API fixtures.
-  - Live PostgreSQL 18 scoped-reset execution and live stack probes need a running local/staging stack; the tests exercise the HTTP server, SQLite store, dry-run/confirmation guards, run comparator and catalog cross-references in process.
-  - The server binds `127.0.0.1` by default and has no authentication; do not expose it beyond a trusted workstation or Codespace port.
-  - The Data Lab PG resets are destructive by design and rely on the exact confirmation phrase and the `system_execution_plane` LIVE guard; they are not run in CI.
-  - There is no Playwright suite for the UAT SPA; rendering is covered by the server asset tests and manual use.
+  - The Part Wall catalogue and server are pinned in-process by six `l5-*.test.ts` suites (76 tests / 5,784 expect calls at WP-15) plus the L5 contract test in `tests/unit/guide-academy-contracts.test.ts`; live Data Lab resets and live verifier checks need a running local test stack and are exercised by the gate scripts (`gate-03`, `gate-04`), not by the unit suite alone.
+  - Gate-09 drives Chromium against the built/deployed Part Wall for route/H1/overflow/state/Arabic/RTL checks; there is no separate Playwright spec under `tests/e2e` targeting UAT Studio.
+  - External official-provider sandbox and attested testing-server live certification remain `BLOCKED_EXTERNAL`; UAT verifiers report BLOCKED/NOT_VERIFIED honestly where that evidence is absent.
+  - Gate-10 (fresh-reader Phase 5 evidence) is deliberately not produced by Phase 4 or the automated suite; it requires two real fresh-reader sessions plus SQLite verification-log cross-checks.
+  - UAT Studio is non-production only: loopback bind by default, session cookie + CSRF, Nginx basic auth for the public vhost, and no multi-user account administration beyond the four fixture identities.
 ---
 
-# Standalone Story-Driven UAT Studio
+# Standalone Part Wall UAT Studio
 
 ## 1. Purpose
 
-`uat-studio/` is a standalone, zero-install Bun 1.4 application (SPA + backend on port `5299`) for coworkers, QA engineers and platform learners to execute and study the entire Payment Gateway Monolith as one continuous **18-Act Story** ("Al-Noor Tech & Libya's National Payment Gateway: From Zero to Institutional Scale").
+`uat-studio/` (version `2.0.0`) is a standalone, zero-external-runtime-dependency Bun 1.4 application (SPA + server on port `5299`) presenting **L5 "Grow the Machine — The Part Wall"**: one screen-by-screen tutorial wall plus a small Data Lab for **read-only verification and preparation** of the Payment Gateway Monolith.
 
-It is a walkthrough and evidence tool, not a production service. It does not replace the automated suites; it links every step to the routes, APIs, workers, transcripts, safeguards and invariants that those suites verify.
+It is a non-production walkthrough and evidence tool. It is not a payment service, replaces no automated suite, and performs no behaviour under test: every check outside the three Data Lab actions is read-only, the four verifiers/data-lab identities never write payment state, and the tutorial body stays unchanged English while the application chrome switches between English and Arabic with right-to-left layout.
+
+The former 18-act story, run/track management, migration-parity comparison, pasted-log/pasted-token surfaces and old UAT views were deleted in the 2026-12-23 redesign (R8 boundary). No parity UI, parity docs, parity runner or old run/verdict tables remain.
 
 ## 2. Architecture
 
-- **Backend (`uat-studio/server/`):** Bun native primitives only (`Bun.serve`, `bun:sqlite`, `Bun.sql`, `Bun.spawn`), no external runtime dependencies.
-  - **Progress store (`db.ts`):** SQLite WAL database (`uat-studio/data/uat-studio.sqlite`) with `uat_runs`, `step_results`, `check_results`, `defects` and `action_logs`. Seeds `run-local-default` (LOCAL full walkthrough) and `run-staging-default` (STAGING release candidate). Legacy stack-profile rows are normalised to `LOCAL`; the valid profiles are `LOCAL`, `STAGING` and `RELEASE`.
-  - **Live stack prober (`stackProbe.ts`):** parallel health/portal/mTLS/TCP probes for 15 endpoints: four portals, four edge APIs, Live and Sandbox core, object storage, backup daemon, Maildev, PostgreSQL and Redis.
-  - **Data Lab controller (`dataControl.ts`):** 27 allowlisted actions. Enforces dry-run previews, exact confirmation phrases on destructive resets (`400 CONFIRMATION_REQUIRED`), the `system_execution_plane` `LIVE` guard (`403 LIVE_PLANE_GUARD`) and a hard refusal to touch any of the 11 append-only/no-delete tables (`journal_entries`, `journal_lines`, `audit_log`, `audit_chain_anchors`, `operator_case_events`, `gl_shard_repairs`, `storage_objects`, `storage_object_locks`, `storage_object_access_logs`, `report_execution_audit`, `merchant_report_execution_audit`).
-  - **Run comparison and reporting (`parityRunner.ts`):** computes per-run coverage, compares a baseline run with a candidate run step by step (`MATCH_PASS`, `BOTH_PENDING`, `REGRESSION_IN_B`, `FIXED_IN_B`, `EXPECTED_RUST_501`, `KNOWN_DEVIATION_DIFF`, `MISMATCH`) and exports a Markdown sign-off report, JSON snapshots with import/restore and formula-injection-safe defect CSVs.
-- **Frontend SPA (`uat-studio/web/` -> `uat-studio/dist/`):** bundled offline by `Bun.build`, dark/light themes, EN/AR RTL chrome, `Ctrl+K` command palette and five views: Dashboard (including a collapsible **5-Minute Newcomer Orientation** that displays the active run's configured endpoints from Run Settings and explains the 3-layer deployed architecture, mTLS certificate requirement on Core, and SSH + `systemd` discovery), Story Walkthrough (dynamically interpolating `{{adminFront}}`, `{{adminApi}}`, `{{coreLive}}`, `{{serverHost}}`, etc. from the active run's Run Settings across narratives, **Before You Start** prerequisites, plain-English **Terms Explained** glossaries, numbered `howTo` instructions and one-click copyable commands), Data Lab, Coverage Matrix and Compare & Export.
-- **API:** `/api/health`, `/api/catalog`, `/api/compare`, `/api/runs` (+ import), run/step/check CRUD, progress, probe, data-action preview/execute/logs, and Markdown/JSON/CSV exports. `/api/catalog` serves the full catalog including the Evolution v2 coverage matrix.
+### 2.1 Server (`uat-studio/server/`)
+
+Bun native primitives only (`Bun.serve`, `bun:sqlite`, `node:crypto`), no external runtime dependencies.
+
+- **Entry and DB path (`index.ts`).** `createUatServer(options)` exports the server; `main()` runs it. `resolveDbPath(explicit)` resolves, in order: the trimmed explicit argument → trimmed `UAT_DB_PATH` → `/var/lib/pg-uat/uat-studio.sqlite`. `/api/health` returns `version: "2.0.0"`, `schemaVersion: 2`, the resolved `dbPath` and `summary: { screens: 42, steps: 18, areas: 18, actions: 3, verifiers: 40 }`. `/favicon.ico` answers `204`.
+- **Loopback and Host guard (`session.ts`).** `UAT_HOST` defaults to `127.0.0.1`; `bindGuard` refuses any non-loopback bind unless `UAT_ALLOW_NON_LOOPBACK=true` and the host appears in `UAT_ALLOWED_HOSTS`. Every API request must present an allowlisted `Host` (otherwise `421 UAT_HOST_NOT_ALLOWED`), and non-safe methods must pass the same-origin `Origin`/`Sec-Fetch-Site` check (`403 UAT_ORIGIN_FORBIDDEN`).
+- **Session and CSRF (`session.ts`).** `/api/health` and `/api/bootstrap` are public; `/api/bootstrap` creates or returns the per-browser `uat_sid` session and exposes its CSRF token. Cookie flags: `HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000` (optional `Secure`). Every other API route requires the session (`401 UAT_SESSION_REQUIRED`) and mutations require the `x-pg-uat-csrf` header compared with `timingSafeEqual` against the session's 32-byte random CSRF token (`403 UAT_CSRF_INVALID`).
+- **HTTP hardening (`http.ts`).** Responses always carry CSP `default-src 'self'; ... frame-ancestors 'none'; base-uri 'self'; form-action 'self'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`; no `Access-Control-Allow-Origin` header is emitted. JSON bodies require `application/json` (`415`), are byte-capped (64 KiB default, 8 KiB verify, 1 KiB preflight, 4 KiB action run; `413 PAYLOAD_TOO_LARGE`) and reject invalid JSON (`400 INVALID_JSON`). Static serving rejects NUL/backslash/`..` traversal (`400`) and unknown assets (`404`) while falling back to `index.html` for SPA routes.
+- **SQLite v2 store (`store.ts`).** WAL mode with `PRAGMA user_version = 2` and `uat_schema_meta(schema_version=2)`. Tables: `uat_sessions`, `uat_progress` (per-session visited screens), `uat_session_state`, `uat_verification_logs` (redacted observed JSON per check) and `uat_action_logs` (action id, ok, redacted result, summary, duration). There are no old `uat_runs`, `step_results`, `check_results` or `defects` tables and no `/api/runs` route.
+- **Redaction (`redact.ts`).** `redactString`/`redactValue` redact header values up to whitespace (`Authorization`, `Cookie`, `x-api-key`, `x-pg-csrf`), `Bearer` tokens, `sk_live_`/`sk_test_`, `pg_live_`/`pg_test_`/`pg_sbx_` tokens, JWTs, `password|token|secret|key|csrfToken|databaseUrl|...=` assignments and URL `key=` parameters. Request log lines print only the redacted path and query.
+- **Credentials and product client (`credentials.ts`, `product-client.ts`).** Exactly four fixed identities: `verifier` (`uat.verifier@pg.dev`), `datalab` (`uat.datalab@pg.dev`), `operator` (`uat.operator@pg.dev`) and `caseBOwner` (`uat.caseb.owner@uat.local`). Passwords are read from `$CREDENTIALS_DIRECTORY/<UPPERCASE_KEY>` (systemd `LoadCredential`) first, then the matching `UAT_*_EMAIL`/`UAT_*_PASSWORD` env key (an absolute existing file path or the raw value), trimming one trailing newline; values are never logged or returned. `createReadOnlyClients({ readOnly: true })` builds fixed-identity sessions per edge and enforces GET-only calls, raising `READ_ONLY_VIOLATION` on writes; Data Lab admin writes use the dedicated `datalab` client. `edgeGet(plane, fullPath)` is the only cross-edge accessor; portal HTML is fetched via `publicGet`.
+- **API routes.** `GET /api/health`, `GET /api/bootstrap`, `GET /api/catalog`, `GET /api/progress`, `POST /api/progress/visit`, `POST /api/progress/reset`, `GET /api/datalab/actions`, `GET /api/datalab/logs`, `POST /api/datalab/actions/:id/preflight`, `POST /api/datalab/actions/:id/run`, `GET /api/verify/catalog`, `POST /api/verify/:checkId`. Unknown `/api/*` answers `404 NOT_FOUND`; other non-GET/HEAD static methods answer `405 METHOD_NOT_ALLOWED`.
+
+### 2.2 Data Lab (`server/datalab/` and `server/routes/datalab.ts`)
+
+Exactly **three** server-side actions (the old 27-action lab is deleted):
+
+| Action | Mutates | Confirmation | Purpose |
+| :--- | :--- | :--- | :--- |
+| `prepare-case-a` | yes | `PREPARE CASE A` | Preflight + scoped preparation of the Sandbox Case A baseline (link/route/velocity/Fake Rails scenario) |
+| `reset-case-a` | yes | `RESET CASE A` | Preflight + scoped reset of the Case A baseline |
+| `find-case-b` | no | none | Deterministic canonical Case B lookup (`AML-00021565`) to locate the merchant payment row and confidential case |
+
+- Each action has a live per-session **preflight** that checks credentials, plane targets, canonical records and failure sentences; the preflight result is cached per session and a run without a passing preflight answers `409 PREFLIGHT_FAILED`. `prepare-case-a`/`reset-case-a` require the exact confirmation phrase (`400 CONFIRMATION_REQUIRED` otherwise); `find-case-b` requires none.
+- Actions use `systemd` credentials through the four identities, redact all evidence before SQLite logging, refuse the wrong execution plane, and never perform the behaviour under test (the tester still performs the actions by hand). Preflight failures return canonical full sentences (including the fix) in `detail`; the UI keeps Run disabled until preflight passes and the exact phrase is entered.
+- Data Lab logs are served from `uat_action_logs` via `GET /api/datalab/logs?limit=N` and expose only redacted summaries.
+
+### 2.3 Verifiers (`catalog/l5/verifiers.ts`, `server/verifiers/**`, `server/routes/verify.ts`)
+
+- **40 read-only verifier ids**: Case A 8 (`case-a-ready`, `case-a-initiate`, `case-a-timeout`, `case-a-no-charge`, `case-a-healthy-scenario`, `case-a-bank-approve`, `case-a-resolved`, `case-a-replay`), Case B 6 (`case-b-lookup`, `case-b-merchant-row`, `case-b-same-record`, `case-b-reviewer-list`, `case-b-reviewer-detail`, `case-b-operator-denied`), A13 6 (`a13-backup-overview`, `a13-delta-status`, `a13-restore-drill`, `a13-vault-summary`, `a13-limits`, `a13-vault-controls`), Data Lab 3 (`datalab-credentials`, `datalab-case-a-ready`, `datalab-case-b-ready`) and 17 area verifiers (`area-a01-...`..`area-a18-...`, excluding A13 which uses its six `a13-*` ids).
+- Each `VerifierSpec` carries its allowed `params`, `requiredParams`, exact `expected` facts and failure/not-verified reason and fix hint. `POST /api/verify/:checkId` accepts only `{}` or `{params}` with allowlisted string params (≤256 chars; `400 INVALID_PARAMS`), answers `404 VERIFIER_NOT_FOUND` for unknown ids, executes read-only edge/portal checks through the fixed identities, and returns `{checkId, status, observed, expected, reason, fixHint, checkedAt, evidence}` where `status` is one of `PASSED`, `FAILED`, `BLOCKED` or `NOT_VERIFIED` (never a guessed pass). Every run is recorded in `uat_verification_logs` under the session.
+- The verifier session (`uat.verifier@pg.dev`) holds a fixed 14-authority read-only set: `aml:read`, `approval:read`, `attempt:read`, `case:read`, `cashout:read`, `compliance:read`, `finance:read`, `gateway:read`, `kyb:read`, `merchant:read`, `sandbox:read`, `security:read`, `settings:read`, `system:storage:read`.
+
+### 2.4 Frontend SPA (`uat-studio/web/` → `uat-studio/dist/`)
+
+- Bundled offline by `bun run web/build.ts` (`bun run build`) into `dist/index.html`, `dist/app.js` and `dist/app.css`; no runtime dependencies were added to `package.json`.
+- **42 routes** (`catalog/l5/steps.ts`, `server` summary `screens: 42`): Home, Case A prep (`/case-a`) + 7 action screens (`/case-a/1`..`/case-a/7`), Case B prep (`/case-b`) + B0–B4 (`/case-b/0`..`/case-b/4`), `/areas` index + A01–A18 (`/areas/A01`..`/areas/A18` including the A13 vault page), `/data-lab` + 3 action pages (`/data-lab/prepare-case-a`, `/data-lab/reset-case-a`, `/data-lab/find-case-b`), `/states`, `/help`, `/reset` and `/notes` — exactly 42 authored screens.
+- **UI behaviour.** Every screen shows its authored exact title/H1/facts/folds; predictions hide the answer until Show answer; Copy buttons copy the visible token and flip Copy→Copied→Copy; terms render as chips opening a dismissible panel that restores focus; `By hand`, `Data Lab (quick)` and `Use last lookup` are the only allowed verification helpers; `[data-verify-card]` labels are the only text inputs outside Data Lab. No form, select, textarea, other input, inline `onclick` or mutation control exists outside Data Lab.
+- **Chrome and Arabic scope.** `CHROME_EN`/`CHROME_AR` contain 47 keys each; the header, navigation, buttons, fold titles, state labels, jump menu, progress line, reset line and not-found copy switch EN↔AR with `html[dir=rtl]` chrome and RTL layout, while the tutorial body stays left-to-right English. The two authored non-Arabic-value exceptions are the brand `THE PART WALL` and the AR language-switch label `English`. Locale persists across reload; `/reset` clears visit marks only and reports `0 of 42 screens visited`.
+- **Content data.** 184 terms, 8 recipes, 18 Case A/B/A13 wall actions (Case A 7, Case B 5, A13 6), 18 area pages with one first action each, predictions for Case A/Case B/A13, states (4 status lines, 24 wording rows and the money-defect rule), 4 `/notes` sections (18 lines, 3 codes) and 10 `/help` sections. The mobile layout at 390 px keeps a 76 px sticky topbar, an 18-link All areas panel, Back to top focusing the H1 and zero horizontal overflow across all 42 routes.
+
+### 2.5 Deployment (`backend-rs/bins/pgctl/src/service_uat.rs`, `orchestrate.rs`)
+
+- UAT Studio is non-production only (`uat_studio.enabled` and not `Environment::Production`). `pgctl up` stages: **13a** `seed sandbox-providers`, **13b** opt-in `seed testing-live-providers`, **13c** `seed synthetic`, **13d** always-run `core-rs admin seed-uat` (idempotent, own `"seed-uat"` marker, remote env only on stdin, four fixture accounts), **13e** UAT Studio + test mail sink bundle/units/Nginx.
+- `pg-uat-studio.service` runs as `pguat`, `StateDirectory=pg-uat`, with inline non-secret `Environment=` values and four `LoadCredential` entries: `UAT_DATA_LAB_PASSWORD`, `UAT_OPERATOR_PASSWORD`, `UAT_VERIFIER_PASSWORD`, `UAT_CASE_B_OWNER_PASSWORD` from root-owned `0400` files `uat_data_lab_password`, `uat_operator_password`, `uat_verifier_password`, `uat_case_b_owner_password` under `/etc/pg/credentials/pg-uat-studio/`. There is no UAT `config.env`/`EnvironmentFile`. `UAT_DB_PATH` is `/var/lib/pg-uat/uat-studio.sqlite`. Each password resolves from its explicit `UAT_*_PASSWORD` reference else `DEV_PASSWORD` in non-production (a present unresolved explicit reference is an error; absent both prints `[INPUT_REQUIRED]` and stops).
+- A non-empty `UAT_STUDIO_TRACKS`/`[uat_studio].tracks` is rejected by v2 validation (`UAT_STUDIO_TRACKS is not supported by the UAT v2 server; remove it from the env file`); the deploy makes no `/api/runs` or track calls. The public vhost is behind Nginx HTTP basic auth (`:8448` public, loopback `:5299`); the loopback server itself is guarded by `UAT_ALLOWED_HOSTS`/`UAT_ALLOW_NON_LOOPBACK` and `UAT_PUBLIC_ORIGIN`.
 
 ## 3. Curriculum and coverage
 
 | Dimension | Count | Notes |
 | :--- | ---: | :--- |
-| Story Acts | **18** | Chronological story from zero-trust boot (Act 1) through Sandbox/Fake Rails (Act 3), Payment Catalog (Act 4), Al-Noor Provider Integration Lab (Act 7), Evolution v2 (Act 16) and Release Crucible Go-Live Sign-Off (Act 18) |
-| Interactive steps | **80** | Narrative, Before You Start prerequisites, plain-English glossary, learning brief, persona, route, APIs, workers, transcripts, safeguards, data actions and contract status |
-| Granular sub-checks | **550** | `UI_BUTTON`, `DIALOG`, `ROUTE`, `API`, `WORKER`, `TRANSCRIPT`, `INVARIANT`, `LINK`, `PARITY` — every check carries concrete numbered `howTo` steps and copyable CLI/mTLS commands where applicable |
-| Workers and background loops | **33** | `pg-workers` families, core in-process event/replica stores and Fake Rails loops |
-| Portal routes | **145** | admin-front, merchant-front, checkout-front, fake-rails-front and companion-app |
-| Transcripts and schemas | **26** | Report/chrome transcripts, migration prompts, gateway AI spec transcripts and CBL baseline schemas |
-| Safeguard cards | **27** | All 27 guide cards (`sg-*`) are cross-linked to UAT steps, including `sg-reverse-adjustment` and `sg-create-statement-source` |
-| Verified codebase bugs | **9** | `BUG-01`..`BUG-08`, `BUG-10`, flagged on their covering steps |
-| Implementation deviation/501 entries | **10** | Nine accepted behavioural deviations (`DEV-019`, `037`, `046`, `047`, `049`, `050`, `053`, `063`, `076`) and the `SERVER_PDF` 501 boundary |
-| Data Lab actions | **27** | 6 CLI seeders, 7 verification gates, 4 Sandbox API, 4 Fake Rails, 6 PG scoped resets |
-| Evolution v2 features | **9** | Config Registry v1, Feature Flags, Policies & Regional Calendar, Workers Ops & Metrics, Sandbox Reference Sync, v2 API Tokens, Event Feed, MT940/camt.053 ingestion, Ed25519 JWKS |
-| Estimated minutes | **1,613** | Sum of act estimates |
+| Routes / screens | **42** | Home, Case A prep + 7 actions, Case B prep + B0–B4, 18 areas (incl. A13), areas index, Data Lab + 3 action pages, states, help, reset, notes |
+| Wall actions | **18** | Case A 7 + Case B 5 + A13 6, each with six authored facts, two folds and per-action obstacles |
+| Areas | **18** | A01–A18; A13 is the vault page with its six `a13-*` verifiers |
+| Data Lab actions | **3** | `prepare-case-a`, `reset-case-a`, `find-case-b` |
+| Read-only verifiers | **40** | Case A 8, Case B 6, A13 6, Data Lab 3, areas 17 |
+| Terms | **184** | Plain-English terms with short meaning, full explanation and reference |
+| Recipes | **8** | R1–R8 six-fact procedures |
+| Bilingual chrome labels | **47 EN / 47 AR** | RTL chrome; tutorial body LTR English |
+| Browser routes in gates | **42** | gate-08 content conformance compares exact authored copy for all screens/areas/actions/terms/verifiers |
 
-### 3.1 The 18 acts
+### 3.1 The Part Wall groups
 
-| Act | Theme |
+| Section | What the learner does |
 | :--- | :--- |
-| 1 | Awakening the Cluster — boot gates, mTLS, admin MFA, command shell and four-eyes staff governance |
-| 2 | Setting the House Rules — platform settings, comms channels, bilingual templates, Checkout Help and jobs/outbox |
-| 3 | Parallel Sandbox Plane & 20-Protocol Fake Payment Rails Lab (Control Center, Tester Portal, 35-route Sandbox Mirror) |
-| 4 | Four-Layer Payment Catalog — gateways, AI Spec Importer, 8-step Wizard, write-only credentials, rails and circuit breakers |
-| 5 | Onboarding Al-Noor Tech — public signup, 5-step KYB dossier, malware quarantine, sanctions screening and four-eyes activation |
-| 6 | Wiring Al-Noor's Commerce Workspace — Live wallets, apps, API tokens, webhooks, Sandbox Studio and Admin 360 |
-| 7 | Hands-On Provider Integration Lab — seeded baseline sale, manual custom connector build (with honest UI-gap API completion), AI draft review, credentials/rail, clone + 12 Go-Live Gates + approval + verification, checkout, multi-screen inspection, Fake Rails chaos recovery, partial refund and reconciliation |
-| 8 | Opening Day at Scale — all 9 Libyan collection modes, 5 checkout renderers, live POS SSE and Sandbox Checkout Inspector |
-| 9 | Surviving Peak-Hour Chaos — `UNKNOWN` money-step boundary, webhooks, all 17 Operator Case types and self-healing workers |
-| 10 | Balancing the Books — pricing controls, append-only double-entry ledger, 16-way sharding and statement reconciliation |
-| 11 | Post-Payment Money Movement — merchant statements, Libyan SLA cash-outs, maker-checker refunds and encrypted chargeback disputes |
-| 12 | Four-Eyes Governance & Immutable Audit — approvals execution matrix, +48h emergency auto-lift and hash-chained audit DB |
-| 13 | The Confidential AML Zone — anti-tipping-off HTTP 403 isolation, AML Hold escrow, all 7 CBL baseline schemas and incident command |
-| 14 | Dynamic Report Engine SDK — Admin Catalog, AI Report Studio, institutional chrome and tenant-isolated Merchant Reports |
-| 15 | Infrastructure & SRE — mTLS backups, 4-invariant PITR drills, `pgos2` object vault, 14-check Platform Monitor and synthetic seeder gate |
-| 16 | Evolution v2: Operating at Scale — scoped config, feature flags & calendar, worker pauses, LIVE→SANDBOX sync, v2 tokens & event feed, MT940/camt.053 and Ed25519 JWKS |
-| 17 | Institutional Mastery & Certification — Interactive Guide v2, Employee Academy, public certificate verification, Merchant Guide and offline Android Companion |
-| 18 | The Rust/ntex Release Crucible — automated codegen/route/golden-vector gates, `pgctl` live-shadow smoke and formal 18-Act Go-Live Sign-Off |
+| Home / The Part Wall | Reads the six promises, the wall legend and 18 area links; opens the one carried payment (125.0000 LYD) and the start paths |
+| Case A — the bank goes quiet | Prepares the Sandbox baseline in Data Lab, then runs Actions 1–7 by hand (initiate, OTP timeout → UNKNOWN, no-charge proof, restore bank, approve held payment, inquiry, idempotent replay) |
+| Case B — the confidential file | Prepares the owning merchant seat (B0), then B1–B4: reviewer list/detail, same record, owning-merchant row, operator denial and the Arabic canonical merchant name |
+| Areas A01–A18 | One screen per system area with the first action, six facts, two folds, strain, related links and its read-only verifiers; A13 adds the six-action vault page |
+| Data Lab | Three action pages with live preflight, exact confirmation phrase, Run, redacted logs and the saved `last lookup` |
+| States / Help / Reset / Notes | Authored status and failure wording, help sections, progress-only reset and developer notes |
 
-### 3.2 Evolution v2 coverage
+### 3.2 Data Lab and verifier status vocabulary
 
-Act 16 has seven steps (`act16-s01`..`act16-s07`). The nine features are served by `/api/catalog` under `coverage.evolution` and rendered in the Coverage Matrix **Evolution v2 Features** tab, with links to their steps and Data Lab actions. Two Evolution actions are exposed in the Lab: `cli-evolution-e2e` (the DB-gated `evolution_e2e` Rust suite) and `cli-pgctl-sandbox-sync` (LIVE -> SANDBOX reference sync; plan by default, confirmation phrase required to execute).
-
-### 3.3 Implementation contract matrix
-
-The catalog labels each step with its implementation status against the accepted contract: `EXACT`, `KNOWN_DEVIATION`, `RUST_501_DEFERRED` or `CLI_GATE`. The Coverage Matrix surfaces the 10 deviation/501 entries with their covering steps. `SERVER_PDF` is the only explicit 501: report execution answers `501 SERVER_PDF_NOT_CONFIGURED`, and the supported renderer is client Paged.js vector PDF. This is a documentation/verification matrix, not a live comparison of two stacks.
+Data Lab preflight returns `{ok, actionId, checks[], failedReason?, failedFixHint?, detail?}`; failed preflight keeps Run disabled even after the phrase is typed. Verifier results use exactly `PASSED`, `FAILED`, `BLOCKED` and `NOT_VERIFIED`: `BLOCKED`/`NOT_VERIFIED` are honest outcomes when a required capability or host is absent (for example the two-host restore or external provider certification) and are not failures of the reader.
 
 ## 4. Verification
 
 ```bash
 cd uat-studio
+bun install --frozen-lockfile
+bun run build
 bun run typecheck
 bun test
-bun run build
 ```
 
-`uat-studio/test/catalog.test.ts` validates 18 sequential acts, unique ids, learning briefs, newcomer prerequisites (`beforeYouStart`), plain-English glossaries, numbered `howTo` actions on every sub-check, zero stale dual-stack/TS-comparison copy, zero hardcoded dev-launcher/`.local/`/`localhost` assumptions, valid Run Settings `{{...}}` template tokens, `bash -n` syntax validation on every resolved command against a remote deployed profile, data-action references and zero dangling cross-references across all six coverage matrices (workers, transcripts, safeguards, bugs, deviations, routes, Evolution). `uat-studio/test/server.test.ts` boots `createUatServer` in memory and verifies SPA asset serving, catalog/run/step/bulk-check/check/defect persistence, CSV formula neutralisation, dry-run and confirmation guards, the LIVE-plane guard, Markdown export and JSON backup/restore round-tripping.
+Current unit evidence (2026-12-23, WP-15 tree): **76 tests pass / 0 fail / 5,784 expect() calls across 6 files**:
 
-The CI `uat-studio` job runs `bun install --frozen-lockfile && bun test && bun run build`.
+- `test/l5-server.test.ts` — server contract, loopback/host guard, session/CSRF, headers/limits, redaction matrix, SQLite v2 schema, no old runs routes.
+- `test/l5-datalab.test.ts` — 3-action preflight/confirmation/body/order/redaction/SQLite log contracts against a local product stub.
+- `test/l5-verifiers.test.ts` — 40 verifier ids, `VERIFIER_NOT_FOUND`/`INVALID_PARAMS`/`NOT_VERIFIED`/`VERIFYING`, read-only ProductClient, params and result shape.
+- `test/l5-catalog.test.ts` — 42 routes, exact authored content vs `screens/**`/`data/**`, link map, terms, recipes, predictions, states/notes/help and bilingual chrome.
+- `test/l5-i18n.test.ts` — EN/AR locale toggle, persistence, RTL attributes, body-LTR scope and label completeness.
+- `test/l5-no-parity.test.ts` — banned old parity/18-act strings absent from active UAT source/README/package.json and old catalogue/server/view/test files absent.
+
+Root contract: `tests/unit/guide-academy-contracts.test.ts` pins `{screens:42, steps:18, areas:18, actions:3, verifiers:40}`, 18 areas, 3 Data Lab actions, ≥184 terms and absence of the banned old L5 strings.
+
+Gate scripts live in `design/uat-redesign/build/gates/` (`gate-01` server contract, `gate-02` security/redaction, `gate-03` live Data Lab, `gate-04` live verifiers, `gate-05` product fixes, `gate-06` R8 boundary, `gate-07` UAT build/typecheck/tests, `gate-08` content conformance, `gate-09` Chromium browser checks, `gate-10` Phase 5 fresh-reader evidence — intentionally not produced in Phase 4, `gate-11` verifier contract, `gate-12` R8 replacement tests). `gate-01`, `gate-02`, `gate-03`, `gate-04`, `gate-07`, `gate-08`, `gate-09`, `gate-11` are the UAT-side gates; `gate-06` and `gate-12` guard the R8 boundary.
+
+The CI `uat-studio` job installs the frozen lockfile and runs `bun test` and `bun run build`.
 
 ## 5. Status and gaps
 
 ### Implemented
 
-- Full 18-act / 80-step / 550-check / 145-route curriculum in unified chronological story order with cross-linked coverage matrices (27 safeguard cards), consistent character cast across every act, Fake Rails/Sandbox/provider redesign, schema 53 truths and the Act 7 provider-integration lab. Act 7 includes a direct Dashboard jump (`act07-s01`), seeded baseline checkout, manual custom connector setup with explicit UI gap reporting and Admin API completion fixtures, credential/rail/route lifecycle, go-live prerequisites (clone rollback version, route cap, commission profile, statement source, go-live settings), approval activation, credential verification, checkout, inspection, fault recovery, refunds and reconciliation; Act 18 closes the story with the Release Crucible and formal 18-Act Go-Live Sign-Off.
-- Persistent multi-tester progress, defects and action logs.
-- Dry-run/confirmation/append-only guards on 27 data actions.
-- Fifteen-service health probe with per-run URLs.
-- Run comparison, Markdown sign-off, JSON backup/restore and CSV export.
-- Evolution v2 coverage served and rendered.
-- Typecheck, 10 tests / 6,418 assertions and production bundle pass (2026-12-17 audit closure).
+- L5 Part Wall catalogue: 42 routes, 18 wall actions, 18 areas, 3 Data Lab actions, 40 read-only verifiers, 184 terms, 8 recipes, 47 EN/47 AR chrome keys, exact authored content conformance and EN/AR RTL chrome.
+- Loopback-only server with Host/Origin guards, `uat_sid` HttpOnly SameSite=Strict session cookie, per-session `x-pg-uat-csrf` constant-time check, strict security headers, JSON limits, redaction and WAL SQLite v2 (`uat_sessions`, `uat_progress`, `uat_session_state`, `uat_verification_logs`, `uat_action_logs`).
+- Read-only ProductClient (`READ_ONLY_VIOLATION`), four fixed systemd-credentialed identities, verifier read-only 14-authority set, Data Lab live preflight/confirmation/redaction/logging.
+- Deploy integration: Stage 13d always-run `admin seed-uat` with stdin-only env and own marker, Stage 13e root-owned `0400` `LoadCredential` files + inline non-secret unit env, no tracks API, default `/var/lib/pg-uat/uat-studio.sqlite`.
+- Old UAT parity artefacts, old views, old catalogue, run comparison and old tests removed; `l5-no-parity.test.ts` guards the boundary.
 
 ### Partial
 
-- Live PG resets and live stack probes need a running stack; the automated tests run in-process.
-- The SPA has no Playwright suite.
-- No live-stack UAT execution / provider-specific browser journey is recorded; external official-provider/attested testing-server certification is `BLOCKED_EXTERNAL`.
+- Live Data Lab resets and live verifier checks need the local test stack; the unit suites use in-process SQLite and a local product stub. The live gates (`gate-03`, `gate-04`) cover the deployed-run evidence.
+- Arabic content covers the chrome/navigation/buttons/fold titles/state labels/progress/reset/jump/not-found; the authored tutorial body stays English by owner decision.
 
 ### Deferred
 
-- Authenticated/multi-user server deployment beyond a trusted workstation.
-- Automated live-stack execution in CI (requires PostgreSQL, Redis and the full Rust stack).
+- Multi-user authentication and server-side account management beyond loopback binding + Nginx basic auth (non-production test tool).
+- A committed Playwright spec under `tests/e2e` for UAT Studio (Chromium checks live in `gate-09`).
+- Real fresh-reader Phase 5 evidence (gate-10) is a Phase 5 activity and must not be synthesised in Phase 4.
 
 ## 6. Source references
 
 ### Design and parts
 
-- `project-design/parts/08-testing/00-strategy.md`
-- `project-design/parts/08-testing/01-suite-catalog.md`
-- `design/14-rust-port/10_retiring_typescript_backend.md`
-- `project-design/parts/00-platform/06-rust-ntex-port.md` (backend architecture)
+- `design/uat-redesign/build/plan.md`, `design/uat-redesign/build/data/steps.md`, `design/uat-redesign/build/data/verifiers.md` (build plan and canonical authored facts).
+- `design/uat-redesign/build/gates/` (gate scripts).
+- `project-design/parts/08-testing/00-strategy.md`, `project-design/parts/08-testing/01-suite-catalog.md`.
+- `project-design/parts/00-platform/02-security-and-mtls.md`, `project-design/parts/00-platform/03-runtime-and-config.md`, `project-design/parts/07-deploy/{00-topology-and-config,04-pipeline}.md`.
+- `design/13-sandbox/fake_rails_engine_and_sandbox_execution_plane_redesign_plan.md` (provider/Fake Rails context used by the verifiers).
 
 ### Code paths
 
-- `uat-studio/catalog/**`
-- `uat-studio/server/**`
-- `uat-studio/web/**`
+- `uat-studio/catalog/l5/**`
+- `uat-studio/server/**` (`index.ts`, `http.ts`, `session.ts`, `store.ts`, `redact.ts`, `credentials.ts`, `product-client.ts`, `datalab/**`, `verifiers/**`, `routes/**`)
+- `uat-studio/web/**` → `uat-studio/dist/**`
 - `uat-studio/test/**`
 
 ## 7. Change history
 
-- 2026-11-29: initial Story UAT Studio (Acts 1-16 baseline).
-- 2026-12-02: Act 17 / Evolution v2 added; counts corrected to 17 acts / 70 steps / 485 checks / 138 routes / 27 actions / 9 Evolution features; LOCAL/STAGING/RELEASE profiles; contract-status and coverage wording corrected.
-- 2026-12-08: Rewrote all 17 acts (70 steps, then 485 sub-checks; now 489 after the 2026-12-17 provider update) from scratch for newcomer engineers running against deployed environments configured via Run Settings; added `resolveRunText` live URL interpolation (`{{adminFront}}`, `{{adminApi}}`, `{{coreLive}}`, `{{serverHost}}`, etc.), `beforeYouStart`, `glossary`, `howTo`, and copyable `command` fields using dynamic `systemd` (`systemctl` / `LoadCredential` / `EnvironmentFile` / `journalctl`) discovery with zero hardcoded `.local/` or localhost assumptions, Dashboard 5-Minute Orientation, safe rich-text formatting, and automated zero-hardcoding + `bash -n` tests in `catalog.test.ts`.
-- 2026-12-17: Updated acts/checks for provider identity/policy, mandatory Fake Rails/Sandbox, testing-server attestation, `seed sandbox-providers`, provider contracts/docs, non-truncating `pgctl sandbox sync` and Sandbox mirror route validation; total 17 acts / 70 steps / 489 sub-checks; catalog tests updated.
-- 2026-12-17 (audit closure): Catalog reflects 20-family Sandbox provider seed with Vault-sealed credentials, dedicated Fake Rails PostgreSQL store, semantic sandbox sync exclusions, strict verification, per-plane vault/backup isolation and schema 53; portal-route coverage 145; `bun run typecheck`, `bun run build` and `bun test` verified; no live-stack browser journey recorded.
-- 2026-12-20: Added the Al-Noor provider-integration lab (10 scenes / 61 checks), corrected stale static CSRF and simulator claims, added missing safeguard coverage cards (`sg-reverse-adjustment`, `sg-create-statement-source`), and then **reordered and rewrote all 18 acts into one coherent chronological story**: moved Parallel Sandbox & Fake Rails to Act 3 (before Act 4 Payment Catalog), placed the Al-Noor Provider Integration Lab at Act 7 (right after Al-Noor onboarding & workspace wiring in Acts 5–6, replacing cryptic single-letter M/B/A/N shorthand with plain-English storytelling while keeping the Dashboard shortcut and all honest UI-gap API fixtures), moved Evolution v2 to Act 16, Knowledge & Certification to Act 17, and made the Release Crucible & Go-Live Sign-Off the true Act 18 finale. Unified every act's `chapterTag` (`Act N · ...`), `sceneTitle` (`Scene N.M · ...`), prologues/epilogues, internal cross-references, and cast of characters across all 18 acts and 80 steps, and aligned `coverage.ts`, Dashboard/Data Lab UI links, `catalog.test.ts`, `server.test.ts`, and `tests/unit/guide-academy-contracts.test.ts`.
+- 2026-11-29: initial Story UAT Studio (Acts 1–16 baseline).
+- 2026-12-02: Act 17 / Evolution v2 added; counts corrected to 17 acts / 70 steps / 485 checks / 138 routes / 27 actions / 9 Evolution features; LOCAL/STAGING/RELEASE profiles.
+- 2026-12-08: Rewrote all 17 acts for deployed environments with Run Settings interpolation, `beforeYouStart`, `glossary`, `howTo`, copyable `systemd` commands and zero-hardcoding tests.
+- 2026-12-17: Updated acts/checks for provider identity/policy, mandatory Fake Rails/Sandbox, testing-server attestation, `seed sandbox-providers`, provider contracts/docs, semantic `pgctl sandbox sync` and Sandbox mirror route validation.
+- 2026-12-19: Round 4 remediation content alignment.
+- 2026-12-20: Added the Al-Noor provider-integration lab and reordered all 18 acts into one chronological story (18 acts / 80 steps / 550 checks / 145 portal routes / 27 safeguard cards).
+- 2026-12-23 (UAT redesign, Phase 4 WP-01..WP-15): replaced the 18-act story with **L5 "Grow the Machine — The Part Wall"** — 42 routes/screens (Home, Case A, Case B, 18 areas incl. A13, Data Lab + 3 action pages, states/help/reset/notes), 18 wall actions, 3 Data Lab actions (`prepare-case-a`, `reset-case-a`, `find-case-b`) with live preflight/confirmation/redaction, 40 read-only verifiers (`PASSED`/`FAILED`/`BLOCKED`/`NOT_VERIFIED`), 184 terms, 8 recipes and EN/AR RTL chrome (tutorial body English). Added loopback/host/origin guards, `uat_sid` session cookie + `x-pg-uat-csrf` CSRF, CSP/nosniff/no-store headers, SQLite v2 store (`uat_sessions`, `uat_progress`, `uat_session_state`, `uat_verification_logs`, `uat_action_logs`), four fixed LoadCredential identities, read-only ProductClient, deploy Stage 13d `admin seed-uat`/13e UAT credentials and no-tracks validation, and the `l5-*` test suites. Removed all migration-parity UI/docs/tests/runner and old UAT artefacts (R8).

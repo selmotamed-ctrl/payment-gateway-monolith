@@ -67,7 +67,7 @@ Historical `design/**` files are source lineage only; this document and the part
 - [Benchmarks and Performance Gates](#testingbenchmarks) — `partial`
 - [Multi-Machine Topology and Stress Matrix](#testingmulti-machine-matrix) — `partial`
 - [Deploy Stress Harness](#testingdeploy-stress) — `partial`
-- [Standalone Story-Driven UAT Studio](#testinguat-studio) — `implemented`
+- [Standalone Part Wall UAT Studio](#testinguat-studio) — `implemented`
 - [Voucher Provider Management System (Future)](#futurevoucher) — `missing`
 - [Smart AI Spec Importer and Voucher Half (Future)](#futuresmart-ai-voucher) — `missing`
 - [Deferred and Partial Features](#futuredeferred) — `deferred`
@@ -120,7 +120,7 @@ The target scale stated in the historical design is a national switch with tens 
 - `design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md` restored the operational/compliance program: roles, four-eyes matrix, onboarding/KYB, AML, disputes, ledger-derived reporting and the 140-case catalog.
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` is the consolidated multi-service narrative. It is authoritative for intent but stale on counts and some runtime behavior; this part set corrects those.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` and `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` are the storage/backup/scaling and deployment intent.
-- `design/14-rust-port/**` records the port plan, the contracts to reproduce, the target architecture, the retirement plan and the verification programme; `design/15-system-finalization/**` records the final F1-F5 closure.
+- The historical Rust port plan documents were removed in the 2026-12-23 R8 cleanup (the Rust port is implemented and documented in `06-rust-ntex-port.md`); `design/15-system-finalization/**` records the final F1-F5 closure.
 - `design/**` remains historical/reference only. Canonical current behavior is `project-design/parts/**` and the code.
 
 ## 3. As-built architecture
@@ -147,7 +147,7 @@ The repository contains the Rust backend workspace, four Vue portals, the shared
 | `packages/ui/` | Vue 3.6 Vapor | Shared `@pg/ui` tokens, primitives, table family and UI audit | `packages/ui/**` |
 | `tests/` | Playwright + Vitest | Cross-workspace, mocked-API and live-stack journeys | `tests/**` |
 | `companion-app/` | Capacitor + Vue | Offline Guide + Academy companion with a signed APK build | `companion-app/**` |
-| `uat-studio/` | Bun + SPA | Story-driven UAT walkthrough and Data Lab | `uat-studio/**` |
+| `uat-studio/` | Bun + SPA | The Part Wall UAT Studio — 42-screen tutorial wall, 40 read-only verifiers and 3-action Data Lab on loopback SQLite | `uat-studio/**` |
 | `scripts/` | Bun/shell | Local launch, exhaustive suite, benchmarks and design gates | `scripts/**` |
 
 The topology is `core-rs`, the three edge binaries, the three portals and the mandatory Fake Rails service/portal plus the Sandbox core. The Sandbox core is a second `core-rs` process with its own database, not a separate codebase; Fake Rails is mandatory in every deployment environment and is reachable from the Sandbox plane (and from an attested testing-server Live plane through the normal provider configuration).
@@ -168,6 +168,7 @@ Current implementation facts:
   - The shared object vault: `storage_objects`, `pgos1` envelopes, quarantine/AV, retention, legal hold, KEK rotation and backup escrow.
   - The dynamic report engine and Report Studio, including merchant-owned reports and signed asset URLs.
   - Global search (21 providers), route health/circuit breaker, type-aware operator cases, provider identity/policy classification and the mandatory parallel Sandbox plane.
+  - The Part Wall UAT Studio (`parts/08-testing/06-story-uat-studio.md`): loopback Bun server, 42 authored screens, 40 read-only verifiers and a 3-action Data Lab.
   - Provider contracts (`provider-contracts/<provider>/v1/manifest.json`), generated manuals/OpenAPI 3.1/AsyncAPI 3.0 under `docs/providers/**` (20 families) and testing-server Ed25519 attestation.
   - The `pgctl` deploy engine with typed TOML config, provisioning, releases, PKI, firewall, secrets, local/lab/stress tools and `pgctl sandbox sync`; Fake Rails and Sandbox are mandatory and production Fake Rails hardening is validated.
   - Loopback Prometheus metrics, `tracing` logs, `gateway_wire_logs`, a worker health registry, queue health and daily audit-chain anchors.
@@ -269,7 +270,7 @@ cargo run -p core-rs -- schema check-sql-objects --strict
 - Smart AI voucher onboarding: absent (`09-future-and-unimplemented/02-smart-ai-voucher-half.md`).
 - Server-side PDF rendering: `501 SERVER_PDF_NOT_CONFIGURED` by design; Paged.js renders client-side.
 - Hardware HSM/cloud KMS: the `KeyProvider` trait has the adapter seam, but only the local credential provider ships.
-- A multi-host production cutover and the two-host object-storage/restore lab are not recorded.
+- A multi-host production rollout and the two-host object-storage/restore lab are not recorded.
 
 ### Known bugs / risks
 
@@ -281,7 +282,7 @@ cargo run -p core-rs -- schema check-sql-objects --strict
 
 The platform-level evidence is:
 
-- `backend-rs/bins/core-rs/tests/inventory_parity.rs` proves every mounted core route exists in the committed route inventory (with the explicit Evolution allow-list), and `routes check` proves the policy document matches the binary.
+- `backend-rs/bins/core-rs/tests/route_contract.rs` proves every mounted core route matches its `routes-policy.json` entry (method, path, channel and authentication) and `routes check` proves the policy document matches the binary.
 - `backend-rs/bins/core-rs/tests/migrate_pg.rs` and `backend-rs/db/migrations` cover the migrator and schema history; `migrate lint` validates the chain.
 - `backend-rs/crates/pg-mtls/src/test_pki.rs`, `backend-rs/crates/pg-http/src/policy.rs` tests and the edge `env_isolation`/`mtls_handshake` tests cover the channel boundary.
 - `backend-rs/crates/pg-guard/tests/**`, `backend-rs/crates/pg-ledger/tests/live_pg.rs` and `backend-rs/crates/pg-flow-engine/tests/**` cover the money path against PostgreSQL 18.
@@ -300,7 +301,7 @@ The finalization run recorded in `TRACKER.md` executed `cargo nextest run --work
 - `design/90-archive/delivery-logs/opencode_technical_delivery_design.md` §28 as-built PostgreSQL 18 storage/backups/horizontal delivery record.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` §1 flexible topology and §6 ordered deployment pipeline.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` executive summary and topology.
-- `design/14-rust-port/porting_to_ntex_rust.md`, `design/14-rust-port/10_retiring_typescript_backend.md` and `design/15-system-finalization/00_full_system_finalization_plan.md`.
+- `design/15-system-finalization/00_full_system_finalization_plan.md`, `06-rust-ntex-port.md` and `design/uat-redesign/build/plan.md` (the historical Rust port plan documents were removed in the 2026-12-23 R8 cleanup).
 
 ### Code paths
 
@@ -623,6 +624,7 @@ core-rs / backup daemon -> mTLS object-storage-daemon :4095 -> pgos1 vault
 - No public core health endpoint by design; operators need LAN mTLS access or a monitoring sidecar.
 - No cross-node invalidation for the in-process commit-LSN map.
 - No `pgbouncer` runtime adapter; the pooler is deployment configuration.
+- UAT Studio is not a payment service: it is a non-production loopback Bun server (42 screens, 40 read-only verifiers, 3-action Data Lab) deployed only behind basic auth on the UAT vhost, and it never owns a payment database.
 - No recorded multi-host production run, two-host WAL/object restore or secondary-vault failover.
 - External official-provider sandbox and attested testing-server Live certification is `BLOCKED_EXTERNAL`; a live multi-host deploy of the Fake Rails PostgreSQL store + 20-family Sandbox seed and an automated live-stack Fake Rails portal journey are unrecorded (the tester portal has 26 unit tests, 28 mocked Playwright pass and a local live-backend smoke). Residual: one emulator process serves both plane namespaces; pre-schema-52 vaults need manual rebuild/copy and a live two-host vault drill is unrecorded (deploy issues distinct per-plane client leaves and fail-closed KEK keyrings).
 
@@ -639,7 +641,7 @@ core-rs / backup daemon -> mTLS object-storage-daemon :4095 -> pgos1 vault
 - `backend-rs/bins/admin-edge/src/http_tests.rs` covers the LAN guard, the pool, the sandbox proxy and the route surface.
 - `backend-rs/bins/merchant-edge/tests/**` covers forwarding, mTLS handshake, sandbox routing and inventory.
 - `backend-rs/bins/checkout-edge/tests/**` covers zero-trust, raw inbound, SSE, sandbox forwarding and the route matrix.
-- `backend-rs/bins/core-rs/tests/inventory_parity.rs` and `routes check` cover the mounted route table.
+- `backend-rs/bins/core-rs/tests/route_contract.rs` and `routes check` cover the mounted route table and its committed policy document.
 - `backend-rs/bins/pgctl/src/**` tests and `backend-rs/crates/pg-deploy-plan/tests/**` cover host planning, service units and storage plans.
 
 These are unit/integration tests plus the recorded single-host live deployment. No live multi-host deployment was run for this documentation change.
@@ -652,7 +654,7 @@ These are unit/integration tests plus the recorded single-host live deployment. 
 - `design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md` §1 architecture vision and interface catalogue.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` §1 topology model, §6 ordered pipeline.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` §1.1 topology diagram, §6.2 edge load balancing.
-- `design/13-sandbox/parallel_sandbox_and_fake_rails_emulation_engine_plan.md` and `design/14-rust-port/03_target_architecture.md`.
+- `design/13-sandbox/parallel_sandbox_and_fake_rails_emulation_engine_plan.md` (historical sandbox plan; provider-source assumptions superseded by the 2026-12-17 redesign plan). The historical Rust port architecture plan was removed in the 2026-12-23 R8 cleanup.
 
 ### Code paths
 
@@ -846,6 +848,15 @@ The inbound flow:
 
 `pgctl pki` issues distinct `object-storage-live-client` and `object-storage-sandbox-client` leaves plus daemon/operator/backup leaves; the deploy maps each per-plane leaf one-to-one (`object-storage-live-client=LIVE;object-storage-sandbox-client=SANDBOX`) and delivers only the matching plane certificate/key and fail-closed per-plane KEK keyring to each core (operator/backup `object-storage-client` remains privileged cross-plane material). The testing-server attestation keyring (`TESTING_SERVER_ATTESTATION_KEY_IDS`, `TESTING_SERVER_ATTESTATION_PUBKEYS`, previous-pubkeys overlap) and the signed attestation are delivered to core via `LoadCredential`; production refuses a `testing_server` designation before issuing any key. Fake Rails provider/bootstrap/control/database secrets and the dedicated Fake Rails PostgreSQL role leaf are delivered to the Fake Rails service only; the Live core never receives Fake Rails database/provider/control credentials.
 
+### 3.10b UAT Studio review surface (2026-12-23)
+
+- **Loopback and host guard.** `uat-studio/server/index.ts` binds `UAT_HOST` (`127.0.0.1` default); `bindGuard` refuses any non-loopback bind unless `UAT_ALLOW_NON_LOOPBACK=true` and the host is in `UAT_ALLOWED_HOSTS`. Requests must carry an allowlisted `Host` header (`UAT_ALLOWED_HOSTS`, default `127.0.0.1,localhost,[::1]`; failure `421 UAT_HOST_NOT_ALLOWED`) and unsafe requests must pass the same-origin `Origin`/`Sec-Fetch-Site` check (`403 UAT_ORIGIN_FORBIDDEN`). The deployed portal is behind Nginx HTTP basic auth on port `8448`.
+- **Session cookie and CSRF.** `/api/health` and `/api/bootstrap` are public; every other API route requires the per-browser `uat_sid` session cookie (`HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`, `Secure` optional) and, for POST/mutations, the `x-pg-uat-csrf` header compared with the session's random CSRF token via `timingSafeEqual`. Missing session is `401 UAT_SESSION_REQUIRED`; missing/invalid CSRF is `403 UAT_CSRF_INVALID`.
+- **Headers and limits.** Responses carry a strict CSP (`default-src 'self'`, `frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`; the server emits no `Access-Control-Allow-Origin`. JSON bodies require `application/json` and are capped (64 KiB default; 8 KiB verify, 1/4 KiB Data Lab preflight/run).
+- **Verifier identity and read-only client.** Exactly four fixture identities exist: `verifier` (`uat.verifier@pg.dev`), `datalab` (`uat.datalab@pg.dev`), `operator` (`uat.operator@pg.dev`) and `caseBOwner` (`uat.caseb.owner@uat.local`). The verifier account has a fixed 14-authority read-only set (`aml:read`, `approval:read`, `attempt:read`, `case:read`, `cashout:read`, `compliance:read`, `finance:read`, `gateway:read`, `kyb:read`, `merchant:read`, `sandbox:read`, `security:read`, `settings:read`, `system:storage:read`) and `ProductClient` enforces GET-only calls (`READ_ONLY_VIOLATION` on writes). Data Lab admin writes use the dedicated `datalab` identity and its sandbox/operator authorities; preparation never performs the behaviour under test.
+- **Credential delivery (keys only).** UAT passwords are never stored in the unit or an env file. `pg-uat-studio.service` uses uppercase `LoadCredential` ids `UAT_DATA_LAB_PASSWORD`, `UAT_OPERATOR_PASSWORD`, `UAT_VERIFIER_PASSWORD`, `UAT_CASE_B_OWNER_PASSWORD` pointing at root-owned `0400` files `uat_data_lab_password`, `uat_operator_password`, `uat_verifier_password`, `uat_case_b_owner_password` under `/etc/pg/credentials/pg-uat-studio/`; the server reads `$CREDENTIALS_DIRECTORY/<ID>` first, then the matching env key (file path or raw value), trims one trailing newline and never logs or returns the value. `seed-uat` receives the four values only on stdin.
+- **Redaction.** `redactString`/`redactValue` redact header values up to whitespace (`Authorization`, `Cookie`, `x-api-key`, `x-pg-csrf`), `Bearer` tokens, `sk_live_`/`sk_test_`, `pg_live_`/`pg_test_`/`pg_sbx_` tokens, JWTs, `password|token|secret|key|...=` assignments and URL `key=` parameters before storage or display; request logs log only the redacted path/query.
+
 ### 3.11 Execution plane and provider policy enforcement
 
 - `pg-provider-policy` is the pure authority for deployment environment × execution plane × provider source/environment, outbound destination class and the Ed25519 testing-server attestation. `pg-deploy-config`, core config/boot, API creation/update validation, the flow executor (`pg-flow-engine/src/policy.rs` calling `evaluate_outbound_target`), inbound verification and the provider-contract tests all evaluate it; no runtime egress decision depends on URL substrings or caller headers.
@@ -1003,7 +1014,7 @@ A rotation must keep the old client certificate valid until every edge has switc
 - The in-file tests of `backend-rs/bins/object-storage-daemon-rs/src/main.rs` cover mTLS CN/SAN authorization and `pgos1`.
 - `backend-rs/bins/backup-daemon-rs/tests/**` covers the control/WAL certificate planes and policy checks.
 - `backend-rs/bins/pgctl/src/pki/**` covers issuance, renewal, revocation and inventory.
-- Campaign closure (2026-12-17): `fake-rails-rs/tests/postgres.rs` 12 real-PG store tests + 1 portal/session PG test (migration/readiness, lifecycle/refunds/statements, idempotency/concurrent single-slot writes, restart/plane isolation, credentials, rollback, affected rows); `fake-rails-rs` lib 167 / provider_conformance 11 / http 46 pass; `pg-objstore` plane/pgos2 tests and object-storage-daemon 18 pass; `pg-flow-engine` egress policy/gateway contract and `pg-guard::resolver_parity` tests pass; core auth/sandbox-mirror/session tests and `core-rs` worker remediation 3 pass; `pg-redis`/`pg-domain-auth` revocation tests pass; deploy/plan/pgctl attestation and provider-policy tests pass (pg-deploy-config 121, pg-deploy-plan 289+3, pg-provider-policy 7, pgctl 546+4); integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored). Official-provider sandbox and attested testing-server live external certification were not run (`BLOCKED_EXTERNAL`).
+- Campaign closure (2026-12-17): `fake-rails-rs/tests/postgres.rs` 12 real-PG store tests + 1 portal/session PG test (migration/readiness, lifecycle/refunds/statements, idempotency/concurrent single-slot writes, restart/plane isolation, credentials, rollback, affected rows); `fake-rails-rs` lib 167 / provider_conformance 11 / http 46 pass; `pg-objstore` plane/pgos2 tests and object-storage-daemon 18 pass; `pg-flow-engine` egress policy/gateway contract and `pg-guard::resolver_contract` tests pass; core auth/sandbox-mirror/session tests and `core-rs` worker remediation 3 pass; `pg-redis`/`pg-domain-auth` revocation tests pass; deploy/plan/pgctl attestation and provider-policy tests pass (pg-deploy-config 121, pg-deploy-plan 289+3, pg-provider-policy 7, pgctl 546+4); integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored). Official-provider sandbox and attested testing-server live external certification were not run (`BLOCKED_EXTERNAL`).
 
 The finalization run executed the workspace suite against PostgreSQL 18 + Redis (5,301 passed / 3 skipped / 0 failed) plus the schema, route, golden-vector and migration gates. No separate external penetration test or live multi-host PKI rotation is recorded.
 
@@ -1014,7 +1025,7 @@ The finalization run executed the workspace suite against PostgreSQL 18 + Redis 
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` §2.1 service roles, §2.2 mTLS transport, §12 safeguards and STRIDE.
 - `design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md` §10.1 safeguards, §10.2 STRIDE register, §15.2–§15.4 roles and four-eyes.
 - `design/90-archive/delivery-logs/opencode_technical_delivery_design.md` §4.1 server/CN guard, §4.2 edge mTLS wrapper.
-- `design/14-rust-port/05_security_v2.md`.
+- The historical Rust port security design documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 
@@ -1261,6 +1272,15 @@ The deploy document models the historical admin UI flags (`show_checklists`, `sh
 - `FIREWALL_ENABLED` (`network.firewall_enabled`, default true) gates the nftables stage. `pgctl up --skip-firewall` overrides it for one run; both are refused in production without `--i-know-what-i-am-doing`. The flag exists for hosts whose kernel has no `nf_conntrack_netlink` (the `ct state established,related` rule cannot be loaded) and for an externally managed firewall.
 - `SYNTHETIC_SEED_FINALIZE_EXISTING` (`seed.finalize_existing`, default false) is passed to `core-rs seed synthetic --finalize-existing`: when a previous run wrote the graph but not the completion marker, the seeder verifies the database invariants, removes orphan attempt groups and records the marker instead of generating a second history (which would fail the link foreign key).
 
+### 3.11a UAT Studio credentials, database path and checkout base URL
+
+- **UAT identity env keys.** Non-secret inline unit env in `pg-uat-studio.service`: `UAT_HOST=127.0.0.1`, `PORT`/`UAT_PORT` (5299), `UAT_DB_PATH=/var/lib/pg-uat/uat-studio.sqlite`, `NODE_ENV`, `UAT_ADMIN_API`, `UAT_MERCHANT_API`, `UAT_CHECKOUT_API`, `UAT_PUBLIC_CHECKOUT_URL`, `UAT_ADMIN_PORTAL_URL`, `UAT_MERCHANT_PORTAL_URL`, `UAT_CHECKOUT_PORTAL_URL`, `UAT_FAKE_RAILS_PORTAL_URL`, `UAT_LAB_MERCHANT_ID`, `UAT_ALLOWED_HOSTS`, optional `UAT_PUBLIC_ORIGIN`, and identity emails `UAT_DATA_LAB_EMAIL`, `UAT_OPERATOR_EMAIL`, `UAT_VERIFIER_EMAIL`, `UAT_CASE_B_OWNER_EMAIL`. There is no UAT `config.env`/`EnvironmentFile`: the deploy unit carries inline env plus four `LoadCredential` files.
+- **UAT credentials.** `UAT_DATA_LAB_PASSWORD`, `UAT_OPERATOR_PASSWORD`, `UAT_VERIFIER_PASSWORD` and `UAT_CASE_B_OWNER_PASSWORD` are secret references (`secret:uat_*_password`). Deploy resolves each one independently: a trimmed non-empty explicit `UAT_*_PASSWORD` reference wins; otherwise `DEV_PASSWORD` (`admin_bootstrap.dev_password`) is used in non-production. A present explicit reference that is missing from the secret store is an error naming only the key/reference (no fallback, no generated value); with neither source it prints `[INPUT_REQUIRED] Missing DEV_PASSWORD (or explicit UAT_*_PASSWORD) in deploy/deploy.local.env; the operator must add it.` and stops. The values are uploaded as root-owned `0400` files under `/etc/pg/credentials/pg-uat-studio/` with uppercase `LoadCredential` ids and passed to `core-rs admin seed-uat` only on stdin.
+- **UAT SQLite path resolution.** `resolveDbPath(explicit)` in `uat-studio/server/index.ts` returns the trimmed explicit argument when given, else the trimmed `UAT_DB_PATH`, else `/var/lib/pg-uat/uat-studio.sqlite`; both `createUatServer` and `main` use it, and `/api/health` reports `dbPath` plus `schemaVersion: 2` and the `{screens, steps, areas, actions, verifiers}` summary. `UAT_STUDIO_TRACKS` is rejected by v2 configuration validation.
+- **`core-rs admin seed-uat`.** The CLI takes no flags/argv passwords: it reads the four `UAT_*_PASSWORD` variables from the process environment, refuses production (`SEED_UAT_FORBIDDEN_IN_PRODUCTION`), validates the authority catalogue, seeds the operator/datalab/verifier staff accounts and the merchant Case B owner in one transaction with bcrypt cost 12, and reports `CASE_B_MERCHANT_NOT_FOUND` when the canonical merchant/case join is absent.
+- **Checkout base URL derivation.** `CHECKOUT_PUBLIC_BASE_URL` maps to the optional `services.edges.checkout.public_base_url` override. The shared `pg_deploy_plan::service_env::checkout_front_base_url(config, plan)` rule has three priorities: (1) this explicit override (trimmed, trailing `/` removed); (2) `checkout.public_host` when `checkout.ssl=true` or the environment is staging/production, with the standard port omitted and any non-standard port appended (`https` when TLS); (3) the planned checkout edge listener and public port. Local development with `deploy/deploy.local.env` (`CHECKOUT_DOMAIN=checkout.pg.lan`, `CHECKOUT_SSL=false`, `CHECKOUT_HTTP_PORT=8083`) therefore renders `http://127.0.0.1:8083` (never `checkout.pg.lan`/`:5103`); the checkout edge's bare default when the variable is unset is `http://localhost:5103`.
+- **UAT allowed hosts/origin.** `UAT_ALLOWED_HOSTS` (comma list, default `127.0.0.1,localhost,[::1]`) gates both the Host header and the optional non-loopback bind; `UAT_PUBLIC_ORIGIN` is emitted when configured.
+
 ### 3.12 Object-storage and backup daemon configuration
 
 - `object-storage-daemon-rs`: `OBJECT_STORAGE_DAEMON_PORT` (4095), `OBJECT_STORAGE_DAEMON_BIND_HOST`, `OBJECT_STORAGE_ROOT_DIR` (with per-plane `live/` and `sandbox/` roots), `OBJECT_STORAGE_PLANES`/`OBJECT_STORAGE_PLANE`/`OBJECT_STORAGE_CLIENT_PLANES`, `OBJECT_STORAGE_REQUIRE_MTLS`, the three `OBJECT_STORAGE_DAEMON_TLS_*` files, `OBJECT_STORAGE_ALLOWED_CLIENT_CNS`, per-plane KEK keyrings, GC/trash/retention flags and `METRICS_BIND`. Production refuses to start without mTLS; development can opt out explicitly.
@@ -1291,7 +1311,7 @@ The deploy document models the historical admin UI flags (`show_checklists`, `sh
 - Edge healths: `GET /health` on 4101/4102/4103; Fake Rails on 4104; backup/object daemons on 4090/4095.
 - Storage ports: primary, replicas, cache, audit, logs, report read-only, unit of work, object vault.
 - Realtime channels: `payment-gateway:invalidation:<topic>`.
-- CLI: `core-rs serve|config validate|schema …|routes export|check|migrate …|seed base|sandbox-providers|fake-rails|synthetic|admin …|cases …|audit …|ledger …|comms …`. `seed base` seeds reference data without provider blueprints; `seed sandbox-providers` (alias `seed fake-rails`) refuses non-SANDBOX planes and provisions blueprints + Fake Rails only on the Sandbox database.
+- CLI: `core-rs serve|config validate|schema …|routes export|check|migrate …|seed base|sandbox-providers|fake-rails|synthetic|admin create|dev-users|seed-uat|cases …|audit …|ledger …|comms …`. `seed base` seeds reference data without provider blueprints; `seed sandbox-providers` (alias `seed fake-rails`) refuses non-SANDBOX planes and provisions blueprints + Fake Rails only on the Sandbox database.
 
 ### 5.2 Startup dependencies
 
@@ -1426,7 +1446,7 @@ The finalization run executed `cargo nextest run --workspace` against PostgreSQL
 - `design/90-archive/delivery-logs/opencode_technical_delivery_design.md` §28 PostgreSQL 18, storage engine, workers and horizontal scaling.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` §2 storage engine ports and §3 outbox/read models.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` §6 ordered pipeline and env delivery.
-- `design/14-rust-port/03_target_architecture.md` and `design/14-rust-port/06_features_and_dynamic_configuration.md`.
+- The historical Rust port architecture/features design documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 
@@ -1463,6 +1483,7 @@ The finalization run executed `cargo nextest run --workspace` against PostgreSQL
 - 2026-12-01/02: Rewritten for the Rust runtime: typed env loader, schema gate, plane fence, rustls reload, loopback metrics, readiness handoff, 28-worker runtime, worker health/leader health, Evolution config/flags/policies/worker controls, and the 48/59 migration contract.
 - 2026-12-06: **remote Fake Rails control plane (DC-07, deploy side).** A Fake Rails host that does not also run a core is now accepted by validation (a remote host with no core at all still fails `FAKE_RAILS_CONTROL_REQUIRES_CORE`, and `seed.run_synthetic` is refused with `FAKE_RAILS_REMOTE_SEED_UNSUPPORTED` because the seeder speaks plain HTTP). `pg-deploy-plan::fake_rails` owns the control port (`nginx_port + 1`), the remote-topology test and the per-core decision. A remote core receives `FAKE_RAILS_CONTROL_URL=https://<rails-peer>:<nginx_port+1>` in `config.env`; systemd exports `FAKE_RAILS_CONTROL_CA_PATH=%d/tls-ca`, `FAKE_RAILS_CONTROL_CLIENT_CERT_PATH=%d/fake-rails-client-cert` and `FAKE_RAILS_CONTROL_CLIENT_KEY_PATH=%d/fake-rails-client-key` from `LoadCredential`. The co-located path stays `http://127.0.0.1:<port>` with no client leaf. The synthetic seeder remains co-located-only.
 - 2026-12-06: external TLS database posture (`DATABASE_TLS_MODE`, `DATABASE_SSL_MODE`/`PG_SSL_MODE`, `DATABASE_CA_CERT`, `DATABASE_CLIENT_CERT`, `DATABASE_CLIENT_KEY`; `[database] tls_mode/ca_cert/client_cert/client_key/sslmode`) rendered into `DATABASE_SSLMODE` and the libpq certificate paths; managed clusters keep the internal CA.
+- 2026-12-23 (UAT redesign / R8): added UAT credential/env keys and LoadCredential names, `resolveDbPath` order (`UAT_DB_PATH` default `/var/lib/pg-uat/uat-studio.sqlite`), `DEV_PASSWORD` fallback resolution, `CHECKOUT_PUBLIC_BASE_URL`/`checkout_front_base_url`, UAT allowed hosts/origin and `core-rs admin seed-uat`; removed historical port-plan links.
 
 ---
 
@@ -1884,7 +1905,7 @@ The finalization run executed the full workspace suite against PostgreSQL 18 + R
 - `design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md` §11.1 SLOs, §11.2 runbooks.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` §2.4 log/audit adapters, §5 backup control plane.
 - `design/90-archive/superseded-architecture/Dynamic-Payment-Gateway-Management-Design-v2.md` §15 API surface and observability.
-- `design/14-rust-port/03_target_architecture.md`, `design/14-rust-port/06_features_and_dynamic_configuration.md`.
+- The historical Rust port architecture/features design documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 
@@ -2167,7 +2188,7 @@ The dispatcher (`bins/core-rs/src/app.rs`) runs:
 7. JSON error envelope with the request id as `reference`.
 8. Request line and access-log row.
 
-`routes-policy.json` is generated from the table and committed. `core-rs routes check` refuses a policy document that names an unknown route or omits a mounted one. `bins/core-rs/tests/inventory_parity.rs` additionally proves every mounted route exists in the committed historical inventory (with an explicit Evolution allow-list for the Rust-only additions).
+`routes-policy.json` is generated from the table and committed. `core-rs routes check` refuses a policy document that names an unknown route or omits a mounted one, and `bins/core-rs/tests/route_contract.rs` proves the mounted table and the committed policy agree entry for entry (method, path, channel and authentication; the explicit Evolution allow-list covers the Rust-only additions).
 
 ### 3.2 Edge BFFs
 
@@ -2255,12 +2276,13 @@ Non-singletons claim rows with `SKIP LOCKED` and leases. Singletons hold a Postg
 - `core-rs migrate lint` (82 migrations), `core-rs routes check` (672), `core-rs schema check-sql-objects --strict` (544/0/0), `schema snapshot --check`, `schema codegen --check`. Audit-closure integrated run (2026-12-17): fresh PG18.7 + Redis workspace tests green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored), `fake-rails-rs` PostgreSQL 12 + conformance 11 + HTTP 46, deploy crates 121/289+3/7/546+4.
 - `bun scripts/provider-contracts/build.ts --check` validates the 20 provider manifests, runtime descriptor/blueprint coverage and generated `docs/providers/**` (manuals, OpenAPI 3.1, AsyncAPI 3.0).
 - `sha256sum -c backend-rs/tests/golden-vectors/MANIFEST.sha256` (55 files) pins FNV, Vault, Vault v2, webhooks, canonicalisation, Money4, JS key order/dates, `pgos1`, PGBKv2, sessions, API tokens, MFA, audit hashes, cursors, transforms, screening, templates, Redis messages, flow transitions, outbox payloads and the report/chrome transcript snapshots with their migration prompts.
-- The live-shadow parity run in `backend-rs/tools/live` exercises release binaries against a scratch PostgreSQL 18 + Redis; the historical page-level parity report is in `backend-rs/PARITY.md`.
+- The live-shadow run in `backend-rs/tools/live` exercises release binaries against a scratch PostgreSQL 18 + Redis. The former migration-comparison ledger and page-level report were removed in the 2026-12-23 R8 cleanup.
 - `bun scripts/project-design/build.ts --check`, `git diff --check`.
 
 ## 9. Documented deviations and operational follow-ups
 
 - **Server-side PDF.** `SERVER_PDF` remains an explicit `501 SERVER_PDF_NOT_CONFIGURED` request mode; reports render client-side with Paged.js. The report executor/Studio routes are implemented.
+- **UAT Studio.** The Part Wall UAT Studio (`uat-studio/**`, `parts/08-testing/06-story-uat-studio.md`) is a non-production loopback Bun service with 42 screens, 40 read-only verifiers, a 3-action Data Lab and bilingual chrome; it is not part of the production service topology.
 - **Sandbox session continuity.** The Live→Sandbox session mirror is implemented (fail-closed MFA requirement from the token, preserves the maker flag); a mirrored user is still not re-checked against the Live row after creation/refresh.
 - **Provider redesign residuals.** Fake Rails dedicated PostgreSQL store, manifest-generated runtime contract tables, 20-family Sandbox provider seed with independent Vault-sealed credentials, per-plane object-vault/backup isolation (schema 52 migration 81), authoritative Live introspection/Sandbox mirror and deploy provisioning/strict verification are implemented and the integrated fresh-PG workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored). Truthful residuals: external official-provider sandbox/attested testing-server live certification is `BLOCKED_EXTERNAL`; no live multi-host deploy, two-host vault/backup drill or automated live-stack browser journey is recorded; pre-schema-52 vaults require documented manual rebuild/copy; admin/merchant cookie mode validates the session-bound `x-pg-csrf` token and edge limiters use shared Redis windows when configured; Fake Rails portal row-level merchant filtering and session pruning are implemented and tested; unavailable XLSX statement parsing remains open (UI/API reject it); the Round 4 live four-portal Playwright matrix passed.
 - **Multi-host evidence.** Host plans, PKI, firewalls, provisioners, releases, readiness handoff, `pgctl lab` and `pgctl stress` are implemented and unit-tested; a production-shaped multi-host run, rolling failover and the two-host object-storage/restore drill are not recorded.
@@ -2270,9 +2292,7 @@ Non-singletons claim rows with `SKIP LOCKED` and leases. Singletons hold a Postg
 
 ## 10. Source references
 
-- `design/14-rust-port/porting_to_ntex_rust.md` — the master plan and contract set.
-- `design/14-rust-port/{01..09}_*.md` — inventory, contracts, target architecture, database v2, security v2, features, deploy engine v2, verification/cutover and the task catalogue.
-- `design/14-rust-port/10_retiring_typescript_backend.md` — the retirement runbook and gates.
+- The historical Rust port plan documents were removed in the 2026-12-23 R8 cleanup; the implemented architecture is described in this part.
 - `design/15-system-finalization/{00,01}_*.md` — the final closure plan and residual execution list.
 
 ## 11. Change history
@@ -2284,6 +2304,7 @@ Non-singletons claim rows with `SKIP LOCKED` and leases. Singletons hold a Postg
 - 2026-12-17: Provider identity and plane policy (schema 51, `pg-provider-policy`, testing-server Ed25519 attestation, mandatory Fake Rails/Sandbox deploy validation/planning, provider-aware flow/API/edge/UI, 20 provider contract manifests and generated docs), Fake Rails provider auth/credentials/lifecycle/plane namespace.
 - 2026-12-17 (audit closure): schema 53 / 82 migrations (per-plane object-storage isolation), Fake Rails PG store + manifest-generated runtime contracts, all-20 Sandbox seed with independent Vault-sealed credentials, worker/auth/egress/inbound remediation, per-plane vault/backup isolation; workspace green on fresh PG18 + Redis (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored); external certification `BLOCKED_EXTERNAL`, live multi-host deploy/browser residuals recorded.
 - 2026-12-02: F1-F5 system finalization, 653 routes, 59 migrations, Evolution HTTP/BFF/UI wiring and the final 5,301-test gate.
+- 2026-12-23 (UAT redesign / R8): removed migration-comparison wording and historical port-plan links, replaced the removed route-inventory test with `route_contract`, and recorded the Part Wall UAT Studio.
 
 ---
 
@@ -2563,7 +2584,7 @@ An optional readiness listener (`PGCTL_READINESS_PORT`) answers the release iden
 ### Implemented
 
 - ntex/Tokio server with the request pipeline, route registry and Express-compatible 404.
-- 672 mounted routes with a policy for each and a CI parity gate (schema 54, 83 migrations).
+- 672 mounted routes with a policy for each and a CI route-contract gate (schema 54, 83 migrations).
 - mTLS 1.3, CN channel binding, CRL-aware reloadable material.
 - Boot-time schema window [N−1, N] and execution-plane fence.
 - Session (HS256/Ed25519 v2), API token v1/v2, revocation, MFA and authority checks.
@@ -2701,6 +2722,8 @@ The admin surface is grouped by URL prefix. Counts are route rows, including lis
 
 Admin list endpoints apply `settings:read`, `gateway:read`, etc., as declared per route; `GET /stats/overview` and `POST /search` require a session but no additional authority.
 
+**AML detail and case-ref search (UAT redesign, 2026-12-23).** `GET /internal/admin/aml/cases/:id` reads the pinned hold journal entry with `ref_type::text` (`admin_aml.rs`), so the PostgreSQL enum projects as text. The AML cases list splits a `search` value of the form `AML-<suffix>` (`split_case_ref_search`) and searches the hyphen-stripped case UUID suffix (`push_case_ref_condition`), so `search=AML-00021565` returns the canonical Case B record and `AML-FFFFFFFF` returns none.
+
 Global search runs providers sequentially. The payment-attempt provider splits attempt-column matches from merchant-name matches so each can use its own index. A non-UUID term first reads the newest 20,000 attempts index-only through `payment_attempts_search_recency_cov_idx` (covering the five search columns and merchant id); if that window holds the candidate count the result is final. Otherwise the exact fallback runs: the attempt branch materialises the matching ids through the trigram GIN (`payment_attempts_trgm_search_idx`) in a `MATERIALIZED` CTE — forcing the index the planner otherwise skips in favour of an ordered 521k-row recency walk (697 ms measured; 4.9 ms via GIN) — and the merchant-name branch takes the newest `take` attempts per matching merchant through a covering-index `LATERAL` (a plain join flipped to a generic plan after five executions and walked all 521k rows for a term matching zero merchants; 0.33-0.47 ms after the rewrite). UUID terms go straight to the exact branch. Both branches apply the same Arabic-normalised predicate and the newest-`take` merge is exact.
 
 ### 3.3 Merchant namespace
@@ -2743,13 +2766,15 @@ Merchant **domain events** (`/internal/merchant/events`), webhook **delivery att
 | `POST …/capture` | CAPTURE phase (`E-F07`) |
 | `POST …/settlement-fetch` | SETTLEMENT_FETCH phase (`E-F07`) |
 | `POST …/client-event` | untrusted hint; triggers inquiry; monetary fields are rejected |
-| `GET|POST /return/:attemptToken` | resolves the attempt by reference, runs the rate-limited inquiry and returns the redirect path |
+| `GET|POST /return/:attemptToken` | resolves the attempt by reference and runs the rate-limited inquiry; plain requests redirect to the configured checkout status page, while `?format=json` returns the core JSON payload directly (see `02-edge-services/03-checkout-back.md`) |
 | `POST /inbound/:gateway/:env/:pathToken` | raw bytes, channel/environment check, dedupe, inbox row, synchronous verification, ack template; a transient failure answers `503 Retry-After` and leaves the row for the inbox worker |
 | `GET /pay/:linkKey/sandbox-accounts`, `GET/PATCH …/sandbox-accounts/:id` | Sandbox payer inspector |
 | `GET …/movements`, `GET …/sandbox-inspector` | Sandbox account ledger and attempt inspector |
 | `POST …/sandbox-simulate` | Sandbox-only payment outcome/QR/webhook simulation |
 
 Checkout has no bearer auth. The attempt token/`reference` is the capability. The route never accepts amount or currency; the edges additionally reject monetary fields before forwarding.
+
+**OTP on the initial form (UAT redesign, 2026-12-23).** Visible-rail fields whose type is `OTP` (case-insensitive) are skipped by the initial pay summary (`checkout/pay.rs`) and are not required on initiate (`checkout/initiate_writes.rs`, unit test `otp_fields_are_not_required_on_initiate`). The payer submits the first form, the gateway returns the OTP client action, and the checkout shows the OTP screen with the payment reference; a retryable OTP step accepts only the OTP input.
 
 ### 3.5 Sandbox control plane
 
@@ -2896,7 +2921,7 @@ A wrong channel certificate fails at the CN guard (`403 FORBIDDEN_SERVICE_IDENTI
 
 ### Implemented
 
-- 672 mounted routes with policy export/check and inventory parity (schema 54, 83 migrations).
+- 672 mounted routes with policy export/check and route-contract tests (schema 54, 83 migrations).
 - Admin, merchant, sandbox and checkout namespaces with the documented auth model; provider-policy and introspection endpoints; plane-neutral fail-closed session revocation, refresh-family/idle timeout and API-token rejection on session routes.
 - Session + API token v1/v2, merchant/application scoping, MFA re-check, channel-pinned audiences.
 - Keyset-capable list contract with adoption on the F3 route set.
@@ -2928,7 +2953,7 @@ A wrong channel certificate fails at the CN guard (`403 FORBIDDEN_SERVICE_IDENTI
 
 ## 8. Verification and tests
 
-- `bins/core-rs/tests/inventory_parity.rs` — every core/edge inventory route is mounted and the counts agree.
+- `bins/core-rs/tests/route_contract.rs` — every mounted route matches its `routes-policy.json` entry (method, path, channel and authentication) and policy validation passes.
 - `bins/core-rs/tests/shell.rs` — health, channel identity, auth and error envelope.
 - `bins/core-rs/tests/evolution_e2e.rs` — Evolution config/flags/worker/policy/events routes against PostgreSQL.
 - `crates/pg-db/tests/golden_cursor.rs` — cursor encoding/decoding and keyset predicates.
@@ -2967,6 +2992,7 @@ Verified 2026-12-02: schema 48; 5,301 tests passed / 3 skipped / 0 failed. 2026-
 - 2026-11-03: Initial canonical core API part written against the TypeScript tree.
 - 2026-12-10: Audited and exported the 10 `/internal/admin/roles/**` and `/internal/admin/authorities/:key/holders` routes (`routes-policy.json` 663 routes), added `roleId` list filtering on `GET /internal/admin/users`, added `hasAuthority` filtering and full archive/delete diff metadata on access roles, and added `ACCESS_ROLE` / RBAC user context to approvals.
 - 2026-12-17 (audit remediation): 672 routes (added `/internal/admin/provider-policy`, `/internal/auth/introspect` and per-plane/sandbox/provider-identity additions), schema 52, provider policy/gateway classification API validation and filters, inbound correlation/credential-binding validation, 20-family Sandbox seed, semantic sandbox sync, fail-closed session/API-token boundaries and Sandbox vault-maintenance 403.
+- 2026-12-23 (UAT redesign / R8): AML `ref_type::text` and case-ref search fix, checkout `?format=json` return and initial-OTP behaviour, WP-17 attempt projection/group-success/link filter, and `route_contract.rs` replacement for the removed migration-comparison route-inventory test.
 
 ---
 
@@ -3130,8 +3156,15 @@ The production compute registry has three operations: `MOAMALAT_LIGHTBOX_PAYLOAD
 
 - **Egress policy.** `pg-flow-engine/src/policy.rs` resolves every outbound step's destination through `pg_provider_policy::evaluate_outbound_target` using the attempt's pinned provider snapshot and execution plane. The previous Fake Rails URL-substring/host heuristics and injected `x-pg-environment`/credential headers were removed. A missing/unknown attempt provider identity (`None`) fails closed on the Sandbox/Live policy path rather than falling back to legacy behavior; emulated providers are pinned to the scoped Fake Rails allowlist, official sandbox providers to normal HTTPS/public egress, and every outbound credential/path is host-pinned.
 - **Inbound correlation.** `checkout/inbound_writes.rs` resolves callbacks only inside the channel's gateway/pinned version/route/provider-classification binding, verifies the attempt's provider snapshot matches the gateway (when both exist), checks the attempt's pinned credential set belongs to the channel gateway/environment, resolves references against `reference`/`provider_reference`/`network_reference`/`gateway_reference` newest-first, and rejects unknown or ambiguous correlation. Channel allowlists evaluate both IPv4 and IPv6 client addresses.
-- **Gateway response contracts.** Canonical provider status mapping now reads provider-specific fields (Moamalat `ActionCode 09` is `VERIFYING`, not terminal failure); an unmatched 2xx on a `MOVES_MONEY` step with no mapping becomes `UNKNOWN`; a required output/path whose resolved value is null is rejected (not treated as present); refund requests include the pinned amount, adjustment/state-derived idempotency key and `adjustmentId`; `pg-guard` resolver parity tests pin the visible-route/provider policy decisions.
+- **Gateway response contracts.** Canonical provider status mapping now reads provider-specific fields (Moamalat `ActionCode 09` is `VERIFYING`, not terminal failure); an unmatched 2xx on a `MOVES_MONEY` step with no mapping becomes `UNKNOWN`; a required output/path whose resolved value is null is rejected (not treated as present); refund requests include the pinned amount, adjustment/state-derived idempotency key and `adjustmentId`; `pg-guard` resolver contract tests pin the visible-route/provider policy decisions.
 - **Spec importer and simulator.** The admin AI importer and `pg-spec-importer` require explicit provider source/environment classification (or apply the legal plane context before materialisation), enforce plane filtering and classification immutability, map policy rejections to stable 400 error envelopes, and update golden fixture transcripts/vectors. The offline flow simulator reports `AWAITING_CUSTOMER` for INITIATE and uses the mock gateway (documented as offline).
+
+### 3.6b UAT redesign fixes (2026-12-23)
+
+- **Poll-race UNKNOWN.** `VERIFYING → UNKNOWN` is allowed on an ambiguous submit (`pg-domain-flow/src/transition.rs`, `verifying_can_become_unknown_on_ambiguous_submit`). When the SUBMIT step times out or returns a 2xx missing a required output while a concurrent poll has already moved the attempt to `VERIFYING`, `confirm` now records `UNKNOWN` (canonical error `MISSING_REQUIRED_OUTPUT: status, provider_reference` for the 504 shape) instead of returning a conflict (`pg-flow-engine/src/engine.rs`, `submit_timeout_records_unknown_when_a_poll_moves_attempt_to_verifying`).
+- **Held-attempt poll guard.** `PollWorker` excludes attempts whose substatus is `AML_HOLD`/`AML_VOID` (`POLL_CLAIM_SQL`; `held_attempts_are_not_claimed_by_poll_worker`) so an AML-held attempt keeps its `CREATED`/`AML_HOLD` fixture state until the case is resolved.
+- **Initial OTP form.** Visible-rail OTP fields are excluded from the initial pay form and are not required on initiate; the OTP step accepts only the OTP input and displays the payment reference.
+- **Fake Rails readiness probe.** `fake-rails-rs` answers `GET /rails/<gateway>` with a 200 health payload for the core base-URL probe; the deployment Nginx Fake Rails vhost proxies `location = /ready` to the Fake Rails backend `/ready` (and `/health`) so the readiness URL returns JSON rather than the SPA HTML (`pg-deploy-plan/src/nginx.rs`, `fake_rails_vhost_proxies_ready_and_health`).
 
 ### 3.7 Outbound auth, egress and SSRF
 
@@ -3338,7 +3371,8 @@ An attempt uses its pinned version, route, credential set and commission profile
 ## 8. Verification and tests
 
 - `crates/pg-flow-engine/tests/egress_policy.rs` (11) / `gateway_contract.rs` (12) — provider policy matrix, destination evaluation and gateway status/contract cases.
-- `crates/pg-guard/tests/resolver_parity.rs` — visible-route/resolver policy parity against PostgreSQL.
+- `crates/pg-guard/tests/resolver_contract.rs` — visible-route/resolver contract checks against PostgreSQL.
+- `crates/pg-domain-flow/src/transition.rs` (`verifying_can_become_unknown_on_ambiguous_submit`), `crates/pg-flow-engine/src/engine.rs` (`submit_timeout_records_unknown_when_a_poll_moves_attempt_to_verifying`) and `crates/pg-workers/src/poll.rs` (`held_attempts_are_not_claimed_by_poll_worker`) — UAT redesign poll/UNKNOWN fixes.
 - `crates/pg-flow-engine/tests/rails.rs` — state transitions, gates, finalize, visible routes and engine scenarios.
 - `step_executor.rs` — step types, HTTP/compute/render, retry boundaries, idempotency, assertions, branches.
 - `adapters_egress.rs` / `adapters_db.rs` — egress/auth/SSRF and the PostgreSQL adapters.
@@ -3348,7 +3382,7 @@ An attempt uses its pinned version, route, credential set and commission profile
 - `bins/core-rs/src/routes/checkout/{service,inbound_writes}.rs` tests — inbound correlation/binding/allowlist and provider identity.
 - `crates/pg-gov-exec/src/gateway.rs` tests pin the twelve gate ids and failure reasons.
 
-Verified 2026-12-17 campaign closure: `pg-flow-engine` lib/tests and `pg-guard` (114 lib + resolver_parity), `egress_policy`, `gateway_contract` and core checkout 127 lib tests pass; integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored). Historical baseline 2026-12-02: 5,301 passed / 3 skipped / 0 failed.
+Verified 2026-12-17 campaign closure: `pg-flow-engine` lib/tests and `pg-guard` (114 lib + resolver_contract), `egress_policy`, `gateway_contract` and core checkout 127 lib tests pass; integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored). Historical baseline 2026-12-02: 5,301 passed / 3 skipped / 0 failed.
 
 ## 9. Source references
 
@@ -3378,7 +3412,7 @@ Verified 2026-12-17 campaign closure: `pg-flow-engine` lib/tests and `pg-guard` 
 
 - 2026-11-03: Initial canonical core engine part written against the TypeScript tree.
 - 2026-12-17: Provider snapshot-aware Sandbox flow execution: emulated Fake Rails pinning alongside official provider sandbox APIs, explicit environment/source validation, Fake Rails-target refusal and policy error codes.
-- 2026-12-17 (audit remediation): `pg-flow-engine/src/policy.rs` calls `evaluate_outbound_target` for every outbound step (URL/host heuristics and injected x-pg headers removed, fail-closed attempt provider identity); inbound correlation scoped to channel gateway/version/route/provider snapshot + credential-set binding + IPv4/IPv6 allowlists; canonical gateway status (Moamalat ActionCode 09 verifying, unmatched 2xx money step UNKNOWN), required-output/path null rejection, refund amount/adjustmentId/idempotency suffix; spec importer explicit classification/plane filtering/stable 400s and golden updates; simulator INITIATE -> AWAITING_CUSTOMER; `pg-guard` resolver parity. Residuals: external live official-sandbox/attested certification BLOCKED_EXTERNAL; no live multi-host deploy or automated live-stack browser journey recorded.
+- 2026-12-17 (audit remediation): `pg-flow-engine/src/policy.rs` calls `evaluate_outbound_target` for every outbound step (URL/host heuristics and injected x-pg headers removed, fail-closed attempt provider identity); inbound correlation scoped to channel gateway/version/route/provider snapshot + credential-set binding + IPv4/IPv6 allowlists; canonical gateway status (Moamalat ActionCode 09 verifying, unmatched 2xx money step UNKNOWN), required-output/path null rejection, refund amount/adjustmentId/idempotency suffix; spec importer explicit classification/plane filtering/stable 400s and golden updates; simulator INITIATE -> AWAITING_CUSTOMER; `pg-guard` resolver contract. Residuals: external live official-sandbox/attested certification BLOCKED_EXTERNAL; no live multi-host deploy or automated live-stack browser journey recorded.
 - 2026-12-02: Rewritten for the Rust crates: ten phases including capture/settlement-fetch/cancel, compare-and-set transitions, one-transaction finalize seam, pg-egress SSRF/token model, 39 transforms, full visible-rails formula, spec importer v1.0/1.1, twelve gates and sandbox pinning. Resolved the stale "no CAPTURE/CANCEL executor" claims.
 - 2026-12-03: fixed the egress adapter's environment comparison; `gateway_auth.env` is `TEXT` and must not be cast to the `GatewayEnvironmentType` enum, while `gateway_environments.env` must. A live seeded poll inquiry had failed with `operator does not exist: text = "GatewayEnvironmentType"`.
 - 2026-12-06: scoped Fake Rails recognition when a gateway version has no host list (`allowed_hosts: None`), so an HTTP Fake Rails test endpoint is not refused as an insecure live URL. The AML `STRUCTURING` window query's amount-band predicate was also corrected: `QueryBuilder::separated(" OR ")` produced `... >= OR $n OR ...` (a PostgreSQL syntax error on every payment with structuring rules), now one parenthesized band predicate per operand; guard server errors also log SQLSTATE/constraint and the checkout route logs the refusal.
@@ -3388,6 +3422,7 @@ Verified 2026-12-17 campaign closure: `pg-flow-engine` lib/tests and `pg-guard` 
 - Flow phases hold the provider's cached `Arc<Vec<FlowStep>>` (no deep clone per phase/step;
   cancel/resend load once); `render_context_template` resolves from the root maps without cloning
   them per placeholder; the AML window stats are shared by `Arc`.
+- 2026-12-23 (UAT redesign / R8): poll-race `VERIFYING → UNKNOWN` fix, held-attempt poll exclusion, initial OTP fields, Fake Rails `/rails/<gateway>` health and `/ready` proxy; renamed resolver test to `resolver_contract.rs`.
 
 ---
 
@@ -3871,6 +3906,8 @@ AML case resolution:
 
 A confirmed sanctions match in periodic screening auto-drafts an STR (`DRAFT`) through the reporting engine.
 
+**AML detail projection and case-ref search (UAT redesign, 2026-12-23).** The AML case detail selects the pinned hold journal entry with `ref_type::text` (`admin_aml.rs`), avoiding an enum decode failure. The cases list splits `search=AML-<suffix>` (`split_case_ref_search`) and filters by the hyphen-stripped case-id suffix (`push_case_ref_condition`), so the canonical Case B reference `AML-00021565` returns exactly that case and a non-matching suffix returns none; `aml_case_detail_reads_hold_journal_entry_ref_type` and `aml_case_search_by_case_ref_returns_the_case` cover both paths.
+
 ### 3.7 Disputes and adjustments
 
 Dispute intake is `POST /admin/disputes`. The route queues an `ADJUSTMENT_EXECUTION`/`DISPUTE_INTAKE` job and answers `202`; the worker transaction:
@@ -3943,7 +3980,7 @@ Provider classification (`provider_source`/`provider_environment`) is immutable 
 ### 3.x Session invalidation, maker-checker and flow-guard remediation (2026-12-17)
 
 - Merchant suspension/closure/session/role changes and executed `USER`/`ACCESS_ROLE` approvals revoke refresh token families and advance `sessions_invalid_before` inside the same governance transaction; refresh-token rotation binds an optional device hash (mismatch revokes the family), replay of a rotated token revokes all the user's refresh families and cuts off older access tokens, and `logout all sessions`/password reset revoke older families while preserving the replacement session.
-- The route resolver used by `pg-guard`/`pg-gov-exec` is shared (credential policy/owner binding, route health/canary, commission hierarchy with effective windows and currency), with parity tests against the core checkout resolver. Effective-dated settings readers now filter on `effective_from`/`effective_to` in worker and governance paths.
+- The route resolver used by `pg-guard`/`pg-gov-exec` is shared (credential policy/owner binding, route health/canary, commission hierarchy with effective windows and currency), with contract tests against the core checkout resolver. Effective-dated settings readers now filter on `effective_from`/`effective_to` in worker and governance paths.
 - Approval subject context, one-open-per-record (`approval_requests_one_open_subject_idx`), canonical UUID checker comparison and wildcard checker authority are enforced with tests; `SYSTEM_AUTOMATION` remains unable to check.
 
 ## 4. Contracts and invariants
@@ -4018,7 +4055,7 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 - Incidents, operator cases, inquiry schedules and source-cleared resolution.
 - Confidential AML access and tipping-off guards.
 - Canonical UUID maker-checker comparison, wildcard staff authority, explicit withdraw authority and immediate session/refresh-family cut-off on user/merchant/role approval execution.
-- Shared route-resolver parity in `pg-guard`/`pg-gov-exec` and effective-dated settings reads.
+- Shared route-resolver contract in `pg-guard`/`pg-gov-exec` and effective-dated settings reads.
 
 ### Partial
 
@@ -4047,7 +4084,7 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 - `pg-workers` tests — AML monitoring, KYB scan/expiry, regulatory drafts, deadline/expiry housekeeping.
 - `bins/core-rs/tests/evolution_e2e.rs` — worker/flag/config/setting/cash-out approvals end to end.
 - `crates/pg-workers/tests/{worker_remediation,db_workers}.rs` and `bins/core-rs/tests/worker_remediation.rs` — strict statement/MT940/CAMT.053, reconciliation/chargeback/settlement follow-ups and effective-dated settings against PostgreSQL.
-- `crates/pg-guard/tests/resolver_parity.rs` — route-resolver parity with core checkout.
+- `crates/pg-guard/tests/resolver_contract.rs` — route-resolver contract checks with core checkout.
 - Campaign verification (2026-12-17 closure): `pg-gov-exec` and `pg-guard` tests pass; core `admin_operations` approval-action tests pass; final fresh-PG18 + Redis workspace suite results are recorded in `project-design/TRACKER.md`. Historical baseline 2026-12-02: 5,301 passed / 3 skipped / 0 failed.
 
 ## 9. Source references
@@ -4078,7 +4115,7 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 
 - 2026-12-17: provider classification immutability/policy enforcement in schema 51 and shared `pg-provider-policy`; testing-server designation is deployment attestation (production forbidden), not an approval subject.
 - 2026-12-18 (round-3 remediation): login/MFA/scope throttles fail closed when the configured shared auth-state store is unavailable; session idle and 90-day absolute lifetimes and MFA-required state without a process cache are enforced; Fake Rails lifecycle events/currency isolation/observability gauges and signed backup manifests are covered in their owning parts.
-- 2026-12-17 (audit remediation): canonical UUID checker comparison, wildcard staff authority, explicit approval withdraw authority, session/refresh-family cut-off on user/merchant/role changes and approval execution, refresh-family device binding/reuse revocation, shared route-resolver parity in `pg-guard`/`pg-gov-exec`, effective-dated settings readers and strict statement parsing; `DISPUTED` transitions no longer emit payment events and `PARTIALLY_REFUNDED` maps to `payment.refunded`.
+- 2026-12-17 (audit remediation): canonical UUID checker comparison, wildcard staff authority, explicit approval withdraw authority, session/refresh-family cut-off on user/merchant/role changes and approval execution, refresh-family device binding/reuse revocation, shared route-resolver contract in `pg-guard`/`pg-gov-exec`, effective-dated settings readers and strict statement parsing; `DISPUTED` transitions no longer emit payment events and `PARTIALLY_REFUNDED` maps to `payment.refunded`.
 
 - 2026-12-14 — v3opt 15: `pg-gov-exec` governance lifecycle notifications ensure the six rows (3 codes × IN_APP/EMAIL, EN) with one `jsonb_to_recordset` insert on the caller's connection before queueing, instead of one insert per row. The conflict clause is unchanged, and a failure still rolls back or retries with the caller's transaction.
 - 2026-12-14 — v3opt 14: the admin merchant lifecycle (six rows: 3 codes × IN_APP/EMAIL, EN) and KYB (twenty rows) notification helpers share an `ensure_templates` batch that inserts all rows with one `jsonb_to_recordset` statement on the caller's connection (`ON CONFLICT DO NOTHING` unchanged). The swallow-and-return behaviour on a seeding failure is preserved.
@@ -4096,6 +4133,7 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 - Velocity windows use one `UNION ALL` aggregate for all matching rules (4-7 scans/round trips per
   initiate reduced to one; a single rule keeps the original query). Predicates and Decimal sums are
   unchanged; `AmlEvaluationContext.window_stats` is an `Arc` (no per-initiate amount-vector copy).
+- 2026-12-23 (UAT redesign / R8): AML detail `ref_type::text` and case-ref search fixes; renamed resolver test to `resolver_contract.rs`.
 
 ---
 
@@ -5004,6 +5042,7 @@ Fresh install: `migrate deploy` runs the 83 migrations in order, then `seed base
 - 2026-12-10 — access-role migration kept immutable: `20261210000000_access_roles_and_direct_authorities` remains byte-identical (`dae87720…`) because it is already applied on deployed databases; its two historical findings (`LOCK_TIMEOUT_MISSING`, `CREATE_INDEX_NOT_CONCURRENT`) are now allowed in `db/lint-baseline.json`. `db/schema-snapshot.sql`, `db/schema/introspected.rs`, `crates/pg-types/src/generated/**` and `db/report-schema-catalog.json` were regenerated from a fresh PostgreSQL 18 migration run (160 tables, 156 models, 131 enums; the original single-open access-role index is retained in the snapshot). The deploy engine was hardened so Redis restarts before the TLS `CONFIG SET` (with timeouts) and release archives are extracted with traversable directories. `core-rs migrate lint` (0 failing) and `schema snapshot --check` pass.
 - 2026-12-09 — migrations 75–76 and schema 49: migration 75 (`20261210000000_access_roles_and_direct_authorities`) added `access_roles`, `access_role_authorities`, `user_access_roles`, and `users.{direct,denied}_authorities` with lossless backfill while `meta.rs` bumped `REQUIRED_SCHEMA_VERSION = 49`; migration 76 (`20261210010000_schema_version_49`) advances `schema_versions.version` to `49` without modifying the immutable migration 75 script.
 - 2026-12-06 — schema 48, 60th migration: sharded daily-balance projection (base table + summary view), `merchant_events` default-partition dedupe index, and AML covering indexes. Migration is `-- pgw:no-transaction` because the two `payment_attempts` indexes use `CONCURRENTLY`; the codegen/snapshot/SQL-only allowlist were regenerated and verified against the live catalog (157 tables, 131 enums, 2,060 columns, 526 SQL-only objects).
+- 2026-12-23 (UAT redesign): no schema migration was needed for the product fixes (AML detail/search, checkout return/OTP, poll-race UNKNOWN, attempt projection/group success/link filter were query/handler changes); schema 54 / 83 migrations and the Fake Rails PostgreSQL schema v5 remain current.
 
 ---
 
@@ -6176,7 +6215,7 @@ cd backend-rs && cargo run -p core-rs -- seed synthetic --dry-run
 
 <a id="coretests"></a>
 
-> **Part ID:** `core.tests` · **Status:** `partial` · **Last verified:** 2026-12-19 · **Verified against:** `round4-remediation-2026-12-19`
+> **Part ID:** `core.tests` · **Status:** `partial` · **Last verified:** 2026-12-23 · **Verified against:** `uat-redesign-part-wall-2026-12-23`
 
 # Tests and Benchmarks
 
@@ -6220,18 +6259,18 @@ The plan's `core-back/test/exhaustive/09-storage-backup/` directory no longer ex
 
 ### 3.1 Workspace test inventory
 
-`cargo test --workspace --no-fail-fast -- --test-threads=1` on fresh PostgreSQL 18.7 + Redis (Round 4, 2026-12-19) is green (**181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,949 passed / 0 failed / 10 ignored**; includes `fake-rails-rs` PostgreSQL 13 tests, provider conformance 11, worker/seed/egress/gateway-contract/resolver-parity tests and the deploy crates); the 2026-12-02 historical baseline was 5,301 passed / 3 skipped / 0 failed across 133 test binaries. Doc tests were run historically (18 doc tests); opt-in lab/PITR tests are `#[ignore]`d and require host PostgreSQL binaries or an explicit database.
+`cargo test --workspace --no-fail-fast -- --test-threads=1` on fresh PostgreSQL 18.7 + Redis (Round 4, 2026-12-19) is green (**181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,949 passed / 0 failed / 10 ignored**; includes `fake-rails-rs` PostgreSQL 13 tests, provider conformance 11, worker/seed/egress/gateway-contract/resolver-contract tests and the deploy crates); the 2026-12-02 historical baseline was 5,301 passed / 3 skipped / 0 failed across 133 test binaries. Doc tests were run historically (18 doc tests); opt-in lab/PITR tests are `#[ignore]`d and require host PostgreSQL binaries or an explicit database.
 
 | Area | Where | What it proves |
 | :--- | :--- | :--- |
 | Pure domain/adapter crates | `crates/pg-types`, `pg-crypto`, `pg-search`, `pg-domain-*`, `pg-ledger`, `pg-flow-engine`, `pg-guard`, `pg-gov-exec`, `pg-report-engine`, `pg-compliance`, `pg-office`, `pg-spec-importer`, `pg-objstore`, `pg-deploy-config` | parsers, money/decimal, crypto vectors, report AST/compiler/verifier, guard stages, governance dispatch, schema/deploy planning |
 | Database and service crates | `crates/pg-db/tests/live_pg.rs`, `crates/pg-ledger/tests/live_pg.rs` | pool pinning, leader election, list/cursor queries, RLS, outbox/audit UoW, ledger balance/shard/idempotency/repair |
-| Core binary | `bins/core-rs/src/**` (unit/integration modules) and `bins/core-rs/tests/*.rs` | route contracts, auth/authority matrices, checkout money path, report routes, search providers, seeder, migration/seed/migrator, inventory parity |
+| Core binary | `bins/core-rs/src/**` (unit/integration modules) and `bins/core-rs/tests/*.rs` | route contracts, auth/authority matrices, checkout money path, report routes (including DB-backed SERVER_PDF 501 handlers), search providers, seeder, migration/seed/migrator, route-contract checks |
 | Edges | `bins/admin-edge/src/http_tests.rs`, `bins/admin-edge/src/contract_tests.rs`, `bins/merchant-edge/tests/**`, `bins/checkout-edge/tests/**` | mTLS refusal, contract translation, limiters, SSE, sandbox mirror, upload guards, error/logger, zero-trust matrix |
 | Fake Rails | `bins/fake-rails-rs/tests/**` | 20 rail protocols, chaos, portal/JWT/SSE, accounts/clearing, seeder, CIDR/webhook allowlists |
 | Backup daemon | `bins/backup-daemon-rs/tests/**` | config/cron/catalog/queue/server/mTLS, pg-native full/delta/WAL, WAL-G/Barman builders, object-storage manifest/drill, live PostgreSQL 18 PITR |
 | Object-storage daemon | `bins/object-storage-daemon-rs` | `/v1/*` routes, traversal refusal, mTLS CN/SAN gate, `fsck` |
-| `pgctl` | `bins/pgctl/src/**` | config/plan/release/PKI/storage/provision/lab/stress/cutover and `sandbox sync` (dry-run, plan and execute) |
+| `pgctl` | `bins/pgctl/src/**` | config/plan/release/PKI/storage/provision/lab/stress and `sandbox sync` (dry-run, plan and execute) |
 | Golden vectors | `backend-rs/tests/golden-vectors` | 27 top-level JSON files (+18 report-transcript snapshots) / 1,523 cases (FNV, vault, pgos1, PGBKv2, sessions, API tokens, MFA, audit hashes, decimals, JS key order/dates, flow transitions, report transforms, report transcripts, academy exam, screening, templates, webhooks, Redis messages) |
 | Contract gates | `bins/core-rs` (`routes`, `schema`, `migrate`), `backend-rs/tests/golden-vectors` | route policy export/check, migration lint, SQL-only-object/snapshot/codegen checks, frozen golden manifest |
 | Live shadow | `backend-rs/tools/live` | release binaries on a scratch stack: health, guards, admin/merchant/checkout and object-storage request matrix (32/32 on 2026-12-01) |
@@ -6248,7 +6287,8 @@ The plan's `core-back/test/exhaustive/09-storage-backup/` directory no longer ex
 - `checkout-front` — typecheck and build (payer flow covered by Playwright); `fake-rails-front` — typecheck, build, 26 unit tests (`bun run test:unit`: catalogue/helper coverage, readiness/deliveries/security), mocked-API Playwright 28 portal pass + surface geometry and a local live-backend browser smoke.
 - `tests/unit` — 62 files / 682 pass (client registries, i18n catalogue, guide/academy content, report SDK mirror, UI authority/route maps, provider contracts, sandbox-provider UI/seed-wiring, CI content/Playwright gates and system finalization static contracts).
 - `tests/e2e` — 41 admin, 8 merchant, 4 checkout and 6 exhaustive Playwright specs (including `exhaustive-fake-rails-portal.spec.ts`); `tests/e2e-live/round4-live.spec.ts` exercises the real deployed four portals (5/5 pass in Round 4, login/EN-AR/light-dark/mobile-desktop/no-overflow matrix). `playwright.config.ts` starts the four portal preview servers and mocks the APIs; `playwright.exhaustive.config.ts` covers the admin/merchant/checkout/fake-rails surface matrix; `playwright.live.config.ts` targets a deployed stack.
-- `uat-studio` — 10 tests / 6,418 assertions over the 17-act/70-step/489-check catalogue, the 145 portal routes, the 27 Data Lab actions and the 9 Evolution features.
+- `uat-studio` — The Part Wall L5: **76 tests / 6 files / 5,784 expect() calls** (2026-12-23) across `l5-server.test.ts`, `l5-datalab.test.ts`, `l5-verifiers.test.ts`, `l5-catalog.test.ts`, `l5-i18n.test.ts` and `l5-no-parity.test.ts`; the contract is 42 routes, 18 wall actions, 18 areas, 3 Data Lab actions (`prepare-case-a`, `reset-case-a`, `find-case-b`), 40 read-only verifiers, 184 terms, 8 recipes and 47/47 EN/AR chrome keys. `tests/unit/guide-academy-contracts.test.ts` pins the same counts; `design/uat-redesign/build/gates/gate-01`..`gate-12` drive the live/content/browser/R8 gates (gate-10 is Phase 5 evidence only).
+- R8 replacement tests (2026-12-23): `bins/core-rs/tests/route_contract.rs` (mounted routes match `routes-policy.json`), `crates/pg-deploy-plan/tests/planner_expected_plan.rs` + `tests/fixtures/expected_plan/{example.env,example.plan.json}`, `crates/pg-guard/tests/resolver_contract.rs`, `crates/pg-report-engine/tests/spec_hash_contract.rs`, `crates/pg-spec-importer/tests/{schema_issue_contract,transcript_golden}.rs`, `crates/pg-workers/tests/outbox_read_model_pg.rs` (strict `REQUIRE_DB_TESTS=1`; after its SQL assertions and rollback it prints the exact marker `OUTBOX_READ_MODEL_PG_OK inserted_merchant=1 inserted_route=1 updated_merchant=1 updated_route=1 rollback_absent=2`), the DB-backed `SERVER_PDF` 501 handler tests (`admin_server_pdf_render_mode_returns_501_server_pdf_not_configured`, `merchant_server_pdf_render_mode_returns_501_server_pdf_not_configured`), and WP-17 named DB tests: `attempt_detail_projects_enum_columns_as_text`, `transaction_list_filters_by_link_id` (`core-rs`) and `slot_commit_increments_attempt_group_success_count_once` (`pg-flow-engine/tests/adapters_db.rs`).
 - `companion-app` — content check, typecheck, 72 tests and a build.
 
 ### 3.3 Schema, migration and route gates
@@ -6442,7 +6482,7 @@ The verification surface is the suites listed in section 3. The canonical gate i
 - schema snapshot/codegen/SQL-only-object gates;
 - `sha256sum -c tests/golden-vectors/MANIFEST.sha256`;
 - `ui:audit` 0, `ui:icons:check`, `ui:typecheck`, `ui:test` 437;
-- all four portal typechecks and builds; root Vitest 570; companion 72; UAT 7;
+- all four portal typechecks and builds; root Vitest (683 at 2026-12-23); companion 72; Part Wall UAT 76 tests / 6 files;
 - project-design build/check and `git diff --check`.
 
 Database-backed suites require PostgreSQL 18; Redis-backed suites require Redis. The live Playwright config requires a deployed stack and the live cross-service journey is opt-in. No benchmark was run for this documentation change.
@@ -6469,7 +6509,7 @@ Database-backed suites require PostgreSQL 18; Redis-backed suites require Redis.
 - `backend-rs/tools/live/**`
 - `backend-rs/tools/lab/**`
 - `backend-rs/tools/allocator-bench/**`
-- `backend-rs/BENCHMARKS.md`, `PARITY.md`, `DEVIATIONS.md`
+- `backend-rs/BENCHMARKS.md`
 - `packages/ui/test/**`
 - `tests/unit/**`, `tests/e2e/**`, `tests/e2e-live/live.spec.ts`
 - `tests/playwright.config.ts`, `playwright.exhaustive.config.ts`, `playwright.live.config.ts`
@@ -6488,10 +6528,11 @@ Database-backed suites require PostgreSQL 18; Redis-backed suites require Redis.
 - 2026-11-03 — Initial canonical extraction. Records the actual TS test inventory, database/Redis/browser/live skip behaviour, the missing exhaustive storage suite, the benchmark scripts and thresholds, and the absent 1,000+ TPS, scale, deep-search and restore benchmarks.
 - 2026-11-05 — Security regression suites.
 - 2026-11-06 — Admin UI completion suites.
-- 2026-12-17 (audit closure) — Integrated fresh PG18.7 + Redis workspace run green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored; Fake Rails PostgreSQL 12, provider conformance 11, worker/seed/egress/gateway-contract/resolver-parity tests), deploy crates 121/289+3/7/546+4, root Vitest 62 files/681, `@pg/ui` 459, fake-rails 26 unit + 28 mocked Playwright, Playwright admin+merchant+checkout 176 passed/11 live skips, Companion 72, UAT 10 tests/6,418 assertions; external live certification `BLOCKED_EXTERNAL`.
+- 2026-12-17 (audit closure) — Integrated fresh PG18.7 + Redis workspace run green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored; Fake Rails PostgreSQL 12, provider conformance 11, worker/seed/egress/gateway-contract/resolver-contract tests), deploy crates 121/289+3/7/546+4, root Vitest 62 files/681, `@pg/ui` 459, fake-rails 26 unit + 28 mocked Playwright, Playwright admin+merchant+checkout 176 passed/11 live skips, Companion 72, UAT 10 tests/6,418 assertions; external live certification `BLOCKED_EXTERNAL`.
 - 2026-12-02 — Rewritten for the Rust workspace: 5,301 tests, nextest serial-db groups, golden vectors, live-shadow runner, VM lab, allocator benchmark, Playwright/Vitest/UAT counts and the missing Rust ledger load harness. Retired every `core-back/test/**` path.
 
 - 2026-12-19 (round-4 remediation) — Serial PG18.7 + Redis workspace 5,949 passed / 0 failed / 10 ignored (181 summaries), Fake Rails PostgreSQL 13, root Vitest 682, live four-portal Playwright 5/5; W4 direct ledger benchmark measured; Fake Rails paired/sustained/mixed results tracked in `testing.benchmarks`; remaining W1–W3/W5–W7/DR gaps recorded.
+- 2026-12-23 (UAT redesign / R8): removed migration-parity wording, renamed/replaced the removed parity tests with `route_contract.rs`, `planner_expected_plan.rs`, `resolver_contract.rs`, `spec_hash_contract.rs`, `schema_issue_contract.rs`, `transcript_golden.rs` and the strict live-PG `outbox_read_model_pg.rs` marker; added DB-backed SERVER_PDF 501 handler tests and WP-17 named DB tests; updated UAT Studio to The Part Wall L5 (76 tests / 6 files, 42 routes, 3 Data Lab actions, 40 verifiers) and the twelve `design/uat-redesign/build/gates` gates.
 
 ---
 
@@ -6641,7 +6682,7 @@ The report engine tables were introduced by migrations 26, 27, 33, 34 and 35 and
 
 ## 9. Merchant reporting line
 
-The merchant line is physically separate from the staff registry. It has its own tables, its own host catalog (`routes/merchant/report_catalog.json`) and its own transcript. Both merchant catalog builders (`merchant/report_catalog.rs`, `merchant/report_writes.rs`) carry each column's `dbColumnName`, `type`, `enumName` and `minorUnitScale` from that snapshot into `CatalogColumn`. The compiler derives bind types and casts (`$n::uuid`, `::timestamp`, enum casts) and money scaling from them. Before 2026-12-03 they were dropped, so a merchant spec filtering a UUID or timestamp column failed Layer 2 with `uuid = text`. Merchant hosts keep `maxSeqScanCost = 1` (TS parity): any sequential scan of a large table (`payment_attempts`, journals, audit, outbox) is refused, including on an empty table.
+The merchant line is physically separate from the staff registry. It has its own tables, its own host catalog (`routes/merchant/report_catalog.json`) and its own transcript. Both merchant catalog builders (`merchant/report_catalog.rs`, `merchant/report_writes.rs`) carry each column's `dbColumnName`, `type`, `enumName` and `minorUnitScale` from that snapshot into `CatalogColumn`. The compiler derives bind types and casts (`$n::uuid`, `::timestamp`, enum casts) and money scaling from them. Before 2026-12-03 they were dropped, so a merchant spec filtering a UUID or timestamp column failed Layer 2 with `uuid = text`. Merchant hosts keep `maxSeqScanCost = 1` (preserving the previous host policy): any sequential scan of a large table (`payment_attempts`, journals, audit, outbox) is refused, including on an empty table.
 
 ### 9.1 Merchant host catalog
 
@@ -7189,7 +7230,7 @@ It does not own authorization or business validation. `core-rs` remains authorit
 
 Unlike the retired TypeScript edges, the client is one shared crate rather than three copies:
 
-- `backend-rs/crates/pg-upstream` — pool, node health, attempt loop, retry policy, path/header rules, limits, consistency, errors, shadow mode.
+- `backend-rs/crates/pg-upstream` — pool, node health, attempt loop, retry policy, path/header rules, limits, consistency and errors.
 - `backend-rs/crates/pg-edge` — cross-edge helpers: client-IP resolution, session cookies, header safety, upload limits/multipart scanning, SSE/sse-v2, rate-limit headers, OpenAPI/event catalogue, relay/CORS.
 - Each binary owns only its socket executor: `admin-edge/src/client.rs` (`CoreClient` + `ReqwestSender`), `merchant-edge/src/upstream.rs` (`HttpCoreTransport`), `checkout-edge/src/core.rs` (`CoreClient` + `ReqwestTransport`).
 
@@ -7365,9 +7406,9 @@ Core's own error envelope (`code`, `message`, `details`, `reference`) is preserv
 
 There is no polling fallback at the edge when an established stream breaks.
 
-### 3.9 Coexistence/shadow mode (retained, dormant)
+### 3.9 Coexistence mode (removed)
 
-`pg-upstream::shadow` still implements the port-era coexistence table: per-path `ts`/`rs`/`shadow` targets, GET/HEAD-only mirroring with `x-pg-shadow: 1`, one attempt per mirror, normalised response diffs appended (byte-bounded) to `SHADOW_DIFF_PATH`, and the rule that a write never falls back to the other implementation. With the TypeScript core retired there is no TS pool to route to, so no deployed edge enables this mode; it is retained for parity tests and future canary work.
+The port-era coexistence route table, shadow-diff mode and its dedicated module were removed in the 2026-12-23 R8 cleanup together with the retired TypeScript core pool; edges route only to the Rust core.
 
 ## 3.x Mirror forwarding (2026-12-17)
 
@@ -7441,7 +7482,6 @@ Both admin-edge and merchant-edge Live Mirror requests are resolved through thei
 - Pool metrics/introspection and a status endpoint.
 - Request hedging and per-attempt deadlines separate from the total deadline.
 - Jitter on cooldown/selection.
-- A YAML route-table reader for shadow mode (JSON subset only); shadow mode itself is dormant.
 
 ### Known risks
 
@@ -7463,7 +7503,7 @@ cargo test -p checkout-edge
 
 Coverage:
 
-- `pg-upstream` in-file tests: URL parsing/deduplication, least-in-flight and round-robin, ejection/cooldown/half-open, attempt-loop decisions (connect vs replay, idempotency key handling, last-response behaviour), path confinement and channel prefixes, header construction/hygiene, consistency headers, limits and error mapping, shadow route validation.
+- `pg-upstream` in-file tests: URL parsing/deduplication, least-in-flight and round-robin, ejection/cooldown/half-open, attempt-loop decisions (connect vs replay, idempotency key handling, last-response behaviour), path confinement and channel prefixes, header construction/hygiene, consistency headers, limits and error mapping.
 - `merchant-edge/tests/mtls_handshake.rs`: a real TLS 1.3 mTLS call against an in-test core with the expected identity/plane headers, and a client outside the internal CA failing closed.
 - `merchant-edge/tests/client_build.rs`: crypto provider installation, unreadable material refused at startup, configured Sandbox plane reported.
 - `checkout-edge/tests/core_internal_client.rs` and `transport_edge_cases.rs`: node selection/failover, replay rules, path/header confinement, buffered/streaming executors and edge cases with a deterministic fake transport.
@@ -7476,11 +7516,11 @@ Coverage:
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.2, mutual TLS and forwarded context.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 6.2, edge-to-core upstream pool.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.2, the same pool specification.
-- `design/14-rust-port/02_contracts_reference.md`, edge transport contracts.
+- Edge transport contracts are documented in this part; the historical Rust port contract reference was removed in the 2026-12-23 R8 cleanup.
 
 ### Code paths
 
-- `backend-rs/crates/pg-upstream/src/{pool,node,attempt,retry,path,headers,config,consistency,limits,error,shadow}.rs`
+- `backend-rs/crates/pg-upstream/src/{pool,node,attempt,retry,path,headers,config,consistency,limits,error}.rs`
 - `backend-rs/crates/pg-edge/src/{client_ip,session_cookie,sse,sse_v2,relay,rate_limit,upload,multipart,openapi}.rs`
 - `backend-rs/crates/pg-mtls/src/lib.rs` — channel CN table and client/server TLS.
 - `backend-rs/bins/admin-edge/src/{client.rs,config.rs,dispatch.rs}`
@@ -7495,7 +7535,8 @@ Coverage:
 ## 10. Change history
 
 - 2026-11-03: initial canonical part (TypeScript edges).
-- 2026-12-02: rewritten for the Rust/ntex implementation after the TypeScript backends were retired: one `pg-upstream` crate replaces three copies; documented plane selection, header/trace rules, shadow-mode status, the real Rust test paths and current gaps.
+- 2026-12-02: rewritten for the Rust/ntex implementation after the TypeScript backends were retired: one `pg-upstream` crate replaces three copies; documented plane selection, header/trace rules, the real Rust test paths and current gaps.
+- 2026-12-23 (R8 cleanup): removed the dormant coexistence/shadow mode; edges route only to the Rust core.
 
 ---
 
@@ -7742,7 +7783,7 @@ There is no live PostgreSQL/Redis requirement; a live mTLS check is part of the 
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.1, service boundaries.
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 16.3, admin API surface.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 5, firewall policy.
-- `design/14-rust-port/02_contracts_reference.md`, edge contracts.
+- Edge contracts are documented in this part; the historical Rust port contract reference was removed in the 2026-12-23 R8 cleanup.
 
 ### Code paths
 
@@ -8043,7 +8084,7 @@ Key suites:
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.1, service boundaries.
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 16.2, merchant API surface.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 5, firewall policy.
-- `design/14-rust-port/02_contracts_reference.md`, edge contracts.
+- Edge contracts are documented in this part; the historical Rust port contract reference was removed in the 2026-12-23 R8 cleanup.
 
 ### Code paths
 
@@ -8162,7 +8203,7 @@ The edge preserves the raw bytes (after content-encoding inflation) and only sen
 
 ### 3.5 Return, certificate and SSE
 
-- `GET|POST /api/v1/return/:attemptToken`: validates the token, calls core (`GET` with the single-valued query, or `POST {hint:"browser_return"}`), then `302` to `CHECKOUT_FRONT_BASE_URL + CHECKOUT_FRONT_STATUS_PATH` with `attempt_token` and an optional `reference`. The redirect base/path come only from configuration. The edge tries the Live pool first; only a `404 PAYMENT_ATTEMPT_NOT_FOUND` from core with a configured Sandbox pool retries the same call on `Plane::Sandbox`, so a Sandbox attempt return no longer 404s while no Sandbox token is ever accepted by Live.
+- `GET|POST /api/v1/return/:attemptToken`: validates the token, calls core (`GET` with the single-valued query, or `POST {hint:"browser_return"}`). With `?format=json` it returns the core JSON payload directly (core status/envelope, `content-type: application/json`, no redirect) for both success and error responses; the checkout status page uses this mode. Without `format=json` it `302` redirects to `CHECKOUT_FRONT_BASE_URL + CHECKOUT_FRONT_STATUS_PATH` with `attempt_token` and an optional `reference`. The redirect base/path come only from configuration; `CHECKOUT_FRONT_BASE_URL` is rendered by `pg-deploy-plan::service_env` from the shared `checkout_front_base_url` rule (explicit `CHECKOUT_PUBLIC_BASE_URL` override → `checkout.public_host` in TLS/staging/production → planned checkout listener; local development with `deploy/deploy.local.env` yields `http://127.0.0.1:8083`). The edge tries the Live pool first; only a `404 PAYMENT_ATTEMPT_NOT_FOUND` from core with a configured Sandbox pool retries the same call on `Plane::Sandbox`, so a Sandbox attempt return no longer 404s while no Sandbox token is ever accepted by Live. Tests: `return_format_json_returns_the_core_payload_without_redirect`, `return_redirect_uses_configured_front_base`.
 - `GET /api/v1/verify/certificate/:publicId`: rate-limited by the payer budget with a separate `certificate` bucket, calls core's checkout certificate route, returns `cache-control: no-store` and only the public projection.
 - `GET /api/v1/pay/:linkKey/logs/:attemptId/status`: opens the core SSE stream with a 10-minute deadline; acquires a per-IP slot (`MAX_STREAMS_PER_IP`, default 5); forwards an inbound `Last-Event-ID`; relays `text/event-stream`, `no-cache, no-transform`, `keep-alive` and `x-accel-buffering: no`. Core's `SseRingBuffer` replays up to 15 minutes / 256 frames for the attempt. An upstream 4xx/5xx handshake is buffered (bounded) and mapped to the normal error envelope.
 
@@ -8199,7 +8240,7 @@ The edge preserves the raw bytes (after content-encoding inflation) and only sen
 | `MAX_STREAMS_PER_IP` | `5` | Concurrent status streams per address. |
 | `MAX_JSON_BODY_BYTES` | `1048576` | JSON limit. |
 | `MAX_INBOUND_BODY_BYTES` | `1048576` | Inflated webhook limit. |
-| `CHECKOUT_FRONT_BASE_URL` | `http://localhost:5103` | Return redirect base (http/https). |
+| `CHECKOUT_FRONT_BASE_URL` | `http://localhost:5103` when unset | Return redirect base (http/https); deployments render it from the shared `checkout_front_base_url` rule (local `http://127.0.0.1:8083`, explicit `CHECKOUT_PUBLIC_BASE_URL` override or public host in TLS/staging/production). |
 | `CHECKOUT_FRONT_STATUS_PATH` | `/pay/status` | Return redirect path. |
 | `PAY_RATE_LIMIT_MAX` / `_WINDOW_MS` | `120` / `60000` | Pay and return limiter. |
 | `INBOUND_RATE_LIMIT_MAX` / `_WINDOW_MS` | `600` / `60000` | Inbound limiter. |
@@ -8287,7 +8328,7 @@ The suites use a deterministic fake core and need no PostgreSQL/Redis; `scripts/
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.1, checkout boundary.
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 16.1, checkout API surface.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.2, pool behaviour.
-- `design/14-rust-port/02_contracts_reference.md`, checkout contracts.
+- Checkout contracts are documented in this part; the historical Rust port contract reference was removed in the 2026-12-23 R8 cleanup.
 
 ### Code paths
 
@@ -8314,6 +8355,7 @@ The suites use a deterministic fake core and need no PostgreSQL/Redis; `scripts/
   returning an endless chunked body can no longer grow the edge without bound before failover.
 
 - 2026-12-17: Pay-summary provider/plane/test-mode/sandboxInspector capability fields (per-rail provider identity), server-gated inspector, and channel execution-plane enforcement relayed from core (edge route table unchanged in count); return handler falls back from Live to Sandbox only on `404 PAYMENT_ATTEMPT_NOT_FOUND` when a Sandbox pool exists; HS256/EdDSA session shape via shared `pg-edge`; shared Redis-backed edge limiter with bounded local fallback (the inbound `x-pg-ack-mode` header no longer bypasses the flag).
+- 2026-12-23 (UAT redesign): checkout return `?format=json` contract, `CHECKOUT_FRONT_BASE_URL` derivation (`http://127.0.0.1:8083` locally) and status-page JSON flow; edge guards unchanged.
 
 ---
 
@@ -11232,7 +11274,7 @@ It does not repeat emulator internals (`fake-rails.backend`), the rail protocol/
 - Gateway response contracts: canonical manifest status mapping (e.g. Moamalat `ActionCode 09`
   is `VERIFYING`), unmatched 2xx on a `MOVES_MONEY` step becomes `UNKNOWN`, required
   output/path values that resolve to null are rejected, and refunds send the pinned amount,
-  `adjustmentId` and state-derived idempotency key (`pg-guard` resolver parity tests pin
+  `adjustmentId` and state-derived idempotency key (`pg-guard` resolver contract tests pin
   visible-route policy). The admin AI importer (`pg-spec-importer`) requires explicit provider
   classification/plane filtering and maps policy failures to stable 400 envelopes; the offline
   simulator reports `INITIATE → AWAITING_CUSTOMER`.
@@ -11360,7 +11402,7 @@ Relevant tests: core seed/migration DB tests (`seed_base_db`, `seed_sandbox_prov
 idempotence/credential/rejection/operator preservation, `migrate_pg`), `core-rs` config
 attestation tests (14) and HTTP gateway-policy test (`shell.rs`), checkout/service/inbound
 correlation and credential/IP-binding tests, `pg-flow-engine` `egress_policy` (11),
-`gateway_contract` (12) and step tests, `pg-guard::resolver_parity`, `core-rs`/`pg-workers`
+`gateway_contract` (12) and step tests, `pg-guard::resolver_contract`, `core-rs`/`pg-workers`
 `worker_remediation`, `pg-deploy-config` 121, `pg-deploy-plan` 289 + 3, `pg-provider-policy` 7,
 `pgctl` 546 + 4, `fake-rails-rs` lib 168 / `tests/postgres.rs` 13 real-PG / `tests/portal_postgres.rs` 1 / `provider_conformance` 12 /
 `http` 47, `tests/unit/provider-contracts.test.ts`, `tests/unit/sandbox-provider-ui.test.ts`,
@@ -11506,7 +11548,7 @@ Schema 54 (83 migrations) is applied by `core-rs migrate deploy`; the deploy eng
 
 **Admin bootstrap and seeded users** (`[admin_bootstrap]`). `email`/`password`/`full_name` create the initial administrator; `create_dev_users` (refused in production) runs `core-rs admin dev-users` with `dev_password` (a required `secret:` reference, `DEV_PASSWORD`), optional `dev_admin_email`/`dev_checker_email`/`dev_merchant_email` (`DEV_*_EMAIL`) and `dev_extra_admins` (`DEV_EXTRA_ADMIN_EMAILS`, comma list): additional named superuser admins (GATEWAY_ADMIN, all authorities, maker + checker, MFA off) for a test team.
 
-**UAT Studio and mail sink** (`[uat_studio]`, `[mail_sink]`, non-production only). `enabled`, `host` (default first core host), `port` (5299, loopback), `nginx_port` (443), `domain`, `ssl`, `allowed_cidrs`, `basic_auth_user` + `basic_auth_password` (`secret:` reference; required when `domain` is a public FQDN because UAT Studio has no login and its data lab runs actions) and `tracks` (UAT runs created idempotently per tester name). Env keys: `UAT_STUDIO_*` incl. `UAT_STUDIO_BASIC_AUTH_USER`, `UAT_STUDIO_BASIC_AUTH_PASSWORD`, `UAT_STUDIO_TRACKS`; `LOCAL_MAIL_SINK_ENABLED` runs the loopback SMTP sink whose inbox is published under `/mail/` of the UAT vhost.
+**UAT Studio and mail sink** (`[uat_studio]`, `[mail_sink]`, non-production only). `enabled`, `host` (default first core host), `port` (5299, loopback), `nginx_port` (443), `domain`, `ssl`, `allowed_cidrs`, `basic_auth_user` + `basic_auth_password` (`secret:` reference; required when `domain` is a public FQDN because UAT Studio has no login), `lab_merchant_id`, `allowed_hosts`, `public_origin`, the four identity email keys and the four password secret references (`data_lab_password`, `operator_password`, `verifier_password`, `case_b_owner_password`, mapping to `UAT_DATA_LAB_PASSWORD`, `UAT_OPERATOR_PASSWORD`, `UAT_VERIFIER_PASSWORD`, `UAT_CASE_B_OWNER_PASSWORD`). `UAT_STUDIO_TRACKS`/`tracks` is legacy: v2 validation rejects a non-empty value (`UAT_STUDIO_TRACKS is not supported by the UAT v2 server; remove it from the env file`); UAT v2 has no tracked runs API. Each password resolves per key from its explicit reference, else `DEV_PASSWORD` (`admin_bootstrap.dev_password`) in non-production; a present explicit reference that does not resolve is an error naming only the key/reference, and absent both sources prints `[INPUT_REQUIRED] Missing DEV_PASSWORD (or explicit UAT_*_PASSWORD) in deploy/deploy.local.env; the operator must add it.`. Deploy uploads the four values as root-owned `0400` `LoadCredential` files (`UAT_DATA_LAB_PASSWORD` etc. from `/etc/pg/credentials/pg-uat-studio/uat_*_password`) and renders inline non-secret env in `pg-uat-studio.service` (no config.env/EnvironmentFile); `UAT_DB_PATH` defaults to `/var/lib/pg-uat/uat-studio.sqlite`. `LOCAL_MAIL_SINK_ENABLED` runs the loopback SMTP sink whose inbox is published under `/mail/` of the UAT vhost. Other relevant env keys: `UAT_ALLOWED_HOSTS`, `UAT_PUBLIC_ORIGIN`, `UAT_LAB_MERCHANT_ID`, `UAT_DATA_LAB_EMAIL`, `UAT_OPERATOR_EMAIL`, `UAT_VERIFIER_EMAIL`, `UAT_CASE_B_OWNER_EMAIL`, `UAT_ADMIN_API`/`UAT_MERCHANT_API`/`UAT_CHECKOUT_API`, `UAT_PUBLIC_CHECKOUT_URL`, the four portal URL keys, `UAT_HOST`, `UAT_PORT`, `UAT_DB_PATH`. `CHECKOUT_PUBLIC_BASE_URL` is optional (`services.edges.checkout.public_base_url`); when absent the shared `checkout_front_base_url` rule derives `CHECKOUT_FRONT_BASE_URL` from `checkout.public_host` only in TLS/staging/production, otherwise from the planned checkout listener (local `http://127.0.0.1:8083`).
 
 **Seed** (`[seed]`). `profile` (`compact`/`standard`/`stress`), `run_base`, `run_synthetic`, `testing_live_emulators` (`SEED_TESTING_LIVE_EMULATORS`, default false), `fake_rails_blueprints` (deprecated/ignored), `key`, `years_span`. Synthetic seeding is refused in production (`SEED_PRODUCTION_GUARD`) and requires a non-production testing server. `testing_live_emulators` is refused in production (`TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN`) and without `deployment.testing_server=true` (`TESTING_LIVE_EMULATOR_REQUIRES_TESTING_SERVER`); `pgctl up --with-testing-live-emulator` sets the same effective field after the same guards.
 
@@ -11588,7 +11630,7 @@ The global `--config <path>` is the fallback for every command that takes `--fil
 ### Files
 
 - `pgctl.toml`: operator document, mode 0600 (it references secrets even without carrying them).
-- `pgctl.dev.toml.example`: local/cutover example with loopback roles and `secret:` references.
+- `pgctl.dev.toml.example`: local development example with loopback roles and `secret:` references.
 - `secrets.env` / `secrets.age`: the secret store (`PGCTL_SECRETS_FILE`).
 - `[tls].pki_dir`: CA, leaves, CRL and inventory (`deploy.pki`).
 - `/etc/pg/credentials/<service>/`: `LoadCredential` files on target hosts.
@@ -11666,7 +11708,7 @@ The config crate covers parsing, every validation rule, the JSON Schema, port co
 
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 1-3.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.
-- `design/14-rust-port/07_deploy_engine_v2.md` and `04_database_v2.md` (Rust deploy engine and database v2).
+- The historical Rust port deploy/database plan documents were removed in the 2026-12-23 R8 cleanup; this part and `04-pipeline.md` are current.
 
 ### Code paths
 
@@ -11687,7 +11729,7 @@ The config crate covers parsing, every validation rule, the JSON Schema, port co
 - 2026-12-02: rewritten for the Rust `pgctl.toml` deploy engine; the TypeScript `deploy.env`/Zod engine is removed and only the one-off importer remains.
 - 2026-12-03: importer plans `impl = "rs"` and keeps the first Redis node endpoint without overriding `REDIS_URL`; `port_for` ignores `hosts[].service_port` on multi-role hosts (excluding the accessory `pgbouncer` role). Verified by the one-host local test deployment (`deploy/deploy.env.local-test`).
 - 2026-12-03 (v3): unified schema and `.env`-first workflow (`pgctl --env <PATH>`, `pgctl env init`, `storage_model`, `secrets_registry`, IPv6/DNS `parse_node_list`, unified `pgctl.toml` `[storage.*]` validation, and remote `/etc/pg/<service>/config.env` rendering via `pg_deploy_plan::service_env`).
-- 2026-12-03 (remote single-server hardening): optional public admin exposure (`expose_public` + `acknowledge_public_risk`, dev/test exempt from the acknowledgement), dev-user/extra-admin seeding fields, UAT Studio basic auth + tracks, new validation codes and importer keys. Verified by the 102.203.203.96 test-server deployment (`deploy/pg-dev/`).
+- 2026-12-03 (remote single-server hardening): optional public admin exposure (`expose_public` + `acknowledge_public_risk`, dev/test exempt from the acknowledgement), dev-user/extra-admin seeding fields, UAT Studio basic auth, new validation codes and importer keys. Verified by the 102.203.203.96 test-server deployment (`deploy/pg-dev/`).
 - 2026-12-04 (deploy-engine hardening): `config_load::load_from_env` resolves default PKI directories without explicit `TLS_PKI_DIR` across sibling `<env_dir>/pki`, writable existing `/etc/pg/pki`, or `<state_root>/pki`; `config_load::resolve_sudo_password` resolves secret-backed `host.sudo_password` consistently across `orchestrate`, `commands_verify`, `commands_ops`, `commands_firewall`, and `deploy_remote`; `core-rs admin dev-users` binds `DEV_USERS_ALLOW_PRODUCTION`.
 - 2026-12-14 (`D-22` control-host state backup & production secret ban): added `[state_backup]` / `[state_backup.gdrive]` (`DEPLOY_STATE_BACKUP_*`, `DEPLOY_STATE_GDRIVE_*`, default `enabled = true` in all environments including development), `SecretId` entries for `DeployStateBackupPassphrase` and Google Drive Service Account / OAuth 2.0 secrets, passphrase entropy and `AIza...` public API key rejection, and hard ban on `AUTO_GENERATE_MISSING_SECRETS=true` (and `.pgctl-state/<name>/generated-secrets.env`) in production (`PRODUCTION_FORBIDS_AUTO_GENERATED_SECRETS`, `PRODUCTION_DATA_KEY_REQUIRED`).
 
@@ -11696,6 +11738,7 @@ The config crate covers parsing, every validation rule, the JSON Schema, port co
 - 2026-12-17 (audit closure) — Fake Rails dedicated PG store/provider-auth/SSL fields and production SQLite refusal; per-plane vault KEK/plane-list config and per-plane backup settings; semantic sandbox sync excludes immutable `gateways`; testing-server attestation fingerprint/key-id/rotation-overlap delivery; schema 53 / 82 migrations; deploy crates tests (`pg-deploy-config` 121, `pg-deploy-plan` 289 + 3, `pg-provider-policy` 7, `pgctl` 546 + 4) and workspace green; live multi-host deploy, two-host vault drill and manual pre-schema-52 vault upgrade remain residuals (distinct per-plane client leaves and fail-closed KEK keyrings are implemented).
 
 - 2026-12-20 — Added `seed.testing_live_emulators` (`SEED_TESTING_LIVE_EMULATORS`) and `pgctl up --with-testing-live-emulator`, validation codes `TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN`/`TESTING_LIVE_EMULATOR_REQUIRES_TESTING_SERVER`, and `run_fingerprint` participation; supports the explicit attested testing-server Live emulated provider bootstrap without changing production refusal. Verified `pg-deploy-config` 123 tests and `pgctl` 553 tests.
+- 2026-12-23 (UAT redesign): UAT Studio config now carries the four fixture password/email keys, `lab_merchant_id`, `allowed_hosts`, `public_origin` and the `DEV_PASSWORD` fallback rule; `UAT_STUDIO_TRACKS` is rejected for the v2 server; optional `CHECKOUT_PUBLIC_BASE_URL` and the shared `checkout_front_base_url` derivation are documented.
 
 ---
 
@@ -11889,7 +11932,7 @@ The plan crate's tests cover single-host, split and multi-host placements, multi
 
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 1-2.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.
-- `design/14-rust-port/07_deploy_engine_v2.md` (plan, diff, handoff).
+- The historical Rust port deploy plan documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 
@@ -12161,7 +12204,7 @@ Covered: CA/leaf shape, SAN sets per topology, idempotent issue, renewal window,
 
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.2.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 4.
-- `design/14-rust-port/05_security_v2.md`, `07_deploy_engine_v2.md`.
+- Current PKI behaviour is documented in this part; the historical Rust port security/deploy plan documents were removed in the 2026-12-23 R8 cleanup.
 
 ### Code paths
 
@@ -12401,7 +12444,7 @@ Covered: base ruleset on every host, SSH allowlist restriction and the empty-all
 
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 5-6.
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.3.
-- `design/14-rust-port/07_deploy_engine_v2.md`.
+- Current firewall behaviour is documented in this part; the historical Rust port deploy plan documents were removed in the 2026-12-23 R8 cleanup.
 
 ### Code paths
 
@@ -12470,7 +12513,7 @@ A deployment is composed of these commands. Each prints what it will do and only
 | 7 | Nginx | `pgctl provision apply --target nginx` | edge hosts |
 | 8 | Monitoring | `pgctl provision apply --target observability` | monitor host |
 | 9 | Migrate | `core-rs migrate deploy` (owner/session URL) | core host |
-| 10 | Seed | `core-rs seed base` (no blueprints) on Live/Sandbox; Stage 13a `seed sandbox-providers`, Stage 13b opt-in `seed testing-live-providers` (attested non-production testing server Live), Stage 13c `seed synthetic` (testing server only), Stage 13d UAT | core host |
+| 10 | Seed | `core-rs seed base` (no blueprints) on Live/Sandbox; Stage 13a `seed sandbox-providers`, Stage 13b opt-in `seed testing-live-providers` (attested non-production testing server Live), Stage 13c `seed synthetic` (testing server only), Stage 13d always-run `admin seed-uat`, Stage 13e UAT Studio + mail sink | core host |
 | 11 | Release | `pgctl release build --out <dir> --bin-dir target/release --file pgctl.toml`; `pgctl release sign` | build host |
 | 12 | Distribute | `pgctl deploy --strategy local-build` (default) builds locally and copies; `--strategy remote-build` builds on the host; `--archive` keeps the staged-release path | build host / each host |
 | 13 | Install | `pgctl service install <service> --file pgctl.toml --execute` (dependency order) | each host |
@@ -12482,21 +12525,13 @@ A deployment is composed of these commands. Each prints what it will do and only
 
 `pgctl provision plan --target all` prints every storage and service plan in one document; it is plan-only because each target keeps its own apply path (secret resolution, credential uploads, health probes), so converging them from one command would hide which target failed after a partial run.
 
-The `pgctl up` orchestrator wraps these commands in 16 stages and prepares the testing-server attestation before services; **Fake Rails and the Sandbox plane are mandatory** (validation refuses disabled). Production Fake Rails hardening is validated and non-production secrets auto-generate. The step summary records provider bootstrap after Nginx/Fake Rails: Stage 13a `seed sandbox-providers` on Sandbox, Stage 13b `seed testing-live-providers` on Live only with explicit `SEED_TESTING_LIVE_EMULATORS=true` on an attested non-production testing server, then Stage 13c `seed synthetic` and Stage 13d UAT Studio. Portals are built and rolled out automatically for every enabled edge/fake-rails role (no `--with-portals` required). A `fresh`/`--force-fresh` run refuses an `--only` selection that omits both the storage and migration tiers, writes a mandatory custom-format `pg_dump` for every existing database (Live, Sandbox, audit, log and the dedicated Fake Rails PostgreSQL database) plus a tar snapshot of the shared object vault to `/var/lib/pgctl/pre-wipe-backups/`, aborts if any dump or snapshot cannot be written, and removes only the data-bearing provisioning markers (PostgreSQL role/database creation and the audit/log DDL/partition/verify steps) for every configured host id while keeping package, TLS and service-configuration markers converged. The pre-wipe marker glob is host-name agnostic; a hardcoded `node-*` previously missed deployments whose hosts are named `core-live`/`admin-edge`, leaving a stopped object-storage daemon skipped as "unchanged". The final report includes per-stage timings. An update run triggers a full backup through the daemon and polls the catalog until it passes before applying migrations (see `deploy.backup`).
+The `pgctl up` orchestrator wraps these commands in 16 stages and prepares the testing-server attestation before services; **Fake Rails and the Sandbox plane are mandatory** (validation refuses disabled). Production Fake Rails hardening is validated and non-production secrets auto-generate. The step summary records data bootstrap after Nginx/Fake Rails: Stage 13a `seed sandbox-providers` on Sandbox, Stage 13b `seed testing-live-providers` on Live only with explicit `SEED_TESTING_LIVE_EMULATORS=true` on an attested non-production testing server, Stage 13c `seed synthetic` on a testing server, Stage 13d always-run `core-rs admin seed-uat` (idempotent, own `"seed-uat"` completion marker, remote env only on stdin, four UAT fixture accounts) and Stage 13e UAT Studio + test mail sink (non-production only; no tracks API; the four UAT passwords uploaded as root-owned `0400` `LoadCredential` files under `/etc/pg/credentials/pg-uat-studio/`, inline non-secret unit env, no `config.env`/`EnvironmentFile`). Portals are built and rolled out automatically for every enabled edge/fake-rails role (no `--with-portals` required). A `fresh`/`--force-fresh` run refuses an `--only` selection that omits both the storage and migration tiers, writes a mandatory custom-format `pg_dump` for every existing database (Live, Sandbox, audit, log and the dedicated Fake Rails PostgreSQL database) plus a tar snapshot of the shared object vault to `/var/lib/pgctl/pre-wipe-backups/`, aborts if any dump or snapshot cannot be written, and removes only the data-bearing provisioning markers (PostgreSQL role/database creation and the audit/log DDL/partition/verify steps) for every configured host id while keeping package, TLS and service-configuration markers converged. The pre-wipe marker glob is host-name agnostic; a hardcoded `node-*` previously missed deployments whose hosts are named `core-live`/`admin-edge`, leaving a stopped object-storage daemon skipped as "unchanged". The final report includes per-stage timings. An update run triggers a full backup through the daemon and polls the catalog until it passes before applying migrations (see `deploy.backup`).
 
 ### 3.1a Read-only preflight
 
-`pgctl cutover preflight --file pgctl.toml [--release <archive|dir|manifest>] [--bin-dir target/release] [--probe-timeout-ms N]` is the only preflight command today. Since the TypeScript retirement a missing parity ledger is a warning, not a blocker (there is no TypeScript backend left to compare against); a ledger passed with `--parity-ledger` is still enforced. It reads the operator filesystem and, with a non-zero probe timeout, the configured endpoints, and reports named checks:
+`pgctl preflight --file pgctl.toml [--offline] [--secrets <path>] [--known-hosts <path>] [--stop-unmanaged]` probes every selected host before a deploy (`pgctl up --preflight-only` exits after the same checks). It is read-only except for the explicit non-production `--stop-unmanaged` port remediation and reports structured P0–P3 findings: P0 SSH/sudo/systemd reachability, P1 hardware (RAM/CPU/disk), clock drift, cgroup v2 and distro/arch, P2 unmanaged port ownership, and P3 secret completeness plus TLS/Certbot readiness. `--offline` validates config and secrets without SSH telemetry probes. Exit code `3` means a blocking finding.
 
-- the release archive exists and matches its `.sha256`; the manifest parses and its identity matches;
-- the Rust binaries exist (staged `bin/` or archive);
-- the database schema is inside the release's `schema_min`/`schema_max` when known;
-- PostgreSQL, PgBouncer, Redis, backup and object storage are reachable when configured;
-- the `LoadCredential` material the units need exists, and private keys are not world-readable;
-- the parity ledger has no `todo`/`scaffold` routes (when a ledger is present);
-- disk (2 GiB hard, 5 GiB warning) and memory (256 MiB hard, 1 GiB warning) leave headroom.
-
-The report is a blocker list; `--probe-timeout-ms 0` skips the network probes. `pgctl cutover apply` and `rollback` are retired: the TypeScript (PM2) stack they hand over from no longer ships, so only `plan`, `preflight` and `status` remain, and a mutating call is refused unless `PGCTL_ALLOW_RETIRED_CUTOVER=1` is set for a historical replay. Rust-to-Rust releases use `pgctl deploy` and `pgctl rollback`.
+The port-era migration-comparison preflight and its route-table/worker-handover commands were removed in the 2026-12-23 R8 cleanup; there is no parity ledger to check. Rust-to-Rust releases use `pgctl deploy` and `pgctl rollback`.
 
 ### 3.1b Local test stack (verified 2026-12-03)
 
@@ -12656,6 +12691,12 @@ exists with the same SHA-256 on the host, it adopts the tree and uploads only `m
 `sbom.json`; otherwise it falls back to the signed archive. Portal `dist/` bundles use the same
 per-release SHA marker. This keeps a control-CLI or single-binary change from re-uploading the
 whole release on a slow link, while every adopted file is still hash-verified.
+
+### 3.3b UAT Studio deployment and shared checkout base URL
+
+- **UAT credentials and unit (`service_uat::deploy`).** `pg-uat-studio.service` runs as `pguat` with `WorkingDirectory=/opt/pg-uat/current/uat-studio`, `StateDirectory=pg-uat`, inline non-secret `Environment=` values (`UAT_HOST=127.0.0.1`, `PORT`/`UAT_PORT`, `UAT_DB_PATH=/var/lib/pg-uat/uat-studio.sqlite`, API/portal/Fake Rails URLs, `UAT_LAB_MERCHANT_ID`, `UAT_ALLOWED_HOSTS`, optional `UAT_PUBLIC_ORIGIN`, the four identity emails) and four `LoadCredential=` entries: `UAT_DATA_LAB_PASSWORD`, `UAT_OPERATOR_PASSWORD`, `UAT_VERIFIER_PASSWORD` and `UAT_CASE_B_OWNER_PASSWORD` from root-owned `0400` files `uat_data_lab_password`, `uat_operator_password`, `uat_verifier_password`, `uat_case_b_owner_password` in `/etc/pg/credentials/pg-uat-studio/`. There is no UAT `config.env` or `EnvironmentFile`. A non-empty `UAT_STUDIO_TRACKS`/`[uat_studio].tracks` is rejected by validation (`UAT_STUDIO_TRACKS is not supported by the UAT v2 server`); there are no `/api/runs` or track API calls. The four passwords resolve per key from an explicit `UAT_*_PASSWORD` reference, else `DEV_PASSWORD` in non-production; a present explicit reference missing from the store is an error naming only key/ref. Stage 13d runs `core-rs admin seed-uat` (own marker; passwords and any required attestation values only on stdin; no argv/disk secrets) on every deploy after Stage 13c and before Stage 13e packages/uploads UAT.
+- **Shared checkout front base URL.** `CHECKOUT_PUBLIC_BASE_URL` is an optional override mapped to `services.edges.checkout.public_base_url`. `service_env::checkout_front_base_url(config, plan)` (shared with `commands_local`) derives `CHECKOUT_FRONT_BASE_URL` in this order: explicit override (trimmed, trailing `/` stripped) → `checkout.public_host` when `checkout.ssl=true` or environment is staging/production (standard port omitted, non-standard appended) → planned checkout edge listener with its public port. Local development (`deploy/deploy.local.env`: `DEPLOY_ENV=development`, `CHECKOUT_DOMAIN=checkout.pg.lan`, `CHECKOUT_SSL=false`, `CHECKOUT_HTTP_PORT=8083`) therefore renders `http://127.0.0.1:8083` (never `checkout.pg.lan` or `:5103`). The checkout edge's built-in fallback when unset is `http://localhost:5103`.
+- **Fake Rails `/ready` proxy.** The generated Fake Rails Nginx vhost proxies `location = /ready` to `http://pg_fake_rails_backend/ready` (alongside `/health`) so the public readiness URL returns the Fake Rails JSON (`status`, `ready`, `storeMode`, `schemaVersion`, `latestSchemaVersion`) rather than the tester SPA HTML (`pg-deploy-plan::nginx.rs`, unit test `fake_rails_vhost_proxies_ready_and_health`).
 
 ### 3.4 Zero-downtime handoff
 
@@ -12907,7 +12948,7 @@ Covered: release build determinism, manifest/checksum validation, sidecar loadin
 
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 2 and 6.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.1.
-- `design/14-rust-port/07_deploy_engine_v2.md` (release, diff, handoff, watch).
+- The historical Rust port deploy plan documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 
@@ -12953,6 +12994,7 @@ Covered: release build determinism, manifest/checksum validation, sidecar loadin
 - 2026-12-19 (round-4 remediation): `plan_fake_rails_sites` now binds the Fake Rails Nginx vhost to the local PKI leaf (`fake-rails.crt`/`fake-rails.key`) uploaded by `pgctl provision --target nginx` as a `fake-rails-tls` credential binding (custom cert paths are honored), proxies `/providers/` in addition to `/rails/`, `/portal-api/` and `/sdk/`, and health checks in `commands_verify` read the root-only Fake Rails control-token credential with privileged access. `plan_backup_daemon` adds the PostgreSQL 18 toolchain install/verify steps for backup hosts. Populated lab update after these changes passed 17/17 verify checks and the Stage 6b/6c state + server backup/restore drills.
 
 - 2026-12-20 — `pgctl up` stages reordered after Nginx: Stage 13a Sandbox provider seed, Stage 13b testing-server Live provider seed behind explicit `SEED_TESTING_LIVE_EMULATORS=true`/`--with-testing-live-emulator`, Stage 13c synthetic seed (verified attestation, DB plane check, emulated baseline pre-flight, plane-aware HTTP/internal-CA HTTPS sync) and Stage 13d UAT. `pgctl verify` validates 20 Live emulated gateways/routes/LIVE credential sets when enabled and zero otherwise. Verified `pgctl` 553 tests and local single-host update deployment evidence in `TRACKER.md`; destructive fresh/`--force-fresh` verification remains pending explicit approval and multi-host deploy remains unrecorded.
+- 2026-12-23 (UAT redesign / R8): replaced the retired migration-comparison preflight text with `pgctl preflight`, documented Stage 13a–13e (always-run 13d `seed-uat`, stdin-only env, root-owned `0400` UAT `LoadCredential` files, inline unit env, no tracks), the shared `checkout_front_base_url`/optional `CHECKOUT_PUBLIC_BASE_URL` derivation and the Fake Rails `/ready` Nginx proxy.
 
 ---
 
@@ -13251,7 +13293,7 @@ Not covered: a real PostgreSQL install/replica stream, a live Patroni/etcd clust
 
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` sections 4 and 6.3.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 5-6 and 9.
-- `design/14-rust-port/04_database_v2.md`, `07_deploy_engine_v2.md`.
+- The historical Rust port database/deploy plan documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 
@@ -13515,7 +13557,7 @@ The daemon suite covers the HTTP contract and roles, queue/idempotency, restart 
 
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` sections 5.1-5.2.
 - `design/02-storage-and-performance/backup_engine_reliability_architecture_and_test_plan.md`.
-- `design/14-rust-port/07_deploy_engine_v2.md`.
+- The historical Rust port deploy plan documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 
@@ -13627,7 +13669,7 @@ The backup daemon's own `/health` reports the engine, storage tiers, WAL stream 
 
 | Point | What it proves |
 | :--- | :--- |
-| `pgctl cutover preflight` | Read-only: release archive/manifest identity, binaries, schema range, reachability, TLS file modes, parity ledger when present (a missing ledger only warns after the TS retirement), disk/memory headroom (exit 3 on a blocker). |
+| `pgctl preflight` | Read-only P0–P3 host readiness: SSH/sudo/systemd reachability, hardware/disk/clock/cgroup, unmanaged port ownership and secret/TLS readiness (exit 3 on a blocker); no migration-parity ledger. |
 | `pgctl local smoke --file pgctl.toml` | Every loopback listener in the local plan accepts a connection; exit non-zero on a down service. |
 | `pgctl local status` | The same table without failing (diagnostic). |
 | Handoff `ExecStartPost` + `HttpProber` | The staged `@next` instance answers `/health` on its private readiness port and reports the requested release. |
@@ -13737,7 +13779,7 @@ The release manifest's `schema_min`/`schema_max` is the intended guard for an ol
 
 | Command | Use |
 | :--- | :--- |
-| `pgctl cutover preflight --file <toml> [--release <path>] [--bin-dir <path>]` | Read-only release/schema/TLS/parity/disk/memory preflight (exit 3 on a blocker). |
+| `pgctl preflight --file <toml> [--offline] [--secrets <path>] [--known-hosts <path>]` | Read-only host/secret/TLS readiness preflight (exit 3 on a blocker). |
 | `pgctl local smoke --file <toml>` | Loopback listener check after a local deploy. |
 | `pgctl watch --file <toml> --samples <json> [--now]` | Post-deploy window. |
 | `pgctl rollback [--to] [--current-schema] [--dry-run]` | Release pointer/state. |
@@ -13834,7 +13876,7 @@ Covered: queue/leader/worker payloads and degraded conditions, verification chec
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 6.
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.2.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 5.2.
-- `design/14-rust-port/07_deploy_engine_v2.md`.
+- The historical Rust port deploy plan documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 
@@ -13860,6 +13902,7 @@ Covered: queue/leader/worker payloads and degraded conditions, verification chec
 - 2026-12-04 (verification resilience): check timeout 20s -> 45s, curl probes 5s -> 10s, and one automatic reconnect + whole-host retry when the transport itself fails. Handoff readiness ports moved to `port+20000` current / `port+21000` next to stop co-located collisions.
 
 - 2026-12-17 — Mandatory service verification guard (`MANDATORY_SERVICE_MISSING`), production fail-closed mTLS probing, mandatory Sandbox/Fake Rails health checks; attestation verification remains a core boot responsibility.
+- 2026-12-23 (R8 cleanup): removed the retired migration-comparison preflight rows in favour of `pgctl preflight`.
 
 ---
 
@@ -14041,7 +14084,7 @@ CI parses the devcontainer/compose files, boots the `core` profile detached, pro
 ### Design sections
 
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md`.
-- `design/14-rust-port/07_deploy_engine_v2.md` (local supervisor).
+- The historical Rust port deploy plan documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 
@@ -14298,7 +14341,7 @@ Implemented on 2026-12-14 per `design/03-deployment/deployment_env_backup_and_re
 
 <a id="testingstrategy"></a>
 
-> **Part ID:** `testing.strategy` · **Status:** `partial` · **Last verified:** 2026-12-19 · **Verified against:** `round4-remediation-2026-12-19`
+> **Part ID:** `testing.strategy` · **Status:** `partial` · **Last verified:** 2026-12-23 · **Verified against:** `uat-redesign-part-wall-2026-12-23`
 
 # Testing Strategy
 
@@ -14337,7 +14380,7 @@ The rules that still apply:
 | `packages/ui/test` | Vitest | Shared Vapor design-system primitives and governance audit |
 | `admin-front`, `merchant-front` | frontend scripts | Content/extractor checks and page-level unit helpers |
 | `companion-app/tests` | Vitest | Offline Guide/Academy content, renderer, search, simulators, signed updates |
-| `uat-studio/test` | Bun | Story catalog integrity and the standalone UAT server |
+| `uat-studio/test` | Bun | Part Wall L5 catalog/content/i18n/no-parity, server session/CSRF/redaction, 3 Data Lab actions and 40 read-only verifiers |
 
 ### 3.2 Executed volume (audit-closure integrated run 2026-12-17)
 
@@ -14347,12 +14390,12 @@ The rules that still apply:
 | Root Vitest (`tests/unit`) | **681 tests in 62 files** |
 | `@pg/ui` | **459 tests** in 29 files |
 | Companion | **72 passed** in 8 files |
-| UAT Studio | **10 passed / 6,418 assertions** (17 acts/70 steps/489 checks/145 routes) |
+| UAT Studio | **76 passed / 0 fail / 5,784 expect() calls across 6 files** (The Part Wall L5: 42 routes, 18 wall actions, 18 areas, 3 Data Lab actions, 40 read-only verifiers; 2026-12-23) |
 | Portals | admin 71+3 unit, merchant 23 content, fake-rails 26 unit, checkout type-check/build |
 | Playwright | Mocked admin+merchant+checkout 176 passed / 11 live skips; fake-rails exhaustive 28 pass; 46 specs across admin/merchant/checkout/exhaustive |
 | Golden/frozen artefacts | 55 entries in `MANIFEST.sha256`, including 18 report-transcript files and the route/env/schema inventories |
 
-**Round 4 extended verification (2026-12-19):** serial workspace on fresh PostgreSQL 18.7 + Redis: **181 test-result summaries, 5,949 passed / 0 failed / 10 ignored**; `@pg/ui` 459, root Vitest 62 files / 682, admin 71 + 3 content, merchant 23 content, fake-rails 26 unit, Companion 72, UAT 10 tests / 6,418 assertions; four-portal live Playwright `tests/e2e-live/round4-live.spec.ts` 5/5 passed. W4 ledger and Fake Rails paired/sustained/mixed benchmark evidence is in `testing.benchmarks`.
+**Round 4 extended verification (2026-12-19):** serial workspace on fresh PostgreSQL 18.7 + Redis: **181 test-result summaries, 5,949 passed / 0 failed / 10 ignored**; `@pg/ui` 459, root Vitest 62 files / 682, admin 71 + 3 content, merchant 23 content, fake-rails 26 unit, Companion 72, UAT 10 tests / 6,418 assertions (pre-redesign snapshot; current Part Wall suite is 76 tests / 6 files); four-portal live Playwright `tests/e2e-live/round4-live.spec.ts` 5/5 passed. W4 ledger and Fake Rails paired/sustained/mixed benchmark evidence is in `testing.benchmarks`.
 
 The Rust suite includes the live-database families (`pg-db`, `pg-ledger`, `pg-workers`, `core-rs` migration/seed/worker/evolution tests, `fake-rails-rs` PostgreSQL tests) when the CI service containers are present. `backend-rs/.config/nextest.toml` serialises the heavy DB families (`remaining_workers`, `db_workers`, `audit_shipper`, the 1,000-concurrent-confirm test) so the suite is deterministic on one shared test database. Historical 2026-12-02 counts (5,301 Rust tests / 570 root Vitest / 437 `@pg/ui` / 7 UAT) are superseded by this run.
 
@@ -14370,6 +14413,8 @@ The Rust suite includes the live-database families (`pg-db`, `pg-ledger`, `pg-wo
 | 6 (`--deploy`) | `scripts/deploy-localhost.sh` | Local Rust stack |
 
 The GitHub `CI` workflow mirrors steps 1–3 and runs the Rust job with PostgreSQL 18 + Redis services, `REQUIRE_DB_TESTS=1`, `SCHEMA_GATE_DB_TESTS=1` and `EXECUTION_PLANE=LIVE`. The `uat-studio`, `tests-workspace` and `frontend` jobs cover the UAT, root Vitest and portal builds. CI does not currently run Playwright, the companion APK, the multi-machine lab or the deploy stress scenarios.
+
+**UAT redesign gates (2026-12-23).** `design/uat-redesign/build/gates/` adds twelve phase gates: `gate-01` server contract, `gate-02` security/redaction, `gate-03` live Data Lab, `gate-04` live read-only verifiers, `gate-05` product fixes, `gate-06` R8 migration-comparison boundary, `gate-07` UAT build/typecheck/tests, `gate-08` content conformance, `gate-09` Chromium browser checks, `gate-10` Phase 5 fresh-reader evidence (not run in Phase 4), `gate-11` verifier contract and `gate-12` R8 replacement tests (DB-backed SERVER_PDF 501 handlers, strict `outbox_read_model_pg` marker, `route_contract`, `planner_expected_plan`, `resolver_contract`, `spec_hash_contract`, `schema_issue_contract`, `transcript_golden`). New/replaced Rust test roots: `bins/core-rs/tests/route_contract.rs`, `crates/pg-deploy-plan/tests/planner_expected_plan.rs`, `crates/pg-guard/tests/resolver_contract.rs`, `crates/pg-report-engine/tests/spec_hash_contract.rs`, `crates/pg-spec-importer/tests/{schema_issue_contract,transcript_golden}.rs`, `crates/pg-workers/tests/outbox_read_model_pg.rs`, plus the WP-17 named DB tests in `core-rs` and `pg-flow-engine/tests/adapters_db.rs`. UAT coverage is the six `l5-*` suites (76 tests) and the L5 contract test in `tests/unit/guide-academy-contracts.test.ts`.
 
 ### 3.4 Database and Redis provisioning
 
@@ -14401,7 +14446,7 @@ The expected local services remain PostgreSQL 18 on `55432` and Redis on `56379`
 | Admin/merchant/checkout portals | `tests/e2e/fixtures.ts` intercepts `**/api/v1/**` | Rendering, navigation, layout and theme only |
 | Exhaustive UI matrix | Preview servers + intercepted APIs | 3 viewports × 2 locales × 2 themes per route, no backend |
 | Shared design system | Real Vapor components under jsdom | Component contracts, not page behaviour |
-| UAT Studio | Real SPA/server over SQLite; stack probe over HTTP/TCP | Real UI/catalog, but live DB resets need a running stack |
+| UAT Studio | Real SPA/server over SQLite v2; live preflight/verifiers over HTTP/mTLS | Real Part Wall UI/catalog and 3-action Data Lab; live resets/verifiers need the running local stack (gates 03/04) |
 | Live-shadow | Release binaries + scratch PostgreSQL/Redis | Real HTTP/mTLS/route evidence |
 | Rust HTTP tests | Real `core-rs` routers and services on a live database | The primary backend behaviour evidence |
 
@@ -14468,7 +14513,7 @@ Report skipped suites explicitly. A run without PostgreSQL 18 and Redis is not e
 - Shared `@pg/ui` component and governance tests.
 - Mocked Playwright surface walkers and a real-backend four-portal live smoke/matrix (`tests/e2e-live/round4-live.spec.ts`).
 - Live-shadow runner and a KVM lab harness (manual).
-- UAT Studio and Companion test suites.
+- Part Wall UAT Studio suites (six `l5-*` test files, 76 tests) and Companion suites.
 
 ### Partial
 
@@ -14494,14 +14539,14 @@ Report skipped suites explicitly. A run without PostgreSQL 18 and Redis is not e
 
 ## 8. Verification and tests
 
-This part is verified by inspecting the runner, CI workflow, configs and suite files; it has no tests of its own. The commands are in section 6. The 2026-12-17 audit-closure counts and Round 4 (2026-12-19) extended counts in section 3.2 come from the runs recorded in `project-design/TRACKER.md`.
+This part is verified by inspecting the runner, CI workflow, configs and suite files; it has no tests of its own. The commands are in section 6. The 2026-12-17 audit-closure counts and Round 4 (2026-12-19) extended counts in section 3.2 come from the runs recorded in `project-design/TRACKER.md`. The Part Wall UAT counts and the 2026-12-23 R8 replacements/gates were verified in WP-15 (`bun scripts/project-design/build.ts --check`, `check.ts`, `cd uat-studio && bun run build && bun run typecheck && bun test`, root Vitest, `gate-06`).
 
 ## 9. Source references
 
 ### Design sections
 
 - `design/05-testing/master_exhaustive_test_plan_for_opencode.md` executive summary, section 1 and section 13 (historical).
-- `design/14-rust-port/08_verification_benchmarks_and_cutover.md` (Rust verification and benchmark plan).
+- Historical Rust port verification notes were removed in the 2026-12-23 R8 cleanup.
 - `design/15-system-finalization/00_full_system_finalization_plan.md` (F1–F5 acceptance).
 
 ### Code paths
@@ -14533,7 +14578,7 @@ This part is verified by inspecting the runner, CI workflow, configs and suite f
 
 <a id="testingsuites"></a>
 
-> **Part ID:** `testing.suites` · **Status:** `partial` · **Last verified:** 2026-12-20 · **Verified against:** `testing-live-emulator-synthetic-seed-2026-12-20`
+> **Part ID:** `testing.suites` · **Status:** `partial` · **Last verified:** 2026-12-23 · **Verified against:** `uat-redesign-part-wall-2026-12-23`
 
 # Test Suite Catalog
 
@@ -14556,7 +14601,7 @@ Current totals (Round 4, 2026-12-19; prior audit closure in parentheses):
 | Root Vitest (`tests/unit`) | 62 files / **682 tests** |
 | `@pg/ui` | 29 test files / 459 tests (incl. `provider-identity.test.tsx`) |
 | Companion (`companion-app/tests`) | 72 passed / 8 files |
-| UAT Studio | 10 passed / 2 files (6,418 assertions) |
+| UAT Studio | 76 passed / 6 files (5,784 expect() calls; The Part Wall L5, 2026-12-23) |
 | Playwright | 46 mocked specs (admin+merchant+checkout 176 passed / 11 live skips + fake-rails exhaustive 28 pass) plus Round 4 real-backend `round4-live.spec.ts` 5/5 pass |
 | Frozen artefacts | 55 manifest entries |
 
@@ -14573,7 +14618,7 @@ Current totals (Round 4, 2026-12-19; prior audit closure in parentheses):
 | Flow engine and guards | `pg-domain-flow`, `pg-flow-engine`, `pg-guard` | 22-stage guard transaction, transforms, visible rails, capture/settlement/cancel executors, 1,000-concurrent confirm |
 | Governance | `pg-domain-gov`, `pg-gov-exec` | Approval subjects, checker/domain roles, commerce/finance/AML/reporting/filing/storage executors |
 | Workers | `pg-workers` | Base, compliance and lifecycle workers against live PostgreSQL; retention, outbox, webhooks, reporting, anchors |
-| Reporting and compliance | `pg-report-engine`, `pg-compliance`, `pg-office` | Transcripts, spec hash parity, XSD compiler, XML/XLSX/DOCX generation, templates |
+| Reporting and compliance | `pg-report-engine`, `pg-compliance`, `pg-office` | Transcripts, spec-hash contract checks, XSD compiler, XML/XLSX/DOCX generation, templates |
 | Search | `pg-search` | All 21 providers, Arabic normalisation, grouped result contracts |
 
 ### 3.2 `core-rs` HTTP and live suites
@@ -14589,7 +14634,12 @@ Current totals (Round 4, 2026-12-19; prior audit closure in parentheses):
 - `seed_base_db.rs` — base seed and reference catalog.
 - `admin_ledger.rs` — GL/admin ledger reads and writes through the mounted routers.
 - `report_transcripts.rs` — frozen report/chrome transcript bytes.
-- `inventory_parity.rs` and `shell.rs` — route inventory parity and the CLI surface.
+- `route_contract.rs` and `shell.rs` — mounted route contract (method/path/channel/authn agree with `routes-policy.json`) and the CLI surface.
+- `pg-workers/tests/outbox_read_model_pg.rs` — strict `REQUIRE_DB_TESTS=1` live-PG outbox read-model test; after SQL assertions and rollback it prints the exact structured marker `OUTBOX_READ_MODEL_PG_OK inserted_merchant=1 inserted_route=1 updated_merchant=1 updated_route=1 rollback_absent=2` (builder-authored, procedural evidence per C-62).
+- `pg-deploy-plan/tests/planner_expected_plan.rs` (+ `tests/fixtures/expected_plan/{example.env,example.plan.json}`) — executable planner projection fixture (compute services/ports/SSH hosts, database identity, backup daemon).
+- `pg-guard/tests/resolver_contract.rs`, `pg-report-engine/tests/spec_hash_contract.rs`, `pg-spec-importer/tests/{schema_issue_contract,transcript_golden}.rs` — Rust-owned contract replacements for the removed migration-comparison tests.
+- DB-backed `SERVER_PDF` 501 handler tests: `core-rs` `routes/admin_report_engine/tests.rs` (`admin_server_pdf_render_mode_returns_501_server_pdf_not_configured`) and `routes/merchant/report_writes.rs` (`merchant_server_pdf_render_mode_returns_501_server_pdf_not_configured`), real handlers against scratch PostgreSQL.
+- WP-17 named DB tests: `admin_operations::tests::attempt_detail_projects_enum_columns_as_text`, `admin_operations::tests::transaction_list_filters_by_link_id` (`core-rs`) and `pg-flow-engine/tests/adapters_db.rs::slot_commit_increments_attempt_group_success_count_once` (409 `ATTEMPT_GROUP_ALREADY_SUCCEEDED` on the second success).
 
 The crate's own module tests are the bulk of the route coverage: every mounted handler family has contract/HTTP tests in `bins/core-rs/src/routes/**` (admin commerce/ledger/operations/AML/system/report engine/academy, merchant, checkout, sandbox, search, health and the Evolution routes). The generated `routes-policy.json` is checked by `core-rs routes check` (672 routes).
 
@@ -14597,7 +14647,7 @@ The crate's own module tests are the bulk of the route coverage: every mounted h
 
 | Component | Location | Evidence |
 | :--- | :--- | :--- |
-| `admin-edge` | `bins/admin-edge/src/**` | Contract translation, strict schemas, uploads/limiters/LAN guard, sandbox catch-all, mounted inventory parity |
+| `admin-edge` | `bins/admin-edge/src/**` | Contract translation, strict schemas, uploads/limiters/LAN guard, sandbox catch-all, mounted route-contract checks |
 | `merchant-edge` | `bins/merchant-edge/tests` + src | Forwarding, mTLS handshake, inventory, security/sandbox, token v1/v2 validation |
 | `checkout-edge` | `bins/checkout-edge/tests` | Zero-trust matrix, mTLS, inbound decompression, SSE, certificate/return, sandbox inspector |
 | Fake Rails | `bins/fake-rails-rs/tests` + src | 20 rails, OTP/redirect/widget/card flows, accounts/clearing/statements, chaos, portal auth/JWT/SSE, webhook signing, golden PRNG; generated manifest runtime contract tables; `tests/postgres.rs` 13 real-PG store tests + 1 portal/session PG test (migration, lifecycle/refunds/statements, idempotency/concurrency, restart/plane isolation, credentials, rollback); `tests/provider_conformance.rs` 12 pass executing every endpoint of all 20 manifests through `/providers/{provider}/v1/*`; `tests/http.rs` 47 pass; lib 168 pass |
@@ -14617,7 +14667,7 @@ The crate's own module tests are the bulk of the route coverage: every mounted h
 
 - `pg-deploy-config` (118 tests) and `pg-deploy-plan` (284 tests): typed `deploy.env.example`, validation, host planning, storage/systemd/Nginx/MinIO/observability renderers, PKI/firewall, provider policy/attestation, per-plane object-storage/backup, Fake Rails PG store, provisioner plans.
 - `pg-provider-policy` (7 tests): deployment × plane × provider class matrix, outbound destination evaluation, testing-server Ed25519 attestation sign/verify/rotation.
-- `pgctl` (544 tests): config import/validate, schema/plan/release/SSH/install, PKI, storage, provisioners, secrets, `local`, semantic `sandbox sync`, `lab`, `stress` and `cutover` commands.
+- `pgctl` tests: config import/validate, schema/plan/release/SSH/install, PKI, storage, provisioners, secrets, `local`, semantic `sandbox sync`, `lab` and `stress` commands (the former TypeScript handover CLI was removed in the R8 cleanup).
 - `bins/pgctl/tests/ci_workflows.rs` and the in-file tests cover the CLI surface; the lab/stress assertion engines are exercised against scripted transports, not live hosts.
 
 ### 3.6 Golden and frozen vectors
@@ -14630,10 +14680,9 @@ The crate's own module tests are the bulk of the route coverage: every mounted h
 
 `sha256sum -c tests/golden-vectors/MANIFEST.sha256` is a CI step; the Rust golden tests open the TypeScript-produced payloads and compare byte-for-byte.
 
-### 3.7 Live-shadow and parity fixtures
+### 3.7 Live-shadow runner (former migration-comparison fixtures removed)
 
-- `backend-rs/tools/live/run.ts` starts the release binaries against scratch PostgreSQL 18 + Redis, then drives `collection.ts` through internal mTLS and the edge listeners. The 2026-06-01 run served 32/32 requests; the generated `tools/parity/PARITY.md` records 1,154 `ported` routes and no live-rs rows until a deployment is proven.
-- `backend-rs/tests/parity-fixtures` plus `tools/parity/run-ci.sh` replay reads/writes against two databases and compare semantic DB state; this is the dual-database parity gate for cutover.
+- `backend-rs/tools/live/run.ts` starts the release binaries against scratch PostgreSQL 18 + Redis, then drives `collection.ts` through internal mTLS and the edge listeners. The 2026-06-01 run served 32/32 requests. The former dual-database migration-comparison fixtures and ledger were removed in the 2026-12-23 R8 cleanup; real money/backup/storage parity checks remain.
 
 ### 3.8 Frontend and shared UI
 
@@ -14647,10 +14696,16 @@ The crate's own module tests are the bulk of the route coverage: every mounted h
 | `fake-rails-front` | 3 files, 26 unit tests; mocked Playwright 28 portal + surface pass |
 | Playwright | 41 admin, 8 merchant, 4 checkout and 6 exhaustive specs (including `exhaustive-fake-rails-portal.spec.ts`); mocked APIs; audit-closure run: admin+merchant+checkout 176 passed / 11 live skips, fake-rails exhaustive 28 pass |
 
-### 3.9 Story UAT and Companion
+### 3.9 Part Wall UAT and Companion
 
-- `uat-studio/test/catalog.test.ts` — 17 acts, 70 steps, 489 checks, 145 portal routes, coverage matrices and cross-references.
-- `uat-studio/test/server.test.ts` — SPA serving, catalog/run/step/check/defect APIs, dry-run and confirmation guards, export/import (UAT 10 tests / 6,418 assertions).
+- `uat-studio/test/l5-server.test.ts` — server contract, loopback/host guard, `uat_sid` session + `x-pg-uat-csrf` CSRF, headers/limits, redaction matrix, SQLite v2 schema and no old runs routes.
+- `uat-studio/test/l5-datalab.test.ts` — 3 Data Lab actions (`prepare-case-a`, `reset-case-a`, `find-case-b`) with live per-session preflight, confirmation phrases, request order/body, canonical lookup, redaction and SQLite logs.
+- `uat-studio/test/l5-verifiers.test.ts` — 40 verifier ids, status vocabulary (`PASSED`/`FAILED`/`BLOCKED`/`NOT_VERIFIED`), `VERIFIER_NOT_FOUND`/`INVALID_PARAMS`/`NOT_VERIFIED`, read-only ProductClient and param validation.
+- `uat-studio/test/l5-catalog.test.ts` — 42 routes, exact authored content vs `design/uat-redesign/build/screens/**` and `data/**`, link map, terms, recipes, predictions, states/notes/help and bilingual chrome.
+- `uat-studio/test/l5-i18n.test.ts` — EN/AR locale toggle/persistence, RTL chrome, LTR body, 47/47 chrome label completeness.
+- `uat-studio/test/l5-no-parity.test.ts` — banned old parity/18-act strings absent from active UAT source/README/package.json and old catalogue/server/view/test files absent.
+- `tests/unit/guide-academy-contracts.test.ts` — L5 Part Wall contract (`{screens:42, steps:18, areas:18, actions:3, verifiers:40}`, 18 areas, 3 Data Lab actions, ≥184 terms, banned old strings absent).
+- Gate scripts under `design/uat-redesign/build/gates/`: `gate-01` server contract, `gate-02` security/redaction, `gate-03` live Data Lab, `gate-04` live verifiers, `gate-05` product fixes, `gate-06` R8 boundary, `gate-07` UAT build/tests, `gate-08` content conformance, `gate-09` Chromium browser, `gate-10` Phase 5 evidence (not Phase 4), `gate-11` verifier contract, `gate-12` R8 replacement tests. Total current UAT unit suite: **76 tests / 6 files / 5,784 expect() calls** (2026-12-23).
 - `companion-app/tests` — 72 tests across content integrity, markdown, offline search, lab scoring, signed updates, transform parity, crypto parity and the Evolution policy simulator.
 
 ### 3.10 Counts and inventory caveats
@@ -14663,11 +14718,11 @@ The generated `project-design/appendices/test-inventory.md` lists 964 files and 
 | :--- | :--- | :--- |
 | Provider policy | `backend-rs/crates/pg-provider-policy/src/lib.rs` | exhaustive deployment environment × execution plane × provider source/environment matrix, legal pairs, destination policy, Ed25519 attestation sign/verify/decode/rotation overlap |
 | Core policy/fence/seed/workers | `backend-rs/bins/core-rs/src/{security/plane_fence.rs,config.rs,auth.rs,routes/admin_gateways/**,routes/admin_writes/catalog.rs,routes/checkout/**,routes/sandbox/**,routes/merchant/object_storage.rs,worker_ports/**}`, `tests/{seed_base_db,seed_sandbox_providers_db,migrate_pg,shell,worker_remediation}.rs`, `src/synthetic_seed/**` | boot policy/attestation fingerprint/key-id/expiry checks, HTTP gateway create/patch refusal matrix, provenance and provider identity across APIs/search/pay/inbound, 20-family Sandbox AND attested testing-server Live provider seed (`seed testing-live-providers`) with independent plane-bound control-API/Vault credentials/operator preservation/production+unattested refusal/idempotency, verified-policy synthetic seeder (DB plane/allow_fake_rails, emulated baseline pre-flight, plane-aware generators, HTTP/internal-CA HTTPS sync), refund/settlement/worker remediation, per-plane object storage, sandbox mirror/maker-checker/session invalidation |
-| Flow executor/guard/importer | `backend-rs/crates/pg-flow-engine/src/{policy,step}.rs`, `tests/{egress_policy,gateway_contract,step_executor}.rs`, `pg-guard/tests/resolver_parity.rs`, `pg-spec-importer/tests/**` | `evaluate_outbound_target` egress policy (heuristics removed), canonical provider statuses/required outputs/refund contract/idempotency, inbound correlation/credential/IP binding, route-resolver parity, explicit importer classification/plane filtering/stable 400s and simulator INITIATE mapping |
+| Flow executor/guard/importer | `backend-rs/crates/pg-flow-engine/src/{policy,step}.rs`, `tests/{egress_policy,gateway_contract,step_executor}.rs`, `pg-guard/tests/resolver_contract.rs`, `pg-spec-importer/tests/**` | `evaluate_outbound_target` egress policy (heuristics removed), canonical provider statuses/required outputs/refund contract/idempotency, inbound correlation/credential/IP binding, route-resolver contract checks, explicit importer classification/plane filtering/stable 400s and simulator INITIATE mapping |
 | Fake Rails backend | `backend-rs/bins/fake-rails-rs/src/{provider_auth,idempotency,lifecycle,plane,migrations,sql_compat,contracts,redact,statements,config,portal,webhook,automation}.rs` inline tests, `src/bin/fake-rails-load.rs`, `tests/http.rs` (47), `tests/postgres.rs` (13 real-PG), `tests/portal_postgres.rs` (1), `tests/provider_conformance.rs` (12), `tests/golden_prng.rs` | dedicated PostgreSQL store (bounded writer/read pools, row locks, migrations/readiness/restart/plane/credentials/rollback), generated manifest contract runtime tables (auth families/validation/transitions/OTP/hold/reversal/dispute/idempotency/statements/webhook signing with per-credential secret/RSA public key), atomic auto-approval/webhook claim lease, all-20-manifest HTTP conformance, plane-scoped handshake transaction counts/`executionPlane` and bulk-seed storage, revocable portal sessions/cookie/CSRF/multi-user roles, redaction, exact-money statements and load/soak harness |
 | Workers/reconciliation | `backend-rs/crates/pg-workers/tests/worker_remediation.rs`, `bins/core-rs/tests/worker_remediation.rs`, `pg-workers/src/{inbox,expiry,poll,platform_workers/**}`, `pg-domain-recon/src/{mt940,camt053}.rs` | real `LedgerScenarioPoster` settlement/fee-variance posting, inbound v2 leases/dynamic flag drain/dedupe, background-job lease fencing/attempt recovery, atomic expiry/poll terminal transitions, scoped statement matching/ambiguous/chargeback lock, strict statement/MT940/CAMT.053 parsing, effective-dated settings, lifecycle/compliance gates |
 | Object storage/backup D-27 | `backend-rs/crates/pg-objstore/src/{plane,pgos1}.rs`, `bins/object-storage-daemon-rs/src/main.rs`, `bins/backup-daemon-rs/tests/object_storage_manifest_test.rs`, `bins/core-rs/src/routes/{admin_extras/**,merchant/object_storage.rs,sandbox/writes.rs}` | per-plane physical roots/API/plane ACL, `pgos2` plane AAD/HKDF KEK, plane-scoped GC/trash/fsck/GC claim recovery, sandbox maintenance refusal/reset cleanup, per-plane backup repositories/v2 manifests/escrow/`restore-objects`/drills, migration 81 (schema 52; migration 82 adds schema 53 tolerance) triggers |
-| Deploy/launchers/CI | `backend-rs/crates/pg-deploy-config/src/{policy,validate,model,problem,import_env}.rs`, `pg-deploy-plan/src/{plan,service_env,firewall,nginx,verify,object_storage,backup_daemon}.rs`, `pgctl/src/{attestation,cli,commands_local,orchestrate,sandbox_sync,commands_verify}.rs`, `tests/unit/{sandbox-provider-seed-wiring,ci-content-playwright-gates}.test.ts` | testing-server policy/attestation/rotation/fingerprint, mandatory Fake Rails/Sandbox planning, dedicated Fake Rails PostgreSQL store/SSL/provider credentials, Stage 13a Sandbox seed + Stage 13b opt-in Live testing emulator seed + Stage 13c synthetic ordering in `pgctl up`/launchers, strict verify (20 Live emulated families/routes/LIVE credentials when enabled, zero otherwise), semantic sync excluding gateways, per-plane vault/backup env, provider-contract/content/Playwright CI gates |
+| Deploy/launchers/CI | `backend-rs/crates/pg-deploy-config/src/{policy,validate,model,problem,import_env}.rs`, `pg-deploy-plan/src/{plan,service_env,firewall,nginx,verify,object_storage,backup_daemon}.rs`, `pgctl/src/{attestation,cli,commands_local,orchestrate,sandbox_sync,commands_verify}.rs`, `tests/unit/{sandbox-provider-seed-wiring,ci-content-playwright-gates}.test.ts` | testing-server policy/attestation/rotation/fingerprint, mandatory Fake Rails/Sandbox planning, dedicated Fake Rails PostgreSQL store/SSL/provider credentials, Stage 13a Sandbox seed + Stage 13b opt-in Live testing emulator seed + Stage 13c synthetic ordering in `pgctl up`/launchers, strict verify (20 Live emulated families/routes/LIVE credentials when enabled, zero otherwise), semantic sync excluding gateways, per-plane vault/backup env, provider-contract/content/Playwright CI gates, Stage 13d always-run `admin seed-uat` + Stage 13e UAT credential/unit deployment (root-owned 0400 LoadCredential files, inline env, no tracks) |
 | Provider contracts | `tests/unit/provider-contracts.test.ts`, `scripts/provider-contracts/{build,runtime}.ts`, generated `docs/providers/**`, `provider-contracts/**` | 20 manifest schema/reference validation, descriptor/blueprint coverage, 321 generated files drift `--check` (including Arabic provider manuals), embedded Rust runtime contract generation and conformance; Arabic overview/getting-started/authentication/errors plus Arabic portal/glossary |
 | Frontend/portal | `packages/ui/test/provider-identity.test.tsx`, `tests/unit/sandbox-provider-ui.test.ts`, `tests/e2e/checkout/pay.spec.ts`, `tests/e2e/exhaustive/exhaustive-fake-rails-{portal,surface}.spec.ts`, `fake-rails-front/tests/{catalogue,helpers,session-auth}.test.ts` (26), `admin-front/src/pages/__tests__/providerIdentity.test.ts`, `merchant-front` content tests | provider normalisation/badges/banners, explicit immutable classification/wizard/importer/credential verification/lossless saves, checkout per-rail provider badge/test-mode notice/server-gated inspector, merchant mirror/plural health/accounts summary, Fake Rails tester portal rebuilt (26 unit tests, 28 mocked Playwright pass, local live-backend smoke), shared `@pg/ui` `dc` factory guard, Guide/Academy/UAT/Companion content contracts |
 
@@ -14687,7 +14742,7 @@ The generated `project-design/appendices/test-inventory.md` lists 964 files and 
 | 10 UI surface | `@pg/ui`, root Vitest, Playwright exhaustive surface and page specs |
 | 11 E2E/seeder/deploy | `core-rs synthetic_seed`, `pgctl` lab/stress, live-shadow, opt-in Playwright journeys |
 
-The mapping is thematic. There is no numbered directory parity, and the old suite names must not be cited as current paths.
+The mapping is thematic. There is no numbered directory mapping to reproduce, and the old suite names must not be cited as current paths.
 
 ## 5. Contracts and invariants
 
@@ -14756,21 +14811,21 @@ bun backend-rs/tools/live/run.ts
 
 ## 8. Verification and tests
 
-Counts come from the 2026-12-17 audit-closure integrated verification: `cargo fmt --all --check`, workspace clippy `-D warnings`, fresh PostgreSQL 18.7 + Redis `cargo test --workspace --no-fail-fast -- --test-threads=1` exit 0 (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored; includes `fake-rails-rs` PostgreSQL 12 and provider conformance 12), deploy crates (121/289+3/7/546+4), `core-rs migrate lint` 82/0 failing, `routes check` 672, schema gates 544/0/0, golden manifest OK, provider contracts `build --check`, UI audit 0 (467/302), `ui:test` 459, four portal builds/type-checks, admin 71+3 unit, merchant 23 content, fake-rails 26 unit, root Vitest 62 files/681 tests, mocked Playwright 176 passed/11 live skips + fake-rails 28 pass, UAT 10 tests/6,418 assertions, Companion 72 tests. Historical 2026-12-02 counts (5,301 Rust tests / 437 `@pg/ui`, etc.) are superseded by these. The commands in section 6 reproduce each layer.
+UAT Studio is now The Part Wall L5 (2026-12-23): 76 tests across 6 files / 5,784 expect() calls; gate scripts `gate-01`..`gate-12` under `design/uat-redesign/build/gates/`; root L5 contract in `tests/unit/guide-academy-contracts.test.ts`; R8 replacement tests `route_contract.rs`, `planner_expected_plan.rs` (+ fixture), `resolver_contract.rs`, `spec_hash_contract.rs`, `schema_issue_contract.rs`, `transcript_golden.rs`, `outbox_read_model_pg.rs` and the DB-backed SERVER_PDF 501 handler tests. Historical counts from the 2026-12-17 audit-closure integrated verification: `cargo fmt --all --check`, workspace clippy `-D warnings`, fresh PostgreSQL 18.7 + Redis `cargo test --workspace --no-fail-fast -- --test-threads=1` exit 0 (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored; includes `fake-rails-rs` PostgreSQL 12 and provider conformance 12), deploy crates (121/289+3/7/546+4), `core-rs migrate lint` 82/0 failing, `routes check` 672, schema gates 544/0/0, golden manifest OK, provider contracts `build --check`, UI audit 0 (467/302), `ui:test` 459, four portal builds/type-checks, admin 71+3 unit, merchant 23 content, fake-rails 26 unit, root Vitest 62 files/681 tests, mocked Playwright 176 passed/11 live skips + fake-rails 28 pass, UAT 10 tests/6,418 assertions, Companion 72 tests. Historical 2026-12-02 counts (5,301 Rust tests / 437 `@pg/ui`, etc.) are superseded by these. The commands in section 6 reproduce each layer.
 
 ## 9. Source references
 
 ### Design sections
 
 - `design/05-testing/master_exhaustive_test_plan_for_opencode.md` sections 1–13 (historical).
-- `design/14-rust-port/08_verification_benchmarks_and_cutover.md`.
+- Historical Rust port design documents were removed in the 2026-12-23 R8 cleanup; the UAT redesign gates live under `design/uat-redesign/build/gates/`.
 - `design/15-system-finalization/00_full_system_finalization_plan.md`.
 
 ### Code paths
 
 - `backend-rs/crates/**`, `backend-rs/bins/**`
 - `backend-rs/tests/golden-vectors/**`
-- `backend-rs/tools/live/**`, `backend-rs/tests/parity-fixtures/**`
+- `backend-rs/tools/live/**`
 - `tests/**`, `packages/ui/**`, `uat-studio/**`, `companion-app/**`
 
 ### Generated appendices
@@ -14781,14 +14836,16 @@ Counts come from the 2026-12-17 audit-closure integrated verification: `cargo fm
 ## 10. Change history
 
 - 2026-11-03: initial catalog.
-- 2026-12-02: rewritten for the Rust-only workspace; removed the retired TypeScript test paths; added F1–F5, golden/parity and UAT/Companion layers.
+- 2026-12-02: rewritten for the Rust-only workspace; removed the retired TypeScript test paths; added F1–F5, golden/contract and UAT/Companion layers.
 
 - 2026-12-17 — Provider policy/identity/attestation/contract/Fake Rails/UI suites added to the catalog; execution counts not re-baselined.
-- 2026-12-17 (audit closure) — Catalog updated for fresh-PG workspace green run (181 test-result summaries / 5,908 passed / 0 failed / 10 ignored), Fake Rails PostgreSQL 12 tests, all-20-manifest conformance 11, egress/gateway-contract/resolver-parity/worker-remediation/seed DB tests, D-27 plane/backup tests, deploy 121/289+3/7/546+4, root Vitest 62/681, fake-rails 26 unit/28 Playwright, admin+merchant+checkout 176 passed/11 live skips, UAT 10 tests/6,418 assertions, Companion 72; external official-provider/attested testing-server certification remains BLOCKED_EXTERNAL and live-stack browser journeys unrecorded.
+- 2026-12-17 (audit closure) — Catalog updated for fresh-PG workspace green run (181 test-result summaries / 5,908 passed / 0 failed / 10 ignored), Fake Rails PostgreSQL 12 tests, all-20-manifest conformance 11, egress/gateway-contract/resolver-contract/worker-remediation/seed DB tests, D-27 plane/backup tests, deploy 121/289+3/7/546+4, root Vitest 62/681, fake-rails 26 unit/28 Playwright, admin+merchant+checkout 176 passed/11 live skips, UAT 10 tests/6,418 assertions, Companion 72; external official-provider/attested testing-server certification remains BLOCKED_EXTERNAL and live-stack browser journeys unrecorded.
 
 - 2026-12-19 (round-4 remediation) — Catalog updated for serial workspace 5,949/0/10, Fake Rails PostgreSQL 13, root Vitest 682, live four-portal Playwright 5/5, and remaining unrun/external gaps.
 
 - 2026-12-20 — Added testing-live emulator/bootstrap/synthetic-seed coverage: `core-rs` synthetic_seed 116 unit + DB COMPACT fixture; `seed_sandbox_providers_db` 2 tests (Sandbox parity + Live testing-server seeding/idempotency/guards/audit); `fake-rails-rs` handshake plane resolution/counting and bulk-seed plane isolation; `pg-egress` context extra-header token/gateway propagation and `pg-flow-engine` emulated-plane selection; `pg-deploy-config` 123; `pgctl` 553 (config validation, stage wiring, verification 20-row expectations); root Vitest `sandbox-provider-seed-wiring` 3 pass. Local single-host update deployment verification recorded in `TRACKER.md`; destructive fresh/`--force-fresh` verification remains pending explicit approval.
+
+- 2026-12-23 — UAT redesign (WP-15): replaced 18-act/10-test UAT counts with The Part Wall L5 (42 routes, 18 wall actions, 18 areas, 3 Data Lab actions, 40 verifiers; 76 tests / 6 files / 5,784 expect calls); renamed the migration-comparison tests to `route_contract.rs`, `resolver_contract.rs`, `spec_hash_contract.rs`, `schema_issue_contract.rs`, `transcript_golden.rs`; added `planner_expected_plan.rs` + fixture, `outbox_read_model_pg.rs` (exact structured marker), DB-backed SERVER_PDF 501 handler tests and WP-17 named DB tests; removed deleted parity-fixture/live-runner ledger references; added the `design/uat-redesign/build/gates/` gate scripts and root L5 contract test.
 
 ---
 
@@ -15056,7 +15113,7 @@ No test in this part verifies the fixture itself; the fixture is exercised indir
 ### Design sections
 
 - `design/05-testing/master_exhaustive_test_plan_for_opencode.md` section 10.2 and section 12 (historical).
-- `design/14-rust-port/08_verification_benchmarks_and_cutover.md`.
+- Historical Rust port design documents were removed in the 2026-12-23 R8 cleanup; the current verification surface is documented in `parts/08-testing/01-suite-catalog.md`.
 - `design/15-system-finalization/00_full_system_finalization_plan.md`.
 
 ### Code paths
@@ -15112,7 +15169,7 @@ It does not cover correctness suites (`testing.suites`), fixtures (`testing.fixt
 - A SHA-256 audit chain and a non-blocking log sink.
 - Backup/restore drills that verify zero drift, shard parity and audit-chain integrity.
 
-`design/14-rust-port/08_verification_benchmarks_and_cutover.md` adds the Rust acceptance targets:
+The historical Rust port plan (removed in the 2026-12-23 R8 cleanup) recorded these Rust acceptance targets:
 
 | ID | Target |
 | :--- | :--- |
@@ -15452,7 +15509,7 @@ The 2026-12-02 release-mode suite and the allocator project were not re-run by t
 ### Design sections
 
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 7.
-- `design/14-rust-port/08_verification_benchmarks_and_cutover.md` (BL-1..BL-9, S1/S2).
+- Historical Rust port verification notes (removed in the 2026-12-23 R8 cleanup) for BL-1..BL-9, S1/S2.
 - `design/15-system-finalization/00_full_system_finalization_plan.md`.
 
 ### Code paths
@@ -15751,8 +15808,7 @@ The harness is verified by `pgctl` unit tests with a scripted transport. These c
 
 ### Design sections
 
-- `design/14-rust-port/07_deploy_engine_v2.md` (deploy engine v2 and stress requirements).
-- `design/14-rust-port/08_verification_benchmarks_and_cutover.md` (BL-9 deploy outage).
+- Historical Rust port deploy-engine/stress design documents were removed in the 2026-12-23 R8 cleanup; the current deploy engine is documented in `parts/07-deploy/**`.
 - `design/15-system-finalization/00_full_system_finalization_plan.md`.
 
 ### Code paths
@@ -15772,134 +15828,168 @@ The harness is verified by `pgctl` unit tests with a scripted transport. These c
 
 <a id="testinguat-studio"></a>
 
-> **Part ID:** `testing.uat-studio` · **Status:** `implemented` · **Last verified:** 2026-12-20 · **Verified against:** `uat-18-act-story-reorder-2026-12-20`
+> **Part ID:** `testing.uat-studio` · **Status:** `implemented` · **Last verified:** 2026-12-23 · **Verified against:** `uat-redesign-part-wall-2026-12-23`
 
-# Standalone Story-Driven UAT Studio
+# Standalone Part Wall UAT Studio
 
 ## 1. Purpose
 
-`uat-studio/` is a standalone, zero-install Bun 1.4 application (SPA + backend on port `5299`) for coworkers, QA engineers and platform learners to execute and study the entire Payment Gateway Monolith as one continuous **18-Act Story** ("Al-Noor Tech & Libya's National Payment Gateway: From Zero to Institutional Scale").
+`uat-studio/` (version `2.0.0`) is a standalone, zero-external-runtime-dependency Bun 1.4 application (SPA + server on port `5299`) presenting **L5 "Grow the Machine — The Part Wall"**: one screen-by-screen tutorial wall plus a small Data Lab for **read-only verification and preparation** of the Payment Gateway Monolith.
 
-It is a walkthrough and evidence tool, not a production service. It does not replace the automated suites; it links every step to the routes, APIs, workers, transcripts, safeguards and invariants that those suites verify.
+It is a non-production walkthrough and evidence tool. It is not a payment service, replaces no automated suite, and performs no behaviour under test: every check outside the three Data Lab actions is read-only, the four verifiers/data-lab identities never write payment state, and the tutorial body stays unchanged English while the application chrome switches between English and Arabic with right-to-left layout.
+
+The former 18-act story, run/track management, migration-parity comparison, pasted-log/pasted-token surfaces and old UAT views were deleted in the 2026-12-23 redesign (R8 boundary). No parity UI, parity docs, parity runner or old run/verdict tables remain.
 
 ## 2. Architecture
 
-- **Backend (`uat-studio/server/`):** Bun native primitives only (`Bun.serve`, `bun:sqlite`, `Bun.sql`, `Bun.spawn`), no external runtime dependencies.
-  - **Progress store (`db.ts`):** SQLite WAL database (`uat-studio/data/uat-studio.sqlite`) with `uat_runs`, `step_results`, `check_results`, `defects` and `action_logs`. Seeds `run-local-default` (LOCAL full walkthrough) and `run-staging-default` (STAGING release candidate). Legacy stack-profile rows are normalised to `LOCAL`; the valid profiles are `LOCAL`, `STAGING` and `RELEASE`.
-  - **Live stack prober (`stackProbe.ts`):** parallel health/portal/mTLS/TCP probes for 15 endpoints: four portals, four edge APIs, Live and Sandbox core, object storage, backup daemon, Maildev, PostgreSQL and Redis.
-  - **Data Lab controller (`dataControl.ts`):** 27 allowlisted actions. Enforces dry-run previews, exact confirmation phrases on destructive resets (`400 CONFIRMATION_REQUIRED`), the `system_execution_plane` `LIVE` guard (`403 LIVE_PLANE_GUARD`) and a hard refusal to touch any of the 11 append-only/no-delete tables (`journal_entries`, `journal_lines`, `audit_log`, `audit_chain_anchors`, `operator_case_events`, `gl_shard_repairs`, `storage_objects`, `storage_object_locks`, `storage_object_access_logs`, `report_execution_audit`, `merchant_report_execution_audit`).
-  - **Run comparison and reporting (`parityRunner.ts`):** computes per-run coverage, compares a baseline run with a candidate run step by step (`MATCH_PASS`, `BOTH_PENDING`, `REGRESSION_IN_B`, `FIXED_IN_B`, `EXPECTED_RUST_501`, `KNOWN_DEVIATION_DIFF`, `MISMATCH`) and exports a Markdown sign-off report, JSON snapshots with import/restore and formula-injection-safe defect CSVs.
-- **Frontend SPA (`uat-studio/web/` -> `uat-studio/dist/`):** bundled offline by `Bun.build`, dark/light themes, EN/AR RTL chrome, `Ctrl+K` command palette and five views: Dashboard (including a collapsible **5-Minute Newcomer Orientation** that displays the active run's configured endpoints from Run Settings and explains the 3-layer deployed architecture, mTLS certificate requirement on Core, and SSH + `systemd` discovery), Story Walkthrough (dynamically interpolating `{{adminFront}}`, `{{adminApi}}`, `{{coreLive}}`, `{{serverHost}}`, etc. from the active run's Run Settings across narratives, **Before You Start** prerequisites, plain-English **Terms Explained** glossaries, numbered `howTo` instructions and one-click copyable commands), Data Lab, Coverage Matrix and Compare & Export.
-- **API:** `/api/health`, `/api/catalog`, `/api/compare`, `/api/runs` (+ import), run/step/check CRUD, progress, probe, data-action preview/execute/logs, and Markdown/JSON/CSV exports. `/api/catalog` serves the full catalog including the Evolution v2 coverage matrix.
+### 2.1 Server (`uat-studio/server/`)
+
+Bun native primitives only (`Bun.serve`, `bun:sqlite`, `node:crypto`), no external runtime dependencies.
+
+- **Entry and DB path (`index.ts`).** `createUatServer(options)` exports the server; `main()` runs it. `resolveDbPath(explicit)` resolves, in order: the trimmed explicit argument → trimmed `UAT_DB_PATH` → `/var/lib/pg-uat/uat-studio.sqlite`. `/api/health` returns `version: "2.0.0"`, `schemaVersion: 2`, the resolved `dbPath` and `summary: { screens: 42, steps: 18, areas: 18, actions: 3, verifiers: 40 }`. `/favicon.ico` answers `204`.
+- **Loopback and Host guard (`session.ts`).** `UAT_HOST` defaults to `127.0.0.1`; `bindGuard` refuses any non-loopback bind unless `UAT_ALLOW_NON_LOOPBACK=true` and the host appears in `UAT_ALLOWED_HOSTS`. Every API request must present an allowlisted `Host` (otherwise `421 UAT_HOST_NOT_ALLOWED`), and non-safe methods must pass the same-origin `Origin`/`Sec-Fetch-Site` check (`403 UAT_ORIGIN_FORBIDDEN`).
+- **Session and CSRF (`session.ts`).** `/api/health` and `/api/bootstrap` are public; `/api/bootstrap` creates or returns the per-browser `uat_sid` session and exposes its CSRF token. Cookie flags: `HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000` (optional `Secure`). Every other API route requires the session (`401 UAT_SESSION_REQUIRED`) and mutations require the `x-pg-uat-csrf` header compared with `timingSafeEqual` against the session's 32-byte random CSRF token (`403 UAT_CSRF_INVALID`).
+- **HTTP hardening (`http.ts`).** Responses always carry CSP `default-src 'self'; ... frame-ancestors 'none'; base-uri 'self'; form-action 'self'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`; no `Access-Control-Allow-Origin` header is emitted. JSON bodies require `application/json` (`415`), are byte-capped (64 KiB default, 8 KiB verify, 1 KiB preflight, 4 KiB action run; `413 PAYLOAD_TOO_LARGE`) and reject invalid JSON (`400 INVALID_JSON`). Static serving rejects NUL/backslash/`..` traversal (`400`) and unknown assets (`404`) while falling back to `index.html` for SPA routes.
+- **SQLite v2 store (`store.ts`).** WAL mode with `PRAGMA user_version = 2` and `uat_schema_meta(schema_version=2)`. Tables: `uat_sessions`, `uat_progress` (per-session visited screens), `uat_session_state`, `uat_verification_logs` (redacted observed JSON per check) and `uat_action_logs` (action id, ok, redacted result, summary, duration). There are no old `uat_runs`, `step_results`, `check_results` or `defects` tables and no `/api/runs` route.
+- **Redaction (`redact.ts`).** `redactString`/`redactValue` redact header values up to whitespace (`Authorization`, `Cookie`, `x-api-key`, `x-pg-csrf`), `Bearer` tokens, `sk_live_`/`sk_test_`, `pg_live_`/`pg_test_`/`pg_sbx_` tokens, JWTs, `password|token|secret|key|csrfToken|databaseUrl|...=` assignments and URL `key=` parameters. Request log lines print only the redacted path and query.
+- **Credentials and product client (`credentials.ts`, `product-client.ts`).** Exactly four fixed identities: `verifier` (`uat.verifier@pg.dev`), `datalab` (`uat.datalab@pg.dev`), `operator` (`uat.operator@pg.dev`) and `caseBOwner` (`uat.caseb.owner@uat.local`). Passwords are read from `$CREDENTIALS_DIRECTORY/<UPPERCASE_KEY>` (systemd `LoadCredential`) first, then the matching `UAT_*_EMAIL`/`UAT_*_PASSWORD` env key (an absolute existing file path or the raw value), trimming one trailing newline; values are never logged or returned. `createReadOnlyClients({ readOnly: true })` builds fixed-identity sessions per edge and enforces GET-only calls, raising `READ_ONLY_VIOLATION` on writes; Data Lab admin writes use the dedicated `datalab` client. `edgeGet(plane, fullPath)` is the only cross-edge accessor; portal HTML is fetched via `publicGet`.
+- **API routes.** `GET /api/health`, `GET /api/bootstrap`, `GET /api/catalog`, `GET /api/progress`, `POST /api/progress/visit`, `POST /api/progress/reset`, `GET /api/datalab/actions`, `GET /api/datalab/logs`, `POST /api/datalab/actions/:id/preflight`, `POST /api/datalab/actions/:id/run`, `GET /api/verify/catalog`, `POST /api/verify/:checkId`. Unknown `/api/*` answers `404 NOT_FOUND`; other non-GET/HEAD static methods answer `405 METHOD_NOT_ALLOWED`.
+
+### 2.2 Data Lab (`server/datalab/` and `server/routes/datalab.ts`)
+
+Exactly **three** server-side actions (the old 27-action lab is deleted):
+
+| Action | Mutates | Confirmation | Purpose |
+| :--- | :--- | :--- | :--- |
+| `prepare-case-a` | yes | `PREPARE CASE A` | Preflight + scoped preparation of the Sandbox Case A baseline (link/route/velocity/Fake Rails scenario) |
+| `reset-case-a` | yes | `RESET CASE A` | Preflight + scoped reset of the Case A baseline |
+| `find-case-b` | no | none | Deterministic canonical Case B lookup (`AML-00021565`) to locate the merchant payment row and confidential case |
+
+- Each action has a live per-session **preflight** that checks credentials, plane targets, canonical records and failure sentences; the preflight result is cached per session and a run without a passing preflight answers `409 PREFLIGHT_FAILED`. `prepare-case-a`/`reset-case-a` require the exact confirmation phrase (`400 CONFIRMATION_REQUIRED` otherwise); `find-case-b` requires none.
+- Actions use `systemd` credentials through the four identities, redact all evidence before SQLite logging, refuse the wrong execution plane, and never perform the behaviour under test (the tester still performs the actions by hand). Preflight failures return canonical full sentences (including the fix) in `detail`; the UI keeps Run disabled until preflight passes and the exact phrase is entered.
+- Data Lab logs are served from `uat_action_logs` via `GET /api/datalab/logs?limit=N` and expose only redacted summaries.
+
+### 2.3 Verifiers (`catalog/l5/verifiers.ts`, `server/verifiers/**`, `server/routes/verify.ts`)
+
+- **40 read-only verifier ids**: Case A 8 (`case-a-ready`, `case-a-initiate`, `case-a-timeout`, `case-a-no-charge`, `case-a-healthy-scenario`, `case-a-bank-approve`, `case-a-resolved`, `case-a-replay`), Case B 6 (`case-b-lookup`, `case-b-merchant-row`, `case-b-same-record`, `case-b-reviewer-list`, `case-b-reviewer-detail`, `case-b-operator-denied`), A13 6 (`a13-backup-overview`, `a13-delta-status`, `a13-restore-drill`, `a13-vault-summary`, `a13-limits`, `a13-vault-controls`), Data Lab 3 (`datalab-credentials`, `datalab-case-a-ready`, `datalab-case-b-ready`) and 17 area verifiers (`area-a01-...`..`area-a18-...`, excluding A13 which uses its six `a13-*` ids).
+- Each `VerifierSpec` carries its allowed `params`, `requiredParams`, exact `expected` facts and failure/not-verified reason and fix hint. `POST /api/verify/:checkId` accepts only `{}` or `{params}` with allowlisted string params (≤256 chars; `400 INVALID_PARAMS`), answers `404 VERIFIER_NOT_FOUND` for unknown ids, executes read-only edge/portal checks through the fixed identities, and returns `{checkId, status, observed, expected, reason, fixHint, checkedAt, evidence}` where `status` is one of `PASSED`, `FAILED`, `BLOCKED` or `NOT_VERIFIED` (never a guessed pass). Every run is recorded in `uat_verification_logs` under the session.
+- The verifier session (`uat.verifier@pg.dev`) holds a fixed 14-authority read-only set: `aml:read`, `approval:read`, `attempt:read`, `case:read`, `cashout:read`, `compliance:read`, `finance:read`, `gateway:read`, `kyb:read`, `merchant:read`, `sandbox:read`, `security:read`, `settings:read`, `system:storage:read`.
+
+### 2.4 Frontend SPA (`uat-studio/web/` → `uat-studio/dist/`)
+
+- Bundled offline by `bun run web/build.ts` (`bun run build`) into `dist/index.html`, `dist/app.js` and `dist/app.css`; no runtime dependencies were added to `package.json`.
+- **42 routes** (`catalog/l5/steps.ts`, `server` summary `screens: 42`): Home, Case A prep (`/case-a`) + 7 action screens (`/case-a/1`..`/case-a/7`), Case B prep (`/case-b`) + B0–B4 (`/case-b/0`..`/case-b/4`), `/areas` index + A01–A18 (`/areas/A01`..`/areas/A18` including the A13 vault page), `/data-lab` + 3 action pages (`/data-lab/prepare-case-a`, `/data-lab/reset-case-a`, `/data-lab/find-case-b`), `/states`, `/help`, `/reset` and `/notes` — exactly 42 authored screens.
+- **UI behaviour.** Every screen shows its authored exact title/H1/facts/folds; predictions hide the answer until Show answer; Copy buttons copy the visible token and flip Copy→Copied→Copy; terms render as chips opening a dismissible panel that restores focus; `By hand`, `Data Lab (quick)` and `Use last lookup` are the only allowed verification helpers; `[data-verify-card]` labels are the only text inputs outside Data Lab. No form, select, textarea, other input, inline `onclick` or mutation control exists outside Data Lab.
+- **Chrome and Arabic scope.** `CHROME_EN`/`CHROME_AR` contain 47 keys each; the header, navigation, buttons, fold titles, state labels, jump menu, progress line, reset line and not-found copy switch EN↔AR with `html[dir=rtl]` chrome and RTL layout, while the tutorial body stays left-to-right English. The two authored non-Arabic-value exceptions are the brand `THE PART WALL` and the AR language-switch label `English`. Locale persists across reload; `/reset` clears visit marks only and reports `0 of 42 screens visited`.
+- **Content data.** 184 terms, 8 recipes, 18 Case A/B/A13 wall actions (Case A 7, Case B 5, A13 6), 18 area pages with one first action each, predictions for Case A/Case B/A13, states (4 status lines, 24 wording rows and the money-defect rule), 4 `/notes` sections (18 lines, 3 codes) and 10 `/help` sections. The mobile layout at 390 px keeps a 76 px sticky topbar, an 18-link All areas panel, Back to top focusing the H1 and zero horizontal overflow across all 42 routes.
+
+### 2.5 Deployment (`backend-rs/bins/pgctl/src/service_uat.rs`, `orchestrate.rs`)
+
+- UAT Studio is non-production only (`uat_studio.enabled` and not `Environment::Production`). `pgctl up` stages: **13a** `seed sandbox-providers`, **13b** opt-in `seed testing-live-providers`, **13c** `seed synthetic`, **13d** always-run `core-rs admin seed-uat` (idempotent, own `"seed-uat"` marker, remote env only on stdin, four fixture accounts), **13e** UAT Studio + test mail sink bundle/units/Nginx.
+- `pg-uat-studio.service` runs as `pguat`, `StateDirectory=pg-uat`, with inline non-secret `Environment=` values and four `LoadCredential` entries: `UAT_DATA_LAB_PASSWORD`, `UAT_OPERATOR_PASSWORD`, `UAT_VERIFIER_PASSWORD`, `UAT_CASE_B_OWNER_PASSWORD` from root-owned `0400` files `uat_data_lab_password`, `uat_operator_password`, `uat_verifier_password`, `uat_case_b_owner_password` under `/etc/pg/credentials/pg-uat-studio/`. There is no UAT `config.env`/`EnvironmentFile`. `UAT_DB_PATH` is `/var/lib/pg-uat/uat-studio.sqlite`. Each password resolves from its explicit `UAT_*_PASSWORD` reference else `DEV_PASSWORD` in non-production (a present unresolved explicit reference is an error; absent both prints `[INPUT_REQUIRED]` and stops).
+- A non-empty `UAT_STUDIO_TRACKS`/`[uat_studio].tracks` is rejected by v2 validation (`UAT_STUDIO_TRACKS is not supported by the UAT v2 server; remove it from the env file`); the deploy makes no `/api/runs` or track calls. The public vhost is behind Nginx HTTP basic auth (`:8448` public, loopback `:5299`); the loopback server itself is guarded by `UAT_ALLOWED_HOSTS`/`UAT_ALLOW_NON_LOOPBACK` and `UAT_PUBLIC_ORIGIN`.
 
 ## 3. Curriculum and coverage
 
 | Dimension | Count | Notes |
 | :--- | ---: | :--- |
-| Story Acts | **18** | Chronological story from zero-trust boot (Act 1) through Sandbox/Fake Rails (Act 3), Payment Catalog (Act 4), Al-Noor Provider Integration Lab (Act 7), Evolution v2 (Act 16) and Release Crucible Go-Live Sign-Off (Act 18) |
-| Interactive steps | **80** | Narrative, Before You Start prerequisites, plain-English glossary, learning brief, persona, route, APIs, workers, transcripts, safeguards, data actions and contract status |
-| Granular sub-checks | **550** | `UI_BUTTON`, `DIALOG`, `ROUTE`, `API`, `WORKER`, `TRANSCRIPT`, `INVARIANT`, `LINK`, `PARITY` — every check carries concrete numbered `howTo` steps and copyable CLI/mTLS commands where applicable |
-| Workers and background loops | **33** | `pg-workers` families, core in-process event/replica stores and Fake Rails loops |
-| Portal routes | **145** | admin-front, merchant-front, checkout-front, fake-rails-front and companion-app |
-| Transcripts and schemas | **26** | Report/chrome transcripts, migration prompts, gateway AI spec transcripts and CBL baseline schemas |
-| Safeguard cards | **27** | All 27 guide cards (`sg-*`) are cross-linked to UAT steps, including `sg-reverse-adjustment` and `sg-create-statement-source` |
-| Verified codebase bugs | **9** | `BUG-01`..`BUG-08`, `BUG-10`, flagged on their covering steps |
-| Implementation deviation/501 entries | **10** | Nine accepted behavioural deviations (`DEV-019`, `037`, `046`, `047`, `049`, `050`, `053`, `063`, `076`) and the `SERVER_PDF` 501 boundary |
-| Data Lab actions | **27** | 6 CLI seeders, 7 verification gates, 4 Sandbox API, 4 Fake Rails, 6 PG scoped resets |
-| Evolution v2 features | **9** | Config Registry v1, Feature Flags, Policies & Regional Calendar, Workers Ops & Metrics, Sandbox Reference Sync, v2 API Tokens, Event Feed, MT940/camt.053 ingestion, Ed25519 JWKS |
-| Estimated minutes | **1,613** | Sum of act estimates |
+| Routes / screens | **42** | Home, Case A prep + 7 actions, Case B prep + B0–B4, 18 areas (incl. A13), areas index, Data Lab + 3 action pages, states, help, reset, notes |
+| Wall actions | **18** | Case A 7 + Case B 5 + A13 6, each with six authored facts, two folds and per-action obstacles |
+| Areas | **18** | A01–A18; A13 is the vault page with its six `a13-*` verifiers |
+| Data Lab actions | **3** | `prepare-case-a`, `reset-case-a`, `find-case-b` |
+| Read-only verifiers | **40** | Case A 8, Case B 6, A13 6, Data Lab 3, areas 17 |
+| Terms | **184** | Plain-English terms with short meaning, full explanation and reference |
+| Recipes | **8** | R1–R8 six-fact procedures |
+| Bilingual chrome labels | **47 EN / 47 AR** | RTL chrome; tutorial body LTR English |
+| Browser routes in gates | **42** | gate-08 content conformance compares exact authored copy for all screens/areas/actions/terms/verifiers |
 
-### 3.1 The 18 acts
+### 3.1 The Part Wall groups
 
-| Act | Theme |
+| Section | What the learner does |
 | :--- | :--- |
-| 1 | Awakening the Cluster — boot gates, mTLS, admin MFA, command shell and four-eyes staff governance |
-| 2 | Setting the House Rules — platform settings, comms channels, bilingual templates, Checkout Help and jobs/outbox |
-| 3 | Parallel Sandbox Plane & 20-Protocol Fake Payment Rails Lab (Control Center, Tester Portal, 35-route Sandbox Mirror) |
-| 4 | Four-Layer Payment Catalog — gateways, AI Spec Importer, 8-step Wizard, write-only credentials, rails and circuit breakers |
-| 5 | Onboarding Al-Noor Tech — public signup, 5-step KYB dossier, malware quarantine, sanctions screening and four-eyes activation |
-| 6 | Wiring Al-Noor's Commerce Workspace — Live wallets, apps, API tokens, webhooks, Sandbox Studio and Admin 360 |
-| 7 | Hands-On Provider Integration Lab — seeded baseline sale, manual custom connector build (with honest UI-gap API completion), AI draft review, credentials/rail, clone + 12 Go-Live Gates + approval + verification, checkout, multi-screen inspection, Fake Rails chaos recovery, partial refund and reconciliation |
-| 8 | Opening Day at Scale — all 9 Libyan collection modes, 5 checkout renderers, live POS SSE and Sandbox Checkout Inspector |
-| 9 | Surviving Peak-Hour Chaos — `UNKNOWN` money-step boundary, webhooks, all 17 Operator Case types and self-healing workers |
-| 10 | Balancing the Books — pricing controls, append-only double-entry ledger, 16-way sharding and statement reconciliation |
-| 11 | Post-Payment Money Movement — merchant statements, Libyan SLA cash-outs, maker-checker refunds and encrypted chargeback disputes |
-| 12 | Four-Eyes Governance & Immutable Audit — approvals execution matrix, +48h emergency auto-lift and hash-chained audit DB |
-| 13 | The Confidential AML Zone — anti-tipping-off HTTP 403 isolation, AML Hold escrow, all 7 CBL baseline schemas and incident command |
-| 14 | Dynamic Report Engine SDK — Admin Catalog, AI Report Studio, institutional chrome and tenant-isolated Merchant Reports |
-| 15 | Infrastructure & SRE — mTLS backups, 4-invariant PITR drills, `pgos2` object vault, 14-check Platform Monitor and synthetic seeder gate |
-| 16 | Evolution v2: Operating at Scale — scoped config, feature flags & calendar, worker pauses, LIVE→SANDBOX sync, v2 tokens & event feed, MT940/camt.053 and Ed25519 JWKS |
-| 17 | Institutional Mastery & Certification — Interactive Guide v2, Employee Academy, public certificate verification, Merchant Guide and offline Android Companion |
-| 18 | The Rust/ntex Release Crucible — automated codegen/route/golden-vector gates, `pgctl` live-shadow smoke and formal 18-Act Go-Live Sign-Off |
+| Home / The Part Wall | Reads the six promises, the wall legend and 18 area links; opens the one carried payment (125.0000 LYD) and the start paths |
+| Case A — the bank goes quiet | Prepares the Sandbox baseline in Data Lab, then runs Actions 1–7 by hand (initiate, OTP timeout → UNKNOWN, no-charge proof, restore bank, approve held payment, inquiry, idempotent replay) |
+| Case B — the confidential file | Prepares the owning merchant seat (B0), then B1–B4: reviewer list/detail, same record, owning-merchant row, operator denial and the Arabic canonical merchant name |
+| Areas A01–A18 | One screen per system area with the first action, six facts, two folds, strain, related links and its read-only verifiers; A13 adds the six-action vault page |
+| Data Lab | Three action pages with live preflight, exact confirmation phrase, Run, redacted logs and the saved `last lookup` |
+| States / Help / Reset / Notes | Authored status and failure wording, help sections, progress-only reset and developer notes |
 
-### 3.2 Evolution v2 coverage
+### 3.2 Data Lab and verifier status vocabulary
 
-Act 16 has seven steps (`act16-s01`..`act16-s07`). The nine features are served by `/api/catalog` under `coverage.evolution` and rendered in the Coverage Matrix **Evolution v2 Features** tab, with links to their steps and Data Lab actions. Two Evolution actions are exposed in the Lab: `cli-evolution-e2e` (the DB-gated `evolution_e2e` Rust suite) and `cli-pgctl-sandbox-sync` (LIVE -> SANDBOX reference sync; plan by default, confirmation phrase required to execute).
-
-### 3.3 Implementation contract matrix
-
-The catalog labels each step with its implementation status against the accepted contract: `EXACT`, `KNOWN_DEVIATION`, `RUST_501_DEFERRED` or `CLI_GATE`. The Coverage Matrix surfaces the 10 deviation/501 entries with their covering steps. `SERVER_PDF` is the only explicit 501: report execution answers `501 SERVER_PDF_NOT_CONFIGURED`, and the supported renderer is client Paged.js vector PDF. This is a documentation/verification matrix, not a live comparison of two stacks.
+Data Lab preflight returns `{ok, actionId, checks[], failedReason?, failedFixHint?, detail?}`; failed preflight keeps Run disabled even after the phrase is typed. Verifier results use exactly `PASSED`, `FAILED`, `BLOCKED` and `NOT_VERIFIED`: `BLOCKED`/`NOT_VERIFIED` are honest outcomes when a required capability or host is absent (for example the two-host restore or external provider certification) and are not failures of the reader.
 
 ## 4. Verification
 
 ```bash
 cd uat-studio
+bun install --frozen-lockfile
+bun run build
 bun run typecheck
 bun test
-bun run build
 ```
 
-`uat-studio/test/catalog.test.ts` validates 18 sequential acts, unique ids, learning briefs, newcomer prerequisites (`beforeYouStart`), plain-English glossaries, numbered `howTo` actions on every sub-check, zero stale dual-stack/TS-comparison copy, zero hardcoded dev-launcher/`.local/`/`localhost` assumptions, valid Run Settings `{{...}}` template tokens, `bash -n` syntax validation on every resolved command against a remote deployed profile, data-action references and zero dangling cross-references across all six coverage matrices (workers, transcripts, safeguards, bugs, deviations, routes, Evolution). `uat-studio/test/server.test.ts` boots `createUatServer` in memory and verifies SPA asset serving, catalog/run/step/bulk-check/check/defect persistence, CSV formula neutralisation, dry-run and confirmation guards, the LIVE-plane guard, Markdown export and JSON backup/restore round-tripping.
+Current unit evidence (2026-12-23, WP-15 tree): **76 tests pass / 0 fail / 5,784 expect() calls across 6 files**:
 
-The CI `uat-studio` job runs `bun install --frozen-lockfile && bun test && bun run build`.
+- `test/l5-server.test.ts` — server contract, loopback/host guard, session/CSRF, headers/limits, redaction matrix, SQLite v2 schema, no old runs routes.
+- `test/l5-datalab.test.ts` — 3-action preflight/confirmation/body/order/redaction/SQLite log contracts against a local product stub.
+- `test/l5-verifiers.test.ts` — 40 verifier ids, `VERIFIER_NOT_FOUND`/`INVALID_PARAMS`/`NOT_VERIFIED`/`VERIFYING`, read-only ProductClient, params and result shape.
+- `test/l5-catalog.test.ts` — 42 routes, exact authored content vs `screens/**`/`data/**`, link map, terms, recipes, predictions, states/notes/help and bilingual chrome.
+- `test/l5-i18n.test.ts` — EN/AR locale toggle, persistence, RTL attributes, body-LTR scope and label completeness.
+- `test/l5-no-parity.test.ts` — banned old parity/18-act strings absent from active UAT source/README/package.json and old catalogue/server/view/test files absent.
+
+Root contract: `tests/unit/guide-academy-contracts.test.ts` pins `{screens:42, steps:18, areas:18, actions:3, verifiers:40}`, 18 areas, 3 Data Lab actions, ≥184 terms and absence of the banned old L5 strings.
+
+Gate scripts live in `design/uat-redesign/build/gates/` (`gate-01` server contract, `gate-02` security/redaction, `gate-03` live Data Lab, `gate-04` live verifiers, `gate-05` product fixes, `gate-06` R8 boundary, `gate-07` UAT build/typecheck/tests, `gate-08` content conformance, `gate-09` Chromium browser checks, `gate-10` Phase 5 fresh-reader evidence — intentionally not produced in Phase 4, `gate-11` verifier contract, `gate-12` R8 replacement tests). `gate-01`, `gate-02`, `gate-03`, `gate-04`, `gate-07`, `gate-08`, `gate-09`, `gate-11` are the UAT-side gates; `gate-06` and `gate-12` guard the R8 boundary.
+
+The CI `uat-studio` job installs the frozen lockfile and runs `bun test` and `bun run build`.
 
 ## 5. Status and gaps
 
 ### Implemented
 
-- Full 18-act / 80-step / 550-check / 145-route curriculum in unified chronological story order with cross-linked coverage matrices (27 safeguard cards), consistent character cast across every act, Fake Rails/Sandbox/provider redesign, schema 53 truths and the Act 7 provider-integration lab. Act 7 includes a direct Dashboard jump (`act07-s01`), seeded baseline checkout, manual custom connector setup with explicit UI gap reporting and Admin API completion fixtures, credential/rail/route lifecycle, go-live prerequisites (clone rollback version, route cap, commission profile, statement source, go-live settings), approval activation, credential verification, checkout, inspection, fault recovery, refunds and reconciliation; Act 18 closes the story with the Release Crucible and formal 18-Act Go-Live Sign-Off.
-- Persistent multi-tester progress, defects and action logs.
-- Dry-run/confirmation/append-only guards on 27 data actions.
-- Fifteen-service health probe with per-run URLs.
-- Run comparison, Markdown sign-off, JSON backup/restore and CSV export.
-- Evolution v2 coverage served and rendered.
-- Typecheck, 10 tests / 6,418 assertions and production bundle pass (2026-12-17 audit closure).
+- L5 Part Wall catalogue: 42 routes, 18 wall actions, 18 areas, 3 Data Lab actions, 40 read-only verifiers, 184 terms, 8 recipes, 47 EN/47 AR chrome keys, exact authored content conformance and EN/AR RTL chrome.
+- Loopback-only server with Host/Origin guards, `uat_sid` HttpOnly SameSite=Strict session cookie, per-session `x-pg-uat-csrf` constant-time check, strict security headers, JSON limits, redaction and WAL SQLite v2 (`uat_sessions`, `uat_progress`, `uat_session_state`, `uat_verification_logs`, `uat_action_logs`).
+- Read-only ProductClient (`READ_ONLY_VIOLATION`), four fixed systemd-credentialed identities, verifier read-only 14-authority set, Data Lab live preflight/confirmation/redaction/logging.
+- Deploy integration: Stage 13d always-run `admin seed-uat` with stdin-only env and own marker, Stage 13e root-owned `0400` `LoadCredential` files + inline non-secret unit env, no tracks API, default `/var/lib/pg-uat/uat-studio.sqlite`.
+- Old UAT parity artefacts, old views, old catalogue, run comparison and old tests removed; `l5-no-parity.test.ts` guards the boundary.
 
 ### Partial
 
-- Live PG resets and live stack probes need a running stack; the automated tests run in-process.
-- The SPA has no Playwright suite.
-- No live-stack UAT execution / provider-specific browser journey is recorded; external official-provider/attested testing-server certification is `BLOCKED_EXTERNAL`.
+- Live Data Lab resets and live verifier checks need the local test stack; the unit suites use in-process SQLite and a local product stub. The live gates (`gate-03`, `gate-04`) cover the deployed-run evidence.
+- Arabic content covers the chrome/navigation/buttons/fold titles/state labels/progress/reset/jump/not-found; the authored tutorial body stays English by owner decision.
 
 ### Deferred
 
-- Authenticated/multi-user server deployment beyond a trusted workstation.
-- Automated live-stack execution in CI (requires PostgreSQL, Redis and the full Rust stack).
+- Multi-user authentication and server-side account management beyond loopback binding + Nginx basic auth (non-production test tool).
+- A committed Playwright spec under `tests/e2e` for UAT Studio (Chromium checks live in `gate-09`).
+- Real fresh-reader Phase 5 evidence (gate-10) is a Phase 5 activity and must not be synthesised in Phase 4.
 
 ## 6. Source references
 
 ### Design and parts
 
-- `project-design/parts/08-testing/00-strategy.md`
-- `project-design/parts/08-testing/01-suite-catalog.md`
-- `design/14-rust-port/10_retiring_typescript_backend.md`
-- `project-design/parts/00-platform/06-rust-ntex-port.md` (backend architecture)
+- `design/uat-redesign/build/plan.md`, `design/uat-redesign/build/data/steps.md`, `design/uat-redesign/build/data/verifiers.md` (build plan and canonical authored facts).
+- `design/uat-redesign/build/gates/` (gate scripts).
+- `project-design/parts/08-testing/00-strategy.md`, `project-design/parts/08-testing/01-suite-catalog.md`.
+- `project-design/parts/00-platform/02-security-and-mtls.md`, `project-design/parts/00-platform/03-runtime-and-config.md`, `project-design/parts/07-deploy/{00-topology-and-config,04-pipeline}.md`.
+- `design/13-sandbox/fake_rails_engine_and_sandbox_execution_plane_redesign_plan.md` (provider/Fake Rails context used by the verifiers).
 
 ### Code paths
 
-- `uat-studio/catalog/**`
-- `uat-studio/server/**`
-- `uat-studio/web/**`
+- `uat-studio/catalog/l5/**`
+- `uat-studio/server/**` (`index.ts`, `http.ts`, `session.ts`, `store.ts`, `redact.ts`, `credentials.ts`, `product-client.ts`, `datalab/**`, `verifiers/**`, `routes/**`)
+- `uat-studio/web/**` → `uat-studio/dist/**`
 - `uat-studio/test/**`
 
 ## 7. Change history
 
-- 2026-11-29: initial Story UAT Studio (Acts 1-16 baseline).
-- 2026-12-02: Act 17 / Evolution v2 added; counts corrected to 17 acts / 70 steps / 485 checks / 138 routes / 27 actions / 9 Evolution features; LOCAL/STAGING/RELEASE profiles; contract-status and coverage wording corrected.
-- 2026-12-08: Rewrote all 17 acts (70 steps, then 485 sub-checks; now 489 after the 2026-12-17 provider update) from scratch for newcomer engineers running against deployed environments configured via Run Settings; added `resolveRunText` live URL interpolation (`{{adminFront}}`, `{{adminApi}}`, `{{coreLive}}`, `{{serverHost}}`, etc.), `beforeYouStart`, `glossary`, `howTo`, and copyable `command` fields using dynamic `systemd` (`systemctl` / `LoadCredential` / `EnvironmentFile` / `journalctl`) discovery with zero hardcoded `.local/` or localhost assumptions, Dashboard 5-Minute Orientation, safe rich-text formatting, and automated zero-hardcoding + `bash -n` tests in `catalog.test.ts`.
-- 2026-12-17: Updated acts/checks for provider identity/policy, mandatory Fake Rails/Sandbox, testing-server attestation, `seed sandbox-providers`, provider contracts/docs, non-truncating `pgctl sandbox sync` and Sandbox mirror route validation; total 17 acts / 70 steps / 489 sub-checks; catalog tests updated.
-- 2026-12-17 (audit closure): Catalog reflects 20-family Sandbox provider seed with Vault-sealed credentials, dedicated Fake Rails PostgreSQL store, semantic sandbox sync exclusions, strict verification, per-plane vault/backup isolation and schema 53; portal-route coverage 145; `bun run typecheck`, `bun run build` and `bun test` verified; no live-stack browser journey recorded.
-- 2026-12-20: Added the Al-Noor provider-integration lab (10 scenes / 61 checks), corrected stale static CSRF and simulator claims, added missing safeguard coverage cards (`sg-reverse-adjustment`, `sg-create-statement-source`), and then **reordered and rewrote all 18 acts into one coherent chronological story**: moved Parallel Sandbox & Fake Rails to Act 3 (before Act 4 Payment Catalog), placed the Al-Noor Provider Integration Lab at Act 7 (right after Al-Noor onboarding & workspace wiring in Acts 5–6, replacing cryptic single-letter M/B/A/N shorthand with plain-English storytelling while keeping the Dashboard shortcut and all honest UI-gap API fixtures), moved Evolution v2 to Act 16, Knowledge & Certification to Act 17, and made the Release Crucible & Go-Live Sign-Off the true Act 18 finale. Unified every act's `chapterTag` (`Act N · ...`), `sceneTitle` (`Scene N.M · ...`), prologues/epilogues, internal cross-references, and cast of characters across all 18 acts and 80 steps, and aligned `coverage.ts`, Dashboard/Data Lab UI links, `catalog.test.ts`, `server.test.ts`, and `tests/unit/guide-academy-contracts.test.ts`.
+- 2026-11-29: initial Story UAT Studio (Acts 1–16 baseline).
+- 2026-12-02: Act 17 / Evolution v2 added; counts corrected to 17 acts / 70 steps / 485 checks / 138 routes / 27 actions / 9 Evolution features; LOCAL/STAGING/RELEASE profiles.
+- 2026-12-08: Rewrote all 17 acts for deployed environments with Run Settings interpolation, `beforeYouStart`, `glossary`, `howTo`, copyable `systemd` commands and zero-hardcoding tests.
+- 2026-12-17: Updated acts/checks for provider identity/policy, mandatory Fake Rails/Sandbox, testing-server attestation, `seed sandbox-providers`, provider contracts/docs, semantic `pgctl sandbox sync` and Sandbox mirror route validation.
+- 2026-12-19: Round 4 remediation content alignment.
+- 2026-12-20: Added the Al-Noor provider-integration lab and reordered all 18 acts into one chronological story (18 acts / 80 steps / 550 checks / 145 portal routes / 27 safeguard cards).
+- 2026-12-23 (UAT redesign, Phase 4 WP-01..WP-15): replaced the 18-act story with **L5 "Grow the Machine — The Part Wall"** — 42 routes/screens (Home, Case A, Case B, 18 areas incl. A13, Data Lab + 3 action pages, states/help/reset/notes), 18 wall actions, 3 Data Lab actions (`prepare-case-a`, `reset-case-a`, `find-case-b`) with live preflight/confirmation/redaction, 40 read-only verifiers (`PASSED`/`FAILED`/`BLOCKED`/`NOT_VERIFIED`), 184 terms, 8 recipes and EN/AR RTL chrome (tutorial body English). Added loopback/host/origin guards, `uat_sid` session cookie + `x-pg-uat-csrf` CSRF, CSP/nosniff/no-store headers, SQLite v2 store (`uat_sessions`, `uat_progress`, `uat_session_state`, `uat_verification_logs`, `uat_action_logs`), four fixed LoadCredential identities, read-only ProductClient, deploy Stage 13d `admin seed-uat`/13e UAT credentials and no-tracks validation, and the `l5-*` test suites. Removed all migration-parity UI/docs/tests/runner and old UAT artefacts (R8).
 
 ---
 
@@ -16557,7 +16647,7 @@ Voucher half: none. Acceptance requires the voucher module, routes, UI, schema, 
 
 <a id="futuredeferred"></a>
 
-> **Part ID:** `future.deferred` · **Status:** `deferred` · **Last verified:** 2026-12-20 · **Verified against:** `testing-live-emulator-synthetic-seed-2026-12-20`
+> **Part ID:** `future.deferred` · **Status:** `deferred` · **Last verified:** 2026-12-23 · **Verified against:** `uat-redesign-part-wall-2026-12-23`
 
 # Deferred and Partial Features
 
@@ -16596,7 +16686,7 @@ The historical backlog identified schema counts, attempt lifecycle, engine phase
 | D-14 | Embedded fake widgets | `implemented (targeted)` | Checkout `RENDER_EMBEDDED` contract with deterministic mount id and sandboxed iframe; Fake Rails `/hosted/widget-frame` and SDK | Browser test of the widget + lightbox/3DS flow |
 | D-15 | Synthetic seeder breadth | `partial` | 9 chronological generators, COMPACT/STANDARD/STRESS profiles, safety gates and post-seed audit (drift 0.0000) | Enforce profile volumes; cover remaining models or document the intentional subset |
 | D-16 | Exhaustive suite 09 | `historical` | The numbered TypeScript suite no longer exists; storage/backup is covered by `pg-db`, `pg-ledger`, `pg-workers` and the backup daemon suites | None; keep the current map in `testing.suites` |
-| D-17 | Claimed 38,500 assertion volume | `historical` | Executed evidence at audit closure (2026-12-17): Rust workspace green on fresh PG18 + Redis (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored; `cargo test --workspace`), 681 root Vitest, 459 `@pg/ui`, 72 Companion, 10 UAT (6,418 assertions) | None; the claim is replaced by measured counts |
+| D-17 | Claimed 38,500 assertion volume | `historical` | Executed evidence at audit closure (2026-12-17): Rust workspace green on fresh PG18 + Redis (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored; `cargo test --workspace`), 681 root Vitest, 459 `@pg/ui`, 72 Companion, 10 UAT tests at that snapshot (current Part Wall suite: 76 tests / 6 files) | None; the claim is replaced by measured counts |
 | D-18 | Fake Rails production hardening | `implemented_unverified` | Mandatory service with production TLS/HTTPS/allowlist/secret validation, required provider auth/control token, strong-secret checks, plane namespace, field-aware body redaction, dedicated PostgreSQL 18 store (production refuses SQLite at deploy validation and service config), provider credentials/SSL provisioning, persistent per-deployment RSA webhook key delivery, per-plane vault KEK/client-cert isolation, revocable portal sessions/CSRF/multi-user roles, deploy/launcher wiring and strict verification | Live multi-host hardened deploy unrecorded; pre-schema-52 vault manual upgrade; external certification `BLOCKED_EXTERNAL` |
 | D-19 | Merchant/checkout IDOR and schema fuzz | `partial` | Checkout zero-trust matrix, merchant security/sandbox forwarding, admin strict schemas and authority tests | Add explicit cross-tenant IDOR and Zod/JSON-schema fuzz matrices if new surfaces appear |
 | D-20 | Backup/audit retention | `implemented (targeted)` | `RetentionWorker` (ledger excluded), audit shipper retention, object GC/trash retention and backup retention policies | Define a single retention matrix per data class and test purge dry-runs |
@@ -16607,7 +16697,7 @@ The historical backlog identified schema counts, attempt lifecycle, engine phase
 | D-25 | Fake Rails tester portal | `partial` | Rebuilt on `@pg/ui` with dashboard/providers+docs/merchants/transactions/accounts/scenarios/webhooks/statements/diagnostics/help and EN/AR + theme controls; provider docs bundled; runtime config widget origins; server-side statement merchant/currency/window/amount filters + stored exact-decimal anomalies/download; scenario default reset + audit rows; clearing settlement scoped/accumulated with `byCurrency`; credential HMAC/expiry/audit projections; `/ready` diagnostics; hosted `?plane`/validate-before-consume/widget errors; persistent revocable sessions (`fake_portal_sessions`), HttpOnly cookie + bearer compatibility, CSRF double-submit on cookie mutations, logout revocation, durable DB login lockout, optional multi-user admin/tester roles with plane/merchant-scope checks and redacted config Debug; 26 unit tests across 3 files (`fake-rails-front/tests`), mocked-API Playwright 28 portal pass + surface spec, local live-backend browser smoke (20 providers, docs, accounts, transactions, diagnostics 8/8, scenarios, statements, webhooks, help) with no page errors; shared `@pg/ui` `dc` factory guard | Automated live-stack portal journey not recorded; session pruning and full row-level merchant list/detail filtering remain open; local live smoke is not hosted/external certification |
 | D-26 | Official-provider sandbox and attested testing-server live E2E | `BLOCKED_EXTERNAL` | Provider policy matrix, testing-server Ed25519 attestation (fingerprint/key-id/rotation-overlap/runtime expiry recheck), flow egress policy (`evaluate_outbound_target`), DB plane flags, strict verify and API/HTTP/DB tests pass (`shell.rs` rejects forbidden emulated/emulated-production/official-sandbox creates with `400 PROVIDER_POLICY_VIOLATION`, default official-production, classification mutation refused); controlled config/HTTP policy tests cover refusal matrix | Live external official sandbox provider and attested testing-server Live emulator journeys require external credentials/endpoints/hosts: certification `BLOCKED_EXTERNAL`; no live run recorded |
 | D-27 | Per-plane object-vault KEK/prefix and backup/reset policy isolation | `partial` | `pg-objstore::plane` resolves LIVE/SANDBOX roots `<root>/live|sandbox` and `/v1/planes/{PLANE}` API; `pgos2` plane-bound AAD + per-plane HKDF KEKs with distinct `OBJECT_STORAGE_LIVE_KEK_KEYRING`/`OBJECT_STORAGE_SANDBOX_KEK_KEYRING` (production fails closed without explicit per-plane keyring); deploy issues distinct `object-storage-live-client`/`object-storage-sandbox-client` leaves mapped one-to-one and delivers only matching plane credentials to each core (operator/backup `object-storage-client` remains cross-plane privileged material); daemon multi-plane client ACL, plane-scoped trash/list/purge/fsck with GC claim recovery; migration 81 (schema 52; migration 82 = schema 53 tolerance) adds `execution_plane` columns/immutable fence triggers with fail-safe populated access-log backfill; core/workers/routes/GC filtered per plane; Sandbox admin vault-maintenance/backup 403 and post-commit cleanup on Sandbox reset; per-plane backup blobs/prefixes/v2 manifests/escrow separate keyrings/`restore-objects` CLI/per-plane drills; `pg-objstore` 35+1, daemon 18, backup manifest/drill tests pass | Pre-schema-52 on-disk vault layout requires documented manual rebuild/copy; live two-host vault/backup drill not recorded; `pgos1` old-layout backup repositories require previous release |
-| D-28 | Guide/Academy/Companion/UAT and merchant-guide provider content | `implemented` | Guide 15 books/148 articles (148 Arabic overlays)/173 terms/33 screens including `b06-18`, Academy 12 modules/58 lessons/116 checks/242 questions/18 labs/104 tasks/8 exams/13 drills/7 pages, Companion bundle 72 tests, merchant guide/developer API and UAT 17 acts/70 steps/489 checks/145 routes (10 tests, 6,418 assertions) were updated and regenerated; checkout/help drawer provider/test-mode copy covered by Playwright; provider docs include Arabic overview/getting-started/authentication/errors for all 20 with Arabic portal chrome/glossary/learning content; clarity/content gates pass | None; future content changes follow the Guide/Academy workflow |
+| D-28 | Guide/Academy/Companion/UAT and merchant-guide provider content | `implemented` | Guide 15 books/148 articles (148 Arabic overlays)/173 terms/33 screens including `b06-18`, Academy 12 modules/58 lessons/116 checks/242 questions/18 labs/104 tasks/8 exams/13 drills/7 pages, Companion bundle 72 tests, merchant guide/developer API and UAT Studio were updated and regenerated (2026-12-23: The Part Wall L5 — 42 routes, 18 wall actions, 18 areas, 3 Data Lab actions, 40 read-only verifiers, 76 tests / 6 files; the old 18-act/parity UAT was removed in the R8 cleanup); checkout/help drawer provider/test-mode copy covered by Playwright; provider docs include Arabic overview/getting-started/authentication/errors for all 20 with Arabic portal chrome/glossary/learning content; clarity/content gates pass | None; future content changes follow the Guide/Academy workflow |
 | D-29 | Deploy and local-launcher Sandbox provider seeding | `partial` | `core-rs seed base` seeds reference data without blueprints; `seed sandbox-providers` seeds all 20 Sandbox families with independent plane-bound control-API/Vault credentials; Stage 13a runs it after Nginx on Sandbox; Stage 13b runs `seed testing-live-providers` on Live only with explicit `SEED_TESTING_LIVE_EMULATORS=true`/`--with-testing-live-emulator` on an attested non-production testing server; Stage 13c runs `seed synthetic` after provider bootstrap; `pgctl up` and both launchers create/migrate the dedicated Fake Rails PostgreSQL store, configure KMS/attestation/provider creds and persistent 0600 webhook RSA key; force-fresh dumps/drops the dedicated Fake Rails PostgreSQL database plus Live/Sandbox/audit/log and vault; strict verify checks `/ready`/control auth/DB flags/seed presence (20 Live emulated gateways/routes/LIVE credentials when enabled, zero otherwise)/per-plane credential material; semantic `sandbox sync` excludes immutable gateways; deploy renders Sandbox Live introspection and fail-closed per-plane KEK/cert credentials; deploy crates (123/289/7/553) and targeted tests pass; wiring pinned by `sandbox-provider-seed-wiring`/`ci-content-playwright-gates` tests | External PostgreSQL policy convergence runs `core-rs migrate plane-policy` through the owner connection (fail-closed without it); edge Redis shared limiters and cookie CSRF are implemented. Multi-host fresh/update deploy of the full stage and live official-sandbox external certification are `BLOCKED_EXTERNAL`/unrecorded; launchers' seed wiring tests are string/command assertions rather than full stack boots. |
 
 ## 4. Detail on the material gaps
@@ -16724,7 +16814,6 @@ No test currently verifies a production restore, an hourly Redis policy, every F
 - `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` sections 2–7.
 - `design/09-voucher-system-external/Voucher-Provider-Management-System-Technical-Design.md`.
 - `design/08-ai-onboarding/smart_ai_rail_and_voucher_onboarding_plan.md`.
-- `design/14-rust-port/09_task_catalog.md`.
 
 ### Code paths
 
@@ -16755,6 +16844,7 @@ No test currently verifies a production restore, an hourly Redis policy, every F
 - 2026-12-19 (round-4 remediation) — Updated D-11/D-12/D-18/D-23/D-24/D-25/D-27/D-29 evidence after the live three-guest QEMU lab campaign: Fake Rails PostgreSQL schema v5 (`0005_credential_schemes.sql`) and 13 real-PG store tests; deterministic clearing-pool lock ordering fixes the multi-gateway writer-batch deadlock (mixed Edfali+Sadad pilot 0 errors/0 deadlocks); live regular fresh + populated updates seeded all 20 Sandbox families with independent credentials, verified 17/17 with state/server backup+restore drills, and exercised all four portals live EN/AR light/dark desktop/mobile; long Fake Rails sustained/mixed soaks and W4 ledger evidence recorded in `testing.benchmarks`. Residuals: no multi-physical-host deploy, no replica/primary promotion or two-host DR drill, one Fake Rails process serves both plane namespaces, same-account concurrent Fake Rails requests can still hit a PostgreSQL deadlock (HTTP 500, no invariant violation), official-provider sandbox and attested testing-server Live certification `BLOCKED_EXTERNAL`, full live 20-family core-to-provider journeys and W1–W3/W5–W7 core benchmarks unrun.
 
 - 2026-12-20 — D-12/D-29 updated for the testing-server Live emulated provider bootstrap (`seed testing-live-providers`, explicit `SEED_TESTING_LIVE_EMULATORS`/`--with-testing-live-emulator`, Stage 13a/13b/13c ordering, plane-scoped Fake Rails handshake/bulk sync, verified-policy synthetic seeder); local single-host update deployment evidence recorded (destructive fresh/`--force-fresh` pending explicit approval); multi-host and external certification remain unrecorded/`BLOCKED_EXTERNAL`.
+- 2026-12-23 (UAT redesign / R8) — Historical Rust port design documents were removed; migration-comparison UAT/docs/tests/scripts were removed (no migration-parity UI or tests remain; real money/backup/storage parity checks stay); UAT Studio was replaced by The Part Wall L5 (42 routes, 18 wall actions, 18 areas, 3 Data Lab actions, 40 read-only verifiers, 76 tests / 6 files) and D-28 updated; D-22 and the other open deferred items remain unchanged.
 
 ---
 

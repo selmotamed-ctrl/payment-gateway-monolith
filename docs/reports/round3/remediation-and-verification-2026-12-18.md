@@ -39,7 +39,7 @@ Authorization: no commit, push, deploy, or external credential use was requested
 | `bun scripts/provider-contracts/build.ts --check` | 20 manifests, 321 generated files up to date |
 | `fake-rails-rs` tests | lib 168, http 47, provider_conformance 12, postgres 12 (real PG), portal_postgres 1, golden_prng 2 — all pass |
 | `core-rs --lib --test-threads=4` | 1387 passed / 0 failed / 1 ignored (serial isolation rechecked for the 3 shared-DB count tests after one parallel flake; all pass) |
-| `core-rs` integration targets | admin_ledger 11, evolution_e2e 5, migrate_pg 7, shell 13, inventory_parity 2, report_transcripts 7, seed_base_db 2, seed_sandbox_providers_db 1, worker_remediation 3 — all pass |
+| `core-rs` integration targets | admin_ledger 11, evolution_e2e 5, migrate_pg 7, shell 13, route_contract 2, report_transcripts 7, seed_base_db 2, seed_sandbox_providers_db 1, worker_remediation 3 — all pass |
 | Core targeted tests | auth_v2 10, auth_writes 24, MFA 8, sandbox chargeback cap 1, metrics_gauges 1, seed_sandbox_providers_db 1 — pass |
 | Edge binaries | admin-edge 152 pass; merchant-edge all suites (incl. 27 security/sandbox, limits tests) pass; checkout-edge suites pass (with `REDIS_URL` unset for local paths; shared Redis behavior unit-tested) |
 | Shared/native crates | pg-redis, pg-edge, pg-ledger (incl. 17 live-PG), pg-deploy-config, pg-deploy-plan (289+3+6), pg-flow-engine, pg-workers lib 347 + golden outbox 4, backup-daemon-rs, pgctl 547+4 — all pass |

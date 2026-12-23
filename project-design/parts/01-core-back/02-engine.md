@@ -37,7 +37,7 @@ tests:
   - backend-rs/crates/pg-flow-engine/tests/adapters_egress.rs
   - backend-rs/crates/pg-flow-engine/tests/spec_materialize.rs
   - backend-rs/crates/pg-flow-engine/tests/golden_transforms.rs
-  - backend-rs/crates/pg-guard/tests/resolver_parity.rs
+  - backend-rs/crates/pg-guard/tests/resolver_contract.rs
   - backend-rs/bins/core-rs/tests/evolution_e2e.rs
   - backend-rs/bins/core-rs/tests/worker_remediation.rs
   - backend-rs/bins/core-rs/tests/shell.rs
@@ -208,8 +208,15 @@ The production compute registry has three operations: `MOAMALAT_LIGHTBOX_PAYLOAD
 
 - **Egress policy.** `pg-flow-engine/src/policy.rs` resolves every outbound step's destination through `pg_provider_policy::evaluate_outbound_target` using the attempt's pinned provider snapshot and execution plane. The previous Fake Rails URL-substring/host heuristics and injected `x-pg-environment`/credential headers were removed. A missing/unknown attempt provider identity (`None`) fails closed on the Sandbox/Live policy path rather than falling back to legacy behavior; emulated providers are pinned to the scoped Fake Rails allowlist, official sandbox providers to normal HTTPS/public egress, and every outbound credential/path is host-pinned.
 - **Inbound correlation.** `checkout/inbound_writes.rs` resolves callbacks only inside the channel's gateway/pinned version/route/provider-classification binding, verifies the attempt's provider snapshot matches the gateway (when both exist), checks the attempt's pinned credential set belongs to the channel gateway/environment, resolves references against `reference`/`provider_reference`/`network_reference`/`gateway_reference` newest-first, and rejects unknown or ambiguous correlation. Channel allowlists evaluate both IPv4 and IPv6 client addresses.
-- **Gateway response contracts.** Canonical provider status mapping now reads provider-specific fields (Moamalat `ActionCode 09` is `VERIFYING`, not terminal failure); an unmatched 2xx on a `MOVES_MONEY` step with no mapping becomes `UNKNOWN`; a required output/path whose resolved value is null is rejected (not treated as present); refund requests include the pinned amount, adjustment/state-derived idempotency key and `adjustmentId`; `pg-guard` resolver parity tests pin the visible-route/provider policy decisions.
+- **Gateway response contracts.** Canonical provider status mapping now reads provider-specific fields (Moamalat `ActionCode 09` is `VERIFYING`, not terminal failure); an unmatched 2xx on a `MOVES_MONEY` step with no mapping becomes `UNKNOWN`; a required output/path whose resolved value is null is rejected (not treated as present); refund requests include the pinned amount, adjustment/state-derived idempotency key and `adjustmentId`; `pg-guard` resolver contract tests pin the visible-route/provider policy decisions.
 - **Spec importer and simulator.** The admin AI importer and `pg-spec-importer` require explicit provider source/environment classification (or apply the legal plane context before materialisation), enforce plane filtering and classification immutability, map policy rejections to stable 400 error envelopes, and update golden fixture transcripts/vectors. The offline flow simulator reports `AWAITING_CUSTOMER` for INITIATE and uses the mock gateway (documented as offline).
+
+### 3.6b UAT redesign fixes (2026-12-23)
+
+- **Poll-race UNKNOWN.** `VERIFYING → UNKNOWN` is allowed on an ambiguous submit (`pg-domain-flow/src/transition.rs`, `verifying_can_become_unknown_on_ambiguous_submit`). When the SUBMIT step times out or returns a 2xx missing a required output while a concurrent poll has already moved the attempt to `VERIFYING`, `confirm` now records `UNKNOWN` (canonical error `MISSING_REQUIRED_OUTPUT: status, provider_reference` for the 504 shape) instead of returning a conflict (`pg-flow-engine/src/engine.rs`, `submit_timeout_records_unknown_when_a_poll_moves_attempt_to_verifying`).
+- **Held-attempt poll guard.** `PollWorker` excludes attempts whose substatus is `AML_HOLD`/`AML_VOID` (`POLL_CLAIM_SQL`; `held_attempts_are_not_claimed_by_poll_worker`) so an AML-held attempt keeps its `CREATED`/`AML_HOLD` fixture state until the case is resolved.
+- **Initial OTP form.** Visible-rail OTP fields are excluded from the initial pay form and are not required on initiate; the OTP step accepts only the OTP input and displays the payment reference.
+- **Fake Rails readiness probe.** `fake-rails-rs` answers `GET /rails/<gateway>` with a 200 health payload for the core base-URL probe; the deployment Nginx Fake Rails vhost proxies `location = /ready` to the Fake Rails backend `/ready` (and `/health`) so the readiness URL returns JSON rather than the SPA HTML (`pg-deploy-plan/src/nginx.rs`, `fake_rails_vhost_proxies_ready_and_health`).
 
 ### 3.7 Outbound auth, egress and SSRF
 
@@ -416,7 +423,8 @@ An attempt uses its pinned version, route, credential set and commission profile
 ## 8. Verification and tests
 
 - `crates/pg-flow-engine/tests/egress_policy.rs` (11) / `gateway_contract.rs` (12) — provider policy matrix, destination evaluation and gateway status/contract cases.
-- `crates/pg-guard/tests/resolver_parity.rs` — visible-route/resolver policy parity against PostgreSQL.
+- `crates/pg-guard/tests/resolver_contract.rs` — visible-route/resolver contract checks against PostgreSQL.
+- `crates/pg-domain-flow/src/transition.rs` (`verifying_can_become_unknown_on_ambiguous_submit`), `crates/pg-flow-engine/src/engine.rs` (`submit_timeout_records_unknown_when_a_poll_moves_attempt_to_verifying`) and `crates/pg-workers/src/poll.rs` (`held_attempts_are_not_claimed_by_poll_worker`) — UAT redesign poll/UNKNOWN fixes.
 - `crates/pg-flow-engine/tests/rails.rs` — state transitions, gates, finalize, visible routes and engine scenarios.
 - `step_executor.rs` — step types, HTTP/compute/render, retry boundaries, idempotency, assertions, branches.
 - `adapters_egress.rs` / `adapters_db.rs` — egress/auth/SSRF and the PostgreSQL adapters.
@@ -426,7 +434,7 @@ An attempt uses its pinned version, route, credential set and commission profile
 - `bins/core-rs/src/routes/checkout/{service,inbound_writes}.rs` tests — inbound correlation/binding/allowlist and provider identity.
 - `crates/pg-gov-exec/src/gateway.rs` tests pin the twelve gate ids and failure reasons.
 
-Verified 2026-12-17 campaign closure: `pg-flow-engine` lib/tests and `pg-guard` (114 lib + resolver_parity), `egress_policy`, `gateway_contract` and core checkout 127 lib tests pass; integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored). Historical baseline 2026-12-02: 5,301 passed / 3 skipped / 0 failed.
+Verified 2026-12-17 campaign closure: `pg-flow-engine` lib/tests and `pg-guard` (114 lib + resolver_contract), `egress_policy`, `gateway_contract` and core checkout 127 lib tests pass; integrated fresh-PG18 + Redis workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored). Historical baseline 2026-12-02: 5,301 passed / 3 skipped / 0 failed.
 
 ## 9. Source references
 
@@ -456,7 +464,7 @@ Verified 2026-12-17 campaign closure: `pg-flow-engine` lib/tests and `pg-guard` 
 
 - 2026-11-03: Initial canonical core engine part written against the TypeScript tree.
 - 2026-12-17: Provider snapshot-aware Sandbox flow execution: emulated Fake Rails pinning alongside official provider sandbox APIs, explicit environment/source validation, Fake Rails-target refusal and policy error codes.
-- 2026-12-17 (audit remediation): `pg-flow-engine/src/policy.rs` calls `evaluate_outbound_target` for every outbound step (URL/host heuristics and injected x-pg headers removed, fail-closed attempt provider identity); inbound correlation scoped to channel gateway/version/route/provider snapshot + credential-set binding + IPv4/IPv6 allowlists; canonical gateway status (Moamalat ActionCode 09 verifying, unmatched 2xx money step UNKNOWN), required-output/path null rejection, refund amount/adjustmentId/idempotency suffix; spec importer explicit classification/plane filtering/stable 400s and golden updates; simulator INITIATE -> AWAITING_CUSTOMER; `pg-guard` resolver parity. Residuals: external live official-sandbox/attested certification BLOCKED_EXTERNAL; no live multi-host deploy or automated live-stack browser journey recorded.
+- 2026-12-17 (audit remediation): `pg-flow-engine/src/policy.rs` calls `evaluate_outbound_target` for every outbound step (URL/host heuristics and injected x-pg headers removed, fail-closed attempt provider identity); inbound correlation scoped to channel gateway/version/route/provider snapshot + credential-set binding + IPv4/IPv6 allowlists; canonical gateway status (Moamalat ActionCode 09 verifying, unmatched 2xx money step UNKNOWN), required-output/path null rejection, refund amount/adjustmentId/idempotency suffix; spec importer explicit classification/plane filtering/stable 400s and golden updates; simulator INITIATE -> AWAITING_CUSTOMER; `pg-guard` resolver contract. Residuals: external live official-sandbox/attested certification BLOCKED_EXTERNAL; no live multi-host deploy or automated live-stack browser journey recorded.
 - 2026-12-02: Rewritten for the Rust crates: ten phases including capture/settlement-fetch/cancel, compare-and-set transitions, one-transaction finalize seam, pg-egress SSRF/token model, 39 transforms, full visible-rails formula, spec importer v1.0/1.1, twelve gates and sandbox pinning. Resolved the stale "no CAPTURE/CANCEL executor" claims.
 - 2026-12-03: fixed the egress adapter's environment comparison; `gateway_auth.env` is `TEXT` and must not be cast to the `GatewayEnvironmentType` enum, while `gateway_environments.env` must. A live seeded poll inquiry had failed with `operator does not exist: text = "GatewayEnvironmentType"`.
 - 2026-12-06: scoped Fake Rails recognition when a gateway version has no host list (`allowed_hosts: None`), so an HTTP Fake Rails test endpoint is not refused as an insecure live URL. The AML `STRUCTURING` window query's amount-band predicate was also corrected: `QueryBuilder::separated(" OR ")` produced `... >= OR $n OR ...` (a PostgreSQL syntax error on every payment with structuring rules), now one parenthesized band predicate per operand; guard server errors also log SQLSTATE/constraint and the checkout route logs the refusal.
@@ -466,3 +474,4 @@ Verified 2026-12-17 campaign closure: `pg-flow-engine` lib/tests and `pg-guard` 
 - Flow phases hold the provider's cached `Arc<Vec<FlowStep>>` (no deep clone per phase/step;
   cancel/resend load once); `render_context_template` resolves from the root maps without cloning
   them per placeholder; the AML window stats are shared by `Arc`.
+- 2026-12-23 (UAT redesign / R8): poll-race `VERIFYING → UNKNOWN` fix, held-attempt poll exclusion, initial OTP fields, Fake Rails `/rails/<gateway>` health and `/ready` proxy; renamed resolver test to `resolver_contract.rs`.

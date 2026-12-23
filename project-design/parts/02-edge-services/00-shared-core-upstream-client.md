@@ -24,7 +24,6 @@ tests:
 gaps:
   - The mTLS client identity, CA and client key are read once at boot; certificate rotation needs an edge restart (core has SIGHUP/CRL reload, the edge has no equivalent).
   - No pool introspection, node-level metrics or administrative status endpoint; node state is visible only through access logs and `CORE_*` errors.
-  - The coexistence route table and shadow-diff mode remain in `pg-upstream::shadow` but no TypeScript core pool exists, so shadow mode is dormant.
   - An `Idempotency-Key` is forwarded but does not widen the attempt budget, because core has no replay store (GAP-034); a retried backup/drill/refund could duplicate a job.
   - Checkout SSE can resume from the core-process ring buffer (15 minutes / 256 frames); the merchant POS stream has no `Last-Event-ID` replay.
 ---
@@ -39,7 +38,7 @@ It does not own authorization or business validation. `core-rs` remains authorit
 
 Unlike the retired TypeScript edges, the client is one shared crate rather than three copies:
 
-- `backend-rs/crates/pg-upstream` — pool, node health, attempt loop, retry policy, path/header rules, limits, consistency, errors, shadow mode.
+- `backend-rs/crates/pg-upstream` — pool, node health, attempt loop, retry policy, path/header rules, limits, consistency and errors.
 - `backend-rs/crates/pg-edge` — cross-edge helpers: client-IP resolution, session cookies, header safety, upload limits/multipart scanning, SSE/sse-v2, rate-limit headers, OpenAPI/event catalogue, relay/CORS.
 - Each binary owns only its socket executor: `admin-edge/src/client.rs` (`CoreClient` + `ReqwestSender`), `merchant-edge/src/upstream.rs` (`HttpCoreTransport`), `checkout-edge/src/core.rs` (`CoreClient` + `ReqwestTransport`).
 
@@ -215,9 +214,9 @@ Core's own error envelope (`code`, `message`, `details`, `reference`) is preserv
 
 There is no polling fallback at the edge when an established stream breaks.
 
-### 3.9 Coexistence/shadow mode (retained, dormant)
+### 3.9 Coexistence mode (removed)
 
-`pg-upstream::shadow` still implements the port-era coexistence table: per-path `ts`/`rs`/`shadow` targets, GET/HEAD-only mirroring with `x-pg-shadow: 1`, one attempt per mirror, normalised response diffs appended (byte-bounded) to `SHADOW_DIFF_PATH`, and the rule that a write never falls back to the other implementation. With the TypeScript core retired there is no TS pool to route to, so no deployed edge enables this mode; it is retained for parity tests and future canary work.
+The port-era coexistence route table, shadow-diff mode and its dedicated module were removed in the 2026-12-23 R8 cleanup together with the retired TypeScript core pool; edges route only to the Rust core.
 
 ## 3.x Mirror forwarding (2026-12-17)
 
@@ -291,7 +290,6 @@ Both admin-edge and merchant-edge Live Mirror requests are resolved through thei
 - Pool metrics/introspection and a status endpoint.
 - Request hedging and per-attempt deadlines separate from the total deadline.
 - Jitter on cooldown/selection.
-- A YAML route-table reader for shadow mode (JSON subset only); shadow mode itself is dormant.
 
 ### Known risks
 
@@ -313,7 +311,7 @@ cargo test -p checkout-edge
 
 Coverage:
 
-- `pg-upstream` in-file tests: URL parsing/deduplication, least-in-flight and round-robin, ejection/cooldown/half-open, attempt-loop decisions (connect vs replay, idempotency key handling, last-response behaviour), path confinement and channel prefixes, header construction/hygiene, consistency headers, limits and error mapping, shadow route validation.
+- `pg-upstream` in-file tests: URL parsing/deduplication, least-in-flight and round-robin, ejection/cooldown/half-open, attempt-loop decisions (connect vs replay, idempotency key handling, last-response behaviour), path confinement and channel prefixes, header construction/hygiene, consistency headers, limits and error mapping.
 - `merchant-edge/tests/mtls_handshake.rs`: a real TLS 1.3 mTLS call against an in-test core with the expected identity/plane headers, and a client outside the internal CA failing closed.
 - `merchant-edge/tests/client_build.rs`: crypto provider installation, unreadable material refused at startup, configured Sandbox plane reported.
 - `checkout-edge/tests/core_internal_client.rs` and `transport_edge_cases.rs`: node selection/failover, replay rules, path/header confinement, buffered/streaming executors and edge cases with a deterministic fake transport.
@@ -326,11 +324,11 @@ Coverage:
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.2, mutual TLS and forwarded context.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 6.2, edge-to-core upstream pool.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.2, the same pool specification.
-- `design/14-rust-port/02_contracts_reference.md`, edge transport contracts.
+- Edge transport contracts are documented in this part; the historical Rust port contract reference was removed in the 2026-12-23 R8 cleanup.
 
 ### Code paths
 
-- `backend-rs/crates/pg-upstream/src/{pool,node,attempt,retry,path,headers,config,consistency,limits,error,shadow}.rs`
+- `backend-rs/crates/pg-upstream/src/{pool,node,attempt,retry,path,headers,config,consistency,limits,error}.rs`
 - `backend-rs/crates/pg-edge/src/{client_ip,session_cookie,sse,sse_v2,relay,rate_limit,upload,multipart,openapi}.rs`
 - `backend-rs/crates/pg-mtls/src/lib.rs` — channel CN table and client/server TLS.
 - `backend-rs/bins/admin-edge/src/{client.rs,config.rs,dispatch.rs}`
@@ -345,4 +343,5 @@ Coverage:
 ## 10. Change history
 
 - 2026-11-03: initial canonical part (TypeScript edges).
-- 2026-12-02: rewritten for the Rust/ntex implementation after the TypeScript backends were retired: one `pg-upstream` crate replaces three copies; documented plane selection, header/trace rules, shadow-mode status, the real Rust test paths and current gaps.
+- 2026-12-02: rewritten for the Rust/ntex implementation after the TypeScript backends were retired: one `pg-upstream` crate replaces three copies; documented plane selection, header/trace rules, the real Rust test paths and current gaps.
+- 2026-12-23 (R8 cleanup): removed the dormant coexistence/shadow mode; edges route only to the Rust core.

@@ -109,7 +109,7 @@ Schema 54 (83 migrations) is applied by `core-rs migrate deploy`; the deploy eng
 
 **Admin bootstrap and seeded users** (`[admin_bootstrap]`). `email`/`password`/`full_name` create the initial administrator; `create_dev_users` (refused in production) runs `core-rs admin dev-users` with `dev_password` (a required `secret:` reference, `DEV_PASSWORD`), optional `dev_admin_email`/`dev_checker_email`/`dev_merchant_email` (`DEV_*_EMAIL`) and `dev_extra_admins` (`DEV_EXTRA_ADMIN_EMAILS`, comma list): additional named superuser admins (GATEWAY_ADMIN, all authorities, maker + checker, MFA off) for a test team.
 
-**UAT Studio and mail sink** (`[uat_studio]`, `[mail_sink]`, non-production only). `enabled`, `host` (default first core host), `port` (5299, loopback), `nginx_port` (443), `domain`, `ssl`, `allowed_cidrs`, `basic_auth_user` + `basic_auth_password` (`secret:` reference; required when `domain` is a public FQDN because UAT Studio has no login and its data lab runs actions) and `tracks` (UAT runs created idempotently per tester name). Env keys: `UAT_STUDIO_*` incl. `UAT_STUDIO_BASIC_AUTH_USER`, `UAT_STUDIO_BASIC_AUTH_PASSWORD`, `UAT_STUDIO_TRACKS`; `LOCAL_MAIL_SINK_ENABLED` runs the loopback SMTP sink whose inbox is published under `/mail/` of the UAT vhost.
+**UAT Studio and mail sink** (`[uat_studio]`, `[mail_sink]`, non-production only). `enabled`, `host` (default first core host), `port` (5299, loopback), `nginx_port` (443), `domain`, `ssl`, `allowed_cidrs`, `basic_auth_user` + `basic_auth_password` (`secret:` reference; required when `domain` is a public FQDN because UAT Studio has no login), `lab_merchant_id`, `allowed_hosts`, `public_origin`, the four identity email keys and the four password secret references (`data_lab_password`, `operator_password`, `verifier_password`, `case_b_owner_password`, mapping to `UAT_DATA_LAB_PASSWORD`, `UAT_OPERATOR_PASSWORD`, `UAT_VERIFIER_PASSWORD`, `UAT_CASE_B_OWNER_PASSWORD`). `UAT_STUDIO_TRACKS`/`tracks` is legacy: v2 validation rejects a non-empty value (`UAT_STUDIO_TRACKS is not supported by the UAT v2 server; remove it from the env file`); UAT v2 has no tracked runs API. Each password resolves per key from its explicit reference, else `DEV_PASSWORD` (`admin_bootstrap.dev_password`) in non-production; a present explicit reference that does not resolve is an error naming only the key/reference, and absent both sources prints `[INPUT_REQUIRED] Missing DEV_PASSWORD (or explicit UAT_*_PASSWORD) in deploy/deploy.local.env; the operator must add it.`. Deploy uploads the four values as root-owned `0400` `LoadCredential` files (`UAT_DATA_LAB_PASSWORD` etc. from `/etc/pg/credentials/pg-uat-studio/uat_*_password`) and renders inline non-secret env in `pg-uat-studio.service` (no config.env/EnvironmentFile); `UAT_DB_PATH` defaults to `/var/lib/pg-uat/uat-studio.sqlite`. `LOCAL_MAIL_SINK_ENABLED` runs the loopback SMTP sink whose inbox is published under `/mail/` of the UAT vhost. Other relevant env keys: `UAT_ALLOWED_HOSTS`, `UAT_PUBLIC_ORIGIN`, `UAT_LAB_MERCHANT_ID`, `UAT_DATA_LAB_EMAIL`, `UAT_OPERATOR_EMAIL`, `UAT_VERIFIER_EMAIL`, `UAT_CASE_B_OWNER_EMAIL`, `UAT_ADMIN_API`/`UAT_MERCHANT_API`/`UAT_CHECKOUT_API`, `UAT_PUBLIC_CHECKOUT_URL`, the four portal URL keys, `UAT_HOST`, `UAT_PORT`, `UAT_DB_PATH`. `CHECKOUT_PUBLIC_BASE_URL` is optional (`services.edges.checkout.public_base_url`); when absent the shared `checkout_front_base_url` rule derives `CHECKOUT_FRONT_BASE_URL` from `checkout.public_host` only in TLS/staging/production, otherwise from the planned checkout listener (local `http://127.0.0.1:8083`).
 
 **Seed** (`[seed]`). `profile` (`compact`/`standard`/`stress`), `run_base`, `run_synthetic`, `testing_live_emulators` (`SEED_TESTING_LIVE_EMULATORS`, default false), `fake_rails_blueprints` (deprecated/ignored), `key`, `years_span`. Synthetic seeding is refused in production (`SEED_PRODUCTION_GUARD`) and requires a non-production testing server. `testing_live_emulators` is refused in production (`TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN`) and without `deployment.testing_server=true` (`TESTING_LIVE_EMULATOR_REQUIRES_TESTING_SERVER`); `pgctl up --with-testing-live-emulator` sets the same effective field after the same guards.
 
@@ -191,7 +191,7 @@ The global `--config <path>` is the fallback for every command that takes `--fil
 ### Files
 
 - `pgctl.toml`: operator document, mode 0600 (it references secrets even without carrying them).
-- `pgctl.dev.toml.example`: local/cutover example with loopback roles and `secret:` references.
+- `pgctl.dev.toml.example`: local development example with loopback roles and `secret:` references.
 - `secrets.env` / `secrets.age`: the secret store (`PGCTL_SECRETS_FILE`).
 - `[tls].pki_dir`: CA, leaves, CRL and inventory (`deploy.pki`).
 - `/etc/pg/credentials/<service>/`: `LoadCredential` files on target hosts.
@@ -269,7 +269,7 @@ The config crate covers parsing, every validation rule, the JSON Schema, port co
 
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 1-3.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.
-- `design/14-rust-port/07_deploy_engine_v2.md` and `04_database_v2.md` (Rust deploy engine and database v2).
+- The historical Rust port deploy/database plan documents were removed in the 2026-12-23 R8 cleanup; this part and `04-pipeline.md` are current.
 
 ### Code paths
 
@@ -290,7 +290,7 @@ The config crate covers parsing, every validation rule, the JSON Schema, port co
 - 2026-12-02: rewritten for the Rust `pgctl.toml` deploy engine; the TypeScript `deploy.env`/Zod engine is removed and only the one-off importer remains.
 - 2026-12-03: importer plans `impl = "rs"` and keeps the first Redis node endpoint without overriding `REDIS_URL`; `port_for` ignores `hosts[].service_port` on multi-role hosts (excluding the accessory `pgbouncer` role). Verified by the one-host local test deployment (`deploy/deploy.env.local-test`).
 - 2026-12-03 (v3): unified schema and `.env`-first workflow (`pgctl --env <PATH>`, `pgctl env init`, `storage_model`, `secrets_registry`, IPv6/DNS `parse_node_list`, unified `pgctl.toml` `[storage.*]` validation, and remote `/etc/pg/<service>/config.env` rendering via `pg_deploy_plan::service_env`).
-- 2026-12-03 (remote single-server hardening): optional public admin exposure (`expose_public` + `acknowledge_public_risk`, dev/test exempt from the acknowledgement), dev-user/extra-admin seeding fields, UAT Studio basic auth + tracks, new validation codes and importer keys. Verified by the 102.203.203.96 test-server deployment (`deploy/pg-dev/`).
+- 2026-12-03 (remote single-server hardening): optional public admin exposure (`expose_public` + `acknowledge_public_risk`, dev/test exempt from the acknowledgement), dev-user/extra-admin seeding fields, UAT Studio basic auth, new validation codes and importer keys. Verified by the 102.203.203.96 test-server deployment (`deploy/pg-dev/`).
 - 2026-12-04 (deploy-engine hardening): `config_load::load_from_env` resolves default PKI directories without explicit `TLS_PKI_DIR` across sibling `<env_dir>/pki`, writable existing `/etc/pg/pki`, or `<state_root>/pki`; `config_load::resolve_sudo_password` resolves secret-backed `host.sudo_password` consistently across `orchestrate`, `commands_verify`, `commands_ops`, `commands_firewall`, and `deploy_remote`; `core-rs admin dev-users` binds `DEV_USERS_ALLOW_PRODUCTION`.
 - 2026-12-14 (`D-22` control-host state backup & production secret ban): added `[state_backup]` / `[state_backup.gdrive]` (`DEPLOY_STATE_BACKUP_*`, `DEPLOY_STATE_GDRIVE_*`, default `enabled = true` in all environments including development), `SecretId` entries for `DeployStateBackupPassphrase` and Google Drive Service Account / OAuth 2.0 secrets, passphrase entropy and `AIza...` public API key rejection, and hard ban on `AUTO_GENERATE_MISSING_SECRETS=true` (and `.pgctl-state/<name>/generated-secrets.env`) in production (`PRODUCTION_FORBIDS_AUTO_GENERATED_SECRETS`, `PRODUCTION_DATA_KEY_REQUIRED`).
 
@@ -299,6 +299,7 @@ The config crate covers parsing, every validation rule, the JSON Schema, port co
 - 2026-12-17 (audit closure) — Fake Rails dedicated PG store/provider-auth/SSL fields and production SQLite refusal; per-plane vault KEK/plane-list config and per-plane backup settings; semantic sandbox sync excludes immutable `gateways`; testing-server attestation fingerprint/key-id/rotation-overlap delivery; schema 53 / 82 migrations; deploy crates tests (`pg-deploy-config` 121, `pg-deploy-plan` 289 + 3, `pg-provider-policy` 7, `pgctl` 546 + 4) and workspace green; live multi-host deploy, two-host vault drill and manual pre-schema-52 vault upgrade remain residuals (distinct per-plane client leaves and fail-closed KEK keyrings are implemented).
 
 - 2026-12-20 — Added `seed.testing_live_emulators` (`SEED_TESTING_LIVE_EMULATORS`) and `pgctl up --with-testing-live-emulator`, validation codes `TESTING_LIVE_EMULATOR_PRODUCTION_FORBIDDEN`/`TESTING_LIVE_EMULATOR_REQUIRES_TESTING_SERVER`, and `run_fingerprint` participation; supports the explicit attested testing-server Live emulated provider bootstrap without changing production refusal. Verified `pg-deploy-config` 123 tests and `pgctl` 553 tests.
+- 2026-12-23 (UAT redesign): UAT Studio config now carries the four fixture password/email keys, `lab_merchant_id`, `allowed_hosts`, `public_origin` and the `DEV_PASSWORD` fallback rule; `UAT_STUDIO_TRACKS` is rejected for the v2 server; optional `CHECKOUT_PUBLIC_BASE_URL` and the shared `checkout_front_base_url` derivation are documented.
 
 ## Host Planner
 
@@ -488,7 +489,7 @@ The plan crate's tests cover single-host, split and multi-host placements, multi
 
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 1-2.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.
-- `design/14-rust-port/07_deploy_engine_v2.md` (plan, diff, handoff).
+- The historical Rust port deploy plan documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 
@@ -756,7 +757,7 @@ Covered: CA/leaf shape, SAN sets per topology, idempotent issue, renewal window,
 
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.2.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 4.
-- `design/14-rust-port/05_security_v2.md`, `07_deploy_engine_v2.md`.
+- Current PKI behaviour is documented in this part; the historical Rust port security/deploy plan documents were removed in the 2026-12-23 R8 cleanup.
 
 ### Code paths
 
@@ -992,7 +993,7 @@ Covered: base ruleset on every host, SSH allowlist restriction and the empty-all
 
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 5-6.
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.3.
-- `design/14-rust-port/07_deploy_engine_v2.md`.
+- Current firewall behaviour is documented in this part; the historical Rust port deploy plan documents were removed in the 2026-12-23 R8 cleanup.
 
 ### Code paths
 
@@ -1057,7 +1058,7 @@ A deployment is composed of these commands. Each prints what it will do and only
 | 7 | Nginx | `pgctl provision apply --target nginx` | edge hosts |
 | 8 | Monitoring | `pgctl provision apply --target observability` | monitor host |
 | 9 | Migrate | `core-rs migrate deploy` (owner/session URL) | core host |
-| 10 | Seed | `core-rs seed base` (no blueprints) on Live/Sandbox; Stage 13a `seed sandbox-providers`, Stage 13b opt-in `seed testing-live-providers` (attested non-production testing server Live), Stage 13c `seed synthetic` (testing server only), Stage 13d UAT | core host |
+| 10 | Seed | `core-rs seed base` (no blueprints) on Live/Sandbox; Stage 13a `seed sandbox-providers`, Stage 13b opt-in `seed testing-live-providers` (attested non-production testing server Live), Stage 13c `seed synthetic` (testing server only), Stage 13d always-run `admin seed-uat`, Stage 13e UAT Studio + mail sink | core host |
 | 11 | Release | `pgctl release build --out <dir> --bin-dir target/release --file pgctl.toml`; `pgctl release sign` | build host |
 | 12 | Distribute | `pgctl deploy --strategy local-build` (default) builds locally and copies; `--strategy remote-build` builds on the host; `--archive` keeps the staged-release path | build host / each host |
 | 13 | Install | `pgctl service install <service> --file pgctl.toml --execute` (dependency order) | each host |
@@ -1069,21 +1070,13 @@ A deployment is composed of these commands. Each prints what it will do and only
 
 `pgctl provision plan --target all` prints every storage and service plan in one document; it is plan-only because each target keeps its own apply path (secret resolution, credential uploads, health probes), so converging them from one command would hide which target failed after a partial run.
 
-The `pgctl up` orchestrator wraps these commands in 16 stages and prepares the testing-server attestation before services; **Fake Rails and the Sandbox plane are mandatory** (validation refuses disabled). Production Fake Rails hardening is validated and non-production secrets auto-generate. The step summary records provider bootstrap after Nginx/Fake Rails: Stage 13a `seed sandbox-providers` on Sandbox, Stage 13b `seed testing-live-providers` on Live only with explicit `SEED_TESTING_LIVE_EMULATORS=true` on an attested non-production testing server, then Stage 13c `seed synthetic` and Stage 13d UAT Studio. Portals are built and rolled out automatically for every enabled edge/fake-rails role (no `--with-portals` required). A `fresh`/`--force-fresh` run refuses an `--only` selection that omits both the storage and migration tiers, writes a mandatory custom-format `pg_dump` for every existing database (Live, Sandbox, audit, log and the dedicated Fake Rails PostgreSQL database) plus a tar snapshot of the shared object vault to `/var/lib/pgctl/pre-wipe-backups/`, aborts if any dump or snapshot cannot be written, and removes only the data-bearing provisioning markers (PostgreSQL role/database creation and the audit/log DDL/partition/verify steps) for every configured host id while keeping package, TLS and service-configuration markers converged. The pre-wipe marker glob is host-name agnostic; a hardcoded `node-*` previously missed deployments whose hosts are named `core-live`/`admin-edge`, leaving a stopped object-storage daemon skipped as "unchanged". The final report includes per-stage timings. An update run triggers a full backup through the daemon and polls the catalog until it passes before applying migrations (see `deploy.backup`).
+The `pgctl up` orchestrator wraps these commands in 16 stages and prepares the testing-server attestation before services; **Fake Rails and the Sandbox plane are mandatory** (validation refuses disabled). Production Fake Rails hardening is validated and non-production secrets auto-generate. The step summary records data bootstrap after Nginx/Fake Rails: Stage 13a `seed sandbox-providers` on Sandbox, Stage 13b `seed testing-live-providers` on Live only with explicit `SEED_TESTING_LIVE_EMULATORS=true` on an attested non-production testing server, Stage 13c `seed synthetic` on a testing server, Stage 13d always-run `core-rs admin seed-uat` (idempotent, own `"seed-uat"` completion marker, remote env only on stdin, four UAT fixture accounts) and Stage 13e UAT Studio + test mail sink (non-production only; no tracks API; the four UAT passwords uploaded as root-owned `0400` `LoadCredential` files under `/etc/pg/credentials/pg-uat-studio/`, inline non-secret unit env, no `config.env`/`EnvironmentFile`). Portals are built and rolled out automatically for every enabled edge/fake-rails role (no `--with-portals` required). A `fresh`/`--force-fresh` run refuses an `--only` selection that omits both the storage and migration tiers, writes a mandatory custom-format `pg_dump` for every existing database (Live, Sandbox, audit, log and the dedicated Fake Rails PostgreSQL database) plus a tar snapshot of the shared object vault to `/var/lib/pgctl/pre-wipe-backups/`, aborts if any dump or snapshot cannot be written, and removes only the data-bearing provisioning markers (PostgreSQL role/database creation and the audit/log DDL/partition/verify steps) for every configured host id while keeping package, TLS and service-configuration markers converged. The pre-wipe marker glob is host-name agnostic; a hardcoded `node-*` previously missed deployments whose hosts are named `core-live`/`admin-edge`, leaving a stopped object-storage daemon skipped as "unchanged". The final report includes per-stage timings. An update run triggers a full backup through the daemon and polls the catalog until it passes before applying migrations (see `deploy.backup`).
 
 ### 3.1a Read-only preflight
 
-`pgctl cutover preflight --file pgctl.toml [--release <archive|dir|manifest>] [--bin-dir target/release] [--probe-timeout-ms N]` is the only preflight command today. Since the TypeScript retirement a missing parity ledger is a warning, not a blocker (there is no TypeScript backend left to compare against); a ledger passed with `--parity-ledger` is still enforced. It reads the operator filesystem and, with a non-zero probe timeout, the configured endpoints, and reports named checks:
+`pgctl preflight --file pgctl.toml [--offline] [--secrets <path>] [--known-hosts <path>] [--stop-unmanaged]` probes every selected host before a deploy (`pgctl up --preflight-only` exits after the same checks). It is read-only except for the explicit non-production `--stop-unmanaged` port remediation and reports structured P0–P3 findings: P0 SSH/sudo/systemd reachability, P1 hardware (RAM/CPU/disk), clock drift, cgroup v2 and distro/arch, P2 unmanaged port ownership, and P3 secret completeness plus TLS/Certbot readiness. `--offline` validates config and secrets without SSH telemetry probes. Exit code `3` means a blocking finding.
 
-- the release archive exists and matches its `.sha256`; the manifest parses and its identity matches;
-- the Rust binaries exist (staged `bin/` or archive);
-- the database schema is inside the release's `schema_min`/`schema_max` when known;
-- PostgreSQL, PgBouncer, Redis, backup and object storage are reachable when configured;
-- the `LoadCredential` material the units need exists, and private keys are not world-readable;
-- the parity ledger has no `todo`/`scaffold` routes (when a ledger is present);
-- disk (2 GiB hard, 5 GiB warning) and memory (256 MiB hard, 1 GiB warning) leave headroom.
-
-The report is a blocker list; `--probe-timeout-ms 0` skips the network probes. `pgctl cutover apply` and `rollback` are retired: the TypeScript (PM2) stack they hand over from no longer ships, so only `plan`, `preflight` and `status` remain, and a mutating call is refused unless `PGCTL_ALLOW_RETIRED_CUTOVER=1` is set for a historical replay. Rust-to-Rust releases use `pgctl deploy` and `pgctl rollback`.
+The port-era migration-comparison preflight and its route-table/worker-handover commands were removed in the 2026-12-23 R8 cleanup; there is no parity ledger to check. Rust-to-Rust releases use `pgctl deploy` and `pgctl rollback`.
 
 ### 3.1b Local test stack (verified 2026-12-03)
 
@@ -1243,6 +1236,12 @@ exists with the same SHA-256 on the host, it adopts the tree and uploads only `m
 `sbom.json`; otherwise it falls back to the signed archive. Portal `dist/` bundles use the same
 per-release SHA marker. This keeps a control-CLI or single-binary change from re-uploading the
 whole release on a slow link, while every adopted file is still hash-verified.
+
+### 3.3b UAT Studio deployment and shared checkout base URL
+
+- **UAT credentials and unit (`service_uat::deploy`).** `pg-uat-studio.service` runs as `pguat` with `WorkingDirectory=/opt/pg-uat/current/uat-studio`, `StateDirectory=pg-uat`, inline non-secret `Environment=` values (`UAT_HOST=127.0.0.1`, `PORT`/`UAT_PORT`, `UAT_DB_PATH=/var/lib/pg-uat/uat-studio.sqlite`, API/portal/Fake Rails URLs, `UAT_LAB_MERCHANT_ID`, `UAT_ALLOWED_HOSTS`, optional `UAT_PUBLIC_ORIGIN`, the four identity emails) and four `LoadCredential=` entries: `UAT_DATA_LAB_PASSWORD`, `UAT_OPERATOR_PASSWORD`, `UAT_VERIFIER_PASSWORD` and `UAT_CASE_B_OWNER_PASSWORD` from root-owned `0400` files `uat_data_lab_password`, `uat_operator_password`, `uat_verifier_password`, `uat_case_b_owner_password` in `/etc/pg/credentials/pg-uat-studio/`. There is no UAT `config.env` or `EnvironmentFile`. A non-empty `UAT_STUDIO_TRACKS`/`[uat_studio].tracks` is rejected by validation (`UAT_STUDIO_TRACKS is not supported by the UAT v2 server`); there are no `/api/runs` or track API calls. The four passwords resolve per key from an explicit `UAT_*_PASSWORD` reference, else `DEV_PASSWORD` in non-production; a present explicit reference missing from the store is an error naming only key/ref. Stage 13d runs `core-rs admin seed-uat` (own marker; passwords and any required attestation values only on stdin; no argv/disk secrets) on every deploy after Stage 13c and before Stage 13e packages/uploads UAT.
+- **Shared checkout front base URL.** `CHECKOUT_PUBLIC_BASE_URL` is an optional override mapped to `services.edges.checkout.public_base_url`. `service_env::checkout_front_base_url(config, plan)` (shared with `commands_local`) derives `CHECKOUT_FRONT_BASE_URL` in this order: explicit override (trimmed, trailing `/` stripped) → `checkout.public_host` when `checkout.ssl=true` or environment is staging/production (standard port omitted, non-standard appended) → planned checkout edge listener with its public port. Local development (`deploy/deploy.local.env`: `DEPLOY_ENV=development`, `CHECKOUT_DOMAIN=checkout.pg.lan`, `CHECKOUT_SSL=false`, `CHECKOUT_HTTP_PORT=8083`) therefore renders `http://127.0.0.1:8083` (never `checkout.pg.lan` or `:5103`). The checkout edge's built-in fallback when unset is `http://localhost:5103`.
+- **Fake Rails `/ready` proxy.** The generated Fake Rails Nginx vhost proxies `location = /ready` to `http://pg_fake_rails_backend/ready` (alongside `/health`) so the public readiness URL returns the Fake Rails JSON (`status`, `ready`, `storeMode`, `schemaVersion`, `latestSchemaVersion`) rather than the tester SPA HTML (`pg-deploy-plan::nginx.rs`, unit test `fake_rails_vhost_proxies_ready_and_health`).
 
 ### 3.4 Zero-downtime handoff
 
@@ -1494,7 +1493,7 @@ Covered: release build determinism, manifest/checksum validation, sidecar loadin
 
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 2 and 6.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.1.
-- `design/14-rust-port/07_deploy_engine_v2.md` (release, diff, handoff, watch).
+- The historical Rust port deploy plan documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 
@@ -1540,6 +1539,7 @@ Covered: release build determinism, manifest/checksum validation, sidecar loadin
 - 2026-12-19 (round-4 remediation): `plan_fake_rails_sites` now binds the Fake Rails Nginx vhost to the local PKI leaf (`fake-rails.crt`/`fake-rails.key`) uploaded by `pgctl provision --target nginx` as a `fake-rails-tls` credential binding (custom cert paths are honored), proxies `/providers/` in addition to `/rails/`, `/portal-api/` and `/sdk/`, and health checks in `commands_verify` read the root-only Fake Rails control-token credential with privileged access. `plan_backup_daemon` adds the PostgreSQL 18 toolchain install/verify steps for backup hosts. Populated lab update after these changes passed 17/17 verify checks and the Stage 6b/6c state + server backup/restore drills.
 
 - 2026-12-20 — `pgctl up` stages reordered after Nginx: Stage 13a Sandbox provider seed, Stage 13b testing-server Live provider seed behind explicit `SEED_TESTING_LIVE_EMULATORS=true`/`--with-testing-live-emulator`, Stage 13c synthetic seed (verified attestation, DB plane check, emulated baseline pre-flight, plane-aware HTTP/internal-CA HTTPS sync) and Stage 13d UAT. `pgctl verify` validates 20 Live emulated gateways/routes/LIVE credential sets when enabled and zero otherwise. Verified `pgctl` 553 tests and local single-host update deployment evidence in `TRACKER.md`; destructive fresh/`--force-fresh` verification remains pending explicit approval and multi-host deploy remains unrecorded.
+- 2026-12-23 (UAT redesign / R8): replaced the retired migration-comparison preflight text with `pgctl preflight`, documented Stage 13a–13e (always-run 13d `seed-uat`, stdin-only env, root-owned `0400` UAT `LoadCredential` files, inline unit env, no tracks), the shared `checkout_front_base_url`/optional `CHECKOUT_PUBLIC_BASE_URL` derivation and the Fake Rails `/ready` Nginx proxy.
 
 ## Storage Provisioners
 
@@ -1834,7 +1834,7 @@ Not covered: a real PostgreSQL install/replica stream, a live Patroni/etcd clust
 
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` sections 4 and 6.3.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 5-6 and 9.
-- `design/14-rust-port/04_database_v2.md`, `07_deploy_engine_v2.md`.
+- The historical Rust port database/deploy plan documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 
@@ -2094,7 +2094,7 @@ The daemon suite covers the HTTP contract and roles, queue/idempotency, restart 
 
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` sections 5.1-5.2.
 - `design/02-storage-and-performance/backup_engine_reliability_architecture_and_test_plan.md`.
-- `design/14-rust-port/07_deploy_engine_v2.md`.
+- The historical Rust port deploy plan documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 
@@ -2202,7 +2202,7 @@ The backup daemon's own `/health` reports the engine, storage tiers, WAL stream 
 
 | Point | What it proves |
 | :--- | :--- |
-| `pgctl cutover preflight` | Read-only: release archive/manifest identity, binaries, schema range, reachability, TLS file modes, parity ledger when present (a missing ledger only warns after the TS retirement), disk/memory headroom (exit 3 on a blocker). |
+| `pgctl preflight` | Read-only P0–P3 host readiness: SSH/sudo/systemd reachability, hardware/disk/clock/cgroup, unmanaged port ownership and secret/TLS readiness (exit 3 on a blocker); no migration-parity ledger. |
 | `pgctl local smoke --file pgctl.toml` | Every loopback listener in the local plan accepts a connection; exit non-zero on a down service. |
 | `pgctl local status` | The same table without failing (diagnostic). |
 | Handoff `ExecStartPost` + `HttpProber` | The staged `@next` instance answers `/health` on its private readiness port and reports the requested release. |
@@ -2312,7 +2312,7 @@ The release manifest's `schema_min`/`schema_max` is the intended guard for an ol
 
 | Command | Use |
 | :--- | :--- |
-| `pgctl cutover preflight --file <toml> [--release <path>] [--bin-dir <path>]` | Read-only release/schema/TLS/parity/disk/memory preflight (exit 3 on a blocker). |
+| `pgctl preflight --file <toml> [--offline] [--secrets <path>] [--known-hosts <path>]` | Read-only host/secret/TLS readiness preflight (exit 3 on a blocker). |
 | `pgctl local smoke --file <toml>` | Loopback listener check after a local deploy. |
 | `pgctl watch --file <toml> --samples <json> [--now]` | Post-deploy window. |
 | `pgctl rollback [--to] [--current-schema] [--dry-run]` | Release pointer/state. |
@@ -2409,7 +2409,7 @@ Covered: queue/leader/worker payloads and degraded conditions, verification chec
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 6.
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.2.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 5.2.
-- `design/14-rust-port/07_deploy_engine_v2.md`.
+- The historical Rust port deploy plan documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 
@@ -2435,6 +2435,7 @@ Covered: queue/leader/worker payloads and degraded conditions, verification chec
 - 2026-12-04 (verification resilience): check timeout 20s -> 45s, curl probes 5s -> 10s, and one automatic reconnect + whole-host retry when the transport itself fails. Handoff readiness ports moved to `port+20000` current / `port+21000` next to stop co-located collisions.
 
 - 2026-12-17 — Mandatory service verification guard (`MANDATORY_SERVICE_MISSING`), production fail-closed mTLS probing, mandatory Sandbox/Fake Rails health checks; attestation verification remains a core boot responsibility.
+- 2026-12-23 (R8 cleanup): removed the retired migration-comparison preflight rows in favour of `pgctl preflight`.
 
 ## GitHub Codespaces and One-Command Local Launcher
 
@@ -2612,7 +2613,7 @@ CI parses the devcontainer/compose files, boots the `core` profile detached, pro
 ### Design sections
 
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md`.
-- `design/14-rust-port/07_deploy_engine_v2.md` (local supervisor).
+- The historical Rust port deploy plan documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 

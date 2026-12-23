@@ -17,7 +17,6 @@ code:
   - backend-rs/bins/fake-rails-rs/src/bin/fake-rails-load.rs
 design_sources:
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#7-testing-and-benchmarks
-  - design/14-rust-port/08_verification_benchmarks_and_cutover.md
   - design/15-system-finalization/00_full_system_finalization_plan.md
 tests:
   - backend-rs/bins/pg-bench
@@ -60,7 +59,7 @@ It does not cover correctness suites (`testing.suites`), fixtures (`testing.fixt
 - A SHA-256 audit chain and a non-blocking log sink.
 - Backup/restore drills that verify zero drift, shard parity and audit-chain integrity.
 
-`design/14-rust-port/08_verification_benchmarks_and_cutover.md` adds the Rust acceptance targets:
+The historical Rust port plan (removed in the 2026-12-23 R8 cleanup) recorded these Rust acceptance targets:
 
 | ID | Target |
 | :--- | :--- |
@@ -400,7 +399,7 @@ The 2026-12-02 release-mode suite and the allocator project were not re-run by t
 ### Design sections
 
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 7.
-- `design/14-rust-port/08_verification_benchmarks_and_cutover.md` (BL-1..BL-9, S1/S2).
+- Historical Rust port verification notes (removed in the 2026-12-23 R8 cleanup) for BL-1..BL-9, S1/S2.
 - `design/15-system-finalization/00_full_system_finalization_plan.md`.
 
 ### Code paths

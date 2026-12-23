@@ -28,7 +28,6 @@ design_sources:
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#6-ordered-14-step-multi-host-deployment-pipeline
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#22-mutual-tls-mtls-inter-service-transport-architecture
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#52-core-back--admin-front-backup-management-api-contract
-  - design/14-rust-port/07_deploy_engine_v2.md
 tests:
   - backend-rs/crates/pg-deploy-plan/src/verify.rs
   - backend-rs/bins/core-rs/src/health.rs
@@ -123,7 +122,7 @@ The backup daemon's own `/health` reports the engine, storage tiers, WAL stream 
 
 | Point | What it proves |
 | :--- | :--- |
-| `pgctl cutover preflight` | Read-only: release archive/manifest identity, binaries, schema range, reachability, TLS file modes, parity ledger when present (a missing ledger only warns after the TS retirement), disk/memory headroom (exit 3 on a blocker). |
+| `pgctl preflight` | Read-only P0–P3 host readiness: SSH/sudo/systemd reachability, hardware/disk/clock/cgroup, unmanaged port ownership and secret/TLS readiness (exit 3 on a blocker); no migration-parity ledger. |
 | `pgctl local smoke --file pgctl.toml` | Every loopback listener in the local plan accepts a connection; exit non-zero on a down service. |
 | `pgctl local status` | The same table without failing (diagnostic). |
 | Handoff `ExecStartPost` + `HttpProber` | The staged `@next` instance answers `/health` on its private readiness port and reports the requested release. |
@@ -233,7 +232,7 @@ The release manifest's `schema_min`/`schema_max` is the intended guard for an ol
 
 | Command | Use |
 | :--- | :--- |
-| `pgctl cutover preflight --file <toml> [--release <path>] [--bin-dir <path>]` | Read-only release/schema/TLS/parity/disk/memory preflight (exit 3 on a blocker). |
+| `pgctl preflight --file <toml> [--offline] [--secrets <path>] [--known-hosts <path>]` | Read-only host/secret/TLS readiness preflight (exit 3 on a blocker). |
 | `pgctl local smoke --file <toml>` | Loopback listener check after a local deploy. |
 | `pgctl watch --file <toml> --samples <json> [--now]` | Post-deploy window. |
 | `pgctl rollback [--to] [--current-schema] [--dry-run]` | Release pointer/state. |
@@ -330,7 +329,7 @@ Covered: queue/leader/worker payloads and degraded conditions, verification chec
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 6.
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.2.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 5.2.
-- `design/14-rust-port/07_deploy_engine_v2.md`.
+- The historical Rust port deploy plan documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 
@@ -356,3 +355,4 @@ Covered: queue/leader/worker payloads and degraded conditions, verification chec
 - 2026-12-04 (verification resilience): check timeout 20s -> 45s, curl probes 5s -> 10s, and one automatic reconnect + whole-host retry when the transport itself fails. Handoff readiness ports moved to `port+20000` current / `port+21000` next to stop co-located collisions.
 
 - 2026-12-17 — Mandatory service verification guard (`MANDATORY_SERVICE_MISSING`), production fail-closed mTLS probing, mandatory Sandbox/Fake Rails health checks; attestation verification remains a core boot responsibility.
+- 2026-12-23 (R8 cleanup): removed the retired migration-comparison preflight rows in favour of `pgctl preflight`.

@@ -33,7 +33,6 @@ design_sources:
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#24-non-blocking-buffered-log-sink--dedicated-audit-shipper
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#5-segment-4--backup-management-orchestrator--admin-control-plane-pg-backup-daemon--core-back--admin-front
   - design/90-archive/superseded-architecture/Dynamic-Payment-Gateway-Management-Design-v2.md#15-api-surface-and-observability
-  - design/14-rust-port/03_target_architecture.md
 tests:
   - backend-rs/bins/core-rs/tests/**
   - backend-rs/bins/core-rs/src/routes/admin_system/system.rs
@@ -467,7 +466,7 @@ The finalization run executed the full workspace suite against PostgreSQL 18 + R
 - `design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md` §11.1 SLOs, §11.2 runbooks.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` §2.4 log/audit adapters, §5 backup control plane.
 - `design/90-archive/superseded-architecture/Dynamic-Payment-Gateway-Management-Design-v2.md` §15 API surface and observability.
-- `design/14-rust-port/03_target_architecture.md`, `design/14-rust-port/06_features_and_dynamic_configuration.md`.
+- The historical Rust port architecture/features design documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 

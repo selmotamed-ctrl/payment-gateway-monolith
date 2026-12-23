@@ -188,7 +188,7 @@ It does not repeat emulator internals (`fake-rails.backend`), the rail protocol/
 - Gateway response contracts: canonical manifest status mapping (e.g. Moamalat `ActionCode 09`
   is `VERIFYING`), unmatched 2xx on a `MOVES_MONEY` step becomes `UNKNOWN`, required
   output/path values that resolve to null are rejected, and refunds send the pinned amount,
-  `adjustmentId` and state-derived idempotency key (`pg-guard` resolver parity tests pin
+  `adjustmentId` and state-derived idempotency key (`pg-guard` resolver contract tests pin
   visible-route policy). The admin AI importer (`pg-spec-importer`) requires explicit provider
   classification/plane filtering and maps policy failures to stable 400 envelopes; the offline
   simulator reports `INITIATE → AWAITING_CUSTOMER`.
@@ -316,7 +316,7 @@ Relevant tests: core seed/migration DB tests (`seed_base_db`, `seed_sandbox_prov
 idempotence/credential/rejection/operator preservation, `migrate_pg`), `core-rs` config
 attestation tests (14) and HTTP gateway-policy test (`shell.rs`), checkout/service/inbound
 correlation and credential/IP-binding tests, `pg-flow-engine` `egress_policy` (11),
-`gateway_contract` (12) and step tests, `pg-guard::resolver_parity`, `core-rs`/`pg-workers`
+`gateway_contract` (12) and step tests, `pg-guard::resolver_contract`, `core-rs`/`pg-workers`
 `worker_remediation`, `pg-deploy-config` 121, `pg-deploy-plan` 289 + 3, `pg-provider-policy` 7,
 `pgctl` 546 + 4, `fake-rails-rs` lib 168 / `tests/postgres.rs` 13 real-PG / `tests/portal_postgres.rs` 1 / `provider_conformance` 12 /
 `http` 47, `tests/unit/provider-contracts.test.ts`, `tests/unit/sandbox-provider-ui.test.ts`,

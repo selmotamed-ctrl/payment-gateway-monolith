@@ -3,8 +3,8 @@ id: core.tests
 title: Tests and Benchmarks
 status: partial
 confidence: high
-last_verified: 2026-12-19
-verified_against: round4-remediation-2026-12-19
+last_verified: 2026-12-23
+verified_against: uat-redesign-part-wall-2026-12-23
 code:
   - backend-rs/crates/**
   - backend-rs/bins/**
@@ -18,6 +18,7 @@ code:
   - uat-studio/**
   - scripts/run-benchmarks.sh
   - scripts/run-exhaustive-suite.sh
+  - design/uat-redesign/build/gates
 tests:
   - backend-rs/crates/**
   - backend-rs/bins/**
@@ -26,7 +27,7 @@ tests:
   - uat-studio/**
 gaps:
   - Round 4 (2026-12-19) measured the W4 direct ledger benchmark via `pg-bench ledger` (S1/S2 and D1–D5 pass), Fake Rails paired/sustained/mixed benchmarks and the live four-portal Playwright matrix; W1–W3 core checkout benchmarks, W5 SQL profile, W6 500k-row scale, W7 core soak/chaos/SIGKILL, a full W8 SIGKILL drill and co-located Sandbox/Live interference thresholds remain unmeasured.
-  - The TypeScript codegen/route-inventory/parity/report-transcript generators were retired with the backend. Golden vectors are frozen and verified by SHA-256; regenerating one is a deliberate reference update, not a tool `--check`, and there is no generated per-route parity ledger any more.
+  - The TypeScript codegen/route-inventory/report-transcript generators were retired with the backend. Golden vectors are frozen and verified by SHA-256; regenerating one is a deliberate reference update, not a tool `--check`, and there is no generated per-route migration-comparison ledger any more.
   - Database and Redis suites skip or return early when the services are absent; only the CI job with `REQUIRE_DB_TESTS=1` fails instead of skipping.
   - The two-host object-storage/restore lab is manual; the automated drill uses an in-memory object repository for the object-storage leg.
   - Playwright suites use preview servers and mocked APIs; live cross-service journeys require the live config/staging profile.
@@ -75,18 +76,18 @@ The plan's `core-back/test/exhaustive/09-storage-backup/` directory no longer ex
 
 ### 3.1 Workspace test inventory
 
-`cargo test --workspace --no-fail-fast -- --test-threads=1` on fresh PostgreSQL 18.7 + Redis (Round 4, 2026-12-19) is green (**181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,949 passed / 0 failed / 10 ignored**; includes `fake-rails-rs` PostgreSQL 13 tests, provider conformance 11, worker/seed/egress/gateway-contract/resolver-parity tests and the deploy crates); the 2026-12-02 historical baseline was 5,301 passed / 3 skipped / 0 failed across 133 test binaries. Doc tests were run historically (18 doc tests); opt-in lab/PITR tests are `#[ignore]`d and require host PostgreSQL binaries or an explicit database.
+`cargo test --workspace --no-fail-fast -- --test-threads=1` on fresh PostgreSQL 18.7 + Redis (Round 4, 2026-12-19) is green (**181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,949 passed / 0 failed / 10 ignored**; includes `fake-rails-rs` PostgreSQL 13 tests, provider conformance 11, worker/seed/egress/gateway-contract/resolver-contract tests and the deploy crates); the 2026-12-02 historical baseline was 5,301 passed / 3 skipped / 0 failed across 133 test binaries. Doc tests were run historically (18 doc tests); opt-in lab/PITR tests are `#[ignore]`d and require host PostgreSQL binaries or an explicit database.
 
 | Area | Where | What it proves |
 | :--- | :--- | :--- |
 | Pure domain/adapter crates | `crates/pg-types`, `pg-crypto`, `pg-search`, `pg-domain-*`, `pg-ledger`, `pg-flow-engine`, `pg-guard`, `pg-gov-exec`, `pg-report-engine`, `pg-compliance`, `pg-office`, `pg-spec-importer`, `pg-objstore`, `pg-deploy-config` | parsers, money/decimal, crypto vectors, report AST/compiler/verifier, guard stages, governance dispatch, schema/deploy planning |
 | Database and service crates | `crates/pg-db/tests/live_pg.rs`, `crates/pg-ledger/tests/live_pg.rs` | pool pinning, leader election, list/cursor queries, RLS, outbox/audit UoW, ledger balance/shard/idempotency/repair |
-| Core binary | `bins/core-rs/src/**` (unit/integration modules) and `bins/core-rs/tests/*.rs` | route contracts, auth/authority matrices, checkout money path, report routes, search providers, seeder, migration/seed/migrator, inventory parity |
+| Core binary | `bins/core-rs/src/**` (unit/integration modules) and `bins/core-rs/tests/*.rs` | route contracts, auth/authority matrices, checkout money path, report routes (including DB-backed SERVER_PDF 501 handlers), search providers, seeder, migration/seed/migrator, route-contract checks |
 | Edges | `bins/admin-edge/src/http_tests.rs`, `bins/admin-edge/src/contract_tests.rs`, `bins/merchant-edge/tests/**`, `bins/checkout-edge/tests/**` | mTLS refusal, contract translation, limiters, SSE, sandbox mirror, upload guards, error/logger, zero-trust matrix |
 | Fake Rails | `bins/fake-rails-rs/tests/**` | 20 rail protocols, chaos, portal/JWT/SSE, accounts/clearing, seeder, CIDR/webhook allowlists |
 | Backup daemon | `bins/backup-daemon-rs/tests/**` | config/cron/catalog/queue/server/mTLS, pg-native full/delta/WAL, WAL-G/Barman builders, object-storage manifest/drill, live PostgreSQL 18 PITR |
 | Object-storage daemon | `bins/object-storage-daemon-rs` | `/v1/*` routes, traversal refusal, mTLS CN/SAN gate, `fsck` |
-| `pgctl` | `bins/pgctl/src/**` | config/plan/release/PKI/storage/provision/lab/stress/cutover and `sandbox sync` (dry-run, plan and execute) |
+| `pgctl` | `bins/pgctl/src/**` | config/plan/release/PKI/storage/provision/lab/stress and `sandbox sync` (dry-run, plan and execute) |
 | Golden vectors | `backend-rs/tests/golden-vectors` | 27 top-level JSON files (+18 report-transcript snapshots) / 1,523 cases (FNV, vault, pgos1, PGBKv2, sessions, API tokens, MFA, audit hashes, decimals, JS key order/dates, flow transitions, report transforms, report transcripts, academy exam, screening, templates, webhooks, Redis messages) |
 | Contract gates | `bins/core-rs` (`routes`, `schema`, `migrate`), `backend-rs/tests/golden-vectors` | route policy export/check, migration lint, SQL-only-object/snapshot/codegen checks, frozen golden manifest |
 | Live shadow | `backend-rs/tools/live` | release binaries on a scratch stack: health, guards, admin/merchant/checkout and object-storage request matrix (32/32 on 2026-12-01) |
@@ -103,7 +104,8 @@ The plan's `core-back/test/exhaustive/09-storage-backup/` directory no longer ex
 - `checkout-front` — typecheck and build (payer flow covered by Playwright); `fake-rails-front` — typecheck, build, 26 unit tests (`bun run test:unit`: catalogue/helper coverage, readiness/deliveries/security), mocked-API Playwright 28 portal pass + surface geometry and a local live-backend browser smoke.
 - `tests/unit` — 62 files / 682 pass (client registries, i18n catalogue, guide/academy content, report SDK mirror, UI authority/route maps, provider contracts, sandbox-provider UI/seed-wiring, CI content/Playwright gates and system finalization static contracts).
 - `tests/e2e` — 41 admin, 8 merchant, 4 checkout and 6 exhaustive Playwright specs (including `exhaustive-fake-rails-portal.spec.ts`); `tests/e2e-live/round4-live.spec.ts` exercises the real deployed four portals (5/5 pass in Round 4, login/EN-AR/light-dark/mobile-desktop/no-overflow matrix). `playwright.config.ts` starts the four portal preview servers and mocks the APIs; `playwright.exhaustive.config.ts` covers the admin/merchant/checkout/fake-rails surface matrix; `playwright.live.config.ts` targets a deployed stack.
-- `uat-studio` — 10 tests / 6,418 assertions over the 17-act/70-step/489-check catalogue, the 145 portal routes, the 27 Data Lab actions and the 9 Evolution features.
+- `uat-studio` — The Part Wall L5: **76 tests / 6 files / 5,784 expect() calls** (2026-12-23) across `l5-server.test.ts`, `l5-datalab.test.ts`, `l5-verifiers.test.ts`, `l5-catalog.test.ts`, `l5-i18n.test.ts` and `l5-no-parity.test.ts`; the contract is 42 routes, 18 wall actions, 18 areas, 3 Data Lab actions (`prepare-case-a`, `reset-case-a`, `find-case-b`), 40 read-only verifiers, 184 terms, 8 recipes and 47/47 EN/AR chrome keys. `tests/unit/guide-academy-contracts.test.ts` pins the same counts; `design/uat-redesign/build/gates/gate-01`..`gate-12` drive the live/content/browser/R8 gates (gate-10 is Phase 5 evidence only).
+- R8 replacement tests (2026-12-23): `bins/core-rs/tests/route_contract.rs` (mounted routes match `routes-policy.json`), `crates/pg-deploy-plan/tests/planner_expected_plan.rs` + `tests/fixtures/expected_plan/{example.env,example.plan.json}`, `crates/pg-guard/tests/resolver_contract.rs`, `crates/pg-report-engine/tests/spec_hash_contract.rs`, `crates/pg-spec-importer/tests/{schema_issue_contract,transcript_golden}.rs`, `crates/pg-workers/tests/outbox_read_model_pg.rs` (strict `REQUIRE_DB_TESTS=1`; after its SQL assertions and rollback it prints the exact marker `OUTBOX_READ_MODEL_PG_OK inserted_merchant=1 inserted_route=1 updated_merchant=1 updated_route=1 rollback_absent=2`), the DB-backed `SERVER_PDF` 501 handler tests (`admin_server_pdf_render_mode_returns_501_server_pdf_not_configured`, `merchant_server_pdf_render_mode_returns_501_server_pdf_not_configured`), and WP-17 named DB tests: `attempt_detail_projects_enum_columns_as_text`, `transaction_list_filters_by_link_id` (`core-rs`) and `slot_commit_increments_attempt_group_success_count_once` (`pg-flow-engine/tests/adapters_db.rs`).
 - `companion-app` — content check, typecheck, 72 tests and a build.
 
 ### 3.3 Schema, migration and route gates
@@ -297,7 +299,7 @@ The verification surface is the suites listed in section 3. The canonical gate i
 - schema snapshot/codegen/SQL-only-object gates;
 - `sha256sum -c tests/golden-vectors/MANIFEST.sha256`;
 - `ui:audit` 0, `ui:icons:check`, `ui:typecheck`, `ui:test` 437;
-- all four portal typechecks and builds; root Vitest 570; companion 72; UAT 7;
+- all four portal typechecks and builds; root Vitest (683 at 2026-12-23); companion 72; Part Wall UAT 76 tests / 6 files;
 - project-design build/check and `git diff --check`.
 
 Database-backed suites require PostgreSQL 18; Redis-backed suites require Redis. The live Playwright config requires a deployed stack and the live cross-service journey is opt-in. No benchmark was run for this documentation change.
@@ -324,7 +326,7 @@ Database-backed suites require PostgreSQL 18; Redis-backed suites require Redis.
 - `backend-rs/tools/live/**`
 - `backend-rs/tools/lab/**`
 - `backend-rs/tools/allocator-bench/**`
-- `backend-rs/BENCHMARKS.md`, `PARITY.md`, `DEVIATIONS.md`
+- `backend-rs/BENCHMARKS.md`
 - `packages/ui/test/**`
 - `tests/unit/**`, `tests/e2e/**`, `tests/e2e-live/live.spec.ts`
 - `tests/playwright.config.ts`, `playwright.exhaustive.config.ts`, `playwright.live.config.ts`
@@ -343,7 +345,8 @@ Database-backed suites require PostgreSQL 18; Redis-backed suites require Redis.
 - 2026-11-03 — Initial canonical extraction. Records the actual TS test inventory, database/Redis/browser/live skip behaviour, the missing exhaustive storage suite, the benchmark scripts and thresholds, and the absent 1,000+ TPS, scale, deep-search and restore benchmarks.
 - 2026-11-05 — Security regression suites.
 - 2026-11-06 — Admin UI completion suites.
-- 2026-12-17 (audit closure) — Integrated fresh PG18.7 + Redis workspace run green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored; Fake Rails PostgreSQL 12, provider conformance 11, worker/seed/egress/gateway-contract/resolver-parity tests), deploy crates 121/289+3/7/546+4, root Vitest 62 files/681, `@pg/ui` 459, fake-rails 26 unit + 28 mocked Playwright, Playwright admin+merchant+checkout 176 passed/11 live skips, Companion 72, UAT 10 tests/6,418 assertions; external live certification `BLOCKED_EXTERNAL`.
+- 2026-12-17 (audit closure) — Integrated fresh PG18.7 + Redis workspace run green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored; Fake Rails PostgreSQL 12, provider conformance 11, worker/seed/egress/gateway-contract/resolver-contract tests), deploy crates 121/289+3/7/546+4, root Vitest 62 files/681, `@pg/ui` 459, fake-rails 26 unit + 28 mocked Playwright, Playwright admin+merchant+checkout 176 passed/11 live skips, Companion 72, UAT 10 tests/6,418 assertions; external live certification `BLOCKED_EXTERNAL`.
 - 2026-12-02 — Rewritten for the Rust workspace: 5,301 tests, nextest serial-db groups, golden vectors, live-shadow runner, VM lab, allocator benchmark, Playwright/Vitest/UAT counts and the missing Rust ledger load harness. Retired every `core-back/test/**` path.
 
 - 2026-12-19 (round-4 remediation) — Serial PG18.7 + Redis workspace 5,949 passed / 0 failed / 10 ignored (181 summaries), Fake Rails PostgreSQL 13, root Vitest 682, live four-portal Playwright 5/5; W4 direct ledger benchmark measured; Fake Rails paired/sustained/mixed results tracked in `testing.benchmarks`; remaining W1–W3/W5–W7/DR gaps recorded.
+- 2026-12-23 (UAT redesign / R8): removed migration-parity wording, renamed/replaced the removed parity tests with `route_contract.rs`, `planner_expected_plan.rs`, `resolver_contract.rs`, `spec_hash_contract.rs`, `schema_issue_contract.rs`, `transcript_golden.rs` and the strict live-PG `outbox_read_model_pg.rs` marker; added DB-backed SERVER_PDF 501 handler tests and WP-17 named DB tests; updated UAT Studio to The Part Wall L5 (76 tests / 6 files, 42 routes, 3 Data Lab actions, 40 verifiers) and the twelve `design/uat-redesign/build/gates` gates.

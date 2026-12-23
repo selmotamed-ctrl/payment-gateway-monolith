@@ -3,8 +3,8 @@ id: testing.strategy
 title: Testing Strategy
 status: partial
 confidence: high
-last_verified: 2026-12-19
-verified_against: round4-remediation-2026-12-19
+last_verified: 2026-12-23
+verified_against: uat-redesign-part-wall-2026-12-23
 code:
   - backend-rs/Cargo.toml
   - backend-rs/.config/nextest.toml
@@ -21,8 +21,8 @@ code:
 design_sources:
   - design/05-testing/master_exhaustive_test_plan_for_opencode.md#executive-summary-testing-philosophy
   - design/05-testing/master_exhaustive_test_plan_for_opencode.md#1-master-test-volume-coverage-matrix-38500-assertions
-  - design/14-rust-port/08_verification_benchmarks_and_cutover.md
   - design/15-system-finalization/00_full_system_finalization_plan.md
+  - design/uat-redesign/build/plan.md
 tests:
   - backend-rs/crates/pg-db/tests
   - backend-rs/crates/pg-ledger/tests
@@ -80,7 +80,7 @@ The rules that still apply:
 | `packages/ui/test` | Vitest | Shared Vapor design-system primitives and governance audit |
 | `admin-front`, `merchant-front` | frontend scripts | Content/extractor checks and page-level unit helpers |
 | `companion-app/tests` | Vitest | Offline Guide/Academy content, renderer, search, simulators, signed updates |
-| `uat-studio/test` | Bun | Story catalog integrity and the standalone UAT server |
+| `uat-studio/test` | Bun | Part Wall L5 catalog/content/i18n/no-parity, server session/CSRF/redaction, 3 Data Lab actions and 40 read-only verifiers |
 
 ### 3.2 Executed volume (audit-closure integrated run 2026-12-17)
 
@@ -90,12 +90,12 @@ The rules that still apply:
 | Root Vitest (`tests/unit`) | **681 tests in 62 files** |
 | `@pg/ui` | **459 tests** in 29 files |
 | Companion | **72 passed** in 8 files |
-| UAT Studio | **10 passed / 6,418 assertions** (17 acts/70 steps/489 checks/145 routes) |
+| UAT Studio | **76 passed / 0 fail / 5,784 expect() calls across 6 files** (The Part Wall L5: 42 routes, 18 wall actions, 18 areas, 3 Data Lab actions, 40 read-only verifiers; 2026-12-23) |
 | Portals | admin 71+3 unit, merchant 23 content, fake-rails 26 unit, checkout type-check/build |
 | Playwright | Mocked admin+merchant+checkout 176 passed / 11 live skips; fake-rails exhaustive 28 pass; 46 specs across admin/merchant/checkout/exhaustive |
 | Golden/frozen artefacts | 55 entries in `MANIFEST.sha256`, including 18 report-transcript files and the route/env/schema inventories |
 
-**Round 4 extended verification (2026-12-19):** serial workspace on fresh PostgreSQL 18.7 + Redis: **181 test-result summaries, 5,949 passed / 0 failed / 10 ignored**; `@pg/ui` 459, root Vitest 62 files / 682, admin 71 + 3 content, merchant 23 content, fake-rails 26 unit, Companion 72, UAT 10 tests / 6,418 assertions; four-portal live Playwright `tests/e2e-live/round4-live.spec.ts` 5/5 passed. W4 ledger and Fake Rails paired/sustained/mixed benchmark evidence is in `testing.benchmarks`.
+**Round 4 extended verification (2026-12-19):** serial workspace on fresh PostgreSQL 18.7 + Redis: **181 test-result summaries, 5,949 passed / 0 failed / 10 ignored**; `@pg/ui` 459, root Vitest 62 files / 682, admin 71 + 3 content, merchant 23 content, fake-rails 26 unit, Companion 72, UAT 10 tests / 6,418 assertions (pre-redesign snapshot; current Part Wall suite is 76 tests / 6 files); four-portal live Playwright `tests/e2e-live/round4-live.spec.ts` 5/5 passed. W4 ledger and Fake Rails paired/sustained/mixed benchmark evidence is in `testing.benchmarks`.
 
 The Rust suite includes the live-database families (`pg-db`, `pg-ledger`, `pg-workers`, `core-rs` migration/seed/worker/evolution tests, `fake-rails-rs` PostgreSQL tests) when the CI service containers are present. `backend-rs/.config/nextest.toml` serialises the heavy DB families (`remaining_workers`, `db_workers`, `audit_shipper`, the 1,000-concurrent-confirm test) so the suite is deterministic on one shared test database. Historical 2026-12-02 counts (5,301 Rust tests / 570 root Vitest / 437 `@pg/ui` / 7 UAT) are superseded by this run.
 
@@ -113,6 +113,8 @@ The Rust suite includes the live-database families (`pg-db`, `pg-ledger`, `pg-wo
 | 6 (`--deploy`) | `scripts/deploy-localhost.sh` | Local Rust stack |
 
 The GitHub `CI` workflow mirrors steps 1–3 and runs the Rust job with PostgreSQL 18 + Redis services, `REQUIRE_DB_TESTS=1`, `SCHEMA_GATE_DB_TESTS=1` and `EXECUTION_PLANE=LIVE`. The `uat-studio`, `tests-workspace` and `frontend` jobs cover the UAT, root Vitest and portal builds. CI does not currently run Playwright, the companion APK, the multi-machine lab or the deploy stress scenarios.
+
+**UAT redesign gates (2026-12-23).** `design/uat-redesign/build/gates/` adds twelve phase gates: `gate-01` server contract, `gate-02` security/redaction, `gate-03` live Data Lab, `gate-04` live read-only verifiers, `gate-05` product fixes, `gate-06` R8 migration-comparison boundary, `gate-07` UAT build/typecheck/tests, `gate-08` content conformance, `gate-09` Chromium browser checks, `gate-10` Phase 5 fresh-reader evidence (not run in Phase 4), `gate-11` verifier contract and `gate-12` R8 replacement tests (DB-backed SERVER_PDF 501 handlers, strict `outbox_read_model_pg` marker, `route_contract`, `planner_expected_plan`, `resolver_contract`, `spec_hash_contract`, `schema_issue_contract`, `transcript_golden`). New/replaced Rust test roots: `bins/core-rs/tests/route_contract.rs`, `crates/pg-deploy-plan/tests/planner_expected_plan.rs`, `crates/pg-guard/tests/resolver_contract.rs`, `crates/pg-report-engine/tests/spec_hash_contract.rs`, `crates/pg-spec-importer/tests/{schema_issue_contract,transcript_golden}.rs`, `crates/pg-workers/tests/outbox_read_model_pg.rs`, plus the WP-17 named DB tests in `core-rs` and `pg-flow-engine/tests/adapters_db.rs`. UAT coverage is the six `l5-*` suites (76 tests) and the L5 contract test in `tests/unit/guide-academy-contracts.test.ts`.
 
 ### 3.4 Database and Redis provisioning
 
@@ -144,7 +146,7 @@ The expected local services remain PostgreSQL 18 on `55432` and Redis on `56379`
 | Admin/merchant/checkout portals | `tests/e2e/fixtures.ts` intercepts `**/api/v1/**` | Rendering, navigation, layout and theme only |
 | Exhaustive UI matrix | Preview servers + intercepted APIs | 3 viewports × 2 locales × 2 themes per route, no backend |
 | Shared design system | Real Vapor components under jsdom | Component contracts, not page behaviour |
-| UAT Studio | Real SPA/server over SQLite; stack probe over HTTP/TCP | Real UI/catalog, but live DB resets need a running stack |
+| UAT Studio | Real SPA/server over SQLite v2; live preflight/verifiers over HTTP/mTLS | Real Part Wall UI/catalog and 3-action Data Lab; live resets/verifiers need the running local stack (gates 03/04) |
 | Live-shadow | Release binaries + scratch PostgreSQL/Redis | Real HTTP/mTLS/route evidence |
 | Rust HTTP tests | Real `core-rs` routers and services on a live database | The primary backend behaviour evidence |
 
@@ -211,7 +213,7 @@ Report skipped suites explicitly. A run without PostgreSQL 18 and Redis is not e
 - Shared `@pg/ui` component and governance tests.
 - Mocked Playwright surface walkers and a real-backend four-portal live smoke/matrix (`tests/e2e-live/round4-live.spec.ts`).
 - Live-shadow runner and a KVM lab harness (manual).
-- UAT Studio and Companion test suites.
+- Part Wall UAT Studio suites (six `l5-*` test files, 76 tests) and Companion suites.
 
 ### Partial
 
@@ -237,14 +239,14 @@ Report skipped suites explicitly. A run without PostgreSQL 18 and Redis is not e
 
 ## 8. Verification and tests
 
-This part is verified by inspecting the runner, CI workflow, configs and suite files; it has no tests of its own. The commands are in section 6. The 2026-12-17 audit-closure counts and Round 4 (2026-12-19) extended counts in section 3.2 come from the runs recorded in `project-design/TRACKER.md`.
+This part is verified by inspecting the runner, CI workflow, configs and suite files; it has no tests of its own. The commands are in section 6. The 2026-12-17 audit-closure counts and Round 4 (2026-12-19) extended counts in section 3.2 come from the runs recorded in `project-design/TRACKER.md`. The Part Wall UAT counts and the 2026-12-23 R8 replacements/gates were verified in WP-15 (`bun scripts/project-design/build.ts --check`, `check.ts`, `cd uat-studio && bun run build && bun run typecheck && bun test`, root Vitest, `gate-06`).
 
 ## 9. Source references
 
 ### Design sections
 
 - `design/05-testing/master_exhaustive_test_plan_for_opencode.md` executive summary, section 1 and section 13 (historical).
-- `design/14-rust-port/08_verification_benchmarks_and_cutover.md` (Rust verification and benchmark plan).
+- Historical Rust port verification notes were removed in the 2026-12-23 R8 cleanup.
 - `design/15-system-finalization/00_full_system_finalization_plan.md` (F1–F5 acceptance).
 
 ### Code paths

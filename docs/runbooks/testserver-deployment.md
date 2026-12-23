@@ -147,27 +147,54 @@ Rules and expectations:
 
 ## UAT
 
-The UAT Studio is deployed with basic auth (`UAT_STUDIO_BASIC_AUTH_USER`,
-`UAT_STUDIO_BASIC_AUTH_PASSWORD` in the deploy env) and a public-URL run:
+UAT Studio 2.0.0 is **The Part Wall** (non-production only): loopback service on
+`127.0.0.1:5299` behind Nginx basic auth (`UAT_STUDIO_BASIC_AUTH_USER`,
+`UAT_STUDIO_BASIC_AUTH_PASSWORD` in the deploy env) on the public UAT vhost (`:8448`). It serves
+**42 screens** (Home, Case A prep + 7 actions, Case B prep + B0–B4, Areas + A01–A18 including the
+A13 vault page, Data Lab + 3 action pages, States, Help, Reset, Notes), **40 read-only verifiers**
+(`PASSED`/`FAILED`/`BLOCKED`/`NOT_VERIFIED`) and **3 Data Lab actions**
+(`prepare-case-a`, `reset-case-a`, `find-case-b`) with live preflight, exact confirmation phrases
+for the two mutating actions and redacted logs. Arabic chrome (EN↔AR with RTL) covers header,
+navigation, buttons, fold titles, state labels and progress/reset/jump/not-found copy; the
+tutorial body stays English. SQLite state is `UAT_DB_PATH` (default
+`/var/lib/pg-uat/uat-studio.sqlite`, schema v2: `uat_sessions`, `uat_progress`,
+`uat_session_state`, `uat_verification_logs`, `uat_action_logs`). It is not a payment service and
+never performs the behaviour under test.
 
 | Field | Value |
 | :--- | :--- |
-| Runs | `run-test-server-20261208` — “Test Server — Full UAT (all features)”; `run-ayoub`, `run-salem`, `run-moatasem` — per-tester full tracks with the same public URLs |
+| UAT Studio | `https://uat-pg-dev.duckdns.org` (Nginx basic auth; loopback `127.0.0.1:5299`) |
 | Admin | `https://admin-pg-dev.duckdns.org` |
 | Merchant | `https://merchant-pg-dev.duckdns.org` |
 | Checkout | `https://checkout-pg-dev.duckdns.org` |
-| Fake Rails | `http://102.203.203.96:8444` |
+| Fake Rails | `http://102.203.203.96:8444` (`https://127.0.0.1:8447/ready` proxied JSON readiness) |
 | Cores | `https://102.203.203.96:4000`, `https://102.203.203.96:4005` |
 | Vault / backup | `https://102.203.203.96:4095`, `https://102.203.203.96:4090` |
 | Mail | `https://uat-pg-dev.duckdns.org/mail/` |
 
-The run probe is 15/15 for each track: all four edge APIs, both cores, both daemons, PostgreSQL,
-Redis, the mail inbox and all four portals. The UAT catalog currently has 17 acts, 70 steps and
-489 checks. The running UAT bundle is `/opt/pg-uat/releases/v0.1.0-508e5b9e` (redeployed
-2026-12-08 from the deployed-environment rewrite with Run Settings interpolation; the SQLite
-database and runs are preserved across UAT releases). `deploy/deploy.testserver.env` sets
-`UAT_STUDIO_TRACKS=ayoub,salem,moatasem`, so a future deploy recreates the per-tester runs
-idempotently (the full run is also retained).
+Deployment env for the v2 UAT: `UAT_STUDIO_ENABLED=true`, `UAT_STUDIO_DOMAIN`, basic auth user and
+password, `UAT_ALLOWED_HOSTS` (must include the public host when used), optional
+`UAT_PUBLIC_ORIGIN`, optional `UAT_LAB_MERCHANT_ID`, the four identity emails
+(`UAT_DATA_LAB_EMAIL`, `UAT_OPERATOR_EMAIL`, `UAT_VERIFIER_EMAIL`, `UAT_CASE_B_OWNER_EMAIL`) and the
+four password secret refs `UAT_DATA_LAB_PASSWORD`, `UAT_OPERATOR_PASSWORD`,
+`UAT_VERIFIER_PASSWORD`, `UAT_CASE_B_OWNER_PASSWORD`. Each password resolves per key from its
+explicit ref, else `DEV_PASSWORD` in non-production; a present explicit ref that cannot be resolved
+is an error naming only the key/ref, and if neither source exists `pgctl` prints `[INPUT_REQUIRED]`
+and stops. **A non-empty `UAT_STUDIO_TRACKS` is rejected by v2 validation** — remove
+`UAT_STUDIO_TRACKS` from the operator deploy env; there is no `/api/runs` or track API any more and
+the old per-tester runs are not recreated. `pgctl up` always runs Stage 13d `core-rs admin seed-uat`
+(stdin-only password env, own `"seed-uat"` marker; seeds four fixture accounts: `uat.operator@pg.dev`,
+`uat.datalab@pg.dev`, `uat.verifier@pg.dev`, `uat.caseb.owner@uat.local`), then Stage 13e uploads
+the four root-owned `0400` credential files under `/etc/pg/credentials/pg-uat-studio/`, installs
+`pg-uat-studio.service` with inline non-secret env (no `config.env`/`EnvironmentFile`), rebuilds the
+bundle and restarts `pg-uat-studio` plus `pg-mail-sink`. The current UAT release identifier is the
+one recorded in the latest deployment entry of `project-design/TRACKER.md`; the SQLite state file is
+preserved across UAT releases.
+
+The pre-checkout public origin (`CHECKOUT_FRONT_BASE_URL`) used by checkout return redirects is
+derived by the shared rule: optional explicit `CHECKOUT_PUBLIC_BASE_URL` override → `checkout.public_host`
+when TLS or staging/production → planned checkout listener (local development plain HTTP renders
+`http://127.0.0.1:8083`; never `checkout.pg.lan`/`:5103`).
 
 ## Health and smoke
 
@@ -192,9 +219,9 @@ curl -sS --cacert "$PKI/internal-ca.crt" --cert "$PKI/object-storage-client.crt"
 curl -sS --cacert "$PKI/internal-ca.crt" --cert "$PKI/backup-client.crt" \
   --key "$PKI/backup-client.key" https://102.203.203.96:4090/health
 
-# UAT probe (server-local)
-curl -fsS -X POST http://127.0.0.1:5299/api/runs/run-test-server-20261208/probe \
-  -H 'content-type: application/json' -d '{}'
+# UAT health (server-local loopback; expect version 2.0.0, schemaVersion 2,
+# dbPath /var/lib/pg-uat/uat-studio.sqlite and summary 42/18/18/3/40)
+curl -fsS http://127.0.0.1:5299/api/health
 ```
 
 Last verified: full backup `a7047f30-4307-48b7-857d-65440a060e54` PASSED (50,570,716 bytes;
@@ -237,3 +264,4 @@ the status to `ACTIVE` in the access form, then approve the resulting request as
 
 - 2026-12-17 — runbook updated for mandatory Fake Rails/Sandbox, provider classification/testing-server policy, schema 53/82 migrations, the dedicated Fake Rails PostgreSQL store (`FAKE_RAILS_STORE=postgres`, `FAKE_RAILS_DB_*`, provider auth), attestation fingerprint/rotation fields, object-vault plane isolation (`pgos2`, `/root/{live,sandbox}`, per-plane backup manifests/escrows and KEKs) and the wired Sandbox provider seed stage (`pgctl up` and local launchers run `seed sandbox-providers` on the Sandbox database after Fake Rails is ready).
 - 2026-12-20 — testing-server Live emulator bootstrap (`core-rs seed testing-live-providers`, alias `testing-live-emulators`), explicit `SEED_TESTING_LIVE_EMULATORS=true`/`--with-testing-live-emulator` opt-in with production/testing-server validation, Stage 13a/13b/13c ordering, plane-scoped Fake Rails handshake/bulk seed, verified-attestation synthetic seeder with emulated baseline pre-flight and HTTP/internal-CA HTTPS sync; `pgctl verify` requires 20 Live emulated families/routes/LIVE credentials when enabled and zero otherwise.
+- 2026-12-23 — UAT section updated for UAT Studio 2.0.0 The Part Wall (42 screens, 40 read-only verifiers, 3 Data Lab actions `prepare-case-a`/`reset-case-a`/`find-case-b`, loopback session/CSRF server, SQLite v2 `/var/lib/pg-uat/uat-studio.sqlite`, Stage 13d `seed-uat` + Stage 13e root-owned `0400` LoadCredential files/inline env, `UAT_STUDIO_TRACKS` rejected, no `/api/runs` probe) and the shared `CHECKOUT_FRONT_BASE_URL` derivation (`CHECKOUT_PUBLIC_BASE_URL` optional override, local `http://127.0.0.1:8083`).

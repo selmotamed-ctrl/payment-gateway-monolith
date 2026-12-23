@@ -14,8 +14,6 @@ code:
   - backend-rs/crates/pg-deploy-config/src
 design_sources:
   - design/05-testing/multi_machine_topology_and_stress_test_plan.md
-  - design/14-rust-port/07_deploy_engine_v2.md
-  - design/14-rust-port/08_verification_benchmarks_and_cutover.md
 tests:
   - backend-rs/bins/pgctl/tests
   - backend-rs/crates/pg-deploy-plan/tests

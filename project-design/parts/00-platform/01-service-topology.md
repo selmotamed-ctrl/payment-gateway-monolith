@@ -40,7 +40,6 @@ design_sources:
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#62-edge-to-core-mtls-upstream-load-balancer--health-failover-admin-back-merchant-back-checkout-back
   - design/13-sandbox/parallel_sandbox_and_fake_rails_emulation_engine_plan.md
   - design/13-sandbox/fake_rails_engine_and_sandbox_execution_plane_redesign_plan.md
-  - design/14-rust-port/03_target_architecture.md
 tests:
   - backend-rs/bins/core-rs/tests/**
   - backend-rs/crates/pg-http/src/policy.rs
@@ -357,6 +356,7 @@ core-rs / backup daemon -> mTLS object-storage-daemon :4095 -> pgos1 vault
 - No public core health endpoint by design; operators need LAN mTLS access or a monitoring sidecar.
 - No cross-node invalidation for the in-process commit-LSN map.
 - No `pgbouncer` runtime adapter; the pooler is deployment configuration.
+- UAT Studio is not a payment service: it is a non-production loopback Bun server (42 screens, 40 read-only verifiers, 3-action Data Lab) deployed only behind basic auth on the UAT vhost, and it never owns a payment database.
 - No recorded multi-host production run, two-host WAL/object restore or secondary-vault failover.
 - External official-provider sandbox and attested testing-server Live certification is `BLOCKED_EXTERNAL`; a live multi-host deploy of the Fake Rails PostgreSQL store + 20-family Sandbox seed and an automated live-stack Fake Rails portal journey are unrecorded (the tester portal has 26 unit tests, 28 mocked Playwright pass and a local live-backend smoke). Residual: one emulator process serves both plane namespaces; pre-schema-52 vaults need manual rebuild/copy and a live two-host vault drill is unrecorded (deploy issues distinct per-plane client leaves and fail-closed KEK keyrings).
 
@@ -373,7 +373,7 @@ core-rs / backup daemon -> mTLS object-storage-daemon :4095 -> pgos1 vault
 - `backend-rs/bins/admin-edge/src/http_tests.rs` covers the LAN guard, the pool, the sandbox proxy and the route surface.
 - `backend-rs/bins/merchant-edge/tests/**` covers forwarding, mTLS handshake, sandbox routing and inventory.
 - `backend-rs/bins/checkout-edge/tests/**` covers zero-trust, raw inbound, SSE, sandbox forwarding and the route matrix.
-- `backend-rs/bins/core-rs/tests/inventory_parity.rs` and `routes check` cover the mounted route table.
+- `backend-rs/bins/core-rs/tests/route_contract.rs` and `routes check` cover the mounted route table and its committed policy document.
 - `backend-rs/bins/pgctl/src/**` tests and `backend-rs/crates/pg-deploy-plan/tests/**` cover host planning, service units and storage plans.
 
 These are unit/integration tests plus the recorded single-host live deployment. No live multi-host deployment was run for this documentation change.
@@ -386,7 +386,7 @@ These are unit/integration tests plus the recorded single-host live deployment. 
 - `design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md` §1 architecture vision and interface catalogue.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` §1 topology model, §6 ordered pipeline.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` §1.1 topology diagram, §6.2 edge load balancing.
-- `design/13-sandbox/parallel_sandbox_and_fake_rails_emulation_engine_plan.md` and `design/14-rust-port/03_target_architecture.md`.
+- `design/13-sandbox/parallel_sandbox_and_fake_rails_emulation_engine_plan.md` (historical sandbox plan; provider-source assumptions superseded by the 2026-12-17 redesign plan). The historical Rust port architecture plan was removed in the 2026-12-23 R8 cleanup.
 
 ### Code paths
 

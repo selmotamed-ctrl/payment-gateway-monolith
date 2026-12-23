@@ -12,8 +12,6 @@ code:
   - backend-rs/bins/pgctl/src/ssh
   - backend-rs/bins/pgctl/src/lab
 design_sources:
-  - design/14-rust-port/07_deploy_engine_v2.md
-  - design/14-rust-port/08_verification_benchmarks_and_cutover.md
   - design/15-system-finalization/00_full_system_finalization_plan.md
 tests:
   - backend-rs/bins/pgctl/src
@@ -145,8 +143,7 @@ The harness is verified by `pgctl` unit tests with a scripted transport. These c
 
 ### Design sections
 
-- `design/14-rust-port/07_deploy_engine_v2.md` (deploy engine v2 and stress requirements).
-- `design/14-rust-port/08_verification_benchmarks_and_cutover.md` (BL-9 deploy outage).
+- Historical Rust port deploy-engine/stress design documents were removed in the 2026-12-23 R8 cleanup; the current deploy engine is documented in `parts/07-deploy/**`.
 - `design/15-system-finalization/00_full_system_finalization_plan.md`.
 
 ### Code paths

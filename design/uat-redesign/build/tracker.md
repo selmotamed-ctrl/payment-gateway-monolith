@@ -108,7 +108,7 @@ product local test stack from `deploy/deploy.local.env`).
 | 12 | WP-12 Arabic chrome + locale/RTL | done (2026-12-23) | WP-09..11 | build/typecheck/tests 80 pass / 0 fail / 12895 expect(); UAT-only deploy exit 0 in 139 s, release `v0.1.0-f3dc320a`, fleet verify 2/2, health summary 42/18/18/3/40; gate-09 PASS 20/20 + wrapper (Arabic RTL, locale persistence, mobile, checkout status); gate-08 PASS 12/12; live Chromium smoke locale/RTL at 1440 and 390 with screenshots `/tmp/opencode/uat-ar-*.png` |
 | 13 | WP-13 R8 cleanup UAT | done (2026-12-23; old catalog/server/test/view/legacy UAT files deleted; `l5-no-parity.test.ts` 3 pass; build/typecheck + `bun test` 76 pass/0 fail across 6 files; guide-academy L5 test 6 pass; gate-07 PASS 67/67; gate-08 PASS 12/12; gate-09 PASS 20/20; UAT-only deploy exit 0 in 143 s, release `v0.1.0-9468d202`, 2/2 fleet verify; live `/` + `/data-lab` clean with no old strings; gate-06 waits WP-14/15) | WP-09..12 | `l5-no-parity.test.ts`; old files absent; gate-07 passes |
 | 14 | WP-14 R8 cleanup backend + Rust replacements | done (2026-12-23; deleted `PARITY.md`/`DEVIATIONS.md`/`IMPLEMENTATION_TRACKER.md`/`tests/parity*`/`pg-upstream/src/shadow.rs`/`pgctl` cutover CLI+modules/`scripts/dev-cutover-to-rust.sh`/`docs/runbooks/dev-cutover-to-rust.md`; renamed six contract tests and planner fixture to Rust-owned names; added DB-backed admin/merchant `SERVER_PDF` 501 handler tests, strict live-PG outbox read-model test + exact marker, `route_contract` and `planner_expected_plan`; scrubbed `tools/live` parity ledger/coverage fields and `LIVE_*`/`pg_smoke` names, active backend READMEs/comments/Cargo/deny refs; workspace fmt/clippy clean; gate-12 PASS 44/44; gate-06 expected red 12 failed/69 passed pending WP-15 docs/blueprints/source-map) | WP-05..08, WP-17 committed | gate-12 passes (scratch test-env; exact structured outbox marker + source scans); workspace fmt/clippy/replacements; gate-06 waits WP-15 |
-| 15 | WP-15 Docs/project-design/TRACKER/blueprints/Guide+Companion | not started | WP-01..14, WP-17 | delete design/14-rust-port, update design-source-map + parts, regenerate generators/blueprints, check.ts, content/root tests; gate-06 passes |
+| 15 | WP-15 Docs/project-design/TRACKER/blueprints/Guide+Companion | done (2026-12-23) | WP-01..14, WP-17 | deleted `design/14-rust-port/**`, updated `design/README.md` + hand-maintained `design-source-map.md` (mapped all 142 `design/uat-redesign/**/*.md`), rewrote `06-story-uat-studio.md` for The Part Wall L5 (42 routes, 18 wall actions, 18 areas, 3 Data Lab actions, 40 verifiers), updated testing/core/edge/deploy/platform/future parts + docs/READMEs + dated `project-design/TRACKER.md` rows, regenerated all generated artifacts and 11 blueprints; `build.ts --check`/`check.ts` pass, admin guide/academy + companion + root Vitest + UAT checks pass, **gate-06 PASS 81/81**, gate-08 PASS 12/12 |
 | 16 | WP-16 Tests, Playwright config, local deploy, all live gates | not started | WP-01..15, WP-17 | gates 01–09, 11–12 pass; gate-10 remains Phase 5 (SQLite cross-check + procedural attestation documented) |
 
 ## 3. Historical gate run against today’s tree (2026-12-23, after attack-report-2 gate revisions — superseded by the latest rerun counts in §4; use §4 for current gate state)
@@ -693,7 +693,7 @@ expected unmodified-tree failures; attack-report-5 findings are mapped in
 | WP-12 | done | 2026-12-23 | one focused WP-12 commit (files: `uat-studio/web/src/i18n.ts`, `uat-studio/web/src/{dom,main}.ts`, `uat-studio/web/src/views/{shell,home,caseA,caseB,area,dataLab,reset,states,help,notes}.ts`, `uat-studio/web/src/styles.css`, `uat-studio/test/{l5-i18n,l5-catalog}.test.ts`, `design/uat-redesign/build/tracker.md`; `uat-studio/catalog/l5/chrome.ts` verified exact against the screens/00 table, unchanged) | `cd /home/salem/payment-gateway-monolith/uat-studio && bun run build && bun run typecheck && bun test`; `bash design/uat-redesign/build/gates/gate-08-content-conformance.sh`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose`; `bash design/uat-redesign/build/gates/gate-09-browser.sh`; live Chromium locale/RTL smoke (`/tmp/opencode/wp12-smoke.ts`) | build exit 0 (`Built 1 bundle artifact(s) + index.html + app.css`); typecheck exit 0; bun test **80 pass / 0 fail / 12895 expect() calls across 6 files**; deploy exit 0 in 139 s, release `v0.1.0-f3dc320a`, 16/16 stages, state backup + Google Drive round-trip PASSED (8 checks), pre-deploy full backup + scratch restore drill PASSED, `seed-uat` 4 accounts active, fleet verify 2/2, watch 11 samples/0 errors/0 requests, health `dbPath=/var/lib/pg-uat/uat-studio.sqlite` summary `42/18/18/3/40`; **gate-08 GATE PASSED (12 checks)**; **gate-09 GATE PASSED (1 checks)** / `BROWSER CHECK PASSED` 20/20 incl. Arabic RTL + reset + mobile 390 + checkout status; live smoke EN→AR `lang=ar dir=rtl`, `main` dir=ltr, topbar RTL, back-to-top mirrored right 16px→left 16px, Arabic labels/folds on home/help/notes/states/case-a/data-lab, reload persists Arabic, progress 1→2 visits, Arabic reset success + `0 من 42 شاشة تمت زيارتها`, switch back EN ltr; mobile 390 Arabic 7 routes no overflow; 15 screenshots `/tmp/opencode/uat-ar-*.png`; 0 console/page errors | §4.13 below; `/tmp/opencode/wp-12-build-typecheck-test.log`; `/tmp/opencode/wp-12-gate-08-final.log`; `/tmp/opencode/wp-12-deploy.log`; `/tmp/opencode/wp-12-gate-09.log`; `/tmp/opencode/wp-12-live-smoke.log`; `/tmp/opencode/uat-ar-*.png` |
 | WP-13 | not started | — | — | — | — | — |
 | WP-14 | done | 2026-12-23 | one focused WP-14 commit (backend cleanup + Rust replacements; includes `design/uat-redesign/build/tracker.md`; deleted parity/cutover artifacts, renamed contract tests/planner fixture, added 4 replacement test files, `tools/live` LIVE_*/pg_smoke cleanup, active backend README/comment/DEV/design ref sweep) | `bash design/uat-redesign/build/gates/test-env.sh setup`; `source /tmp/opencode/uat-test-env/env.sh`; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `REQUIRE_DB_TESTS=1 cargo test -p core-rs --lib admin_server_pdf_render_mode_returns_501_server_pdf_not_configured`; `REQUIRE_DB_TESTS=1 cargo test -p core-rs --lib merchant_server_pdf_render_mode_returns_501_server_pdf_not_configured`; `REQUIRE_DB_TESTS=1 cargo test -p pg-workers --test outbox_read_model_pg -- --nocapture`; `cargo test -p core-rs --test route_contract`; `cargo test -p pg-deploy-plan --test planner_expected_plan`; `cargo test -p pg-guard --test resolver_contract`; `cargo test -p pg-report-engine --test spec_hash_contract`; `cargo test -p pg-spec-importer --test schema_issue_contract --test transcript_golden`; `bash design/uat-redesign/build/gates/gate-12-r8-replacements.sh`; `bash design/uat-redesign/build/gates/gate-06-r8-parity.sh` | fmt exit 0; clippy exit 0; admin/merchant SERVER_PDF 501 1 passed each (0 failed/ignored, 1405 filtered); outbox read-model 1 passed and printed exact marker `OUTBOX_READ_MODEL_PG_OK inserted_merchant=1 inserted_route=1 updated_merchant=1 updated_route=1 rollback_absent=2`; route_contract 2 passed, planner_expected_plan 3 passed, resolver_contract 1 passed, spec_hash_contract 6 passed, schema_issue_contract 2 passed, transcript_golden 5 passed; **gate-12 GATE PASSED (44 checks)** exit 0; **gate-06 GATE FAILED (12 failed, 69 passed)** exit 1 — expected red only for WP-15 items (`design/14-rust-port`, 6 generated blueprints/parts/source-map/project-design checks, `docs/developer/rust-release.md` + `docs/reports/round3/remediation-and-verification-2026-12-18.md`); all R8 path/content/positive-boundary/MANIFEST checks PASS; `bun test backend-rs/tools/live/evidence.test.ts` 2 pass | §4.15 below; `/tmp/opencode/wp14-gate-12.log`; `/tmp/opencode/wp14-gate-06.log`; `/tmp/opencode/wp14-replacement-tests.log`; `/tmp/opencode/wp14-clippy.log`; `/tmp/opencode/wp14-workspace-tests.log` |
-| WP-15 | not started | — | — | — | — | — |
+| WP-15 | done | 2026-12-23 | one focused WP-15 commit (deleted `design/14-rust-port/**`; edited `design/README.md`, `project-design/appendices/design-source-map.md`, `project-design/parts/**`, `project-design/TRACKER.md`, `README.md`, `DEPLOYMENT_GUIDE.md`, `docs/{developer/rust-release,runbooks/testserver-deployment,reports/round3/remediation-and-verification-2026-12-18}.md`; regenerated all generated project-design files + 11 blueprints; Guide/Academy/Companion snapshots verified current; tracker updated) | `bun scripts/project-design/build.ts`; `bun scripts/project-design/build.ts --check`; `bun scripts/project-design/check.ts`; `cd admin-front && bun run content:guide && bun run content:academy && bun run type-check && bun run test:unit && bun run build`; `cd companion-app && bun run content:sync && bun run content:check && bun run typecheck && bun test && bun run build`; `cd tests && bun run test:unit`; `cd uat-studio && bun run build && bun run typecheck && bun test`; `bash design/uat-redesign/build/gates/gate-06-r8-parity.sh`; `bash design/uat-redesign/build/gates/gate-08-content-conformance.sh`; `git diff --check` | `build.ts` exit 0 and wrote generated artifacts/blueprints; `--check` exit 0 `project-design: generated files are up to date`; `check.ts` exit 0 `project-design check passed`; admin-front guide 15 books/148 articles/173 terms/148 overlays + academy 8 tracks/12 modules/58 lessons/116 checks/242 questions/18 labs/104 tasks, `vue-tsc --build` pass, 3 bun content tests/255 expect + 15 Vitest files/71 pass, build ✓ 3.76 s; companion content current (bundle sha256 `37514b3a33c8a36b…`), typecheck pass, 72 pass/0 fail/1751 expect/8 files, build ✓ 926 ms; root Vitest 62 files/683 pass; uat-studio build/typecheck + 76 pass/0 fail/5,784 expect/6 files; **gate-06 GATE PASSED (81 checks)** exit 0; **gate-08 GATE PASSED (12 checks)** exit 0; `git diff --check` exit 0 | §4.16 below; `/tmp/opencode/wp15-gate-06.log`; `/tmp/opencode/wp15-gate-08.log`; `project-design/TRACKER.md` dated 2026-12-23 rows |
 | WP-16 | not started | — | — | — | — | — |
 
 ### 4.1 WP-01 verification — 2026-12-23 (UAT server core)
@@ -3095,6 +3095,145 @@ workspace parallelism). The 4 isolation-related core failures each pass individu
 postgres -- --test-threads=1` passes 13/13, and the remaining core failure
 (`merchant_export_counts_once_across_pages`) is the pre-existing scratch-DB requirement for
 `pg_stat_statements` to be preloaded (gate-12 does not run it). WP-14's exact required gates pass.
+
+### 4.16 WP-15 verification — 2026-12-23 (documentation, project-design, TRACKER, 11 blueprints, Guide/Companion snapshots and R8 boundary)
+
+Implemented WP-15 exactly: deleted `design/14-rust-port/**` (11 tracked files), removed the
+`14-rust-port` row from `design/README.md` and added the `uat-redesign/` lineage row, rewrote
+`project-design/parts/08-testing/06-story-uat-studio.md` for **The Part Wall L5** (42 routes/screens,
+18 wall actions, 18 areas, 3 Data Lab actions `prepare-case-a`/`reset-case-a`/`find-case-b`, 40
+read-only verifiers, loopback session/CSRF server, SQLite v2 tables, Arabic/RTL chrome scope,
+build/test commands, no parity) and updated the testing/core/edge/platform/deploy/future parts for
+the product fixes (WP-05..WP-08 + WP-17), UAT deploy credentials/stages and R8 replacements. The
+hand-maintained `project-design/appendices/design-source-map.md` now maps every
+`design/uat-redesign/**/*.md` file (142 rows; build plan/screens/data/WPs mapped to
+`parts/08-testing/06-story-uat-studio.md`, explorations/truth notes marked HISTORICAL/REFERENCE)
+and no longer maps `design/14-rust-port/**`. No `plan.md`, `screens/**`, `data/**`,
+`coverage-matrix.md`, `gates/**`, frozen golden-vector file or historical `project-design/TRACKER.md`
+row was edited. All 11 generated `blueprint.md` files were regenerated/verified current by
+`bun scripts/project-design/build.ts` (no hand edits). Active docs updated:
+`README.md`, `DEPLOYMENT_GUIDE.md`, `docs/runbooks/testserver-deployment.md`,
+`docs/developer/rust-release.md`, `docs/reports/round3/remediation-and-verification-2026-12-18.md`.
+Guide/Academy source files under `design/07-guides-and-academy/` contained no old UAT acts/Data Lab
+or migration-parity/cutover references to rewrite (grep `-i` for UAT Studio: 0 hits); their
+generated snapshots and the Companion bundle were regenerated and verified current. `uat-studio/README.md`
+and `package.json` v2.0.0 already had no stale counts (verified).
+
+**R8 boundary sweep:** `grep -RInE 'PARITY\.md|DEVIATIONS\.md|IMPLEMENTATION_TRACKER\.md|dev-cutover-to-rust|inventory_parity|planner_parity|resolver_parity|spec_hash_parity|schema_parity|transcript_parity|pg-upstream::shadow|commands_cutover|pgctl cutover|design/14-rust-port' docs project-design/parts --exclude-dir=node_modules` → no matches (exit 1); the same sweep on `backend-rs` (excluding target/reports/golden-vectors) → no matches in source (exit 1); blueprint scan → all 11 clean. Cleared stale untracked build metadata under `backend-rs/target` that still referenced the pre-WP-14 deleted `cutover`/parity source paths (gate-06's grep invocation scans `target`), without changing any source/test file.
+
+Real commands and output (from `/home/salem/payment-gateway-monolith`, 2026-12-23):
+
+```text
+$ bun scripts/project-design/build.ts
+wrote project-design/PROJECT_DESIGN.md
+wrote project-design/STATUS.md
+wrote project-design/INDEX.md
+wrote project-design/appendices/test-inventory.md
+wrote project-design/appendices/code-surface-map.md
+wrote backend-rs/bins/core-rs/blueprint.md
+wrote backend-rs/bins/admin-edge/blueprint.md
+wrote backend-rs/bins/merchant-edge/blueprint.md
+wrote backend-rs/bins/checkout-edge/blueprint.md
+wrote backend-rs/bins/fake-rails-rs/blueprint.md
+wrote fake-rails-front/blueprint.md
+wrote backend-rs/bins/pgctl/blueprint.md
+wrote backend-rs/bins/backup-daemon-rs/blueprint.md
+exit 0  (all 11 blueprints current; admin/merchant/checkout blueprints unchanged and clean)
+
+$ bun scripts/project-design/build.ts --check
+project-design: generated files are up to date
+exit 0
+
+$ bun scripts/project-design/check.ts
+project-design: generated files are up to date
+project-design check passed
+exit 0
+
+$ cd admin-front && bun run content:guide && bun run content:academy && bun run type-check && bun run test:unit && bun run build
+Guide content extracted from design/07-guides-and-academy/guide_system_design_and_content.md
+version 1.0.0
+15 books, 148 articles, 173 terms
+27 cards, 36 situations, 75 quick answers
+148/148 Arabic article overlays (others fall back to English)
+output: admin-front/src/content/guide/generated
+extract-academy-content: 8 tracks, 12 modules, 58 lessons, 116 checks, 242 exam-pool questions (49 critical), 18 labs / 104 tasks, 8 exams, 13 drills, 7 pages
+$ vue-tsc --build
+ 3 pass
+ 0 fail
+ 255 expect() calls
+Ran 3 tests across 1 file.
+ Test Files  15 passed (15)
+      Tests  71 passed (71)
+✓ built in 3.76s
+exit 0
+
+$ cd companion-app && bun run content:sync && bun run content:check && bun run typecheck && bun test && bun run build
+content bundle 2441.2 KiB, sha256 37514b3a33c8a36b…
+content:check: canonical content snapshot is current and valid
+bun test: 72 pass / 0 fail / 1751 expect() calls / Ran 72 tests across 8 files.
+✓ built in 926ms
+exit 0
+
+$ cd tests && bun run test:unit
+ Test Files  62 passed (62)
+      Tests  683 passed (683)
+exit 0
+
+$ cd uat-studio && bun run build && bun run typecheck && bun test
+[uat-studio/web] Built 1 bundle artifact(s) + index.html + app.css -> /home/salem/payment-gateway-monolith/uat-studio/dist
+ 76 pass
+ 0 fail
+ 5784 expect() calls
+Ran 76 tests across 6 files.
+exit 0
+
+$ bash design/uat-redesign/build/gates/gate-06-r8-parity.sh
+PASS: backend source/blueprints have no removed parity/cutover artifacts
+PASS: backend live-runner tools have no parity-ledger vocabulary
+PASS: generated blueprint clean: backend-rs/bins/core-rs/blueprint.md
+PASS: generated blueprint clean: backend-rs/bins/admin-edge/blueprint.md
+PASS: generated blueprint clean: backend-rs/bins/merchant-edge/blueprint.md
+PASS: generated blueprint clean: backend-rs/bins/checkout-edge/blueprint.md
+PASS: generated blueprint clean: backend-rs/bins/fake-rails-rs/blueprint.md
+PASS: generated blueprint clean: backend-rs/bins/pgctl/blueprint.md
+PASS: generated blueprint clean: backend-rs/bins/backup-daemon-rs/blueprint.md
+PASS: generated blueprint clean: admin-front/blueprint.md
+PASS: generated blueprint clean: merchant-front/blueprint.md
+PASS: generated blueprint clean: checkout-front/blueprint.md
+PASS: generated blueprint clean: fake-rails-front/blueprint.md
+PASS: docs have no removed parity/cutover artifacts
+PASS: project-design parts have no removed parity/cutover artifacts
+PASS: route policy provenance tsOrigin retained
+PASS: ImplKind compatibility enum retained
+PASS: ledger shard parity status retained
+PASS: backup manifest parity check retained
+PASS: pg-upstream shadow module removed from lib.rs
+PASS: pgctl Cutover CLI variant removed
+PASS: frozen golden-vector MANIFEST.sha256 intact (55 files)
+PASS: project-design build --check (all generated artifacts and 11 blueprints current)
+PASS: project-design check.ts passes
+GATE PASSED (81 checks)
+exit 0
+
+$ bash design/uat-redesign/build/gates/gate-08-content-conformance.sh
+PASS: file exists: design/uat-redesign/build/plan.md
+PASS: coverage matrix has all 64 rows (C-01..C-64), no blank cells, valid gate references, no ?/ghost claims
+PASS: authored plan/screens/data/work-packages contain no placeholder wording
+PASS: terms doc short meanings all 5-12 words
+CONTENT CHECK PASSED
+PASS: catalog content conformance checks pass
+GATE PASSED (12 checks)
+exit 0
+
+$ git diff --check
+exit 0
+```
+
+Evidence: `/tmp/opencode/wp15-gate-06.log`; `/tmp/opencode/wp15-gate-08.log`; generated artifacts
+and blueprints in the working tree; `project-design/TRACKER.md` dated 2026-12-23 section-2 row and
+section-6 verification row. No commit includes `deploy/deploy.local.env`, secrets or SQLite runtime
+state.
+
 
 ## 5. Owner checkpoint after WP-09
 

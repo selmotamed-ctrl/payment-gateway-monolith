@@ -2,7 +2,7 @@
 
 D6-T04 adds a tag-only GitHub Actions pipeline that turns a tagged commit into a signed `pgctl`
 release bundle. It is the CI counterpart of the local `pgctl release build|sign|verify` commands
-(D1-T01) described in `backend-rs/README.md` and `design/14-rust-port/07_deploy_engine_v2.md` §10.
+(D1-T01) described in `backend-rs/README.md` and `project-design/parts/07-deploy/04-pipeline.md`.
 
 The workflow is `.github/workflows/release.yml`. It does **not** run on pull requests: the normal
 PR/push gates remain in `.github/workflows/ci.yml`. The release gates run once per tag on the
@@ -24,7 +24,7 @@ exists; delete the release (`gh release delete <tag> --yes`) before re-running.
 | Job | What it does |
 | :--- | :--- |
 | `prepare` | Checks out the tag, validates `^v[0-9A-Za-z]([0-9A-Za-z._-]*[0-9A-Za-z])?$` (starts with `v`, ends with a letter or digit, only `[A-Za-z0-9._-]`), and derives `version` (tag without `v`), `commit` (`git rev-parse --short=12`), `epoch` (tagged commit time, used as `SOURCE_DATE_EPOCH`), `release_id` (`<version>-<commit>`), `prerelease` and `publish`. |
-| `gates` | Re-runs the deterministic gates on the tagged commit: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, pinned `cargo deny check`, `cargo nextest run --workspace --no-fail-fast` and `cargo test --workspace --doc` against PostgreSQL 18 + Redis, then the codegen / route-inventory / golden / seed-snapshot / report-transcript / parity `--check` gates. |
+| `gates` | Re-runs the deterministic gates on the tagged commit: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, pinned `cargo deny check`, `cargo nextest run --workspace --no-fail-fast` and `cargo test --workspace --doc` against PostgreSQL 18 + Redis, then the codegen / route-inventory / golden / seed-snapshot / report-transcript `--check` gates (no migration-comparison gates remain after the R8 cleanup). |
 | `build` | `cargo build --release --workspace --locked`, then `pgctl release build` (deterministic `.tar.zst` + `manifest.json` + embedded `sbom.json` + `<archive>.sha256`), the dependency-inventory SBOM, `SHA256SUMS`, and minisign signatures for the archive and `SHA256SUMS`. The workflow fails closed in `prepare` when `MINISIGN_SECRET_KEY` is absent. |
 | `verify` | Downloads the built bundle, materializes the public key, builds a **trusted** `pgctl` from the tagged commit, and runs `scripts/release/verify.sh` (checksums, archive contents, manifest equality, archive signature, `SHA256SUMS` signature). Uploads the verified bundle. |
 | `publish` | Downloads the verified bundle and creates the GitHub release with `gh release create`, unless the manual dispatch set `publish: false`. |
@@ -67,7 +67,7 @@ Given tag `v2026.11.30` on commit `abc1234def56` (`release_id = 2026.11.30-abc12
 | `SHA256SUMS.minisig` | minisign signature of `SHA256SUMS`. |
 
 The archive name is exactly `pg-release-${version}-${commit}.tar.zst`, matching
-`design/14-rust-port/07_deploy_engine_v2.md` §10. The archive's embedded `sbom.json` is the
+`project-design/parts/07-deploy/04-pipeline.md`. The archive's embedded `sbom.json` is the
 SPDX-lite binary list; the external inventory is the dependency-graph SBOM.
 
 ### Why not CycloneDX?
@@ -187,4 +187,4 @@ stops before any binary is built or uploaded.
   when `pgctl release build` receives a `pgctl.toml`. The workflow does not ship deployment config;
   it is rendered per environment by the deploy engine.
 - The two live-lab tests remain opt-in and are skipped by `cargo nextest` unless their credentials
-  are present; see `backend-rs/IMPLEMENTATION_TRACKER.md`.
+  are present; see the backup-daemon and testing parts (`project-design/parts/07-deploy/06-backup-daemon.md`, `project-design/parts/08-testing/01-suite-catalog.md`).

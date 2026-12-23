@@ -37,7 +37,7 @@ design_sources:
   - design/10-fixes/_0001_operator_cases.md
 tests:
   - backend-rs/bins/core-rs/tests/shell.rs
-  - backend-rs/bins/core-rs/tests/inventory_parity.rs
+  - backend-rs/bins/core-rs/tests/route_contract.rs
   - backend-rs/bins/core-rs/tests/evolution_e2e.rs
   - backend-rs/bins/core-rs/tests/seed_sandbox_providers_db.rs
   - backend-rs/crates/pg-db/tests/golden_cursor.rs
@@ -122,6 +122,8 @@ The admin surface is grouped by URL prefix. Counts are route rows, including lis
 
 Admin list endpoints apply `settings:read`, `gateway:read`, etc., as declared per route; `GET /stats/overview` and `POST /search` require a session but no additional authority.
 
+**AML detail and case-ref search (UAT redesign, 2026-12-23).** `GET /internal/admin/aml/cases/:id` reads the pinned hold journal entry with `ref_type::text` (`admin_aml.rs`), so the PostgreSQL enum projects as text. The AML cases list splits a `search` value of the form `AML-<suffix>` (`split_case_ref_search`) and searches the hyphen-stripped case UUID suffix (`push_case_ref_condition`), so `search=AML-00021565` returns the canonical Case B record and `AML-FFFFFFFF` returns none.
+
 Global search runs providers sequentially. The payment-attempt provider splits attempt-column matches from merchant-name matches so each can use its own index. A non-UUID term first reads the newest 20,000 attempts index-only through `payment_attempts_search_recency_cov_idx` (covering the five search columns and merchant id); if that window holds the candidate count the result is final. Otherwise the exact fallback runs: the attempt branch materialises the matching ids through the trigram GIN (`payment_attempts_trgm_search_idx`) in a `MATERIALIZED` CTE — forcing the index the planner otherwise skips in favour of an ordered 521k-row recency walk (697 ms measured; 4.9 ms via GIN) — and the merchant-name branch takes the newest `take` attempts per matching merchant through a covering-index `LATERAL` (a plain join flipped to a generic plan after five executions and walked all 521k rows for a term matching zero merchants; 0.33-0.47 ms after the rewrite). UUID terms go straight to the exact branch. Both branches apply the same Arabic-normalised predicate and the newest-`take` merge is exact.
 
 ### 3.3 Merchant namespace
@@ -164,13 +166,15 @@ Merchant **domain events** (`/internal/merchant/events`), webhook **delivery att
 | `POST …/capture` | CAPTURE phase (`E-F07`) |
 | `POST …/settlement-fetch` | SETTLEMENT_FETCH phase (`E-F07`) |
 | `POST …/client-event` | untrusted hint; triggers inquiry; monetary fields are rejected |
-| `GET|POST /return/:attemptToken` | resolves the attempt by reference, runs the rate-limited inquiry and returns the redirect path |
+| `GET|POST /return/:attemptToken` | resolves the attempt by reference and runs the rate-limited inquiry; plain requests redirect to the configured checkout status page, while `?format=json` returns the core JSON payload directly (see `02-edge-services/03-checkout-back.md`) |
 | `POST /inbound/:gateway/:env/:pathToken` | raw bytes, channel/environment check, dedupe, inbox row, synchronous verification, ack template; a transient failure answers `503 Retry-After` and leaves the row for the inbox worker |
 | `GET /pay/:linkKey/sandbox-accounts`, `GET/PATCH …/sandbox-accounts/:id` | Sandbox payer inspector |
 | `GET …/movements`, `GET …/sandbox-inspector` | Sandbox account ledger and attempt inspector |
 | `POST …/sandbox-simulate` | Sandbox-only payment outcome/QR/webhook simulation |
 
 Checkout has no bearer auth. The attempt token/`reference` is the capability. The route never accepts amount or currency; the edges additionally reject monetary fields before forwarding.
+
+**OTP on the initial form (UAT redesign, 2026-12-23).** Visible-rail fields whose type is `OTP` (case-insensitive) are skipped by the initial pay summary (`checkout/pay.rs`) and are not required on initiate (`checkout/initiate_writes.rs`, unit test `otp_fields_are_not_required_on_initiate`). The payer submits the first form, the gateway returns the OTP client action, and the checkout shows the OTP screen with the payment reference; a retryable OTP step accepts only the OTP input.
 
 ### 3.5 Sandbox control plane
 
@@ -317,7 +321,7 @@ A wrong channel certificate fails at the CN guard (`403 FORBIDDEN_SERVICE_IDENTI
 
 ### Implemented
 
-- 672 mounted routes with policy export/check and inventory parity (schema 54, 83 migrations).
+- 672 mounted routes with policy export/check and route-contract tests (schema 54, 83 migrations).
 - Admin, merchant, sandbox and checkout namespaces with the documented auth model; provider-policy and introspection endpoints; plane-neutral fail-closed session revocation, refresh-family/idle timeout and API-token rejection on session routes.
 - Session + API token v1/v2, merchant/application scoping, MFA re-check, channel-pinned audiences.
 - Keyset-capable list contract with adoption on the F3 route set.
@@ -349,7 +353,7 @@ A wrong channel certificate fails at the CN guard (`403 FORBIDDEN_SERVICE_IDENTI
 
 ## 8. Verification and tests
 
-- `bins/core-rs/tests/inventory_parity.rs` — every core/edge inventory route is mounted and the counts agree.
+- `bins/core-rs/tests/route_contract.rs` — every mounted route matches its `routes-policy.json` entry (method, path, channel and authentication) and policy validation passes.
 - `bins/core-rs/tests/shell.rs` — health, channel identity, auth and error envelope.
 - `bins/core-rs/tests/evolution_e2e.rs` — Evolution config/flags/worker/policy/events routes against PostgreSQL.
 - `crates/pg-db/tests/golden_cursor.rs` — cursor encoding/decoding and keyset predicates.
@@ -388,3 +392,4 @@ Verified 2026-12-02: schema 48; 5,301 tests passed / 3 skipped / 0 failed. 2026-
 - 2026-11-03: Initial canonical core API part written against the TypeScript tree.
 - 2026-12-10: Audited and exported the 10 `/internal/admin/roles/**` and `/internal/admin/authorities/:key/holders` routes (`routes-policy.json` 663 routes), added `roleId` list filtering on `GET /internal/admin/users`, added `hasAuthority` filtering and full archive/delete diff metadata on access roles, and added `ACCESS_ROLE` / RBAC user context to approvals.
 - 2026-12-17 (audit remediation): 672 routes (added `/internal/admin/provider-policy`, `/internal/auth/introspect` and per-plane/sandbox/provider-identity additions), schema 52, provider policy/gateway classification API validation and filters, inbound correlation/credential-binding validation, 20-family Sandbox seed, semantic sandbox sync, fail-closed session/API-token boundaries and Sandbox vault-maintenance 403.
+- 2026-12-23 (UAT redesign / R8): AML `ref_type::text` and case-ref search fix, checkout `?format=json` return and initial-OTP behaviour, WP-17 attempt projection/group-success/link filter, and `route_contract.rs` replacement for the removed migration-comparison route-inventory test.

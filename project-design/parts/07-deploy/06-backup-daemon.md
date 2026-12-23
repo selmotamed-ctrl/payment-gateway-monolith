@@ -23,7 +23,6 @@ design_sources:
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#5-segment-4--backup-management-orchestrator--admin-control-plane-pg-backup-daemon--core-back--admin-front
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#52-core-back--admin-front-backup-management-api-contract
   - design/02-storage-and-performance/backup_engine_reliability_architecture_and_test_plan.md
-  - design/14-rust-port/07_deploy_engine_v2.md
 tests:
   - backend-rs/bins/backup-daemon-rs/tests/**
   - backend-rs/bins/backup-daemon-rs/src/**
@@ -272,7 +271,7 @@ The daemon suite covers the HTTP contract and roles, queue/idempotency, restart 
 
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` sections 5.1-5.2.
 - `design/02-storage-and-performance/backup_engine_reliability_architecture_and_test_plan.md`.
-- `design/14-rust-port/07_deploy_engine_v2.md`.
+- The historical Rust port deploy plan documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 

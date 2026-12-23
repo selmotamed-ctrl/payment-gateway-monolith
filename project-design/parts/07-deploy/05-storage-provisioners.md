@@ -33,8 +33,6 @@ design_sources:
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#4-segment-3--postgresql-18-ddl-partialcoveringgin-indexes--dedicated-auditlog-schemas
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#63-individual-storage-solution-provisioners-in-deployprovisioners
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#6-ordered-14-step-multi-host-deployment-pipeline
-  - design/14-rust-port/04_database_v2.md
-  - design/14-rust-port/07_deploy_engine_v2.md
 tests:
   - backend-rs/crates/pg-deploy-plan/src/storage/**
   - backend-rs/crates/pg-deploy-plan/src/object_storage.rs
@@ -356,7 +354,7 @@ Not covered: a real PostgreSQL install/replica stream, a live Patroni/etcd clust
 
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` sections 4 and 6.3.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 5-6 and 9.
-- `design/14-rust-port/04_database_v2.md`, `07_deploy_engine_v2.md`.
+- The historical Rust port database/deploy plan documents were removed in the 2026-12-23 R8 cleanup; this part is current.
 
 ### Code paths
 

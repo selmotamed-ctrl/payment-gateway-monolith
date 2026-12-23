@@ -135,11 +135,21 @@ UAT_STUDIO_ENABLED=true
 UAT_STUDIO_DOMAIN=uat.test.example.com
 UAT_STUDIO_BASIC_AUTH_USER=uat
 UAT_STUDIO_BASIC_AUTH_PASSWORD=...        # secret; UAT Studio has no login of its own
-UAT_STUDIO_TRACKS=alice,bob
+# UAT fixture accounts: each key resolves from an explicit UAT_*_PASSWORD secret ref when present,
+# otherwise DEV_PASSWORD above in non-production (a present unresolved ref is an error; no fallback).
+# UAT_DATA_LAB_PASSWORD=secret:uat_data_lab_password    # optional explicit refs
+# UAT_OPERATOR_PASSWORD=secret:uat_operator_password
+# UAT_VERIFIER_PASSWORD=secret:uat_verifier_password
+# UAT_CASE_B_OWNER_PASSWORD=secret:uat_case_b_owner_password
+UAT_ALLOWED_HOSTS=127.0.0.1,localhost,[::1],uat.test.example.com
+# UAT_PUBLIC_ORIGIN=https://uat.test.example.com
+# UAT_LAB_MERCHANT_ID=0192f6a0-1111-7111-8111-111111111111  # canonical Case B lab merchant
 LOCAL_MAIL_SINK_ENABLED=true              # OTP/notification inbox at https://<uat-domain>/mail/
+# Optional explicit checkout payer origin (else derived from CHECKOUT_DOMAIN/SSL/env):
+# CHECKOUT_PUBLIC_BASE_URL=https://checkout.test.example.com
 ```
 
-`pgctl up` then seeds the dev maker/checker/merchant plus the extra admins, deploys UAT Studio behind basic auth with its own ACME certificate, and creates one UAT track per name.
+`pgctl up` then seeds the dev maker/checker/merchant plus the extra admins and runs the UAT stages: Stage 13d `core-rs admin seed-uat` always runs (idempotent, own marker, four fixture accounts seeded from the four passwords passed only on stdin), then Stage 13e uploads the four `0400` credential files to `/etc/pg/credentials/pg-uat-studio/` (`uat_data_lab_password`, `uat_operator_password`, `uat_verifier_password`, `uat_case_b_owner_password`), installs `pg-uat-studio.service` with inline non-secret env and uppercase `LoadCredential` ids (`UAT_DATA_LAB_PASSWORD`, `UAT_OPERATOR_PASSWORD`, `UAT_VERIFIER_PASSWORD`, `UAT_CASE_B_OWNER_PASSWORD`), and deploys UAT Studio behind basic auth with its own ACME certificate. There is no `config.env`/`EnvironmentFile` for UAT; `UAT_DB_PATH` defaults to `/var/lib/pg-uat/uat-studio.sqlite`. A non-empty `UAT_STUDIO_TRACKS` is rejected by the v2 server validation (`UAT_STUDIO_TRACKS is not supported by the UAT v2 server; remove it from the env file`); the v2 Part Wall has no runs/tracks API. UAT Studio 2.0.0 serves 42 screens, 40 read-only verifiers and the three Data Lab actions (`prepare-case-a`, `reset-case-a`, `find-case-b`); Arabic switches the chrome/navigation/buttons/status labels to RTL while the tutorial body stays English. If neither an explicit `UAT_*_PASSWORD` nor `DEV_PASSWORD` exists, deploy prints `[INPUT_REQUIRED]` and stops; never invent or bypass a secret.
 
 #### Recipe 2: Multi-Node Production HA (`*_NODES` Topology)
 
@@ -258,6 +268,7 @@ POSTGRES_EXPORTER_DATA_SOURCE=                # secret:pg_app_password or explic
 - **Sudo without prompts**: Export `PGCTL_SUDO_PASSWORD` in your shell or set `DEPLOY_SUDO_PASSWORD` in `.env` (delivered over stdin, never `argv`).
 - **Auto-tuned parameters (leave unset unless tuning manually)**: `PG_RAM_GB`, `PG_IO_METHOD`, `PG_MAX_CONNECTIONS`, `PG_WORK_MEM_MB`, `CORE_WORKERS`, `EDGE_WORKERS`, `CORE_DB_POOL_MAX`, `WORKER_DB_POOL_MAX`.
 - **Encrypted state directory**: Every run compiles `.env` into `.pgctl-state/<DEPLOY_NAME>/` (`pgctl.toml`, `plan.json`, `resource-plan.json`, `checkpoints/`, and `secrets.age` encrypted by `secrets.agekey`).
+- **Checkout payer base URL**: `CHECKOUT_FRONT_BASE_URL` (used by checkout return redirects and the status page) is derived by `checkout_front_base_url` in this order: optional explicit `CHECKOUT_PUBLIC_BASE_URL` override (mapped to `checkout.public_base_url`, trimmed with trailing `/` removed) → `checkout.public_host` when `CHECKOUT_SSL=true` or the environment is `staging`/`production` (standard port omitted, other ports appended) → planned checkout service listener/public port. Local development plain HTTP renders `http://127.0.0.1:8083` (never `checkout.pg.lan`/`:5103`); set `CHECKOUT_PUBLIC_BASE_URL` only when you need an explicit override.
 
 ---
 
@@ -405,3 +416,4 @@ The deploy orchestrator runs `seed sandbox-providers` against the Sandbox `DATAB
   - Core mTLS APIs: `pg-core-back` `4000`, `pg-core-sandbox` `4005`
   - Storage & Daemons (private mTLS/TLS): `postgres` `5432`, `pgbouncer` `6432`, `redis` `6379`, `pg-backup-daemon` `4090`, `pg-object-storage` `4095`, `clamd` `3310`
   - Observability (private): `prometheus` `9090`, `alertmanager` `9093`, `grafana` `3000`
+- 2026-12-23 (UAT redesign): documented the v2 The Part Wall UAT stages (13d `seed-uat` on stdin, 13e four root-owned `0400` credential files + inline env, no tracks), per-key explicit `UAT_*_PASSWORD`/`DEV_PASSWORD` resolution and the shared `CHECKOUT_PUBLIC_BASE_URL`/`CHECKOUT_FRONT_BASE_URL` derivation.

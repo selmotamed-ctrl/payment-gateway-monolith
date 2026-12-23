@@ -42,8 +42,6 @@ design_sources:
   - design/90-archive/delivery-logs/opencode_technical_delivery_design.md#28-delivery-run-4--postgresql-18-storage-engine-backups-and-horizontal-scaling
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#1-flexible-1n-compute--storage-topology-model-same-server-vs-fully-distributed
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#1-executive-summary--architectural-philosophy
-  - design/14-rust-port/porting_to_ntex_rust.md
-  - design/14-rust-port/10_retiring_typescript_backend.md
   - design/15-system-finalization/00_full_system_finalization_plan.md
 tests:
   - backend-rs/bins/core-rs/tests/**
@@ -65,7 +63,7 @@ tests:
 gaps:
   - A production-shaped multi-host deployment, rolling failover and a two-host backup/object-storage restore drill have not been recorded; single-host live runs and single-host restore drills are.
   - The Voucher Provider Management System and its Smart AI half remain design-only in `09-future-and-unimplemented/`.
-  - Server-side PDF generation remains the TypeScript-parity `501 SERVER_PDF_NOT_CONFIGURED` request mode; reports render client-side with Paged.js.
+  - Server-side PDF generation remains the retained `501 SERVER_PDF_NOT_CONFIGURED` request mode; reports render client-side with Paged.js.
   - WAL-G and Barman are retained as explicit backup engines but have never run in a live lab; `pg-native` is the default.
   - The object vault is a single mTLS daemon node serving physically plane-scoped `live/`/`sandbox/` roots with `pgos2` plane AAD, per-plane KEK keyrings and distinct Live/Sandbox client certificates, per-plane backup manifests/escrow and restore drills (migration 81, schema 52; migration 82 schema 53 tolerance); parity/escrow exist but the daemon itself has no intra-cluster replication, pre-schema-52 vaults need the documented rebuild/copy, and a live two-host vault/backup drill is unrecorded.
   - Fake Rails is mandatory infrastructure and runs on its dedicated PostgreSQL 18 store in deploys/launchers (`sql_compat`, `migrations/postgres/0001_init.sql` through `0005_credential_schemes.sql` (schema v5), bounded writer/read pools with row locks and queue bound, 13 real-PG store tests + 1 portal/session PG test; SQLite is dev/test embedded only and refused by production validation) with manifest-generated runtime contract tables (`contracts.rs`/`contracts_data.rs`, 20 manifests, HTTP conformance 12 pass). Sandbox emulated provider seeding runs `seed sandbox-providers` for all 20 families with independent Vault-sealed credentials; a single-host three-guest fresh deploy of the full stage is recorded in Round 4, while a live multi-host fresh deploy remains unrecorded.
@@ -112,7 +110,7 @@ The target scale stated in the historical design is a national switch with tens 
 - `design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md` restored the operational/compliance program: roles, four-eyes matrix, onboarding/KYB, AML, disputes, ledger-derived reporting and the 140-case catalog.
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` is the consolidated multi-service narrative. It is authoritative for intent but stale on counts and some runtime behavior; this part set corrects those.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` and `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` are the storage/backup/scaling and deployment intent.
-- `design/14-rust-port/**` records the port plan, the contracts to reproduce, the target architecture, the retirement plan and the verification programme; `design/15-system-finalization/**` records the final F1-F5 closure.
+- The historical Rust port plan documents were removed in the 2026-12-23 R8 cleanup (the Rust port is implemented and documented in `06-rust-ntex-port.md`); `design/15-system-finalization/**` records the final F1-F5 closure.
 - `design/**` remains historical/reference only. Canonical current behavior is `project-design/parts/**` and the code.
 
 ## 3. As-built architecture
@@ -139,7 +137,7 @@ The repository contains the Rust backend workspace, four Vue portals, the shared
 | `packages/ui/` | Vue 3.6 Vapor | Shared `@pg/ui` tokens, primitives, table family and UI audit | `packages/ui/**` |
 | `tests/` | Playwright + Vitest | Cross-workspace, mocked-API and live-stack journeys | `tests/**` |
 | `companion-app/` | Capacitor + Vue | Offline Guide + Academy companion with a signed APK build | `companion-app/**` |
-| `uat-studio/` | Bun + SPA | Story-driven UAT walkthrough and Data Lab | `uat-studio/**` |
+| `uat-studio/` | Bun + SPA | The Part Wall UAT Studio — 42-screen tutorial wall, 40 read-only verifiers and 3-action Data Lab on loopback SQLite | `uat-studio/**` |
 | `scripts/` | Bun/shell | Local launch, exhaustive suite, benchmarks and design gates | `scripts/**` |
 
 The topology is `core-rs`, the three edge binaries, the three portals and the mandatory Fake Rails service/portal plus the Sandbox core. The Sandbox core is a second `core-rs` process with its own database, not a separate codebase; Fake Rails is mandatory in every deployment environment and is reachable from the Sandbox plane (and from an attested testing-server Live plane through the normal provider configuration).
@@ -160,6 +158,7 @@ Current implementation facts:
   - The shared object vault: `storage_objects`, `pgos1` envelopes, quarantine/AV, retention, legal hold, KEK rotation and backup escrow.
   - The dynamic report engine and Report Studio, including merchant-owned reports and signed asset URLs.
   - Global search (21 providers), route health/circuit breaker, type-aware operator cases, provider identity/policy classification and the mandatory parallel Sandbox plane.
+  - The Part Wall UAT Studio (`parts/08-testing/06-story-uat-studio.md`): loopback Bun server, 42 authored screens, 40 read-only verifiers and a 3-action Data Lab.
   - Provider contracts (`provider-contracts/<provider>/v1/manifest.json`), generated manuals/OpenAPI 3.1/AsyncAPI 3.0 under `docs/providers/**` (20 families) and testing-server Ed25519 attestation.
   - The `pgctl` deploy engine with typed TOML config, provisioning, releases, PKI, firewall, secrets, local/lab/stress tools and `pgctl sandbox sync`; Fake Rails and Sandbox are mandatory and production Fake Rails hardening is validated.
   - Loopback Prometheus metrics, `tracing` logs, `gateway_wire_logs`, a worker health registry, queue health and daily audit-chain anchors.
@@ -261,7 +260,7 @@ cargo run -p core-rs -- schema check-sql-objects --strict
 - Smart AI voucher onboarding: absent (`09-future-and-unimplemented/02-smart-ai-voucher-half.md`).
 - Server-side PDF rendering: `501 SERVER_PDF_NOT_CONFIGURED` by design; Paged.js renders client-side.
 - Hardware HSM/cloud KMS: the `KeyProvider` trait has the adapter seam, but only the local credential provider ships.
-- A multi-host production cutover and the two-host object-storage/restore lab are not recorded.
+- A multi-host production rollout and the two-host object-storage/restore lab are not recorded.
 
 ### Known bugs / risks
 
@@ -273,7 +272,7 @@ cargo run -p core-rs -- schema check-sql-objects --strict
 
 The platform-level evidence is:
 
-- `backend-rs/bins/core-rs/tests/inventory_parity.rs` proves every mounted core route exists in the committed route inventory (with the explicit Evolution allow-list), and `routes check` proves the policy document matches the binary.
+- `backend-rs/bins/core-rs/tests/route_contract.rs` proves every mounted core route matches its `routes-policy.json` entry (method, path, channel and authentication) and `routes check` proves the policy document matches the binary.
 - `backend-rs/bins/core-rs/tests/migrate_pg.rs` and `backend-rs/db/migrations` cover the migrator and schema history; `migrate lint` validates the chain.
 - `backend-rs/crates/pg-mtls/src/test_pki.rs`, `backend-rs/crates/pg-http/src/policy.rs` tests and the edge `env_isolation`/`mtls_handshake` tests cover the channel boundary.
 - `backend-rs/crates/pg-guard/tests/**`, `backend-rs/crates/pg-ledger/tests/live_pg.rs` and `backend-rs/crates/pg-flow-engine/tests/**` cover the money path against PostgreSQL 18.
@@ -292,7 +291,7 @@ The finalization run recorded in `TRACKER.md` executed `cargo nextest run --work
 - `design/90-archive/delivery-logs/opencode_technical_delivery_design.md` §28 as-built PostgreSQL 18 storage/backups/horizontal delivery record.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` §1 flexible topology and §6 ordered deployment pipeline.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` executive summary and topology.
-- `design/14-rust-port/porting_to_ntex_rust.md`, `design/14-rust-port/10_retiring_typescript_backend.md` and `design/15-system-finalization/00_full_system_finalization_plan.md`.
+- `design/15-system-finalization/00_full_system_finalization_plan.md`, `06-rust-ntex-port.md` and `design/uat-redesign/build/plan.md` (the historical Rust port plan documents were removed in the 2026-12-23 R8 cleanup).
 
 ### Code paths
 

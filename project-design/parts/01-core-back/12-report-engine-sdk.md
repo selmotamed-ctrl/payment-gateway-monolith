@@ -191,7 +191,7 @@ The report engine tables were introduced by migrations 26, 27, 33, 34 and 35 and
 
 ## 9. Merchant reporting line
 
-The merchant line is physically separate from the staff registry. It has its own tables, its own host catalog (`routes/merchant/report_catalog.json`) and its own transcript. Both merchant catalog builders (`merchant/report_catalog.rs`, `merchant/report_writes.rs`) carry each column's `dbColumnName`, `type`, `enumName` and `minorUnitScale` from that snapshot into `CatalogColumn`. The compiler derives bind types and casts (`$n::uuid`, `::timestamp`, enum casts) and money scaling from them. Before 2026-12-03 they were dropped, so a merchant spec filtering a UUID or timestamp column failed Layer 2 with `uuid = text`. Merchant hosts keep `maxSeqScanCost = 1` (TS parity): any sequential scan of a large table (`payment_attempts`, journals, audit, outbox) is refused, including on an empty table.
+The merchant line is physically separate from the staff registry. It has its own tables, its own host catalog (`routes/merchant/report_catalog.json`) and its own transcript. Both merchant catalog builders (`merchant/report_catalog.rs`, `merchant/report_writes.rs`) carry each column's `dbColumnName`, `type`, `enumName` and `minorUnitScale` from that snapshot into `CatalogColumn`. The compiler derives bind types and casts (`$n::uuid`, `::timestamp`, enum casts) and money scaling from them. Before 2026-12-03 they were dropped, so a merchant spec filtering a UUID or timestamp column failed Layer 2 with `uuid = text`. Merchant hosts keep `maxSeqScanCost = 1` (preserving the previous host policy): any sequential scan of a large table (`payment_attempts`, journals, audit, outbox) is refused, including on an empty table.
 
 ### 9.1 Merchant host catalog
 

@@ -16,7 +16,7 @@ It does not own authorization or business validation. `core-rs` remains authorit
 
 Unlike the retired TypeScript edges, the client is one shared crate rather than three copies:
 
-- `backend-rs/crates/pg-upstream` — pool, node health, attempt loop, retry policy, path/header rules, limits, consistency, errors, shadow mode.
+- `backend-rs/crates/pg-upstream` — pool, node health, attempt loop, retry policy, path/header rules, limits, consistency and errors.
 - `backend-rs/crates/pg-edge` — cross-edge helpers: client-IP resolution, session cookies, header safety, upload limits/multipart scanning, SSE/sse-v2, rate-limit headers, OpenAPI/event catalogue, relay/CORS.
 - Each binary owns only its socket executor: `admin-edge/src/client.rs` (`CoreClient` + `ReqwestSender`), `merchant-edge/src/upstream.rs` (`HttpCoreTransport`), `checkout-edge/src/core.rs` (`CoreClient` + `ReqwestTransport`).
 
@@ -192,9 +192,9 @@ Core's own error envelope (`code`, `message`, `details`, `reference`) is preserv
 
 There is no polling fallback at the edge when an established stream breaks.
 
-### 3.9 Coexistence/shadow mode (retained, dormant)
+### 3.9 Coexistence mode (removed)
 
-`pg-upstream::shadow` still implements the port-era coexistence table: per-path `ts`/`rs`/`shadow` targets, GET/HEAD-only mirroring with `x-pg-shadow: 1`, one attempt per mirror, normalised response diffs appended (byte-bounded) to `SHADOW_DIFF_PATH`, and the rule that a write never falls back to the other implementation. With the TypeScript core retired there is no TS pool to route to, so no deployed edge enables this mode; it is retained for parity tests and future canary work.
+The port-era coexistence route table, shadow-diff mode and its dedicated module were removed in the 2026-12-23 R8 cleanup together with the retired TypeScript core pool; edges route only to the Rust core.
 
 ## 3.x Mirror forwarding (2026-12-17)
 
@@ -268,7 +268,6 @@ Both admin-edge and merchant-edge Live Mirror requests are resolved through thei
 - Pool metrics/introspection and a status endpoint.
 - Request hedging and per-attempt deadlines separate from the total deadline.
 - Jitter on cooldown/selection.
-- A YAML route-table reader for shadow mode (JSON subset only); shadow mode itself is dormant.
 
 ### Known risks
 
@@ -290,7 +289,7 @@ cargo test -p checkout-edge
 
 Coverage:
 
-- `pg-upstream` in-file tests: URL parsing/deduplication, least-in-flight and round-robin, ejection/cooldown/half-open, attempt-loop decisions (connect vs replay, idempotency key handling, last-response behaviour), path confinement and channel prefixes, header construction/hygiene, consistency headers, limits and error mapping, shadow route validation.
+- `pg-upstream` in-file tests: URL parsing/deduplication, least-in-flight and round-robin, ejection/cooldown/half-open, attempt-loop decisions (connect vs replay, idempotency key handling, last-response behaviour), path confinement and channel prefixes, header construction/hygiene, consistency headers, limits and error mapping.
 - `merchant-edge/tests/mtls_handshake.rs`: a real TLS 1.3 mTLS call against an in-test core with the expected identity/plane headers, and a client outside the internal CA failing closed.
 - `merchant-edge/tests/client_build.rs`: crypto provider installation, unreadable material refused at startup, configured Sandbox plane reported.
 - `checkout-edge/tests/core_internal_client.rs` and `transport_edge_cases.rs`: node selection/failover, replay rules, path/header confinement, buffered/streaming executors and edge cases with a deterministic fake transport.
@@ -303,11 +302,11 @@ Coverage:
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.2, mutual TLS and forwarded context.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 6.2, edge-to-core upstream pool.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.2, the same pool specification.
-- `design/14-rust-port/02_contracts_reference.md`, edge transport contracts.
+- Edge transport contracts are documented in this part; the historical Rust port contract reference was removed in the 2026-12-23 R8 cleanup.
 
 ### Code paths
 
-- `backend-rs/crates/pg-upstream/src/{pool,node,attempt,retry,path,headers,config,consistency,limits,error,shadow}.rs`
+- `backend-rs/crates/pg-upstream/src/{pool,node,attempt,retry,path,headers,config,consistency,limits,error}.rs`
 - `backend-rs/crates/pg-edge/src/{client_ip,session_cookie,sse,sse_v2,relay,rate_limit,upload,multipart,openapi}.rs`
 - `backend-rs/crates/pg-mtls/src/lib.rs` — channel CN table and client/server TLS.
 - `backend-rs/bins/admin-edge/src/{client.rs,config.rs,dispatch.rs}`
@@ -322,7 +321,8 @@ Coverage:
 ## 10. Change history
 
 - 2026-11-03: initial canonical part (TypeScript edges).
-- 2026-12-02: rewritten for the Rust/ntex implementation after the TypeScript backends were retired: one `pg-upstream` crate replaces three copies; documented plane selection, header/trace rules, shadow-mode status, the real Rust test paths and current gaps.
+- 2026-12-02: rewritten for the Rust/ntex implementation after the TypeScript backends were retired: one `pg-upstream` crate replaces three copies; documented plane selection, header/trace rules, the real Rust test paths and current gaps.
+- 2026-12-23 (R8 cleanup): removed the dormant coexistence/shadow mode; edges route only to the Rust core.
 
 ## Checkout Edge BFF
 
@@ -415,7 +415,7 @@ The edge preserves the raw bytes (after content-encoding inflation) and only sen
 
 ### 3.5 Return, certificate and SSE
 
-- `GET|POST /api/v1/return/:attemptToken`: validates the token, calls core (`GET` with the single-valued query, or `POST {hint:"browser_return"}`), then `302` to `CHECKOUT_FRONT_BASE_URL + CHECKOUT_FRONT_STATUS_PATH` with `attempt_token` and an optional `reference`. The redirect base/path come only from configuration. The edge tries the Live pool first; only a `404 PAYMENT_ATTEMPT_NOT_FOUND` from core with a configured Sandbox pool retries the same call on `Plane::Sandbox`, so a Sandbox attempt return no longer 404s while no Sandbox token is ever accepted by Live.
+- `GET|POST /api/v1/return/:attemptToken`: validates the token, calls core (`GET` with the single-valued query, or `POST {hint:"browser_return"}`). With `?format=json` it returns the core JSON payload directly (core status/envelope, `content-type: application/json`, no redirect) for both success and error responses; the checkout status page uses this mode. Without `format=json` it `302` redirects to `CHECKOUT_FRONT_BASE_URL + CHECKOUT_FRONT_STATUS_PATH` with `attempt_token` and an optional `reference`. The redirect base/path come only from configuration; `CHECKOUT_FRONT_BASE_URL` is rendered by `pg-deploy-plan::service_env` from the shared `checkout_front_base_url` rule (explicit `CHECKOUT_PUBLIC_BASE_URL` override → `checkout.public_host` in TLS/staging/production → planned checkout listener; local development with `deploy/deploy.local.env` yields `http://127.0.0.1:8083`). The edge tries the Live pool first; only a `404 PAYMENT_ATTEMPT_NOT_FOUND` from core with a configured Sandbox pool retries the same call on `Plane::Sandbox`, so a Sandbox attempt return no longer 404s while no Sandbox token is ever accepted by Live. Tests: `return_format_json_returns_the_core_payload_without_redirect`, `return_redirect_uses_configured_front_base`.
 - `GET /api/v1/verify/certificate/:publicId`: rate-limited by the payer budget with a separate `certificate` bucket, calls core's checkout certificate route, returns `cache-control: no-store` and only the public projection.
 - `GET /api/v1/pay/:linkKey/logs/:attemptId/status`: opens the core SSE stream with a 10-minute deadline; acquires a per-IP slot (`MAX_STREAMS_PER_IP`, default 5); forwards an inbound `Last-Event-ID`; relays `text/event-stream`, `no-cache, no-transform`, `keep-alive` and `x-accel-buffering: no`. Core's `SseRingBuffer` replays up to 15 minutes / 256 frames for the attempt. An upstream 4xx/5xx handshake is buffered (bounded) and mapped to the normal error envelope.
 
@@ -452,7 +452,7 @@ The edge preserves the raw bytes (after content-encoding inflation) and only sen
 | `MAX_STREAMS_PER_IP` | `5` | Concurrent status streams per address. |
 | `MAX_JSON_BODY_BYTES` | `1048576` | JSON limit. |
 | `MAX_INBOUND_BODY_BYTES` | `1048576` | Inflated webhook limit. |
-| `CHECKOUT_FRONT_BASE_URL` | `http://localhost:5103` | Return redirect base (http/https). |
+| `CHECKOUT_FRONT_BASE_URL` | `http://localhost:5103` when unset | Return redirect base (http/https); deployments render it from the shared `checkout_front_base_url` rule (local `http://127.0.0.1:8083`, explicit `CHECKOUT_PUBLIC_BASE_URL` override or public host in TLS/staging/production). |
 | `CHECKOUT_FRONT_STATUS_PATH` | `/pay/status` | Return redirect path. |
 | `PAY_RATE_LIMIT_MAX` / `_WINDOW_MS` | `120` / `60000` | Pay and return limiter. |
 | `INBOUND_RATE_LIMIT_MAX` / `_WINDOW_MS` | `600` / `60000` | Inbound limiter. |
@@ -540,7 +540,7 @@ The suites use a deterministic fake core and need no PostgreSQL/Redis; `scripts/
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.1, checkout boundary.
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 16.1, checkout API surface.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.2, pool behaviour.
-- `design/14-rust-port/02_contracts_reference.md`, checkout contracts.
+- Checkout contracts are documented in this part; the historical Rust port contract reference was removed in the 2026-12-23 R8 cleanup.
 
 ### Code paths
 
@@ -567,3 +567,4 @@ The suites use a deterministic fake core and need no PostgreSQL/Redis; `scripts/
   returning an endless chunked body can no longer grow the edge without bound before failover.
 
 - 2026-12-17: Pay-summary provider/plane/test-mode/sandboxInspector capability fields (per-rail provider identity), server-gated inspector, and channel execution-plane enforcement relayed from core (edge route table unchanged in count); return handler falls back from Live to Sandbox only on `404 PAYMENT_ATTEMPT_NOT_FOUND` when a Sandbox pool exists; HS256/EdDSA session shape via shared `pg-edge`; shared Redis-backed edge limiter with bounded local fallback (the inbound `x-pg-ack-mode` header no longer bypasses the flag).
+- 2026-12-23 (UAT redesign): checkout return `?format=json` contract, `CHECKOUT_FRONT_BASE_URL` derivation (`http://127.0.0.1:8083` locally) and status-page JSON flow; edge guards unchanged.

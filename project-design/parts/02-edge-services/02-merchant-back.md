@@ -287,7 +287,7 @@ Key suites:
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.1, service boundaries.
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 16.2, merchant API surface.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 5, firewall policy.
-- `design/14-rust-port/02_contracts_reference.md`, edge contracts.
+- Edge contracts are documented in this part; the historical Rust port contract reference was removed in the 2026-12-23 R8 cleanup.
 
 ### Code paths
 

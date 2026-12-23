@@ -62,17 +62,6 @@ code:
   - backend-rs/db/schema-snapshot.sql
   - backend-rs/tests/golden-vectors
 design_sources:
-  - design/14-rust-port/porting_to_ntex_rust.md
-  - design/14-rust-port/01_current_system_inventory.md
-  - design/14-rust-port/02_contracts_reference.md
-  - design/14-rust-port/03_target_architecture.md
-  - design/14-rust-port/04_database_v2.md
-  - design/14-rust-port/05_security_v2.md
-  - design/14-rust-port/06_features_and_dynamic_configuration.md
-  - design/14-rust-port/07_deploy_engine_v2.md
-  - design/14-rust-port/08_verification_benchmarks_and_cutover.md
-  - design/14-rust-port/09_task_catalog.md
-  - design/14-rust-port/10_retiring_typescript_backend.md
   - design/15-system-finalization/00_full_system_finalization_plan.md
   - design/15-system-finalization/01_residual_execution_plan.md
 tests:
@@ -98,7 +87,7 @@ tests:
   - tests/unit/provider-contracts.test.ts
 gaps:
   - A production-shaped multi-host deploy, rolling handoff across hosts and a two-host backup/object-storage drill are not recorded; single-host live deployments are.
-  - `SERVER_PDF` remains the retained TypeScript-parity `501 SERVER_PDF_NOT_CONFIGURED` request mode; reports render client-side with Paged.js.
+  - `SERVER_PDF` remains the retained `501 SERVER_PDF_NOT_CONFIGURED` request mode; reports render client-side with Paged.js.
   - WAL-G and Barman are compiled backup engines but have never run in a live lab; `pg-native` is the default.
   - Hardware HSM/cloud KMS adapters are a trait seam (`pg_crypto::key_provider`); only the local credential provider ships.
   - `pgctl ops vault-rewrap` is an explicit dry-run stub; v1 ciphertext remains readable until a database rewrap loop is compiled.
@@ -167,7 +156,7 @@ The dispatcher (`bins/core-rs/src/app.rs`) runs:
 7. JSON error envelope with the request id as `reference`.
 8. Request line and access-log row.
 
-`routes-policy.json` is generated from the table and committed. `core-rs routes check` refuses a policy document that names an unknown route or omits a mounted one. `bins/core-rs/tests/inventory_parity.rs` additionally proves every mounted route exists in the committed historical inventory (with an explicit Evolution allow-list for the Rust-only additions).
+`routes-policy.json` is generated from the table and committed. `core-rs routes check` refuses a policy document that names an unknown route or omits a mounted one, and `bins/core-rs/tests/route_contract.rs` proves the mounted table and the committed policy agree entry for entry (method, path, channel and authentication; the explicit Evolution allow-list covers the Rust-only additions).
 
 ### 3.2 Edge BFFs
 
@@ -255,12 +244,13 @@ Non-singletons claim rows with `SKIP LOCKED` and leases. Singletons hold a Postg
 - `core-rs migrate lint` (82 migrations), `core-rs routes check` (672), `core-rs schema check-sql-objects --strict` (544/0/0), `schema snapshot --check`, `schema codegen --check`. Audit-closure integrated run (2026-12-17): fresh PG18.7 + Redis workspace tests green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored), `fake-rails-rs` PostgreSQL 12 + conformance 11 + HTTP 46, deploy crates 121/289+3/7/546+4.
 - `bun scripts/provider-contracts/build.ts --check` validates the 20 provider manifests, runtime descriptor/blueprint coverage and generated `docs/providers/**` (manuals, OpenAPI 3.1, AsyncAPI 3.0).
 - `sha256sum -c backend-rs/tests/golden-vectors/MANIFEST.sha256` (55 files) pins FNV, Vault, Vault v2, webhooks, canonicalisation, Money4, JS key order/dates, `pgos1`, PGBKv2, sessions, API tokens, MFA, audit hashes, cursors, transforms, screening, templates, Redis messages, flow transitions, outbox payloads and the report/chrome transcript snapshots with their migration prompts.
-- The live-shadow parity run in `backend-rs/tools/live` exercises release binaries against a scratch PostgreSQL 18 + Redis; the historical page-level parity report is in `backend-rs/PARITY.md`.
+- The live-shadow run in `backend-rs/tools/live` exercises release binaries against a scratch PostgreSQL 18 + Redis. The former migration-comparison ledger and page-level report were removed in the 2026-12-23 R8 cleanup.
 - `bun scripts/project-design/build.ts --check`, `git diff --check`.
 
 ## 9. Documented deviations and operational follow-ups
 
 - **Server-side PDF.** `SERVER_PDF` remains an explicit `501 SERVER_PDF_NOT_CONFIGURED` request mode; reports render client-side with Paged.js. The report executor/Studio routes are implemented.
+- **UAT Studio.** The Part Wall UAT Studio (`uat-studio/**`, `parts/08-testing/06-story-uat-studio.md`) is a non-production loopback Bun service with 42 screens, 40 read-only verifiers, a 3-action Data Lab and bilingual chrome; it is not part of the production service topology.
 - **Sandbox session continuity.** The Live→Sandbox session mirror is implemented (fail-closed MFA requirement from the token, preserves the maker flag); a mirrored user is still not re-checked against the Live row after creation/refresh.
 - **Provider redesign residuals.** Fake Rails dedicated PostgreSQL store, manifest-generated runtime contract tables, 20-family Sandbox provider seed with independent Vault-sealed credentials, per-plane object-vault/backup isolation (schema 52 migration 81), authoritative Live introspection/Sandbox mirror and deploy provisioning/strict verification are implemented and the integrated fresh-PG workspace suite is green (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored). Truthful residuals: external official-provider sandbox/attested testing-server live certification is `BLOCKED_EXTERNAL`; no live multi-host deploy, two-host vault/backup drill or automated live-stack browser journey is recorded; pre-schema-52 vaults require documented manual rebuild/copy; admin/merchant cookie mode validates the session-bound `x-pg-csrf` token and edge limiters use shared Redis windows when configured; Fake Rails portal row-level merchant filtering and session pruning are implemented and tested; unavailable XLSX statement parsing remains open (UI/API reject it); the Round 4 live four-portal Playwright matrix passed.
 - **Multi-host evidence.** Host plans, PKI, firewalls, provisioners, releases, readiness handoff, `pgctl lab` and `pgctl stress` are implemented and unit-tested; a production-shaped multi-host run, rolling failover and the two-host object-storage/restore drill are not recorded.
@@ -270,9 +260,7 @@ Non-singletons claim rows with `SKIP LOCKED` and leases. Singletons hold a Postg
 
 ## 10. Source references
 
-- `design/14-rust-port/porting_to_ntex_rust.md` — the master plan and contract set.
-- `design/14-rust-port/{01..09}_*.md` — inventory, contracts, target architecture, database v2, security v2, features, deploy engine v2, verification/cutover and the task catalogue.
-- `design/14-rust-port/10_retiring_typescript_backend.md` — the retirement runbook and gates.
+- The historical Rust port plan documents were removed in the 2026-12-23 R8 cleanup; the implemented architecture is described in this part.
 - `design/15-system-finalization/{00,01}_*.md` — the final closure plan and residual execution list.
 
 ## 11. Change history
@@ -284,3 +272,4 @@ Non-singletons claim rows with `SKIP LOCKED` and leases. Singletons hold a Postg
 - 2026-12-17: Provider identity and plane policy (schema 51, `pg-provider-policy`, testing-server Ed25519 attestation, mandatory Fake Rails/Sandbox deploy validation/planning, provider-aware flow/API/edge/UI, 20 provider contract manifests and generated docs), Fake Rails provider auth/credentials/lifecycle/plane namespace.
 - 2026-12-17 (audit closure): schema 53 / 82 migrations (per-plane object-storage isolation), Fake Rails PG store + manifest-generated runtime contracts, all-20 Sandbox seed with independent Vault-sealed credentials, worker/auth/egress/inbound remediation, per-plane vault/backup isolation; workspace green on fresh PG18 + Redis (181 test-result summaries (145 test binaries + 36 doc-test blocks), 5,908 passed / 0 failed / 10 ignored); external certification `BLOCKED_EXTERNAL`, live multi-host deploy/browser residuals recorded.
 - 2026-12-02: F1-F5 system finalization, 653 routes, 59 migrations, Evolution HTTP/BFF/UI wiring and the final 5,301-test gate.
+- 2026-12-23 (UAT redesign / R8): removed migration-comparison wording and historical port-plan links, replaced the removed route-inventory test with `route_contract`, and recorded the Part Wall UAT Studio.

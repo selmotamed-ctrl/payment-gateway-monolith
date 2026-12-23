@@ -29,7 +29,7 @@ Read the canonical design before changing behavior:
 | `tests/` | Playwright and Vitest suites, including mocked UI, exhaustive surface and live-stack journeys. |
 | `companion-app/` | Offline Android Guide + Academy companion (Capacitor/Vue), generated content bundle and signed APK build. |
 | `packages/ui/` | Shared 2026 Fintech Vapor design system (`@pg/ui`): tokens, primitives, table family, tests and the UI governance audit. |
-| `uat-studio/` | Interactive UAT walk-through studio and Data Lab. |
+| `uat-studio/` | The Part Wall UAT Studio — 42-screen tutorial wall, 40 read-only verifiers and a 3-action Data Lab on loopback SQLite (`bun test`, `bun run build`; non-production only). |
 | `project-design/` | Canonical design, generated status, tracker and appendices. |
 | `scripts/` | Local deployment, exhaustive-suite and storage-benchmark runners. |
 

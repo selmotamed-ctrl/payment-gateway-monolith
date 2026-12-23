@@ -15,7 +15,6 @@ design_sources:
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#5-host-aware-ufw-firewall--network-isolation-provisioning
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#6-ordered-14-step-multi-host-deployment-pipeline
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#23-reverse-proxy-nginx--caddy-topology
-  - design/14-rust-port/07_deploy_engine_v2.md
 tests:
   - backend-rs/crates/pg-deploy-plan/src/firewall.rs
   - backend-rs/bins/pgctl/src/commands_firewall.rs
@@ -236,7 +235,7 @@ Covered: base ruleset on every host, SSH allowlist restriction and the empty-all
 
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 5-6.
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.3.
-- `design/14-rust-port/07_deploy_engine_v2.md`.
+- Current firewall behaviour is documented in this part; the historical Rust port deploy plan documents were removed in the 2026-12-23 R8 cleanup.
 
 ### Code paths
 

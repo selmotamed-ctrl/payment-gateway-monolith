@@ -14,7 +14,6 @@ code:
   - backend-rs/bins/backup-daemon-rs/src
 design_sources:
   - design/02-storage-and-performance/ledger_scaling_partition_pruning_and_archive_anchor_plan.md
-  - design/14-rust-port/04_database_v2.md
   - design/15-system-finalization/00_full_system_finalization_plan.md
 tests:
   - backend-rs/crates/pg-ledger/tests/live_pg.rs

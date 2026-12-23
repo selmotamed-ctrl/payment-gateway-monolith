@@ -31,8 +31,6 @@ code:
 design_sources:
   - design/03-deployment/smart_env_driven_deployment_engine_v3_plan.md
   - design/03-deployment/deployment_env_backup_and_restore_drill_plan.md
-  - design/14-rust-port/07_deploy_engine_v2.md
-  - design/14-rust-port/10_retiring_typescript_backend.md
 tests:
   - backend-rs/crates/pg-deploy-plan/src/storage/redis.rs
   - backend-rs/crates/pg-deploy-plan/src/systemd.rs

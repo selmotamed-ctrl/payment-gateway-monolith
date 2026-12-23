@@ -22,7 +22,7 @@ gaps:
   - Provider-identity/test-mode fields are projected from the pay summary from per-rail provider metadata and the server-gated inspector; official provider sandbox integrations do not receive Fake Rails emulator tools. No live E2E for an official sandbox provider checkout is recorded (BLOCKED_EXTERNAL).
   - Established SSE streams are not resumed at the edge; checkout forwards `Last-Event-ID` into the core ring buffer but a broken connection must reconnect.
   - Inbound webhooks are acknowledged after core verification by default; the `202 Accepted` fast path is gated by the evaluated `async_inbound_v2` feature flag and worker; a caller `x-pg-ack-mode: async` header does not bypass a disabled flag.
-  - The return handler trusts core's redirected reference only for display and never verifies the attempt itself; it tries Live first and falls back to Sandbox only on a `404 PAYMENT_ATTEMPT_NOT_FOUND` when a Sandbox pool is configured (never sends a Sandbox return to Live unconditionally).
+  - The return handler trusts core's response only for display and never verifies the attempt itself; it tries Live first and retries on Sandbox only on a `404 PAYMENT_ATTEMPT_NOT_FOUND` when a Sandbox pool is configured. `?format=json` returns the core payload without a redirect; plain returns `302` to the configured front base/status path.
   - The edge exposes no authenticated operational route; all pay/return/inbound routes are anonymous by design.
   - The capture route is a checkout-channel core route; the staff settlement-fetch inquiry lives on the admin channel (`/internal/admin/checkout/...`) and the payer edge never exposes it.
   - Edge limiters use shared Redis windows when configured (bounded process-local fallback); stream handshake retry covers establishment only.
@@ -117,7 +117,7 @@ The edge preserves the raw bytes (after content-encoding inflation) and only sen
 
 ### 3.5 Return, certificate and SSE
 
-- `GET|POST /api/v1/return/:attemptToken`: validates the token, calls core (`GET` with the single-valued query, or `POST {hint:"browser_return"}`), then `302` to `CHECKOUT_FRONT_BASE_URL + CHECKOUT_FRONT_STATUS_PATH` with `attempt_token` and an optional `reference`. The redirect base/path come only from configuration. The edge tries the Live pool first; only a `404 PAYMENT_ATTEMPT_NOT_FOUND` from core with a configured Sandbox pool retries the same call on `Plane::Sandbox`, so a Sandbox attempt return no longer 404s while no Sandbox token is ever accepted by Live.
+- `GET|POST /api/v1/return/:attemptToken`: validates the token, calls core (`GET` with the single-valued query, or `POST {hint:"browser_return"}`). With `?format=json` it returns the core JSON payload directly (core status/envelope, `content-type: application/json`, no redirect) for both success and error responses; the checkout status page uses this mode. Without `format=json` it `302` redirects to `CHECKOUT_FRONT_BASE_URL + CHECKOUT_FRONT_STATUS_PATH` with `attempt_token` and an optional `reference`. The redirect base/path come only from configuration; `CHECKOUT_FRONT_BASE_URL` is rendered by `pg-deploy-plan::service_env` from the shared `checkout_front_base_url` rule (explicit `CHECKOUT_PUBLIC_BASE_URL` override → `checkout.public_host` in TLS/staging/production → planned checkout listener; local development with `deploy/deploy.local.env` yields `http://127.0.0.1:8083`). The edge tries the Live pool first; only a `404 PAYMENT_ATTEMPT_NOT_FOUND` from core with a configured Sandbox pool retries the same call on `Plane::Sandbox`, so a Sandbox attempt return no longer 404s while no Sandbox token is ever accepted by Live. Tests: `return_format_json_returns_the_core_payload_without_redirect`, `return_redirect_uses_configured_front_base`.
 - `GET /api/v1/verify/certificate/:publicId`: rate-limited by the payer budget with a separate `certificate` bucket, calls core's checkout certificate route, returns `cache-control: no-store` and only the public projection.
 - `GET /api/v1/pay/:linkKey/logs/:attemptId/status`: opens the core SSE stream with a 10-minute deadline; acquires a per-IP slot (`MAX_STREAMS_PER_IP`, default 5); forwards an inbound `Last-Event-ID`; relays `text/event-stream`, `no-cache, no-transform`, `keep-alive` and `x-accel-buffering: no`. Core's `SseRingBuffer` replays up to 15 minutes / 256 frames for the attempt. An upstream 4xx/5xx handshake is buffered (bounded) and mapped to the normal error envelope.
 
@@ -154,7 +154,7 @@ The edge preserves the raw bytes (after content-encoding inflation) and only sen
 | `MAX_STREAMS_PER_IP` | `5` | Concurrent status streams per address. |
 | `MAX_JSON_BODY_BYTES` | `1048576` | JSON limit. |
 | `MAX_INBOUND_BODY_BYTES` | `1048576` | Inflated webhook limit. |
-| `CHECKOUT_FRONT_BASE_URL` | `http://localhost:5103` | Return redirect base (http/https). |
+| `CHECKOUT_FRONT_BASE_URL` | `http://localhost:5103` when unset | Return redirect base (http/https); deployments render it from the shared `checkout_front_base_url` rule (local `http://127.0.0.1:8083`, explicit `CHECKOUT_PUBLIC_BASE_URL` override or public host in TLS/staging/production). |
 | `CHECKOUT_FRONT_STATUS_PATH` | `/pay/status` | Return redirect path. |
 | `PAY_RATE_LIMIT_MAX` / `_WINDOW_MS` | `120` / `60000` | Pay and return limiter. |
 | `INBOUND_RATE_LIMIT_MAX` / `_WINDOW_MS` | `600` / `60000` | Inbound limiter. |
@@ -242,7 +242,7 @@ The suites use a deterministic fake core and need no PostgreSQL/Redis; `scripts/
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.1, checkout boundary.
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 16.1, checkout API surface.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.2, pool behaviour.
-- `design/14-rust-port/02_contracts_reference.md`, checkout contracts.
+- Checkout contracts are documented in this part; the historical Rust port contract reference was removed in the 2026-12-23 R8 cleanup.
 
 ### Code paths
 
@@ -269,3 +269,4 @@ The suites use a deterministic fake core and need no PostgreSQL/Redis; `scripts/
   returning an endless chunked body can no longer grow the edge without bound before failover.
 
 - 2026-12-17: Pay-summary provider/plane/test-mode/sandboxInspector capability fields (per-rail provider identity), server-gated inspector, and channel execution-plane enforcement relayed from core (edge route table unchanged in count); return handler falls back from Live to Sandbox only on `404 PAYMENT_ATTEMPT_NOT_FOUND` when a Sandbox pool exists; HS256/EdDSA session shape via shared `pg-edge`; shared Redis-backed edge limiter with bounded local fallback (the inbound `x-pg-ack-mode` header no longer bypasses the flag).
+- 2026-12-23 (UAT redesign): checkout return `?format=json` contract, `CHECKOUT_FRONT_BASE_URL` derivation (`http://127.0.0.1:8083` locally) and status-page JSON flow; edge guards unchanged.

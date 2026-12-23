@@ -21,7 +21,6 @@ code:
 design_sources:
   - design/05-testing/master_exhaustive_test_plan_for_opencode.md#10-2-environment
   - design/05-testing/master_exhaustive_test_plan_for_opencode.md#12-suite-11-full-cross-service-end-to-end-journeys-synthetic-seeder-deploy-engine-verification-1200-tests
-  - design/14-rust-port/08_verification_benchmarks_and_cutover.md
   - design/15-system-finalization/00_full_system_finalization_plan.md
 tests:
   - tests/e2e/fixtures.ts
@@ -300,7 +299,7 @@ No test in this part verifies the fixture itself; the fixture is exercised indir
 ### Design sections
 
 - `design/05-testing/master_exhaustive_test_plan_for_opencode.md` section 10.2 and section 12 (historical).
-- `design/14-rust-port/08_verification_benchmarks_and_cutover.md`.
+- Historical Rust port design documents were removed in the 2026-12-23 R8 cleanup; the current verification surface is documented in `parts/08-testing/01-suite-catalog.md`.
 - `design/15-system-finalization/00_full_system_finalization_plan.md`.
 
 ### Code paths
