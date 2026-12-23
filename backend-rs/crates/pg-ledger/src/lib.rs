@@ -11,7 +11,7 @@
 //! | [`reads`] | `lib/storageEngine/shardBalances.ts`, `engine/ledger/InvariantVerifier.ts`, `CheckpointService.ts` (inspect half), `api/internal/ledgerLines.ts` |
 //! | [`repair`] | `engine/ledger/ShardRepair.ts` |
 //!
-//! Design: `design/14-rust-port/02_contracts_reference.md` §12/§14/§17 and
+//! Design: the archived Rust port design notes §12/§14/§17 and
 //! `project-design/parts/01-core-back/03-ledger.md` §3.3-§3.10.
 //!
 //! Deliberate shapes:

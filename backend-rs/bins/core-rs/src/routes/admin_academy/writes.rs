@@ -28,7 +28,7 @@
 //! - **Deterministic set:** `seedFor` is SHA-256(`userId:examId:attemptNumber`) with the first four
 //!   bytes big-endian, feeding the exact `mulberry32`; the shuffles, unseen-first selection and
 //!   critical floor are the TS algorithm. Opaque option ids are four random bytes (`uuid::Uuid`
-//!   v4 bytes, DEV-015), not derived from the seed.
+//!   v4 bytes, the historical compatibility note), not derived from the seed.
 //! - **Grading:** `pg_domain_academy::grade_exam_with` (exact scoring mode). Answers arrive as
 //!   session option ids and are mapped back to bank option ids exactly like `gradeQuestion`
 //!   (`byOid`), with one deliberate hardening: an `order` answer that names an unknown option can

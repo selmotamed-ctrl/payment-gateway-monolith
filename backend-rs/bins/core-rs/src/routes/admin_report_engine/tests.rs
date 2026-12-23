@@ -34,10 +34,14 @@ async fn state_or_skip() -> Option<Arc<AppState>> {
         .with_max_level(tracing::Level::ERROR)
         .with_test_writer()
         .try_init();
+    let strict = std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1");
     let url = database_url();
     match AppState::connect(CoreConfig::for_tests(&url, MASTER_KEY)).await {
         Ok(state) => Some(state),
         Err(error) => {
+            if strict {
+                panic!("REQUIRE_DB_TESTS=1 but PostgreSQL is unreachable at {url}: {error}");
+            }
             eprintln!("SKIP: PostgreSQL is unreachable at {url}: {error}");
             None
         }
@@ -206,6 +210,64 @@ async fn delete_report(state: &AppState, fixture: &ReportFixture) {
         .execute(&state.pools.main)
         .await
         .expect("delete report spec");
+}
+
+async fn report_execution_audit_count(state: &AppState, report_id: Uuid, code: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM report_execution_audit \
+          WHERE report_spec_id = $1 OR report_code = $2",
+    )
+    .bind(report_id)
+    .bind(code)
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("report execution audit count")
+}
+
+#[tokio::test]
+async fn admin_server_pdf_render_mode_returns_501_server_pdf_not_configured() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let user = insert_user(&state, "COMPLIANCE", &["report:review"]).await;
+    let caller = principal(user, "COMPLIANCE", &["report:review"]);
+    let code = format!("it-re-server-pdf-{}", Uuid::new_v4().simple());
+    let fixture = insert_report(
+        &state,
+        user,
+        &code,
+        1,
+        "PUBLISHED",
+        true,
+        "1.0.0",
+        &["COMPLIANCE"],
+        "BACKOFFICE_INTERNAL",
+    )
+    .await;
+    let before = report_execution_audit_count(&state, fixture.id, &code).await;
+    let (request, payload, ()) = test::TestRequest::default()
+        .method(Method::POST)
+        .uri(&format!(
+            "/internal/admin/report-engine/catalog/{code}/execute"
+        ))
+        .header("content-type", "application/json")
+        .payload(r#"{"renderMode":"SERVER_PDF"}"#)
+        .to_http_parts();
+    let response =
+        super::writes::catalog_execute(&state, &request, Some(&caller), Payload(payload)).await;
+    let status = response.status().as_u16();
+    let bytes = test::read_body(response).await;
+    let body: Value = serde_json::from_slice(&bytes).expect("JSON response");
+    assert_eq!(status, 501, "{body}");
+    assert_eq!(body["code"], "SERVER_PDF_NOT_CONFIGURED", "{body}");
+    let after = report_execution_audit_count(&state, fixture.id, &code).await;
+    assert_eq!(before, 0, "no prior execution audit row for the fixture");
+    assert_eq!(
+        after, before,
+        "a rejected SERVER_PDF request must not insert a report execution audit row"
+    );
+    delete_report(&state, &fixture).await;
+    delete_user(&state, user).await;
 }
 
 #[tokio::test]

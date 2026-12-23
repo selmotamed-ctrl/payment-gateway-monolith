@@ -4,7 +4,7 @@
 //! `primaryBootstrapSql`, `replicaCommands` (`deploy/provisioners/postgres18Provisioner.ts`);
 //! `pgbouncerIni`/`pgbouncerUserlist`; `redisConfigSnippet` (`redisProvisioner.ts`);
 //! `AUDIT_DB_BASE`/`LOG_DB_BASE`/`auditRuntimeGrants` (`auditAndLogDbProvisioner.ts`); and
-//! `clamdConfig` (`clamavProvisioner.ts`). Differences are recorded in `DEVIATIONS.md` (DEV-029
+//! `clamdConfig` (`clamavProvisioner.ts`). Differences are noted in historical compatibility notes (
 //! onwards): internal-CA TLS instead of self-signed certificates, SCRAM verifiers instead of a
 //! plaintext PgBouncer userlist, one pgctl-owned Redis config path, and secrets as
 //! `{{secret:<name>}}` placeholders resolved at apply time.

@@ -38,7 +38,7 @@
 //! - Approval rows are inserted by [`insert_approval`] instead of
 //!   `write_support::create_approval_on`: that helper casts the enum placeholders as the unquoted
 //!   types `approval_mode`/`approval_state`, which do not exist (the PostgreSQL types are
-//!   `"ApprovalMode"`/`"ApprovalState"`, DEV-035). The contract is otherwise identical; switch to
+//!   `"ApprovalMode"`/`"ApprovalState"`, the historical compatibility note). The contract is otherwise identical; switch to
 //!   the shared helper once its casts are corrected.
 //! - These handlers emit **no** outbox event in TS, so `write_support::enqueue_outbox_on` is not
 //!   used here.
@@ -50,7 +50,7 @@
 //!   with `TRUST_PROXY=false`), exactly like TS.
 //! - Path ids are validated before the body, like `parseOrThrow(idSchema, request.params)` runs
 //!   before `parseOrThrow(bodySchema, request.body)`; a malformed approval id answers
-//!   `404 APPROVAL_REQUEST_NOT_FOUND` instead of Prisma's `500` (the DEV-076 rule for caller input).
+//!   `404 APPROVAL_REQUEST_NOT_FOUND` instead of Prisma's `500` (the historical compatibility note rule for caller input).
 
 #![forbid(unsafe_code)]
 

@@ -43,7 +43,7 @@
 //!   (the audit outbox copy carries `merchant_id`); the KYB upload audit row carries no merchant id,
 //!   because the TS `writeAudit` calls pass neither a merchant id nor request metadata.
 //!
-//! # Deliberate deviations (report to the coordinator for `DEVIATIONS.md`)
+//! # Deliberate deviations (report to the coordinator as historical compatibility notes)
 //!
 //! - **`onboarding-screening-local`**: the onboarding screening (watch-list normalisation,
 //!   similarity, provider, persistence, AML case) is implemented in this module because
@@ -61,7 +61,7 @@
 //! - **`oversize-raw`**: a chunked raw body above 25 MB answers `500 SERVER_ERROR`, like Express's
 //!   non-`ApiError` `PayloadTooLargeError`; the dispatcher's declared-length guard does the same.
 //! - **`insert-order`**: queries the TS leaves unordered (`ORDER BY`-less `findMany`) get a
-//!   deterministic `ORDER BY id` / `created_at, id` tie-breaker (DEV-076 precedent).
+//!   deterministic `ORDER BY id` / `created_at, id` tie-breaker (the historical compatibility note precedent).
 
 #![forbid(unsafe_code)]
 

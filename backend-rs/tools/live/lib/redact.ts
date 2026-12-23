@@ -1,7 +1,7 @@
 /**
- * Redaction for parity reports and console output.
+ * Redaction for live smoke reports and console output.
  *
- * A parity report records HTTP exchanges, database snapshots and process logs. None of those may
+ * A smoke report records HTTP exchanges, database snapshots and process logs. None of those may
  * carry a credential, a session or API token, a payer phone number or an e-mail address. This
  * module is deliberately independent of the harness so a test can feed it a hostile object.
  *

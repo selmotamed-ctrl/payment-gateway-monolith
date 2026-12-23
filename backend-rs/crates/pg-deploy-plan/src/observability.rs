@@ -1,7 +1,7 @@
 //! Optional observability stack: Prometheus, Alertmanager, Grafana and exporters (D5-T07).
 //!
 //! Implements the observability provisioner described in
-//! `design/14-rust-port/07_deploy_engine_v2.md` (chapter 7 §9: "Observability (optional) —
+//! the archived Rust port design notes (chapter 7 §9: "Observability (optional) —
 //! node_exporter on all hosts; Prometheus + Alertmanager + Grafana on a monitor node with scrape
 //! configs for `METRICS_BIND` endpoints, postgres_exporter, redis_exporter; alert rules (error
 //! rate, latency, outbox lag, replica lag, cert expiry < 14 d, backup age, disk)") and §13 of the

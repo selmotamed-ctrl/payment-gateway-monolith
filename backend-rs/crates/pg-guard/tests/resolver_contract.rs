@@ -1,7 +1,7 @@
-//! Parity tests for the guard's fallback roll resolver (`resolve_route_for_rail_with`).
+//! Contract tests for the guard's fallback roll resolver (`resolve_route_for_rail_with`).
 //!
 //! Uses a throwaway scratch schema in a reachable PostgreSQL (no migrations needed) and skips
-//! cleanly when no database is reachable. The checks mirror the checkout visible-rails resolver:
+//! cleanly when no database is reachable. The checks cover the checkout visible-rails resolver:
 //! effective health/canary, credential policy and verified credential selection, commission
 //! profile hierarchy with effective windows, amount limits, daily caps, maintenance windows,
 //! scope filters and effective-cost/priority/weight ranking.

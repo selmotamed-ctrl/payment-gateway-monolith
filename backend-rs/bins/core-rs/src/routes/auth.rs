@@ -4,13 +4,13 @@
 //! communication}` where `communication` is the boolean-only `publicCommunicationStatus`
 //! projection (`null` when the settings read fails, exactly like the TS `try/catch`).
 //!
-//! S-SEC-03/DEV-040: the route stays authenticated (Staff policy) in both stacks. The dispatcher
+//! S-SEC-03/the historical compatibility note: the route stays authenticated (Staff policy) in both stacks. The dispatcher
 //! calls [`me_authenticated`], which adds the read-only public communication status; [`me`] is the
 //! legacy synchronous form kept for the probe/unit tests and embedders.
 //!
 //! The authenticated principal is added under `principal` so the double check is observable. This
 //! route is a P3 probe (see `bins/core-rs/README.md`): the real admin auth module lands in P7-T02
-//! and keeps the S-SEC-03 Staff policy (DEV-040); it is never public.
+//! and keeps the S-SEC-03 Staff policy (historical compatibility note); it is never public.
 
 #![forbid(unsafe_code)]
 

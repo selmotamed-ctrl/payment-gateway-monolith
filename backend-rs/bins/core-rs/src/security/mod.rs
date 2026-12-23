@@ -4,7 +4,7 @@
 //! | :--- | :--- | :--- |
 //! | [`schema_gate`] | S-DB-01 | `core-back/lib/security/schemaVersion.ts` |
 //! | [`plane_fence`] | platform.sandbox | `core-back/engine/PlaneFenceGuard.ts` |
-//! | [`transport`] | DEV-041 | `core-back/lib/env/index.ts` (`MTLS_REQUIRED`) |
+//! | [`transport`] | the historical compatibility note | `core-back/lib/env/index.ts` (`MTLS_REQUIRED`) |
 //! | [`mfa`] | S-SEC-04 | `authDoubleCheck.ts` `resolveSessionPrincipal` + route guard |
 //! | [`pan`] | S-SEC-07 | `core-back/lib/security/panGuard.ts` (new in both trees) |
 //! | [`ops`] | S-OPS-01/04/05 | `lib/requestLogger/index.ts`, `lib/env/index.ts` |

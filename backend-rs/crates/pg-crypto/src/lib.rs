@@ -4,7 +4,7 @@
 //! `core-back/lib/webhooks/standardWebhooks.ts`, `core-back/lib/storageEngine/shardBalances.ts`
 //! and the audit-anchor signing rules in chapter 2 §6/§11.
 //!
-//! Deviation DEV-001: hashing/HMAC/AES use the RustCrypto crates instead of `aws-lc-rs` because the
+//! Historical build note: hashing/HMAC/AES use the RustCrypto crates instead of `aws-lc-rs` because the
 //! build image has no cmake or NASM. The wire formats and algorithms are unchanged.
 
 #![forbid(unsafe_code)]

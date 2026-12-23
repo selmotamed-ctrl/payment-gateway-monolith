@@ -35,7 +35,7 @@
 //! renderer is the supported path. Every other report/Studio route (verify, preview, save, publish,
 //! archive, chrome, bundles, transcript, migration prompts) is implemented.
 //!
-//! # Parity notes and deviations (DEV-076 pattern)
+//! # Compatibility notes and conventions (historical compatibility pattern)
 //!
 //! - A malformed UUID path/body id answers `400 INVALID_BODY` (report/chrome routes) or the typed
 //!   404, instead of the Prisma `P2023` `500 SERVER_ERROR`.

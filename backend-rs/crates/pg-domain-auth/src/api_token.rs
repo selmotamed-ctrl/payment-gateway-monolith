@@ -9,7 +9,7 @@
 //! `base64url(32 random bytes)` — 43 characters, no padding. The database stores the hex SHA-256 of
 //! the **whole** string (`AccessToken.tokenHash`), never the token.
 //!
-//! Deviation (recorded for `DEVIATIONS.md`): `pg-domain-auth` has no `rand` dependency, so random
+//! Deviation (noted as historical compatibility notes): `pg-domain-auth` has no `rand` dependency, so random
 //! bytes come from `uuid` v4 values (two UUIDs = 32 bytes; 244 random bits) instead of
 //! `crypto.randomBytes`. Token shape, prefix, length and hash are unchanged.
 

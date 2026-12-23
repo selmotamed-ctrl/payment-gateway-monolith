@@ -932,7 +932,7 @@ mod tests {
     }
 
     /// A real `sshd` on loopback: key pinning, authentication and command execution through the
-    /// russh transport (D1-T03, DEV-031). No container is required; a CI container can set the
+    /// russh transport (D1-T03, the historical compatibility note). No container is required; a CI container can set the
     /// same variable and run the test unchanged.
     ///
     /// Enable with `PGCTL_LAB_SSHD=1 cargo test --bin pgctl ssh::tests::a_real_sshd -- --nocapture`.

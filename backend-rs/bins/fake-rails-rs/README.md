@@ -11,8 +11,8 @@ loads generated manifest contract tables (`contracts.rs`/`contracts_data.rs`) fo
 manifests and `tests/provider_conformance.rs` executes every manifest endpoint over HTTP.
 
 - Entrypoint: `backend-rs/bins/fake-rails-rs` (`fake-rails-rs serve`).
-- Contract: `design/14-rust-port/02_contracts_reference.md` §30 and the TypeScript service.
-- Tracker: `backend-rs/IMPLEMENTATION_TRACKER.md` P9-T01 (not edited by this crate's agent).
+- Contract: archived Rust port contract reference §30 and the TypeScript service.
+- Tracker: archived implementation tracker P9-T01.
 
 ## Run
 

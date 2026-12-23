@@ -1,7 +1,7 @@
 //! `pgctl provision … --target observability` — ship the optional Prometheus, Alertmanager,
 //! Grafana and exporter monitoring stack (D5-T07).
 //!
-//! Port of `design/14-rust-port/07_deploy_engine_v2.md` (chapter 7 §9/§13; the TypeScript deploy
+//! Port of the archived Rust port design notes (chapter 7 §9/§13; the TypeScript deploy
 //! engine has no observability provisioner).
 //!
 //! The pure plan comes from [`pg_deploy_plan::observability::plan_observability`]; this module

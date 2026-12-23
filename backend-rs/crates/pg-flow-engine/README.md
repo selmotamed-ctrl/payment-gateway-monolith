@@ -68,7 +68,7 @@ step.
 | `ReportingEvaluator` | Needs the regulatory reporting rule source/compiler and the encrypted `regulatory_reports` writes; optional in the rail loop. |
 | `Clock` / `Rng` | Already provided by the crate (`SystemClock`, `FixedClock`, `OsRng`, `CounterRng`). |
 
-## Adapter deviations (report to `DEVIATIONS.md`)
+## Adapter deviations (historical compatibility notes)
 
 1. **Step cursor storage.** `FlowStore::load_cursor/save_cursor` have no TypeScript table (the TS
    engine re-runs a phase from its context). The adapter persists the cursor in the existing

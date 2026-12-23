@@ -5,7 +5,7 @@
 //! PgBouncer pool budgets, Redis ACL/Sentinel, ClamAV). Until that crate models them, they live
 //! in a `[storage.<component>]` table (top-level `[postgres]`/`[pgbouncer]`/`[clamav]`/
 //! `[audit]`/`[log]` are accepted as aliases), parsed by this module and removed before the
-//! `pgctl.toml` deserialiser runs. Recorded as a deviation in `DEVIATIONS.md`.
+//! `pgctl.toml` deserialiser runs. Recorded as a deviation in historical compatibility notes.
 
 #![forbid(unsafe_code)]
 

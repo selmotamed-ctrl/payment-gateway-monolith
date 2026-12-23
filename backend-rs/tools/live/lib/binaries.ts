@@ -1,9 +1,9 @@
 /**
- * Binary resolution for the dual-database replay.
+ * Binary resolution for the live smoke runner.
  *
  * The harness never runs `cargo build`. It prefers a release binary under `backend-rs/target/release`
  * and falls back to `cargo run` (a warm developer cache) exactly like `edge-launcher.ts`. CI should
- * build the binaries first so a parity run cannot spend its budget compiling.
+ * build the binaries first so a smoke run cannot spend its budget compiling.
  */
 
 import fs from "node:fs";
@@ -23,7 +23,7 @@ const releaseBinary = (name: string): string =>
 
 /** `core-rs` command prefix (without subcommand). */
 export const resolveCoreRsCommand = (): { command: string[]; cwd: string; fallback: boolean } => {
-  const configured = process.env.PARITY_RS_CORE_BIN;
+  const configured = process.env.LIVE_RS_CORE_BIN;
   if (configured) {
     return { command: [configured], cwd: BACKEND_RS_ROOT, fallback: false };
   }
@@ -44,7 +44,7 @@ export const resolveFakeRailsCommand = (): {
   cwd: string;
   fallback: boolean;
 } => {
-  const configured = process.env.PARITY_FAKE_RAILS_BIN;
+  const configured = process.env.LIVE_FAKE_RAILS_BIN;
   if (configured) {
     return { command: [configured], cwd: BACKEND_RS_ROOT, fallback: false };
   }

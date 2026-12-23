@@ -30,7 +30,7 @@
 //!
 //! Path ids are not UUID-validated by zod (`z.string().min(1).max(64)`, `admin.ts:597`), so the TS
 //! handlers reach Prisma with a malformed id and answer `500 SERVER_ERROR`. This module follows the
-//! P4 convention recorded in DEV-076 and answers `404 USER_NOT_FOUND` instead.
+//! P4 convention recorded in historical compatibility notes and answers `404 USER_NOT_FOUND` instead.
 
 #![forbid(unsafe_code)]
 

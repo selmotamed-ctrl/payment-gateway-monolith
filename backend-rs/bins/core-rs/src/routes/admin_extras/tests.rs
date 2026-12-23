@@ -71,7 +71,7 @@ fn every_route_is_in_the_inventory_and_the_dispatch_table() {
 }
 
 #[test]
-fn every_route_has_a_ts_origin_and_the_expected_families() {
+fn every_route_has_a_non_empty_source_reference() {
     let routes = super::routes();
     let mut families: Vec<&str> = routes
         .iter()

@@ -1,7 +1,7 @@
 # Rust benchmarks
 
 Measured with the real TS harnesses on this host; Rust numbers appear only after a Rust run
-(P5-T04 and later). A missed target is profiled and either fixed or accepted in `DEVIATIONS.md`.
+(P5-T04 and later). A missed target is profiled and either fixed or accepted in historical compatibility notes.
 
 ## Environment
 

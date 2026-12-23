@@ -175,7 +175,7 @@ impl std::fmt::Debug for AppState {
 impl AppState {
     /// Open every pool and prepare the process for `serve`.
     pub async fn connect(config: CoreConfig) -> Result<Arc<Self>, StartupError> {
-        // DEV-041: plain HTTP is a development/test posture only. A production marker or a
+        // the historical compatibility note: plain HTTP is a development/test posture only. A production marker or a
         // non-loopback bind is refused before any pool opens. `PORT=0` is the explicit
         // test/embedder configuration and never binds a deployed listener.
         if config.port != 0 {

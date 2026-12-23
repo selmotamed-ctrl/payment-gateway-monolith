@@ -8,7 +8,7 @@
 //! the line shapes, which are the TypeScript builder's contract. `pg-flow-engine` has an equivalent
 //! builder for its own confirm/refund path; this crate cannot depend on it (the workspace
 //! dependency list is owned by the coordinator), so the shapes below are copied byte-for-byte from
-//! the TypeScript and recorded as a duplication in `DEVIATIONS.md`.
+//! the TypeScript and recorded as a duplication in historical compatibility notes.
 //!
 //! Rules kept exactly:
 //!

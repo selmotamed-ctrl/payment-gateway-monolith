@@ -1,5 +1,5 @@
-//! Parity tests for `pg_report_engine::spec_hash` and `pg_report_engine::sha256` against
-//! TypeScript `core-back/lib/reportEngineSdk/specHash.ts` (DEV-024 closure).
+//! Contract tests for `pg_report_engine::spec_hash` and `pg_report_engine::sha256` against the
+//! released canonical spec-hash vector and standard JSON serialisation semantics.
 
 #![forbid(unsafe_code)]
 
@@ -24,7 +24,7 @@ fn sha2_hex(input: &[u8]) -> String {
 }
 
 #[test]
-fn ts_golden_spec_hash_matches_released_vector() {
+fn golden_spec_hash_matches_released_vector() {
     let spec = json!({
         "spec_kind": "REPORT_DESCRIPTOR",
         "spec_version": "1.0",

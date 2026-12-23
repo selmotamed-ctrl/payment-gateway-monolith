@@ -16,7 +16,7 @@
 //!   decrypted, unzipped in memory and access-logged; a staff bundle is found first, then the
 //!   merchant-scoped bundle.
 //!
-//! Deviations from TS (documented in `DEVIATIONS.md`): a bundle whose archive exceeds the
+//! Deviations from TS (documented in historical compatibility notes): a bundle whose archive exceeds the
 //! namespace cap (10 MiB) answers `413 REPORT_ASSET_ZIP_TOO_LARGE` before staging instead of a
 //! storage-layer 500; pre-v36 local-directory bundles are not readable (the vault is required);
 //! `report_asset_bundle_entries` skips zero-byte files (the table has `byte_size > 0`).

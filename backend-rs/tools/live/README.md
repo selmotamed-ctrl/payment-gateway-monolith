@@ -1,10 +1,9 @@
 # `tools/live` — live-shadow smoke runner
 
 Starts the **release binaries** against a scratch PostgreSQL 18 + Redis on loopback and drives a
-real request matrix through the internal mTLS channels and the edge listeners. A green run is
-evidence that `core-rs`, the three edge binaries and `object-storage-daemon-rs` served those routes
-themselves; it is the evidence source for moving route rows from `ported` to `live-rs`. It is not a
-unit test and not a dual-database replay.
+real request matrix through the internal mTLS channels and the edge listeners. A green run is a
+live smoke check that `core-rs`, the three edge binaries and `object-storage-daemon-rs` served
+those routes themselves. It is not a unit test.
 
 ## Prerequisites
 
@@ -64,7 +63,7 @@ children; add `--keep` to keep the temp directory with logs, `--keep-db` to keep
 - SSE status stream (first frame) and negative controls (wrong method, wrong token, wrong plane).
 
 Bodies are recorded as a hash plus a key-shaped "shape", never as text; tokens/emails/phones/DB
-URLs are masked. The report is suitable for attaching to a cutover preflight.
+URLs are masked. The report is suitable for attaching to release or deployment evidence.
 
 ## Notes
 
@@ -73,7 +72,6 @@ URLs are masked. The report is suitable for attaching to a cutover preflight.
   settings the matrix reads. It does not run the synthetic seeder.
 - A green run does not prove every route: it proves the listed families. Extend `collection.ts`
   when a new family needs live evidence.
-- `guards.api-token-cannot-use-portal-route` deliberately expects `403 API_TOKEN_SCOPE_VIOLATION`
-  (the TypeScript contract), not `AUTHORITY_REQUIRED`. The Rust dispatcher enforces the scope code
-  centrally before the authority rule; a release binary that predates that guard fails the row.
-  `tools/parity/live-contract.test.ts` pins both orderings.
+- `guards.api-token-cannot-use-portal-route` deliberately expects `403 API_TOKEN_SCOPE_VIOLATION`,
+  not `AUTHORITY_REQUIRED`. The dispatcher enforces the scope code centrally before the authority
+  rule; a release binary that predates that guard fails the row.

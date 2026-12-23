@@ -32,7 +32,7 @@
 //!
 //! The vault is not part of this crate: the binary supplies [`pg_objstore::BlobStore`] (local filesystem
 //! or the mTLS daemon), the parsed [`pg_objstore::KekKeyring`] and — when `pg-objstore` grows the
-//! DEK unwrap/wrap helpers, see `DEVIATIONS.md` DEV-081 — a [`DekRewrapper`]. A missing port disables
+//! DEK unwrap/wrap helpers, see the historical compatibility note — a [`DekRewrapper`]. A missing port disables
 //! exactly the operations that need it (logged once, never per tick) and the DB-only housekeeping keeps
 //! running. GC/scrub/AV never promote or purge anything on a guess.
 
@@ -302,7 +302,7 @@ pub struct RewrappedDek {
 /// KEK rotation for one object's wrapped data key (`workerClient.runRewrapBatch`).
 ///
 /// `pg-objstore` exposes `seal`/`decrypt` but not the DEK unwrap/wrap pair the TypeScript key provider
-/// uses, so the adapter is a port (`DEVIATIONS.md` DEV-081). It must never log the material.
+/// uses, so the adapter is a port (historical compatibility note). It must never log the material.
 #[async_trait]
 pub trait DekRewrapper: Send + Sync {
     /// The KEK version new objects are sealed with (`keyProvider.getActiveVersion()`).

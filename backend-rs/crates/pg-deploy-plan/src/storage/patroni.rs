@@ -10,7 +10,7 @@
 //!   mode, PgBouncer targets the leader via Patroni REST health through HAProxy or a VIP";
 //! - chapter 4 §6: `pgctl db switchover|failover` wrap `patronictl`.
 //!
-//! Deviations recorded in `DEVIATIONS.md`: etcd/Patroni use the internal CA instead of a
+//! Deviations noted in historical compatibility notes: etcd/Patroni use the internal CA instead of a
 //! self-signed certificate, and the role/database bootstrap runs once through
 //! `bootstrap.post_bootstrap` (Patroni owns `postgresql.conf` and `pg_hba.conf`, so the plain
 //! PostgreSQL plan's direct files are not rendered in this mode).

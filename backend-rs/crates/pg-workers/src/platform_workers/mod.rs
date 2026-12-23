@@ -80,7 +80,7 @@ pub struct PlatformWorkersConfig {
     pub object_blob_store: Option<Arc<dyn pg_objstore::BlobStore>>,
     /// The parsed `OBJECT_STORAGE_KEK_KEYRING`; required by the scrub and the AV fallback.
     pub object_keyring: Option<Arc<pg_objstore::KekKeyring>>,
-    /// KEK rotation port (see `DEVIATIONS.md` DEV-081).
+    /// KEK rotation port (see the historical compatibility note).
     pub object_dek_rewrapper: Option<Arc<dyn DekRewrapper>>,
     /// Read-only recovery probes for the route-health worker.
     pub route_health_probe: Option<Arc<dyn RouteHealthProbe>>,

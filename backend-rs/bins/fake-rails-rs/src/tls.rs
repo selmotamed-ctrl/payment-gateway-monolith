@@ -62,7 +62,7 @@ pub fn server_config_from_pem(
     key_pem: &[u8],
     ca_pem: Option<&[u8]>,
 ) -> Result<ServerConfig, String> {
-    // rustls has no default CryptoProvider when `aws-lc-rs` is disabled (DEV-001); install ring
+    // rustls has no default CryptoProvider when `aws-lc-rs` is disabled (a historical build note); install ring
     // once per process. A second install is harmless and ignored.
     let _ = rustls::crypto::ring::default_provider().install_default();
 

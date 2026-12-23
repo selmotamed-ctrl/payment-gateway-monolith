@@ -7,7 +7,7 @@
 //! the HTTP envelope; this crate returns [`GovExecResult`] and a typed [`GovExecError`] that the
 //! adapter maps to the TS `ApiError` status/code/message.
 //!
-//! Deliberate differences from the TypeScript (see `backend-rs/DEVIATIONS.md`):
+//! Deliberate differences from the TypeScript (see historical compatibility notes):
 //!
 //! - a subject type with no dispatcher branch answers `409 NO_EXECUTABLE_SUBJECT` exactly like the
 //!   TypeScript (`PLATFORM_SETTING`, which had no executor in the TypeScript, is now executed by

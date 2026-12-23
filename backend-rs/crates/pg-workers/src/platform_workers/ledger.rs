@@ -18,8 +18,8 @@
 //! PARITY raises the same keyed case the checkpoint worker uses (`ledger.shard:<id>:<shard>`), and no
 //! ledger row is written. Two additive observability choices: a drifting equation also writes one
 //! `LEDGER_INVARIANT_DRIFT` audit row (with the case), and shards whose checkpoint already records
-//! GAP/PARITY are excluded from the sweep so one permanently failing shard cannot starve the batch.
-//! See `DEVIATIONS.md` DEV-080.
+//! GAP/PARITY shard-verification failures are excluded from the sweep so one permanently failing shard cannot starve the batch.
+//! See the historical compatibility note.
 //!
 //! ## Scaling
 //!

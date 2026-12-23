@@ -20,7 +20,7 @@
 //! `ATTEMPT_TERMINAL`, a non-terminal attempt with no such edge answers
 //! `INVALID_ATTEMPT_TRANSITION`. Callers that must reproduce the engine verbatim use
 //! [`crate::transition::is_allowed`] plus the error they choose; the difference is recorded as a
-//! deviation for `DEVIATIONS.md`.
+//! deviation as historical compatibility notes.
 
 #![forbid(unsafe_code)]
 

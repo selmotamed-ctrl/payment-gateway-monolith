@@ -1,4 +1,4 @@
-//! DEV-041: production guard for the plain-HTTP development mode.
+//! the historical compatibility note: production guard for the plain-HTTP development mode.
 //!
 //! `MTLS_REQUIRED=false` serves plain HTTP and skips the client-certificate CN gate. That is useful
 //! for local development and for unit tests (which build `CoreConfig::for_tests` with port 0), but it

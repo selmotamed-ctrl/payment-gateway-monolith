@@ -268,11 +268,11 @@ exact path/method/query/headers/body the edge would send:
 ## Deviations from the TypeScript edge
 
 Track P keeps TS behaviour; the list below is every intentional difference (planned entries belong
-in `backend-rs/DEVIATIONS.md`; this file is the P2-T04 report).
+in historical compatibility notes; this file is the P2-T04 report).
 
 1. **Request id is echoed on the response.** `resolveRequestId` in all three TS edges only
    forwards `x-request-id` to core; chapter 2 §2 says "echo on the response". Track P follows the
-   chapter for the Rust edges (the same recorded difference as `admin-edge`, DEV-052): the id is
+   chapter for the Rust edges (the same recorded difference as `admin-edge`; historical compatibility note): the id is
    validated (`^[A-Za-z0-9._:-]{1,128}$`) or replaced with a UUIDv4, forwarded to core and echoed
    once with `insert` semantics.
 2. **Logging is structured `tracing`** (`request_id`, channel, method, redacted URL, status,

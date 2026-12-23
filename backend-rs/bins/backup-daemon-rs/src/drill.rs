@@ -906,7 +906,10 @@ impl RestoreDrillRunner {
             let detail = self.describe_psql_result(&result);
             if result.code != 0 {
                 failures += 1;
-                if failures == 1 || failures % 5 == 0 || failures >= MAX_CONSECUTIVE_PSQL_FAILURES {
+                if failures == 1
+                    || failures.is_multiple_of(5)
+                    || failures >= MAX_CONSECUTIVE_PSQL_FAILURES
+                {
                     warn!(
                         label,
                         target,

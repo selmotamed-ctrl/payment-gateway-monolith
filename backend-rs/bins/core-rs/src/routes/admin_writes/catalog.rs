@@ -47,7 +47,7 @@
 //!
 //! Deviation candidates (also reported to the coordinator): validation returns the first zod issue
 //! instead of the full issue list; a malformed UUID path segment is `400 INVALID_BODY` rather than
-//! the Prisma 500 (the P4 convention, DEV-076); route-health override operator cases are opened
+//! the Prisma 500 (the P4 convention, the historical compatibility note); route-health override operator cases are opened
 //! without the full case catalog metadata (`pg-workers` is not a dependency here); an unparseable
 //! `effectiveFrom`/`effectiveTo` answers `400` where Prisma would raise a 500; the Redis
 //! invalidation bus (`invalidateGateway`/`invalidateCredential`) is not published because the core

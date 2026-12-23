@@ -1,6 +1,6 @@
 # `pgctl` — deploy engine (Rust port)
 
-`pgctl` is the Rust replacement for `deploy/` (chapter 7 of `design/14-rust-port/`). The binary also
+`pgctl` is the Rust replacement for `deploy/` (chapter 7 of `the archived Rust port design notes`). The binary also
 carries the D4 PKI and the storage TLS plan; this README documents the PKI surface in detail, since
 operators run it before any storage or service is provisioned.
 

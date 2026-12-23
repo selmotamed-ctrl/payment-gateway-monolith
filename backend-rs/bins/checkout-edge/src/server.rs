@@ -247,7 +247,7 @@ fn finish_response(
     }
     // Chapter 2 §2: every response echoes the resolved request id. `insert` keeps exactly one
     // copy; the id alphabet is validated, so the header value can never be split. The TypeScript
-    // checkout edge forwards the id but never echoes it (DEV-052, same as admin).
+    // checkout edge forwards the id but never echoes it (the historical compatibility note, same as admin).
     apply_request_id(response.headers_mut(), request_id.as_str());
     let status = response.status().as_u16();
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);

@@ -145,7 +145,7 @@ impl GuardError {
         )
     }
 
-    /// `409 ATTEMPT_GROUP_ALREADY_SUCCEEDED` (DEV-018): the group's single success is taken.
+    /// `409 ATTEMPT_GROUP_ALREADY_SUCCEEDED` (historical compatibility note): the group's single success is taken.
     #[must_use]
     pub fn attempt_group_already_succeeded() -> Self {
         Self::new(
@@ -188,7 +188,7 @@ impl From<sqlx::Error> for GuardError {
         let sqlstate = sqlstate_of(&error);
         let constraint = constraint_of(&error);
         // A violated `attempt_groups_single_success` CHECK is the "this customer already paid"
-        // refusal (DEV-018); every other SQLSTATE surfaces as the generic server error, exactly as
+        // refusal (historical compatibility note); every other SQLSTATE surfaces as the generic server error, exactly as
         // the TS generic handler does for an unmapped Prisma error.
         let attempt_group_conflict = sqlstate.as_deref() == Some("23514")
             && constraint

@@ -1,5 +1,5 @@
 /**
- * Scratch database lifecycle for the dual-database replay.
+ * Scratch database lifecycle for the live smoke run.
  *
  * Two modes:
  * - caller-supplied URLs (`--a-db`/`--b-db`) are used as-is; the harness never drops them;
@@ -46,7 +46,7 @@ const connect = (url: string): SqlClient => {
   const SQL = bunSql();
   if (typeof SQL !== "function") {
     throw new Error(
-      "PG_DRIVER_MISSING: the dual-database replay needs Bun's built-in SQL client (Bun >= 1.2)",
+      "PG_DRIVER_MISSING: the scratch database lifecycle needs Bun's built-in SQL client (Bun >= 1.2)",
     );
   }
   const sql = new (SQL as new (
@@ -65,7 +65,7 @@ const quoteIdent = (name: string): string => `"${name.replaceAll('"', '""')}"`;
 export const databaseNameFromUrl = (url: string): string => {
   const parsed = new URL(url);
   const raw = decodeURIComponent(parsed.pathname.replace(/^\/+/, ""));
-  if (raw.length === 0) throw new Error("PARITY_DATABASE_URL_INVALID: the URL has no database name");
+  if (raw.length === 0) throw new Error("LIVE_DATABASE_URL_INVALID: the URL has no database name");
   return raw;
 };
 
@@ -74,7 +74,7 @@ export const adminDatabaseUrl = (template: string): string => {
   const parsed = new URL(template);
   if (parsed.protocol !== "postgresql:" && parsed.protocol !== "postgres:") {
     throw new Error(
-      `PARITY_DATABASE_URL_INVALID: expected postgresql://, got ${parsed.protocol}`,
+      `LIVE_DATABASE_URL_INVALID: expected postgresql://, got ${parsed.protocol}`,
     );
   }
   parsed.pathname = "/postgres";
@@ -83,15 +83,15 @@ export const adminDatabaseUrl = (template: string): string => {
 
 /** Sanitise a user-supplied name prefix into a safe identifier. */
 export const sanitizeScratchPrefix = (value: string | undefined): string => {
-  const cleaned = (value ?? "pg_parity")
+  const cleaned = (value ?? "pg_smoke")
     .toLowerCase()
     .replace(/[^a-z0-9_]+/g, "_")
     .replace(/^_+|_+$/g, "");
-  const withPrefix = cleaned.startsWith("pg_parity") ? cleaned : `pg_parity_${cleaned || "run"}`;
+  const withPrefix = cleaned.startsWith("pg_smoke") ? cleaned : `pg_smoke_${cleaned || "run"}`;
   return withPrefix.slice(0, 40);
 };
 
-/** `pg_parity_<stamp>_a` / `_b`, kept under PostgreSQL's 63-byte identifier limit. */
+/** `pg_smoke_<stamp>_a` / `_b`, kept under PostgreSQL's 63-byte identifier limit. */
 export const scratchDatabaseNames = (
   prefix: string,
   stamp: string,
@@ -102,7 +102,7 @@ export const scratchDatabaseNames = (
   const a = `${base}_a`;
   const b = `${base}_b`;
   if (!isSafeDatabaseName(a) || !isSafeDatabaseName(b)) {
-    throw new Error(`PARITY_DATABASE_NAME_INVALID: generated name ${a}/${b}`);
+    throw new Error(`LIVE_DATABASE_NAME_INVALID: generated name ${a}/${b}`);
   }
   return { a, b };
 };
@@ -110,7 +110,7 @@ export const scratchDatabaseNames = (
 /** The URL of a database on the same server as the template. */
 export const scratchDatabaseUrl = (template: string, name: string): string => {
   if (!isSafeDatabaseName(name)) {
-    throw new Error(`PARITY_DATABASE_NAME_INVALID: ${name}`);
+    throw new Error(`LIVE_DATABASE_NAME_INVALID: ${name}`);
   }
   const parsed = new URL(template);
   parsed.pathname = `/${name}`;
@@ -163,7 +163,7 @@ export const createScratchDatabases = async (
   const template = options.template;
   const adminUrl = adminDatabaseUrl(template);
   const stamp = options.stamp ?? new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14);
-  const names = scratchDatabaseNames(options.name ?? "pg_parity", stamp);
+  const names = scratchDatabaseNames(options.name ?? "pg_smoke", stamp);
   const a = scratchDatabaseUrl(template, names.a);
   const b = scratchDatabaseUrl(template, names.b);
   assertDistinctDatabases({ a, b });
@@ -188,7 +188,7 @@ export const createScratchDatabases = async (
     }
     await sql.close();
     throw new Error(
-      `PARITY_DATABASE_CREATE_FAILED: ${(error as Error).message} (admin ${redactUrl(adminUrl)})`,
+      `LIVE_DATABASE_CREATE_FAILED: ${(error as Error).message} (admin ${redactUrl(adminUrl)})`,
     );
   }
   await sql.close();

@@ -20,7 +20,7 @@
 //!   TypeScript class name are both accepted (`LedgerInvariant` or `LedgerInvariantWorker`).
 //!   The four platform workers report the short keys of `pg_db::EXPECTED_SINGLETON_KEYS`; the older
 //!   `pg_workers` workers still report their TypeScript class names, so both spellings are accepted
-//!   here (see `DEVIATIONS.md` DEV-079).
+//!   here (see the historical compatibility note).
 //! - A one-second bridge copies the `pg_workers` snapshot into `AppState.workers`. No secret is logged:
 //!   configuration is logged by key name only and connector URLs are never printed.
 //!
@@ -407,8 +407,8 @@ pub fn plan_workers(flags: &WorkerFlags, disabled: &[String]) -> WorkerPlan {
 // Settings (`WORKER_*`)
 // ------------------------------------------------------------------------------------------------
 
-/// Everything the runtime reads from the environment. No worker reads `std::env` itself (`DEVIATIONS.md`
-/// DEV-078): the binary is the only configuration boundary.
+/// Everything the runtime reads from the environment. No worker reads `std::env` itself (a
+/// historical compatibility boundary): the binary is the only configuration boundary.
 #[derive(Debug, Clone)]
 pub struct WorkerSettings {
     pub flags: WorkerFlags,

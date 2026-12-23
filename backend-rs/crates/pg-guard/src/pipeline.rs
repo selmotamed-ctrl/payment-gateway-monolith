@@ -45,7 +45,7 @@
 //! `Debug`/`Display` form is the TS wire name `ALLOW|FLAG|HOLD|CASE_ONLY|BLOCK`), the customer
 //! message code and `slot_reserved` (the engine must not reserve the slot a second time).
 //!
-//! ## Deviations (candidates for `DEVIATIONS.md`)
+//! ## Deviations (historical compatibility notes)
 //!
 //! - The guard joins the caller's transaction, so it cannot retry the `(link, idempotency key)`
 //!   unique violation itself; the replay is served by the caller (the checkout route re-reads the

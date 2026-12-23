@@ -60,7 +60,7 @@
 //! transaction opened here, and the audit row is written in the same transaction
 //! (`write_support::write_audit_on`).
 //!
-//! # Deliberate deviations (report to the coordinator for `DEVIATIONS.md`)
+//! # Deliberate deviations (report to the coordinator as historical compatibility notes)
 //!
 //! * `pg-guard-screening`: the onboarding screening uses `pg_guard` (the module landed while this
 //!   route module was written) with the same published `screening.watchlist` setting.
@@ -73,7 +73,7 @@
 //!   `STAGING`; the object-storage GC retires it after the 30-minute staging TTL instead of the TS
 //!   `discardStaged` best-effort call.
 //! * `bad-path-id`: a malformed UUID path parameter answers `400 INVALID_BODY` instead of Prisma
-//!   `P2023` → `500 SERVER_ERROR` (DEV-076 precedent).
+//!   `P2023` → `500 SERVER_ERROR` (the historical compatibility note precedent).
 
 #![forbid(unsafe_code)]
 // Style-only lints that the TS-derived control flow makes noisy without changing behaviour.
@@ -1535,7 +1535,7 @@ pub fn payout_owner_mismatch(
     trade_name: Option<&str>,
 ) -> bool {
     // NFKC is not available without a new dependency; the compatibility fold that matters for
-    // bank/merchant names (case + non-letter separators) is reproduced and recorded as DEV-087.
+    // bank/merchant names (case + non-letter separators) is reproduced and recorded as the historical compatibility note.
     let normalize = |value: &str| -> String {
         value
             .to_lowercase()

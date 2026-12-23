@@ -439,7 +439,7 @@ fn audit_log_uuid(value: &str) -> Result<Uuid, ApiError> {
         );
     }
     // The column is a native uuid. `idSchema` only checks the character pattern; a pattern-valid
-    // but non-uuid id is a missing audit entry, so DEV-076 answers 404 instead of Prisma's 500.
+    // but non-uuid id is a missing audit entry, so the historical compatibility note answers 404 instead of Prisma's 500.
     Uuid::parse_str(value).map_err(|_| {
         ApiError::new(
             404,
@@ -775,7 +775,7 @@ mod tests {
         assert_eq!(pattern.code, "INVALID_BODY");
 
         // `idSchema` is the broad `^[A-Za-z0-9_-]+$`; this value passes it, but it is
-        // not parseable as a UUID, so DEV-076 maps it to the route's 404.
+        // not parseable as a UUID, so the historical compatibility note maps it to the route's 404.
         let missing = audit_log_uuid("018f0b4e-7a7b-7000-8000-00000000000g")
             .expect_err("shape-valid but not a UUID");
         assert_eq!(missing.status, 404);

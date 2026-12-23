@@ -107,7 +107,7 @@ product local test stack from `deploy/deploy.local.env`).
 | 11 | WP-11 Shared controls/copy/mobile/link audit | done (2026-12-23) | WP-09, WP-10 | build/typecheck/tests 72 pass / 0 fail; UAT-only deploy exit 0 in 141 s, release `v0.1.0-8335fcd9`, fleet verify 2/2, health summary 42/18/18/3/40; gate-08 12/12 PASS; gate-07 expected red 63 passed/4 failed (WP-12 `l5-i18n.test`, WP-13 `l5-no-parity.test`); gate-09 expected red browser 20 passed/1 failed (WP-12 Arabic only); live Chromium smoke 42 routes, 43 internal links/0 broken, 924 nav/footer/jump clicks, copy Copy→Copied→Copy on Case A/A13/Home, term panel Escape/backdrop/focus, `/states` 4 labels+4 statusLines+24 wording rows+rule, `/notes` 4 sections/18 lines+3 codes, `/help` 10 sections, `/reset` 0 of 42 only progress reset, mobile 390 topbar 76px sticky/All areas 18 links/Back to top focus H1/42 routes no overflow, 0 errors |
 | 12 | WP-12 Arabic chrome + locale/RTL | done (2026-12-23) | WP-09..11 | build/typecheck/tests 80 pass / 0 fail / 12895 expect(); UAT-only deploy exit 0 in 139 s, release `v0.1.0-f3dc320a`, fleet verify 2/2, health summary 42/18/18/3/40; gate-09 PASS 20/20 + wrapper (Arabic RTL, locale persistence, mobile, checkout status); gate-08 PASS 12/12; live Chromium smoke locale/RTL at 1440 and 390 with screenshots `/tmp/opencode/uat-ar-*.png` |
 | 13 | WP-13 R8 cleanup UAT | done (2026-12-23; old catalog/server/test/view/legacy UAT files deleted; `l5-no-parity.test.ts` 3 pass; build/typecheck + `bun test` 76 pass/0 fail across 6 files; guide-academy L5 test 6 pass; gate-07 PASS 67/67; gate-08 PASS 12/12; gate-09 PASS 20/20; UAT-only deploy exit 0 in 143 s, release `v0.1.0-9468d202`, 2/2 fleet verify; live `/` + `/data-lab` clean with no old strings; gate-06 waits WP-14/15) | WP-09..12 | `l5-no-parity.test.ts`; old files absent; gate-07 passes |
-| 14 | WP-14 R8 cleanup backend + Rust replacements | not started | WP-05..08, WP-17 committed | gate-12 passes (scratch test-env; exact structured outbox marker + source scans); workspace fmt/clippy/replacements; gate-06 waits WP-15 |
+| 14 | WP-14 R8 cleanup backend + Rust replacements | done (2026-12-23; deleted `PARITY.md`/`DEVIATIONS.md`/`IMPLEMENTATION_TRACKER.md`/`tests/parity*`/`pg-upstream/src/shadow.rs`/`pgctl` cutover CLI+modules/`scripts/dev-cutover-to-rust.sh`/`docs/runbooks/dev-cutover-to-rust.md`; renamed six contract tests and planner fixture to Rust-owned names; added DB-backed admin/merchant `SERVER_PDF` 501 handler tests, strict live-PG outbox read-model test + exact marker, `route_contract` and `planner_expected_plan`; scrubbed `tools/live` parity ledger/coverage fields and `LIVE_*`/`pg_smoke` names, active backend READMEs/comments/Cargo/deny refs; workspace fmt/clippy clean; gate-12 PASS 44/44; gate-06 expected red 12 failed/69 passed pending WP-15 docs/blueprints/source-map) | WP-05..08, WP-17 committed | gate-12 passes (scratch test-env; exact structured outbox marker + source scans); workspace fmt/clippy/replacements; gate-06 waits WP-15 |
 | 15 | WP-15 Docs/project-design/TRACKER/blueprints/Guide+Companion | not started | WP-01..14, WP-17 | delete design/14-rust-port, update design-source-map + parts, regenerate generators/blueprints, check.ts, content/root tests; gate-06 passes |
 | 16 | WP-16 Tests, Playwright config, local deploy, all live gates | not started | WP-01..15, WP-17 | gates 01–09, 11–12 pass; gate-10 remains Phase 5 (SQLite cross-check + procedural attestation documented) |
 
@@ -692,7 +692,7 @@ expected unmodified-tree failures; attack-report-5 findings are mapped in
 | WP-11 | done | 2026-12-23 | one focused WP-11 commit (files: `uat-studio/web/src/{copy,nav}.ts`, `uat-studio/web/src/{dom,gloss,router,verify}.ts`, `uat-studio/web/src/styles.css`, `uat-studio/web/src/views/{shell,home,caseA,area,dataLab}.ts`, `uat-studio/test/l5-catalog.test.ts`, `design/uat-redesign/build/tracker.md`) | `cd uat-studio && bun run build && bun run typecheck && bun test`; `bash design/uat-redesign/build/gates/gate-08-content-conformance.sh`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose`; `bash design/uat-redesign/build/gates/gate-07-uat-build-tests.sh`; `bash design/uat-redesign/build/gates/gate-09-browser.sh`; live Chromium smoke (`/tmp/opencode/wp11-smoke.ts`) | build exit 0; typecheck exit 0; bun test **72 pass / 0 fail / 12,648 expect() calls across 5 files**; link-map test report `LINK MAP: 42 routes, 215 internal references, 42 reachable paths, 0 broken`; **gate-08 GATE PASSED (12 checks)** exit 0, `CONTENT CHECK PASSED`; deploy exit 0 in 141 s, release `v0.1.0-8335fcd9`, 16/16 stages, state backup + Google Drive round-trip PASSED (8 checks), pre-deploy full backup + scratch restore drill PASSED, `seed-uat` 4 accounts active, fleet verify 2/2, watch 2 min cleanly observed, health `dbPath=/var/lib/pg-uat/uat-studio.sqlite` summary `42/18/18/3/40`; gate-07 expected red **GATE FAILED (4 failed, 63 passed)** exit 1 (only missing `test/l5-i18n.test.ts` WP-12 and `test/l5-no-parity.test.ts` WP-13); gate-09 expected red **BROWSER CHECK FAILED (1 failure)** / 20 pass, GATE FAILED (1 failed, 0 passed) exit 1 (only Arabic chrome WP-12); live smoke 0 errors, 42 routes exact H1/title/no overflow, 43 unique internal links/0 broken, 924 nav/footer/jump clicks across all 42 screens, jump menu exact 22 links + Escape close, copy buttons Case A 5/A13 6/Home 1→7 after Proof fold with clipboard exact visible token and Copy→Copied→Copy after 1.5 s, term panel role=dialog aria-modal=false Close/Escape/backdrop/focus return/no navigation/0 chips in links, `/states` 4 labels/4 statusLines/24 wording rows/money rule, `/notes` purpose/4 sections/18 lines/3 codes/Home limit topics, `/help` 10 sections, `/reset` success line + `0 of 42 screens visited` + only `POST /api/progress/reset`, mobile 390 topbar 76 px sticky/All areas 18 links collapses on navigation/Back to top hidden at 300 px visible at 450 px focus H1/42 routes no overflow | §4.12 below; `/tmp/opencode/wp11-build.log`; `/tmp/opencode/wp11-typecheck.log`; `/tmp/opencode/wp11-test.log`; `/tmp/opencode/wp11-gate-08.log`; `/tmp/opencode/wp11-deploy.log`; `/tmp/opencode/wp11-gate-07.log`; `/tmp/opencode/wp11-gate-09.log`; `/tmp/opencode/wp11-live-smoke.json`; `/tmp/opencode/wp11-live-smoke.log`; `/tmp/opencode/uat-wp11-{home-mobile,case-a-copy,states}.png` |
 | WP-12 | done | 2026-12-23 | one focused WP-12 commit (files: `uat-studio/web/src/i18n.ts`, `uat-studio/web/src/{dom,main}.ts`, `uat-studio/web/src/views/{shell,home,caseA,caseB,area,dataLab,reset,states,help,notes}.ts`, `uat-studio/web/src/styles.css`, `uat-studio/test/{l5-i18n,l5-catalog}.test.ts`, `design/uat-redesign/build/tracker.md`; `uat-studio/catalog/l5/chrome.ts` verified exact against the screens/00 table, unchanged) | `cd /home/salem/payment-gateway-monolith/uat-studio && bun run build && bun run typecheck && bun test`; `bash design/uat-redesign/build/gates/gate-08-content-conformance.sh`; `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose`; `bash design/uat-redesign/build/gates/gate-09-browser.sh`; live Chromium locale/RTL smoke (`/tmp/opencode/wp12-smoke.ts`) | build exit 0 (`Built 1 bundle artifact(s) + index.html + app.css`); typecheck exit 0; bun test **80 pass / 0 fail / 12895 expect() calls across 6 files**; deploy exit 0 in 139 s, release `v0.1.0-f3dc320a`, 16/16 stages, state backup + Google Drive round-trip PASSED (8 checks), pre-deploy full backup + scratch restore drill PASSED, `seed-uat` 4 accounts active, fleet verify 2/2, watch 11 samples/0 errors/0 requests, health `dbPath=/var/lib/pg-uat/uat-studio.sqlite` summary `42/18/18/3/40`; **gate-08 GATE PASSED (12 checks)**; **gate-09 GATE PASSED (1 checks)** / `BROWSER CHECK PASSED` 20/20 incl. Arabic RTL + reset + mobile 390 + checkout status; live smoke EN→AR `lang=ar dir=rtl`, `main` dir=ltr, topbar RTL, back-to-top mirrored right 16px→left 16px, Arabic labels/folds on home/help/notes/states/case-a/data-lab, reload persists Arabic, progress 1→2 visits, Arabic reset success + `0 من 42 شاشة تمت زيارتها`, switch back EN ltr; mobile 390 Arabic 7 routes no overflow; 15 screenshots `/tmp/opencode/uat-ar-*.png`; 0 console/page errors | §4.13 below; `/tmp/opencode/wp-12-build-typecheck-test.log`; `/tmp/opencode/wp-12-gate-08-final.log`; `/tmp/opencode/wp-12-deploy.log`; `/tmp/opencode/wp-12-gate-09.log`; `/tmp/opencode/wp-12-live-smoke.log`; `/tmp/opencode/uat-ar-*.png` |
 | WP-13 | not started | — | — | — | — | — |
-| WP-14 | not started | — | — | — | — | — |
+| WP-14 | done | 2026-12-23 | one focused WP-14 commit (backend cleanup + Rust replacements; includes `design/uat-redesign/build/tracker.md`; deleted parity/cutover artifacts, renamed contract tests/planner fixture, added 4 replacement test files, `tools/live` LIVE_*/pg_smoke cleanup, active backend README/comment/DEV/design ref sweep) | `bash design/uat-redesign/build/gates/test-env.sh setup`; `source /tmp/opencode/uat-test-env/env.sh`; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `REQUIRE_DB_TESTS=1 cargo test -p core-rs --lib admin_server_pdf_render_mode_returns_501_server_pdf_not_configured`; `REQUIRE_DB_TESTS=1 cargo test -p core-rs --lib merchant_server_pdf_render_mode_returns_501_server_pdf_not_configured`; `REQUIRE_DB_TESTS=1 cargo test -p pg-workers --test outbox_read_model_pg -- --nocapture`; `cargo test -p core-rs --test route_contract`; `cargo test -p pg-deploy-plan --test planner_expected_plan`; `cargo test -p pg-guard --test resolver_contract`; `cargo test -p pg-report-engine --test spec_hash_contract`; `cargo test -p pg-spec-importer --test schema_issue_contract --test transcript_golden`; `bash design/uat-redesign/build/gates/gate-12-r8-replacements.sh`; `bash design/uat-redesign/build/gates/gate-06-r8-parity.sh` | fmt exit 0; clippy exit 0; admin/merchant SERVER_PDF 501 1 passed each (0 failed/ignored, 1405 filtered); outbox read-model 1 passed and printed exact marker `OUTBOX_READ_MODEL_PG_OK inserted_merchant=1 inserted_route=1 updated_merchant=1 updated_route=1 rollback_absent=2`; route_contract 2 passed, planner_expected_plan 3 passed, resolver_contract 1 passed, spec_hash_contract 6 passed, schema_issue_contract 2 passed, transcript_golden 5 passed; **gate-12 GATE PASSED (44 checks)** exit 0; **gate-06 GATE FAILED (12 failed, 69 passed)** exit 1 — expected red only for WP-15 items (`design/14-rust-port`, 6 generated blueprints/parts/source-map/project-design checks, `docs/developer/rust-release.md` + `docs/reports/round3/remediation-and-verification-2026-12-18.md`); all R8 path/content/positive-boundary/MANIFEST checks PASS; `bun test backend-rs/tools/live/evidence.test.ts` 2 pass | §4.15 below; `/tmp/opencode/wp14-gate-12.log`; `/tmp/opencode/wp14-gate-06.log`; `/tmp/opencode/wp14-replacement-tests.log`; `/tmp/opencode/wp14-clippy.log`; `/tmp/opencode/wp14-workspace-tests.log` |
 | WP-15 | not started | — | — | — | — | — |
 | WP-16 | not started | — | — | — | — | — |
 
@@ -2924,6 +2924,177 @@ Evidence logs: `/tmp/opencode/wp13-build-test.log`, `/tmp/opencode/wp13-guide-te
 `/tmp/opencode/wp13-gate-08.log`, `/tmp/opencode/wp13-gate-09.log`,
 `/tmp/opencode/wp13-deploy.log`, `/tmp/opencode/wp13-live-check.json`.
 `git diff --check` exit 0.
+
+### 4.15 WP-14 verification — 2026-12-23 (R8 backend cleanup + Rust replacements)
+
+Implemented WP-14 exactly: added the replacement tests before deletion, then removed the
+TypeScript-to-Rust migration-parity artifacts and renamed the six `*_parity.rs` tests plus the
+planner fixture to Rust-owned contracts. No `plan.md`, `screens/**`, `data/**`,
+`coverage-matrix.md`, `gates/**`, `project-design/**`, `design/**`, frozen
+`backend-rs/tests/golden-vectors/**` or `MANIFEST.sha256` file was edited; real
+money/backup/storage parity code/tests and the `ImplKind`/`tsOrigin` compatibility metadata were
+kept intact.
+
+**Added/replaced tests (all non-ignored, all pass):**
+- `backend-rs/bins/core-rs/src/routes/admin_report_engine/tests.rs`: strict
+  `REQUIRE_DB_TESTS=1` `state_or_skip()` panic-on-connect-failure rule and
+  `admin_server_pdf_render_mode_returns_501_server_pdf_not_configured` (real POST handler,
+  published report fixture, asserts 501 `SERVER_PDF_NOT_CONFIGURED` and zero/unchanged
+  `report_execution_audit` rows).
+- `backend-rs/bins/core-rs/src/routes/merchant/report_writes.rs`: strict `REQUIRE_DB_TESTS=1`
+  `state_or_skip()` and `merchant_server_pdf_render_mode_returns_501_server_pdf_not_configured`
+  (inserted published merchant report spec built from `asset_spec` without `required_assets`,
+  real handler, asserts 501/code and zero/unchanged `merchant_report_execution_audit` rows).
+- `backend-rs/crates/pg-workers/tests/outbox_read_model_pg.rs`: file-local strict `test_pool()`
+  (`REQUIRE_DB_TESTS=1` panic on unset URL/connect/probe failure, `SKIP:` + `None` only when
+  unset) and `relay_transaction_updates_merchant_and_route_read_models` applying two
+  `AttemptReadModelDeltas` in one rolled-back transaction, asserting exact
+  `rm_merchant_daily_stats`/`rm_route_daily_volumes` rows and post-rollback absence, then printing
+  the exact single marker line.
+- `backend-rs/bins/core-rs/tests/route_contract.rs`: `mounted_routes_are_unique_and_match_the_route_policy`
+  (uses `routes::check_policy_document` + mounted table comparison of method/path/channel/authn and
+  duplicate/absent checks) and `every_route_has_a_non_empty_source_reference`; renamed the
+  `admin_extras` test to `every_route_has_a_non_empty_source_reference`.
+- `backend-rs/crates/pg-deploy-plan/tests/planner_expected_plan.rs` with fixture moved to
+  `crates/pg-deploy-plan/tests/fixtures/expected_plan/{example.env,example.plan.json}`
+  (generator `"pg-deploy-plan expected_plan fixture (Rust-owned)"`, host/role/service/port/backup
+  fields identical); tests `imported_example_env_projects_the_expected_services`,
+  `plan_matches_the_expected_hosts_and_ports`, `backup_targets_match_the_expected_plan`.
+- Renamed test files/functions: `resolver_contract.rs`; `spec_hash_contract.rs`
+  (`golden_spec_hash_matches_released_vector`); `schema_issue_contract.rs`
+  (`every_known_issue_matches_the_decoder`); `transcript_golden.rs`
+  (`every_rail_kind_reproduces_the_committed_markdown`,
+  `the_response_body_is_byte_identical_to_the_committed_json`,
+  `the_generated_at_stamp_uses_the_committed_iso_format`).
+
+**Deleted/renamed artifacts:** deleted `backend-rs/{PARITY.md,DEVIATIONS.md,IMPLEMENTATION_TRACKER.md}`,
+`backend-rs/tests/parity/`, `backend-rs/tests/parity-fixtures/` (planner pair moved first),
+`backend-rs/crates/pg-upstream/src/shadow.rs` (+ module/public exports in `lib.rs`),
+`backend-rs/bins/pgctl/src/{cutover.rs,commands_cutover.rs,cutover/}` (+ `main.rs`/`cli.rs`/
+`commands.rs` wiring/help), `scripts/dev-cutover-to-rust.sh`,
+`docs/runbooks/dev-cutover-to-rust.md`; removed the deleted-test paths from `routes-policy`-unrelated
+comments/READMEs/Cargo/deny refs across backend source (standalone historical wording, no product
+logic change). `backend-rs/tools/live/**` scrubbed of parity ledger/coverage fields (`covers`,
+`ledgerCandidates`), renamed env/error/DB names to `LIVE_*`/`pg_smoke`, README and
+`evidence.test.ts` updated; behavior preserved. Also fixed one pre-existing Rust 1.100
+`clippy::manual_is_multiple_of` in `backend-rs/bins/backup-daemon-rs/src/drill.rs` required for the
+workspace `-D warnings` gate (behavior identical).
+
+```text
+$ cd backend-rs && cargo fmt --all --check
+exit 0
+
+$ cargo clippy --workspace --all-targets -- -D warnings
+exit 0   (Finished dev profile; pre-existing manifest unused-dependency warnings only)
+
+$ source /tmp/opencode/uat-test-env/env.sh
+$ REQUIRE_DB_TESTS=1 cargo test -p core-rs --lib admin_server_pdf_render_mode_returns_501_server_pdf_not_configured
+running 1 test
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1405 filtered out; finished in 0.09s
+
+$ REQUIRE_DB_TESTS=1 cargo test -p core-rs --lib merchant_server_pdf_render_mode_returns_501_server_pdf_not_configured
+running 1 test
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1405 filtered out; finished in 0.08s
+
+$ REQUIRE_DB_TESTS=1 cargo test -p pg-workers --test outbox_read_model_pg -- --nocapture
+running 1 test
+OUTBOX_READ_MODEL_PG_OK inserted_merchant=1 inserted_route=1 updated_merchant=1 updated_route=1 rollback_absent=2
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+$ cargo test -p core-rs --test route_contract
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+$ cargo test -p pg-deploy-plan --test planner_expected_plan
+running 3 tests
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+$ cargo test -p pg-guard --test resolver_contract
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+$ cargo test -p pg-report-engine --test spec_hash_contract
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+$ cargo test -p pg-spec-importer --test schema_issue_contract --test transcript_golden
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 5 tests
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+$ bun test backend-rs/tools/live/evidence.test.ts
+ 2 pass
+ 0 fail
+ 5 expect() calls
+```
+
+Gate-12 (full output `/tmp/opencode/wp14-gate-12.log`):
+
+```text
+$ source /tmp/opencode/uat-test-env/env.sh && bash design/uat-redesign/build/gates/gate-12-r8-replacements.sh
+== Gate 12: R8 replacement tests ==
+PASS: replacement file exists: ... (all 11 replacement paths)
+PASS: admin SERVER_PDF 501 DB-backed handler test exists
+PASS: merchant SERVER_PDF 501 DB-backed handler test exists
+PASS: admin/merchant SERVER_PDF 501 assertion markers
+PASS: admin/merchant report DB helpers strict under REQUIRE_DB_TESTS=1
+PASS: outbox read-model test has its own strict DB helper / calls projection helper /
+      asserts merchant+route read-model rows / rolls back / exact structured completion marker /
+      live-PG test exists
+PASS: Rust-owned route contract test exists
+PASS: planner expected-plan test exists
+PASS: admin SERVER_PDF 501 test
+PASS: merchant SERVER_PDF 501 test
+PASS: outbox read-model live-PG test
+PASS: outbox read-model live-PG test executed its assertions and printed the exact structured state summary
+PASS: route_contract, planner_expected_plan, resolver_contract, spec_hash_contract,
+      schema_issue_contract, transcript_golden
+PASS: ledger parity repair behaviour
+PASS: backup object-storage manifest parity behaviour
+PASS: core-rs migrate lint / routes check / schema snapshot --check / schema codegen --check /
+      schema check-sql-objects --strict
+PASS: frozen golden-vector MANIFEST.sha256 intact
+GATE PASSED (44 checks)
+exit 0
+```
+
+Gate-06 (`/tmp/opencode/wp14-gate-06.log`) is expected red only for WP-15:
+
+```text
+$ bash design/uat-redesign/build/gates/gate-06-r8-parity.sh
+... all 40+ banned paths absent PASS; required replacement files PASS; UAT source scan PASS;
+PASS: backend live-runner tools have no parity-ledger vocabulary
+FAIL: path still present: design/14-rust-port
+FAIL: backend source/blueprints have no removed parity/cutover artifacts (12 matches: only
+      backend-rs/bins/*/blueprint.md generated files)
+FAIL: six generated blueprints still contain removed parity wording: core-rs, admin-edge,
+      merchant-edge, checkout-edge, pgctl, backup-daemon-rs (fake-rails-rs and 4 portal blueprints PASS)
+FAIL: docs have no removed parity/cutover artifacts (4: docs/developer/rust-release.md x3,
+      docs/reports/round3/remediation-and-verification-2026-12-18.md x1)
+FAIL: project-design parts have no removed parity/cutover artifacts (12)
+PASS: route policy provenance tsOrigin retained; ImplKind compatibility enum retained;
+      ledger shard parity status retained; backup manifest parity check retained;
+      pg-upstream shadow module removed from lib.rs; pgctl Cutover CLI variant removed
+PASS: frozen golden-vector MANIFEST.sha256 intact (55 files)
+FAIL: project-design build --check failed (parts reference deleted paths)
+FAIL: project-design check.ts failed (source map)
+GATE FAILED (12 failed, 69 passed)
+exit 1
+```
+
+Workspace test note: `cargo test --workspace --no-fail-fast` with the scratch env produced 181
+`test result: ok` targets and two red targets: `core-rs --lib` (1400 passed/5 failed/1 ignored) and
+`fake-rails-rs --test postgres` (5 passed/8 failed, `sorry, too many clients already` under
+workspace parallelism). The 4 isolation-related core failures each pass individually
+(`routes_list_detail_and_health_reads`, `onboarding_incident_approval_and_attempt_details_answer`,
+`summary_and_exports`, `dynamic_detail_routes_dispatch_through_the_router`), `fake-rails-rs --test
+postgres -- --test-threads=1` passes 13/13, and the remaining core failure
+(`merchant_export_counts_once_across_pages`) is the pre-existing scratch-DB requirement for
+`pg_stat_statements` to be preloaded (gate-12 does not run it). WP-14's exact required gates pass.
 
 ## 5. Owner checkpoint after WP-09
 

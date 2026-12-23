@@ -9,7 +9,7 @@
 //! handoff), never at an absolute release path, which is the fix for the PM2 rollback trap (§12,
 //! GAP-039).
 //!
-//! # Dual-instance handoff (D3-T02 / DEV-034)
+//! # Dual-instance handoff (D3-T02 / the historical compatibility note)
 //!
 //! Chapter 7 §10's single-node zero-downtime restart is modelled by [`render_handoff_units`]: a
 //! `pg-<service>@.service` template runs the staged release from a per-service next link beside the

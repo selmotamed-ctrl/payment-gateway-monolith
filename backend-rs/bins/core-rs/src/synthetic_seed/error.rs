@@ -42,7 +42,7 @@ pub enum SyntheticSeedError {
     #[error("synthetic seeder Fake Rails error: {0}")]
     FakeRails(String),
 
-    /// A port that needs a dependency this crate does not carry (recorded in `DEVIATIONS.md`).
+    /// A port that needs a dependency this crate does not carry (noted in historical compatibility notes).
     #[error("synthetic seeder unsupported: {0}")]
     Unsupported(String),
 }

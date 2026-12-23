@@ -390,7 +390,7 @@ async fn session_double_check_happy_path_and_failures() {
     assert_eq!(body["platformName"], "Payment Gateway");
     assert_eq!(body["version"], "dev");
     assert_eq!(body["suspended"], false);
-    // DEV-040: the authenticated response now carries the read-only public communication status.
+    // the historical compatibility note: the authenticated response now carries the read-only public communication status.
     // The values depend on `platform_settings` and the environment, so the test pins the contract:
     // five booleans plus a maintenance object (null once email delivery is configured).
     let communication = &body["communication"];

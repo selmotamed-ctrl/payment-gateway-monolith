@@ -1,4 +1,4 @@
-//! Single-node zero-downtime handoff (D3-T02 / DEV-034).
+//! Single-node zero-downtime handoff (D3-T02 / the historical compatibility note).
 //!
 //! Chapter 7 §10: a stateless Rust service binds its listener with `SO_REUSEPORT`. A release
 //! update starts the new binary as `pg-<service>@next.service` beside the running unit, waits for

@@ -5,9 +5,9 @@ authentication double check, the HTTP pipeline (request id, body limits, error e
 log), the route policy registry and health. Domain routes arrive in P4 (reads), P5 (money path) and
 P7 (writes); workers in P6.
 
-- Plan and contracts: `design/14-rust-port/{02_contracts_reference,03_target_architecture,09_task_catalog}.md`
-- Work log: `backend-rs/IMPLEMENTATION_TRACKER.md` (P3-T01…T10)
-- Intentional differences: `backend-rs/DEVIATIONS.md` and §6 below
+- Design: archived Rust port design notes and the crate/module READMEs
+- Work log: archived implementation tracker (P3-T01…T10)
+- Intentional differences: historical compatibility notes and §6 below
 
 ## 1. Implemented routes
 
@@ -118,7 +118,7 @@ serves what that table lists, so a handler cannot exist without a `pg_http::poli
 
 ## 6. Deviations and what is not mounted
 
-Deviations from the TS contract (also recorded for `DEVIATIONS.md`):
+Deviations from the TS contract (also noted as historical compatibility notes):
 
 - **DEV-1 — admin `auth/me` is authenticated here.** TS registers `GET /internal/admin/auth/me`
   *before* `requireAuthentication` and returns static metadata. The Rust route requires an admin

@@ -8,7 +8,7 @@
 //! - [`render_xml`] writes the STR/LTR `goAML` document of the provisional common XSD. It is a
 //!   handwritten writer for that one fixed shape, not a general XSD interpreter: the generic
 //!   `XsdXmlGenerator` needs the compiled XSD AST and a mapping blueprint from the database, which
-//!   remain a P8 follow-up (see `PARITY.md`);
+//!   remain a P8 follow-up;
 //! - [`BaselineKind`] classifies a `report_code` so the caller can pick the XML namespace and the
 //!   XLSX workbook shape.
 //!

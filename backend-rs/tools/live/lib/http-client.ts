@@ -1,5 +1,5 @@
 /**
- * Small HTTP client shared by the parity runners.
+ * Small HTTP client shared by the live smoke tools.
  *
  * The edge launcher owns child processes; this module only speaks HTTP. It uses `node:http`
  * and `node:https` rather than `fetch` so the core replay can present the client certificate
@@ -8,7 +8,7 @@
  * Guard rails:
  * - read replay calls {@link assertReadOnlyMethod} before every request;
  * - {@link sameDatabase} and {@link assertDistinctDatabases} keep a write run away from the
- *   source database and from a database diff of a database against itself.
+ *   source database and away from comparing a database with itself.
  */
 
 import fs from "node:fs";
@@ -57,8 +57,8 @@ export const assertReadOnlyMethod = (method: string): void => {
   const upper = method.toUpperCase();
   if (!(READ_ONLY_METHODS as readonly string[]).includes(upper)) {
     throw new Error(
-      `PARITY_READ_ONLY_VIOLATION: ${upper} is not allowed in a read replay; ` +
-        "use tools/parity/write-replay.ts for mutations",
+      `LIVE_READ_ONLY_VIOLATION: ${upper} is not allowed in a read replay; ` +
+        "use a write-capable script for mutations",
     );
   }
 };
@@ -67,7 +67,7 @@ const readPem = (label: string, file: string): Buffer => {
   try {
     return fs.readFileSync(file);
   } catch (error) {
-    throw new Error(`PARITY_TLS_${label.toUpperCase()}_UNREADABLE: ${file}: ${(error as Error).message}`);
+    throw new Error(`LIVE_TLS_${label.toUpperCase()}_UNREADABLE: ${file}: ${(error as Error).message}`);
   }
 };
 
@@ -80,7 +80,7 @@ export const loadTlsMaterial = (material: TlsMaterial | undefined): LoadedTls | 
   const cert = material.cert ? readPem("cert", material.cert) : undefined;
   const key = material.key ? readPem("key", material.key) : undefined;
   if ((cert && !key) || (!cert && key)) {
-    throw new Error("PARITY_TLS_INCOMPLETE: client cert and key must be supplied together");
+    throw new Error("LIVE_TLS_INCOMPLETE: client cert and key must be supplied together");
   }
   return {
     ...(ca ? { ca } : {}),
@@ -108,12 +108,12 @@ export const databaseIdentity = (url: string): string => {
   const parsed = new URL(url);
   const protocol = parsed.protocol === "postgres:" ? "postgresql:" : parsed.protocol;
   if (protocol !== "postgresql:") {
-    throw new Error(`PARITY_DATABASE_URL_INVALID: expected postgresql://, got ${parsed.protocol}`);
+    throw new Error(`LIVE_DATABASE_URL_INVALID: expected postgresql://, got ${parsed.protocol}`);
   }
   const port = parsed.port.length > 0 ? parsed.port : "5432";
   const database = decodeURIComponent(parsed.pathname.replace(/^\/+/, ""));
   if (database.length === 0) {
-    throw new Error("PARITY_DATABASE_URL_INVALID: the URL has no database name");
+    throw new Error("LIVE_DATABASE_URL_INVALID: the URL has no database name");
   }
   return `${parsed.hostname.toLowerCase()}:${port}/${database}`;
 };
@@ -139,14 +139,14 @@ export const assertDistinctDatabases = (
   const b = databaseIdentity(options.b);
   if (a === b) {
     throw new Error(
-      `PARITY_DATABASE_SAME: both sides point at ${a}; dual-DB parity needs two databases`,
+      `LIVE_DATABASE_SAME: both sides point at ${a}; the scratch pair needs two different databases`,
     );
   }
   if (options.source) {
     const source = databaseIdentity(options.source);
     if (a === source || b === source) {
       throw new Error(
-        `PARITY_SOURCE_DATABASE_REFUSED: one side points at the source database ${source}; ` +
+        `LIVE_SOURCE_DATABASE_REFUSED: one side points at the source database ${source}; ` +
           "restore the fixture into two scratch databases first",
       );
     }
@@ -173,7 +173,7 @@ const collectHeaders = (headers: http.IncomingHttpHeaders): Record<string, strin
 };
 
 /**
- * One HTTP request. `url` must be absolute. Redirects are never followed: a parity case must
+ * One HTTP request. `url` must be absolute. Redirects are never followed: a request must
  * assert the redirect it expects, not silently arrive at another route.
  */
 export const httpRequest = (
@@ -184,7 +184,7 @@ export const httpRequest = (
   const parsed = new URL(url);
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return Promise.reject(
-      new Error(`PARITY_URL_INVALID: ${url} must be http:// or https://`),
+      new Error(`LIVE_URL_INVALID: ${url} must be http:// or https://`),
     );
   }
   const loaded = loadTlsMaterial(tls);
@@ -217,7 +217,7 @@ export const httpRequest = (
       response.on("error", (error) => reject(error));
     });
     request.setTimeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, () => {
-      request.destroy(new Error(`PARITY_REQUEST_TIMEOUT: ${parsed.pathname} after ${options.timeoutMs ?? DEFAULT_TIMEOUT_MS} ms`));
+      request.destroy(new Error(`LIVE_REQUEST_TIMEOUT: ${parsed.pathname} after ${options.timeoutMs ?? DEFAULT_TIMEOUT_MS} ms`));
     });
     request.on("error", (error) => reject(error));
     if (body !== undefined) request.write(body);

@@ -21,7 +21,7 @@
 //! and `COMMISSION_*`). Money is `rust_decimal::Decimal`; no floating-point type appears in a
 //! money path. Secrets, ciphertext and AML content are never logged.
 //!
-//! Deviations from the TypeScript contract (for `DEVIATIONS.md`, reported by this agent):
+//! Deviations from the TypeScript contract (historical compatibility notes reported by this agent):
 //! - the KYB object-storage read/verdict write is an injected [`KybContentSource`] because the
 //!   object-storage control plane is not part of `pg-objstore` yet;
 //! - the screening provider is an injected trait (the Rust `pg-guard` provider is a separate crate

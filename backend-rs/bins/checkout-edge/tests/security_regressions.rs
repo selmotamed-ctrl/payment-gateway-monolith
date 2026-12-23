@@ -334,7 +334,7 @@ async fn a_request_id_is_forwarded_and_echoed_on_the_response() {
                 .to_request(),
         )
         .await;
-    // Chapter 2 §2 / DEV-052: the edge forwards and echoes the resolved id exactly once.
+    // Chapter 2 §2 / the historical compatibility note: the edge forwards and echoes the resolved id exactly once.
     assert_eq!(response.header("x-request-id"), Some("request-id-123"));
     assert_eq!(
         core.last().expect("forwarded").header("x-request-id"),

@@ -23,7 +23,7 @@
 //!   and queues an `ADJUSTMENT_EXECUTION` background job (202 QUEUED), because the refund phase
 //!   calls the gateway with no transaction open.
 //!
-//! Deviations (see `backend-rs/DEVIATIONS.md`):
+//! Deviations (see historical compatibility notes):
 //!
 //! - a path id that is not a UUID is `404 APPROVAL_REQUEST_NOT_FOUND` instead of a Prisma 500;
 //! - the gateway-version cache invalidation bus is not wired in this build, so an approved

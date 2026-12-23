@@ -22,7 +22,7 @@
 //! | Staff overview/merchants/audits | [`admin`] | 6 |
 //! | Fake Rails accounts/clearing + staff control center | [`fake_rails`] | 12 |
 //!
-//! ## Deliberate deviations (the coordinator owns `DEVIATIONS.md`)
+//! ## Deliberate deviations (historical compatibility notes)
 //!
 //! - **DEV-SANDBOX-01:** a non-decimal list range (`amountMin=abc`) answers `400 INVALID_FILTER`;
 //!   Prisma's `Decimal` constructor throws a 500 for the same input.

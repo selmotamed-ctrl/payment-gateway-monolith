@@ -23,7 +23,7 @@
 //!
 //! Session signing uses `jsonwebtoken` 12 HS256. That crate's default feature set is only
 //! `use_pem`, so the workspace dependency must enable one crypto provider (`rust_crypto` on this
-//! build image, which has no cmake/NASM — the same reason `pg-crypto` uses RustCrypto, DEV-001).
+//! build image, which has no cmake/NASM — the same reason `pg-crypto` uses RustCrypto (a historical build note).
 //! Without it HS256 signing/verification fails at runtime even though this crate compiles.
 //!
 //! ## Recorded deviations

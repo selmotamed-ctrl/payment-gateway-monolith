@@ -28,7 +28,7 @@
 //!   approval but its executor re-parses the payload with the strict schema *minus* `checklist`
 //!   (`backups.ts:465`), so the request it created can never be executed (a `400`). The executor
 //!   here ignores `checklist` and `approvalRequestId`, which makes the documented two-step flow
-//!   work; every other validation is the TS schema. Recorded as a `DEVIATIONS.md` candidate.
+//!   work; every other validation is the TS schema. Recorded as a historical deviation record candidate.
 //! - **`rewrap` and `av-scan` maintenance jobs** need `KekKeyring::unwrap_dek`/`wrap_dek` and the
 //!   AV scanner, neither of which exists in `pg-objstore`/`pg-workers` yet. They answer
 //!   `500 OBJECT_STORAGE_ERROR` with `details.reason = STORAGE_REWRAP_UNAVAILABLE` /

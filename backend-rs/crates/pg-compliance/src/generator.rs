@@ -475,7 +475,7 @@ fn format_date(value: &Value, pattern: &str, timezone: &str) -> Result<String, G
 /// Applies the deterministic transform subset the regulatory blueprints use.
 ///
 /// The TypeScript pipeline has a wider closed library; an operation outside this subset fails
-/// loudly instead of silently changing a filing (see `DEVIATIONS.md`).
+/// loudly instead of silently changing a filing (see historical compatibility notes).
 pub fn apply_transform(value: &Value, pipe: &TransformPipe) -> Result<Value, GeneratorError> {
     match pipe.op.as_str() {
         "format_decimal" => {
@@ -870,7 +870,7 @@ pub fn validate_blueprint(schema: &CompiledSchema, blueprint: &Blueprint) -> Vec
 }
 
 /// The transforms [`apply_transform`] implements (the rest of the TypeScript closed library is
-/// deliberately refused; see `DEVIATIONS.md`).
+/// deliberately refused; see historical compatibility notes).
 pub const SUPPORTED_TRANSFORMS: &[&str] = &[
     "format_decimal",
     "format_date",

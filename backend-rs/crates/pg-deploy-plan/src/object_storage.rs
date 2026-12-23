@@ -11,7 +11,7 @@
 //! reads a certificate or a secret, so `pgctl provision plan --target object-storage` is
 //! deterministic and golden-comparable with the TypeScript provisioner (D0-T03).
 //!
-//! Port deviations (to be recorded in `DEVIATIONS.md` by the coordinator):
+//! Port deviations (to be noted in historical compatibility notes by the coordinator):
 //!
 //! 1. the daemon is the Rust release binary `/opt/pg/current/bin/object-storage-daemon-rs serve`
 //!    instead of a Bun checkout under `/opt/pg-object-storage-daemon`; the release switch stays the

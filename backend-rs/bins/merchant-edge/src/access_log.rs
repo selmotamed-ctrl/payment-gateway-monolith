@@ -8,7 +8,7 @@
 //! The TypeScript edges resolve and forward `x-request-id` but never set the response header
 //! (chapter 2 §2 says they should). Track P now follows the chapter: the resolved id is echoed on
 //! every response with `insert` semantics, so a response never carries the header twice. This is
-//! the same deliberate difference recorded for `admin-edge` (DEV-052); the merchant TS edge never
+//! the same deliberate difference recorded for `admin-edge` (historical compatibility note); the merchant TS edge never
 //! echoes it.
 //!
 //! The access-log fields mirror `HttpAccessLogRecord` (`core-back/lib/storageEngine/ports.ts`).

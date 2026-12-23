@@ -21,7 +21,7 @@
 //! `COMMISSION_NETTING` for the merchant-direct commission netting and `DISPUTE_OUTCOME` for a lost
 //! chargeback).
 //!
-//! ## Deliberate deviations (the coordinator owns `DEVIATIONS.md`)
+//! ## Deliberate deviations (historical compatibility notes)
 //!
 //! - **DEV-SANDBOX-11:** the module posts through `pg-ledger` and selects account types with
 //!   `pg-domain-ledger`; both are declared in `bins/core-rs/Cargo.toml` (P5 money-path wave), so no

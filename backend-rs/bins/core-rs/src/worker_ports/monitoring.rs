@@ -17,7 +17,7 @@
 //! the certificate and KYB checks, which the TypeScript builder registers itself.
 //!
 //! Configuration is read once at boot ([`MonitoringConfig::from_env`]) and the checks never touch
-//! `std::env` again (`DEVIATIONS.md` DEV-078). Secrets (SMTP password, SMS webhook secret, Google
+//! `std::env` again (historical compatibility note). Secrets (SMTP password, SMS webhook secret, Google
 //! client secret) are held as [`SecretValue`] and are never logged; platform-setting ciphertext is
 //! only ever handed to the Vault.
 //!
@@ -2424,7 +2424,7 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
         assert!(config.platform_alerts.email_address().is_none());
     }
 
-    // ------------------------------------------------------------------ environment alert fallbacks (DEV-100)
+    // ------------------------------------------------------------------ environment alert fallbacks (historical compatibility note)
 
     /// `communicationMonitorChecks.ts:90-105`: only a channel that is configured gets a fallback.
     #[test]

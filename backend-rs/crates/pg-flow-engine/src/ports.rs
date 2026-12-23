@@ -13,7 +13,7 @@
 //! | [`LedgerPort`] | `PaymentLedgerPoster` | `pg-ledger` DB poster |
 //! | [`Clock`], [`Rng`] | `Date` / `crypto.randomUUID` / `secureRandomInt` | system clock, OS RNG |
 //!
-//! Deliberate scoping (recorded in `README.md` and `DEVIATIONS.md`):
+//! Deliberate scoping (recorded in `README.md` and historical compatibility notes):
 //!
 //! - There is no transaction object. `finalize` is a claim + slot commit + posting + status write
 //!   sequence; the DB adapter must run those four writes in one transaction (chapter 2 §17). The

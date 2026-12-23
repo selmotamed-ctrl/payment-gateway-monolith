@@ -10,7 +10,7 @@
 //! delivery rows; it must not perform network I/O itself. [`crate::webhook_fanout`] is the
 //! merchant fan-out the binary registers for the six merchant-facing topics.
 //!
-//! Parity notes (see `DEVIATIONS.md`):
+//! Projection notes (historical context):
 //! - the adaptive cadence is exposed through [`Worker::next_delay`] instead of the TS `setTimeout`;
 //! - the `attempt.transitioned` read-model projector is registered as a batch consumer and writes
 //!   the `rm_*` projection in the relay transaction (`AttemptReadModelProjector`);

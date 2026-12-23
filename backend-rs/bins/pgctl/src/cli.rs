@@ -26,8 +26,6 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-use crate::commands_cutover::CutoverCommand;
-
 /// `pgctl` — declarative deploy engine for the payment gateway.
 #[derive(Debug, Parser)]
 #[command(
@@ -162,13 +160,6 @@ pub enum Command {
         /// `pgctl lab <command>`.
         #[command(subcommand)]
         command: LabCommand,
-    },
-    /// Historical TypeScript→Rust cutover. `apply`/`rollback` are retired and refused; `plan`,
-    /// `preflight` and `status` remain read-only.
-    Cutover {
-        /// `pgctl cutover <command>`.
-        #[command(subcommand)]
-        command: CutoverCommand,
     },
     /// Deploy stress scenarios.
     Stress {

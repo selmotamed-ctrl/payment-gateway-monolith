@@ -4,7 +4,7 @@
 //! `deploy/lib/hostPlanner.ts` (`buildNginx`, `upstreamFor`), `deploy/deploy.ts`
 //! (`renderNginxTemplate`, `renderNginx`, `resolvePublicCertificate`, `ensureCertbotRenewal`),
 //! `deploy/lib/certRenewal.ts` (`certbotRenewalService`, `certbotRenewalTimer`) and
-//! chapter 7 §9 (`design/14-rust-port/07_deploy_engine_v2.md`, E-SEC-10).
+//! chapter 7 §9 (the archived Rust port design notes, E-SEC-10).
 //!
 //! The module is pure: it reads a [`PgctlConfig`] and returns deterministic data. Nothing here
 //! opens a socket, reads a certificate or touches the filesystem, so `pgctl` nginx plans are

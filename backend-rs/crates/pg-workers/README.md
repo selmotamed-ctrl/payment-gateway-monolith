@@ -187,7 +187,7 @@ report vs repair, and retention cutoff/dry run.
 - The full operator-case catalogue/actions/API/backfill and Arabic labels — P6-T09 (this crate has
   the keyed raise/clear/sink slice the workers need).
 
-## 6. Deviations from TypeScript (record in `DEVIATIONS.md` for the coordinator)
+## 6. Deviations from TypeScript
 
 1. **Adaptive relay cadence** is exposed as `Worker::next_delay()` (additive trait method used by
    `WorkerRuntime`) instead of a private `setTimeout` loop. `next_poll_delay_ms` keeps the exact TS

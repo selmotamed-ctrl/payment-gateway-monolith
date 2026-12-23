@@ -247,7 +247,7 @@ fn refresh_leaf(
 
 /// Install the process-default provider once and return it.
 ///
-/// Matches [`crate::install_crypto_provider`]: the workspace uses `ring` (DEV-001). A provider that
+/// Matches [`crate::install_crypto_provider`]: the workspace uses `ring` (a historical build note). A provider that
 /// another component already installed wins.
 fn crypto_provider() -> &'static CryptoProvider {
     crate::install_crypto_provider();

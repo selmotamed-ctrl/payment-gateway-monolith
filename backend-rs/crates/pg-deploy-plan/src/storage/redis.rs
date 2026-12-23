@@ -5,7 +5,7 @@
 //! and `backup`, AOF `everysec`, `volatile-ttl` eviction (a revoked session must not be evicted
 //! like a cache entry) and optional three-instance Sentinel.
 //!
-//! Differences from the TS engine, recorded in `DEVIATIONS.md`: one pgctl-owned configuration
+//! Differences from the TS engine, noted in historical compatibility notes: one pgctl-owned configuration
 //! path (`/etc/pg-redis/redis.conf`) replaces the three distro paths and the unit drop-in points
 //! the packaged unit at it, so Redis and Valkey converge identically.
 

@@ -28,7 +28,7 @@
 //!   environment check, the five trusted-success facts and the normal finalize (slot commit,
 //!   ledger posting, `attempt.transitioned` outbox) — the route itself books nothing.
 //!
-//! ## Wiring notes (to be recorded in `DEVIATIONS.md` as DEV-079)
+//! ## Wiring notes (historical compatibility context)
 //!
 //! - The raw bytes cannot travel through the `CallbackVerifier::verify(channel, rawRequest: &Value)`
 //!   port as JSON, so the per-request verifier ([`InboundCallbackVerifier`]) carries the byte body,

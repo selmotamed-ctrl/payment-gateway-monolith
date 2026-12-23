@@ -55,7 +55,7 @@
 //!    `CREDENTIAL_CHECK` flow steps would run them in TS; that flow branch is a later phase, so the
 //!    probe is used and reported as `method: "PROBE"`.
 //! 3. Malformed UUID path ids answer the route's typed 404 (webhook params: the zod 400) instead of
-//!    the Prisma `P2023` 500 (DEV-076 pattern).
+//!    the Prisma `P2023` 500 (the historical compatibility note pattern).
 //! 4. An API token on a non-`/external/` merchant route is refused by the route policy
 //!    (`403 AUTHORITY_REQUIRED`) before the handler can answer the TS `403
 //!    API_TOKEN_SCOPE_VIOLATION`; the status is the same.
@@ -831,7 +831,7 @@ fn user_scope_within(scope: &[Uuid], user_app_scope_ids: &Value) -> bool {
         })
 }
 
-/// Random bytes for a screen code/token. `uuid` v4 is the shell's CSPRNG source (DEV-015).
+/// Random bytes for a screen code/token. `uuid` v4 is the shell's CSPRNG source (historical compatibility note).
 fn random_bytes(count: usize) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(count);
     while bytes.len() < count {

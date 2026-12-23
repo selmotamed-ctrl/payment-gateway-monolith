@@ -7,7 +7,7 @@
 //!
 //! The TS module formats instants with `Intl.DateTimeFormat` in the configured zone. This port
 //! resolves any valid IANA zone through `chrono-tz` (DST and historical transitions included) and
-//! refuses an invalid zone, so it matches the TS business calendar (DEV-078).
+//! refuses an invalid zone, so it matches the TS business calendar (historical compatibility note).
 
 #![forbid(unsafe_code)]
 

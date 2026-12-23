@@ -12,7 +12,7 @@
 //!   of the account type (`loadLiveAccountBalances` / `loadAccountCheckpointSummary`);
 //! - the list contract (`buildListQuery`/`listResponse`) through [`pg_db::list_query`].
 //!
-//! Two deliberate deviations are recorded here (the coordinator owns `DEVIATIONS.md`):
+//! Two deliberate deviations are recorded here (historical compatibility notes):
 //!
 //! - **DEV-SANDBOX-01 (list filter errors):** a non-decimal `amountMin`/`amountMax` answers
 //!   `400 INVALID_FILTER` instead of Prisma's `Decimal` constructor throwing a 500.

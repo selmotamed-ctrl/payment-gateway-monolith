@@ -9,7 +9,7 @@
 //! Everything here joins the caller's transaction: the subject mutation, the ledger posting, the
 //! audit row and the approval state change commit together (design chapter 2 §17).
 //!
-//! Two shape differences from the TypeScript, both recorded in `DEVIATIONS.md`:
+//! Two shape differences from the TypeScript, both noted in historical compatibility notes:
 //!
 //! - the audit row is written by this crate because `pg-gov-exec` cannot depend on the route
 //!   module that owns `write_audit_with_approval_on`; the column list, the optional

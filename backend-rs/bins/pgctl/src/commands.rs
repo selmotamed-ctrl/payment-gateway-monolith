@@ -141,7 +141,6 @@ pub fn execute(cli: &Cli) -> Report {
         Command::Secrets { command } => crate::commands_secrets::run(cli, command),
         Command::Local { command } => crate::commands_local::run(cli, command),
         Command::Lab { command } => crate::commands_lab::run(cli, command),
-        Command::Cutover { command } => crate::commands_cutover::run_blocking(cli, command),
         Command::Stress { command } => crate::commands_stress::run(cli, command),
         Command::Sandbox { command } => run_sandbox(cli, command),
         Command::Ops { command } => run_ops(cli, command),

@@ -166,7 +166,7 @@ query, header and body. Ported suites:
 | `tests/exhaustive_matrix.rs` | `test/exhaustive/05-api-matrix/checkout-zero-trust-matrix.test.ts` |
 | `tests/certificate_and_return.rs`, `tests/routes_served.rs`, `tests/transport_edge_cases.rs` | added coverage for every route, gzip/deflate/zstd/brotli inflation, HEAD and SSE limits |
 
-## Known deviations (for `DEVIATIONS.md`)
+## Known deviations (as historical compatibility notes)
 
 1. **Sandbox account list `railCode` is a real query parameter.** The TS code appends
    `?railCode=…` to `path` before `resolveCoreUrlAgainst`, whose `URL.pathname` setter
@@ -231,7 +231,7 @@ query, header and body. Ported suites:
 
 16. **`x-request-id` is echoed on the response.** Chapter 2 §2 says to echo it; neither
     `checkout-back/index.ts` nor its logger sets the response header. The Rust edge follows the
-    chapter instead (the same Track P difference recorded for `admin-edge`, DEV-052): it resolves
+    chapter instead (the same Track P difference recorded for `admin-edge`, the historical compatibility note): it resolves
     the id once, echoes it with `insert` semantics, and reuses that value for the forward and the
     log line. TS calls `resolveRequestId` separately in the handler and the logger, so an invalid
     incoming id can produce two different generated ids there.

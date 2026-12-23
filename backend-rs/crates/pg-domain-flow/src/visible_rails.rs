@@ -16,7 +16,7 @@
 //! bounds, the daily cap, maintenance windows and scope need the full records; they stay in the
 //! repository layer that builds the candidates.
 //!
-//! Simplifications, recorded for `DEVIATIONS.md`:
+//! Simplifications, noted as historical compatibility notes:
 //!
 //! 1. Route ordering uses `weight` (descending, then `route_id`) instead of the three
 //!    `routingStrategy` modes, because `EFFECTIVE_COST` needs the route cost model and the attempt

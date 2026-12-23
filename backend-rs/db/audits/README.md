@@ -1,7 +1,7 @@
 # Database audits (S-DB-07, S-DB-08, S-DB-09)
 
 Read-only SQL that decides whether a database change from
-[`design/14-rust-port/04_database_v2.md`](../../../design/14-rust-port/04_database_v2.md) §2.3 and §3 is safe to
+[the archived Rust port design notes](../../../the archived Rust port design notes) §2.3 and §3 is safe to
 apply. Nothing here writes: every script opens `BEGIN TRANSACTION READ ONLY` and PostgreSQL refuses a write
 inside that transaction. No script adds, drops or validates a constraint.
 

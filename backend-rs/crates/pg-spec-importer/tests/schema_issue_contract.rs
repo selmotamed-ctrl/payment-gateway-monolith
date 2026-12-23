@@ -1,7 +1,6 @@
-//! Zod-issue parity: every path/message of the generated corpus must match the Rust decoder.
+//! Schema-issue contract: every path/message of the generated corpus must match the Rust decoder.
 //!
-//! `tests/fixtures/schema-issues.json` is produced by the TypeScript generator from
-//! `IntegrationSpecSchema.safeParse` (zod 4.6.7), one entry per mutated spec.
+//! `tests/fixtures/schema-issues.json` is the committed issue corpus, one entry per mutated spec.
 
 use pg_spec_importer::decode_integration_spec;
 use serde_json::Value;
@@ -75,7 +74,7 @@ fn the_corpus_is_present() {
 }
 
 #[test]
-fn every_zod_issue_matches_the_rust_decoder() {
+fn every_known_issue_matches_the_decoder() {
     let mut failures = Vec::new();
     for case in cases() {
         let decoded = decode_integration_spec(&case.input);

@@ -181,7 +181,7 @@ impl std::fmt::Debug for ServerTls {
 }
 
 /// Install the ring CryptoProvider once per process (rustls has no default provider compiled in
-/// when `aws-lc-rs` is disabled; see DEV-001).
+/// when `aws-lc-rs` is disabled; see a historical build note).
 pub fn install_crypto_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }

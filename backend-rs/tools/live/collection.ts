@@ -11,9 +11,8 @@
  *   fixture variables (`{{linkKey}}`, `{{attemptId}}`, ...); never a real host or secret.
  * - Bodies may reference `{{staffPassword}}` / `{{merchantPassword}}`; the static file never
  *   contains a credential.
- * - `covers` uses the exact `backend-rs/tools/parity/status.json` keys the request proves (core
- *   route and, for an edge request, the edge route it forwards to). `run.ts` copies them into
- *   `report.json` so a green run can move those ledger rows from `ported` to `live-rs`.
+ * - every assertion is self-contained in the expectation block; `run.ts` records only the
+ *   request evidence and summary without any external route-ledger bookkeeping.
  * - `expect.bodyContains` is resolved through the same variable map, so a captured/loaded value
  *   can be asserted without putting it in this file.
  *
@@ -87,7 +86,6 @@ export interface LiveRequest {
   optional?: boolean;
   capture?: { name: string; path: string };
   expect: LiveExpectation;
-  covers?: string[];
   /** Why the expectation is the TypeScript contract; printed on a failure. */
   note?: string;
 }
@@ -142,7 +140,6 @@ export const LIVE_COLLECTION: LiveCollection = {
               { path: "implementation", equals: "rust" },
             ],
           },
-          covers: ["core GET /health"],
         },
         {
           id: "health.admin-edge",
@@ -157,7 +154,6 @@ export const LIVE_COLLECTION: LiveCollection = {
             jsonKeys: ["status", "service", "release"],
             jsonPath: [{ path: "service", equals: "admin-back" }],
           },
-          covers: ["admin-back GET /health"],
         },
         {
           id: "health.merchant-edge",
@@ -175,7 +171,6 @@ export const LIVE_COLLECTION: LiveCollection = {
               { path: "implementation", equals: "rust" },
             ],
           },
-          covers: ["merchant-back GET /health"],
         },
         {
           id: "health.checkout-edge",
@@ -193,7 +188,6 @@ export const LIVE_COLLECTION: LiveCollection = {
               { path: "implementation", equals: "rust" },
             ],
           },
-          covers: ["checkout-back GET /health"],
         },
         {
           id: "health.object-storage",
@@ -229,7 +223,6 @@ export const LIVE_COLLECTION: LiveCollection = {
             contentTypeIncludes: "application/json",
             errorCode: "AUTH_REQUIRED",
           },
-          covers: ["core GET /internal/admin/merchants"],
         },
         {
           id: "guards.core-rejects-wrong-channel-cn",
@@ -243,7 +236,6 @@ export const LIVE_COLLECTION: LiveCollection = {
             contentTypeIncludes: "application/json",
             errorCode: "FORBIDDEN_SERVICE_IDENTITY",
           },
-          covers: ["core GET /internal/admin/merchants"],
         },
         {
           id: "guards.core-requires-client-cert",
@@ -275,7 +267,6 @@ export const LIVE_COLLECTION: LiveCollection = {
             contentTypeIncludes: "application/json",
             errorCode: "AUTH_REQUIRED",
           },
-          covers: ["admin-back GET /api/v1/admin/merchants"],
         },
         {
           id: "guards.merchant-edge-requires-session",
@@ -289,7 +280,6 @@ export const LIVE_COLLECTION: LiveCollection = {
             contentTypeIncludes: "application/json",
             errorCode: "AUTH_REQUIRED",
           },
-          covers: ["merchant-back GET /api/v1/merchant/wallets"],
         },
         {
           id: "guards.api-token-cannot-use-portal-route",
@@ -305,7 +295,6 @@ export const LIVE_COLLECTION: LiveCollection = {
             contentTypeIncludes: "application/json",
             errorCode: "API_TOKEN_SCOPE_VIOLATION",
           },
-          covers: ["core GET /internal/merchant/wallets"],
           note:
             "TS merchant.ts mounts requireAuthentication -> requireMerchantPrincipal -> the API-token scope guard before any authority check, so a bound token on a portal route is API_TOKEN_SCOPE_VIOLATION. The Rust dispatcher enforces the same code centrally (rejects_api_token_on_merchant_session); an AUTHORITY_REQUIRED answer means the guard ran after the authority rule.",
         },
@@ -327,7 +316,6 @@ export const LIVE_COLLECTION: LiveCollection = {
             contentTypeIncludes: "application/json",
             errorCode: "INVALID_CREDENTIALS",
           },
-          covers: ["admin-back POST /api/v1/admin/auth/login"],
         },
       ],
     },
@@ -354,10 +342,6 @@ export const LIVE_COLLECTION: LiveCollection = {
             contentTypeIncludes: "application/json",
             jsonKeys: ["token", "expiresInSeconds", "userInfo"],
           },
-          covers: [
-            "admin-back POST /api/v1/admin/auth/login",
-            "core POST /internal/admin/auth/login",
-          ],
         },
         {
           id: "admin.me",
@@ -377,7 +361,6 @@ export const LIVE_COLLECTION: LiveCollection = {
               { path: "principal.role", equals: "COMPLIANCE" },
             ],
           },
-          covers: ["core GET /internal/admin/auth/me"],
         },
         {
           id: "admin.merchants",
@@ -394,10 +377,6 @@ export const LIVE_COLLECTION: LiveCollection = {
             jsonKeys: ["merchants", "total"],
             bodyContains: ["Live Shadow Merchant"],
           },
-          covers: [
-            "admin-back GET /api/v1/admin/merchants",
-            "core GET /internal/admin/merchants",
-          ],
         },
         {
           id: "admin.applications",
@@ -414,10 +393,6 @@ export const LIVE_COLLECTION: LiveCollection = {
             jsonKeys: ["applications", "total"],
             bodyContains: ["Live Shadow App"],
           },
-          covers: [
-            "admin-back GET /api/v1/admin/applications",
-            "core GET /internal/admin/applications",
-          ],
         },
         {
           id: "admin.gateways",
@@ -432,10 +407,6 @@ export const LIVE_COLLECTION: LiveCollection = {
             status: 200,
             contentTypeIncludes: "application/json",
           },
-          covers: [
-            "admin-back GET /api/v1/admin/gateways",
-            "core GET /internal/admin/gateways",
-          ],
         },
       ],
     },
@@ -466,10 +437,6 @@ export const LIVE_COLLECTION: LiveCollection = {
             jsonKeys: ["token", "expiresInSeconds", "userInfo", "user"],
             jsonPath: [{ path: "user.role", equals: "MERCHANT_ADMIN" }],
           },
-          covers: [
-            "merchant-back POST /api/v1/merchant/auth/login",
-            "core POST /internal/merchant/auth/login",
-          ],
         },
         {
           id: "merchant.wallets",
@@ -486,10 +453,6 @@ export const LIVE_COLLECTION: LiveCollection = {
             jsonKeys: ["wallets", "total"],
             bodyContains: ["{{walletId}}"],
           },
-          covers: [
-            "merchant-back GET /api/v1/merchant/wallets",
-            "core GET /internal/merchant/wallets",
-          ],
         },
         {
           id: "merchant.wallet-balance",
@@ -510,10 +473,6 @@ export const LIVE_COLLECTION: LiveCollection = {
               { path: "balance", equals: "0.0000" },
             ],
           },
-          covers: [
-            "merchant-back GET /api/v1/merchant/wallets/:id/balance",
-            "core GET /internal/merchant/wallets/:id/balance",
-          ],
         },
         {
           id: "merchant.payments",
@@ -530,10 +489,6 @@ export const LIVE_COLLECTION: LiveCollection = {
             jsonKeys: ["payments", "total"],
             bodyContains: ["{{attemptReference}}"],
           },
-          covers: [
-            "merchant-back GET /api/v1/merchant/payments",
-            "core GET /internal/merchant/payments",
-          ],
         },
         {
           id: "merchant.links",
@@ -550,10 +505,6 @@ export const LIVE_COLLECTION: LiveCollection = {
             jsonKeys: ["links", "total"],
             bodyContains: ["{{linkKey}}"],
           },
-          covers: [
-            "merchant-back GET /api/v1/merchant/links",
-            "core GET /internal/merchant/links",
-          ],
         },
         {
           id: "merchant.external-link",
@@ -569,10 +520,6 @@ export const LIVE_COLLECTION: LiveCollection = {
             contentTypeIncludes: "application/json",
             bodyContains: ["{{linkKey}}"],
           },
-          covers: [
-            "merchant-back GET /api/v1/external/links/:key",
-            "core GET /internal/merchant/external/links/:key",
-          ],
         },
         {
           id: "merchant.external-payment",
@@ -589,10 +536,6 @@ export const LIVE_COLLECTION: LiveCollection = {
             jsonKeys: ["reference", "status", "amount", "currency", "createdAt"],
             bodyContains: ["{{attemptReference}}"],
           },
-          covers: [
-            "merchant-back GET /api/v1/external/payments/:reference",
-            "core GET /internal/merchant/external/payments/:reference",
-          ],
         },
       ],
     },
@@ -630,10 +573,6 @@ export const LIVE_COLLECTION: LiveCollection = {
             ],
             arrayMinLength: { path: "visibleRails", min: 1 },
           },
-          covers: [
-            "checkout-back GET /api/v1/pay/:linkKey",
-            "core GET /internal/checkout/pay/:linkKey",
-          ],
         },
         {
           id: "checkout.attempt",
@@ -652,10 +591,6 @@ export const LIVE_COLLECTION: LiveCollection = {
               { path: "reference", equals: "{{attemptReference}}" },
             ],
           },
-          covers: [
-            "checkout-back GET /api/v1/pay/:linkKey/logs/:attemptId",
-            "core GET /internal/checkout/pay/:linkKey/logs/:attemptId",
-          ],
         },
         {
           id: "checkout.status-stream",
@@ -671,10 +606,6 @@ export const LIVE_COLLECTION: LiveCollection = {
             contentTypeIncludes: "text/event-stream",
             stream: true,
           },
-          covers: [
-            "checkout-back GET /api/v1/pay/:linkKey/logs/:attemptId/status",
-            "core GET /internal/checkout/pay/:linkKey/logs/:attemptId/status",
-          ],
         },
       ],
     },
@@ -824,11 +755,7 @@ export const toPostmanCollection = (collection: LiveCollection = LIVE_COLLECTION
             ? { body: { mode: "raw", raw: request.body } }
             : {}),
           url: { raw: request.url },
-          description:
-            `${request.description}\n\nTLS: ${request.tls}` +
-            (request.covers && request.covers.length > 0
-              ? `\nEvidence for: ${request.covers.join(", ")}`
-              : ""),
+          description: `${request.description}\n\nTLS: ${request.tls}`,
         },
         event: [],
       };

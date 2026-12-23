@@ -14,8 +14,8 @@
 //! - [`rounding`] — commission rounding modes and the split fee-bearer breakdown
 //!   (`core-back/api/internal/checkout.ts:364-521`).
 //!
-//! Design: `design/14-rust-port/02_contracts_reference.md` §12 and §14; tasks P5-T04/P6-T06 in
-//! `design/14-rust-port/09_task_catalog.md`.
+//! Design: the archived Rust port design notes §12 and §14; tasks P5-T04/P6-T06 in
+//! the archived Rust port design notes.
 //!
 //! Deliberate scoping notes (all parity-preserving):
 //!

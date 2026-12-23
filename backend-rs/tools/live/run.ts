@@ -1,11 +1,10 @@
 /**
  * Live-shadow smoke runner for the Rust/ntex services.
  *
- * This is **not** a unit test and not a parity replay: it starts the release binaries against a
- * scratch PostgreSQL 18 + Redis on loopback and drives a small, real request matrix through the
- * public edge listeners and the internal mTLS channels. A green run is evidence that the
- * `core-rs` / `*-edge` / `object-storage-daemon-rs` binaries served those routes themselves,
- * which is what the route ledger needs to move a row from `ported` to `live-rs`.
+ * This is **not** a unit test: it starts the release binaries against a scratch PostgreSQL 18 +
+ * Redis on loopback and drives a small, real request matrix through the public edge listeners and
+ * the internal mTLS channels. A green run is a live smoke check that the `core-rs` / `*-edge` /
+ * `object-storage-daemon-rs` binaries served those routes themselves.
  *
  * What it does, in order:
  *   1. create three scratch databases (main/audit/log) on the server named by `--admin-url`;
@@ -131,7 +130,6 @@ interface RequestEvidence {
   shape: unknown;
   errorCode: string | null;
   failures: string[];
-  covers: string[];
   note: string | null;
 }
 
@@ -175,7 +173,6 @@ interface LiveReport {
     byFamily: Record<string, { passed: number; failed: number; skipped: number }>;
   };
   requests: RequestEvidence[];
-  ledgerCandidates: string[];
   warnings: string[];
   notes: string[];
   artifacts: { tempDir: string; kept: boolean; logs: string[] } | null;
@@ -777,7 +774,6 @@ const baseReport = (args: Args): LiveReport => ({
   fixture: null,
   summary: emptySummary(),
   requests: [],
-  ledgerCandidates: [],
   warnings: [],
   notes: [],
   artifacts: null,
@@ -899,20 +895,6 @@ const writeReports = (report: LiveReport, args: Args): { json: string; markdown:
     for (const request of skipped) {
       lines.push(`- \`${request.id}\`: ${request.note ?? "missing requirement"}`);
     }
-  }
-  if (report.ledgerCandidates.length > 0) {
-    lines.push("");
-    lines.push("## Ledger candidates");
-    lines.push("");
-    lines.push(
-      "A green row below is evidence that the Rust binary served that route. Move only these keys" +
-        " from `ported` to `live-rs` in `backend-rs/tools/parity/status.json` (the release binary" +
-        " hash above is part of the evidence), then regenerate `PARITY.md`.",
-    );
-    lines.push("");
-    lines.push("```text");
-    for (const key of report.ledgerCandidates) lines.push(key);
-    lines.push("```");
   }
   if (report.warnings.length > 0) {
     lines.push("");
@@ -1196,7 +1178,6 @@ export const evidenceBase = (request: LiveRequest): RequestEvidence => ({
   shape: null,
   errorCode: null,
   failures: [],
-  covers: request.covers ?? [],
   note: request.note ?? null,
 });
 
@@ -1914,13 +1895,6 @@ const run = async (args: Args): Promise<number> => {
     report.finishedAt = nowIso();
     report.durationMs = Date.now() - started;
     report.summary = summarize(report.requests);
-    report.ledgerCandidates = [
-      ...new Set(
-        report.requests
-          .filter((request) => request.ok)
-          .flatMap((request) => request.covers),
-      ),
-    ].sort();
     report.error = fatal ? redactText(fatal.message) : null;
     const requestsOk =
       report.summary.failed === 0 && report.requests.every((request) => request.ok || request.skipped);

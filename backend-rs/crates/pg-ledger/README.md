@@ -8,7 +8,7 @@ The pure rules live in `pg-domain-ledger` (template validation, FNV-1a routing, 
 sequence arithmetic, the reduced repair decision). This crate owns every SQL statement, transaction
 boundary and lock order.
 
-Sources: `design/14-rust-port/02_contracts_reference.md` §12/§14/§17,
+Sources: the archived Rust port design notes §12/§14/§17,
 `project-design/parts/01-core-back/03-ledger.md` §3.3-§3.10 and the real TypeScript
 `core-back/engine/ledger/{LedgerPoster,CheckpointService,InvariantVerifier,ShardRepair}.ts`,
 `core-back/lib/storageEngine/{ledgerShardWriter,shardRouting,shardBalances}.ts`,
@@ -69,7 +69,7 @@ check_ledger_raw_sql(Option<&str>) -> Result<(), LedgerError>
 
 ## 3. Deliberate deviations from the TypeScript
 
-Recorded here for `DEVIATIONS.md` (the coordinator owns that file; do not edit it from this crate):
+Recorded here as historical compatibility notes:
 
 1. **Raw path only.** `LEDGER_RAW_SQL=false` selects the Prisma/ORM path in TS. This port refuses it
    (`LEDGER_RAW_SQL_REQUIRES_RAW_PATH`) instead of silently running the raw path. `PostOptions::from_env`

@@ -1073,7 +1073,7 @@ impl EgressClient {
         .to_owned();
         // `requestToken` always compiles the endpoint with `requireHttps: true`: a client secret
         // must never travel in clear. Only the scoped Fake Rails relaxation (an allowlisted host)
-        // keeps a plaintext token endpoint (DEV-058).
+        // keeps a plaintext token endpoint (historical compatibility note).
         let mut token_policy = self.config.policy.clone();
         if !token_policy.allow_private_hosts {
             token_policy.allow_insecure_http = false;
@@ -1322,7 +1322,7 @@ impl EgressClient {
                     ))
                 })?);
                 // Node's `tls.ca` replaces the default trust store. A public CA must not be able
-                // to vouch for a gateway whose per-credential CA is configured (DEV-055).
+                // to vouch for a gateway whose per-credential CA is configured (historical compatibility note).
                 pinned_roots = true;
             }
             let identity = reqwest::Identity::from_pem(&identity.pem).map_err(|error| {

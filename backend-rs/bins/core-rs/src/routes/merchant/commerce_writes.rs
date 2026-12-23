@@ -47,7 +47,7 @@
 //! - `POST /external/links` accepts `idempotencyKey` in its strict schema but the TS handler never
 //!   reads it, so no replay lookup is performed (documented in the verification notes).
 //! - Path ids are parsed as UUIDs first: a malformed id answers the route's 404 instead of the
-//!   Prisma `P2023` → 500 that TS raises (same policy as DEV-076 for the read routes).
+//!   Prisma `P2023` → 500 that TS raises (same policy as the historical compatibility note for the read routes).
 //! - S-SEC-08: a payment-link `redirectUrl` must be on the application's
 //!   `redirectDomainAllowlist` (`core-back/lib/redirectAllowlist.ts`). An empty/absent allowlist
 //!   refuses every redirect (`400 REDIRECT_DOMAIN_NOT_ALLOWED`, details `allowedHosts`); the same

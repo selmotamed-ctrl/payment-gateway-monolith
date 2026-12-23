@@ -142,5 +142,5 @@ echo "  export SANDBOX_DATABASE_URL=postgresql://${APP_USER}:${APP_PASSWORD}@${P
 echo "  cargo run -p pgctl -- pki dev --dir ../.local/certs"
 echo "  cargo run -p core-rs -- seed base"
 echo "  cargo run -p pgctl -- --config ../pgctl.toml local up --profile full"
-echo "  (../scripts/dev-cutover-to-rust.sh start prints the same command; it never starts processes)"
+echo "  (pgctl local up starts the same stack; it never starts processes)"
 echo "  cargo test --workspace"

@@ -1,6 +1,6 @@
 //! `fake-rails-rs` — the standalone Fake Payment Rails emulator (P9-T01).
 //!
-//! Byte-level contract: `design/14-rust-port/02_contracts_reference.md` §30 and the TypeScript
+//! Byte-level contract: the archived Rust port design notes §30 and the TypeScript
 //! service in `fake-rails-back/`. See the crate README for routes, environment, implemented rails
 //! and deviations.
 

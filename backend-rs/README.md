@@ -1,21 +1,15 @@
 # backend-rs
 
-Rust/ntex port of the payment-gateway backend. The plan is `design/14-rust-port/porting_to_ntex_rust.md`.
+Rust/ntex implementation of the payment-gateway backend.
 
 **Status: 2026-12-17 documentation update (provider redesign).** The object-storage, Fake Rails (now
 mandatory with provider auth/credentials, lifecycle guard, plane namespace and versioned SQLite
 migrations) and backup daemons and all three edges are complete. `core-rs` mounts every unique inventory route (611/611: all GETs and all write
 verbs), including the checkout money path, governance approvals, merchant/admin/sandbox writes,
-Report Studio writes, AML XML/XLSX authoring and global search. The generated per-route ledger
-reports 1,150 `ported`, 2 `deferred` (the derived AML `sample-context` source; the stored-schema
-source is implemented) and 0 `live-rs` until a Rust deployment proves the routes. The guard, ledger,
-flow, egress, governance, report-executor and seeder/migrator libraries are in place; 24 of the 28
-workers are registered. See `IMPLEMENTATION_TRACKER.md`, `PARITY.md` and `DEVIATIONS.md`.
-
-The TypeScript → Rust handover is complete. The historical
-`scripts/dev-cutover-to-rust.sh` is kept as an inspect-only helper; use
-`docs/runbooks/dev-cutover-to-rust.md` and `pgctl local up|down` for the development stack.
-The production R2 programme is unchanged.
+Report Studio writes, AML XML/XLSX authoring and global search. The guard, ledger,
+flow, egress, governance, report-executor and seeder/migrator libraries are in place; the
+workers are registered. Use `pgctl local up|down` for the development stack.
+The TypeScript backend handover is complete.
 
 ## Layout
 
@@ -29,8 +23,8 @@ crates/
 bins/
   core-rs admin-edge merchant-edge checkout-edge fake-rails-rs backup-daemon-rs
   wal-fetch object-storage-daemon-rs pgctl pg-bench
-tests/  golden-vectors/ (25 TS-generated files / 1,311 cases; route/error/env inventories)
-tools/  codegen, golden vectors, route inventory, parity harness
+tests/  golden-vectors/ (frozen golden vectors and committed route/error/env assets)
+tools/  allocator-bench, lab, live smoke runner
 db/     Prisma-compatible migration history (`core-rs migrate`)
 ```
 
@@ -93,7 +87,7 @@ fixtures and optional XLSX statement parsing remain documented.
 Root shortcuts: `bun run rs:check`, `bun run rs:test`, `bun run rs:nextest`, `bun run rs:deny`,
 `bun run rs:build`.
 
-Contract gates (the TypeScript parity generators were retired with the TS backend):
+Contract gates:
 
 ```bash
 cd backend-rs && cargo run -p core-rs -- routes check     # route policy inventory
@@ -101,8 +95,7 @@ cd backend-rs && sha256sum -c tests/golden-vectors/MANIFEST.sha256   # frozen go
 ```
 
 The vector files live in `tests/golden-vectors/` and are frozen: `MANIFEST.sha256` pins their
-content now that the TypeScript generator is gone. The Rust consumers are listed in `PARITY.md`
-(historical).
+content; the workspace tests consume them directly.
 
 ## Run the object-storage daemon
 
@@ -225,7 +218,7 @@ mode = "managed"            # managed | external | disabled
 `pgctl provision plan` accepts these sections (top-level `[postgres]`, `[pgbouncer]`,
 `[clamav]`, `[audit]` and `[log]` are aliases). `pgctl config validate` and `pgctl plan` still use
 the strict D0 document and reject `[storage]` until the overlay moves into `pg-deploy-config`
-(DEV-054); run them on the document without the overlay in the meantime.
+(historical compatibility note); run them on the document without the overlay in the meantime.
 
 What each target plans:
 
@@ -324,4 +317,4 @@ private host, the response cap, a timeout and mutual TLS.
 - No `unwrap`/`expect`/`panic!` in request, worker or CLI paths.
 - Every route gets a `pg_http::policy::Policy`; deny by default.
 - Ports carry `/// Port of <ts path>:<symbol>`.
-- Adding a dependency requires a `DEVIATIONS.md` entry.
+- Adding a dependency requires a documented rationale in the change.

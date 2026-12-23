@@ -302,7 +302,7 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
         "DEPLOY_STATE_GDRIVE_ENDPOINT_OVERRIDE",
         "state_backup.gdrive.endpoint_override",
     ),
-    // Typed sites, runtime and storage settings (formerly `[extra]`; DEV-026 follow-up).
+    // Typed sites, runtime and storage settings (formerly `[extra]`; the historical compatibility note follow-up).
     ("ROLLING_BATCH_SIZE", "deployment.rolling_batch_size"),
     ("BUN_VERSION", "deployment.bun_version"),
     ("BUN_SHA256", "deployment.bun_sha256"),
@@ -5120,7 +5120,7 @@ EMPTY=
 
     /// Keys that may deliberately stay in `[extra]` even though they appear in
     /// `deploy/deploy.env.example`: an explicit, reason-bearing allow-list. It is empty: every
-    /// example key now has a typed field (DEV-026 closed). Adding an entry requires a reason and a
+    /// example key now has a typed field (the historical compatibility note closed). Adding an entry requires a reason and a
     /// decision, because an untyped runtime key silently does nothing.
     const UNTYPED_ALLOW_LIST: &[(&str, &str)] = &[];
 

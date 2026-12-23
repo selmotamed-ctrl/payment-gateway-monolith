@@ -5626,21 +5626,47 @@ mod db_tests {
     }
 
     async fn state_or_skip() -> Option<Arc<AppState>> {
+        let strict = std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1");
         let url = database_url();
-        let pool = PgPoolOptions::new()
+        let pool = match PgPoolOptions::new()
             .max_connections(2)
             .acquire_timeout(StdDuration::from_secs(2))
             .connect(&url)
             .await
-            .ok()?;
-        let version: Option<i32> =
+        {
+            Ok(pool) => pool,
+            Err(error) => {
+                if strict {
+                    panic!("REQUIRE_DB_TESTS=1 but PostgreSQL is unreachable at {url}: {error}");
+                }
+                eprintln!("SKIP: PostgreSQL is unreachable at {url}: {error}");
+                return None;
+            }
+        };
+        let version_result: Result<Option<i32>, sqlx::Error> =
             sqlx::query_scalar("SELECT version FROM schema_versions ORDER BY version DESC LIMIT 1")
                 .fetch_optional(&pool)
-                .await
-                .ok()
-                .flatten();
+                .await;
+        let version = match version_result {
+            Ok(version) => version,
+            Err(error) => {
+                pool.close().await;
+                if strict {
+                    panic!(
+                        "REQUIRE_DB_TESTS=1 but the schema version query failed at {url}: {error}"
+                    );
+                }
+                eprintln!("SKIP: schema version query failed at {url}: {error}");
+                return None;
+            }
+        };
         pool.close().await;
         if version != Some(SCHEMA_VERSION) {
+            if strict {
+                panic!(
+                    "REQUIRE_DB_TESTS=1 but test database schema version is {version:?}, expected {SCHEMA_VERSION}"
+                );
+            }
             eprintln!(
                 "SKIP: test database schema version is {version:?}, expected {SCHEMA_VERSION}"
             );
@@ -5656,6 +5682,9 @@ mod db_tests {
         match AppState::connect(CoreConfig::for_tests(&url, MASTER)).await {
             Ok(state) => Some(state),
             Err(error) => {
+                if strict {
+                    panic!("REQUIRE_DB_TESTS=1 but AppState::connect failed at {url}: {error}");
+                }
                 eprintln!("SKIP: PostgreSQL is unreachable at {url}: {error}");
                 None
             }
@@ -6214,6 +6243,88 @@ mod db_tests {
                 .expect("staff object");
 
         cleanup(&state, user, merchant, &[], &[bundle_id], &[object_id]).await;
+    }
+
+    async fn merchant_execution_audit_count(
+        state: &AppState,
+        merchant_id: Uuid,
+        code: &str,
+    ) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM merchant_report_execution_audit \
+              WHERE merchant_id = $1 AND report_code = $2",
+        )
+        .bind(merchant_id)
+        .bind(code)
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("merchant report execution audit count")
+    }
+
+    #[tokio::test]
+    async fn merchant_server_pdf_render_mode_returns_501_server_pdf_not_configured() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        let user = insert_user(&state).await;
+        let merchant = insert_merchant(&state).await;
+        let code = format!("merchant-pdf-{}", Uuid::new_v4().simple());
+        let mut spec = asset_spec(&code);
+        spec.as_object_mut()
+            .expect("asset_spec returns an object")
+            .remove("required_assets");
+        let spec_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO merchant_report_specs \
+               (id, merchant_id, code, version, category, status, is_latest_published, \
+                supported_locales, default_locale, spec_json, spec_sha256, \
+                verification_report_json, created_by_user_id, published_by_user_id, \
+                published_at, engine_version, spec_schema_version, \
+                authoring_transcript_version, created_at, updated_at) \
+             VALUES ($1, $2, $3, 1, 'MERCHANT_SETTLEMENT', \
+                     'PUBLISHED'::\"ReportSpecStatus\", true, ARRAY['en'], 'en', $4, \
+                     repeat('a', 64), '{\"valid\":true}'::jsonb, $5, $5, now(), \
+                     '1.0.0', '1.0', '1.1', now(), now())",
+        )
+        .bind(spec_id)
+        .bind(merchant)
+        .bind(&code)
+        .bind(&spec)
+        .bind(user)
+        .execute(&state.pools.main)
+        .await
+        .expect("insert merchant report spec");
+        let before = merchant_execution_audit_count(&state, merchant, &code).await;
+        let caller = principal(user, merchant, "MERCHANT_ADMIN", &["report_engine:run"]);
+        let (request, payload) = post_request(
+            &format!("/internal/merchant/report-engine/catalog/{code}/execute"),
+            &json!({ "renderMode": "SERVER_PDF" }),
+        );
+        let (status, response) =
+            respond(catalog_execute_inner(&state, &request, Some(&caller), payload).await).await;
+        assert_eq!(status, 501, "{response}");
+        assert_eq!(response["code"], "SERVER_PDF_NOT_CONFIGURED", "{response}");
+        let after = merchant_execution_audit_count(&state, merchant, &code).await;
+        assert_eq!(before, 0, "no prior execution audit row for the fixture");
+        assert_eq!(
+            after, before,
+            "a rejected SERVER_PDF request must not insert a merchant report execution audit row"
+        );
+        sqlx::query("DELETE FROM merchant_report_specs WHERE id = $1")
+            .bind(spec_id)
+            .execute(&state.pools.main)
+            .await
+            .expect("delete merchant report spec");
+        sqlx::query("DELETE FROM merchants WHERE id = $1")
+            .bind(merchant)
+            .execute(&state.pools.main)
+            .await
+            .expect("delete merchant");
+        sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(user)
+            .execute(&state.pools.main)
+            .await
+            .expect("delete user");
     }
 }
 

@@ -1,5 +1,5 @@
 {
-  "generator": "deploy/lib/hostPlanner.ts planHosts",
+  "generator": "pg-deploy-plan expected_plan fixture (Rust-owned)",
   "source": "example.env",
   "topology": "distributed",
   "hosts": [

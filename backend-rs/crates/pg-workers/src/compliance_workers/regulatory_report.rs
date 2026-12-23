@@ -78,7 +78,7 @@ pub trait ReportPayloadCipher: Send + Sync {
 /// The TypeScript worker seals the payload with the `reporting-payload` Vault key. The Rust port
 /// defaults to the shared `pgos1` object envelope (the coordinator's instruction); the
 /// [`VaultReportPayloadCipher`] below keeps byte-compatible `Vault` ciphertext for a mixed
-/// deployment. This is DEV-081.
+/// deployment. This is the historical compatibility note.
 pub struct Pgos1ReportPayloadCipher {
     keyring: pg_objstore::KekKeyring,
     chunk_size: Option<usize>,

@@ -5,7 +5,7 @@
 -- PostgreSQL refuses any write even if a statement were edited by mistake. It
 -- never changes data and never adds a constraint.
 --
--- Why: design/14-rust-port/04_database_v2.md §2.3 lists the foreign keys and
+-- Why: the archived Rust port design notes §2.3 lists the foreign keys and
 -- CHECKs the schema is missing. A constraint must not be added until the data
 -- is proven clean, so each candidate is reported with a count of the rows that
 -- would make `ADD CONSTRAINT ... NOT VALID` + `VALIDATE CONSTRAINT` fail.

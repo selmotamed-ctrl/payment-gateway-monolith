@@ -11,7 +11,7 @@
 //! secret: only the line `<ISO> <request-id> <METHOD> <redacted URL> <status> <duration>` plus
 //! the request-id response header. Chapter 2 §2 requires that response header; the TypeScript
 //! checkout edge resolves and forwards the id but never echoes it (the same Track P difference
-//! recorded for `admin-edge` in DEV-052).
+//! recorded for `admin-edge` in historical compatibility notes).
 //!
 //! The access fields mirror `HttpAccessLogRecord` (`core-back/lib/storageEngine/ports.ts`). An
 //! edge issues no SQL, so `db_queries`/`db_duration_ms` are always zero.
