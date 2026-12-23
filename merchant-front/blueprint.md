@@ -35,7 +35,7 @@ It does not own `merchant-edge`, the external API or the guide content in detail
 
 - Public `/` (`Landing`), `/login`, `/register`, `/verify-email`, `/forgot-password`, `/reset-password`, `/auth/google/finish` and a catch-all `NotFound`.
 - A protected `/portal` parent using `layouts/default` with **49 children**.
-- A visitor guard for auth pages and a landing-to-dashboard redirect for authenticated users.
+- A visitor guard for auth pages and a landing-to-dashboard redirect for authenticated users. Scoped merchant users whose `GET /api/v1/merchant/stats/overview` answers `403 APP_SCOPE_RESTRICTED` see a clear scoped-account card with `Open Payments` and `Open Sandbox Studio` actions instead of the generic error state.
 - A `routesAuthorities` check after authentication (OR semantics; empty/missing means no UI gate) and a dynamic-import retry path.
 
 ### 3.2 Public landing (`/`, `Landing`)

@@ -183,18 +183,18 @@
 | `backend-rs/crates/pg-flow-engine/src/adapters/provider.rs` | 549 | 2 |
 | `backend-rs/crates/pg-flow-engine/src/adapters/sinks.rs` | 242 | 2 |
 | `backend-rs/crates/pg-flow-engine/src/adapters/slots.rs` | 517 | 1 |
-| `backend-rs/crates/pg-flow-engine/src/adapters/store.rs` | 1668 | 8 |
+| `backend-rs/crates/pg-flow-engine/src/adapters/store.rs` | 1670 | 8 |
 | `backend-rs/crates/pg-flow-engine/src/adapters/vault.rs` | 124 | 3 |
 | `backend-rs/crates/pg-flow-engine/src/clock.rs` | 178 | 2 |
 | `backend-rs/crates/pg-flow-engine/src/compute.rs` | 377 | 5 |
 | `backend-rs/crates/pg-flow-engine/src/crypto_profile.rs` | 341 | 4 |
-| `backend-rs/crates/pg-flow-engine/src/engine.rs` | 3235 | 13 |
+| `backend-rs/crates/pg-flow-engine/src/engine.rs` | 3237 | 13 |
 | `backend-rs/crates/pg-flow-engine/src/error.rs` | 326 | 3 |
-| `backend-rs/crates/pg-flow-engine/src/finalize.rs` | 670 | 9 |
+| `backend-rs/crates/pg-flow-engine/src/finalize.rs` | 689 | 10 |
 | `backend-rs/crates/pg-flow-engine/src/jsregex.rs` | 630 | 5 |
 | `backend-rs/crates/pg-flow-engine/src/materialize.rs` | 1489 | 6 |
 | `backend-rs/crates/pg-flow-engine/src/policy.rs` | 605 | 4 |
-| `backend-rs/crates/pg-flow-engine/src/ports.rs` | 1311 | 5 |
+| `backend-rs/crates/pg-flow-engine/src/ports.rs` | 1315 | 5 |
 | `backend-rs/crates/pg-flow-engine/src/schema.rs` | 884 | 5 |
 | `backend-rs/crates/pg-flow-engine/src/selector.rs` | 957 | 10 |
 | `backend-rs/crates/pg-flow-engine/src/step.rs` | 1862 | 3 |
@@ -861,6 +861,7 @@
 | `admin-front/src/pages/__tests__/providerIdentity.test.ts` | 356 | 11 |
 | `admin-front/src/pages/__tests__/sandbox-availability.test.ts` | 25 | 3 |
 | `admin-front/src/pages/__tests__/vapor-render-reactivity.test.ts` | 158 | 4 |
+| `admin-front/src/pages/aml/cases/__tests__/context.test.ts` | 17 | 2 |
 | `admin-front/src/pages/applications/applicationActions.ts` | 367 | 1 |
 | `admin-front/src/pages/approvals/__tests__/approvalPresentation.test.ts` | 152 | 6 |
 | `admin-front/src/pages/dashboard/__tests__/metricLabels.test.ts` | 28 | 3 |
@@ -872,6 +873,7 @@
 | `admin-front/src/pages/settings/platform/components/__tests__/evolutionDateTime.test.ts` | 51 | 5 |
 | `admin-front/src/pages/settings/platform/components/evolutionDateTime.ts` | 110 | 5 |
 | `admin-front/src/pages/system/jobs-outbox/components/__tests__/MonitorTable.test.ts` | 31 | 2 |
+| `admin-front/src/pages/transactions/__tests__/executionPlane.test.ts` | 14 | 2 |
 | `admin-front/src/pages/transactions/payloadRows.ts` | 189 | 2 |
 | `admin-front/src/pages/users/__tests__/metrics.test.ts` | 67 | 3 |
 | `admin-front/src/pages/users/__tests__/userAccess.test.ts` | 132 | 5 |
@@ -919,11 +921,12 @@
 | `companion-app/tests/search.test.ts` | 36 | 5 |
 | `companion-app/tests/transform-parity.test.ts` | 175 | 14 |
 | `companion-app/tests/updates.test.ts` | 25 | 4 |
-| `uat-studio/test/l5-catalog.test.ts` | 898 | 24 |
+| `uat-studio/test/l5-catalog.test.ts` | 923 | 24 |
 | `uat-studio/test/l5-datalab.test.ts` | 1756 | 11 |
 | `uat-studio/test/l5-i18n.test.ts` | 277 | 10 |
 | `uat-studio/test/l5-no-parity.test.ts` | 97 | 4 |
 | `uat-studio/test/l5-server.test.ts` | 470 | 13 |
+| `uat-studio/test/l5-store-migration.test.ts` | 51 | 1 |
 | `uat-studio/test/l5-verifiers.test.ts` | 1548 | 21 |
 | `tests/e2e/admin/a11y.spec.ts` | 37 | 2 |
 | `tests/e2e/admin/academy-a11y.spec.ts` | 118 | 6 |
@@ -1027,7 +1030,7 @@
 | `tests/unit/guide-content.test.ts` | 187 | 10 |
 | `tests/unit/guide-markdown-refs.test.ts` | 70 | 6 |
 | `tests/unit/guide-screen-resolution.test.ts` | 159 | 6 |
-| `tests/unit/guide-search.test.ts` | 80 | 9 |
+| `tests/unit/guide-search.test.ts` | 82 | 9 |
 | `tests/unit/guide-widgets.test.ts` | 221 | 25 |
 | `tests/unit/helpers/i18nScan.ts` | 47 | 2 |
 | `tests/unit/i18n-catalogue.test.ts` | 84 | 2 |
@@ -1037,6 +1040,7 @@
 | `tests/unit/ledger-ops-ledger.test.ts` | 154 | 15 |
 | `tests/unit/ledger-ops-operations.test.ts` | 327 | 26 |
 | `tests/unit/merchant-contracts.test.ts` | 175 | 8 |
+| `tests/unit/merchant-dashboard-scope.test.ts` | 18 | 2 |
 | `tests/unit/migrations-contracts.test.ts` | 179 | 7 |
 | `tests/unit/platform-settings.test.ts` | 174 | 11 |
 | `tests/unit/provider-contracts.test.ts` | 521 | 5 |
@@ -1053,5 +1057,5 @@
 | `tests/unit/ui-locale-default.test.ts` | 25 | 2 |
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
-- Total files: **1048**
-- Total literal test declarations: **7103**
+- Total files: **1052**
+- Total literal test declarations: **7111**

@@ -785,7 +785,7 @@ Every write is compare-and-set against the status the engine observed; a lost ra
 3. `post_confirmation` — the ledger confirmation, or the AML-held escrow;
 4. the `SUCCEEDED` / `SUSPENSE_SETTLEMENT` status write.
 
-Everything after the transaction (transition publish, context seal, late-success case, reporting evaluation) is `RailEngine::after_finalize`. The helper never begins, commits or rolls back a transaction; a caller-owned transaction means an error rolls back the whole unit.
+Everything after the transaction (transition publish, context seal, late-success case, reporting evaluation) is `RailEngine::after_finalize`. The helper never begins, commits or rolls back a transaction; a caller-owned transaction means an error rolls back the whole unit. A terminal `SUCCEEDED` (or `SUSPENSE_SETTLEMENT`) write clears any stale `canonical_error` recorded while the attempt was unresolved (`AttemptPatch.clear_canonical_error`).
 
 Commission is taken from the pinned `platformCommissionAmount`; there is no default rate (`COMMISSION_NOT_RESOLVED`). A merchant-direct confirmation with zero commission posts no journal and still settles.
 
