@@ -225,9 +225,20 @@ impl std::error::Error for EngineError {}
 
 impl From<pg_domain_flow::FlowError> for EngineError {
     fn from(error: pg_domain_flow::FlowError) -> Self {
-        let details = error
-            .details
-            .map(|details| serde_json::to_value(details).unwrap_or(serde_json::Value::Null));
+        let details = error.details.map(|details| match details {
+            pg_domain_flow::error::FlowErrorDetails::StateConflict { expected, observed } => {
+                serde_json::json!({ "expected": expected, "observed": observed })
+            }
+            pg_domain_flow::error::FlowErrorDetails::AttemptGroup {
+                constraint,
+                link_id,
+                customer_fingerprint,
+            } => serde_json::json!({
+                "constraint": constraint,
+                "linkId": link_id,
+                "customerFingerprint": customer_fingerprint
+            }),
+        });
         Self {
             status: error.status,
             code: error.code.to_owned(),
@@ -250,6 +261,14 @@ impl From<StoreError> for EngineError {
                 format!("The flow store does not support {feature}"),
             ),
             StoreError::Backend(message) => Self::with_code(500, "STORE_FAILURE", message),
+            StoreError::AttemptGroupAlreadySucceeded {
+                link_id,
+                customer_fingerprint,
+            } => pg_domain_flow::FlowError::attempt_group_already_succeeded(
+                &link_id,
+                &customer_fingerprint,
+            )
+            .into(),
         }
     }
 }
@@ -285,7 +304,10 @@ mod tests {
         let error: EngineError = flow.into();
         assert_eq!(error.status, 409);
         assert_eq!(error.code, "ATTEMPT_GROUP_ALREADY_SUCCEEDED");
-        assert!(error.details.is_some());
+        let details = error.details.expect("details");
+        assert_eq!(details["constraint"], "attempt_groups_single_success");
+        assert_eq!(details["linkId"], "link-1");
+        assert_eq!(details["customerFingerprint"], "fp");
     }
 
     #[test]

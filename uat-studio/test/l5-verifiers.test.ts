@@ -613,7 +613,7 @@ function handleAdmin(url: URL, method: string, req: Request, tokenInfo: { channe
   if (method === "GET" && pathname === "/api/v1/admin/transactions/summary") {
     return respondJson(200, { total24h: 1, settled24h: 0, failed24h: 1 });
   }
-  if (method === "GET" && pathname === "/api/v1/admin/transactions") {
+  if (method === "GET" && (pathname === "/api/v1/admin/transactions" || pathname === "/api/v1/admin/sandbox/mirror/transactions")) {
     const linkId = url.searchParams.get("linkId");
     if (linkId !== null) {
       if (config.unfilteredLinkList) {

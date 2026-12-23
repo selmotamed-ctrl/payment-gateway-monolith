@@ -42,6 +42,9 @@ async fn state_or_skip() -> Option<Arc<AppState>> {
     match AppState::connect(CoreConfig::for_tests(&url, MASTER_KEY)).await {
         Ok(state) => Some(state),
         Err(error) => {
+            if std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1") {
+                panic!("REQUIRE_DB_TESTS=1 but PostgreSQL is unreachable at {url}: {error}");
+            }
             eprintln!("SKIP: PostgreSQL is unreachable at {url}: {error}");
             None
         }
@@ -118,6 +121,496 @@ async fn delete_user(state: &AppState, id: Uuid) {
         .bind(id)
         .execute(&state.pools.main)
         .await;
+}
+
+struct AttemptFixture {
+    user: Uuid,
+    merchant_id: Uuid,
+    gl: Uuid,
+    wallet: Uuid,
+    application: Uuid,
+    gateway: Uuid,
+    gateway_version: Uuid,
+    rail: Uuid,
+    route: Uuid,
+    credential: Uuid,
+    profile: Uuid,
+    link_id: Uuid,
+    attempt_group_id: Uuid,
+    attempt_id: Uuid,
+    status: String,
+    env: String,
+    fee_bearer: String,
+    settlement_target: String,
+    provider_source: String,
+    provider_environment: String,
+}
+
+async fn insert_attempt_fixture(
+    state: &AppState,
+    label: &str,
+    status: &str,
+    fee_bearer: &str,
+    settlement_target: &str,
+) -> AttemptFixture {
+    let pool = &state.pools.main;
+    let suffix = Uuid::new_v4().simple().to_string();
+    let user = Uuid::new_v4();
+    let merchant = Uuid::new_v4();
+    let gl = Uuid::new_v4();
+    let wallet = Uuid::new_v4();
+    let app = Uuid::new_v4();
+    let gateway = Uuid::new_v4();
+    let gateway_version = Uuid::new_v4();
+    let rail = Uuid::new_v4();
+    let route = Uuid::new_v4();
+    let credential = Uuid::new_v4();
+    let profile = Uuid::new_v4();
+    let link = Uuid::new_v4();
+    let group = Uuid::new_v4();
+    let attempt = Uuid::new_v4();
+    let email = format!("{user}@ops-fixture.test");
+    let code = format!("OPS_{label}_{suffix}");
+    let rail_code = format!("RAIL_{label}_{suffix}");
+    let hash64 = format!("{:0<64}", suffix);
+    let fingerprint64 = format!("{:0<64}", Uuid::new_v4().simple());
+    let reference = format!("PA-OPS-{suffix}");
+    let link_key = format!("ops_{label}_{suffix}");
+    let legal = format!("Ops Test Legal {label}");
+    let trade = format!("Ops Test Trade {label}");
+
+    sqlx::query(
+        "INSERT INTO users (id, updated_at, email, role, authorities_map, status)
+         VALUES ($1, now(), $2, 'COMPLIANCE'::\"UserRole\", '{}'::jsonb, 'ACTIVE'::\"UserStatus\")",
+    )
+    .bind(user)
+    .bind(&email)
+    .execute(pool)
+    .await
+    .expect("insert fixture user");
+    sqlx::query(
+        "INSERT INTO merchants (id, updated_at, legal_name, trade_name, status, onboarding_channel, country, risk_tier)
+         VALUES ($1, now(), $2, $3, 'ACTIVE'::\"MerchantStatus\", 'SELF_SERVICE', 'LY', 'STANDARD'::\"RiskTier\")",
+    )
+    .bind(merchant)
+    .bind(&legal)
+    .bind(&trade)
+    .execute(pool)
+    .await
+    .expect("insert fixture merchant");
+    sqlx::query(
+        "INSERT INTO gl_accounts (id, updated_at, account_type, currency, shard_count)
+         VALUES ($1, now(), 'MERCHANT_WALLET'::\"GlAccountType\", 'LYD', 1)",
+    )
+    .bind(gl)
+    .execute(pool)
+    .await
+    .expect("insert fixture gl account");
+    sqlx::query(
+        "INSERT INTO wallets (id, updated_at, merchant_id, gl_account_id, currency, status)
+         VALUES ($1, now(), $2, $3, 'LYD', 'ACTIVE'::\"WalletStatus\")",
+    )
+    .bind(wallet)
+    .bind(merchant)
+    .bind(gl)
+    .execute(pool)
+    .await
+    .expect("insert fixture wallet");
+    sqlx::query(
+        "INSERT INTO applications (id, updated_at, merchant_id, name, assigned_wallet_id, status)
+         VALUES ($1, now(), $2, 'Ops Test App', $3, 'ACTIVE'::\"ApplicationStatus\")",
+    )
+    .bind(app)
+    .bind(merchant)
+    .bind(wallet)
+    .execute(pool)
+    .await
+    .expect("insert fixture application");
+    sqlx::query(
+        "INSERT INTO gateways (id, updated_at, code, name, operator, aliases, kind, status, verification_state, risk_class, provider_source, provider_environment)
+         VALUES ($1, now(), $2, 'Ops Test Gateway', 'Test', '{}'::jsonb, 'DIRECT'::\"GatewayKind\", 'DRAFT'::\"GatewayStatus\", 'UNVERIFIED'::\"GatewayVerificationState\", 'NORMAL'::\"GatewayRiskClass\", 'OFFICIAL_PROVIDER'::\"ProviderSource\", 'PRODUCTION'::\"ProviderEnvironment\")",
+    )
+    .bind(gateway)
+    .bind(&code)
+    .execute(pool)
+    .await
+    .expect("insert fixture gateway");
+    sqlx::query(
+        "INSERT INTO gateway_versions (id, updated_at, gateway_id, version_number, snapshot_ciphertext, content_hash, state, created_by)
+         VALUES ($1, now(), $2, 1, 'snapshot', $3, 'DRAFT'::\"GatewayVersionState\", $4)",
+    )
+    .bind(gateway_version)
+    .bind(gateway)
+    .bind(&hash64)
+    .bind(user)
+    .execute(pool)
+    .await
+    .expect("insert fixture gateway version");
+    sqlx::query(
+        "INSERT INTO rails (id, updated_at, code, name_ar, name_en, collection_mode, currency, capabilities)
+         VALUES ($1, now(), $2, 'اختبار', 'Ops Test Rail', 'OTP_PULL'::\"CollectionMode\", 'LYD', '{}'::jsonb)",
+    )
+    .bind(rail)
+    .bind(&rail_code)
+    .execute(pool)
+    .await
+    .expect("insert fixture rail");
+    sqlx::query(
+        "INSERT INTO rail_routes (id, updated_at, rail_id, gateway_id, credential_policy, priority, routing_strategy, weight, cost_model, mismatch_policy, min_amount, status, health_state, health_computed_state, scope)
+         VALUES ($1, now(), $2, $3, 'PLATFORM'::\"CredentialPolicy\", 0, 'EFFECTIVE_COST'::\"RoutingStrategy\", 100, '{}'::jsonb, '{}'::jsonb, 0, 'ACTIVE'::\"RouteStatus\", 'HEALTHY'::\"HealthState\", 'HEALTHY'::\"HealthState\", '{}'::jsonb)",
+    )
+    .bind(route)
+    .bind(rail)
+    .bind(gateway)
+    .execute(pool)
+    .await
+    .expect("insert fixture rail route");
+    sqlx::query(
+        "INSERT INTO credential_sets (id, updated_at, gateway_id, env, owner_type, settlement_target, entries_ciphertext, status)
+         VALUES ($1, now(), $2, 'LIVE'::\"GatewayEnvironmentType\", 'PLATFORM'::\"CredentialOwnerType\", 'PLATFORM_CLEARING'::\"SettlementTarget\", '{}'::jsonb, 'VERIFIED'::\"CredentialStatus\")",
+    )
+    .bind(credential)
+    .bind(gateway)
+    .execute(pool)
+    .await
+    .expect("insert fixture credential set");
+    sqlx::query(
+        "INSERT INTO commission_profiles (id, updated_at, rail_code, calc_type, flat_fee, percentage_rate, min_fee, fee_bearer_default, rounding_mode, effective_from)
+         VALUES ($1, now(), $2, 'FLAT'::\"CommissionCalcType\", 0, 0, 0, 'MERCHANT_ABSORBS'::\"FeeBearer\", 'HALF_UP', now())",
+    )
+    .bind(profile)
+    .bind(&rail_code)
+    .execute(pool)
+    .await
+    .expect("insert fixture commission profile");
+    sqlx::query(
+        "INSERT INTO payment_links (id, updated_at, key, application_id, wallet_id, amount, currency, fee_bearer, env, state)
+         VALUES ($1, now(), $2, $3, $4, 125.0000, 'LYD', 'MERCHANT_ABSORBS'::\"FeeBearer\", 'LIVE'::\"GatewayEnvironmentType\", 'PENDING'::\"PaymentLinkState\")",
+    )
+    .bind(link)
+    .bind(&link_key)
+    .bind(app)
+    .bind(wallet)
+    .execute(pool)
+    .await
+    .expect("insert fixture payment link");
+    sqlx::query(
+        "INSERT INTO attempt_groups (id, updated_at, link_id, customer_fingerprint)
+         VALUES ($1, now(), $2, $3)",
+    )
+    .bind(group)
+    .bind(link)
+    .bind(&fingerprint64)
+    .execute(pool)
+    .await
+    .expect("insert fixture attempt group");
+    sqlx::query(
+        "INSERT INTO payment_attempts (id, updated_at, reference, link_id, attempt_group_id, application_id, merchant_id, rail_id, route_id, credential_set_id, gateway_version_id, commission_profile_id, env, mode, status, requested_amount, total_charged_amount, fee_bearer, settlement_target, wallet_id, wallet_gl_account_id, currency, customer_fields_masked, context_ciphertext, expires_at, grace_expires_at)
+         VALUES ($1, now(), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'LIVE'::\"GatewayEnvironmentType\", 'OTP_PULL', $12::\"AttemptStatus\", 125.0000, 125.0000, $13::\"FeeBearer\", $14::\"SettlementTarget\", $15, $16, 'LYD', '{}'::jsonb, '', now() + interval '30 minutes', now() + interval '2 hours')",
+    )
+    .bind(attempt)
+    .bind(&reference)
+    .bind(link)
+    .bind(group)
+    .bind(app)
+    .bind(merchant)
+    .bind(rail)
+    .bind(route)
+    .bind(credential)
+    .bind(gateway_version)
+    .bind(profile)
+    .bind(status)
+    .bind(fee_bearer)
+    .bind(settlement_target)
+    .bind(wallet)
+    .bind(gl)
+    .execute(pool)
+    .await
+    .expect("insert fixture payment attempt");
+
+    AttemptFixture {
+        user,
+        merchant_id: merchant,
+        gl,
+        wallet,
+        application: app,
+        gateway,
+        gateway_version,
+        rail,
+        route,
+        credential,
+        profile,
+        link_id: link,
+        attempt_group_id: group,
+        attempt_id: attempt,
+        status: status.to_owned(),
+        env: "LIVE".to_owned(),
+        fee_bearer: fee_bearer.to_owned(),
+        settlement_target: settlement_target.to_owned(),
+        provider_source: "OFFICIAL_PROVIDER".to_owned(),
+        provider_environment: "PRODUCTION".to_owned(),
+    }
+}
+
+async fn cleanup_attempt_fixture(state: &AppState, fixture: &AttemptFixture) {
+    let pool = &state.pools.main;
+    let _ = sqlx::query("DELETE FROM payment_attempts WHERE id = $1")
+        .bind(fixture.attempt_id)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM attempt_groups WHERE id = $1")
+        .bind(fixture.attempt_group_id)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM payment_links WHERE id = $1")
+        .bind(fixture.link_id)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM commission_profiles WHERE id = $1")
+        .bind(fixture.profile)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM credential_sets WHERE id = $1")
+        .bind(fixture.credential)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM rail_routes WHERE id = $1")
+        .bind(fixture.route)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM rails WHERE id = $1")
+        .bind(fixture.rail)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM gateway_versions WHERE id = $1")
+        .bind(fixture.gateway_version)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM gateways WHERE id = $1")
+        .bind(fixture.gateway)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM applications WHERE id = $1")
+        .bind(fixture.application)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM wallets WHERE id = $1")
+        .bind(fixture.wallet)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM gl_shard_checkpoints WHERE gl_account_id = $1")
+        .bind(fixture.gl)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM gl_shard_repairs WHERE gl_account_id = $1")
+        .bind(fixture.gl)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM gl_account_shards WHERE gl_account_id = $1")
+        .bind(fixture.gl)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM gl_accounts WHERE id = $1")
+        .bind(fixture.gl)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM merchants WHERE id = $1")
+        .bind(fixture.merchant_id)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(fixture.user)
+        .execute(pool)
+        .await;
+}
+
+#[tokio::test]
+async fn attempt_detail_projects_enum_columns_as_text() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let fixture = insert_attempt_fixture(
+        &state,
+        "detail",
+        "AWAITING_CUSTOMER",
+        "PAYER_SURCHARGE",
+        "PROVIDER_HELD",
+    )
+    .await;
+    let response = call(
+        &state,
+        &format!("/internal/admin/attempts/{}", fixture.attempt_id),
+        &["attempt:read"],
+    )
+    .await;
+    let selected: (String, String, String, String, String, String) = sqlx::query_as(
+        "SELECT status::text AS status, env::text AS env,
+                fee_bearer::text AS fee_bearer, settlement_target::text AS settlement_target,
+                provider_source::text AS provider_source,
+                provider_environment::text AS provider_environment
+           FROM payment_attempts WHERE id = $1",
+    )
+    .bind(fixture.attempt_id)
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("selected attempt enum values");
+    cleanup_attempt_fixture(&state, &fixture).await;
+
+    assert_eq!(response.status, 200, "{}", response.body);
+    let attempt = response.body["attempt"]
+        .as_object()
+        .expect("attempt object");
+    let expect_field = |field: &str, inserted: &str, selected_value: &str, expected: &str| {
+        let value = attempt
+            .get(field)
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| {
+                panic!(
+                    "attempt.{field} missing or not a string: {}",
+                    response.body["attempt"]
+                )
+            });
+        assert!(!value.is_empty(), "attempt.{field} must not be empty");
+        assert_eq!(inserted, expected, "inserted fixture value for {field}");
+        assert_eq!(selected_value, expected, "selected row value for {field}");
+        assert_eq!(value, expected, "attempt.{field}");
+        assert_eq!(
+            value, selected_value,
+            "attempt.{field} must equal the selected row value"
+        );
+    };
+    expect_field("status", &fixture.status, &selected.0, "AWAITING_CUSTOMER");
+    expect_field("env", &fixture.env, &selected.1, "LIVE");
+    expect_field(
+        "feeBearer",
+        &fixture.fee_bearer,
+        &selected.2,
+        "PAYER_SURCHARGE",
+    );
+    expect_field(
+        "settlementTarget",
+        &fixture.settlement_target,
+        &selected.3,
+        "PROVIDER_HELD",
+    );
+    expect_field(
+        "providerSource",
+        &fixture.provider_source,
+        &selected.4,
+        "OFFICIAL_PROVIDER",
+    );
+    expect_field(
+        "providerEnvironment",
+        &fixture.provider_environment,
+        &selected.5,
+        "PRODUCTION",
+    );
+
+    let attempt_id = fixture.attempt_id.to_string();
+    let group_id = fixture.attempt_group_id.to_string();
+    let link_id = fixture.link_id.to_string();
+    assert_eq!(
+        response.body["attempt"]["linkId"].as_str(),
+        Some(link_id.as_str())
+    );
+    assert_eq!(
+        response.body["attempt"]["attemptGroupId"].as_str(),
+        Some(group_id.as_str())
+    );
+    let group = response.body["attemptGroup"]
+        .as_object()
+        .expect("attemptGroup object");
+    assert_eq!(
+        group.get("id").and_then(Value::as_str),
+        Some(group_id.as_str())
+    );
+    assert_eq!(group.get("successCount").and_then(Value::as_i64), Some(0));
+    let attempts = group
+        .get("attempts")
+        .and_then(Value::as_array)
+        .expect("attemptGroup.attempts array");
+    assert!(
+        attempts
+            .iter()
+            .any(|entry| entry.get("id").and_then(Value::as_str) == Some(attempt_id.as_str())),
+        "attemptGroup.attempts must contain the attempt: {attempts:?}"
+    );
+}
+
+#[tokio::test]
+async fn transaction_list_filters_by_link_id() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let fixture_a = insert_attempt_fixture(
+        &state,
+        "linka",
+        "AWAITING_CUSTOMER",
+        "MERCHANT_ABSORBS",
+        "PLATFORM_CLEARING",
+    )
+    .await;
+    let fixture_b = insert_attempt_fixture(
+        &state,
+        "linkb",
+        "AWAITING_CUSTOMER",
+        "MERCHANT_ABSORBS",
+        "PLATFORM_CLEARING",
+    )
+    .await;
+
+    let response = call(
+        &state,
+        &format!(
+            "/internal/admin/transactions?linkId={}&page=1&pageSize=20",
+            fixture_a.link_id
+        ),
+        &["attempt:read"],
+    )
+    .await;
+    let unknown = Uuid::new_v4();
+    let missing = call(
+        &state,
+        &format!("/internal/admin/transactions?linkId={unknown}&page=1&pageSize=20"),
+        &["attempt:read"],
+    )
+    .await;
+    let malformed = call(
+        &state,
+        "/internal/admin/transactions?linkId=not-a-uuid&page=1&pageSize=20",
+        &["attempt:read"],
+    )
+    .await;
+
+    cleanup_attempt_fixture(&state, &fixture_a).await;
+    cleanup_attempt_fixture(&state, &fixture_b).await;
+
+    assert_eq!(response.status, 200, "{}", response.body);
+    assert_eq!(response.body["total"], 1);
+    let rows = response
+        .body
+        .get("transactions")
+        .and_then(Value::as_array)
+        .expect("transactions array");
+    assert_eq!(rows.len(), 1, "{}", response.body);
+    let fixture_a_id = fixture_a.attempt_id.to_string();
+    let fixture_b_id = fixture_b.attempt_id.to_string();
+    assert_eq!(rows[0]["id"].as_str(), Some(fixture_a_id.as_str()));
+    assert!(
+        rows.iter()
+            .all(|row| row["id"].as_str() != Some(fixture_b_id.as_str())),
+        "fixture_b attempt must not be returned: {rows:?}"
+    );
+
+    assert_eq!(missing.status, 200, "{}", missing.body);
+    assert_eq!(missing.body["total"], 0);
+    assert_eq!(
+        missing.body["transactions"].as_array().map(Vec::len),
+        Some(0)
+    );
+
+    assert_eq!(malformed.status, 400, "{}", malformed.body);
+    assert_eq!(malformed.body["code"], "INVALID_FILTER");
 }
 
 fn principal(authorities: &[&str]) -> Principal {

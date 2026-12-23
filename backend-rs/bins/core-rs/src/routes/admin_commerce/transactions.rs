@@ -226,10 +226,12 @@ fn list_columns() -> ColumnMap {
             ColumnKind::Decimal,
         )
         .with("id", "pa.id", ColumnKind::Uuid)
+        .with("linkId", "pa.link_id", ColumnKind::Uuid)
 }
 
 fn list_spec() -> ListSpec {
     ListSpec::default()
+        .with_in("linkId", "linkId")
         .with_date(DateFilter::new("createdAt", "createdAt"))
         .with_range(RangeFilter::new(
             "amount",
@@ -322,6 +324,7 @@ pub async fn list(
     let support = flags.support;
 
     let statuses = enum_list(&query, "status", ATTEMPT_STATUSES)?;
+    let _ = uuid_list(&query, "linkId")?;
     let rail_ids = uuid_list(&query, "railId")?;
     let gateway_ids = uuid_list(&query, "gatewayId")?;
     let merchant_ids = uuid_list(&query, "merchantId")?;

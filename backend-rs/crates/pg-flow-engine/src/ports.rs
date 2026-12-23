@@ -464,9 +464,16 @@ impl AttemptPatch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreError {
     NotFound(String),
-    StateConflict { expected: String, observed: String },
+    StateConflict {
+        expected: String,
+        observed: String,
+    },
     Unsupported(&'static str),
     Backend(String),
+    AttemptGroupAlreadySucceeded {
+        link_id: String,
+        customer_fingerprint: String,
+    },
 }
 
 impl std::fmt::Display for StoreError {
@@ -478,6 +485,12 @@ impl std::fmt::Display for StoreError {
             }
             Self::Unsupported(feature) => write!(formatter, "unsupported: {feature}"),
             Self::Backend(message) => formatter.write_str(message),
+            Self::AttemptGroupAlreadySucceeded { link_id, .. } => {
+                write!(
+                    formatter,
+                    "attempt group already succeeded for link {link_id}"
+                )
+            }
         }
     }
 }

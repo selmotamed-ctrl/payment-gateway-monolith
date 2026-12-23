@@ -158,7 +158,7 @@ secondary English legal name is `Zainab Al-Ghariani Foodstuffs - Misrata`), rule
 | `case-a-healthy-scenario` | `{admin}/api/v1/admin/sandbox/fake-rails/scenarios` → `scenarios[]` entry `railCode == "edfali"`: `enabled`, `overallFailureChancePercent`, `phaseBreakdown.submitFailWeight`, `failureModeWeights.TIMEOUT_HANG_ABOVE_STEP_TTL`, `latencyMs` | `The Sandbox Edfali scenario has failure 0%, latency 20–120 ms, default SUBMIT weight 40 and timeout-hang weight 14; the bank can answer again.` |
 | `case-a-bank-approve` | `{admin}/api/v1/admin/sandbox/fake-rails/transactions?reference=<reference>&limit=20` → `{total, rows, plane}` matching row `our_reference` contains `<reference>` → `status`, `held_amount_lyd`, `settled_amount_lyd`; `{admin}/api/v1/admin/sandbox/mirror/attempts/<attemptId>` → `attempt.status`, `attempt.ledgerEntryId` | `The Fake Rails transaction is PAID with settled_amount_lyd 125.0000 (held amount captured).` |
 | `case-a-resolved` | `{admin}/api/v1/admin/sandbox/mirror/attempts/<attemptId>` → `attempt.status`, `attempt.ledgerEntryId`, `attempt.providerReference`, `attempt.requestedAmount`, `attempt.canonicalError`; `{admin}/api/v1/admin/sandbox/mirror/finance/journal-entries?search=<attemptId>&page=1&pageSize=20` → `journalEntries[]` (`id`, `refId`); for each matching entry `{admin}/api/v1/admin/sandbox/mirror/finance/journal-entries/<entryId>` → `lines[].glAccount.accountType`, `lines[].direction`, `lines[].amount`, `totalDebit`, `totalCredit`, `balanced`, `description` | `Attempt SUCCEEDED with a ledger entry; exactly 1 entry for the attempt, 5 balanced lines (GATEWAY_CLEARING debit 125.0000, GATEWAY_FEE_EXPENSE debit 1.5000, MERCHANT_WALLET credit 121.2500, PLATFORM_INCOME credit 3.7500, GATEWAY_FEE_ACCRUAL credit 1.5000; debit = credit = 126.5000).` |
-| `case-a-replay` | `{admin}/api/v1/admin/sandbox/mirror/attempts/<attemptId>` → `attempt.status`, `attempt.reference`, `attempt.linkId`, `attemptGroup.successCount`; journal list/detail as in `case-a-resolved`; Fake Rails transactions by `reference` as in `case-a-bank-approve`; attempt list for the same link (`{admin}/api/v1/admin/transactions?linkId=<attempt.linkId>&page=1&pageSize=20` → `transactions[]`) to assert one row on the link | `Same attempt id is SUCCEEDED; exactly 1 journal entry (5 balanced lines, 126.5000) and 1 attempt group success; one Fake Rails transaction for the reference.` |
+| `case-a-replay` | `{admin}/api/v1/admin/sandbox/mirror/attempts/<attemptId>` → `attempt.status`, `attempt.reference`, `attempt.linkId`, `attemptGroup.successCount`; journal list/detail as in `case-a-resolved`; Fake Rails transactions by `reference` as in `case-a-bank-approve`; attempt list for the same Sandbox link (`{admin}/api/v1/admin/sandbox/mirror/transactions?linkId=<attempt.linkId>&page=1&pageSize=20` → `transactions[]`) to assert one row on the link (a Sandbox attempt never appears in the Live `/transactions` list) | `Same attempt id is SUCCEEDED; exactly 1 journal entry (5 balanced lines, 126.5000) and 1 attempt group success; one Fake Rails transaction for the reference.` |
 
 `case-a-ready` with no `linkKey` uses the current UAT session's `lastPreparedLinkKey`; when neither
 exists it returns `FAILED` with observed line
@@ -171,10 +171,14 @@ returns `attempt.status`, `attempt.env`, `attempt.feeBearer`, `attempt.settlemen
 enums (`status::text`, `env::text`, `fee_bearer::text`, `settlement_target::text`,
 `provider_source::text`, `provider_environment::text`), and top-level `attemptGroup.successCount`
 is incremented to `1` when finalize commits the single-success attempt group.
-`GET /api/v1/admin/transactions?linkId=<uuid>&page=1&pageSize=20` applies a real `linkId` filter
-(`payment_attempts.link_id`), returning only attempts on that link. A blank `attempt.status`,
-`successCount != 1` after a successful attempt, or an ignored `linkId` is a product defect: report
-it and stop; never weaken the verifier to accept blank fields.
+`GET /api/v1/admin/transactions?linkId=<uuid>&page=1&pageSize=20` (Live) and
+`GET /api/v1/admin/sandbox/mirror/transactions?linkId=<uuid>&page=1&pageSize=20` (Sandbox mirror)
+apply a real `linkId` filter (`payment_attempts.link_id`), returning only attempts on that link and
+plane. A blank `attempt.status`, `successCount != 1` after a successful attempt, or an ignored
+`linkId` is a product defect: report it and stop; never weaken the verifier to accept blank fields.
+For `case-a-bank-approve`, Fake Rails `held_amount_lyd` is a display field: on `PAID` it may remain
+`125.0000` or be cleared; the verifier requires status `PAID` and `settled_amount_lyd = 125.0000`
+(actual account hold capture is proven by the Fake Rails account flow).
 
 `case-a-timeout` when the attempt is `VERIFYING` and the `SUBMIT` 504 step exists returns `FAILED`
 with the exact reason:

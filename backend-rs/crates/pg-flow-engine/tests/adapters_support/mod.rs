@@ -21,8 +21,19 @@ pub const CURRENCY: &str = "LYD";
 
 /// Connects to the test database or prints a `SKIP:` line and returns `None`.
 pub async fn test_pool() -> Option<PgPool> {
-    let url = std::env::var("PG_TEST_DATABASE_URL")
-        .unwrap_or_else(|_| DEFAULT_TEST_DATABASE_URL.to_owned());
+    let strict = std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1");
+    let url = match std::env::var("PG_TEST_DATABASE_URL").or_else(|_| std::env::var("DATABASE_URL"))
+    {
+        Ok(url) => url,
+        Err(_) => {
+            if strict {
+                panic!(
+                    "REQUIRE_DB_TESTS=1 but PostgreSQL is unreachable at {DEFAULT_TEST_DATABASE_URL} (PG_TEST_DATABASE_URL/DATABASE_URL is not set)"
+                );
+            }
+            DEFAULT_TEST_DATABASE_URL.to_owned()
+        }
+    };
     let attempt = async {
         PgPool::connect(&url)
             .await
@@ -30,7 +41,17 @@ pub async fn test_pool() -> Option<PgPool> {
     };
     let pool = match tokio::time::timeout(Duration::from_secs(3), attempt).await {
         Ok(Ok(pool)) => pool,
-        _ => {
+        Ok(Err(error)) => {
+            if strict {
+                panic!("REQUIRE_DB_TESTS=1 but PostgreSQL is unreachable at {url}: {error}");
+            }
+            eprintln!("SKIP: PostgreSQL not reachable at {url}");
+            return None;
+        }
+        Err(_) => {
+            if strict {
+                panic!("REQUIRE_DB_TESTS=1 but PostgreSQL is unreachable at {url}");
+            }
             eprintln!("SKIP: PostgreSQL not reachable at {url}");
             return None;
         }
@@ -39,6 +60,9 @@ pub async fn test_pool() -> Option<PgPool> {
         .fetch_one(&pool)
         .await;
     if probe.is_err() {
+        if strict {
+            panic!("REQUIRE_DB_TESTS=1 but PostgreSQL is unreachable at {url}");
+        }
         eprintln!("SKIP: PostgreSQL session failed at {url}");
         return None;
     }

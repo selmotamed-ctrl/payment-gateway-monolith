@@ -165,7 +165,43 @@ UPDATE payment_links
         .map_err(backend)?
         .rows_affected();
         if updated > 0 {
-            return Ok(SlotCommit::committed());
+            let attempt_id = parse_uuid(&attempt.id, "attempt id").map_err(StoreError::Backend)?;
+            let group_id: Option<(Option<Uuid>,)> =
+                sqlx::query_as("SELECT attempt_group_id FROM payment_attempts WHERE id = $1::uuid")
+                    .bind(attempt_id)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(backend)?;
+            let Some((Some(group_id),)) = group_id else {
+                return Ok(SlotCommit::committed());
+            };
+            let updated_group = sqlx::query(
+                r#"
+UPDATE attempt_groups
+   SET success_count = success_count + 1, updated_at = now()
+ WHERE id = $1::uuid AND success_count = 0
+"#,
+            )
+            .bind(group_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(backend)?
+            .rows_affected();
+            if updated_group > 0 {
+                return Ok(SlotCommit::committed());
+            }
+            let fingerprint: Option<String> =
+                sqlx::query_scalar("SELECT customer_fingerprint FROM attempt_groups WHERE id = $1")
+                    .bind(group_id)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(backend)?;
+            return Err(StoreError::AttemptGroupAlreadySucceeded {
+                link_id: link_id.to_string(),
+                customer_fingerprint: fingerprint
+                    .or_else(|| attempt.customer_fingerprint.clone())
+                    .unwrap_or_default(),
+            });
         }
         let link: Option<(i32, i32, i32, bool)> = sqlx::query_as(
             r#"

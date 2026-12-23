@@ -467,7 +467,7 @@ PY
         fi
         LINK_ID="$(json_get "$UAT_TMP/admin_attempt_final.json" 'd.get("attempt",{}).get("linkId","")')"
         if [ -n "$LINK_ID" ]; then
-          lcode="$(admin_curl GET "/api/v1/admin/transactions?linkId=$LINK_ID&page=1&pageSize=20" '' "$UAT_TMP/admin_link_tx.json")"
+          lcode="$(admin_curl GET "/api/v1/admin/sandbox/mirror/transactions?linkId=$LINK_ID&page=1&pageSize=20" '' "$UAT_TMP/admin_link_tx.json")"
           link_ok="$(python3 - "$UAT_TMP/admin_link_tx.json" "$ATTEMPT_ID" <<'PY'
 import json, sys
 try: d = json.load(open(sys.argv[1]))
@@ -478,9 +478,9 @@ print("OK" if ok else f"BAD total={d.get('total')!r} rows={len(rows)}")
 PY
 )"
           if [ "$lcode" = "200" ] && [ "$link_ok" = "OK" ]; then
-            pass "live /transactions?linkId returns exactly the one attempt on the link"
+            pass "live /sandbox/mirror/transactions?linkId returns exactly the one attempt on the link"
           else
-            fail "live /transactions?linkId filter failed (HTTP $lcode, $link_ok)"
+            fail "live /sandbox/mirror/transactions?linkId filter failed (HTTP $lcode, $link_ok)"
           fi
         else
           fail "live final attempt detail lacks linkId"

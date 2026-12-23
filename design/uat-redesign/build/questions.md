@@ -237,3 +237,104 @@ screens, data, plan or gates to work around it.
   `10be6c18-d37b-747e-8889-0000000137a4|CREATED|AML_HOLD|||` (re-verified unchanged after
   gate-04). Gate-04 now passes `case-b-merchant-row` and `case-b-same-record`; remaining gate-04
   failures are only the WP-17/live Case A Actions 1–7 block (65 passed / 8 failed).
+
+### 2026-12-23 — WP-17 live gate-04 blocked by 3 failures from two out-of-package contradictions
+
+- **Package:** WP-17 Product attempt projection, group success counter, link filter (source,
+  strict DB tests, deploy and gate-05 completed; live gate-04 stops at 70 passed / 3 failed).
+- **What is verified working:** named DB tests pass under `REQUIRE_DB_TESTS=1`
+  (`attempt_detail_projects_enum_columns_as_text`, `transaction_list_filters_by_link_id`,
+  `slot_commit_increments_attempt_group_success_count_once`); `cargo fmt --all --check`,
+  `cargo clippy -p core-rs -p pg-flow-engine --all-targets -- -D warnings`,
+  `cargo test -p pg-flow-engine --lib` (117 passed) and `adapters_db` (12 passed) pass; core and
+  sandbox deployed with `deploy/deploy.local.env` only (release `v0.1.0-bd32507f`, 430 s + 139 s,
+  3/3 fleet verify each); gate-05 PASS 42 checks; gate-04 70 passed / 3 failed. The six enum
+  projections, `attemptGroup.successCount=1`, and the real `linkId` filter work live:
+  `GET /api/v1/admin/sandbox/mirror/attempts/<id>` after initiate returns
+  `status=AWAITING_CUSTOMER, env=SANDBOX, feeBearer=MERCHANT_ABSORBS, settlementTarget=PLATFORM_CLEARING,
+  providerSource=EMULATED_FAKE_RAILS, providerEnvironment=EMULATOR`, after success `SUCCEEDED`
+  with `attemptGroup.successCount=1`, and `GET /api/v1/admin/sandbox/mirror/transactions?linkId=<id>`
+  returns exactly the one attempt (`total=1`).
+- **Stop rule:** §2 conditional stop rule 1 (product response/gate contract mismatch) plus WP-17
+  `Must NOT touch` (no Fake Rails code, no UAT verifier code/specs, no gates/plan/screens/data).
+- **Command:** `bash design/uat-redesign/build/gates/gate-04-verifiers-live.sh`
+  (log `/tmp/opencode/wp-17-gate-04.log`), exit `1`, `GATE FAILED (3 failed, 70 passed)`.
+- **Observed gate-04 failures (exact):**
+  ```text
+  PASS: live attempt detail projects status/env/feeBearer/settlementTarget/providerSource/providerEnvironment (AWAITING_CUSTOMER)
+  PASS: case-a-initiate PASSED
+  PASS: case-a-timeout PASSED
+  PASS: case-a-no-charge PASSED
+  PASS: case-a-healthy-scenario PASSED
+  observed: Fake Rails plane=SANDBOX Fake Rails row status=PAID settled=125.0000 held=125.0000 attempt.status=UNKNOWN attempt.ledgerEntryId=null
+  reason: The Fake Rails transaction is not PAID with settled_amount_lyd 125.0000 and held amount captured.
+  FAIL: case-a-bank-approve expected PASSED, got FAILED
+  PASS: live Action 6 return ?format=json returns 200 JSON SUCCEEDED without redirect
+  PASS: case-a-resolved PASSED
+  PASS: live Action 7 replay returned 200 same attemptId SUCCEEDED
+  observed: attempt.status=SUCCEEDED attempt.reference=present attempt.linkId=present attemptGroup.successCount=1 link attempt rows=0 total=0 oneAttempt=false journal entries for the attempt=1 journal balanced=true totalDebit=126.5000 totalCredit=126.5000 lines=5 journal five expected lines matched=true Fake Rails transactions
+  reason: Replay produced a different attempt id, more than one attempt group success, more than one journal entry or more than one Fake Rails transaction.
+  FAIL: case-a-replay expected PASSED, got FAILED
+  PASS: live final attempt detail is SUCCEEDED with non-empty enum fields and attemptGroup.successCount=1
+  FAIL: live /transactions?linkId filter failed (HTTP 200, BAD total=0 rows=0)
+  ```
+- **Contradiction 1 — Live `/transactions?linkId` cannot see a Sandbox attempt (2 failures:
+  `case-a-replay` link-list check and gate-04 direct check).**
+  `data/areas.md:122` states `A Sandbox attempt is never in this Live list — open Admin → Sandbox
+  Live Mirror → Sandbox Transactions (/sandbox/mirror/transactions)` and
+  `screens/03-case-a-walk.md:74` states the Live Operations → Transactions list **must not**
+  contain the Sandbox attempt. Yet `data/verifiers.md:161` directs `case-a-replay` to call
+  `{admin}/api/v1/admin/transactions?linkId=<attempt.linkId>&page=1&pageSize=20` (Live admin
+  client; `uat-studio/server/verifiers/case-a.ts:835-860`), and
+  `gates/gate-04-verifiers-live.sh:470-483` asserts the same Live endpoint returns `total=1` for
+  the Sandbox attempt. Live reproduction on the deployed stack (fresh prepared Sandbox Edfali
+  attempt; IDs masked):
+  ```text
+  GET /api/v1/admin/transactions?linkId=<attempt.linkId>&page=1&pageSize=20  (HTTP 200)
+  {"transactions": [], "total": 0, "page": 1, "pageSize": 20}
+  GET /api/v1/admin/sandbox/mirror/transactions?linkId=<attempt.linkId>&page=1&pageSize=20  (HTTP 200)
+  {"transactions": [{"id": "<uuid>", "status": "AWAITING_CUSTOMER", "requestedAmount": "125.0000",
+    "currency": "LYD", "reference": "PA-…", "providerSource": "EMULATED_FAKE_RAILS",
+    "providerEnvironment": "EMULATOR", "ledgerEntryId": null, ...}], "total": 1, "page": 1, "pageSize": 20}
+  ```
+  WP-17's real filter works (see mirror total 1 above and the DB test); the Live plane has no row
+  for a Sandbox link by design, so no allowed WP-17 change can make the Live endpoint return the
+  Sandbox attempt. Fix requires an owner decision to point the verifier and gate at
+  `/api/v1/admin/sandbox/mirror/transactions?linkId=...` (and correct `data/verifiers.md:161`/gate
+  text), or an owner directive for a different product contract. Builder did not edit
+  `data/**`, `plan.md`, `screens/**`, `gates/**` or the UAT verifier.
+- **Contradiction 2 — Fake Rails `APPROVE` leaves `held_amount_lyd` at `125.0000` while verifier
+  requires it cleared (`case-a-bank-approve`).** `uat-studio/server/verifiers/case-a.ts:69-72`
+  (`heldAmountCleared`) accepts only `null`/empty/`0.0000`/`0`; line 682-688 requires
+  `heldCleared`. Fake Rails admin action path
+  `backend-rs/bins/core-rs/src/routes/sandbox/writes.rs:7313+` forwards to
+  `backend-rs/bins/fake-rails-rs/src/portal.rs:2489-2512` `transaction_action("APPROVE")`, which
+  calls `capture_hold_conn` and patches only `status=PAID` + `settled_amount_lyd=125.0000`; it
+  never clears `fake_transactions.held_amount_lyd`. Live exact state:
+  ```text
+  before approve: {"status": "AWAITING_ACTION", "held_amount_lyd": "125.0000", "settled_amount_lyd": null}
+  after APPROVE 200: {"status": "PAID", "held_amount_lyd": "125.0000", "settled_amount_lyd": "125.0000"}
+  attempt after approve: {"status": "UNKNOWN", "ledgerEntryId": null, "attemptGroup.successCount": 0}
+  ```
+  The verifier's residual attempt check (`attempt.status` non-empty) passes with `UNKNOWN`; the
+  observed FAIL reason is the uncleared held display. WP-17 `Must NOT touch` includes Fake Rails
+  code, so fixing `held_amount_lyd` clearing in Fake Rails requires owner approval/an explicit
+  work-package scope (or the owner must revise the verifier expectation); builder did not edit
+  Fake Rails or weaken the verifier.
+- **Minimal owner questions:** (1) May WP-04's `case-a-replay` and gate-04 query the Sandbox
+  mirror endpoint `/api/v1/admin/sandbox/mirror/transactions?linkId=...` (matching
+  `data/areas.md:122` and `screens/03:74`) instead of Live `/transactions?linkId=...`, updating
+  `data/verifiers.md:161` and gate-04 accordingly? (2) Should Fake Rails clear
+  `held_amount_lyd` to null/0 when capturing an approved transaction (owner-approved product fix
+  in a package that may touch Fake Rails), or should the verifier accept held=settled on `PAID`?
+  Until these are reconciled, WP-17 code is complete and committed but live gate-04 cannot reach
+  40/40 (remaining failures are exactly these 3 checks).
+- **Owner reconciliation (2026-12-23):** (1) point `case-a-replay` and gate-04 at the Sandbox mirror
+  `/api/v1/admin/sandbox/mirror/transactions?linkId=...` (matching `areas.md`/`screens/03`); update
+  `data/verifiers.md` wording accordingly. (2) `held_amount_lyd` on a PAID Fake Rails transaction is
+  an informational display field and may remain 125.0000 or be cleared; the verifier requires
+  `status=PAID` and `settled_amount_lyd=125.0000` (account hold capture is covered by Fake Rails
+  account flow), no Fake Rails code change. Applied to `uat-studio/server/verifiers/case-a.ts`,
+  its unit test, `data/verifiers.md` and `gates/gate-04-verifiers-live.sh`; rebuilt/deployed UAT
+  (`--only=uat-studio`, release `v0.1.0-3e826f31`) and gate-04 passed **73/73** (all 40 verifiers
+  + live Case A Actions 1–7 + healthy scenario). WP-17 marked done.

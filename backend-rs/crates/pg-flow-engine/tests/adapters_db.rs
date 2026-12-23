@@ -18,8 +18,8 @@ use pg_flow_engine::adapters::{
     PgSlotStore,
 };
 use pg_flow_engine::{
-    Attempt, AttemptPatch, CasePriority, ConfirmationPosting, Environment, FeeBearer, FlowPhase,
-    OperatorCaseInput, OwnershipMode, ScenarioPosting, StepLogRecord, StoreError,
+    Attempt, AttemptPatch, CasePriority, ConfirmationPosting, EngineError, Environment, FeeBearer,
+    FlowPhase, OperatorCaseInput, OwnershipMode, ScenarioPosting, StepLogRecord, StoreError,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -454,6 +454,13 @@ async fn slot_reservation_commit_and_suspense_overflow_are_atomic() {
     assert_eq!(confirmed, 1);
     assert_eq!(locked, 0);
     assert_eq!(state, "COMPLETED");
+    let success_count: i32 =
+        sqlx::query_scalar("SELECT success_count FROM attempt_groups WHERE id = $1")
+            .bind(fixture.attempt_group_id)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("attempt group success count");
+    assert_eq!(success_count, 1);
 
     // A second settlement on a single-use link is real money without a slot: SUSPENSE.
     let overflow = slots
@@ -461,6 +468,16 @@ async fn slot_reservation_commit_and_suspense_overflow_are_atomic() {
         .await
         .expect("suspense commit");
     assert_eq!(overflow.outcome, pg_flow_engine::SlotOutcome::Suspense);
+    let success_after_suspense: i32 =
+        sqlx::query_scalar("SELECT success_count FROM attempt_groups WHERE id = $1")
+            .bind(fixture.attempt_group_id)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("attempt group success count after suspense");
+    assert_eq!(
+        success_after_suspense, 1,
+        "the suspense path must not increment attempt_groups.success_count"
+    );
     assert_eq!(overflow.reason.as_deref(), Some("SLOT_ALREADY_SETTLED"));
     let journal_entry_id = overflow.journal_entry_id.expect("suspense journal");
     assert!(Uuid::parse_str(&journal_entry_id).is_ok());
@@ -496,6 +513,129 @@ async fn slot_reservation_commit_and_suspense_overflow_are_atomic() {
     assert_eq!(priority, "P1");
     assert_eq!(case_state, "OPEN");
     assert_eq!(events, 1);
+
+    tx.rollback().await.expect("rollback");
+}
+
+#[tokio::test]
+async fn slot_commit_increments_attempt_group_success_count_once() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let mut tx = prepare(&pool).await;
+    let fixture = seed(&mut tx).await;
+    let slots = PgSlotStore::new(pool.clone());
+
+    // A non-infinite two-slot link with a second attempt sharing the same attempt group.
+    sqlx::query("UPDATE payment_links SET use_count = 2 WHERE id = $1")
+        .bind(fixture.link_id)
+        .execute(&mut *tx)
+        .await
+        .expect("widen link slots");
+    let second_attempt_id = Uuid::now_v7();
+    let second_reference = format!("ADAPTERS-{second_attempt_id}");
+    sqlx::query(
+        r#"
+INSERT INTO payment_attempts
+    (id, updated_at, reference, link_id, attempt_group_id, application_id, merchant_id, rail_id,
+     route_id, credential_set_id, gateway_version_id, commission_profile_id, env, mode, sub_mode,
+     status, requested_amount, surcharge_amount, total_charged_amount, fee_bearer, settlement_target,
+     wallet_id, wallet_gl_account_id, currency, customer_fields_masked, context_ciphertext,
+     expires_at, grace_expires_at)
+SELECT $1, now(), $2, link_id, attempt_group_id, application_id, merchant_id, rail_id, route_id,
+       credential_set_id, gateway_version_id, commission_profile_id, env, mode, sub_mode, status,
+       requested_amount, surcharge_amount, total_charged_amount, fee_bearer, settlement_target,
+       wallet_id, wallet_gl_account_id, currency, customer_fields_masked, context_ciphertext,
+       expires_at, grace_expires_at
+  FROM payment_attempts WHERE id = $3
+"#,
+    )
+    .bind(second_attempt_id)
+    .bind(&second_reference)
+    .bind(fixture.attempt_id)
+    .execute(&mut *tx)
+    .await
+    .expect("insert second attempt");
+
+    let first = fixture.attempt();
+    let commit = slots
+        .commit_on(&mut tx, &first)
+        .await
+        .expect("first commit");
+    assert_eq!(commit.outcome, pg_flow_engine::SlotOutcome::Committed);
+    let success_count: i32 =
+        sqlx::query_scalar("SELECT success_count FROM attempt_groups WHERE id = $1")
+            .bind(fixture.attempt_group_id)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("success count after first commit");
+    assert_eq!(success_count, 1);
+    let (confirmed, locked, state): (i32, i32, String) = sqlx::query_as(
+        "SELECT confirmed_count, active_locked_count, state::text \
+           FROM payment_links WHERE id = $1",
+    )
+    .bind(fixture.link_id)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("link counters after first commit");
+    assert_eq!(confirmed, 1);
+    assert_eq!(locked, 0);
+    assert_eq!(state, "PENDING");
+
+    let mut second = fixture.attempt();
+    second.id = second_attempt_id.to_string();
+    second.reference = second_reference;
+
+    sqlx::query("SAVEPOINT second_commit")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint");
+    let error = slots
+        .commit_on(&mut tx, &second)
+        .await
+        .expect_err("the second success in the group must be refused");
+    assert!(
+        matches!(error, StoreError::AttemptGroupAlreadySucceeded { .. }),
+        "expected the typed group error, got {error:?}"
+    );
+    let engine = EngineError::from(error);
+    assert_eq!(engine.status, 409);
+    assert_eq!(engine.code, "ATTEMPT_GROUP_ALREADY_SUCCEEDED");
+    let details = engine.details.expect("details");
+    assert_eq!(details["constraint"], "attempt_groups_single_success");
+    assert_eq!(details["linkId"], fixture.link_id.to_string());
+    assert!(!details["customerFingerprint"]
+        .as_str()
+        .unwrap_or_default()
+        .is_empty());
+    sqlx::query("ROLLBACK TO SAVEPOINT second_commit")
+        .execute(&mut *tx)
+        .await
+        .expect("rollback to savepoint");
+
+    let success_after: i32 =
+        sqlx::query_scalar("SELECT success_count FROM attempt_groups WHERE id = $1")
+            .bind(fixture.attempt_group_id)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("success count after rollback");
+    assert_eq!(success_after, 1);
+    let (confirmed_after, locked_after): (i32, i32) = sqlx::query_as(
+        "SELECT confirmed_count, active_locked_count FROM payment_links WHERE id = $1",
+    )
+    .bind(fixture.link_id)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("link counters after rollback");
+    assert_eq!(confirmed_after, 1);
+    assert_eq!(locked_after, 0);
+    let posted: i64 =
+        sqlx::query_scalar("SELECT count(*)::bigint FROM journal_entries WHERE ref_id = $1")
+            .bind(second_attempt_id.to_string())
+            .fetch_one(&mut *tx)
+            .await
+            .expect("journal entries for second attempt");
+    assert_eq!(posted, 0, "no money posted for the rejected second success");
 
     tx.rollback().await.expect("rollback");
 }

@@ -225,6 +225,7 @@ fn list_columns() -> ColumnMap {
         .with("requestedAmount", "a.requested_amount", ColumnKind::Decimal)
         .with("amount", "a.requested_amount", ColumnKind::Decimal)
         .with("currency", "a.currency", ColumnKind::Text)
+        .with("linkId", "a.link_id", ColumnKind::Uuid)
         .with("railId", "a.rail_id", ColumnKind::Uuid)
         .with("gatewayId", "rr.gateway_id", ColumnKind::Uuid)
         .with("merchantId", "a.merchant_id", ColumnKind::Uuid)
@@ -244,6 +245,7 @@ fn list_columns() -> ColumnMap {
 fn list_spec(support: bool) -> ListSpec {
     let mut spec = ListSpec::default()
         .with_in("status", "statusFilter")
+        .with_in("linkId", "linkId")
         .with_in("railId", "railId")
         .with_in("gatewayId", "gatewayId")
         .with_in("merchantId", "merchantId")
@@ -296,6 +298,7 @@ async fn list(
     // Validate the comma filters eagerly, like the TS handler (the list builder would otherwise
     // accept any string).
     enum_list_filter(request, "status", ATTEMPT_STATUSES)?;
+    uuid_list_filter(request, "linkId")?;
     uuid_list_filter(request, "railId")?;
     uuid_list_filter(request, "gatewayId")?;
     uuid_list_filter(request, "merchantId")?;
@@ -486,7 +489,14 @@ pub(super) async fn detail(
     let support = is_support(principal);
     let row = sqlx::query(
         sqlx::AssertSqlSafe(format!(
-            "SELECT a.*, {MERCHANT_BRIEF} AS merchant_json, {GATEWAY_BRIEF} AS gateway_json,
+            "SELECT a.*,
+                    a.status::text AS status_text,
+                    a.env::text AS env_text,
+                    a.fee_bearer::text AS fee_bearer_text,
+                    a.settlement_target::text AS settlement_target_text,
+                    a.provider_source::text AS provider_source_text,
+                    a.provider_environment::text AS provider_environment_text,
+                    {MERCHANT_BRIEF} AS merchant_json, {GATEWAY_BRIEF} AS gateway_json,
                     jsonb_build_object('id', ap.id, 'name', ap.name, 'status', ap.status::text) AS application_json,
                     jsonb_build_object('id', r.id, 'code', r.code, 'nameEn', r.name_en, 'nameAr', r.name_ar) AS rail_json,
                     jsonb_build_object('id', rr.id, 'gatewayId', rr.gateway_id) AS route_json,
@@ -651,20 +661,20 @@ pub(super) async fn detail(
         );
     }
     for (name, column) in [
-        ("env", "env"),
-        ("status", "status"),
-        ("feeBearer", "fee_bearer"),
-        ("settlementTarget", "settlement_target"),
+        ("env", "env_text"),
+        ("status", "status_text"),
+        ("feeBearer", "fee_bearer_text"),
+        ("settlementTarget", "settlement_target_text"),
     ] {
         attempt.insert(name.to_owned(), Value::String(text(&row, column)));
     }
     attempt.insert(
         "providerSource".to_owned(),
-        super::support::text_value(&row, "provider_source"),
+        super::support::text_value(&row, "provider_source_text"),
     );
     attempt.insert(
         "providerEnvironment".to_owned(),
-        super::support::text_value(&row, "provider_environment"),
+        super::support::text_value(&row, "provider_environment_text"),
     );
     for (name, column) in [
         ("linkId", "link_id"),
@@ -723,7 +733,7 @@ pub(super) async fn detail(
     );
     attempt.insert("link".to_owned(), super::support::jsonb(&row, "link_json"));
 
-    let status = text(&row, "status");
+    let status = text(&row, "status_text");
     let terminal = timestamp(&row, "terminal_at");
     let supports = row
         .try_get::<Option<bool>, _>("supports_status_check")
