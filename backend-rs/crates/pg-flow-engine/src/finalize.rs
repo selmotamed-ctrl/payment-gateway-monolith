@@ -173,6 +173,7 @@ pub async fn finalize_success_with_patch<U: FinalizeUnit + ?Sized>(
         let mut patch = AttemptPatch {
             status: Some(PaymentStatus::Succeeded),
             substatus: Some(SUSPENSE_SETTLEMENT_SUBSTATUS.to_owned()),
+            clear_canonical_error: true,
             ledger_entry_id: commit.journal_entry_id.clone(),
             expected_status: Some(expected_status),
             ..AttemptPatch::default()
@@ -196,6 +197,7 @@ pub async fn finalize_success_with_patch<U: FinalizeUnit + ?Sized>(
     let mut patch = AttemptPatch {
         status: Some(PaymentStatus::Succeeded),
         clear_substatus: true,
+        clear_canonical_error: true,
         expected_status: Some(fresh.status),
         ..AttemptPatch::default()
     };
@@ -665,5 +667,22 @@ mod tests {
             posting.scenario,
             pg_domain_ledger::LedgerScenario::PlatformHeldConfirmation
         );
+    }
+
+    #[tokio::test]
+    async fn a_terminal_success_clears_stale_unknown_error_and_substatus() {
+        let mut unresolved = attempt();
+        unresolved.status = PaymentStatus::Unknown;
+        unresolved.canonical_error =
+            Some("MISSING_REQUIRED_OUTPUT: status, provider_reference".to_owned());
+        unresolved.substatus = unresolved.canonical_error.clone();
+        let mut unit = FakeUnit::new(unresolved);
+        let outcome = finalize_success_with(&mut unit, "a1")
+            .await
+            .expect("finalize");
+        assert_eq!(outcome.attempt.status, PaymentStatus::Succeeded);
+        assert!(outcome.attempt.substatus.is_none());
+        assert!(outcome.attempt.canonical_error.is_none());
+        assert!(unit.live.canonical_error.is_none());
     }
 }

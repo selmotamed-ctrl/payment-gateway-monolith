@@ -1694,6 +1694,7 @@ impl RailEngine {
                     AttemptPatch {
                         status: Some(PaymentStatus::Succeeded),
                         substatus: Some(SUSPENSE_SETTLEMENT_SUBSTATUS.to_owned()),
+                        clear_canonical_error: true,
                         ledger_entry_id: commit.journal_entry_id.clone(),
                         expected_status: Some(fresh.status),
                         ..AttemptPatch::default()
@@ -1726,6 +1727,7 @@ impl RailEngine {
         let mut patch = AttemptPatch {
             status: Some(PaymentStatus::Succeeded),
             clear_substatus: true,
+            clear_canonical_error: true,
             expected_status: Some(fresh.status),
             ..AttemptPatch::default()
         };

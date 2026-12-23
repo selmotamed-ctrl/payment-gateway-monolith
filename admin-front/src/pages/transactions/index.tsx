@@ -29,6 +29,7 @@ import { formatDateTime } from "@/components/ledger/format";
 import MerchantTransactionDialog from "@/pages/merchants/components/MerchantTransactionDialog";
 import InboundEventDrawer from "./components/InboundEventDrawer";
 import { INQUIRABLE_STATUSES } from "./lifecycle";
+import { transactionExecutionPlane } from "./executionPlane";
 import type { InboundEventRow, TransactionRow, TransactionSummary } from "./types";
 import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
@@ -65,6 +66,7 @@ const TransactionsPage = dc(() => {
     const { t } = useLocale();
     const route = useRoute();
     const router = useRouter();
+    const providerExecutionPlane = computed(() => transactionExecutionPlane(route.meta.sandboxMirror));
 
     const tab = ref<TabKey>(route.query.tab === "inbound" ? "inbound" : "attempts");
     const summary = ref<TransactionSummary | null>(null);
@@ -277,7 +279,7 @@ const TransactionsPage = dc(() => {
                     <PgProviderBadge
                         providerSource={source}
                         providerEnvironment={environment}
-                        executionPlane="LIVE"
+                        executionPlane={providerExecutionPlane.value}
                         showEnvironment={true}
                         showPlane={true}
                         size="sm"

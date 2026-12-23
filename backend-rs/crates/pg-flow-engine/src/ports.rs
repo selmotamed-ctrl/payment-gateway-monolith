@@ -369,6 +369,8 @@ pub struct AttemptPatch {
     pub substatus: Option<String>,
     /// Explicitly clears the persisted substatus (a finalize completed).
     pub clear_substatus: bool,
+    /// Explicitly clears a stale error recorded while the payment was unresolved.
+    pub clear_canonical_error: bool,
     pub canonical_error: Option<String>,
     pub otp_attempts: Option<u32>,
     pub point_of_no_return: Option<bool>,
@@ -422,6 +424,8 @@ impl AttemptPatch {
                 attempt.substatus = Some(error.clone());
             }
             attempt.canonical_error = Some(error);
+        } else if self.clear_canonical_error {
+            attempt.canonical_error = None;
         }
         if let Some(attempts) = self.otp_attempts {
             attempt.otp_attempts = attempts;

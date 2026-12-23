@@ -1187,6 +1187,8 @@ fn push_attempt_update_clauses(
         if patch.substatus.is_none() && !patch.clear_substatus {
             builder.push(", substatus = ").push_bind(error);
         }
+    } else if patch.clear_canonical_error {
+        builder.push(", canonical_error = NULL");
     }
     if let Some(attempts) = patch.otp_attempts {
         builder

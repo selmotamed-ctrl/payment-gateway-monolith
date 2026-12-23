@@ -1,8 +1,9 @@
 import { dc } from "@/utils/dc";
 import { computed, ref } from "vue";
+import { useRouter } from "vue-router";
 import { useLocale } from "@/utils/vael-compat";
 import { useTheme } from "@/utils/vuetify-compat";
-import {PgAutocomplete, PgStack} from "@pg/ui";
+import {PgAutocomplete, PgButton, PgStack} from "@pg/ui";
 
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
@@ -20,7 +21,7 @@ import { DataTable } from "@/tables/DataTable";
 import type { TableHeader } from "@pg/ui";
 import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
-import { extractApiErrorMessage } from "@/utils/errors/extractor";
+import { extractApiError, extractApiErrorMessage, isAppScopeRestrictedError } from "@/utils/errors/extractor";
 import { formatPlainNumber, toDecimal } from "@/utils/money";
 
 import {SurfaceCard} from "@pg/ui";
@@ -45,11 +46,13 @@ type Overview = {
 
 const DashboardPage = dc(() => {
     const { t } = useLocale();
+    const router = useRouter();
     const theme = useTheme();
     const chartInk = () => theme.current.value.colors["on-surface-variant"];
     const overview = ref<Overview | null>(null);
     const loading = ref(true);
     const error = ref<string | null>(null);
+    const scopedRestricted = ref(false);
     const period = ref("last_30d");
     const selectedCurrency = ref("LYD");
     const currencyOptions = ["LYD", "USD", "EUR"].map((code) => ({ title: code, value: code }));
@@ -57,13 +60,19 @@ const DashboardPage = dc(() => {
     const load = async () => {
         loading.value = true;
         error.value = null;
+        scopedRestricted.value = false;
         try {
             const response = await api.get(urlsMap.statsOverview, {
                 params: { period: period.value, currency: selectedCurrency.value },
             });
             overview.value = (response.data?.data ?? response.data ?? {}) as Overview;
         } catch (e) {
-            error.value = extractApiErrorMessage(e);
+            if (isAppScopeRestrictedError(extractApiError(e))) {
+                overview.value = null;
+                scopedRestricted.value = true;
+            } else {
+                error.value = extractApiErrorMessage(e);
+            }
         } finally {
             loading.value = false;
         }
@@ -192,7 +201,19 @@ const DashboardPage = dc(() => {
                         </ThemedView>
                 </PageHeader>
 
-                {error.value ? (
+                {scopedRestricted.value ? (
+                    <SurfaceCard title={t("Scoped account")}>
+                        <ThemedView style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+                            <ThemedText>
+                                {t("This merchant user is restricted to specific applications, so the all-applications dashboard overview is not available. Payments, links and Sandbox Studio remain available.")}
+                            </ThemedText>
+                            <ThemedView style={{ flexDirection: "row", gap: "8px", flexWrap: "wrap" }}>
+                                <PgButton variant="outlined" onClick={() => void router.push({ name: "Payments" })}>{t("Open Payments")}</PgButton>
+                                <PgButton variant="outlined" onClick={() => void router.push({ name: "SandboxOverview" })}>{t("Open Sandbox Studio")}</PgButton>
+                            </ThemedView>
+                        </ThemedView>
+                    </SurfaceCard>
+                ) : error.value ? (
                     <StateView error={error.value} onRetry={() => void load()} />
                 ) : (
                     <>

@@ -97,3 +97,11 @@ export const isAppSuspendedError = (error: ApiError | null | undefined): boolean
     }
     return ["APP_SUSPENDED", "PLATFORM_SUSPENDED"].includes(String(error.code || "").toUpperCase());
 };
+
+
+export const isAppScopeRestrictedError = (error: ApiError | null | undefined): boolean => {
+    if (!error) {
+        return false;
+    }
+    return String(error.code || "").toUpperCase() === "APP_SCOPE_RESTRICTED";
+};
