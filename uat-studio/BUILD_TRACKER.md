@@ -43,3 +43,44 @@ One entry per WP, with real gate output. Baseline: `86205220` (do not revert `ed
 - **Decisions surfaced in `AUDIT.md` §7:** custom 25.000 LYD Sandbox link blocked by `APP_SCOPE_VIOLATION` for scoped `dev-merchant` (options listed); join/KYB expiry is Live-only (recommend Sandbox payment-link/approval time-shift + automated tests for join/KYB; no Live write); additive WP-02 server-side credentials/runner requirements; Verification Runner command asset requirements.
 
 ---
+
+## WP-01 — Catalog types, SQLite store v3, coverage matrix, terms and recipes
+
+- **Date:** 2026-12-24 UTC
+- **Commit message:** `feat(uat): WP-01 v3 catalog foundation, store v3 and 100% coverage matrix`
+- **Deliverables:**
+  - `uat-studio/catalog/types.ts` — v3 contracts for runs/modes, 15 chapters/86 steps, step blocks, checks/confirmations, glossary, recipes, 23 Data Lab actions, 9 verification runners, 12 coverage tabs/items, defects and results.
+  - `uat-studio/catalog/path.ts` — canonical path generated from plan §5: 15 chapter metas/questions, 86 starting steps with stable IDs/order/titles and internal coverage notes (never UI text).
+  - `uat-studio/catalog/coverage.ts` — 12-tab matrix built from `ui-surface-manifest.json`: 713 items, **all 713 mapped** to valid steps (231 pages/routes incl. 193 routed rows + 35 companion views + 3 extra catch-all/redirect items, 110 dialogs/forms, 11 binaries, 41 CLI groups, 31 crates, 48 workers/loops incl. 29 workers + 5 loops + 14 PlatformMonitor checks, 20 providers + 9 modes, 149 transcripts/CBL/operator-case/enum/golden/route-policy items, 9 Evolution tags, 23 Data Lab actions, 9 runners, 22 failure paths). Exports `coverageSummary`, `coverageForStep`, `coverageForChapter`.
+  - `uat-studio/catalog/terms.ts` — 113 fresh glossary terms with unique terms/aliases, short/full explanations, categories and optional `introducedIn`; `findTermsInText` helper for content gates. Covers Chapter 1 and `act09-s02` vocabulary (UNKNOWN, idempotency key, inquiry, Fake Rails, Held amount, etc.) plus the wider 15-chapter vocabulary.
+  - `uat-studio/catalog/recipes.ts` — 12 fresh setup recipes (`R1`–`R12`): first-day Admin/Merchant/Fake Rails sign-ins, Sandbox demo workspace/links, Edfali timeout/healthy presets, approve held transaction, API confirm/replay with chosen idempotency key, mail sink code reading, Edfali Sandbox pay, four-way investigation, status-page inquiry.
+  - `uat-studio/server/store.ts` — v3 SQLite store: keeps legacy v2 tables/methods; adds `uat_v3_runs`, `uat_v3_step_state`, `uat_v3_check_results`, `uat_v3_confirmations`, `uat_v3_defects`, `uat_v3_action_logs`, `uat_v3_runner_logs`; per-session run ownership, active-run switching, per-run reset, redaction; `schemaVersion` getter = 3, `PRAGMA user_version = 3`, `uat_schema_meta.schema_version = 3`. `server/index.ts` health now reports `store.schemaVersion` (3). `credentials.ts`, `session.ts`, `redact.ts` kept untouched.
+  - Tests: `test/gate-coverage-100.test.ts` (5 tests), `test/v3-catalog.test.ts` (4 tests), `test/v3-store.test.ts` (4 tests); adjusted legacy `l5-no-parity`/`l5-server`/`l5-store-migration` expectations for additive v3 files/tables/schemaVersion. Root contracts still pass (18/18).
+  - Docs: `project-design/parts/08-testing/06-story-uat-studio.md` (v3.2 rebuild status + frontmatter code/tests), `project-design/parts/00-platform/03-runtime-and-config.md` (schemaVersion 3 note), `project-design/TRACKER.md` dated entry, `design-source-map.md` mappings; generated `PROJECT_DESIGN.md`, `STATUS.md`, appendices updated by generator.
+- **Gate (plan: `bun test`, `tsc --noEmit`):**
+  ```text
+  $ cd uat-studio && bun test
+  90 pass
+  0 fail
+  11147 expect() calls
+  Ran 90 tests across 10 files. [213.00ms]
+
+  $ cd uat-studio && bunx --bun tsc --noEmit
+  TSC_EXIT_0
+
+  $ cd tests && bunx vitest run unit/guide-academy-contracts.test.ts unit/uat-redesign-contracts.test.ts
+  Test Files  2 passed (2)
+       Tests  18 passed (18)
+
+  $ bun scripts/project-design/build.ts --check
+  project-design: generated files are up to date
+
+  $ bun scripts/project-design/check.ts
+  project-design check passed
+
+  $ git diff --check
+  (exit 0)
+  ```
+- **Notes:** Legacy L5 catalog/server/web remain intact and green for compatibility until WP-03/10; no l5 files deleted in WP-01. Test server still offline during WP-01; no live product calls.
+
+---

@@ -156,7 +156,7 @@ export function createUatServer(options: UatServerOptions = {}): UatServerInstan
         version: "2.0.0",
         now: new Date().toISOString(),
         dbPath: resolvedDbPath,
-        schemaVersion: 2,
+        schemaVersion: store.schemaVersion,
         summary: getCatalogSummary(),
       });
     }

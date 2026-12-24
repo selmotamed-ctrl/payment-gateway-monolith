@@ -1,6 +1,13 @@
 import { Database } from "bun:sqlite";
 import { randomBytes, randomUUID } from "node:crypto";
 import { redactString, redactValue } from "./redact.ts";
+import type {
+  DefectSeverity,
+  DefectStatus,
+  RunMode,
+  StepStatus,
+  VerificationStatus,
+} from "../catalog/types.ts";
 
 export interface StoredSession {
   id: string;
@@ -34,6 +41,81 @@ export interface ActionLogRow {
   durationMs: number;
   createdAt: string;
   summary: string;
+}
+
+export interface V3RunRow {
+  id: string;
+  sessionId: string;
+  mode: RunMode;
+  name: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface V3StepStateRow {
+  runId: string;
+  stepId: string;
+  status: StepStatus;
+  notes: string;
+  updatedAt: string;
+}
+
+export interface V3CheckResultRow {
+  id: string;
+  runId: string;
+  stepId: string;
+  checkId: string;
+  status: VerificationStatus;
+  observed: unknown;
+  checkedAt: string;
+}
+
+export interface V3ConfirmationRow {
+  runId: string;
+  stepId: string;
+  confirmationId: string;
+  checked: boolean;
+  updatedAt: string;
+}
+
+export interface V3DefectRow {
+  id: string;
+  runId: string;
+  stepId: string | null;
+  title: string;
+  severity: DefectSeverity;
+  status: DefectStatus;
+  reproNotes: string;
+  expectedBehavior: string;
+  actualBehavior: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface V3ActionLogRow {
+  id: string;
+  sessionId: string;
+  runId: string | null;
+  actionId: string;
+  dryRun: boolean;
+  ok: boolean;
+  summary: string;
+  result: unknown;
+  durationMs: number;
+  createdAt: string;
+}
+
+export interface V3RunnerLogRow {
+  id: string;
+  sessionId: string;
+  runId: string | null;
+  runnerId: string;
+  ok: boolean;
+  summary: string;
+  output: unknown;
+  durationMs: number;
+  createdAt: string;
 }
 
 const SCHEMA_SQL = `
@@ -75,6 +157,78 @@ CREATE TABLE IF NOT EXISTS uat_action_logs(
   duration_ms INTEGER NOT NULL,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS uat_v3_runs(
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES uat_sessions(id) ON DELETE CASCADE,
+  mode TEXT NOT NULL,
+  name TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS uat_v3_runs_session_idx ON uat_v3_runs(session_id, active, created_at);
+CREATE TABLE IF NOT EXISTS uat_v3_step_state(
+  run_id TEXT NOT NULL REFERENCES uat_v3_runs(id) ON DELETE CASCADE,
+  step_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  notes TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(run_id, step_id)
+);
+CREATE TABLE IF NOT EXISTS uat_v3_check_results(
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES uat_v3_runs(id) ON DELETE CASCADE,
+  step_id TEXT NOT NULL,
+  check_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  observed_json TEXT NOT NULL,
+  checked_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS uat_v3_check_results_run_idx ON uat_v3_check_results(run_id, step_id, checked_at);
+CREATE TABLE IF NOT EXISTS uat_v3_confirmations(
+  run_id TEXT NOT NULL REFERENCES uat_v3_runs(id) ON DELETE CASCADE,
+  step_id TEXT NOT NULL,
+  confirmation_id TEXT NOT NULL,
+  checked INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(run_id, step_id, confirmation_id)
+);
+CREATE TABLE IF NOT EXISTS uat_v3_defects(
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES uat_v3_runs(id) ON DELETE CASCADE,
+  step_id TEXT,
+  title TEXT NOT NULL,
+  severity TEXT NOT NULL DEFAULT 'MEDIUM',
+  status TEXT NOT NULL DEFAULT 'OPEN',
+  repro_notes TEXT NOT NULL DEFAULT '',
+  expected_behavior TEXT NOT NULL DEFAULT '',
+  actual_behavior TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS uat_v3_action_logs(
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  run_id TEXT REFERENCES uat_v3_runs(id) ON DELETE SET NULL,
+  action_id TEXT NOT NULL,
+  dry_run INTEGER NOT NULL DEFAULT 0,
+  ok INTEGER NOT NULL DEFAULT 0,
+  summary TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS uat_v3_runner_logs(
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  run_id TEXT REFERENCES uat_v3_runs(id) ON DELETE SET NULL,
+  runner_id TEXT NOT NULL,
+  ok INTEGER NOT NULL DEFAULT 0,
+  summary TEXT NOT NULL,
+  output_json TEXT NOT NULL,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
 `;
 
 interface SessionRow {
@@ -103,6 +257,7 @@ interface ActionLogDbRow {
 
 export class UatStore {
   readonly dbPath: string;
+  readonly schemaVersion = 3;
   private readonly db: Database;
 
   constructor(dbPath: string) {
@@ -112,9 +267,12 @@ export class UatStore {
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.db.exec(SCHEMA_SQL);
     this.purgeLegacyV1Tables();
-    this.db.exec("PRAGMA user_version = 2;");
+    this.db.exec("PRAGMA user_version = 3;");
     this.db
-      .prepare("INSERT OR IGNORE INTO uat_schema_meta(key, value) VALUES ('schema_version', '2')")
+      .prepare(
+        "INSERT INTO uat_schema_meta(key, value) VALUES ('schema_version', '3') " +
+          "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      )
       .run();
   }
 
@@ -264,6 +422,540 @@ export class UatStore {
       durationMs: row.duration_ms,
       createdAt: row.created_at,
       summary: redactString(row.summary),
+    }));
+  }
+
+  // ---- v3 runs, progress, verifications, confirmations, defects, logs ----------
+
+  private runRow(row: Record<string, unknown>): V3RunRow {
+    return {
+      id: String(row.id),
+      sessionId: String(row.session_id),
+      mode: String(row.mode) as RunMode,
+      name: String(row.name),
+      active: Number(row.active) === 1,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  private assertRunOwned(sessionId: string, runId: string): string {
+    const row = this.db
+      .prepare("SELECT id FROM uat_v3_runs WHERE id = ? AND session_id = ?")
+      .get(runId, sessionId) as { id: string } | null;
+    if (!row) throw new Error("V3 run not found for this session.");
+    return row.id;
+  }
+
+  listV3Runs(sessionId: string): V3RunRow[] {
+    const rows = this.db
+      .prepare(
+        "SELECT id, session_id, mode, name, active, created_at, updated_at FROM uat_v3_runs " +
+          "WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
+      )
+      .all(sessionId) as Array<Record<string, unknown>>;
+    return rows.map((row) => this.runRow(row));
+  }
+
+  createV3Run(
+    sessionId: string,
+    input: { mode?: RunMode; name?: string } = {},
+  ): V3RunRow {
+    const mode = input.mode ?? "LOCAL";
+    if (!["LOCAL", "STAGING", "PRE-PROD-RC"].includes(mode)) {
+      throw new Error("Invalid run mode.");
+    }
+    const name = (input.name ?? "").trim() || `${mode} run`;
+    if (name.length > 120) throw new Error("Run name is too long.");
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    const hasActive = this.db
+      .prepare("SELECT 1 AS present FROM uat_v3_runs WHERE session_id = ? AND active = 1 LIMIT 1")
+      .get(sessionId) as { present: number } | null;
+    const active = hasActive ? 0 : 1;
+    this.db
+      .prepare(
+        "INSERT INTO uat_v3_runs(id, session_id, mode, name, active, created_at, updated_at) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(id, sessionId, mode, name, active, now, now);
+    return {
+      id,
+      sessionId,
+      mode,
+      name,
+      active: active === 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  getActiveV3Run(sessionId: string): V3RunRow | null {
+    const row = this.db
+      .prepare(
+        "SELECT id, session_id, mode, name, active, created_at, updated_at FROM uat_v3_runs " +
+          "WHERE session_id = ? AND active = 1 ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+      )
+      .get(sessionId) as Record<string, unknown> | null;
+    return row ? this.runRow(row) : null;
+  }
+
+  ensureActiveV3Run(sessionId: string, mode: RunMode = "LOCAL"): V3RunRow {
+    return this.getActiveV3Run(sessionId) ?? this.createV3Run(sessionId, { mode });
+  }
+
+  activateV3Run(sessionId: string, runId: string): V3RunRow {
+    this.assertRunOwned(sessionId, runId);
+    const now = new Date().toISOString();
+    this.db.transaction(() => {
+      this.db
+        .prepare("UPDATE uat_v3_runs SET active = 0, updated_at = ? WHERE session_id = ?")
+        .run(now, sessionId);
+      this.db
+        .prepare("UPDATE uat_v3_runs SET active = 1, updated_at = ? WHERE id = ? AND session_id = ?")
+        .run(now, runId, sessionId);
+    })();
+    const row = this.db
+      .prepare(
+        "SELECT id, session_id, mode, name, active, created_at, updated_at FROM uat_v3_runs WHERE id = ?",
+      )
+      .get(runId) as Record<string, unknown>;
+    return this.runRow(row);
+  }
+
+  deleteV3Run(sessionId: string, runId: string): boolean {
+    const existing = this.db
+      .prepare("SELECT active FROM uat_v3_runs WHERE id = ? AND session_id = ?")
+      .get(runId, sessionId) as { active: number } | null;
+    if (!existing) return false;
+    this.db.transaction(() => {
+      this.db.prepare("DELETE FROM uat_v3_runs WHERE id = ? AND session_id = ?").run(runId, sessionId);
+      if (Number(existing.active) === 1) {
+        const next = this.db
+          .prepare(
+            "SELECT id FROM uat_v3_runs WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+          )
+          .get(sessionId) as { id: string } | null;
+        if (next) {
+          this.db
+            .prepare("UPDATE uat_v3_runs SET active = 1, updated_at = ? WHERE id = ?")
+            .run(new Date().toISOString(), next.id);
+        }
+      }
+    })();
+    return true;
+  }
+
+  resetV3Run(sessionId: string, runId: string): void {
+    this.assertRunOwned(sessionId, runId);
+    const now = new Date().toISOString();
+    this.db.transaction(() => {
+      for (const table of [
+        "uat_v3_step_state",
+        "uat_v3_check_results",
+        "uat_v3_confirmations",
+        "uat_v3_defects",
+      ]) {
+        this.db.prepare(`DELETE FROM ${table} WHERE run_id = ?`).run(runId);
+      }
+      this.db
+        .prepare("DELETE FROM uat_v3_action_logs WHERE run_id = ? AND session_id = ?")
+        .run(runId, sessionId);
+      this.db
+        .prepare("DELETE FROM uat_v3_runner_logs WHERE run_id = ? AND session_id = ?")
+        .run(runId, sessionId);
+      this.db
+        .prepare("UPDATE uat_v3_runs SET updated_at = ? WHERE id = ? AND session_id = ?")
+        .run(now, runId, sessionId);
+    })();
+  }
+
+  setV3StepStatus(
+    sessionId: string,
+    runId: string,
+    stepId: string,
+    status: StepStatus,
+    notes?: string,
+  ): V3StepStateRow {
+    this.assertRunOwned(sessionId, runId);
+    if (!["not_started", "in_progress", "passed", "failed", "blocked"].includes(status)) {
+      throw new Error("Invalid step status.");
+    }
+    const now = new Date().toISOString();
+    const safeNotes = redactString(String(notes ?? ""));
+    this.db
+      .prepare(
+        "INSERT INTO uat_v3_step_state(run_id, step_id, status, notes, updated_at) " +
+          "VALUES (?, ?, ?, ?, ?) ON CONFLICT(run_id, step_id) DO UPDATE SET " +
+          "status = excluded.status, notes = excluded.notes, updated_at = excluded.updated_at",
+      )
+      .run(runId, stepId, status, safeNotes, now);
+    this.db
+      .prepare("UPDATE uat_v3_runs SET updated_at = ? WHERE id = ?")
+      .run(now, runId);
+    return { runId, stepId, status, notes: safeNotes, updatedAt: now };
+  }
+
+  listV3StepStates(sessionId: string, runId: string): V3StepStateRow[] {
+    this.assertRunOwned(sessionId, runId);
+    const rows = this.db
+      .prepare(
+        "SELECT run_id, step_id, status, notes, updated_at FROM uat_v3_step_state " +
+          "WHERE run_id = ? ORDER BY step_id ASC",
+      )
+      .all(runId) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      runId: String(row.run_id),
+      stepId: String(row.step_id),
+      status: String(row.status) as StepStatus,
+      notes: String(row.notes ?? ""),
+      updatedAt: String(row.updated_at),
+    }));
+  }
+
+  setV3Confirmation(
+    sessionId: string,
+    runId: string,
+    stepId: string,
+    confirmationId: string,
+    checked: boolean,
+  ): V3ConfirmationRow {
+    this.assertRunOwned(sessionId, runId);
+    const now = new Date().toISOString();
+    const value = checked ? 1 : 0;
+    this.db
+      .prepare(
+        "INSERT INTO uat_v3_confirmations(run_id, step_id, confirmation_id, checked, updated_at) " +
+          "VALUES (?, ?, ?, ?, ?) ON CONFLICT(run_id, step_id, confirmation_id) DO UPDATE SET " +
+          "checked = excluded.checked, updated_at = excluded.updated_at",
+      )
+      .run(runId, stepId, confirmationId, value, now);
+    this.db.prepare("UPDATE uat_v3_runs SET updated_at = ? WHERE id = ?").run(now, runId);
+    return {
+      runId,
+      stepId,
+      confirmationId,
+      checked: value === 1,
+      updatedAt: now,
+    };
+  }
+
+  listV3Confirmations(sessionId: string, runId: string): V3ConfirmationRow[] {
+    this.assertRunOwned(sessionId, runId);
+    const rows = this.db
+      .prepare(
+        "SELECT run_id, step_id, confirmation_id, checked, updated_at FROM uat_v3_confirmations " +
+          "WHERE run_id = ? ORDER BY step_id ASC, confirmation_id ASC",
+      )
+      .all(runId) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      runId: String(row.run_id),
+      stepId: String(row.step_id),
+      confirmationId: String(row.confirmation_id),
+      checked: Number(row.checked) === 1,
+      updatedAt: String(row.updated_at),
+    }));
+  }
+
+  recordV3Check(
+    sessionId: string,
+    runId: string,
+    input: {
+      stepId: string;
+      checkId: string;
+      status: VerificationStatus;
+      observed?: unknown;
+      checkedAt?: string;
+    },
+  ): string {
+    this.assertRunOwned(sessionId, runId);
+    if (!["PASSED", "FAILED", "BLOCKED", "NOT_VERIFIED"].includes(input.status)) {
+      throw new Error("Invalid verification status.");
+    }
+    const id = randomUUID();
+    const checkedAt =
+      typeof input.checkedAt === "string" && input.checkedAt.trim()
+        ? input.checkedAt
+        : new Date().toISOString();
+    this.db
+      .prepare(
+        "INSERT INTO uat_v3_check_results(id, run_id, step_id, check_id, status, observed_json, checked_at) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        id,
+        runId,
+        input.stepId,
+        input.checkId,
+        input.status,
+        JSON.stringify(redactValue(input.observed ?? [])),
+        checkedAt,
+      );
+    this.db
+      .prepare("UPDATE uat_v3_runs SET updated_at = ? WHERE id = ?")
+      .run(checkedAt, runId);
+    return id;
+  }
+
+  listV3Checks(sessionId: string, runId: string, stepId?: string): V3CheckResultRow[] {
+    this.assertRunOwned(sessionId, runId);
+    const rows = (
+      stepId
+        ? this.db
+            .prepare(
+              "SELECT id, run_id, step_id, check_id, status, observed_json, checked_at " +
+                "FROM uat_v3_check_results WHERE run_id = ? AND step_id = ? " +
+                "ORDER BY checked_at DESC, rowid DESC",
+            )
+            .all(runId, stepId)
+        : this.db
+            .prepare(
+              "SELECT id, run_id, step_id, check_id, status, observed_json, checked_at " +
+                "FROM uat_v3_check_results WHERE run_id = ? ORDER BY checked_at DESC, rowid DESC",
+            )
+            .all(runId)
+    ) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: String(row.id),
+      runId: String(row.run_id),
+      stepId: String(row.step_id),
+      checkId: String(row.check_id),
+      status: String(row.status) as VerificationStatus,
+      observed: JSON.parse(String(row.observed_json)) as unknown,
+      checkedAt: String(row.checked_at),
+    }));
+  }
+
+  createV3Defect(
+    sessionId: string,
+    runId: string,
+    input: {
+      stepId?: string | null;
+      title: string;
+      severity?: DefectSeverity;
+      status?: DefectStatus;
+      reproNotes?: string;
+      expectedBehavior?: string;
+      actualBehavior?: string;
+    },
+  ): V3DefectRow {
+    this.assertRunOwned(sessionId, runId);
+    const title = redactString(String(input.title ?? "").trim()).slice(0, 240);
+    if (title.length < 3) throw new Error("Defect title is required.");
+    const severity = input.severity ?? "MEDIUM";
+    if (!["LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(severity)) throw new Error("Invalid severity.");
+    const status = input.status ?? "OPEN";
+    if (!["OPEN", "TRIAGED", "FIXED", "WONTFIX"].includes(status)) throw new Error("Invalid defect status.");
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    const stepId = input.stepId ? String(input.stepId) : null;
+    const reproNotes = redactString(String(input.reproNotes ?? ""));
+    const expectedBehavior = redactString(String(input.expectedBehavior ?? ""));
+    const actualBehavior = redactString(String(input.actualBehavior ?? ""));
+    this.db
+      .prepare(
+        "INSERT INTO uat_v3_defects(id, run_id, step_id, title, severity, status, repro_notes, expected_behavior, actual_behavior, created_at, updated_at) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(id, runId, stepId, title, severity, status, reproNotes, expectedBehavior, actualBehavior, now, now);
+    this.db.prepare("UPDATE uat_v3_runs SET updated_at = ? WHERE id = ?").run(now, runId);
+    return {
+      id,
+      runId,
+      stepId,
+      title,
+      severity,
+      status,
+      reproNotes,
+      expectedBehavior,
+      actualBehavior,
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  listV3Defects(sessionId: string, runId: string): V3DefectRow[] {
+    this.assertRunOwned(sessionId, runId);
+    const rows = this.db
+      .prepare(
+        "SELECT id, run_id, step_id, title, severity, status, repro_notes, expected_behavior, actual_behavior, created_at, updated_at " +
+          "FROM uat_v3_defects WHERE run_id = ? ORDER BY created_at DESC, rowid DESC",
+      )
+      .all(runId) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: String(row.id),
+      runId: String(row.run_id),
+      stepId: row.step_id === null ? null : String(row.step_id),
+      title: String(row.title),
+      severity: String(row.severity) as DefectSeverity,
+      status: String(row.status) as DefectStatus,
+      reproNotes: String(row.repro_notes ?? ""),
+      expectedBehavior: String(row.expected_behavior ?? ""),
+      actualBehavior: String(row.actual_behavior ?? ""),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    }));
+  }
+
+  recordV3Action(
+    sessionId: string,
+    runId: string | null,
+    input: {
+      actionId: string;
+      dryRun: boolean;
+      ok: boolean;
+      summary: string;
+      result?: unknown;
+      durationMs: number;
+      createdAt?: string;
+    },
+  ): V3ActionLogRow {
+    if (runId !== null) this.assertRunOwned(sessionId, runId);
+    const id = randomUUID();
+    const createdAt =
+      typeof input.createdAt === "string" && input.createdAt.trim()
+        ? input.createdAt
+        : new Date().toISOString();
+    const summary = redactString(String(input.summary ?? ""));
+    const result = redactValue(input.result ?? null);
+    const durationMs = Number.isFinite(input.durationMs)
+      ? Math.max(0, Math.round(input.durationMs))
+      : 0;
+    this.db
+      .prepare(
+        "INSERT INTO uat_v3_action_logs(id, session_id, run_id, action_id, dry_run, ok, summary, result_json, duration_ms, created_at) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        id,
+        sessionId,
+        runId,
+        input.actionId,
+        input.dryRun ? 1 : 0,
+        input.ok ? 1 : 0,
+        summary,
+        JSON.stringify(result),
+        durationMs,
+        createdAt,
+      );
+    if (runId !== null) {
+      this.db
+        .prepare("UPDATE uat_v3_runs SET updated_at = ? WHERE id = ?")
+        .run(createdAt, runId);
+    }
+    return {
+      id,
+      sessionId,
+      runId,
+      actionId: input.actionId,
+      dryRun: input.dryRun,
+      ok: input.ok,
+      summary,
+      result,
+      durationMs,
+      createdAt,
+    };
+  }
+
+  listV3Actions(sessionId: string, limit = 50): V3ActionLogRow[] {
+    const rawLimit = Number.isFinite(limit) ? Math.trunc(limit) : 50;
+    const clamped = Math.min(200, Math.max(1, rawLimit));
+    const rows = this.db
+      .prepare(
+        "SELECT id, session_id, run_id, action_id, dry_run, ok, summary, result_json, duration_ms, created_at " +
+          "FROM uat_v3_action_logs WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+      )
+      .all(sessionId, clamped) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: String(row.id),
+      sessionId: String(row.session_id),
+      runId: row.run_id === null ? null : String(row.run_id),
+      actionId: String(row.action_id),
+      dryRun: Number(row.dry_run) === 1,
+      ok: Number(row.ok) === 1,
+      summary: redactString(String(row.summary ?? "")),
+      result: JSON.parse(String(row.result_json ?? "null")) as unknown,
+      durationMs: Number(row.duration_ms ?? 0),
+      createdAt: String(row.created_at),
+    }));
+  }
+
+  recordV3Runner(
+    sessionId: string,
+    runId: string | null,
+    input: {
+      runnerId: string;
+      ok: boolean;
+      summary: string;
+      output?: unknown;
+      durationMs: number;
+      createdAt?: string;
+    },
+  ): V3RunnerLogRow {
+    if (runId !== null) this.assertRunOwned(sessionId, runId);
+    const id = randomUUID();
+    const createdAt =
+      typeof input.createdAt === "string" && input.createdAt.trim()
+        ? input.createdAt
+        : new Date().toISOString();
+    const summary = redactString(String(input.summary ?? ""));
+    const output = redactValue(input.output ?? null);
+    const durationMs = Number.isFinite(input.durationMs)
+      ? Math.max(0, Math.round(input.durationMs))
+      : 0;
+    this.db
+      .prepare(
+        "INSERT INTO uat_v3_runner_logs(id, session_id, run_id, runner_id, ok, summary, output_json, duration_ms, created_at) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        id,
+        sessionId,
+        runId,
+        input.runnerId,
+        input.ok ? 1 : 0,
+        summary,
+        JSON.stringify(output),
+        durationMs,
+        createdAt,
+      );
+    if (runId !== null) {
+      this.db
+        .prepare("UPDATE uat_v3_runs SET updated_at = ? WHERE id = ?")
+        .run(createdAt, runId);
+    }
+    return {
+      id,
+      sessionId,
+      runId,
+      runnerId: input.runnerId,
+      ok: input.ok,
+      summary,
+      output,
+      durationMs,
+      createdAt,
+    };
+  }
+
+  listV3RunnerLogs(sessionId: string, limit = 50): V3RunnerLogRow[] {
+    const rawLimit = Number.isFinite(limit) ? Math.trunc(limit) : 50;
+    const clamped = Math.min(200, Math.max(1, rawLimit));
+    const rows = this.db
+      .prepare(
+        "SELECT id, session_id, run_id, runner_id, ok, summary, output_json, duration_ms, created_at " +
+          "FROM uat_v3_runner_logs WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+      )
+      .all(sessionId, clamped) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: String(row.id),
+      sessionId: String(row.session_id),
+      runId: row.run_id === null ? null : String(row.run_id),
+      runnerId: String(row.runner_id),
+      ok: Number(row.ok) === 1,
+      summary: redactString(String(row.summary ?? "")),
+      output: JSON.parse(String(row.output_json ?? "null")) as unknown,
+      durationMs: Number(row.duration_ms ?? 0),
+      createdAt: String(row.created_at),
     }));
   }
 

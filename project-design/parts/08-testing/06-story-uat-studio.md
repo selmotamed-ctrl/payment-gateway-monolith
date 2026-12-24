@@ -3,18 +3,27 @@ id: testing.uat-studio
 title: Standalone Part Wall UAT Studio
 status: implemented
 confidence: high
-last_verified: 2026-12-23
-verified_against: uat-redesign-phase5-remediation-2026-12-23
+last_verified: 2026-12-24
+verified_against: uat-studio-v3-2-wp-01
 code:
   - uat-studio/package.json
   - uat-studio/README.md
   - uat-studio/server
   - uat-studio/catalog/l5
+  - uat-studio/catalog/ui-surface-manifest.json
+  - uat-studio/catalog/types.ts
+  - uat-studio/catalog/path.ts
+  - uat-studio/catalog/coverage.ts
+  - uat-studio/catalog/terms.ts
+  - uat-studio/catalog/recipes.ts
+  - uat-studio/AUDIT.md
+  - uat-studio/BUILD_TRACKER.md
   - uat-studio/web
   - uat-studio/test
   - backend-rs/bins/pgctl/src/service_uat.rs
   - backend-rs/crates/pg-deploy-config/src/uat.rs
 design_sources:
+  - design/uat-redesign/UAT_STUDIO_V3_2_PLAN.md
   - design/uat-redesign/build/plan.md
   - design/uat-redesign/build/data/steps.md
   - design/uat-redesign/build/data/verifiers.md
@@ -29,6 +38,9 @@ tests:
   - uat-studio/test/l5-i18n.test.ts
   - uat-studio/test/l5-no-parity.test.ts
   - uat-studio/test/l5-store-migration.test.ts
+  - uat-studio/test/gate-coverage-100.test.ts
+  - uat-studio/test/v3-catalog.test.ts
+  - uat-studio/test/v3-store.test.ts
   - tests/unit/guide-academy-contracts.test.ts
 gaps:
   - The Part Wall catalogue and server are pinned in-process by seven `l5-*.test.ts` suites (77 tests / 5,904 expect calls at Phase 5 remediation) plus the L5 contract test in `tests/unit/guide-academy-contracts.test.ts`; live Data Lab resets and live verifier checks need a running local test stack and are exercised by the gate scripts (`gate-03`, `gate-04`), not by the unit suite alone.
@@ -190,6 +202,16 @@ The CI `uat-studio` job installs the frozen lockfile and runs `bun test` and `bu
 - `uat-studio/web/**` → `uat-studio/dist/**`
 - `uat-studio/test/**`
 
+
+## 8. v3.2 rebuild status (WP-00 and WP-01 foundation, 2026-12-24)
+
+`design/uat-redesign/UAT_STUDIO_V3_2_PLAN.md` defines a chaptered rebuild on top of `edb5bbaf`/HEAD without reverting product fixes, R8 removals or hardened server/deploy pieces. During WP-00 and WP-01 the **Legacy L5 UI and API remain served** (all existing `l5-*` tests and root contracts stay green) while the v3.2 catalog and store foundation are added alongside:
+
+- **WP-00 audit:** `uat-studio/catalog/ui-surface-manifest.json` records every verified route, label, metric and name behind each count; `uat-studio/AUDIT.md` records current-UAT knowledge assumptions, Data Lab 27→23+9 diagnosis, first-day sign-ins, plane ownership, case production incl. idempotent replay, §4 corrections and owner decisions. `uat-studio/BUILD_TRACKER.md` logs real gate output per WP.
+- **WP-01 catalog foundation:** `catalog/types.ts` defines the chapter/step/glossary/recipe/Data Lab/runner/coverage contracts; `catalog/path.ts` defines the canonical 15 chapters and 86 starting steps; `catalog/coverage.ts` generates the 12-tab matrix from the manifest and maps all items to canonical steps (with `test/gate-coverage-100.test.ts` enforcing 100% mapping); `catalog/terms.ts` holds fresh glossary definitions; `catalog/recipes.ts` holds reusable setup recipes.
+- **SQLite store v3:** `UatStore` keeps the legacy v2 tables/methods for compatibility and adds `uat_v3_runs`, `uat_v3_step_state`, `uat_v3_check_results`, `uat_v3_confirmations`, `uat_v3_defects`, `uat_v3_action_logs` and `uat_v3_runner_logs` with redaction and per-session run ownership; `uat_schema_meta.schema_version` and `/api/health` now report `3` (the health API version remains `2.0.0` until the v3 shell deploy in WP-03/WP-04).
+- **Verification (WP-01):** `cd uat-studio && bun test` -> 90 pass / 0 fail / 11,136 expect() calls across 10 files; `bunx --bun tsc --noEmit` exit 0. The v3 frontend shell, Data Lab/Runner backends and Chapter 1/act09-s02 content follow in WP-02..WP-04 and then stop for owner approval; L5 code remains until WP-10 deletes it.
+
 ## 7. Change history
 
 - 2026-11-29: initial Story UAT Studio (Acts 1–16 baseline).
@@ -200,3 +222,4 @@ The CI `uat-studio` job installs the frozen lockfile and runs `bun test` and `bu
 - 2026-12-20: Added the Al-Noor provider-integration lab and reordered all 18 acts into one chronological story (18 acts / 80 steps / 550 checks / 145 portal routes / 27 safeguard cards).
 - 2026-12-23 (UAT redesign Phase 5 round-2 remediation WP-18..WP-24): added glossary token-boundary protection for emails/URLs/paths/identifiers; owner-approved copy fixes for Data Lab quick flow (required preflight + exact phrase + future-tense `What Run will do:` list), Case B B0 Sandbox navigation, A13 visible Storage mode and Scheduled backups `delta` search, B1/B4 drawer rows, A05/A11 point-in-time counts, wall-metaphor intro and phase explanations; 15 new canonical terms (199 total); UAT SQLite startup migration purges legacy v1 tables and stale test tokens with VACUUM; Phase 5 review findings recorded in `design/uat-redesign/build/reviews/phase5-review.md`. The Admin AML case drawer now renders `Confidential` (`confidential: true/false`), `Trigger reason` and `Reviewer notes` rows; Admin transactions mirror rows show the Sandbox plane; the merchant dashboard shows a scoped-account notice for `403 APP_SCOPE_RESTRICTED`; terminal `SUCCEEDED` finalize clears stale `canonical_error`.
 - 2026-12-23 (UAT redesign, Phase 4 WP-01..WP-15): replaced the 18-act story with **L5 "Grow the Machine — The Part Wall"** — 42 routes/screens (Home, Case A, Case B, 18 areas incl. A13, Data Lab + 3 action pages, states/help/reset/notes), 18 wall actions, 3 Data Lab actions (`prepare-case-a`, `reset-case-a`, `find-case-b`) with live preflight/confirmation/redaction, 40 read-only verifiers (`PASSED`/`FAILED`/`BLOCKED`/`NOT_VERIFIED`), 184 terms, 8 recipes and EN/AR RTL chrome (tutorial body English). Added loopback/host/origin guards, `uat_sid` session cookie + `x-pg-uat-csrf` CSRF, CSP/nosniff/no-store headers, SQLite v2 store (`uat_sessions`, `uat_progress`, `uat_session_state`, `uat_verification_logs`, `uat_action_logs`), four fixed LoadCredential identities, read-only ProductClient, deploy Stage 13d `admin seed-uat`/13e UAT credentials and no-tracks validation, and the `l5-*` test suites. Removed all migration-parity UI/docs/tests/runner and old UAT artefacts (R8).
+- 2026-12-24 (UAT Studio v3.2 WP-00..WP-01): committed WP-00 audit/manifest and WP-01 v3 catalog types/path/coverage/terms/recipes plus SQLite v3 tables alongside legacy L5; 90 tests / 11,136 expect() pass, typecheck clean, project-design regenerated.

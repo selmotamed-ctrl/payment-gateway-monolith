@@ -207,6 +207,8 @@ Every historical design file must map to a canonical part or be explicitly marke
 | `design/uat-redesign/round-3/truth/teach-back.md` | REFERENCE (historical truth notes from the Part Wall discovery rounds; canonical behaviour is in the parts) | `parts/08-testing/06-story-uat-studio.md`, `parts/00-platform/**` |
 | `design/uat-redesign/round-3/truth/terms.md` | REFERENCE (historical truth notes from the Part Wall discovery rounds; canonical behaviour is in the parts) | `parts/08-testing/06-story-uat-studio.md`, `parts/00-platform/**` |
 
+| `design/uat-redesign/UAT_STUDIO_V3_2_PLAN.md` | ACTIVE (2026-12-24): UAT Studio v3.2 chaptered rebuild plan; WP-00 audit and WP-01 foundation implemented, WP-02..WP-04 in progress; §5 lines are authoring coverage notes, never UI copy | `parts/08-testing/06-story-uat-studio.md`, `TRACKER.md` |
+| `design/uat-redesign/prompt-planning-history/final-plan.md` | HISTORICAL (planning prompt history; not authority) | `parts/08-testing/06-story-uat-studio.md`, `TRACKER.md` |
 ## Unmapped headings
 
 The generator/check script reports headings in `design/**` that are not represented here or in a part's `design_sources`. Add them before final verification.

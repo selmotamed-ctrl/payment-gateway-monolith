@@ -83,7 +83,7 @@ describe("UAT server core", () => {
     expect(body.ok).toBe(true);
     expect(body.service).toBe("uat-studio");
     expect(body.version).toBe("2.0.0");
-    expect(body.schemaVersion).toBe(2);
+    expect(body.schemaVersion).toBe(3);
     expect(body.dbPath).toBe(":memory:");
     expect(typeof body.now).toBe("string");
     expect(body.summary).toEqual({ screens: 42, steps: 18, areas: 18, actions: 3, verifiers: 40 });

@@ -35,11 +35,18 @@ describe("UAT SQLite legacy v1 cleanup", () => {
         "uat_schema_meta",
         "uat_session_state",
         "uat_sessions",
+        "uat_v3_action_logs",
+        "uat_v3_check_results",
+        "uat_v3_confirmations",
+        "uat_v3_defects",
+        "uat_v3_runner_logs",
+        "uat_v3_runs",
+        "uat_v3_step_state",
         "uat_verification_logs",
       ]);
       const res = await fetch(`${server.url}/api/health`);
       const body = (await res.json()) as any;
-      expect(body.schemaVersion).toBe(2);
+      expect(body.schemaVersion).toBe(3);
       expect(body.dbPath).toBe(dbPath);
     } finally {
       server.stop();

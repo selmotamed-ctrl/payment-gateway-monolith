@@ -27,8 +27,6 @@ const BANNED = [
 ] as const;
 
 const OLD_FILES = [
-  "catalog/types.ts",
-  "catalog/coverage.ts",
   "catalog/index.ts",
   "catalog/acts-01-04.ts",
   "catalog/acts-05-06.ts",
@@ -87,9 +85,17 @@ describe("WP-13 no legacy UAT parity or old artifacts remain", () => {
     expect(present).toEqual([]);
   });
 
-  test("catalog contains only l5 plus the v3 manifest and no acts-*.ts files remain", () => {
+  test("catalog contains l5 plus v3 catalog files/manifest and no acts-*.ts files remain", () => {
+    const v3Files = new Set([
+      "ui-surface-manifest.json",
+      "types.ts",
+      "coverage.ts",
+      "terms.ts",
+      "recipes.ts",
+      "path.ts",
+    ]);
     const entries = readdirSync(join(root, "catalog")).sort();
-    expect(entries.filter((name) => name !== "ui-surface-manifest.json")).toEqual(["l5"]);
+    expect(entries.filter((name) => !v3Files.has(name))).toEqual(["l5"]);
     expect(entries.filter((name) => /^acts?-/.test(name))).toEqual([]);
     expect(statSync(join(root, "catalog/l5/index.ts")).isFile()).toBe(true);
   });
