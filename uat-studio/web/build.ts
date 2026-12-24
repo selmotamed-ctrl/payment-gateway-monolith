@@ -9,7 +9,7 @@ mkdirSync(outDir, { recursive: true });
 rmSync(resolve(outDir, "app.js.map"), { force: true });
 
 const result = await Bun.build({
-  entrypoints: [resolve(rootDir, "web/src/main.ts")],
+  entrypoints: [resolve(rootDir, "web/src/v3/main.ts")],
   outdir: outDir,
   naming: "app.[ext]",
   target: "browser",
@@ -25,7 +25,7 @@ if (!result.success) {
 }
 
 copyFileSync(resolve(rootDir, "web/index.html"), resolve(outDir, "index.html"));
-copyFileSync(resolve(rootDir, "web/src/styles.css"), resolve(outDir, "app.css"));
+copyFileSync(resolve(rootDir, "web/src/v3/styles.css"), resolve(outDir, "app.css"));
 
 if (!existsSync(resolve(outDir, "index.html"))) {
   console.error("UAT Studio web build failed: dist/index.html is missing");
@@ -37,5 +37,5 @@ if (!existsSync(resolve(outDir, "app.js")) || !existsSync(resolve(outDir, "app.c
 }
 
 console.log(
-  `[uat-studio/web] Built ${result.outputs.length} bundle artifact(s) + index.html + app.css -> ${outDir}`,
+  `[uat-studio/web] Built ${result.outputs.length} bundle output(s) into ${outDir} (v3.2 shell)`,
 );

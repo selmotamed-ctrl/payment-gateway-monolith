@@ -925,12 +925,13 @@
 | `uat-studio/test/l5-catalog.test.ts` | 923 | 24 |
 | `uat-studio/test/l5-datalab.test.ts` | 1756 | 11 |
 | `uat-studio/test/l5-i18n.test.ts` | 277 | 10 |
-| `uat-studio/test/l5-no-parity.test.ts` | 105 | 4 |
+| `uat-studio/test/l5-no-parity.test.ts` | 106 | 4 |
 | `uat-studio/test/l5-server.test.ts` | 470 | 13 |
 | `uat-studio/test/l5-store-migration.test.ts` | 58 | 1 |
 | `uat-studio/test/l5-verifiers.test.ts` | 1548 | 21 |
 | `uat-studio/test/v3-catalog.test.ts` | 132 | 4 |
 | `uat-studio/test/v3-datalab-runners.test.ts` | 142 | 5 |
+| `uat-studio/test/v3-state.test.ts` | 258 | 4 |
 | `uat-studio/test/v3-store.test.ts` | 214 | 4 |
 | `tests/e2e/admin/a11y.spec.ts` | 37 | 2 |
 | `tests/e2e/admin/academy-a11y.spec.ts` | 118 | 6 |
@@ -1061,5 +1062,5 @@
 | `tests/unit/ui-locale-default.test.ts` | 25 | 2 |
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
-- Total files: **1056**
-- Total literal test declarations: **7132**
+- Total files: **1057**
+- Total literal test declarations: **7136**

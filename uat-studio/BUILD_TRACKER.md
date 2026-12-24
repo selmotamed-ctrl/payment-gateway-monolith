@@ -151,3 +151,55 @@ One entry per WP, with real gate output. Baseline: `86205220` (do not revert `ed
 - **Notes:** The test server was online throughout WP-02. Client-side LIVE writes are additionally preflight-gated and SQL actions assert `system_execution_plane = 'SANDBOX'` before any mutation. `DEV_MERCHANT_UNSCOPED` config is committed but not yet enabled on MoHANED; the role-admin grant for `pgw_uat_shadow` exists in local `service_uat.rs` and must be synced/rebuilt before the WP-04 deploy. Legacy L5 UI/API remains served until WP-03/WP-10.
 
 ---
+
+## WP-03 — Frontend shell, 6 views, state API and Arabic RTL
+
+- **Date:** 2026-12-24 UTC
+- **Commit message:** `feat(uat): WP-03 v3.2 six-view SPA, state API and headless render gate`
+- **Deliverables:**
+  - `uat-studio/web/src/v3/**` — v3.2 SPA (no framework): `main.ts` bootstrap/router mount, `router.ts` (6 view routes plus not-found), `shell.ts` (top nav, active run/mode chip, locale toggle, skip link, footer), `api.ts` (bootstrap + CSRF client for state/runs/steps/checks/confirmations/defects/Data Lab/runners/environment/export), `dom.ts`, `i18n.ts` (English + Arabic chrome keys, RTL document locale), `styles.css` (logical-property light/dark/RTL/print styles), and views: `views/home.ts`, `views/walkthrough.ts`, `views/coverage.ts`, `views/datalab.ts`, `views/signoff.ts`, `views/glossary.ts`.
+  - `uat-studio/server/routes/v3-state.ts` + wiring in `server/index.ts` — state/environment/run/step/check/confirmation/defect/export APIs backed by the v3 SQLite store and read-only verifier engine (`/api/v3/state`, `/api/v3/environment`, `/api/v3/runs*`, `/api/v3/signoff/export`).
+  - `uat-studio/catalog/content/index.ts` — authored content registry placeholder (`STEP_CONTENT`/`getStepContent`); unauthored steps show an honest scheduled-later notice, not plan §5 notes.
+  - `uat-studio/web/build.ts` — builds `web/src/v3/main.ts` to `dist/app.js` and copies `web/src/v3/styles.css` -> `dist/app.css`; `web/index.html` retitled `UAT Studio v3.2 — Payment Gateway Monolith`.
+  - `uat-studio/web/headless-check.ts` — headless Chromium render gate (boots built SPA on a temporary server, drives all 6 views + Arabic RTL, fails on console/page/HTTP errors).
+  - `uat-studio/test/v3-state.test.ts` — run lifecycle/isolation/reset, validation/CSRF/unknown-run guards, parameterized check gate (honest FAILED on missing required params without product API calls), and Markdown/JSON/CSV export tests.
+  - Docs: `project-design/parts/08-testing/06-story-uat-studio.md` (§8.2 + frontmatter code/tests/gaps/history), `project-design/TRACKER.md`, generated `project-design` artifacts.
+- **Gate (plan: build, typecheck, headless render with no console errors; 6 views; Arabic RTL kept):**
+  ```text
+  $ cd uat-studio && bun test
+  99 pass
+  0 fail
+  11474 expect() calls
+  Ran 99 tests across 12 files. [259.00ms]
+
+  $ cd uat-studio && bunx --bun tsc --noEmit
+  TSC_OK (exit 0)
+
+  $ cd uat-studio && bun run build
+  $ bun run web/build.ts
+  [uat-studio/web] Built 1 bundle output(s) into /home/salem/payment-gateway-monolith/uat-studio/dist (v3.2 shell)
+
+  $ cd uat-studio && bun web/headless-check.ts
+  [headless] PASS home: {"h1":"One real payment, then the whole system","healthTiles":11,"chapters":15,"navLinks":5,"runChip":true,"gate":true}
+  [headless] PASS client-navigation: http://127.0.0.1:38771/coverage
+  [headless] PASS coverage: {"tabs":12,"items":231,"summary":"713 of 713 surface items mapped"}
+  [headless] PASS coverage-search: 66 items match "sandbox"
+  [headless] PASS walkthrough: {"h1":"Startup Safety Gates, Schema/Plane Fence, mTLS & 10-Binary Health","outlineChapters":15,"statusControls":4,"placeholder":true}
+  [headless] PASS datalab: {"items":23,"title":"Seed Sandbox demo workspace (funded wallet, application, links, POS, token)","safety":true,"phraseInput":true,"logs":true}
+  [headless] PASS datalab-confirmation: disabled before=true after=false
+  [headless] PASS signoff: {"runners":9,"comparator":true,"defects":true,"exports":3}
+  [headless] PASS glossary: {"terms":114,"recipes":12,"reset":true,"environment":true}
+  [headless] PASS glossary-search: 3 terms match "idempotency"
+  [headless] PASS arabic-rtl: {"lang":"ar","dir":"rtl","navHome":"الرئيسية","mainDir":"ltr"}
+  [headless] PASS console-errors: 0 console error(s)
+  [headless] PASS page-errors: 0 page error(s)
+  [headless] PASS http-errors: 0 HTTP error response(s)
+  [headless] Summary: 14 checks passed, 0 failed
+
+  $ cd tests && bunx vitest run unit/guide-academy-contracts.test.ts unit/uat-redesign-contracts.test.ts
+  Test Files  2 passed (2)
+       Tests  18 passed (18)
+  ```
+- **Notes:** The served frontend is now v3.2; legacy L5 modules/tests remain in source for compatibility and root contracts until WP-10. The `bun run build` output is local; WP-04 will deploy the shell and authored content together on MoHANED. Step 1 still shows the honest unauthored placeholder until WP-04 writes Chapter 1 and `act09-s02`.
+
+---
