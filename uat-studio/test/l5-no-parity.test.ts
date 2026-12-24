@@ -87,9 +87,9 @@ describe("WP-13 no legacy UAT parity or old artifacts remain", () => {
     expect(present).toEqual([]);
   });
 
-  test("catalog contains only l5 and no acts-*.ts files remain", () => {
+  test("catalog contains only l5 plus the v3 manifest and no acts-*.ts files remain", () => {
     const entries = readdirSync(join(root, "catalog")).sort();
-    expect(entries).toEqual(["l5"]);
+    expect(entries.filter((name) => name !== "ui-surface-manifest.json")).toEqual(["l5"]);
     expect(entries.filter((name) => /^acts?-/.test(name))).toEqual([]);
     expect(statSync(join(root, "catalog/l5/index.ts")).isFile()).toBe(true);
   });
