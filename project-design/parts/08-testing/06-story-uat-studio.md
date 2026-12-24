@@ -4,7 +4,7 @@ title: Standalone Part Wall UAT Studio
 status: implemented
 confidence: high
 last_verified: 2026-12-24
-verified_against: uat-studio-v3-2-wp-01
+verified_against: uat-studio-v3-2-wp-02
 code:
   - uat-studio/package.json
   - uat-studio/README.md
@@ -16,12 +16,25 @@ code:
   - uat-studio/catalog/coverage.ts
   - uat-studio/catalog/terms.ts
   - uat-studio/catalog/recipes.ts
+  - uat-studio/catalog/datalab.ts
+  - uat-studio/catalog/runners.ts
   - uat-studio/AUDIT.md
   - uat-studio/BUILD_TRACKER.md
   - uat-studio/web
   - uat-studio/test
+  - uat-studio/server/datalab/v3-actions.ts
+  - uat-studio/server/datalab/sql-actions.ts
+  - uat-studio/server/datalab/cli-runner.ts
+  - uat-studio/server/runners/v3-runners.ts
+  - uat-studio/server/routes/v3-datalab.ts
+  - uat-studio/server/routes/v3-runners.ts
   - backend-rs/bins/pgctl/src/service_uat.rs
+  - backend-rs/bins/pgctl/src/db_urls.rs
+  - backend-rs/bins/pgctl/src/orchestrate.rs
+  - backend-rs/bins/core-rs/src/cli/cases.rs
   - backend-rs/crates/pg-deploy-config/src/uat.rs
+  - backend-rs/crates/pg-deploy-config/src/storage_model.rs
+  - backend-rs/crates/pg-deploy-config/src/import_env.rs
 design_sources:
   - design/uat-redesign/UAT_STUDIO_V3_2_PLAN.md
   - design/uat-redesign/build/plan.md
@@ -41,9 +54,10 @@ tests:
   - uat-studio/test/gate-coverage-100.test.ts
   - uat-studio/test/v3-catalog.test.ts
   - uat-studio/test/v3-store.test.ts
+  - uat-studio/test/v3-datalab-runners.test.ts
   - tests/unit/guide-academy-contracts.test.ts
 gaps:
-  - The Part Wall catalogue and server are pinned in-process by seven `l5-*.test.ts` suites (77 tests / 5,904 expect calls at Phase 5 remediation) plus the L5 contract test in `tests/unit/guide-academy-contracts.test.ts`; live Data Lab resets and live verifier checks need a running local test stack and are exercised by the gate scripts (`gate-03`, `gate-04`), not by the unit suite alone.
+  - The legacy Part Wall catalogue and server are pinned in-process by seven `l5-*.test.ts` suites plus the L5 contract test in `tests/unit/guide-academy-contracts.test.ts` and remain served until the v3.2 frontend shell (WP-03) and L5 deletion (WP-10); v3.2 backend tests (`test/v3-*.test.ts`) cover catalog/coverage/store and the Data Lab/Runner action engine with mocked transport, while live Data Lab/runner execution is proved on the test server in `uat-studio/BUILD_TRACKER.md`.
   - Gate-09 drives Chromium against the built/deployed Part Wall for route/H1/overflow/state/Arabic/RTL checks; there is no separate Playwright spec under `tests/e2e` targeting UAT Studio.
   - External official-provider sandbox and attested testing-server live certification remain `BLOCKED_EXTERNAL`; UAT verifiers report BLOCKED/NOT_VERIFIED honestly where that evidence is absent.
   - Gate-10 (fresh-reader Phase 5 evidence) is deliberately not produced by Phase 4 or the automated suite; it requires two real fresh-reader sessions plus SQLite verification-log cross-checks.
@@ -212,6 +226,15 @@ The CI `uat-studio` job installs the frozen lockfile and runs `bun test` and `bu
 - **SQLite store v3:** `UatStore` keeps the legacy v2 tables/methods for compatibility and adds `uat_v3_runs`, `uat_v3_step_state`, `uat_v3_check_results`, `uat_v3_confirmations`, `uat_v3_defects`, `uat_v3_action_logs` and `uat_v3_runner_logs` with redaction and per-session run ownership; `uat_schema_meta.schema_version` and `/api/health` now report `3` (the health API version remains `2.0.0` until the v3 shell deploy in WP-03/WP-04).
 - **Verification (WP-01):** `cd uat-studio && bun test` -> 90 pass / 0 fail / 11,136 expect() calls across 10 files; `bunx --bun tsc --noEmit` exit 0. The v3 frontend shell, Data Lab/Runner backends and Chapter 1/act09-s02 content follow in WP-02..WP-04 and then stop for owner approval; L5 code remains until WP-10 deletes it.
 
+### 8.1 WP-02 Data Lab and Verification Runner backends
+
+- **Catalogs (`catalog/datalab.ts`, `catalog/runners.ts`):** 23 Data Lab actions (3 kept Sandbox preparation/read-only actions, 8 Sandbox/Fake Rails admin API actions, 5 allowlisted CLI seeder/sync actions, 5 scoped Sandbox PostgreSQL resets, 2 Sandbox time-shift helpers) and 9 Verification Runner actions with manifest-matching titles, confirmation phrases, parameters, cleanup notes and step mappings.
+- **v3 Data Lab API (`/api/v3/datalab/actions`, `/api/v3/datalab/actions/:id/{preflight,preview,run}`, `/api/v3/datalab/logs`):** every mutation requires a live passing per-session preflight and the exact confirmation phrase; preview returns a dry-run plan (SQL/row counts/allowlisted command/HTTP steps) and is logged with `dry_run=1`; runs are redacted and recorded in `uat_v3_action_logs`. Legacy `/api/datalab/*` three-action endpoints remain green until WP-10.
+- **Execution backends:** the 3 kept actions delegate to the existing verifier/preparation code; the 8 Sandbox/Fake Rails actions use the `uat.datalab@pg.dev` admin session; the 5 CLI seeders/sync use an allowlisted server-side spawn of the packaged release `core-rs`/`pgctl` with server-held credentials (never browser secrets, never argv secrets); the 5 scoped resets and 2 time shifts run fixed parameterized SQL inside one transaction against the Sandbox database via `UAT_SANDBOX_DATABASE_URL`, verifying `system_execution_plane.plane = 'SANDBOX'` and using UTC timestamps for naive columns. The sync action reads Live only through the least-privilege `pgw_uat_live_ro` role and writes only safe reference tables into Sandbox via `pgw_uat_lab`.
+- **v3 Verification Runner API (`/api/v3/runners`, `/api/v3/runners/:id/{preflight,run}`, `/api/v3/runners/logs`):** executes allowlisted read-only packaged checks: golden 55-file SHA-256 manifest, transcript fixture/committed snapshot parity, companion content snapshot + zero exam-pool leak, release `core-rs routes check` + exported route-policy comparison, release `core-rs schema codegen --check` over the server-held read-only database, and the release-binary live-shadow smoke (scratch DBs/Redis, 32/32 matrix). The three heavier runners (evolution E2E, ledger shard-repair test, controlled mutating `vr-bench-smoke`) are preflight-gated on server-held packaged test binaries/target documents and never report a skipped database test as green.
+- **Additive deploy (`pgctl`):** `UAT_SANDBOX_DATABASE_URL`, `UAT_LIVE_READONLY_DATABASE_URL`, `UAT_LIVE_SHADOW_ADMIN_URL` are uploaded as root-owned `0400` LoadCredential files; needed Sandbox core credentials (KMS/Fake Rails/attestation/object storage keys) are linked as root-read LoadCredentials; the UAT bundle also carries read-only golden/transcript/companion/tools-live assets and optional release `core-rs`/`pgctl`/`pg-bench` binaries. Deploy provisions `pgw_uat_lab` (Sandbox-only DML + `BYPASSRLS`, non-inherited owner membership for the sync revision bump), `pgw_uat_live_ro` (SELECT on the 12 sync-safe tables plus `system_execution_plane`), and `pgw_uat_shadow` (CREATEDB + role-admin options for scratch live-shadow migrations). `admin_bootstrap.dev_merchant_unscoped` (`DEV_MERCHANT_UNSCOPED`) records the owner-approved unscoped practice-merchant fallback for custom Sandbox 25.000 LYD links instead of a product scope-semantics change. `core-rs cases backfill` no longer updates append-only `operator_case_events`, and the sandbox sync revision bump works with the non-inherited owner membership grant.
+- **Live WP-02 evidence (MoHANED test server):** verified deployment update (state/server backup + restore drills and watch window passed), all Data Lab actions executed with real Sandbox state and cleanup/durability notes recorded in `uat-studio/BUILD_TRACKER.md`; golden/transcript/companion/route/codegen/live-shadow runners executed green (32/32 live-shadow). The three heavier runners (`vr-evolution-e2e`, `vr-ledger-shard-repair`, `vr-bench-smoke`) report honest preflight failure until packaged test binaries and `UAT_BENCH_TARGET_ENV` are supplied. The legacy L5 frontend remains served until WP-03; `DEV_MERCHANT_UNSCOPED` is implemented in config/deploy code and will be enabled on the test server for WP-04's custom 25.000 LYD link.
+
 ## 7. Change history
 
 - 2026-11-29: initial Story UAT Studio (Acts 1–16 baseline).
@@ -221,5 +244,6 @@ The CI `uat-studio` job installs the frozen lockfile and runs `bun test` and `bu
 - 2026-12-19: Round 4 remediation content alignment.
 - 2026-12-20: Added the Al-Noor provider-integration lab and reordered all 18 acts into one chronological story (18 acts / 80 steps / 550 checks / 145 portal routes / 27 safeguard cards).
 - 2026-12-23 (UAT redesign Phase 5 round-2 remediation WP-18..WP-24): added glossary token-boundary protection for emails/URLs/paths/identifiers; owner-approved copy fixes for Data Lab quick flow (required preflight + exact phrase + future-tense `What Run will do:` list), Case B B0 Sandbox navigation, A13 visible Storage mode and Scheduled backups `delta` search, B1/B4 drawer rows, A05/A11 point-in-time counts, wall-metaphor intro and phase explanations; 15 new canonical terms (199 total); UAT SQLite startup migration purges legacy v1 tables and stale test tokens with VACUUM; Phase 5 review findings recorded in `design/uat-redesign/build/reviews/phase5-review.md`. The Admin AML case drawer now renders `Confidential` (`confidential: true/false`), `Trigger reason` and `Reviewer notes` rows; Admin transactions mirror rows show the Sandbox plane; the merchant dashboard shows a scoped-account notice for `403 APP_SCOPE_RESTRICTED`; terminal `SUCCEEDED` finalize clears stale `canonical_error`.
+- 2026-12-24 (UAT redesign Phase 6 WP-02): added the v3 Data Lab and Verification Runner backends (23 Data Lab actions, 9 runner gates) with live preflight, dry-run preview, exact-phrase guard, LIVE plane fence, server-held credentials and SQLite audit logs; extended `pgctl` UAT deploy with runner credentials/roles/bundle assets, added `admin_bootstrap.dev_merchant_unscoped` (`DEV_MERCHANT_UNSCOPED`), fixed append-only `operator_case_events` in `core-rs cases backfill` and UTC timestamps in Sandbox time-shift SQL. Verified all actions live on MoHANED with cleanup/durability evidence in `uat-studio/BUILD_TRACKER.md`.
 - 2026-12-23 (UAT redesign, Phase 4 WP-01..WP-15): replaced the 18-act story with **L5 "Grow the Machine — The Part Wall"** — 42 routes/screens (Home, Case A, Case B, 18 areas incl. A13, Data Lab + 3 action pages, states/help/reset/notes), 18 wall actions, 3 Data Lab actions (`prepare-case-a`, `reset-case-a`, `find-case-b`) with live preflight/confirmation/redaction, 40 read-only verifiers (`PASSED`/`FAILED`/`BLOCKED`/`NOT_VERIFIED`), 184 terms, 8 recipes and EN/AR RTL chrome (tutorial body English). Added loopback/host/origin guards, `uat_sid` session cookie + `x-pg-uat-csrf` CSRF, CSP/nosniff/no-store headers, SQLite v2 store (`uat_sessions`, `uat_progress`, `uat_session_state`, `uat_verification_logs`, `uat_action_logs`), four fixed LoadCredential identities, read-only ProductClient, deploy Stage 13d `admin seed-uat`/13e UAT credentials and no-tracks validation, and the `l5-*` test suites. Removed all migration-parity UI/docs/tests/runner and old UAT artefacts (R8).
 - 2026-12-24 (UAT Studio v3.2 WP-00..WP-01): committed WP-00 audit/manifest and WP-01 v3 catalog types/path/coverage/terms/recipes plus SQLite v3 tables alongside legacy L5; 90 tests / 11,136 expect() pass, typecheck clean, project-design regenerated.

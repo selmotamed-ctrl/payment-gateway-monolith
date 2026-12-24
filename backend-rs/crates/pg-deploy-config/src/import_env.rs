@@ -710,6 +710,10 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
     ("DEV_ADMIN_EMAIL", "admin_bootstrap.dev_admin_email"),
     ("DEV_CHECKER_EMAIL", "admin_bootstrap.dev_checker_email"),
     ("DEV_MERCHANT_EMAIL", "admin_bootstrap.dev_merchant_email"),
+    (
+        "DEV_MERCHANT_UNSCOPED",
+        "admin_bootstrap.dev_merchant_unscoped",
+    ),
     ("DEV_EXTRA_ADMIN_EMAILS", "admin_bootstrap.dev_extra_admins"),
     ("UAT_STUDIO_BASIC_AUTH_USER", "uat_studio.basic_auth_user"),
     (
@@ -3015,6 +3019,9 @@ fn import_auxiliary(
     if let Some(value) = reader.raw("DEV_MERCHANT_EMAIL") {
         config.admin_bootstrap.dev_merchant_email = Some(value);
     }
+    if let Some(value) = take_bool(reader, "DEV_MERCHANT_UNSCOPED", problems) {
+        config.admin_bootstrap.dev_merchant_unscoped = value;
+    }
     if let Some(value) = reader.raw("DEV_EXTRA_ADMIN_EMAILS") {
         config.admin_bootstrap.dev_extra_admins = split_list(&value);
     }
@@ -4849,6 +4856,17 @@ EMPTY=
         assert_eq!(config.seed.key, "libya-pg-2023-2026");
         assert_eq!(config.seed.years_span, "3.5");
         assert!(!config.seed.testing_live_emulators);
+    }
+
+    #[test]
+    fn dev_merchant_unscoped_env_maps_to_admin_bootstrap() {
+        let outcome = import_env_detailed(&env(&[
+            ("DEPLOY_ENV", "development"),
+            ("DEV_MERCHANT_UNSCOPED", "true"),
+        ]));
+        assert!(outcome.config.admin_bootstrap.dev_merchant_unscoped);
+        let outcome = import_env_detailed(&env(&[("DEPLOY_ENV", "development")]));
+        assert!(!outcome.config.admin_bootstrap.dev_merchant_unscoped);
     }
 
     #[test]

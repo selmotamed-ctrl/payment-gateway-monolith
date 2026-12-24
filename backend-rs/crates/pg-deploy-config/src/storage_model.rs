@@ -512,6 +512,11 @@ pub struct AdminBootstrapConfig {
     pub dev_merchant_email: Option<String>,
     /// Additional named superuser admins seeded with the dev password (test team accounts).
     pub dev_extra_admins: Vec<String>,
+    /// Leave the development practice merchant unrestricted across applications
+    /// (`DEV_MERCHANT_UNSCOPED=true` for `core-rs admin dev-users`). Non-production only; used by
+    /// the test server so the Sandbox Studio practice shop can create custom payment links even
+    /// though its Live app scope ids differ from Sandbox application ids.
+    pub dev_merchant_unscoped: bool,
 }
 
 /// `[uat_studio]`: optional UAT Studio portal/backend (development/staging/test only).

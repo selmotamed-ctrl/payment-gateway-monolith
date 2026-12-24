@@ -55,7 +55,7 @@
 | `backend-rs/crates/pg-db/tests/live_pg.rs` | 650 | 9 |
 | `backend-rs/crates/pg-db/tests/require_live_services.rs` | 46 | 1 |
 | `backend-rs/crates/pg-deploy-config/src/fake_rails_key.rs` | 144 | 2 |
-| `backend-rs/crates/pg-deploy-config/src/import_env.rs` | 5649 | 34 |
+| `backend-rs/crates/pg-deploy-config/src/import_env.rs` | 5667 | 35 |
 | `backend-rs/crates/pg-deploy-config/src/lib.rs` | 274 | 5 |
 | `backend-rs/crates/pg-deploy-config/src/model.rs` | 3083 | 13 |
 | `backend-rs/crates/pg-deploy-config/src/policy.rs` | 359 | 5 |
@@ -493,7 +493,7 @@
 | `backend-rs/bins/core-rs/src/auth/sandbox_mirror.rs` | 645 | 4 |
 | `backend-rs/bins/core-rs/src/auth.rs` | 4287 | 29 |
 | `backend-rs/bins/core-rs/src/cli/admin.rs` | 1610 | 11 |
-| `backend-rs/bins/core-rs/src/cli/cases.rs` | 341 | 2 |
+| `backend-rs/bins/core-rs/src/cli/cases.rs` | 333 | 2 |
 | `backend-rs/bins/core-rs/src/cli/comms.rs` | 788 | 6 |
 | `backend-rs/bins/core-rs/src/cli/ledger.rs` | 602 | 6 |
 | `backend-rs/bins/core-rs/src/config.rs` | 1018 | 9 |
@@ -770,7 +770,7 @@
 | `backend-rs/bins/pgctl/src/commands_verify.rs` | 1068 | 4 |
 | `backend-rs/bins/pgctl/src/config_load.rs` | 587 | 3 |
 | `backend-rs/bins/pgctl/src/credential_upload.rs` | 1153 | 12 |
-| `backend-rs/bins/pgctl/src/db_urls.rs` | 720 | 5 |
+| `backend-rs/bins/pgctl/src/db_urls.rs` | 784 | 5 |
 | `backend-rs/bins/pgctl/src/fast_deploy.rs` | 902 | 13 |
 | `backend-rs/bins/pgctl/src/fast_scope.rs` | 809 | 14 |
 | `backend-rs/bins/pgctl/src/lab/bootstrap.rs` | 1281 | 8 |
@@ -781,7 +781,7 @@
 | `backend-rs/bins/pgctl/src/lab/report.rs` | 625 | 4 |
 | `backend-rs/bins/pgctl/src/lab/run.rs` | 948 | 4 |
 | `backend-rs/bins/pgctl/src/lab/secrets.rs` | 450 | 5 |
-| `backend-rs/bins/pgctl/src/orchestrate.rs` | 6766 | 16 |
+| `backend-rs/bins/pgctl/src/orchestrate.rs` | 6776 | 16 |
 | `backend-rs/bins/pgctl/src/pki/catalog.rs` | 1122 | 10 |
 | `backend-rs/bins/pgctl/src/pki/commands.rs` | 1822 | 13 |
 | `backend-rs/bins/pgctl/src/pki/inventory.rs` | 676 | 4 |
@@ -805,7 +805,7 @@
 | `backend-rs/bins/pgctl/src/service_nginx.rs` | 677 | 10 |
 | `backend-rs/bins/pgctl/src/service_object_storage.rs` | 1361 | 13 |
 | `backend-rs/bins/pgctl/src/service_observability.rs` | 1506 | 6 |
-| `backend-rs/bins/pgctl/src/service_uat.rs` | 778 | 9 |
+| `backend-rs/bins/pgctl/src/service_uat.rs` | 1107 | 11 |
 | `backend-rs/bins/pgctl/src/ssh/local.rs` | 181 | 4 |
 | `backend-rs/bins/pgctl/src/ssh/mod.rs` | 1112 | 9 |
 | `backend-rs/bins/pgctl/src/ssh/pool.rs` | 166 | 3 |
@@ -925,11 +925,12 @@
 | `uat-studio/test/l5-catalog.test.ts` | 923 | 24 |
 | `uat-studio/test/l5-datalab.test.ts` | 1756 | 11 |
 | `uat-studio/test/l5-i18n.test.ts` | 277 | 10 |
-| `uat-studio/test/l5-no-parity.test.ts` | 103 | 4 |
+| `uat-studio/test/l5-no-parity.test.ts` | 105 | 4 |
 | `uat-studio/test/l5-server.test.ts` | 470 | 13 |
 | `uat-studio/test/l5-store-migration.test.ts` | 58 | 1 |
 | `uat-studio/test/l5-verifiers.test.ts` | 1548 | 21 |
 | `uat-studio/test/v3-catalog.test.ts` | 132 | 4 |
+| `uat-studio/test/v3-datalab-runners.test.ts` | 142 | 5 |
 | `uat-studio/test/v3-store.test.ts` | 214 | 4 |
 | `tests/e2e/admin/a11y.spec.ts` | 37 | 2 |
 | `tests/e2e/admin/academy-a11y.spec.ts` | 118 | 6 |
@@ -1060,5 +1061,5 @@
 | `tests/unit/ui-locale-default.test.ts` | 25 | 2 |
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
-- Total files: **1055**
-- Total literal test declarations: **7124**
+- Total files: **1056**
+- Total literal test declarations: **7132**

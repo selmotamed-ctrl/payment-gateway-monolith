@@ -268,18 +268,10 @@ async fn backfill(pool: &PgPool) -> Result<(), String> {
             .execute(pool)
             .await
             .map_err(|error| error.to_string())?;
-        } else if (state == "RESOLVED" || summary.is_none()) && !meta.summary.is_empty() {
-            sqlx::query(
-                "UPDATE operator_case_events SET summary = $2, details_json = $3::jsonb
-                  WHERE case_id = $1 AND event_type = 'OPENED'",
-            )
-            .bind(id)
-            .bind(&next_title)
-            .bind(meta.details_json.clone())
-            .execute(pool)
-            .await
-            .map_err(|error| error.to_string())?;
         }
+        // `operator_case_events` is append-only (pgw_operator_case_events_append_only), so an
+        // existing OPENED event is never rewritten here. The backfilled summary/title lives on
+        // the `operator_cases` row above; this keeps re-running `cases backfill` idempotent.
 
         let link_count: i64 =
             sqlx::query_scalar("SELECT count(*) FROM operator_case_links WHERE case_id = $1")

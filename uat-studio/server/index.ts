@@ -15,6 +15,8 @@ import {
 import { UatStore } from "./store.ts";
 import { handleDatalabRequest } from "./routes/datalab.ts";
 import { handleVerifyRequest } from "./routes/verify.ts";
+import { handleV3DatalabRequest } from "./routes/v3-datalab.ts";
+import { handleV3RunnersRequest } from "./routes/v3-runners.ts";
 
 export interface UatServerOptions {
   port?: number;
@@ -243,6 +245,26 @@ export function createUatServer(options: UatServerOptions = {}): UatServerInstan
 
     const verifyResponse = await handleVerifyRequest(req, method, pathname, session, store);
     if (verifyResponse) return verifyResponse;
+
+    const v3DatalabResponse = await handleV3DatalabRequest(
+      req,
+      method,
+      pathname,
+      url,
+      session,
+      store,
+    );
+    if (v3DatalabResponse) return v3DatalabResponse;
+
+    const v3RunnersResponse = await handleV3RunnersRequest(
+      req,
+      method,
+      pathname,
+      url,
+      session,
+      store,
+    );
+    if (v3RunnersResponse) return v3RunnersResponse;
 
     return errorJson(req, 404, "NOT_FOUND", `No API route matches ${method} ${pathname}`);
   };

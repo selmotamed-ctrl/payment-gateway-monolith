@@ -84,3 +84,70 @@ One entry per WP, with real gate output. Baseline: `86205220` (do not revert `ed
 - **Notes:** Legacy L5 catalog/server/web remain intact and green for compatibility until WP-03/10; no l5 files deleted in WP-01. Test server still offline during WP-01; no live product calls.
 
 ---
+
+## WP-02 — Data Lab and Verification Runner backends
+
+- **Date:** 2026-12-24 UTC
+- **Commit message:** `feat(uat): WP-02 Data Lab and Verification Runner backends`
+- **Deliverables:**
+  - `uat-studio/catalog/datalab.ts` — 23 Data Lab action metadata entries (manifest-matching titles, parameters, confirmation phrases, cleanup notes, step mappings): 3 kept actions, 8 Sandbox/Fake Rails admin API actions, 5 allowlisted CLI seeders/sync, 5 scoped Sandbox PostgreSQL resets, 2 Sandbox time-shift helpers.
+  - `uat-studio/catalog/runners.ts` — 9 Verification Runner metadata entries (read-only gates + one controlled smoke).
+  - `uat-studio/server/datalab/sql-actions.ts` — Sandbox-plane-fenced parameterized SQL resets (5) and UTC time-shift helpers (`dl-pg-backdate-expiry`, `dl-pg-backdate-emergency-ratification`) using `(now() AT TIME ZONE 'UTC')` for naive timestamp columns, each in one checked transaction; `uat-studio/server/datalab/cli-runner.ts` — allowlisted server-side `core-rs`/`pgctl` spawn with server-held credentials and redacted stdout/stderr; `uat-studio/server/datalab/v3-actions.ts` — preflight/preview/run engine with per-session preflight cache, exact confirmation phrase, dry-run preview, LIVE fence, Sandbox API action steps, and SQLite `uat_v3_action_logs`; `uat-studio/server/runners/v3-runners.ts` — golden/transcripts/companion/route-contract/codegen/live-shadow runners plus preflight-gated evolution/ledger/bench runners (fixed `routes export --out` and bundled asset-root path resolution).
+  - `uat-studio/server/routes/v3-datalab.ts`, `uat-studio/server/routes/v3-runners.ts`, `uat-studio/server/index.ts` wiring.
+  - `backend-rs/bins/pgctl/src/{db_urls.rs,service_uat.rs,orchestrate.rs}` — `UatRunnerUrls`, UAT runner DB URL credentials (`UAT_SANDBOX_DATABASE_URL`, `UAT_LIVE_READONLY_DATABASE_URL`, `UAT_LIVE_SHADOW_ADMIN_URL`), linked Sandbox core LoadCredentials, inline `UAT_CORE_BIN`/`UAT_PGCTL_BIN`/`UAT_RUNNER_*`/`UAT_LIVE_SHADOW_*` env, `MemoryMax=1024M`, bundle assets for golden/transcript/companion/`tools/live` and optional release `core-rs`/`pgctl`/`pg-bench`, root-provisioned `pgw_uat_lab`/`pgw_uat_live_ro`/`pgw_uat_shadow` roles (non-inherited owner membership for the sync revision update; role-admin options for scratch shadow migrations).
+  - `backend-rs/bins/core-rs/src/cli/cases.rs` — append-only fix: `cases backfill` no longer executes the forbidden `UPDATE operator_case_events`; skips existing OPENED events so backfill is idempotent.
+  - `backend-rs/crates/pg-deploy-config/src/{storage_model.rs,import_env.rs}` — `admin_bootstrap.dev_merchant_unscoped` / `DEV_MERCHANT_UNSCOPED` (default false; non-production fallback for the approved custom Sandbox 25.000 LYD link scope mismatch), with unit test.
+  - `uat-studio/test/v3-datalab-runners.test.ts` (plus `l5-no-parity.test.ts` allowlist for the new catalog files); `uat-studio/BUILD_TRACKER.md`; `project-design/parts/{00-platform/03-runtime-and-config.md,07-deploy/00-topology-and-config.md,07-deploy/04-pipeline.md,08-testing/06-story-uat-studio.md}` and `project-design/TRACKER.md`.
+- **Gate (plan: every Data Lab action executed and cleaned up on the test server; preflight alone is not proof):** satisfied with live execution evidence below; WP-02 deploy `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose` exited 0 at `2026-12-24T01:30:08Z` (release `v0.1.0-1fee1bf2`, state backup + Google Drive round-trip drill 8 checks, pre-deploy full backup + scratch restore drill, zero-downtime handoff, 2-minute watch clean). UAT unit mounts `/opt/pg-uat/current/backend-rs/target/release/{core-rs,pgctl}` with `UAT_CORE_BIN`, `UAT_PGCTL_BIN`, `UAT_RUNNER_ROOT=/opt/pg-uat/current`, `UAT_RUNNER_DEPLOYMENT_NAME=payment-gateway-local-test`.
+- **Local real gate output:**
+  ```text
+  $ cd uat-studio && bun test
+  95 pass
+  0 fail
+  11411 expect() calls
+  Ran 95 tests across 11 files.
+
+  $ cd uat-studio && bunx --bun tsc --noEmit
+  TSC_OK (exit 0)
+
+  $ cd backend-rs && cargo test -p pgctl
+  (all pgctl unit tests ok; see tail below)
+  $ cd backend-rs && cargo test -p pg-deploy-config --lib
+  test result: ok. 129 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+
+  $ cd backend-rs && cargo fmt --all --check
+  FMT_OK
+
+  $ cd tests && bunx vitest run unit/guide-academy-contracts.test.ts unit/uat-redesign-contracts.test.ts
+  Test Files  2 passed (2)
+       Tests  18 passed (18)
+  ```
+- **Live Data Lab execution + cleanup evidence on MoHANED (`pg4-mohaned`, Sandbox plane unless noted):**
+  - `dl-find-kyb-aml-merchant` — passed (Live read-only lookup; no writes).
+  - `dl-prep-edfali-timeout` / `dl-reset-edfali-timeout` — passed; fresh 125.000 LYD link + timeout preset prepared, then workspace reset and healthy preset restored.
+  - `dl-sbx-seed-demo` — passed (wallet, application, 3 fixed links `sbx_…`, POS terminal; one-time token retained server-side/redacted).
+  - `dl-sbx-seed-history` — passed; created 2 synthetic Sandbox payments; cleared by the follow-up reset.
+  - `dl-sbx-reset-merchant` — passed; removed 3 links / 1 application from the practice workspace; journal/GL history retained by append-only design. Final cleanup re-run confirmed `sbx_xI55pXpkTy6OVI94` gone.
+  - `dl-sbx-reset-global` — passed; 2 merchants reset; storage and Fake Rails defaults restored.
+  - `dl-fr-reset-accounts` — passed; removed 101 Fake Rails test accounts.
+  - `dl-fr-chaos-preset` — passed for timeout then healthy presets (`edfali`); released by reset.
+  - `dl-fr-generate-statement` — passed; 16-row statement summary generated in Sandbox Fake Rails.
+  - `dl-fr-settle-clearing` — passed; settled 16 rows in Sandbox Fake Rails.
+  - `dl-pg-reset-onboarding`, `dl-pg-reset-links-pos`, `dl-pg-reset-webhooks-notifs`, `dl-pg-reset-jobs-inquiries`, `dl-pg-reset-academy-progress` — all passed with fixture counts > 0 (`beneficial_owner` 1, notifications 9, `deadline_stages` 3, academy progress/certificate 1/1) and scoped deletion verified; `system_execution_plane` SANDBOX check active.
+  - `dl-cli-db-seed` — exit 0; `dl-cli-seed-sandbox-providers` — exit 0 (20 provider families verified unchanged); `dl-cli-pgctl-sandbox-sync` — exit 0 (sync revision 0 → 1, currencies 8 merged, `business_calendar` 0; Live read through `pgw_uat_live_ro`, Sandbox write through `pgw_uat_lab`). Required non-inherited `gw_core_user` membership on `pgw_uat_lab` (provisioned in service_uat).
+  - `dl-cli-seed-case-showcase` — exit 0 after deploy3 bundled `core-rs`; stdout `Backfilled 420 operator case(s).` — confirms the append-only `operator_case_events` fix works live and is idempotent.
+  - `dl-pg-backdate-expiry` (`payment_link`, record `sbx_xI55pXpkTy6OVI94`) — passed; `expires_at = 2026-12-24T01:31:52.124Z` against UTC now `2026-12-24T01:32:56Z` (one minute past in UTC, fixing the +02 session-timezone bug).
+  - `dl-pg-backdate-emergency-ratification` (`approvalId 01a2a59f-58e5-7028-9a0d-4002bfc08db7`) — passed; set `ratify_due_at = 2026-12-22T00:32:56.329Z` and `expires_at = 2026-12-24T00:32:56.329Z`; real Sandbox `DeadlineWorker` then lifted the emergency suspension: approval `EXPIRED` (`EMERGENCY_NOT_RATIFIED: lifted`), merchant `0192f6a0-1111-7111-8111-111111111111` restored `ACTIVE`, `deadline_stages` `LIFT` fired. Expired approval remains as audit history by design.
+  - `dl-cli-seed-synthetic-compact` (`seedKey=uat-wp02-compact`, `namespace=uatwp02`, `yearsSpan=1`) — exit 0 in 117.3s: 180,594 rows across 46 tables, 14,916 attempts, 60,069 journal lines, 14,278 journal entries, 65 merchants, 8,500 links, 14,275 Fake Rails transactions, `drift=0.0000`, `unbalancedEntries=0`, `invariantViolations=0`, `databaseViolations=0`, `plaintext=false`. Cleanup note: synthetic history is durable Sandbox setup data keyed by `seedKey` with a completion marker that prevents duplicate runs; destructive rollback is blocked by the append-only ledger and a Sandbox global reset would leave inconsistent partial history, so it is left as durable Sandbox-only setup data (no Live impact) and recorded honestly here.
+  - **Cleanup outcome:** practice demo workspace reset via `dl-sbx-reset-merchant`; test link removed; emergency suspension lifted by the real worker so the merchant is `ACTIVE`; sandbox journal/audit history retained by design; synthetic durable Sandbox seed documented above. All runs are in SQLite `uat_v3_action_logs`.
+- **Live Verification Runner evidence on deploy3:**
+  - `vr-verify-golden` — PASSED (55 golden vector files verified).
+  - `vr-verify-transcripts` — PASSED (frozen report/chrome/merchant transcripts match committed snapshots).
+  - `vr-verify-companion` — PASSED (content snapshot current, zero exam leak).
+  - `vr-verify-codegen` — PASSED (162 tables / 133 enums match PostgreSQL metadata).
+  - `vr-verify-route-contract` — PASSED after deploy3 `--out` fix: `routes-policy OK (672 routes)`, 672 shipped vs 672 compared, 0 failures.
+  - `vr-live-shadow-smoke` — PASSED (32/32 live-shadow matrix, scratch databases/Redis).
+  - `vr-evolution-e2e`, `vr-ledger-shard-repair`, `vr-bench-smoke` — honest preflight failure because packaged test binaries (`evolution-e2e`, ledger shard-repair test) and `UAT_BENCH_TARGET_ENV` are not configured on this test server; never reported as green or skipped-pass.
+- **Notes:** The test server was online throughout WP-02. Client-side LIVE writes are additionally preflight-gated and SQL actions assert `system_execution_plane = 'SANDBOX'` before any mutation. `DEV_MERCHANT_UNSCOPED` config is committed but not yet enabled on MoHANED; the role-admin grant for `pgw_uat_shadow` exists in local `service_uat.rs` and must be synced/rebuilt before the WP-04 deploy. Legacy L5 UI/API remains served until WP-03/WP-10.
+
+---

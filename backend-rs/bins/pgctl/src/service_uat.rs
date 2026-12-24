@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use pg_deploy_config::{Environment, PgctlConfig, TlsMode};
+use pg_deploy_config::{Environment, PgctlConfig, Role, TlsMode};
 
 use crate::ssh::transport::shell_quote;
 use crate::ssh::RemoteRunner;
@@ -74,19 +74,41 @@ pub fn package_bundle(repo: &Path, out: &Path) -> Result<PathBuf, String> {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
     }
+    let mut entries: Vec<String> = vec![
+        "uat-studio/package.json".to_owned(),
+        "uat-studio/server".to_owned(),
+        "uat-studio/catalog".to_owned(),
+        "uat-studio/dist".to_owned(),
+        "scripts/local-mail-sink.py".to_owned(),
+        // Read-only runner assets packaged beside uat-studio under the release root.
+        "backend-rs/tests/golden-vectors".to_owned(),
+        "backend-rs/bins/core-rs/routes-policy.json".to_owned(),
+        "backend-rs/bins/core-rs/src/routes/admin_report_engine/transcript_admin.md".to_owned(),
+        "backend-rs/bins/core-rs/src/routes/admin_report_engine/transcript_chrome_admin.md"
+            .to_owned(),
+        "backend-rs/bins/core-rs/src/routes/merchant/transcript_merchant_assets.md".to_owned(),
+        "backend-rs/bins/core-rs/src/routes/merchant/transcript_merchant_no_assets.md".to_owned(),
+        "backend-rs/bins/core-rs/src/routes/merchant/transcript_chrome_merchant.md".to_owned(),
+        "companion-app/public/content/bundle.json".to_owned(),
+        "companion-app/public/content/manifest.json".to_owned(),
+        "backend-rs/tools/live".to_owned(),
+    ];
+    for optional in [
+        "backend-rs/target/release/core-rs",
+        "backend-rs/target/release/pgctl",
+        "backend-rs/target/release/pg-bench",
+    ] {
+        if repo.join(optional).is_file() {
+            entries.push(optional.to_owned());
+        }
+    }
     let status = Command::new("tar")
         .arg("--zstd")
         .arg("-cf")
         .arg(out)
         .arg("-C")
         .arg(repo)
-        .args([
-            "uat-studio/package.json",
-            "uat-studio/server",
-            "uat-studio/catalog",
-            "uat-studio/dist",
-            "scripts/local-mail-sink.py",
-        ])
+        .args(&entries)
         .status()
         .map_err(|error| format!("cannot run tar: {error}"))?;
     if !status.success() {
@@ -168,6 +190,76 @@ pub fn resolve_uat_passwords(
     })
 }
 
+/// Runner credentials delivered to `pg-uat-studio.service` in addition to the four fixture
+/// passwords. Database URLs live in root-owned `0400` files under `/etc/pg/credentials/pg-uat-studio`;
+/// the remaining files are read by systemd as root from the Sandbox core credential directory.
+#[must_use]
+pub fn uat_runner_credentials(config: &PgctlConfig) -> Vec<(String, String)> {
+    let mut entries = vec![
+        (
+            "UAT_SANDBOX_DATABASE_URL".to_owned(),
+            "/etc/pg/credentials/pg-uat-studio/uat_sandbox_database_url".to_owned(),
+        ),
+        (
+            "UAT_LIVE_READONLY_DATABASE_URL".to_owned(),
+            "/etc/pg/credentials/pg-uat-studio/uat_live_readonly_database_url".to_owned(),
+        ),
+        (
+            "UAT_LIVE_SHADOW_ADMIN_URL".to_owned(),
+            "/etc/pg/credentials/pg-uat-studio/uat_shadow_admin_url".to_owned(),
+        ),
+        (
+            "KMS_MASTER_KEY".to_owned(),
+            "/etc/pg/credentials/pg-core-sandbox/kms_master_key".to_owned(),
+        ),
+        (
+            "FAKE_RAILS_CONTROL_TOKEN".to_owned(),
+            "/etc/pg/credentials/pg-core-sandbox/fake_rails_control_token".to_owned(),
+        ),
+        (
+            "FAKE_RAILS_SEEDER_TOKEN".to_owned(),
+            "/etc/pg/credentials/pg-core-sandbox/fake_rails_seeder_token".to_owned(),
+        ),
+        (
+            "TESTING_SERVER_ATTESTATION".to_owned(),
+            "/etc/pg/credentials/pg-core-sandbox/testing_server_attestation".to_owned(),
+        ),
+        (
+            "TESTING_SERVER_ATTESTATION_PUBKEY".to_owned(),
+            "/etc/pg/credentials/pg-core-sandbox/testing_server_attestation_pubkey".to_owned(),
+        ),
+        (
+            "TESTING_SERVER_ATTESTATION_PUBKEYS".to_owned(),
+            "/etc/pg/credentials/pg-core-sandbox/testing_server_attestation_pubkeys".to_owned(),
+        ),
+        (
+            "TESTING_SERVER_ATTESTATION_KEY_IDS".to_owned(),
+            "/etc/pg/credentials/pg-core-sandbox/testing_server_attestation_key_ids".to_owned(),
+        ),
+    ];
+    if config.services.object_storage.enabled {
+        entries.extend([
+            (
+                "tls-ca".to_owned(),
+                "/etc/pg/credentials/pg-core-sandbox/internal-ca.crt".to_owned(),
+            ),
+            (
+                "obj-client-cert".to_owned(),
+                "/etc/pg/credentials/pg-core-sandbox/object-storage-sandbox-client.crt".to_owned(),
+            ),
+            (
+                "obj-client-key".to_owned(),
+                "/etc/pg/credentials/pg-core-sandbox/object-storage-sandbox-client.key".to_owned(),
+            ),
+            (
+                "object_storage_sandbox_kek_keyring".to_owned(),
+                "/etc/pg/credentials/pg-core-sandbox/object_storage_sandbox_kek_keyring".to_owned(),
+            ),
+        ]);
+    }
+    entries
+}
+
 /// `pg-uat-studio.service`.
 #[must_use]
 pub fn uat_unit(config: &PgctlConfig) -> String {
@@ -189,6 +281,68 @@ pub fn uat_unit(config: &PgctlConfig) -> String {
             credential.id, credential.path
         ));
     }
+    for (id, path) in uat_runner_credentials(config) {
+        load_credentials.push_str(&format!("LoadCredential={id}:{path}\n"));
+    }
+    let fake_rails_hosts = {
+        let mut hosts: Vec<String> = config
+            .services
+            .fake_rails
+            .allowed_hosts
+            .iter()
+            .map(|host| host.trim().to_ascii_lowercase())
+            .filter(|host| !host.is_empty())
+            .collect();
+        for extra in ["127.0.0.1", "localhost"] {
+            if !hosts.iter().any(|host| host == extra) {
+                hosts.push(extra.to_owned());
+            }
+        }
+        if let Ok(url) = url::Url::parse(&config.services.fake_rails.public_base_url) {
+            if let Some(host) = url.host_str() {
+                let normalized = host.to_ascii_lowercase();
+                if !hosts.iter().any(|entry| entry == &normalized) {
+                    hosts.push(normalized);
+                }
+            }
+        }
+        hosts.join(",")
+    };
+    let testing_server = config.deployment.testing_server && !config.is_production();
+    let fingerprint = pg_deploy_config::config_fingerprint(config).unwrap_or_default();
+    let object_storage_url = if config.services.object_storage.enabled {
+        let scheme = if config.object_storage.allow_insecure_http {
+            "http"
+        } else {
+            "https"
+        };
+        format!(
+            "{scheme}://127.0.0.1:{}",
+            config.services.object_storage.port
+        )
+    } else {
+        String::new()
+    };
+    let runner_env = format!(
+        "Environment=UAT_CORE_BIN=/opt/pg-uat/current/backend-rs/target/release/core-rs\n\
+         Environment=UAT_PGCTL_BIN=/opt/pg-uat/current/backend-rs/target/release/pgctl\n\
+         Environment=UAT_RUNNER_ROOT=/opt/pg-uat/current\n\
+         Environment=UAT_RUNNER_DEPLOYMENT_ENV={env}\n\
+         Environment=UAT_RUNNER_TESTING_SERVER={}\n\
+         Environment=UAT_RUNNER_CONFIG_FINGERPRINT={fingerprint}\n\
+         Environment=UAT_RUNNER_SANDBOX_DB_NAME={}\n\
+         Environment=UAT_RUNNER_DEPLOYMENT_NAME={}\n\
+         Environment=UAT_RUNNER_FAKE_RAILS_CONTROL_URL=http://127.0.0.1:{}\n\
+         Environment=UAT_RUNNER_FAKE_RAILS_ALLOWED_HOSTS={fake_rails_hosts}\n\
+         Environment=UAT_RUNNER_OBJECT_STORAGE_URL={object_storage_url}\n\
+         Environment=UAT_LIVE_SHADOW_BIN_DIR=/opt/pg/current/bin\n\
+         Environment=UAT_LIVE_SHADOW_REPORT_DIR=/var/lib/pg-uat\n\
+         Environment=UAT_RUNNER_HOME=/var/lib/pg-uat\n",
+        if testing_server { "true" } else { "false" },
+        config.sandbox.db_name,
+        config.deployment.name,
+        config.services.fake_rails.port,
+    );
     format!(
         "# managed by pgctl\n\
          [Unit]\n\
@@ -217,6 +371,7 @@ pub fn uat_unit(config: &PgctlConfig) -> String {
          Environment=UAT_LAB_MERCHANT_ID={lab_merchant_id}\n\
          Environment=UAT_ALLOWED_HOSTS={allowed_hosts}\n\
          {public_origin}\
+         {runner_env}\
          Environment=UAT_DATA_LAB_EMAIL={data_lab_email}\n\
          Environment=UAT_OPERATOR_EMAIL={operator_email}\n\
          Environment=UAT_VERIFIER_EMAIL={verifier_email}\n\
@@ -231,7 +386,7 @@ pub fn uat_unit(config: &PgctlConfig) -> String {
          ProtectSystem=strict\n\
          ProtectHome=true\n\
          ReadWritePaths={UAT_STATE_DIR}\n\
-         MemoryMax=512M\n\n\
+         MemoryMax=1024M\n\n\
          [Install]\n\
          WantedBy=multi-user.target\n",
         admin_api = config.uat_studio.admin_api_url,
@@ -384,6 +539,91 @@ fn checked(
         .map_err(|error| format!("{label}: {error}"))
 }
 
+fn lab_role_sql(config: &PgctlConfig, runner_urls: &crate::db_urls::UatRunnerUrls) -> String {
+    let password = runner_urls.role_password.replace('\'', "''");
+    let live_db = &config.database.name;
+    let sandbox_db = &config.sandbox.db_name;
+    let owner = &config.database.owner_role;
+    let sandbox_role = crate::db_urls::UAT_SANDBOX_ROLE;
+    let live_role = crate::db_urls::UAT_LIVE_READONLY_ROLE;
+    let shadow_role = crate::db_urls::UAT_SHADOW_ROLE;
+    format!(
+        "DO $$ BEGIN\n\
+           IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{sandbox_role}') THEN CREATE ROLE {sandbox_role} LOGIN; END IF;\n\
+           IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{live_role}') THEN CREATE ROLE {live_role} LOGIN; END IF;\n\
+           IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{shadow_role}') THEN CREATE ROLE {shadow_role} LOGIN; END IF;\n\
+         END $$;\n\
+         ALTER ROLE {sandbox_role} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS PASSWORD '{password}';\n\
+         ALTER ROLE {live_role} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '{password}';\n\
+         ALTER ROLE {shadow_role} WITH LOGIN NOSUPERUSER CREATEDB NOCREATEROLE NOREPLICATION PASSWORD '{password}';\n\
+         GRANT {owner} TO {sandbox_role} WITH INHERIT FALSE, SET FALSE;\n\
+         GRANT pgw_app, pgw_core_rt, pgw_merchant_rt, pgw_worker_rt, pgw_report_ro, pgw_ledger_maintenance, pgw_retention TO {shadow_role} WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;\n\
+         ALTER ROLE {sandbox_role} SET statement_timeout = '60s';\n\
+         ALTER ROLE {sandbox_role} SET idle_in_transaction_session_timeout = '60s';\n\
+         GRANT CONNECT ON DATABASE \"{live_db}\" TO {live_role};\n\
+         GRANT CONNECT ON DATABASE \"{sandbox_db}\" TO {sandbox_role};\n\
+         GRANT CREATE ON DATABASE \"{sandbox_db}\" TO {sandbox_role};\n\
+         \\connect \"{live_db}\"\n\
+         GRANT USAGE ON SCHEMA public TO {live_role};\n\
+         DO $$ DECLARE t text; BEGIN\n\
+           FOREACH t IN ARRAY ARRAY['currencies','config_definitions','worker_controls','feature_flags','retry_policies','sla_policies','case_types','aml_policies','jurisdictions','business_calendar','regulator_profiles','gateways','system_execution_plane'] LOOP\n\
+             IF to_regclass(format('public.%I', t)) IS NOT NULL THEN\n\
+               EXECUTE format('GRANT SELECT ON public.%I TO {live_role}', t);\n\
+             END IF;\n\
+           END LOOP;\n\
+         END $$;\n\
+         \\connect \"{sandbox_db}\"\n\
+         GRANT USAGE, CREATE ON SCHEMA public TO {sandbox_role};\n\
+         GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {sandbox_role};\n\
+         GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {sandbox_role};\n\
+         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO {sandbox_role};\n\
+         ALTER DEFAULT PRIVILEGES FOR ROLE \"{owner}\" IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {sandbox_role};\n\
+         ALTER DEFAULT PRIVILEGES FOR ROLE \"{owner}\" IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO {sandbox_role};\n"
+    )
+}
+
+fn provision_lab_database_roles(
+    runner: &mut RemoteRunner,
+    config: &PgctlConfig,
+    host_name: &str,
+    runner_urls: &crate::db_urls::UatRunnerUrls,
+) -> Result<(), String> {
+    let colocated_primary = config
+        .hosts
+        .iter()
+        .any(|host| host.name == host_name && host.has_role(Role::PgPrimary));
+    if !colocated_primary {
+        return Err(
+            "UAT_STUDIO_LAB_ROLES_NEED_LOCAL_PRIMARY: the UAT deploy host must carry the pg-primary role so the Sandbox lab roles can be provisioned over the local superuser socket"
+                .to_owned(),
+        );
+    }
+    let sql = lab_role_sql(config, runner_urls);
+    let script = "set -eu\nexec runuser -u postgres -- psql -v ON_ERROR_STOP=1 -d postgres";
+    let out = runner
+        .run_privileged_with_stdin(script, Duration::from_secs(60), sql.as_bytes())
+        .map_err(|error| format!("provision UAT lab database roles: {error}"))?;
+    if !out.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr)
+            .replace(&runner_urls.role_password, "<redacted>")
+            .replace('\n', " | ");
+        let lines = stderr
+            .lines()
+            .rev()
+            .take(6)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join(" | ");
+        return Err(format!(
+            "provision UAT lab database roles failed (status {}): {lines}",
+            out.status
+        ));
+    }
+    Ok(())
+}
+
 /// Deploy UAT Studio (and the mail sink) on a connected host; returns operator log lines.
 pub fn deploy(
     runner: &mut RemoteRunner,
@@ -392,6 +632,8 @@ pub fn deploy(
     release_id: &str,
     basic_auth_password: Option<&str>,
     passwords: &UatPasswords,
+    runner_urls: &crate::db_urls::UatRunnerUrls,
+    host_name: &str,
 ) -> Result<Vec<String>, String> {
     let mut log = Vec::new();
     let release_dir = format!("{UAT_ROOT}/releases/{release_id}");
@@ -412,6 +654,32 @@ pub fn deploy(
             )
             .map_err(|error| format!("upload UAT credential {file}: {error}"))?;
     }
+
+    for (file, value) in [
+        (
+            "uat_sandbox_database_url",
+            runner_urls.sandbox_database_url.as_str(),
+        ),
+        (
+            "uat_live_readonly_database_url",
+            runner_urls.live_readonly_database_url.as_str(),
+        ),
+        (
+            "uat_shadow_admin_url",
+            runner_urls.shadow_admin_url.as_str(),
+        ),
+    ] {
+        runner
+            .upload(
+                &format!("/etc/pg/credentials/pg-uat-studio/{file}"),
+                0o400,
+                value.as_bytes(),
+            )
+            .map_err(|error| {
+                format!("upload UAT runner database URL credential {file}: {error}")
+            })?;
+    }
+    provision_lab_database_roles(runner, config, host_name, runner_urls)?;
 
     // 1. Bundle, service account, current link.
     checked(
@@ -765,6 +1033,67 @@ mod tests {
             !source.contains(&track_definition),
             "removed tracks helper definition returned"
         );
+    }
+
+    #[test]
+    fn uat_runner_unit_carries_runner_credentials_and_environment() {
+        let mut cfg = config();
+        cfg.services.object_storage.enabled = true;
+        cfg.deployment.testing_server = true;
+        let unit = uat_unit(&cfg);
+        for line in [
+            "LoadCredential=UAT_SANDBOX_DATABASE_URL:/etc/pg/credentials/pg-uat-studio/uat_sandbox_database_url",
+            "LoadCredential=UAT_LIVE_READONLY_DATABASE_URL:/etc/pg/credentials/pg-uat-studio/uat_live_readonly_database_url",
+            "LoadCredential=UAT_LIVE_SHADOW_ADMIN_URL:/etc/pg/credentials/pg-uat-studio/uat_shadow_admin_url",
+            "LoadCredential=KMS_MASTER_KEY:/etc/pg/credentials/pg-core-sandbox/kms_master_key",
+            "LoadCredential=FAKE_RAILS_CONTROL_TOKEN:/etc/pg/credentials/pg-core-sandbox/fake_rails_control_token",
+            "LoadCredential=FAKE_RAILS_SEEDER_TOKEN:/etc/pg/credentials/pg-core-sandbox/fake_rails_seeder_token",
+            "LoadCredential=obj-client-cert:/etc/pg/credentials/pg-core-sandbox/object-storage-sandbox-client.crt",
+            "Environment=UAT_CORE_BIN=/opt/pg-uat/current/backend-rs/target/release/core-rs",
+            "Environment=UAT_PGCTL_BIN=/opt/pg-uat/current/backend-rs/target/release/pgctl",
+            "Environment=UAT_RUNNER_ROOT=/opt/pg-uat/current",
+            "Environment=UAT_RUNNER_TESTING_SERVER=true",
+            "Environment=UAT_RUNNER_SANDBOX_DB_NAME=payment_gateway_sandbox",
+            "Environment=UAT_RUNNER_DEPLOYMENT_NAME=payment-gateway",
+            "Environment=UAT_RUNNER_FAKE_RAILS_CONTROL_URL=http://127.0.0.1:4104",
+            "Environment=UAT_RUNNER_OBJECT_STORAGE_URL=https://127.0.0.1:4095",
+        ] {
+            assert!(unit.contains(line), "missing {line}: {unit}");
+        }
+        assert!(unit.contains("MemoryMax=1024M"));
+        assert!(unit.contains("UAT_DATA_LAB_PASSWORD"));
+        assert!(!unit.contains("secret:"));
+    }
+
+    #[test]
+    fn lab_role_sql_grants_only_sandbox_dml_and_live_reference_reads() {
+        let urls = crate::db_urls::UatRunnerUrls {
+            sandbox_database_url: "postgres://pgw_uat_lab:pw@127.0.0.1:5432/sandbox".to_owned(),
+            live_readonly_database_url: "postgres://pgw_uat_live_ro:pw@127.0.0.1:5432/live"
+                .to_owned(),
+            shadow_admin_url: "postgres://pgw_uat_shadow:pw@127.0.0.1:5432/postgres".to_owned(),
+            role_password: "p'w".to_owned(),
+        };
+        let sql = lab_role_sql(&config(), &urls);
+        assert!(sql.contains("ALTER ROLE pgw_uat_lab WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS PASSWORD 'p''w';"));
+        assert!(sql.contains("GRANT gw_core_user TO pgw_uat_lab WITH INHERIT FALSE, SET FALSE;"));
+        assert!(sql.contains("GRANT pgw_app, pgw_core_rt, pgw_merchant_rt, pgw_worker_rt, pgw_report_ro, pgw_ledger_maintenance, pgw_retention TO pgw_uat_shadow WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;"));
+        assert!(sql.contains("ALTER ROLE pgw_uat_live_ro WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD 'p''w';"));
+        assert!(sql.contains("ALTER ROLE pgw_uat_shadow WITH LOGIN NOSUPERUSER CREATEDB NOCREATEROLE NOREPLICATION PASSWORD 'p''w';"));
+        assert!(
+            sql.contains("GRANT CONNECT ON DATABASE \"payment_gateway_prod\" TO pgw_uat_live_ro;")
+        );
+        assert!(
+            sql.contains("GRANT CONNECT ON DATABASE \"payment_gateway_sandbox\" TO pgw_uat_lab;")
+        );
+        assert!(sql.contains(
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO pgw_uat_lab;"
+        ));
+        assert!(sql.contains("EXECUTE format('GRANT SELECT ON public.%I TO pgw_uat_live_ro', t);"));
+        assert!(!sql.contains("TO pgw_uat_live_ro\" IN SCHEMA public"));
+        assert!(!sql.contains("INSERT ON ALL TABLES IN SCHEMA public TO pgw_uat_live_ro"));
+        assert!(sql.contains("\\connect \"payment_gateway_prod\""));
+        assert!(sql.contains("\\connect \"payment_gateway_sandbox\""));
     }
 
     #[test]

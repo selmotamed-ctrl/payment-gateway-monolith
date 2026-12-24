@@ -404,6 +404,70 @@ pub fn runtime_credentials(
     Ok(out)
 }
 
+/// Least-privilege UAT runner roles (Sandbox-only DML role, Live read-only sync role, scratch
+/// live-shadow role). The role password reuses the existing application login secret so no new
+/// secret value is invented; privilege separation is enforced by per-database grants.
+pub const UAT_SANDBOX_ROLE: &str = "pgw_uat_lab";
+pub const UAT_LIVE_READONLY_ROLE: &str = "pgw_uat_live_ro";
+pub const UAT_SHADOW_ROLE: &str = "pgw_uat_shadow";
+
+/// Connection material for the deployed UAT Studio server-side runner.
+///
+/// `Debug` is not derived: the URLs embed a password. Callers write them only to root-owned
+/// `0400` systemd credential files on the UAT host or pass them over SSH stdin.
+pub struct UatRunnerUrls {
+    pub sandbox_database_url: String,
+    pub live_readonly_database_url: String,
+    pub shadow_admin_url: String,
+    pub role_password: String,
+}
+
+/// Compose the UAT runner connection strings from `[database]` and the existing app password.
+///
+/// The URLs target the same database host/port/TLS posture as the runtime services. The roles are
+/// created and granted by the UAT deploy stage; the password is never logged.
+pub fn uat_runner_urls(
+    config: &PgctlConfig,
+    uat_host_name: &str,
+    secrets: &dyn SecretLookup,
+) -> Result<UatRunnerUrls, String> {
+    let database = &config.database;
+    let password = required(
+        secrets,
+        database.app_password.as_ref(),
+        "database.app_password",
+    )?;
+    let host = db_host(config, uat_host_name);
+    let query = ssl_query(config);
+    Ok(UatRunnerUrls {
+        sandbox_database_url: url(
+            UAT_SANDBOX_ROLE,
+            &password,
+            &host,
+            database.port,
+            &config.sandbox.db_name,
+            &query,
+        ),
+        live_readonly_database_url: url(
+            UAT_LIVE_READONLY_ROLE,
+            &password,
+            &host,
+            database.port,
+            &database.name,
+            &query,
+        ),
+        shadow_admin_url: url(
+            UAT_SHADOW_ROLE,
+            &password,
+            &host,
+            database.port,
+            "postgres",
+            &query,
+        ),
+        role_password: password,
+    })
+}
+
 /// Owner-role environment for `core-rs migrate …` / `core-rs seed …` on the database host.
 ///
 /// `sandbox = true` targets the SANDBOX database. TLS uses the owner's root-only role leaf that

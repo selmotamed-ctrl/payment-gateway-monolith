@@ -93,6 +93,9 @@ describe("WP-13 no legacy UAT parity or old artifacts remain", () => {
       "terms.ts",
       "recipes.ts",
       "path.ts",
+      "datalab.ts",
+      "runners.ts",
+      "content",
     ]);
     const entries = readdirSync(join(root, "catalog")).sort();
     expect(entries.filter((name) => !v3Files.has(name))).toEqual(["l5"]);

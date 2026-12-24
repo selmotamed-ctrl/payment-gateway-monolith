@@ -3797,6 +3797,9 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                                 seed_env.push((key.to_owned(), value));
                             }
                         }
+                        if boot.dev_merchant_unscoped {
+                            seed_env.push(("DEV_MERCHANT_UNSCOPED".to_owned(), "true".to_owned()));
+                        }
                         bootstrap.push((
                             "admin dev-users",
                             format!("{bin} admin dev-users --allow-production"),
@@ -4752,6 +4755,11 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     Ok(passwords) => passwords,
                     Err(err) => return Report::failure(err),
                 };
+            let runner_urls =
+                match crate::db_urls::uat_runner_urls(&loaded.config, &host.name, &secret_map) {
+                    Ok(urls) => urls,
+                    Err(err) => return Report::failure(format!("UAT runner URLs: {err}")),
+                };
             let password = match loaded.config.uat_studio.basic_auth_password.as_deref() {
                 Some(reference) => {
                     match crate::db_urls::SecretLookup::value(&secret_map, reference) {
@@ -4782,6 +4790,8 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 &release_id,
                 password.as_deref(),
                 &passwords,
+                &runner_urls,
+                &host.name,
             ) {
                 Ok(lines) => log_lines.extend(lines),
                 Err(err) => {
