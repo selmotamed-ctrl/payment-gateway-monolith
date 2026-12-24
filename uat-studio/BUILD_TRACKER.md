@@ -204,6 +204,82 @@ One entry per WP, with real gate output. Baseline: `86205220` (do not revert `ed
 
 ---
 
+## WP-04 — Chapter 1 and `act09-s02` authored, checked, live-proven and deployed
+
+- **Date:** 2026-12-24 UTC
+- **Commit message:** `feat(uat): WP-04 author Chapter 1 and act09-s02 with live-checked verifiers`
+- **Deliverables:**
+  - `uat-studio/catalog/content/chapter1.ts` — fresh authored content for all six Chapter 1 steps (`act01-s01`, `act01-s02`, `act03-s01`, `act07-s02`, `act07-s08`, `act01-s03`) at the plan §4 clarity bar: What this is, Why it matters, dual-path setup (By hand / optional Data Lab shortcuts), numbered walkthrough, always-visible behind-the-scenes explanation, Check Now verifiers, tester confirmations, failure hints, collapsed Engineering Reference and exact covered surface labels.
+  - `uat-studio/catalog/content/act09-s02.ts` — timeout/UNKNOWN/inquiry/idempotent-replay drill with exact Fake Rails/Admin/payer labels, public Checkout curl commands with chosen idempotency keys, the 14-row AttemptStatus table, safe recovery/replay steps and cleanup.
+  - `uat-studio/catalog/content/index.ts` — content registry (`STEP_CONTENT`, `getStepContent`, `authoredStepIds`).
+  - `uat-studio/catalog/verifiers-v3.ts`, `uat-studio/catalog/verifiers.ts`, `uat-studio/server/verifiers/v3.ts`, `uat-studio/server/verifiers/v3-registry.ts` — six read-only v3 Check Now verifiers (`v3-stack-health`, `v3-admin-session`, `v3-sandbox-demo-workspace`, `v3-payment-settled-balanced`, `v3-four-way-match`, `v3-admin-dashboard`) merged with the legacy 40-verifier registry without changing legacy IDs. `ProductClient.healthGet` added; `support.ts` resolves combined specs; `routes/v3-state.ts` accepts v3 params/verifiers; `walkthrough.ts` lifts terms blocks into a “Key terms for this step” card and shares step parameter values across checks.
+  - `uat-studio/catalog/terms.ts` — `findTermsInText` longest-first overlap masking and email/URL masking; broad aliases removed (`certificate`, `case`, `link`), `gateway fees` alias added; `introducedIn` updates for terms first explained in Chapter 1/act09-s02.
+  - Tests: `uat-studio/test/content-gate.test.ts` (7 tests: content completeness, every coverage label named, verified labels/stale-copy absence, Data Lab title parity, path-order term introduction, verifier wiring, all 14 AttemptStatus names), `uat-studio/test/v3-verifiers.test.ts` (6 tests proving every new v3 verifier passes when the case is present and fails when absent/mismatched), updated `test/v3-catalog.test.ts`, `test/l5-no-parity.test.ts`, `web/headless-check.ts` (16 checks).
+  - Docs: `project-design/parts/08-testing/06-story-uat-studio.md` §8.3 + frontmatter/gaps/history, `project-design/TRACKER.md`, generated project-design artifacts.
+- **Local gate outputs:**
+  ```text
+  $ cd uat-studio && bun test
+  112 pass
+  0 fail
+  11656 expect() calls
+  Ran 112 tests across 14 files.
+
+  $ cd uat-studio && bunx --bun tsc --noEmit
+  TSC_OK (exit 0)
+
+  $ cd uat-studio && bun run build
+  [uat-studio/web] Built 1 bundle output(s) into .../uat-studio/dist (v3.2 shell)
+
+  $ cd uat-studio && bun web/headless-check.ts
+  [headless] PASS walkthrough: {"h1":"Startup Safety Gates, Schema/Plane Fence, mTLS & 10-Binary Health",...,"keyTerms":20,"checks":2,"placeholder":false}
+  [headless] PASS authored-drill: {"h1":"Triggering UNKNOWN on Timeout, ...","checks":6,"keyTerms":9,"statusRows":14,"placeholder":false}
+  [headless] PASS unauthored-notice: later-step placeholder shown honestly
+  [headless] PASS console-errors: 0 console error(s)
+  [headless] PASS page-errors: 0 page error(s)
+  [headless] PASS http-errors: 0 HTTP error response(s)
+  [headless] Summary: 16 checks passed, 0 failed
+
+  $ cd tests && bunx vitest run unit/guide-academy-contracts.test.ts unit/uat-redesign-contracts.test.ts
+  Test Files  2 passed (2)
+       Tests  18 passed (18)
+  ```
+- **Live deploy on MoHANED:**
+  - `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose` exit 0 (release `v0.1.0-8b39686c`, state backup + Google Drive drill 8 checks, pre-deploy server backup + scratch restore drill, 2-minute watch clean); UAT bundle serves title `UAT Studio v3.2 — Payment Gateway Monolith` with the new `app.js`/content and `/api/health` schemaVersion 3.
+  - Applied the owner-approved `DEV_MERCHANT_UNSCOPED=true` deploy setting. A full deploy attempt without cargo on PATH failed at `[4/16] build`; `--only=uat-studio,seed` succeeded but skipped the Stage 12 bootstrap; `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio,migrate --yes --verbose` exited 0 in 370 s with `admin dev-users: ok`, and DB check confirmed `dev-merchant@payment-gateway.local app_scope_ids=[]`. Final content redeploy `--update --only=uat-studio --yes --verbose` exited 0 with watch clean.
+- **Live Check Now evidence (MoHANED):**
+  - `v3-stack-health` PASSED: Admin/Merchant/Checkout `/health` ok (admin-back/merchant-back/checkout-back), Fake Rails ok SANDBOX ready=true, Sandbox overview plane SANDBOX reference.ready=true fakeRails.ok=true, object storage health ok REMOTE_MTLS, backup configured/daemonReachable/healthy/walArchiveHealthy all true.
+  - `v3-admin-session` PASSED: principal present, role OPERATOR, kind session, platformName Payment Gateway.
+  - `v3-admin-dashboard` PASSED: Live overview attemptsTotal=809 grossVolume=124569.7655; invariant ok=true drift=0.0000 leftSide/rightSide equal 3713357.5195.
+  - `area-a17-portals` PASSED (all 4 HTML 200); `area-a15-users` PASSED (uat.operator@pg.dev OPERATOR 8 authorities, no compliance wildcard); `area-a12-fake-rails` PASSED (plane SANDBOX, 20 rails/scenarios).
+  - `v3-sandbox-demo-workspace` FAILED absent (lab merchant wallets=0 applications=0 links=0) → after `dl-sbx-seed-demo` PASSED (wallets=1, applications=1, links=3, lydWallet=true); final cleanup left the seeded workspace so the owner's Check Now passes.
+- **Live first 25.000 LYD payment (by-hand route, dev-merchant):**
+  - Created custom Sandbox link through Merchant edge (`POST /api/v1/merchant/sandbox/links`, application, Title/Description `First UAT Test`, Amount `25.000`, LYD, MERCHANT_ABSORBS) and paid via Edfali with live OTP from the Sandbox payment inspector (never printed): initiate HTTP 201 status SUCCEEDED (INITIATE step) + SHOW_OTP_FORM; confirm HTTP 200 status SUCCEEDED; attempt SUCCEEDED 25.0000 LYD.
+  - Journal: exactly 1 entry, balanced true, debit=credit 25.3000, 5 lines — GATEWAY_CLEARING DR 25.0000, GATEWAY_FEE_EXPENSE DR 0.3000, MERCHANT_WALLET CR 24.2500, PLATFORM_INCOME CR 0.7500, GATEWAY_FEE_ACCRUAL CR 0.3000; memo `Platform-held confirmation with gateway fee accrual`. Fake Rails: 1 PAID row, settled 25.0000, held 25.0000.
+  - `v3-payment-settled-balanced` PASSED on `PA-MY0XXY44-A2F953F599`; `v3-four-way-match` PASSED (attemptGroup.successCount=1, link attempt rows=1, journal 5 lines, Fake Rails 1 PAID); both FAILED for absent reference `PA-NOT-PRESENT-0000` (attempt rows=0, Fake Rails rows=0).
+  - Merchant payment detail observed: Charged 25.000, Settled 25.000, Gateway fee 0.300, Platform commission 0.750, Net to merchant 24.250. **Live finding:** Sandbox demo seeding funds the wallet with `500.0000` LYD (not 5,000), and on a reused test-server merchant the ledger credit posted to the earliest historical `MERCHANT_WALLET` GL account (`01a29f55-…`) while the newest wallet row stayed at seeded `500.000`; content teaches this Sandbox-history boundary and points to Net to merchant + Journal entry as authoritative; flagged for owner as a potential product/history-cleanup follow-up.
+- **Live timeout/UNKNOWN/inquiry/replay drill (`dl-prep-edfali-timeout`, fresh 125.0000 LYD link):**
+  - `case-a-ready`: FAILED for bogus link (`PAYMENT_LINK_NOT_FOUND`) → PASSED for fresh link with timeout_on_confirm weights 100/100/100.
+  - Initiate HTTP 201; confirm returned HTTP 200 after 20.2 s with status UNKNOWN, `canonicalError: MISSING_REQUIRED_OUTPUT: status, provider_reference`, `clientAction: null`.
+  - `case-a-timeout` PASSED after confirm (checkout log UNKNOWN, attempt UNKNOWN, SUBMIT 504 outcome UNKNOWN; it had FAILED beforehand when the attempt was not UNKNOWN). `case-a-no-charge` PASSED while held (ledgerEntryId null, 0 journal entries, Fake Rails AWAITING_ACTION held 125.0000 settled null) and FAILED after resolution when the journal existed.
+  - `case-a-healthy-scenario` FAILED with timeout preset then PASSED after Healthy baseline (failure 0, latency 20–120 ms, SUBMIT 40, timeout 14). `case-a-bank-approve` FAILED before Approve then PASSED after (Fake Rails PAID settled 125.0000, held still 125.0000 as documented).
+  - Payer return/status inquiry (`GET /api/v1/return/<reference>?format=json`) returned SUCCEEDED; `case-a-resolved` PASSED (attempt SUCCEEDED, ledgerEntryId present, 1 balanced 5-line entry totaling 126.5000). Exact confirm replay returned `{attemptId, status:"SUCCEEDED"}` in 0.02 s; `case-a-replay` PASSED (1 attempt, 1 entry, successCount 1, 1 link row, 1 Fake Rails PAID row).
+  - **Live finding:** PollWorker can advance an initiated attempt from AWAITING_CUSTOMER to VERIFYING after about 5 s even before confirm in the timeout scenario, making legacy `case-a-initiate` timing-sensitive; it was removed from the drill's Check Now list (content tells the tester to accept either non-terminal state from the log; `case-a-timeout` still fails loudly on a post-confirm VERIFYING poll race).
+- **Cleanup on Sandbox:** `dl-reset-edfali-timeout` restored healthy baseline, then `dl-sbx-seed-demo` left the lab demo workspace seeded (3 fixed links); dev-merchant Sandbox workspace reset (`POST /api/v1/merchant/sandbox/reset` confirm RESET) and reseeded with 3 fixed links/0 payments. Seven synthetic-seeder velocity rules (`f730517e-ce45-776f-87f8-00000000001b..21`) that caused `VELOCITY_REJECT` on the first attempted 25.000 payment were deactivated in the Sandbox DB; synthetic history remains durable Sandbox setup data. No Live-plane write was made.
+- **Newcomer clarity check:** eleven fresh screen-only sessions were run against the rendered step transcript only (no code, no plan), fixing every reported ambiguity and re-deploying each time:
+  - Round 1 logged **TOTAL=18** issues: missing UAT Studio URL/basic-auth hint; unclear return to Check Now after `/glossary`; no MFA-enabled test account/SMS source and missing note that invitations/password-reset/logout-revocation are Chapter 3; undefined POS/GL terms; unspecified Application choice; fixed-link fallback conflicting with 25.000 LYD; incomplete Edfali/held recovery; return to UAT Studio before Check Now; undefined Operator cases/Join requests; missing Application/`APP_SCOPE_VIOLATION` in manual drill setup; contradictory poll-race guidance; unexpanded shell variables in browser status URL; undefined manual cleanup reset; missing failure branches for drill checks/curl errors. All were corrected in content and re-deployed.
+  - Round 2 logged **TOTAL=9** issues: three isolated browser sessions wording; ambiguous MFA inbox URL; Check Now not tied into act01-s02 walkthrough; Live Dashboard baseline not recorded before seeding/reset; Application list non-empty but missing demo app; optional attempt-log check without base URL/command; Awaiting action after Payment Complete recovery; curl commands hiding HTTP status/4xx-5xx handling; ambiguous cleanup Reset confirmation. All nine were corrected in content and re-deployed (`--update --only=uat-studio` exit 0, 2-minute watch clean).
+  - Round 3 logged **TOTAL=8** issues: missing failure guidance for act01-s02 Check Now checks; Live Dashboard comparison tab not told to reload; missing guidance if Live totals actually move; missing `area-a12-fake-rails` failure hint; undefined "descriptor metadata" warning around `1234`; missing Live-isolation failure hint in act07-s08; payer status recovery linked to act09-s02 without a URL; Data Lab actions lacking route/nav/input/output instructions. All eight were corrected in content and re-deployed (`--update --only=uat-studio` exit 0, 2-minute watch clean).
+  - Round 4 logged **TOTAL=10** issues: seed dialog phrases implied despite no phrase field; act03-s01 Data Lab panel access/operation missing; Edfali missing even when Active/Healthy + Healthy baseline; `v3-payment-settled-balanced` failures beyond zero attempt rows; ambiguous "re-run payment" when Max uses 1; `v3-four-way-match` general mismatch guidance; Data Lab Preflight failure specifics; missing optional Description in manual drill link; inconsistent `reference` parameter in payer status URLs; `case-a-resolved` guidance not re-running Check Now and assuming payer page on shell path. All ten were corrected in content and re-deployed (`--update --only=uat-studio` exit 0, 2-minute watch clean).
+  - Round 5 logged **TOTAL=1** issue: the global reset confirmation field label was **Type RESET to confirm** in the walkthrough instead of the verified **Type RESET SANDBOX to confirm**. Corrected and re-deployed (`--update --only=uat-studio` exit 0, 2-minute watch clean).
+  - Round 6 logged **TOTAL=10** issues: missing escalation when the `PA-…` reference is absent from Merchant Sandbox Payments & Ledger; Ledger entry `—` on an already-SUCCEEDED attempt; missing escalation branches for `case-a-timeout` non-poll lines, `case-a-no-charge` non-journal mismatches, `case-a-healthy-scenario` still failing, `case-a-bank-approve` still failing after Paid/settled, `case-a-resolved` SUCCEEDED with no ledger link, `case-a-replay` other mismatch lines, Fake Rails still missing a row after exact search, and other curl 4xx/5xx or timed-out-confirm unexpected states. All were added as explicit stop-and-report/operator-escalation branches in the failure hints and re-deployed (`--update --only=uat-studio` exit 0, 2-minute watch clean).
+  - Round 7 logged **TOTAL=3** issues: `v3-payment-settled-balanced` zero attempt rows had no escalation after confirming reference/plane; `v3-admin-dashboard` lacked guidance for HTTP/unreachable errors, missing KPI fields or invariant-check errors; a Data Lab action failing at **Run action** after Preflight passed had no guidance for the failed Result box or missing `linkKey`. All three were added to the failure hints and re-deployed (`--update --only=uat-studio` exit 0, 2-minute watch clean).
+  - Round 8 logged **TOTAL=3** issues: act03-s01 tester confirmation still required by-hand seeding/resetting despite optional Data Lab shortcuts; act07-s02 lacked recovery for a healthy Verify & Pay that hangs/errors/stays waiting after the correct live OTP; its zero-attempt-row hint pointed to "step 4" instead of link creation in setup/walkthrough 1–2. All three were corrected and re-deployed (`--update --only=uat-studio` exit 0, 2-minute watch clean).
+  - Round 9 logged **TOTAL=4** issues: act03-s01 optional Data Lab shortcut lacked guidance for **Result · Run failed** after **Preflight · PASSED**; the poll-race restart did not say to refresh `LINK_KEY`/`ATTEMPT_ID`/`REFERENCE`/idempotency exports; `case-a-no-charge` referred to "the journal list" without a screen/route; curl 400/422 guidance said to check `amount` though the request bodies have no amount field. All four were corrected and re-deployed (`--update --only=uat-studio` exit 0, 2-minute watch clean).
+  - Round 10 logged **TOTAL=2** issues: act03-s01 left the tester on the detail page then said to use the merchant row action menu (plus detail/list seed/reset action labels were clarified); act07-s02 Checkout-hang recovery did not name the Admin transactions search field/value or how to find a `PA-…` reference when none had appeared yet. Both were corrected (detail-page **Seed demo**/**Seed history**, list **Actions** menu, Merchant `/portal/sandbox/payments` **Application / link** and **Reference** columns, Admin **Payment attempts** search matching reference/attempt id) and re-deployed (`--update --only=uat-studio` exit 0, 2-minute watch clean).
+  - Round 11 logged **TOTAL=0** — all seven authored steps reported OK with no dead ends or guesses.
+
+---
+
 ## WP-03 fix — Environment diagnostics object-storage mTLS probe (`EPROTO`)
 
 - **Date:** 2026-12-24 UTC
@@ -221,5 +297,6 @@ One entry per WP, with real gate output. Baseline: `86205220` (do not revert `ed
   - Live `GET http://127.0.0.1:5299/api/v3/environment` — 8/8 probes ok; object storage: `{ok:true, status:200, detail:"health ok (FS_LOCAL)", url:"https://127.0.0.1:4095"}`.
   - Cached-Chromium check of `http://localhost:8448/glossary` — **Object storage daemon** row is **Reachable** / `health ok (FS_LOCAL) · HTTP 200`; Journey Home health strip tile is green for `object-storage-daemon-rs`; 0 console errors and 0 page errors.
 - **Deployment:** To pick up future unit/credential changes, rebuild release `pgctl` (so the rendered unit includes `obj-live-client-*`) and run `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes`.
+
 
 ---
