@@ -291,10 +291,10 @@ export const CHAPTER1_CONTENT: Record<string, StepContent> = {
       },
     ],
     behindTheScenes: [
-      "The Admin edge sends `/api/v1/admin/sandbox/*` requests to the Sandbox core, which uses the separate `payment_gateway_sandbox` database. The `system_execution_plane` row records `SANDBOX` and a sync revision; Live requests use the Live core and database.",
+      "The Admin edge sends `/api/v1/admin/sandbox/*` requests to the Sandbox core, which uses the separate `payment_gateway_sandbox` database. The `system_execution_plane` row records `SANDBOX`, keeps `allow_fake_rails = false` by policy (the flag exists for the attested Live testing server), and holds the Live sync revision; Live requests use the Live core and database.",
       "Seeding calls the Sandbox seed endpoint for the chosen merchant. It creates the wallet, application with three fixed links, POS terminal and one-time Sandbox token in one flow, and is idempotent for the fixed links so repeated seeding refreshes rather than duplicating them.",
       "Resetting runs inside a transaction that deletes Sandbox wallets, applications, links, attempts, disputes and test accounts, then cleans object-storage objects and resets the matching Fake Rails test accounts. Append-only Sandbox journal entries and GL history are intentionally retained so accounting evidence is not erased.",
-      "The **Live sync revision** counter on the Sandbox overview only increases when reference data is copied from Live by the later sync chapter; seeding and resetting do not write to Live.",
+      "The **Live sync revision** field is the Sandbox reference-data sync counter: it starts at `0` and only increases by 1 when `pgctl sandbox sync` copies reference data from Live in the later sync chapter. There is no second counter to match on the overview; seeding and resetting do not change it and do not write to Live.",
     ],
     checks: [
       {
