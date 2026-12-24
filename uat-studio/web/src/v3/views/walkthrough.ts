@@ -28,6 +28,7 @@ import {
 } from "../api.ts";
 import { h, formatDateTime } from "../dom.ts";
 import { t } from "../i18n.ts";
+import { renderMarkdownToHtml } from "../markdown.ts";
 import { navigate } from "../router.ts";
 import { readSessionJson, runStorageKey, writeSessionJson } from "../storage.ts";
 import type { ViewContext } from "../context.ts";
@@ -592,15 +593,71 @@ function renderDefectSection(ctx: ViewContext, step: StepMeta): HTMLElement {
   return section;
 }
 
+function renderMarkdownProse(markdown: string, ctx: ViewContext): HTMLElement {
+  const card = h("section", { class: "v3-card v3-md-prose" });
+  const body = h("div", { class: "v3-prose v3-md-body" });
+  body.innerHTML = renderMarkdownToHtml(markdown);
+  for (const button of body.querySelectorAll<HTMLButtonElement>("[data-copy-code]")) {
+    button.textContent = t("copy");
+  }
+  body.addEventListener("click", (event: MouseEvent) => {
+    const button = (event.target as Element | null)?.closest?.("[data-copy-code]") as HTMLButtonElement | null;
+    if (!button) return;
+    const code = button.closest(".v3-code-block")?.querySelector("pre code")?.textContent ?? "";
+    void navigator.clipboard
+      .writeText(code)
+      .then(() => {
+        button.textContent = t("copied");
+        window.setTimeout(() => {
+          button.textContent = t("copy");
+        }, 1500);
+      })
+      .catch(() => ctx.toast(t("copyFailed")));
+  });
+  card.appendChild(body);
+  return card;
+}
+
+function renderOptionalDataLabCard(content: StepContent): HTMLElement {
+  const quick = h(
+    "aside",
+    { class: "v3-card v3-md-datalab" },
+    h("h2", null, t("optionalDataLab")),
+    h(
+      "p",
+      { class: "v3-muted v3-small" },
+      ...inlineNodes(
+        "Data Lab is optional. Each shortcut opens Data Lab with the action selected. Press **Preflight** until **Preflight · PASSED**, type the exact phrase under **Type exactly:** into **Type the exact confirmation phrase**, press **Run action**, and read the **Result** box. A shortcut replaces only the matching by-hand step; the testing and proof stay with you. Do not assume the shortcut ran; if **Result · Run failed**, follow the failure hints below.",
+      ),
+    ),
+  );
+  for (const ref of content.optionalDataLab) {
+    quick.appendChild(
+      h(
+        "div",
+        { class: "v3-quick-row" },
+        h(
+          "a",
+          { class: "v3-btn v3-btn-small", href: `/data-lab?action=${encodeURIComponent(ref.actionId)}` },
+          ref.label,
+        ),
+        ref.note ? h("span", { class: "v3-muted v3-small" }, ...inlineNodes(ref.note)) : null,
+      ),
+    );
+  }
+  return quick;
+}
+
 function renderContentCompleted(ctx: ViewContext, step: StepMeta, content: StepContent): HTMLElement {
   const wrap = h("div", { class: "v3-step-content" });
 
   const introducedTermIds = [
-    ...new Set(
-      [...content.setupByHand, ...content.walkthrough]
+    ...new Set([
+      ...(content.termIds ?? []),
+      ...[...(content.setupByHand ?? []), ...(content.walkthrough ?? [])]
         .filter((block): block is Extract<StepBlock, { kind: "terms" }> => block.kind === "terms")
         .flatMap((block) => block.termIds),
-    ),
+    ]),
   ];
   if (introducedTermIds.length > 0) {
     const termCard = h(
@@ -629,65 +686,56 @@ function renderContentCompleted(ctx: ViewContext, step: StepMeta, content: StepC
     wrap.appendChild(termCard);
   }
 
-  wrap.appendChild(
-    h(
-      "section",
-      { class: "v3-card" },
-      h("h2", null, t("whatThisIs")),
-      h("p", { class: "v3-lead-text" }, ...inlineNodes(content.whatThisIs)),
-      h("h2", null, t("whyItMatters")),
-      h("p", null, ...inlineNodes(content.whyItMatters)),
-    ),
-  );
-
-  // Dual-path setup (hide the Optional Data Lab column when this step has no shortcuts)
-  const hasOptionalDataLab = content.optionalDataLab.length > 0;
-  const setup = h("section", { class: hasOptionalDataLab ? "v3-setup-grid" : "v3-setup-grid is-single" });
-  setup.appendChild(
-    h(
-      "div",
-      { class: "v3-card" },
-      h("h2", null, t("setupByHand")),
-      ...renderBlocks(content.setupByHand, ctx),
-    ),
-  );
-  if (hasOptionalDataLab) {
-    const quick = h(
-      "div",
-      { class: "v3-card" },
-      h("h2", null, t("optionalDataLab")),
+  if (content.markdown) {
+    const hasOptionalDataLab = content.optionalDataLab.length > 0;
+    const layout = h("div", {
+      class: hasOptionalDataLab ? "v3-md-layout" : "v3-md-layout is-single",
+    });
+    layout.appendChild(renderMarkdownProse(content.markdown, ctx));
+    if (hasOptionalDataLab) layout.appendChild(renderOptionalDataLabCard(content));
+    wrap.appendChild(layout);
+  } else {
+    wrap.appendChild(
+      h(
+        "section",
+        { class: "v3-card" },
+        h("h2", null, t("whatThisIs")),
+        h("p", { class: "v3-lead-text" }, ...inlineNodes(content.whatThisIs ?? "")),
+        h("h2", null, t("whyItMatters")),
+        h("p", null, ...inlineNodes(content.whyItMatters ?? "")),
+      ),
     );
-    for (const ref of content.optionalDataLab) {
-      quick.appendChild(
-        h(
-          "div",
-          { class: "v3-quick-row" },
-          h(
-            "a",
-            { class: "v3-btn v3-btn-small", href: `/data-lab?action=${encodeURIComponent(ref.actionId)}` },
-            ref.label,
-          ),
-          ref.note ? h("span", { class: "v3-muted v3-small" }, ...inlineNodes(ref.note)) : null,
-        ),
-      );
-    }
-    setup.appendChild(quick);
-  }
-  wrap.appendChild(setup);
 
-  // Walkthrough (terms blocks are lifted into the "Key terms" card above)
-  wrap.appendChild(
-    h(
-      "section",
-      { class: "v3-card" },
-      h("h2", null, t("walkthroughSection")),
+    // Dual-path setup (hide the Optional Data Lab column when this step has no shortcuts)
+    const hasOptionalDataLab = content.optionalDataLab.length > 0;
+    const setup = h("section", { class: hasOptionalDataLab ? "v3-setup-grid" : "v3-setup-grid is-single" });
+    setup.appendChild(
       h(
         "div",
-        { class: "v3-prose" },
-        ...renderBlocks(content.walkthrough.filter((block) => block.kind !== "terms"), ctx),
+        { class: "v3-card" },
+        h("h2", null, t("setupByHand")),
+        ...renderBlocks(content.setupByHand ?? [], ctx),
       ),
-    ),
-  );
+    );
+    if (hasOptionalDataLab) {
+      setup.appendChild(renderOptionalDataLabCard(content));
+    }
+    wrap.appendChild(setup);
+
+    // Walkthrough (terms blocks are lifted into the "Key terms" card above)
+    wrap.appendChild(
+      h(
+        "section",
+        { class: "v3-card" },
+        h("h2", null, t("walkthroughSection")),
+        h(
+          "div",
+          { class: "v3-prose" },
+          ...renderBlocks((content.walkthrough ?? []).filter((block) => block.kind !== "terms"), ctx),
+        ),
+      ),
+    );
+  }
 
   // Behind the scenes (always visible)
   wrap.appendChild(

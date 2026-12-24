@@ -267,28 +267,7 @@ export const CHAPTER1_CONTENT: Record<string, StepContent> = {
   "act03-s01": {
     shape: "Form Walkthrough",
     estimatedMinutes: 14,
-    whatThisIs:
-      "The payment gateway platform has two separate worlds: the Live plane and the Sandbox plane. The Admin Sandbox pages control only the Sandbox plane: a practice database, practice merchants and a pretend bank. Here you inspect the Sandbox control center, seed a demo workspace by hand, seed synthetic payment history, and reset a Sandbox merchant and the whole Sandbox environment while proving the Live plane does not move. Data Lab offers optional setup and reset shortcuts for the same work; the real work of testing the controls stays with you.",
-    whyItMatters:
-      "Practice payments need a known starting workspace, and resets are destructive inside Sandbox. Seeing the isolation banner, the plane badge and the confirmation checklists makes it clear that deleting Sandbox links and test accounts cannot touch Live data, while append-only accounting history stays intact for investigation.",
-    setupByHand: [
-      {
-        kind: "paragraph",
-        text: "On a fresh deployment, `payment_gateway_sandbox.merchants` starts with **0 rows** (`payment_gateway_monolith.merchants` is separate). Sandbox merchants are created lazily the first time a merchant uses the Merchant Portal Sandbox (**Development Test Merchant** via `dev-merchant@payment-gateway.local`; its Sandbox row keeps the same merchant ID and usually displays as `Sandbox Merchant <first 8 characters>`) or when Data Lab seeds the lab merchant (**Sandbox Merchant 0192f6a0**, ID `0192f6a0-1111-7111-8111-111111111111`). Admin `/sandbox/merchants` has no \"Create merchant\" button — it only lists merchants that have already entered the Sandbox plane.",
-      },
-      {
-        kind: "paragraph",
-        text: "Use the Admin portal session from step 2 (`http://127.0.0.1:8080`) and the Merchant portal session (`http://127.0.0.1:8085`, signed in as `dev-merchant@payment-gateway.local`). In Admin, open **Sandbox & Fake Rails → Sandbox Overview** (`/sandbox/overview`); in Merchant, open **Sandbox Studio (Testing & Training) → Sandbox Overview & Seeder** (page heading **Sandbox Overview**, `/portal/sandbox/overview`).",
-      },
-      {
-        kind: "bullets",
-        items: [
-          "Before seeding or resetting anything, open the main Admin **Dashboard** (`/dashboard`) in another tab and note its Live totals (for example **Gross Volume** and **Recent attempts**); later you compare them after seeding and resetting to prove Live did not move.",
-          "Dialog rules: Admin **Seed sandbox demo workspace** and **Seed sandbox payment history** require three checklist items (**Sandbox merchant scope verified**, **Demo data behavior understood**, **No Live-data impact confirmed**) and no typed phrase; press **Seed demo** or **Seed history**. Admin **Reset merchant sandbox** requires `RESET` in **Type RESET to confirm** plus **Merchant reset checklist** and **Reset sandbox**; **Reset all sandbox data** requires `RESET SANDBOX` in **Type RESET SANDBOX to confirm** plus **Reset sandbox checklist** and **Reset sandbox**. The Merchant portal **Seed demo workspace** button seeds immediately with no checklist, and **Reset my sandbox data** opens **Reset my sandbox data?** with a **Reset** button.",
-          "Optional Data Lab shortcuts (each opens `/data-lab?action=<id>`): press **Preflight** until **Preflight · PASSED**, type the exact phrase under **Type exactly:** into **Type the exact confirmation phrase**, press **Run action**, and read the **Result** box. `dl-sbx-seed-demo` / `dl-sbx-seed-history` / `dl-sbx-reset-merchant` target the fixed lab merchant **Sandbox Merchant 0192f6a0** (`0192f6a0-1111-7111-8111-111111111111`), not Development Test Merchant; a shortcut replaces the matching by-hand dialog step. If **Result · Run failed**, follow the act03-s01 failure hint; do not assume the shortcut ran.",
-        ],
-      },
-    ],
+    termIds: ["data-lab", "sandbox-studio", "merchant-application", "api-token", "live-mirror", "authority", "lyd", "clearing"],
     optionalDataLab: [
       {
         actionId: "dl-sbx-seed-demo",
@@ -309,29 +288,6 @@ export const CHAPTER1_CONTENT: Record<string, StepContent> = {
         actionId: "dl-sbx-reset-global",
         label: "Reset global Sandbox environment",
         note: "Optional cleanup shortcut for every Sandbox merchant plus object storage and Fake Rails defaults; never touches Live.",
-      },
-    ],
-    walkthrough: [
-      {
-        kind: "terms",
-        termIds: ["data-lab", "sandbox-studio", "merchant-application", "api-token", "live-mirror", "authority", "lyd", "clearing"],
-      },
-      {
-        kind: "numbered",
-        items: [
-          "On **Sandbox & Fake Rails Health** (`/sandbox/overview`), confirm the page badge reads **SANDBOX**. In **Execution plane**, **Plane** is **SANDBOX**, **Allow Fake Rails** is **Yes**, and **Live sync revision** shows the current counter. In **Provider readiness**, **Fake Rails** is **Reachable** and **Reference catalog** is **Ready**.",
-          "Read the **Sandbox plane health** tiles: **Sandbox merchants**, **Wallets**, **Applications**, **Payment links**, **Attempts**, **Active test tokens**, **Reference catalog** and **Rails / gateways / routes**. **Control center** links to **Fake Rails accounts & clearing**, **Sandbox merchants** and **Audit logs**.",
-          "**Seed the practice workspace by hand:** in the Merchant portal open **Sandbox Studio (Testing & Training) → Sandbox Overview & Seeder** (page heading **Sandbox Overview**, `/portal/sandbox/overview`) and press **Seed demo workspace**; it seeds immediately with no dialog and the toast is **Sandbox demo workspace is ready**. This lazily creates the practice merchant's Sandbox row (same merchant ID; usually `Sandbox Merchant <first 8 characters>`) with a funded wallet, an application and three fixed links.",
-          "The seed creates or refreshes a wallet named **Sandbox Primary LYD Wallet** (topped up to `500.0000` LYD if below), three fixed links for `125.0000`, `1500.0000` and `25000.0000` LYD, a **POS terminal** and a one-time API token. Never paste that token into notes or UAT Studio. Admin can also seed from **Sandbox Merchants** row **Actions** → **Seed demo workspace** (dialog **Seed sandbox demo workspace**, three checklist items, submit **Seed demo**, toast **Sandbox demo workspace ready**).",
-          "**Inspect it in Admin:** open **Sandbox & Fake Rails Health** (`/sandbox/overview`) and find the new row in **Recent sandbox merchants**; that table has only an **Open** button and no row Actions menu. Press **Merchants** (or open **Sandbox Merchants** at `/sandbox/merchants`), search for the row and press **Open** to reach `/sandbox/merchants/:id`.",
-          "**Know the containers:** the **Sandbox Merchants** list row **Actions** menu has **Open**, **Seed demo workspace**, **Seed 20 payments**, **Reset sandbox**, **Copy merchant ID** and **Copy summary**. The `/sandbox/merchants/:id` page header has **Refresh**, **Copy summary**, **Seed demo**, **Seed history** and **Back** — no Reset button. Single-merchant Reset is only on the list row **Actions** → **Reset sandbox**; full-plane Reset is only on `/sandbox/overview` header (**Reset all sandbox data**).",
-          "**Seed payment history by hand:** open the **Sandbox Merchants** row **Actions** → **Seed 20 payments**, or on `/sandbox/merchants/:id` press **Seed history**. In dialog **Seed sandbox payment history** tick the three checklist items, submit **Seed history**, and confirm toast **Sandbox history created**. The rows are synthetic Sandbox payments and attempts, not proof of a provider payment.",
-          "**Reset one merchant by hand:** on **Sandbox Merchants** open the row **Actions** → **Reset sandbox** to open dialog **Reset merchant sandbox**. Type `RESET` in **Type RESET to confirm**, tick **Merchant reset checklist**, and press **Reset sandbox** (toast **Merchant sandbox reset**). This deletes that merchant's Sandbox wallets, applications, links, payments, disputes, storage objects and Fake Rails test accounts; Sandbox journal entries and **GL history** are kept.",
-          "**Reset the whole Sandbox plane by hand:** on **Sandbox & Fake Rails Health** (`/sandbox/overview`) press **Reset all sandbox data**. In dialog **Reset all sandbox data**, type `RESET SANDBOX` in **Type RESET SANDBOX to confirm**, tick **Reset sandbox checklist**, and press **Reset sandbox** (toast **All sandbox workspaces reset**). It resets every Sandbox merchant, clears Sandbox object storage and resets Fake Rails accounts; Live is never touched.",
-          "**Prove isolation:** switch to the Live **Dashboard** (`/dashboard`) tab, reload it, and compare with your earlier notes; Live totals must not move. Sandbox figures live on **Sandbox & Fake Rails Health**, **Sandbox Merchants** and Admin **Sandbox Live Mirror → Sandbox Dashboard**; the amber banner **Sandbox execution plane** explains that only `payment_gateway_sandbox` is read or written.",
-          "**Prove the check fails then passes:** after a reset press **Check Now** beside **Sandbox demo workspace is seeded** (`v3-sandbox-demo-workspace`); it fails. Re-seed the demo workspace and press **Check Now**; it passes. Then run **Sandbox Fake Rails control is on the Sandbox plane** (`area-a12-fake-rails`) and confirm the 20 rails/scenarios.",
-          "**Leave a ready workspace:** if you tested either reset, finish by re-seeding the same merchant — the practice merchant (`dev-merchant@payment-gateway.local`) on By-Hand, or **Sandbox Merchant 0192f6a0** if you used Data Lab shortcuts — so `act07-s02` starts with a ready Sandbox workspace.",
-        ],
       },
     ],
     behindTheScenes: [

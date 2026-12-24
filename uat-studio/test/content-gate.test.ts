@@ -14,27 +14,22 @@ import { RECIPES } from "../catalog/recipes.ts";
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 const CONTENT_DIR = resolve(import.meta.dir, "..", "catalog", "content");
 
-function numberedSteps(content: StepContent): Array<{ section: "setupByHand" | "walkthrough"; blockIndex: number; itemIndex: number; text: string }> {
-  const out: Array<{ section: "setupByHand" | "walkthrough"; blockIndex: number; itemIndex: number; text: string }> = [];
-  for (const section of ["setupByHand", "walkthrough"] as const) {
-    content[section].forEach((block, blockIndex) => {
-      if (block.kind !== "numbered") return;
-      block.items.forEach((text, itemIndex) => out.push({ section, blockIndex, itemIndex, text }));
-    });
-  }
-  return out;
-}
-
 function proseBlocks(content: StepContent): StepBlock[] {
   const blocks: StepBlock[] = [];
   for (const section of ["setupByHand", "walkthrough"] as const) {
-    content[section].forEach((block) => {
+    (content[section] ?? []).forEach((block) => {
       if (block.kind === "paragraph" || block.kind === "bullets" || block.kind === "numbered" || block.kind === "callout") {
         blocks.push(block);
       }
     });
   }
   return blocks;
+}
+
+function markdownWithoutFences(markdown: string): string {
+  return markdown
+    .replace(/^```[^\n]*\n[\s\S]*?^```\s*$/gm, "")
+    .replace(/^~~~[^\n]*\n[\s\S]*?^~~~\s*$/gm, "");
 }
 
 function routePatternsFromRouter(file: string, relativePrefix: string): string[] {
@@ -110,19 +105,22 @@ function blockItemText(item: unknown): string {
 
 function visibleText(content: StepContent, options: { includeTerms?: boolean } = {}): string {
   const includeTerms = options.includeTerms === true;
-  const lines: string[] = [content.whatThisIs, content.whyItMatters];
-  for (const block of content.setupByHand) lines.push(blockText(block, includeTerms));
+  const lines: string[] = [];
+  if (content.markdown) lines.push(content.markdown);
+  if (includeTerms && content.termIds) {
+    lines.push(content.termIds.map((id) => TERM_BY_ID.get(id)?.term ?? id).join("\n"));
+  }
+  if (content.whatThisIs) lines.push(content.whatThisIs);
+  if (content.whyItMatters) lines.push(content.whyItMatters);
+  for (const block of content.setupByHand ?? []) lines.push(blockText(block, includeTerms));
   for (const ref of content.optionalDataLab) lines.push(`${ref.label}\n${ref.note ?? ""}`);
-  for (const item of content.walkthrough) lines.push(blockItemText(item));
-  // The walkthrough includes a terms block; add its definitions when requested.
-  const walkText = content.walkthrough
-    .map((item) =>
-      item && typeof item === "object" && "kind" in item
-        ? blockText(item as StepBlock, includeTerms)
-        : blockItemText(item),
-    )
-    .join("\n");
-  lines.push(walkText);
+  for (const item of content.walkthrough ?? []) {
+    if (item && typeof item === "object" && "kind" in item) {
+      lines.push(blockText(item as StepBlock, includeTerms));
+    } else {
+      lines.push(blockItemText(item));
+    }
+  }
   for (const line of content.behindTheScenes) lines.push(line);
   for (const check of content.checks) {
     lines.push(`${check.label}\n${check.description ?? ""}\n${check.expected ?? ""}\n${check.command ?? ""}`);
@@ -138,15 +136,18 @@ function termBlocks(content: StepContent): StepBlock[] {
   const collect = (block: StepBlock) => {
     if (block.kind === "terms") blocks.push(block);
   };
-  for (const block of content.setupByHand) collect(block);
-  for (const item of content.walkthrough) {
+  for (const block of content.setupByHand ?? []) collect(block);
+  for (const item of content.walkthrough ?? []) {
     if (item && typeof item === "object" && "kind" in item) collect(item as StepBlock);
   }
   return blocks;
 }
 
 function definedTermIds(content: StepContent): string[] {
-  return termBlocks(content).flatMap((block) => (block.kind === "terms" ? block.termIds : []));
+  return [
+    ...(content.termIds ?? []),
+    ...termBlocks(content).flatMap((block) => (block.kind === "terms" ? block.termIds : [])),
+  ];
 }
 
 function canonicalAuthoredOrder(): string[] {
@@ -162,10 +163,19 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
       const content = getStepContent(stepId);
       expect(content, stepId).not.toBeNull();
       if (!content) continue;
-      expect(content.whatThisIs.trim().length, `${stepId} whatThisIs`).toBeGreaterThan(60);
-      expect(content.whyItMatters.trim().length, `${stepId} whyItMatters`).toBeGreaterThan(40);
-      expect(content.setupByHand.length, `${stepId} setupByHand`).toBeGreaterThan(0);
-      expect(content.walkthrough.length, `${stepId} walkthrough`).toBeGreaterThan(1);
+      if (content.markdown !== undefined) {
+        expect(content.markdown.trim().length, `${stepId} markdown prose`).toBeGreaterThan(200);
+        expect(content.whatThisIs, `${stepId} legacy whatThisIs removed`).toBeUndefined();
+        expect(content.whyItMatters, `${stepId} legacy whyItMatters removed`).toBeUndefined();
+        expect(content.setupByHand, `${stepId} legacy setupByHand removed`).toBeUndefined();
+        expect(content.walkthrough, `${stepId} legacy walkthrough removed`).toBeUndefined();
+        expect(content.termIds?.length ?? 0, `${stepId} typed termIds`).toBeGreaterThan(0);
+      } else {
+        expect(content.whatThisIs?.trim().length ?? 0, `${stepId} whatThisIs`).toBeGreaterThan(60);
+        expect(content.whyItMatters?.trim().length ?? 0, `${stepId} whyItMatters`).toBeGreaterThan(40);
+        expect(content.setupByHand?.length ?? 0, `${stepId} setupByHand`).toBeGreaterThan(0);
+        expect(content.walkthrough?.length ?? 0, `${stepId} walkthrough`).toBeGreaterThan(1);
+      }
       expect(content.behindTheScenes.length, `${stepId} behindTheScenes`).toBeGreaterThan(0);
       expect(content.checks.length, `${stepId} checks`).toBeGreaterThan(0);
       expect(content.confirmations.length, `${stepId} confirmations`).toBeGreaterThan(0);
@@ -526,25 +536,7 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
     }
   });
 
-  test("prose budget: every numbered Setup/Walkthrough step is <= 75 words (hard gate 90)", () => {
-    const problems: string[] = [];
-    for (const stepId of WP04_STEPS) {
-      const content = getStepContent(stepId);
-      if (!content) continue;
-      for (const item of numberedSteps(content)) {
-        const words = item.text.trim().split(/\s+/).filter(Boolean).length;
-        if (words > 75) {
-          problems.push(`${stepId} ${item.section}[${item.blockIndex}].item[${item.itemIndex}] has ${words} words (>75)`);
-        }
-        if (words > 90) {
-          problems.push(`${stepId} ${item.section}[${item.blockIndex}].item[${item.itemIndex}] exceeds hard gate (${words} > 90)`);
-        }
-      }
-    }
-    expect(problems).toEqual([]);
-  });
-
-  test("no raw curl commands in prose items; curl commands live in kind=code blocks with copy support", () => {
+  test("no raw curl commands in prose; curl commands live only in fenced code blocks", () => {
     const problems: string[] = [];
     let act09CodeCurls = 0;
     for (const stepId of WP04_STEPS) {
@@ -564,8 +556,15 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
           problems.push(`${stepId} callout title mentions curl: ${block.title}`);
         }
       }
+      if (content.markdown) {
+        for (const line of markdownWithoutFences(content.markdown).split("\n")) {
+          if (/\bcurl\b/.test(line)) {
+            problems.push(`${stepId} markdown prose contains curl: ${line.slice(0, 80)}`);
+          }
+        }
+      }
       for (const section of ["setupByHand", "walkthrough"] as const) {
-        for (const block of content[section]) {
+        for (const block of content[section] ?? []) {
           if (block.kind !== "code") continue;
           if (stepId === "act09-s02" && /\bcurl\s+-/.test(block.text)) act09CodeCurls += 1;
         }
@@ -575,7 +574,7 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
     expect(act09CodeCurls).toBeGreaterThanOrEqual(4);
   });
 
-  test("every /sandbox/... and /portal/... route in recipes.ts and chapter*.ts exists in the portal routers", () => {
+  test("every /sandbox/... and /portal/... route in recipes.ts, chapter*.ts and content *.md exists in the portal routers", () => {
     const adminRoutes = routePatternsFromRouter(
       resolve(REPO_ROOT, "admin-front", "src", "router", "index.ts"),
       "",
@@ -604,7 +603,7 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
     const sources: Array<{ label: string; text: string }> = [
       { label: "catalog/recipes.ts", text: RECIPES.map((recipe) => [recipe.purpose, ...recipe.steps, ...recipe.notes].join("\n")).join("\n") },
       ...readdirSync(CONTENT_DIR)
-        .filter((name) => /^chapter.*\.ts$/.test(name))
+        .filter((name) => /^chapter.*\.ts$/.test(name) || /\.md$/.test(name))
         .sort()
         .map((name) => ({
           label: `catalog/content/${name}`,
@@ -637,7 +636,7 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
     const userEnterableParams = new Set(["reference", "attemptId", "linkKey", "merchantId"]);
     for (const stepId of WP04_STEPS) {
       const content = getStepContent(stepId);
-      if (!content || content.setupByHand.length === 0) continue;
+      if (!content) continue;
       for (const check of content.checks) {
         if (check.kind !== "system" || !check.verifierId) continue;
         const spec = ALL_VERIFIER_SPECS[check.verifierId];

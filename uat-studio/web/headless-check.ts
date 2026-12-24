@@ -165,6 +165,51 @@ async function main(): Promise<void> {
     links.length > 0 && links.every((link) => /^https?:\/\//.test(link.href ?? "") && link.target === "_blank" && (link.rel ?? "").includes("noopener") && (link.rel ?? "").includes("noreferrer")),
     `${links.length} external link(s)`,
   );
+  await goto("/chapters/1/act03-s01", ".v3-walkthrough-view");
+  const markdownStep = await page.evaluate(() => {
+    const body = document.querySelector(".v3-md-prose .v3-md-body");
+    const headings = Array.from(document.querySelectorAll(".v3-md-prose h2")).map((el) => el.textContent ?? "");
+    const stages = Array.from(document.querySelectorAll(".v3-md-prose h3")).map((el) => el.textContent ?? "");
+    const tableWraps = Array.from(document.querySelectorAll(".v3-md-prose .v3-table-scroll"));
+    const details = Array.from(document.querySelectorAll(".v3-md-prose details.v3-md-details"));
+    return {
+      h1: document.querySelector(".v3-step-header h1")?.textContent ?? "",
+      hasBody: Boolean(body),
+      headings,
+      stages,
+      tables: document.querySelectorAll(".v3-md-prose table.v3-md-table").length,
+      tableWraps: tableWraps.length,
+      tablesScrollable: tableWraps.length > 0 && tableWraps.every((el) => getComputedStyle(el).overflowX === "auto"),
+      details: details.length,
+      detailsClosed: details.every((el) => !(el as HTMLDetailsElement).open),
+      callouts: document.querySelectorAll(".v3-md-prose .v3-callout").length,
+      dataLabLinks: document.querySelectorAll(".v3-md-datalab .v3-quick-row a").length,
+      dataLabUsage: (document.querySelector(".v3-md-datalab")?.textContent ?? "").includes("Preflight · PASSED"),
+      legacyWhatThisIs: (document.body.textContent ?? "").includes("What this is"),
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  });
+  check(
+    "markdown-step",
+    markdownStep.h1.includes("Admin Sandbox Control") &&
+      markdownStep.hasBody &&
+      markdownStep.headings.includes("What you'll do") &&
+      markdownStep.headings.includes("Before you start") &&
+      markdownStep.headings.includes("More detail") &&
+      markdownStep.stages.some((heading) => heading.includes("Stage 1:")) &&
+      markdownStep.stages.some((heading) => heading.includes("Stage 9:")) &&
+      markdownStep.tables >= 3 &&
+      markdownStep.tableWraps === markdownStep.tables &&
+      markdownStep.tablesScrollable &&
+      markdownStep.details >= 1 &&
+      markdownStep.detailsClosed &&
+      markdownStep.callouts >= 2 &&
+      markdownStep.dataLabLinks === 4 &&
+      markdownStep.dataLabUsage &&
+      !markdownStep.legacyWhatThisIs &&
+      !markdownStep.overflow,
+    JSON.stringify(markdownStep),
+  );
   await goto("/chapters/7/act09-s02", ".v3-walkthrough-view");
   const drill = await page.evaluate(() => ({
     h1: document.querySelector(".v3-step-header h1")?.textContent ?? "",

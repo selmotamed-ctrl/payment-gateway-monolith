@@ -102,11 +102,16 @@ export interface EngineeringReference {
 export interface StepContent {
   shape: StepShape;
   estimatedMinutes?: number;
-  whatThisIs: string;
-  whyItMatters: string;
-  setupByHand: StepBlock[];
+  /** Markdown prose imported from `./<stepId>.md` (What you'll do, Before you start, tables, stages, details). */
+  markdown?: string;
+  /** Typed term ids for the Key terms card. Replaces the legacy walkthrough terms block. */
+  termIds?: string[];
+  /** Legacy typed prose blocks for steps not yet moved to per-step `.md` prose. */
+  whatThisIs?: string;
+  whyItMatters?: string;
+  setupByHand?: StepBlock[];
   optionalDataLab: DataLabReference[];
-  walkthrough: StepBlock[];
+  walkthrough?: StepBlock[];
   behindTheScenes: string[];
   checks: StepCheck[];
   confirmations: TesterConfirmation[];
