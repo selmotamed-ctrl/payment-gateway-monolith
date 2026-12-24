@@ -921,7 +921,7 @@
 | `companion-app/tests/search.test.ts` | 36 | 5 |
 | `companion-app/tests/transform-parity.test.ts` | 175 | 14 |
 | `companion-app/tests/updates.test.ts` | 25 | 4 |
-| `uat-studio/test/content-gate.test.ts` | 726 | 18 |
+| `uat-studio/test/content-gate.test.ts` | 729 | 18 |
 | `uat-studio/test/gate-coverage-100.test.ts` | 213 | 5 |
 | `uat-studio/test/l5-catalog.test.ts` | 923 | 24 |
 | `uat-studio/test/l5-datalab.test.ts` | 1756 | 11 |
