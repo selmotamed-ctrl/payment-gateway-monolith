@@ -349,7 +349,7 @@ export const CHAPTER1_CONTENT: Record<string, StepContent> = {
       },
       {
         symptom: "The `/sandbox/merchants/:id` detail page has no Reset button.",
-        fix: "By design: the detail page header has **Refresh**, **Copy summary**, **Seed demo**, **Seed history** and **Back**. Single-merchant Reset (`RESET`) is on `/sandbox/merchants` row **Actions** → **Reset sandbox** (dialog **Reset merchant sandbox**); full-plane Reset (`RESET SANDBOX`) is on the `/sandbox/overview` header (**Reset all sandbox data**).",
+        fix: "By design: the detail page header has **Help**, **Refresh**, **Copy summary**, **Seed demo**, **Seed history** and **Back**. Single-merchant Reset (`RESET`) is on `/sandbox/merchants` row **Actions** → **Reset sandbox** (dialog **Reset merchant sandbox**); full-plane Reset (`RESET SANDBOX`) is on the `/sandbox/overview` header (**Reset all sandbox data**).",
       },
       {
         symptom: "The Admin Sandbox Overview reports plane not SANDBOX or Fake Rails Unavailable.",
