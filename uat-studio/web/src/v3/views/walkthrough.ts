@@ -29,6 +29,7 @@ import {
 import { h, formatDateTime } from "../dom.ts";
 import { t } from "../i18n.ts";
 import { navigate } from "../router.ts";
+import { readSessionJson, runStorageKey, writeSessionJson } from "../storage.ts";
 import type { ViewContext } from "../context.ts";
 
 const STATUS_LABEL: Record<StepStatus, string> = {
@@ -39,7 +40,7 @@ const STATUS_LABEL: Record<StepStatus, string> = {
   blocked: "markBlocked",
 };
 
-const paramValues = new Map<string, string>();
+const paramCache = new Map<string, Map<string, string>>();
 const defectDraft: {
   title: string;
   severity: DefectRow["severity"];
@@ -50,23 +51,95 @@ const defectDraft: {
 const checkingSet = new Set<string>();
 const lastCheckErrors = new Map<string, string>();
 
-function inlineNodes(text: string): Array<Node | string> {
-  const nodes: Array<Node | string> = [];
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+function paramsForRun(runId: string): Map<string, string> {
+  let map = paramCache.get(runId);
+  if (!map) {
+    const stored = readSessionJson<Record<string, string>>(runStorageKey(runId, "step-params"), {});
+    map = new Map(Object.entries(stored));
+    paramCache.set(runId, map);
+  }
+  return map;
+}
+
+function setParamValue(runId: string, key: string, value: string): void {
+  const map = paramsForRun(runId);
+  map.set(key, value);
+  writeSessionJson(runStorageKey(runId, "step-params"), Object.fromEntries(map));
+}
+
+function urlAnchor(url: string): HTMLElement {
+  return h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, url);
+}
+
+function inlineNodes(text: string): Node[] {
+  const root = h("span");
+  const stack: HTMLElement[] = [root];
+  const current = (): HTMLElement => stack[stack.length - 1]!;
+  const appendPlain = (chunk: string): void => {
+    for (const ch of chunk) {
+      if (ch === "(") {
+        const paren = h("span", { class: "v3-paren" }, "(");
+        current().appendChild(paren);
+        stack.push(paren);
+      } else if (ch === ")" && stack.length > 1) {
+        current().appendChild(document.createTextNode(")"));
+        stack.pop();
+      } else {
+        current().appendChild(document.createTextNode(ch));
+      }
+    }
+  };
+  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|https?:\/\/[^\s<>"'`]+)/g;
   let last = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text)) !== null) {
-    if (match.index > last) nodes.push(text.slice(last, match.index));
+    if (match.index > last) appendPlain(text.slice(last, match.index));
     const token = match[0];
-    if (token.startsWith("`")) nodes.push(h("code", null, token.slice(1, -1)));
-    else nodes.push(h("strong", null, token.slice(2, -2)));
+    if (token.startsWith("`")) {
+      const inner = token.slice(1, -1);
+      const node = /^https?:\/\//i.test(inner)
+        ? h("a", { href: inner, target: "_blank", rel: "noopener noreferrer" }, h("code", null, inner))
+        : h("code", null, inner);
+      current().appendChild(node);
+    } else if (token.startsWith("**")) {
+      current().appendChild(h("strong", null, ...inlineNodes(token.slice(2, -2))));
+    } else {
+      const { url, trailing } = trimUrlPunctuation(token);
+      current().appendChild(urlAnchor(url));
+      if (trailing) appendPlain(trailing);
+    }
     last = match.index + token.length;
   }
-  if (last < text.length) nodes.push(text.slice(last));
-  return nodes;
+  if (last < text.length) appendPlain(text.slice(last));
+  return Array.from(root.childNodes);
 }
 
-function renderBlock(block: StepBlock): HTMLElement {
+function trimUrlPunctuation(raw: string): { url: string; trailing: string } {
+  let url = raw;
+  let trailing = "";
+  while (url.length > 0) {
+    const last = url[url.length - 1]!;
+    if (".,;:!?".includes(last)) {
+      trailing = last + trailing;
+      url = url.slice(0, -1);
+      continue;
+    }
+    if (last === ")" && (url.match(/\(/g)?.length ?? 0) < (url.match(/\)/g)?.length ?? 0)) {
+      trailing = last + trailing;
+      url = url.slice(0, -1);
+      continue;
+    }
+    if (last === "]" && (url.match(/\[/g)?.length ?? 0) < (url.match(/\]/g)?.length ?? 0)) {
+      trailing = last + trailing;
+      url = url.slice(0, -1);
+      continue;
+    }
+    break;
+  }
+  return { url, trailing };
+}
+
+function renderBlock(block: StepBlock, ctx: ViewContext): HTMLElement {
   switch (block.kind) {
     case "paragraph":
       return h("p", null, ...inlineNodes(block.text));
@@ -76,7 +149,10 @@ function renderBlock(block: StepBlock): HTMLElement {
       return list;
     }
     case "numbered": {
-      const list = h("ol", { class: "v3-numbered" });
+      const list = h("ol", {
+        class: "v3-numbered",
+        ...(block.start && block.start > 1 ? { start: block.start } : {}),
+      });
       for (const item of block.items) list.appendChild(h("li", null, ...inlineNodes(item)));
       return list;
     }
@@ -95,19 +171,45 @@ function renderBlock(block: StepBlock): HTMLElement {
       }
       return dl;
     }
-    case "code":
+    case "code": {
+      const copyButton = h(
+        "button",
+        {
+          type: "button",
+          class: "v3-btn v3-btn-small",
+          "data-copy-code": "true",
+          onClick: async () => {
+            try {
+              await navigator.clipboard.writeText(block.text);
+              copyButton.textContent = t("copied");
+              window.setTimeout(() => {
+                copyButton.textContent = t("copy");
+              }, 1500);
+            } catch {
+              ctx.toast(t("copyFailed"));
+            }
+          },
+        },
+        t("copy"),
+      );
       return h(
         "div",
         { class: "v3-code-block" },
-        block.label ? h("span", { class: "v3-code-label" }, block.label) : null,
+        h(
+          "div",
+          { class: "v3-code-head" },
+          block.label ? h("span", { class: "v3-code-label" }, block.label) : h("span"),
+          copyButton,
+        ),
         h("pre", null, h("code", { class: block.language ? `language-${block.language}` : "" }, block.text)),
       );
+    }
     case "table": {
       const table = h("table", { class: "v3-table" });
-      if (block.caption) table.appendChild(h("caption", null, block.caption));
+      if (block.caption) table.appendChild(h("caption", null, ...inlineNodes(block.caption)));
       const thead = h("thead");
       const headRow = h("tr");
-      for (const cell of block.headers) headRow.appendChild(h("th", { scope: "col" }, cell));
+      for (const cell of block.headers) headRow.appendChild(h("th", { scope: "col" }, ...inlineNodes(cell)));
       thead.appendChild(headRow);
       table.appendChild(thead);
       const tbody = h("tbody");
@@ -132,7 +234,7 @@ function renderBlock(block: StepBlock): HTMLElement {
             "a",
             { class: "v3-term-chip", href: `/glossary?term=${encodeURIComponent(term.id)}`, title: term.full },
             h("strong", null, term.term),
-            h("span", null, term.short),
+            h("span", null, ...inlineNodes(term.short)),
           ),
         );
       }
@@ -143,8 +245,8 @@ function renderBlock(block: StepBlock): HTMLElement {
   }
 }
 
-function renderBlocks(blocks: StepBlock[]): HTMLElement[] {
-  return blocks.map(renderBlock);
+function renderBlocks(blocks: StepBlock[], ctx: ViewContext): HTMLElement[] {
+  return blocks.map((block) => renderBlock(block, ctx));
 }
 
 function renderOutline(current: StepMeta): HTMLElement {
@@ -209,7 +311,7 @@ function checkWidget(
     h(
       "div",
       { class: "v3-check-head" },
-      h("div", null, h("strong", null, check.label), check.description ? h("p", { class: "v3-muted" }, ...inlineNodes(check.description)) : null),
+      h("div", null, h("strong", null, ...inlineNodes(check.label)), check.description ? h("p", { class: "v3-muted" }, ...inlineNodes(check.description)) : null),
       h("span", { class: "v3-check-kind" }, check.kind === "system" ? t("checks") : check.kind === "command" ? t("commandCheck") : t("confirmations")),
     ),
   );
@@ -217,15 +319,20 @@ function checkWidget(
   if (check.kind === "system" && check.verifierId) {
     const verifierId = check.verifierId;
     const spec = getVerifierSpec(verifierId);
-    const resultRow = [...ctx.state.checks].reverse().find((row) => row.stepId === step.id && row.checkId === verifierId);
+    let resultRow: (typeof ctx.state.checks)[number] | undefined;
+    for (const row of ctx.state.checks) {
+      if (row.stepId !== step.id || row.checkId !== verifierId) continue;
+      if (!resultRow || (row.checkedAt ?? "") > (resultRow.checkedAt ?? "")) resultRow = row;
+    }
     const lastResult = resultRow ? readResult(resultRow) : null;
     const expected = check.expected ?? (spec ? spec.expected.join(" ") : "");
     if (expected) {
-      card.appendChild(h("p", { class: "v3-check-expected" }, h("strong", null, `${t("expectedOutput")}: `), expected));
+      card.appendChild(h("p", { class: "v3-check-expected" }, h("strong", null, `${t("expectedOutput")}: `), ...inlineNodes(expected)));
     }
     const paramInputs = new Map<string, HTMLInputElement | HTMLSelectElement>();
     if (spec && spec.params.length > 0) {
       const paramRow = h("div", { class: "v3-param-grid" });
+      const storedParams = paramsForRun(runId);
       for (const name of spec.params) {
         const key = `${step.id}:${verifierId}:${name}`;
         const sharedKey = `${step.id}:*:${name}`;
@@ -233,13 +340,14 @@ function checkWidget(
         const input = h("input", {
           type: "text",
           class: "v3-input",
-          value: paramValues.get(key) ?? paramValues.get(sharedKey) ?? "",
+          value: storedParams.get(key) ?? storedParams.get(sharedKey) ?? "",
           placeholder: required ? "required" : "optional",
           "data-param": name,
+          "data-param-run": runId,
           onInput: (event: Event) => {
             const value = (event.target as HTMLInputElement).value;
-            paramValues.set(key, value);
-            paramValues.set(sharedKey, value);
+            setParamValue(runId, key, value);
+            setParamValue(runId, sharedKey, value);
           },
         }) as HTMLInputElement;
         paramInputs.set(name, input);
@@ -269,10 +377,11 @@ function checkWidget(
           checkingSet.add(key);
           lastCheckErrors.delete(key);
           const params: Record<string, string> = {};
+          const currentParams = paramsForRun(runId);
           for (const name of spec?.params ?? []) {
             const value =
-              (paramValues.get(`${step.id}:${verifierId}:${name}`) ??
-                paramValues.get(`${step.id}:*:${name}`) ??
+              (currentParams.get(`${step.id}:${verifierId}:${name}`) ??
+                currentParams.get(`${step.id}:*:${name}`) ??
                 "").trim();
             if (value) params[name] = value;
           }
@@ -308,7 +417,7 @@ function checkWidget(
     card.appendChild(h("pre", { class: "v3-code-inline" }, h("code", null, check.command)));
   }
   if (check.expected) {
-    card.appendChild(h("p", { class: "v3-check-expected" }, h("strong", null, `${t("expectedOutput")}: `), check.expected));
+    card.appendChild(h("p", { class: "v3-check-expected" }, h("strong", null, `${t("expectedOutput")}: `), ...inlineNodes(check.expected)));
   }
   card.appendChild(
     h(
@@ -323,7 +432,7 @@ function checkWidget(
           ctx.rerender();
         },
       }),
-      h("span", null, check.label),
+      h("span", null, ...inlineNodes(check.label)),
     ),
   );
   return card;
@@ -347,18 +456,18 @@ function renderVerificationResult(result: ApiVerificationResult, checkedAt?: str
       h("span", { class: "v3-muted v3-small" }, formatDateTime(checkedAt ?? result.checkedAt)),
     ),
   );
-  if (result.reason) box.appendChild(h("p", null, result.reason));
+  if (result.reason) box.appendChild(h("p", null, ...inlineNodes(result.reason)));
   if (result.observed.length > 0) {
     const list = h("ul", { class: "v3-list v3-small" });
-    for (const line of result.observed) list.appendChild(h("li", null, line));
+    for (const line of result.observed) list.appendChild(h("li", null, ...inlineNodes(line)));
     box.appendChild(h("div", { class: "v3-small" }, h("strong", null, `${t("observedLabel")}:`), list));
   }
   if (result.expected.length > 0) {
     box.appendChild(
-      h("p", { class: "v3-small v3-muted" }, h("strong", null, `${t("expectedOutput")}: `), result.expected.join(" ")),
+      h("p", { class: "v3-small v3-muted" }, h("strong", null, `${t("expectedOutput")}: `), ...inlineNodes(result.expected.join(" "))),
     );
   }
-  if (result.fixHint) box.appendChild(h("p", { class: "v3-small" }, h("strong", null, "Fix: "), result.fixHint));
+  if (result.fixHint) box.appendChild(h("p", { class: "v3-small" }, h("strong", null, "Fix: "), ...inlineNodes(result.fixHint)));
   if (result.evidence.length > 0) {
     const details = h("details", { class: "v3-small" });
     details.appendChild(h("summary", null, `${t("evidenceLabel")} (${result.evidence.length})`));
@@ -512,7 +621,7 @@ function renderContentCompleted(ctx: ViewContext, step: StepMeta, content: StepC
               title: term.full,
             },
             h("strong", null, term.term),
-            h("span", null, term.short),
+            h("span", null, ...inlineNodes(term.short)),
           );
         }),
       ),
@@ -531,39 +640,39 @@ function renderContentCompleted(ctx: ViewContext, step: StepMeta, content: StepC
     ),
   );
 
-  // Dual-path setup
-  const setup = h("section", { class: "v3-setup-grid" });
+  // Dual-path setup (hide the Optional Data Lab column when this step has no shortcuts)
+  const hasOptionalDataLab = content.optionalDataLab.length > 0;
+  const setup = h("section", { class: hasOptionalDataLab ? "v3-setup-grid" : "v3-setup-grid is-single" });
   setup.appendChild(
     h(
       "div",
       { class: "v3-card" },
       h("h2", null, t("setupByHand")),
-      ...renderBlocks(content.setupByHand),
+      ...renderBlocks(content.setupByHand, ctx),
     ),
   );
-  const quick = h(
-    "div",
-    { class: "v3-card" },
-    h("h2", null, t("optionalDataLab")),
-  );
-  if (content.optionalDataLab.length === 0) {
-    quick.appendChild(h("p", { class: "v3-muted" }, "No Data Lab shortcut is needed for this step."));
-  }
-  for (const ref of content.optionalDataLab) {
-    quick.appendChild(
-      h(
-        "div",
-        { class: "v3-quick-row" },
-        h(
-          "a",
-          { class: "v3-btn v3-btn-small", href: `/data-lab?action=${encodeURIComponent(ref.actionId)}` },
-          ref.label,
-        ),
-        ref.note ? h("span", { class: "v3-muted v3-small" }, ref.note) : null,
-      ),
+  if (hasOptionalDataLab) {
+    const quick = h(
+      "div",
+      { class: "v3-card" },
+      h("h2", null, t("optionalDataLab")),
     );
+    for (const ref of content.optionalDataLab) {
+      quick.appendChild(
+        h(
+          "div",
+          { class: "v3-quick-row" },
+          h(
+            "a",
+            { class: "v3-btn v3-btn-small", href: `/data-lab?action=${encodeURIComponent(ref.actionId)}` },
+            ref.label,
+          ),
+          ref.note ? h("span", { class: "v3-muted v3-small" }, ...inlineNodes(ref.note)) : null,
+        ),
+      );
+    }
+    setup.appendChild(quick);
   }
-  setup.appendChild(quick);
   wrap.appendChild(setup);
 
   // Walkthrough (terms blocks are lifted into the "Key terms" card above)
@@ -575,7 +684,7 @@ function renderContentCompleted(ctx: ViewContext, step: StepMeta, content: StepC
       h(
         "div",
         { class: "v3-prose" },
-        ...renderBlocks(content.walkthrough.filter((block) => block.kind !== "terms")),
+        ...renderBlocks(content.walkthrough.filter((block) => block.kind !== "terms"), ctx),
       ),
     ),
   );
@@ -629,7 +738,7 @@ function renderContentCompleted(ctx: ViewContext, step: StepMeta, content: StepC
               ctx.rerender();
             },
           }),
-          h("span", null, confirmation.label),
+          h("span", null, ...inlineNodes(confirmation.label)),
         ),
       );
     }

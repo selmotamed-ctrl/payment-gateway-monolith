@@ -142,7 +142,7 @@ export const TERMS: GlossaryTerm[] = [
     term: "Sandbox Studio",
     aliases: ["Sandbox Studio (Testing & Training)"],
     category: "Planes & test setup",
-    introducedIn: "act07-s02",
+    introducedIn: "act03-s01",
     short: "The Merchant Portal section for practising with Sandbox wallets, links and payments.",
     full: "Sandbox Studio is the merchant-facing set of eleven pages under /portal/sandbox/. It uses the Sandbox core and database, shows an amber Sandbox banner, and is fully isolated from the Live portal.",
   },

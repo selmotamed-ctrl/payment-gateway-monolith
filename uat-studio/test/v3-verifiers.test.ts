@@ -7,6 +7,8 @@ import { ALL_VERIFIER_SPECS } from "../catalog/verifiers.ts";
 
 const REFERENCE = "PA-V3TEST-25-0001";
 const ATTEMPT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const DEV_MERCHANT_ID = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+const LAB_MERCHANT_ID = "0192f6a0-1111-7111-8111-111111111111";
 const LINK_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const JOURNAL_ID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const ENTRY_KEYS = [
@@ -26,6 +28,9 @@ interface StubState {
   storageHealthy: boolean;
   authMeWorks: boolean;
   demoSeeded: boolean;
+  devSandboxSeeded: boolean;
+  devMerchantScoped: boolean;
+  devUserPresent: boolean;
   paymentPresent: boolean;
   paymentBadJournal: boolean;
   dashboardOk: boolean;
@@ -39,6 +44,9 @@ const state: StubState = {
   storageHealthy: true,
   authMeWorks: true,
   demoSeeded: true,
+  devSandboxSeeded: false,
+  devMerchantScoped: false,
+  devUserPresent: true,
   paymentPresent: true,
   paymentBadJournal: false,
   dashboardOk: true,
@@ -52,6 +60,9 @@ function resetState(): void {
   state.storageHealthy = true;
   state.authMeWorks = true;
   state.demoSeeded = true;
+  state.devSandboxSeeded = false;
+  state.devMerchantScoped = false;
+  state.devUserPresent = true;
   state.paymentPresent = true;
   state.paymentBadJournal = false;
   state.dashboardOk = true;
@@ -110,18 +121,59 @@ function adminHandler(req: Request): Response {
       walArchiveHealthy: state.backupHealthy,
     });
   }
-  if (path.startsWith("/api/v1/admin/sandbox/merchants/") && path.endsWith("/overview")) {
+  if (path === "/api/v1/admin/users" && req.method === "GET") {
+    const users = state.devUserPresent
+      ? [
+          {
+            id: "dev-user-1",
+            email: "dev-merchant@payment-gateway.local",
+            merchantId: DEV_MERCHANT_ID,
+            role: "MERCHANT_ADMIN",
+          },
+        ]
+      : [];
+    return json({ users, total: users.length });
+  }
+  if (path === "/api/v1/admin/users/dev-user-1" && req.method === "GET") {
+    if (!state.devUserPresent) return json({ code: "USER_NOT_FOUND" }, 404);
     return json({
-      merchantId: "0192f6a0-1111-7111-8111-111111111111",
+      user: {
+        id: "dev-user-1",
+        email: "dev-merchant@payment-gateway.local",
+        merchantId: DEV_MERCHANT_ID,
+        appScopeIds: state.devMerchantScoped ? ["live-app-1"] : [],
+      },
+    });
+  }
+  if (path === "/api/v1/admin/sandbox/merchants" && req.method === "GET") {
+    const merchants: Array<Record<string, unknown>> = [];
+    if (state.devSandboxSeeded) {
+      merchants.push({ id: DEV_MERCHANT_ID, tradeName: "Sandbox Merchant dddddddd", legalName: "Sandbox Merchant dddddddd", status: "ACTIVE" });
+    }
+    if (state.demoSeeded) {
+      merchants.push({ id: LAB_MERCHANT_ID, tradeName: "Sandbox Merchant 0192f6a0", legalName: "Sandbox Merchant 0192f6a0", status: "ACTIVE" });
+    }
+    return json({ merchants, total: merchants.length, page: 1, pageSize: 200 });
+  }
+  if (path.startsWith("/api/v1/admin/sandbox/merchants/") && path.endsWith("/overview")) {
+    const merchantId = decodeURIComponent(path.split("/").at(-2) ?? "");
+    const seeded =
+      merchantId === DEV_MERCHANT_ID
+        ? state.devSandboxSeeded
+        : merchantId === LAB_MERCHANT_ID
+          ? state.demoSeeded
+          : false;
+    return json({
+      merchantId,
       counts: {
-        wallets: state.demoSeeded ? 1 : 0,
-        applications: state.demoSeeded ? 1 : 0,
-        links: state.demoSeeded ? 3 : 0,
+        wallets: seeded ? 1 : 0,
+        applications: seeded ? 1 : 0,
+        links: seeded ? 3 : 0,
         attempts: 0,
         cashouts: 0,
         disputes: 0,
       },
-      wallets: state.demoSeeded
+      wallets: seeded
         ? [{ id: "wallet-1", name: "Sandbox Primary LYD Wallet", currency: "LYD", status: "ACTIVE", availableBalance: "5000.0000" }]
         : [],
       syncAudits: [],
@@ -318,7 +370,7 @@ function ctx(): VerifierContext {
 
 describe("v3 Check Now verifiers — specs and pass/fail with case present/absent", () => {
   test("v3 verifier specs are part of the combined lookup without changing legacy ids", () => {
-    expect(V3_VERIFIER_IDS.length).toBe(6);
+    expect(V3_VERIFIER_IDS.length).toBe(7);
     for (const id of V3_VERIFIER_IDS) {
       expect(ALL_VERIFIER_SPECS[id]?.checkId).toBe(id);
       expect(V3_VERIFIER_SPECS[id]?.expected.length).toBeGreaterThan(0);
@@ -361,11 +413,57 @@ describe("v3 Check Now verifiers — specs and pass/fail with case present/absen
     const ok = await runV3Verifier("v3-sandbox-demo-workspace", {}, ctx());
     expect(ok.status).toBe("PASSED");
     expect(ok.observed.join(" ")).toContain("links=3");
+    expect(ok.observed.join(" ")).toContain("verified merchant");
+    expect(ok.observed.join(" ")).toContain(LAB_MERCHANT_ID);
 
     state.demoSeeded = false;
     const bad = await runV3Verifier("v3-sandbox-demo-workspace", {}, ctx());
     expect(bad.status).toBe("FAILED");
     expect(bad.observed.join(" ")).toContain("links=0");
+  });
+
+  test("v3-sandbox-demo-workspace auto-resolves dev-merchant's Sandbox merchant and accepts optional merchantId without Data Lab", async () => {
+    state.demoSeeded = false;
+    state.devSandboxSeeded = true;
+    const dev = await runV3Verifier("v3-sandbox-demo-workspace", {}, ctx());
+    expect(dev.status).toBe("PASSED");
+    expect(dev.observed.join(" ")).toContain(DEV_MERCHANT_ID);
+    expect(dev.observed.join(" ")).toContain("Sandbox Merchant dddddddd");
+    expect(dev.observed.join(" ")).toContain("dev-merchant Sandbox merchant");
+    expect(dev.evidence.some((row) => row.label === "Verified Sandbox merchant" && row.summary.includes(DEV_MERCHANT_ID))).toBe(true);
+
+    const explicit = await runV3Verifier("v3-sandbox-demo-workspace", { merchantId: DEV_MERCHANT_ID }, ctx());
+    expect(explicit.status).toBe("PASSED");
+    expect(explicit.observed.join(" ")).toContain("requested merchantId");
+
+    const explicitEmpty = await runV3Verifier("v3-sandbox-demo-workspace", { merchantId: LAB_MERCHANT_ID }, ctx());
+    expect(explicitEmpty.status).toBe("FAILED");
+    expect(explicitEmpty.observed.join(" ")).toContain(LAB_MERCHANT_ID);
+
+    state.demoSeeded = true;
+    state.devSandboxSeeded = false;
+    const lab = await runV3Verifier("v3-sandbox-demo-workspace", {}, ctx());
+    expect(lab.status).toBe("PASSED");
+    expect(lab.observed.join(" ")).toContain(LAB_MERCHANT_ID);
+  });
+
+  test("v3-dev-merchant-scope reports unscoped vs scoped practice merchant honestly", async () => {
+    const ok = await runV3Verifier("v3-dev-merchant-scope", {}, ctx());
+    expect(ok.status).toBe("PASSED");
+    expect(ok.observed.join(" ")).toContain("appScopeIds=[]");
+    expect(ok.observed.join(" ")).toContain("DEV_MERCHANT_UNSCOPED is applied");
+
+    state.devMerchantScoped = true;
+    const scoped = await runV3Verifier("v3-dev-merchant-scope", {}, ctx());
+    expect(scoped.status).toBe("FAILED");
+    expect(scoped.observed.join(" ")).toContain("APP_SCOPE_VIOLATION");
+    expect(scoped.observed.join(" ")).toContain("scoped=true");
+    resetState();
+
+    state.devUserPresent = false;
+    const missing = await runV3Verifier("v3-dev-merchant-scope", {}, ctx());
+    expect(missing.status).toBe("FAILED");
+    expect(missing.observed.join(" ")).toContain("not found");
   });
 
   test("v3-payment-settled-balanced and v3-four-way-match pass with the settled payment and fail when absent or mismatched", async () => {

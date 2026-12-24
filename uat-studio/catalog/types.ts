@@ -57,7 +57,7 @@ export interface StepMeta {
 export type StepBlock =
   | { kind: "paragraph"; text: string }
   | { kind: "bullets"; items: string[] }
-  | { kind: "numbered"; items: string[] }
+  | { kind: "numbered"; start?: number; items: string[] }
   | { kind: "callout"; tone: "info" | "warning" | "success" | "danger"; title?: string; text: string }
   | { kind: "facts"; items: Array<{ label: string; value: string }> }
   | { kind: "code"; language?: string; label?: string; text: string }

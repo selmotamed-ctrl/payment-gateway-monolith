@@ -15,9 +15,10 @@ import {
 import { h, formatDateTime } from "../dom.ts";
 import { t } from "../i18n.ts";
 import { navigate } from "../router.ts";
+import { readSessionJson, runStorageKey, writeSessionJson } from "../storage.ts";
 import type { ViewContext } from "../context.ts";
 
-const dlState: {
+interface PersistedDataLabState {
   lastActionId: string | null;
   filter: string;
   params: Record<string, string>;
@@ -25,8 +26,11 @@ const dlState: {
   preflight: PreflightResult | null;
   preview: PreviewResult | null;
   run: RunActionResponse | null;
-  busy: "preflight" | "preview" | "run" | null;
   error: string | null;
+}
+
+const dlState: PersistedDataLabState & {
+  busy: "preflight" | "preview" | "run" | null;
 } = {
   lastActionId: null,
   filter: "",
@@ -38,6 +42,40 @@ const dlState: {
   busy: null,
   error: null,
 };
+
+let loadedDlRunId: string | null = null;
+
+function persistDlState(runId: string): void {
+  const snapshot: PersistedDataLabState = {
+    lastActionId: dlState.lastActionId,
+    filter: dlState.filter,
+    params: dlState.params,
+    confirm: dlState.confirm,
+    preflight: dlState.preflight,
+    preview: dlState.preview,
+    run: dlState.run,
+    error: dlState.error,
+  };
+  writeSessionJson(runStorageKey(runId, "datalab"), snapshot);
+}
+
+function ensureDlRunState(runId: string): void {
+  if (loadedDlRunId === runId) return;
+  loadedDlRunId = runId;
+  const stored = readSessionJson<Partial<PersistedDataLabState>>(runStorageKey(runId, "datalab"), {});
+  dlState.lastActionId = typeof stored.lastActionId === "string" ? stored.lastActionId : null;
+  dlState.filter = typeof stored.filter === "string" ? stored.filter : "";
+  dlState.params =
+    stored.params && typeof stored.params === "object" && !Array.isArray(stored.params)
+      ? { ...(stored.params as Record<string, string>) }
+      : {};
+  dlState.confirm = typeof stored.confirm === "string" ? stored.confirm : "";
+  dlState.preflight = stored.preflight ?? null;
+  dlState.preview = stored.preview ?? null;
+  dlState.run = stored.run ?? null;
+  dlState.busy = null;
+  dlState.error = typeof stored.error === "string" ? stored.error : null;
+}
 
 function defaultsFor(action: DataLabActionMeta): Record<string, string> {
   const values: Record<string, string> = {};
@@ -71,7 +109,7 @@ function renderChecks(checks: Array<{ code: string; label: string; ok: boolean; 
   return list;
 }
 
-function renderActionList(selectedId: string | null, rerender: () => void): HTMLElement {
+function renderActionList(ctx: ViewContext, selectedId: string | null): HTMLElement {
   const root = h("div", { class: "v3-card v3-dl-list" });
   root.appendChild(h("h2", null, "Data Lab actions"));
   const filter = h("input", {
@@ -119,6 +157,7 @@ function renderActionList(selectedId: string | null, rerender: () => void): HTML
   };
   filter.addEventListener("input", () => {
     dlState.filter = filter.value;
+    persistDlState(ctx.state.activeRunId);
     paint();
   });
   paint();
@@ -178,6 +217,7 @@ function renderDetail(ctx: ViewContext, action: DataLabActionMeta): HTMLElement 
           "data-dl-param": param.name,
           onChange: (event: Event) => {
             dlState.params[param.name] = (event.target as HTMLSelectElement).value;
+            persistDlState(ctx.state.activeRunId);
           },
         }) as HTMLSelectElement;
         if (!param.required) select.appendChild(h("option", { value: "" }, "—"));
@@ -193,6 +233,7 @@ function renderDetail(ctx: ViewContext, action: DataLabActionMeta): HTMLElement 
           "data-dl-param": param.name,
           onChange: (event: Event) => {
             dlState.params[param.name] = (event.target as HTMLSelectElement).value;
+            persistDlState(ctx.state.activeRunId);
           },
         }) as HTMLSelectElement;
         for (const option of ["true", "false"]) {
@@ -210,6 +251,7 @@ function renderDetail(ctx: ViewContext, action: DataLabActionMeta): HTMLElement 
           "data-dl-param": param.name,
           onInput: (event: Event) => {
             dlState.params[param.name] = (event.target as HTMLInputElement).value;
+            persistDlState(ctx.state.activeRunId);
           },
         }) as HTMLInputElement;
       }
@@ -242,6 +284,7 @@ function renderDetail(ctx: ViewContext, action: DataLabActionMeta): HTMLElement 
       "data-uat-v3-confirm-phrase": "true",
       onInput: (event: Event) => {
         dlState.confirm = (event.target as HTMLInputElement).value;
+        persistDlState(ctx.state.activeRunId);
         updateButtons();
       },
     }) as HTMLInputElement;
@@ -401,11 +444,13 @@ async function invoke(
     dlState.error = error instanceof Error ? error.message : String(error);
   } finally {
     dlState.busy = null;
+    persistDlState(ctx.state.activeRunId);
     ctx.rerender();
   }
 }
 
 export function renderDataLab(ctx: ViewContext, actionId: string | null): HTMLElement {
+  ensureDlRunState(ctx.state.activeRunId);
   const root = h("div", { class: "v3-view v3-datalab" });
   root.appendChild(
     h(
@@ -425,10 +470,11 @@ export function renderDataLab(ctx: ViewContext, actionId: string | null): HTMLEl
     dlState.preview = null;
     dlState.run = null;
     dlState.error = null;
+    persistDlState(ctx.state.activeRunId);
   }
 
   const layout = h("div", { class: "v3-datalab-layout" });
-  layout.appendChild(renderActionList(action?.id ?? null, ctx.rerender));
+  layout.appendChild(renderActionList(ctx, action?.id ?? null));
   const right = h("div", { class: "v3-datalab-right" });
   if (action) {
     right.appendChild(renderDetail(ctx, action));

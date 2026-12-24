@@ -24,9 +24,25 @@ export interface ProductRequestOptions {
   headers?: Record<string, string>;
 }
 
+export interface SessionTokenCacheEntry {
+  token: string;
+  obtainedAt: number;
+}
+
+/** In-process session token cache shared by server-side verifier/Data Lab clients. */
+export type SessionTokenCache = Map<string, SessionTokenCacheEntry>;
+
+/** Shared cache for one UAT Studio process (tokens live until 401 or TTL). */
+export const SERVER_SESSION_TOKEN_CACHE: SessionTokenCache = new Map();
+
+// Product sessions live 12h; refresh slightly early so a cached token is never near expiry.
+const TOKEN_CACHE_TTL_MS = 11 * 60 * 60 * 1000;
+
 export interface ProductClientOptions {
   identity: Identity;
   readOnly?: boolean;
+  /** Optional shared token cache; omitted by default so callers/tests get isolated sessions. */
+  tokenCache?: SessionTokenCache;
 }
 
 export interface VerifierClients {
@@ -41,6 +57,8 @@ interface ClientState {
   readOnly: boolean;
   token: string | null;
   tokenObtainedAt: number | null;
+  tokenCache: SessionTokenCache | null;
+  cacheKey: string | null;
 }
 
 const ALLOWED_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
@@ -170,6 +188,10 @@ type LoginOutcome =
   | { ok: false; response: ProductResponse };
 
 function clearToken(state: ClientState): void {
+  if (state.tokenCache && state.cacheKey) {
+    const cached = state.tokenCache.get(state.cacheKey);
+    if (!cached || cached.token === state.token) state.tokenCache.delete(state.cacheKey);
+  }
   state.token = null;
   state.tokenObtainedAt = null;
 }
@@ -224,6 +246,9 @@ async function loginForState(state: ClientState): Promise<LoginOutcome> {
   }
   state.token = token;
   state.tokenObtainedAt = Date.now();
+  if (state.tokenCache && state.cacheKey) {
+    state.tokenCache.set(state.cacheKey, { token, obtainedAt: state.tokenObtainedAt });
+  }
   return { ok: true, token };
 }
 
@@ -290,11 +315,29 @@ export class ProductClient {
     }
     this.identity = options.identity;
     this.readOnly = options.readOnly === true;
+    const entry = identityEntry(options.identity);
+    const tokenCache = options.tokenCache ?? null;
+    const cacheKey = tokenCache
+      ? `${options.identity}|${entry.loginEdge}|${apiBase(entry.loginEdge)}|${identityEmail(options.identity)}`
+      : null;
+    let token: string | null = null;
+    let tokenObtainedAt: number | null = null;
+    if (tokenCache && cacheKey) {
+      const cached = tokenCache.get(cacheKey);
+      if (cached && Date.now() - cached.obtainedAt < TOKEN_CACHE_TTL_MS && cached.token) {
+        token = cached.token;
+        tokenObtainedAt = cached.obtainedAt;
+      } else if (cached) {
+        tokenCache.delete(cacheKey);
+      }
+    }
     this.state = {
       identity: options.identity,
       readOnly: this.readOnly,
-      token: null,
-      tokenObtainedAt: null,
+      token,
+      tokenObtainedAt,
+      tokenCache,
+      cacheKey,
     };
   }
 
@@ -391,14 +434,20 @@ export class ProductClient {
   }
 }
 
-export function createReadOnlyClients(options: { readOnly: true }): VerifierClients {
+export function createReadOnlyClients(options: { readOnly: true; tokenCache?: SessionTokenCache }): VerifierClients {
   if (options?.readOnly !== true) {
     throw new Error("createReadOnlyClients requires readOnly: true.");
   }
+  const tokenCache = options.tokenCache;
   return {
-    verifier: new ProductClient({ readOnly: true, identity: "verifier" }),
-    datalab: new ProductClient({ readOnly: true, identity: "datalab" }),
-    operator: new ProductClient({ readOnly: true, identity: "operator" }),
-    caseBOwner: new ProductClient({ readOnly: true, identity: "caseBOwner" }),
+    verifier: new ProductClient({ readOnly: true, identity: "verifier", tokenCache }),
+    datalab: new ProductClient({ readOnly: true, identity: "datalab", tokenCache }),
+    operator: new ProductClient({ readOnly: true, identity: "operator", tokenCache }),
+    caseBOwner: new ProductClient({ readOnly: true, identity: "caseBOwner", tokenCache }),
   };
+}
+
+/** Server-side clients reuse valid product session tokens instead of burning admin sign-in limits. */
+export function createServerReadOnlyClients(): VerifierClients {
+  return createReadOnlyClients({ readOnly: true, tokenCache: SERVER_SESSION_TOKEN_CACHE });
 }

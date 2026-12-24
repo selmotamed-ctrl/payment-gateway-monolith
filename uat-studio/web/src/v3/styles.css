@@ -135,6 +135,7 @@ pre code { background: transparent; padding: 0; }
 .v3-lead { font-size: 16px; color: var(--muted); max-width: 70ch; }
 .v3-eyebrow { text-transform: uppercase; letter-spacing: 0.08em; font-size: 11px; font-weight: 700; color: var(--accent); margin-bottom: 6px; }
 .v3-prose p { max-width: 88ch; }
+.v3-paren { color: var(--muted); opacity: 0.78; }
 .v3-list, .v3-numbered { margin: 0 0 10px; padding-inline-start: 22px; }
 .v3-list li, .v3-numbered li { margin-block: 4px; }
 .v3-empty-card { min-height: 200px; display: grid; place-items: center; text-align: center; }
@@ -227,7 +228,8 @@ select.v3-input { min-width: 140px; }
 .v3-facts dt { color: var(--muted); font-weight: 600; }
 .v3-facts dd { margin: 0; }
 .v3-code-block { margin-block: 10px; }
-.v3-code-label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.v3-code-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; }
+.v3-code-label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 0; }
 .v3-code-inline { margin-block: 8px; }
 .v3-table { width: 100%; border-collapse: collapse; margin-block: 10px; font-size: 13.5px; }
 .v3-table th, .v3-table td { text-align: start; border-bottom: 1px solid var(--border); padding: 7px 8px; vertical-align: top; }
@@ -294,6 +296,7 @@ select.v3-input { min-width: 140px; }
 .v3-step-content { display: flex; flex-direction: column; gap: 16px; }
 .v3-lead-text { font-size: 16px; }
 .v3-setup-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 16px; }
+.v3-setup-grid.is-single { grid-template-columns: minmax(0, 1fr); }
 .v3-quick-row { display: flex; flex-direction: column; gap: 4px; margin-block: 8px; }
 .v3-term-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 8px; }
 .v3-term-chip { display: inline-flex; flex-direction: column; gap: 1px; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 5px 8px; font-size: 12px; text-decoration: none; color: var(--ink); background: var(--bg-soft); max-width: 260px; }

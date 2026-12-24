@@ -82,6 +82,16 @@ async function main(): Promise<void> {
     gate: Boolean(document.querySelector("[data-uat-v3-golive]")),
   }));
   check("home", home.h1.includes("One real payment") && home.chapters === 15 && home.healthTiles >= 10 && home.navLinks === 5 && home.runChip && home.gate, JSON.stringify(home));
+  const homeGate = await page.evaluate(() => ({
+    state: document.querySelector("[data-uat-v3-gate-state]")?.getAttribute("data-uat-v3-gate-state") ?? "",
+    counts: document.querySelector("[data-uat-v3-gate-counts]")?.textContent ?? "",
+    text: document.querySelector("[data-uat-v3-golive]")?.textContent ?? "",
+  }));
+  check(
+    "home-gate-honesty",
+    homeGate.state === "blocked" && !homeGate.text.includes("Ready for sign-off") && /Steps verified: 0\/86/.test(homeGate.counts) && /System checks passed: 0\/\d+/.test(homeGate.counts),
+    JSON.stringify(homeGate),
+  );
 
   // Client-side navigation: Home -> Coverage
   await page.click(".v3-nav a[href='/coverage']");
@@ -108,6 +118,13 @@ async function main(): Promise<void> {
     keyTerms: document.querySelectorAll("[data-uat-v3-key-terms] .v3-term-chip").length,
     checks: document.querySelectorAll(".v3-check-card").length,
     placeholder: document.body.textContent?.includes("scheduled for a later writing work package") ?? false,
+    setupSingle: Boolean(document.querySelector(".v3-setup-grid.is-single")),
+    emptyDataLabBox: (document.body.textContent ?? "").includes("No Data Lab shortcut is needed"),
+    parenSpans: document.querySelectorAll(".v3-paren").length,
+    parenOpacity: (() => {
+      const el = document.querySelector(".v3-paren") as HTMLElement | null;
+      return el ? getComputedStyle(el).opacity : "";
+    })(),
   }));
   check(
     "walkthrough",
@@ -116,8 +133,37 @@ async function main(): Promise<void> {
       walkthrough.statusControls === 4 &&
       walkthrough.keyTerms > 5 &&
       walkthrough.checks === 2 &&
-      !walkthrough.placeholder,
+      !walkthrough.placeholder &&
+      walkthrough.setupSingle &&
+      !walkthrough.emptyDataLabBox &&
+      walkthrough.parenSpans > 0 &&
+      walkthrough.parenOpacity !== "" &&
+      Number(walkthrough.parenOpacity) < 1,
     JSON.stringify(walkthrough),
+  );
+  // Clickable URLs in inlineNodes and persisted step parameter values across reload.
+  await goto("/chapters/1/act07-s02", ".v3-walkthrough-view");
+  const paramPersistence = await (async () => {
+    const input = page.locator("[data-param='reference']");
+    await input.fill("PA-PERSIST-TEST");
+    await page.reload({ waitUntil: "networkidle" });
+    await page.waitForSelector(".v3-walkthrough-view", { timeout: 8000 });
+    return page.locator("[data-param='reference']").inputValue();
+  })();
+  check("step-param-persistence", paramPersistence === "PA-PERSIST-TEST", paramPersistence);
+  await goto("/chapters/1/act01-s02", ".v3-walkthrough-view");
+  const links = await page.evaluate(() => {
+    const anchors = Array.from(document.querySelectorAll(".v3-article a[href^='http']")) as HTMLAnchorElement[];
+    return anchors.map((anchor) => ({
+      href: anchor.getAttribute("href"),
+      target: anchor.getAttribute("target"),
+      rel: anchor.getAttribute("rel"),
+    }));
+  });
+  check(
+    "clickable-urls",
+    links.length > 0 && links.every((link) => /^https?:\/\//.test(link.href ?? "") && link.target === "_blank" && (link.rel ?? "").includes("noopener") && (link.rel ?? "").includes("noreferrer")),
+    `${links.length} external link(s)`,
   );
   await goto("/chapters/7/act09-s02", ".v3-walkthrough-view");
   const drill = await page.evaluate(() => ({
@@ -128,6 +174,8 @@ async function main(): Promise<void> {
       (row.textContent ?? "").includes("AttemptStatus "),
     ).length,
     placeholder: document.body.textContent?.includes("scheduled for a later writing work package") ?? false,
+    codeBlocks: document.querySelectorAll(".v3-walkthrough-view .v3-code-block").length,
+    copyButtons: document.querySelectorAll(".v3-walkthrough-view [data-copy-code]").length,
   }));
   check(
     "authored-drill",
@@ -135,7 +183,9 @@ async function main(): Promise<void> {
       drill.checks === 6 &&
       drill.keyTerms > 3 &&
       drill.statusRows === 14 &&
-      !drill.placeholder,
+      !drill.placeholder &&
+      drill.codeBlocks >= 5 &&
+      drill.copyButtons === drill.codeBlocks,
     JSON.stringify(drill),
   );
   await goto("/chapters/3/act01-s04", ".v3-walkthrough-view");
@@ -158,6 +208,10 @@ async function main(): Promise<void> {
   await page.fill("[data-uat-v3-confirm-phrase]", "SEED SANDBOX DEMO");
   const runDisabledAfter = await page.isDisabled("[data-uat-v3-dl-run]");
   check("datalab-confirmation", runDisabledBefore && !runDisabledAfter, `disabled before=${runDisabledBefore} after=${runDisabledAfter}`);
+  await page.reload({ waitUntil: "networkidle" });
+  await page.waitForSelector(".v3-datalab", { timeout: 8000 });
+  const persistedConfirm = await page.locator("[data-uat-v3-confirm-phrase]").inputValue();
+  check("datalab-persistence", persistedConfirm === "SEED SANDBOX DEMO", persistedConfirm);
 
   // 5. Verification Runners & Go-Live Sign-Off
   await goto("/signoff", ".v3-signoff");
@@ -166,8 +220,20 @@ async function main(): Promise<void> {
     comparator: Boolean(document.querySelector("[data-uat-v3-comparator]")),
     defects: Boolean(document.querySelector("[data-uat-v3-defects]")),
     exports: document.querySelectorAll(".v3-export-card a").length,
+    gate: document.querySelector("[data-uat-v3-signoff-gate-state]")?.getAttribute("data-uat-v3-signoff-gate-state") ?? "",
+    gateCounts: document.querySelector("[data-uat-v3-signoff-gate-counts]")?.textContent ?? "",
   }));
-  check("signoff", signoff.runners === 9 && signoff.comparator && signoff.defects && signoff.exports === 3, JSON.stringify(signoff));
+  check(
+    "signoff",
+    signoff.runners === 9 &&
+      signoff.comparator &&
+      signoff.defects &&
+      signoff.exports === 3 &&
+      signoff.gate === "blocked" &&
+      /Steps verified0\/86/.test(signoff.gateCounts) &&
+      /System checks passed0\/\d+/.test(signoff.gateCounts),
+    JSON.stringify(signoff),
+  );
 
   // 6. Glossary & Environment + Arabic RTL toggle
   await goto("/glossary", ".v3-glossary");

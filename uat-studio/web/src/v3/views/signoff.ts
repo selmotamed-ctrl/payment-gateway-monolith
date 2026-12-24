@@ -1,5 +1,6 @@
 // Verification Runners & Go-Live Sign-Off: runners panel, run comparator, defects and exports.
 import { STEP_BY_ID, STEPS } from "../../../../catalog/path.ts";
+import { computeGateSummary, type GateSummary } from "../../../../catalog/gate.ts";
 import { VERIFICATION_RUNNERS } from "../../../../catalog/runners.ts";
 import type { VerificationRunnerMeta } from "../../../../catalog/types.ts";
 import {
@@ -584,6 +585,73 @@ function renderDefects(ctx: ViewContext): HTMLElement {
   return card;
 }
 
+function renderGateSummary(gate: GateSummary): HTMLElement {
+  const card = h("section", { class: "v3-card v3-gate-summary", "data-uat-v3-signoff-gate": "true" });
+  card.appendChild(
+    h(
+      "div",
+      { class: "v3-section-head" },
+      h("h2", null, "Go-Live Gate"),
+      h(
+        "span",
+        { class: `v3-status-chip status-${gate.ready ? "passed" : "failed"}`, "data-uat-v3-signoff-gate-state": gate.ready ? "ready" : "blocked" },
+        gate.ready ? "Ready for sign-off" : "Blocked — not ready for sign-off",
+      ),
+    ),
+  );
+  const facts = h("dl", { class: "v3-facts", "data-uat-v3-signoff-gate-counts": "true" });
+  const rows: Array<[string, string]> = [
+    ["Steps verified", `${gate.verifiedSteps}/${gate.totalSteps}`],
+    ["Manual passed steps", `${gate.passedSteps}/${gate.totalSteps}`],
+    ["System checks passed", `${gate.passedSystemChecks}/${gate.totalSystemChecks}`],
+    ["Confirmations checked", `${gate.checkedConfirmations}/${gate.totalConfirmations}`],
+    ["Open defects", String(gate.openDefects)],
+  ];
+  for (const [label, value] of rows) {
+    facts.appendChild(h("dt", null, label));
+    facts.appendChild(h("dd", null, value));
+  }
+  card.appendChild(facts);
+  card.appendChild(
+    h(
+      "p",
+      { class: "v3-muted v3-small" },
+      "A step counts as verified only when its manual status is passed, every required Check Now system check has a recorded PASSED result in this run, and every tester confirmation on that step is checked. Any unrun/failed check, unchecked confirmation or open defect blocks Ready for sign-off.",
+    ),
+  );
+  if (!gate.ready) {
+    const authoredMissing = gate.steps.filter(
+      (step) =>
+        step.passed &&
+        (step.missingChecks.length > 0 || step.missingConfirmations.length > 0),
+    );
+    const notPassed = gate.steps.filter((step) => !step.passed).length;
+    const reasons: string[] = [];
+    if (notPassed > 0) reasons.push(`${notPassed} step(s) not marked passed`);
+    if (gate.passedSystemChecks !== gate.totalSystemChecks) {
+      reasons.push(`${gate.totalSystemChecks - gate.passedSystemChecks} required system check(s) unrun/failed`);
+    }
+    if (gate.checkedConfirmations !== gate.totalConfirmations) {
+      reasons.push(`${gate.totalConfirmations - gate.checkedConfirmations} required confirmation(s) unchecked`);
+    }
+    if (gate.openDefects > 0) reasons.push(`${gate.openDefects} open defect(s)`);
+    card.appendChild(h("div", { class: "v3-callout tone-warning", "data-uat-v3-signoff-blockers": "true" }, `Blocked by: ${reasons.join(" · ")}`));
+    if (authoredMissing.length > 0) {
+      const note = authoredMissing
+        .slice(0, 12)
+        .map((step) => {
+          const parts: string[] = [];
+          if (step.missingChecks.length > 0) parts.push(`checks: ${step.missingChecks.join(", ")}`);
+          if (step.missingConfirmations.length > 0) parts.push(`${step.missingConfirmations.length} confirmation(s)`);
+          return `${step.stepId} (${parts.join("; ")})`;
+        })
+        .join(" · ");
+      card.appendChild(h("p", { class: "v3-small", "data-uat-v3-signoff-missing": "true" }, `Passed but not gate-verified: ${note}`));
+    }
+  }
+  return card;
+}
+
 export function renderSignoff(ctx: ViewContext): HTMLElement {
   const root = h("div", { class: "v3-view v3-signoff" });
   root.appendChild(
@@ -594,6 +662,9 @@ export function renderSignoff(ctx: ViewContext): HTMLElement {
       h("span", { class: "v3-chip" }, `${VERIFICATION_RUNNERS.length} runners`),
     ),
   );
+
+  const gate = computeGateSummary(ctx.state);
+  root.appendChild(renderGateSummary(gate));
 
   const exportCard = h("section", { class: "v3-card v3-export-card" });
   exportCard.appendChild(h("h2", null, t("exportTitle")));

@@ -1,11 +1,72 @@
 import { describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { CHAPTERS, STEP_BY_ID } from "../catalog/path.ts";
 import { coverageForStep } from "../catalog/coverage.ts";
 import { getStepContent } from "../catalog/content/index.ts";
+import { computeGateSummary } from "../catalog/gate.ts";
 import { findTermsInText, TERM_BY_ID, TERMS } from "../catalog/terms.ts";
 import { ALL_VERIFIER_SPECS } from "../catalog/verifiers.ts";
 import { DATA_LAB_ACTION_V3_BY_ID } from "../catalog/datalab.ts";
 import type { StepBlock, StepContent } from "../catalog/types.ts";
+import { RECIPES } from "../catalog/recipes.ts";
+
+const REPO_ROOT = resolve(import.meta.dir, "..", "..");
+const CONTENT_DIR = resolve(import.meta.dir, "..", "catalog", "content");
+
+function numberedSteps(content: StepContent): Array<{ section: "setupByHand" | "walkthrough"; blockIndex: number; itemIndex: number; text: string }> {
+  const out: Array<{ section: "setupByHand" | "walkthrough"; blockIndex: number; itemIndex: number; text: string }> = [];
+  for (const section of ["setupByHand", "walkthrough"] as const) {
+    content[section].forEach((block, blockIndex) => {
+      if (block.kind !== "numbered") return;
+      block.items.forEach((text, itemIndex) => out.push({ section, blockIndex, itemIndex, text }));
+    });
+  }
+  return out;
+}
+
+function proseBlocks(content: StepContent): StepBlock[] {
+  const blocks: StepBlock[] = [];
+  for (const section of ["setupByHand", "walkthrough"] as const) {
+    content[section].forEach((block) => {
+      if (block.kind === "paragraph" || block.kind === "bullets" || block.kind === "numbered" || block.kind === "callout") {
+        blocks.push(block);
+      }
+    });
+  }
+  return blocks;
+}
+
+function routePatternsFromRouter(file: string, relativePrefix: string): string[] {
+  const source = readFileSync(file, "utf8");
+  const patterns: string[] = [];
+  for (const match of source.matchAll(/path:\s*"([^"]+)"/g)) {
+    const raw = match[1] ?? "";
+    if (raw.includes("pathMatch") || raw === "") continue;
+    const full = raw.startsWith("/") ? raw : `${relativePrefix}/${raw}`;
+    patterns.push(full.replace(/\/+$/, "") || "/");
+  }
+  return patterns;
+}
+
+function routeMatches(patterns: string[], candidate: string): boolean {
+  const candidateParts = candidate.replace(/\/+$/, "").split("/").filter(Boolean);
+  for (const pattern of patterns) {
+    const patternParts = pattern.split("/").filter(Boolean);
+    if (patternParts.length !== candidateParts.length) continue;
+    let ok = true;
+    for (let i = 0; i < patternParts.length; i += 1) {
+      const p = patternParts[i]!;
+      if (p.startsWith(":")) continue;
+      if (p !== candidateParts[i]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return true;
+  }
+  return false;
+}
 
 const WP04_STEPS = [
   "act01-s01",
@@ -441,7 +502,7 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
     expect(systemVerifiersByStep["act01-s01"]).toEqual(["v3-stack-health", "area-a17-portals"]);
     expect(systemVerifiersByStep["act01-s02"]).toEqual(["v3-admin-session", "area-a15-users"]);
     expect(systemVerifiersByStep["act03-s01"]).toEqual(["v3-sandbox-demo-workspace", "area-a12-fake-rails"]);
-    expect(systemVerifiersByStep["act07-s02"]).toEqual(["v3-payment-settled-balanced"]);
+    expect(systemVerifiersByStep["act07-s02"]).toEqual(["v3-dev-merchant-scope", "v3-payment-settled-balanced"]);
     expect(systemVerifiersByStep["act07-s08"]).toEqual(["v3-four-way-match"]);
     expect(systemVerifiersByStep["act01-s03"]).toEqual(["v3-admin-dashboard"]);
     expect(systemVerifiersByStep["act09-s02"]).toEqual([
@@ -463,5 +524,203 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
       .map((item) => item.label)) {
       expect(text, status).toContain(status);
     }
+  });
+
+  test("prose budget: every numbered Setup/Walkthrough step is <= 75 words (hard gate 90)", () => {
+    const problems: string[] = [];
+    for (const stepId of WP04_STEPS) {
+      const content = getStepContent(stepId);
+      if (!content) continue;
+      for (const item of numberedSteps(content)) {
+        const words = item.text.trim().split(/\s+/).filter(Boolean).length;
+        if (words > 75) {
+          problems.push(`${stepId} ${item.section}[${item.blockIndex}].item[${item.itemIndex}] has ${words} words (>75)`);
+        }
+        if (words > 90) {
+          problems.push(`${stepId} ${item.section}[${item.blockIndex}].item[${item.itemIndex}] exceeds hard gate (${words} > 90)`);
+        }
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test("no raw curl commands in prose items; curl commands live in kind=code blocks with copy support", () => {
+    const problems: string[] = [];
+    let act09CodeCurls = 0;
+    for (const stepId of WP04_STEPS) {
+      const content = getStepContent(stepId);
+      if (!content) continue;
+      for (const block of proseBlocks(content)) {
+        const texts =
+          block.kind === "paragraph" || block.kind === "callout"
+            ? [block.text]
+            : block.kind === "bullets" || block.kind === "numbered"
+              ? block.items
+              : [];
+        for (const text of texts) {
+          if (/\bcurl\b/.test(text)) problems.push(`${stepId} prose contains curl: ${text.slice(0, 80)}`);
+        }
+        if (block.kind === "callout" && block.title && /\bcurl\b/i.test(block.title)) {
+          problems.push(`${stepId} callout title mentions curl: ${block.title}`);
+        }
+      }
+      for (const section of ["setupByHand", "walkthrough"] as const) {
+        for (const block of content[section]) {
+          if (block.kind !== "code") continue;
+          if (stepId === "act09-s02" && /\bcurl\s+-/.test(block.text)) act09CodeCurls += 1;
+        }
+      }
+    }
+    expect(problems).toEqual([]);
+    expect(act09CodeCurls).toBeGreaterThanOrEqual(4);
+  });
+
+  test("every /sandbox/... and /portal/... route in recipes.ts and chapter*.ts exists in the portal routers", () => {
+    const adminRoutes = routePatternsFromRouter(
+      resolve(REPO_ROOT, "admin-front", "src", "router", "index.ts"),
+      "",
+    );
+    const merchantRoutes = routePatternsFromRouter(
+      resolve(REPO_ROOT, "merchant-front", "src", "router", "index.ts"),
+      "/portal",
+    );
+    const checkoutRoutes = routePatternsFromRouter(
+      resolve(REPO_ROOT, "checkout-front", "src", "router", "index.ts"),
+      "",
+    );
+    const fakeRailsRoutes = routePatternsFromRouter(
+      resolve(REPO_ROOT, "fake-rails-front", "src", "router", "index.ts"),
+      "",
+    );
+    const routesByPrefix: Record<string, string[]> = {
+      "/sandbox": adminRoutes,
+      "/portal": merchantRoutes,
+    };
+    // Keep the parsed sets live against real files (checkout/fake-rails exist even though the gate
+    // scope targets /sandbox and /portal mentions).
+    expect(checkoutRoutes.some((p) => p === "/pay/:linkKey")).toBe(true);
+    expect(fakeRailsRoutes.some((p) => p === "/transactions")).toBe(true);
+
+    const sources: Array<{ label: string; text: string }> = [
+      { label: "catalog/recipes.ts", text: RECIPES.map((recipe) => [recipe.purpose, ...recipe.steps, ...recipe.notes].join("\n")).join("\n") },
+      ...readdirSync(CONTENT_DIR)
+        .filter((name) => /^chapter.*\.ts$/.test(name))
+        .sort()
+        .map((name) => ({
+          label: `catalog/content/${name}`,
+          text: readFileSync(resolve(CONTENT_DIR, name), "utf8"),
+        })),
+    ];
+    const problems: string[] = [];
+    for (const source of sources) {
+      for (const match of source.text.matchAll(/\/(?:sandbox|portal)\/[A-Za-z0-9_\-/:]+/g)) {
+        const start = match.index ?? 0;
+        const before = start > 0 ? source.text[start - 1]! : "";
+        // Skip API paths like /api/v1/admin/sandbox/...; URLs after :port are allowed.
+        if (/[A-Za-z]/.test(before)) continue;
+        const candidate = match[0].replace(/\/+$/, "");
+        const prefix = candidate.startsWith("/sandbox/") ? "/sandbox" : candidate.startsWith("/portal/") ? "/portal" : null;
+        if (!prefix) {
+          problems.push(`${source.label}: unrecognized portal route mention ${candidate}`);
+          continue;
+        }
+        if (!routeMatches(routesByPrefix[prefix]!, candidate)) {
+          problems.push(`${source.label}: route ${candidate} does not exist in ${prefix === "/sandbox" ? "admin-front" : "merchant-front"} router/page tree`);
+        }
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test("By-Hand path verifiers never require Data Lab actions to have run first", () => {
+    const problems: string[] = [];
+    const userEnterableParams = new Set(["reference", "attemptId", "linkKey", "merchantId"]);
+    for (const stepId of WP04_STEPS) {
+      const content = getStepContent(stepId);
+      if (!content || content.setupByHand.length === 0) continue;
+      for (const check of content.checks) {
+        if (check.kind !== "system" || !check.verifierId) continue;
+        const spec = ALL_VERIFIER_SPECS[check.verifierId];
+        if (!spec) {
+          problems.push(`${stepId} ${check.verifierId} has no verifier spec`);
+          continue;
+        }
+        for (const required of spec.requiredParams) {
+          if (!userEnterableParams.has(required)) {
+            problems.push(`${stepId} ${check.verifierId} requires ${required}, which the By-Hand tester cannot supply`);
+          }
+        }
+      }
+    }
+    const sandboxSpec = ALL_VERIFIER_SPECS["v3-sandbox-demo-workspace"];
+    expect(sandboxSpec).toBeTruthy();
+    expect(sandboxSpec?.params).toEqual(["merchantId"]);
+    expect(sandboxSpec?.requiredParams).toEqual([]);
+    const v3Source = readFileSync(resolve(REPO_ROOT, "uat-studio", "server", "verifiers", "v3.ts"), "utf8");
+    if (v3Source.includes("const merchantId = labMerchantId();")) {
+      problems.push("v3.ts still hardcodes labMerchantId() as the only accepted Sandbox merchant");
+    }
+    if (!v3Source.includes("devMerchantEmail") || !v3Source.includes("requested merchantId")) {
+      problems.push("v3.ts is missing dev-merchant auto-resolution / optional merchantId support");
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test("Go-Live gate requires manual pass + every required check PASSED + every confirmation checked", () => {
+    const base = {
+      stepStates: [] as Array<{ stepId: string; status: "passed" }>,
+      checks: [] as Array<{ stepId: string; checkId: string; status: "PASSED" | "FAILED"; checkedAt?: string }>,
+      confirmations: [] as Array<{ stepId: string; confirmationId: string; checked: boolean }>,
+      defects: [] as Array<{ status: string }>,
+    };
+    const content = getStepContent("act01-s01");
+    expect(content).not.toBeNull();
+    if (!content) return;
+    const requiredChecks = content.checks.filter((c) => c.kind === "system").map((c) => c.verifierId ?? c.id);
+    const manualOnly = computeGateSummary({
+      ...base,
+      stepStates: [{ stepId: "act01-s01", status: "passed" }],
+    });
+    expect(manualOnly.passedSteps).toBe(1);
+    expect(manualOnly.verifiedSteps).toBe(0);
+    expect(manualOnly.ready).toBe(false);
+
+    const checksPassed = computeGateSummary({
+      ...base,
+      stepStates: [{ stepId: "act01-s01", status: "passed" }],
+      checks: requiredChecks.map((checkId) => ({
+        stepId: "act01-s01",
+        checkId,
+        status: "PASSED" as const,
+        checkedAt: "2026-12-24T00:00:00.000Z",
+      })),
+      confirmations: content.confirmations.map((confirmation) => ({
+        stepId: "act01-s01",
+        confirmationId: confirmation.id,
+        checked: true,
+      })),
+    });
+    expect(checksPassed.verifiedSteps).toBe(1);
+    expect(checksPassed.passedSystemChecks).toBe(requiredChecks.length);
+    expect(checksPassed.checkedConfirmations).toBe(content.confirmations.length);
+    // 85 other steps are still unpassed, so the overall gate remains blocked.
+    expect(checksPassed.ready).toBe(false);
+
+    const failedCheck = computeGateSummary({
+      ...base,
+      stepStates: [{ stepId: "act01-s01", status: "passed" }],
+      checks: requiredChecks.map((checkId, index) => ({
+        stepId: "act01-s01",
+        checkId,
+        status: index === 0 ? ("FAILED" as const) : ("PASSED" as const),
+        checkedAt: "2026-12-24T00:00:00.000Z",
+      })),
+      confirmations: content.confirmations.map((confirmation) => ({
+        stepId: "act01-s01",
+        confirmationId: confirmation.id,
+        checked: true,
+      })),
+    });
+    expect(failedCheck.verifiedSteps).toBe(0);
   });
 });

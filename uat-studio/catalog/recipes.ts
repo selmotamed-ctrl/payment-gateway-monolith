@@ -33,8 +33,8 @@ export const RECIPES: Recipe[] = [
     ],
     notes: [
       "The practice shop is the Development Test Merchant; its application is Development Store.",
-      "The sandbox pages live under /portal/sandbox/. The amber banner reads Sandbox execution plane and has an Exit sandbox button that returns to /portal/dashboard?live=1.",
-      "With a scoped practice merchant, the Create link button in Sandbox Checkout Links can answer 403 APP_SCOPE_VIOLATION. Use the Seed demo workspace button on Sandbox Overview to create the three fixed links, or use the handed unscoped merchant fixture when the chapter asks for a custom Sandbox link.",
+      "Merchant Sandbox Studio starts at Sandbox Overview (/portal/sandbox/overview). The amber banner reads Sandbox execution plane and has an Exit sandbox button that returns to /portal/dashboard?live=1.",
+      "Create link in Sandbox Checkout Links works for a custom Sandbox link when the non-production deploy setting DEV_MERCHANT_UNSCOPED=true is applied by the dev-users bootstrap. If that flag is off, the practice shop login token stays scoped to its Live application and Create link answers 403 APP_SCOPE_VIOLATION: the fixed seeded links (125.0000, 1500.0000 and 25000.0000 LYD) cannot replace a custom amount, so ask the operator to enable DEV_MERCHANT_UNSCOPED=true and re-run the dev-users bootstrap, then sign in again. Never change scope rows by hand.",
     ],
     relatedStepIds: ["act01-s02", "act06-s01", "act06-s03", "act07-s02"],
   },
@@ -62,14 +62,14 @@ export const RECIPES: Recipe[] = [
     purpose: "Create or reset a clean practice workspace with a funded wallet, an application and payable links.",
     whenToUse: "Before a Sandbox payment walkthrough when the workspace is empty or needs to be clean.",
     steps: [
-      "Sign in to the Merchant portal (R2) and open Sandbox Studio (Testing & Training) → Sandbox Overview & Seeder (/portal/sandbox/overview).",
+      "Sign in to the Merchant portal (R2) and open Sandbox Studio (Testing & Training) → Sandbox Overview (/portal/sandbox/overview).",
       "Press Reset my sandbox data, read the confirmation text, and press Reset. The alert Sandbox data reset appears; wallet, application, link and payment counts return to zero, while Sandbox journal history remains.",
       "Press Seed demo workspace. The alert Sandbox demo workspace is ready appears, and a Test token (shown once) notice may appear. Dismiss the token notice without copying it unless a step asks for an API token.",
       "The page shows one wallet, one application, three payment links for 125.000, 1500.000 and 25000.000 LYD, and 500.000 LYD available.",
       "Open Sandbox Checkout Links to see the links. Press Copy checkout URL on the 125.000 LYD link (or the amount your step names) and open it at http://127.0.0.1:8083/pay/<key>.",
     ],
     notes: [
-      "Do not press Create link with the scoped practice merchant unless the chapter says to; it can return 403 APP_SCOPE_VIOLATION.",
+      "Create link works for a custom Sandbox link (for example the 25.0000 LYD link in act07-s02) when DEV_MERCHANT_UNSCOPED=true is enabled in the local deploy config and applied by the dev-users bootstrap. If the flag is off, the practice shop stays scoped to its Live application and Create link answers 403 APP_SCOPE_VIOLATION; ask the operator to enable the approved non-production setting and sign in again instead of changing scope rows by hand.",
       "A link key starts with sbx_ and belongs only to the Sandbox plane.",
       "The seed requires Sandbox authority; if the buttons are missing, check that you are signed in as the practice merchant and that Sandbox is enabled on this deployment.",
     ],
@@ -125,7 +125,7 @@ export const RECIPES: Recipe[] = [
     notes: [
       "The approved transaction shows Paid (not Settled); Settled amount is the money field in the detail drawer.",
       "After approval the Held amount field can still display the original held amount in the API/detail; the status and settled amount are the proof that the bank approved.",
-      "The Admin Sandbox Mirror page /sandbox/mirror/fake-rails has a second honest path: open the row actions, choose Approve and complete the three checklist items before pressing Run action.",
+      "The Admin Fake Rails page /sandbox/fake-rails has a second honest path: open its Transactions tab, use the row actions Approve, and complete the three checklist items in the Run Fake Rails transaction action dialog before pressing Run action.",
     ],
     relatedStepIds: ["act09-s02", "act07-s09", "act03-s02"],
   },

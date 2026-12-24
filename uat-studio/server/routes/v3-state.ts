@@ -5,6 +5,7 @@ import { HttpError, json, readJsonBody } from "../http.ts";
 import type { StoredSession, UatStore } from "../store.ts";
 import { STEP_BY_ID, STEPS, CHAPTERS } from "../../catalog/path.ts";
 import { COVERAGE_TABS } from "../../catalog/coverage.ts";
+import { computeGateSummary } from "../../catalog/gate.ts";
 import { ALL_VERIFIER_SPECS } from "../../catalog/verifiers.ts";
 import { V3_VERIFIER_SPECS } from "../../catalog/verifiers-v3.ts";
 import {
@@ -15,7 +16,7 @@ import {
   V3_PARAMS_BY_CHECK,
   runV3Verifier,
 } from "../verifiers/v3-registry.ts";
-import { createReadOnlyClients } from "../product-client.ts";
+import { createServerReadOnlyClients } from "../product-client.ts";
 import { getLastPreparedLinkKey } from "../datalab/actions.ts";
 import { redactString } from "../redact.ts";
 import { apiBase, portalBase, type ApiPlane, type PortalKind } from "../credentials.ts";
@@ -260,6 +261,12 @@ function renderExport(store: UatStore, sessionId: string, format: string): {
 } {
   const active = store.getActiveV3Run(sessionId) ?? store.ensureActiveV3Run(sessionId, "LOCAL");
   const state = runState(store, sessionId, active.id);
+  const gate = computeGateSummary({
+    stepStates: state.stepStates,
+    checks: state.checks,
+    confirmations: state.confirmations,
+    defects: state.defects,
+  });
   const actions = store.listV3Actions(sessionId, 200).filter((row) => row.runId === active.id);
   const runnerLogs = store.listV3RunnerLogs(sessionId, 200).filter((row) => row.runId === active.id);
   if (format === "json") {
@@ -273,11 +280,17 @@ function renderExport(store: UatStore, sessionId: string, format: string): {
           summary: {
             chapters: CHAPTERS.length,
             steps: STEPS.length,
-            passedSteps: state.stepStates.filter((row) => row.status === "passed").length,
+            passedSteps: gate.passedSteps,
+            verifiedSteps: gate.verifiedSteps,
+            totalSystemChecks: gate.totalSystemChecks,
+            passedSystemChecks: gate.passedSystemChecks,
+            totalConfirmations: gate.totalConfirmations,
+            checkedConfirmations: gate.checkedConfirmations,
             failedSteps: state.stepStates.filter((row) => row.status === "failed").length,
             blockedSteps: state.stepStates.filter((row) => row.status === "blocked").length,
             checks: state.checks.length,
-            defectsOpen: state.defects.filter((row) => row.status === "OPEN").length,
+            defectsOpen: gate.openDefects,
+            goLiveReady: gate.ready,
           },
           stepStates: state.stepStates,
           checks: state.checks,
@@ -340,11 +353,14 @@ function renderExport(store: UatStore, sessionId: string, format: string): {
     `- Run: ${active.id}`,
     `- Mode: ${active.mode}`,
     `- Chapters: ${CHAPTERS.length}; starting steps: ${STEPS.length}`,
-    `- Passed steps: ${state.stepStates.filter((row) => row.status === "passed").length}`,
+    `- Go-Live Gate: ${gate.ready ? "READY for sign-off" : "BLOCKED — not ready for sign-off"}`,
+    `- Steps verified: ${gate.verifiedSteps}/${gate.totalSteps} (manual passed: ${gate.passedSteps})`,
+    `- System checks passed: ${gate.passedSystemChecks}/${gate.totalSystemChecks}`,
+    `- Confirmations checked: ${gate.checkedConfirmations}/${gate.totalConfirmations}`,
     `- Failed steps: ${state.stepStates.filter((row) => row.status === "failed").length}`,
     `- Blocked steps: ${state.stepStates.filter((row) => row.status === "blocked").length}`,
     `- Check runs recorded: ${state.checks.length}`,
-    `- Open defects: ${state.defects.filter((row) => row.status === "OPEN").length}`,
+    `- Open defects: ${gate.openDefects}`,
     "",
     "## Step status",
     "",
@@ -516,7 +532,7 @@ export async function handleV3StateRequest(
       if (!ALL_VERIFIER_SPECS[checkId]) throw new HttpError(404, "VERIFIER_NOT_FOUND", "Unknown verifier check.");
       const body = await readJsonBody(req, 8192);
       const params = parseStepParams(checkId, body);
-      const clients = createReadOnlyClients({ readOnly: true });
+      const clients = createServerReadOnlyClients();
       const ctx = {
         clients,
         lastPreparedLinkKey: getLastPreparedLinkKey(session.id),

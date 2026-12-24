@@ -29,15 +29,27 @@ export const V3_VERIFIER_SPECS: Record<string, VerifierSpec> = {
   },
   "v3-sandbox-demo-workspace": {
     checkId: "v3-sandbox-demo-workspace",
+    params: ["merchantId"],
+    requiredParams: [],
+    expected: [
+      "Sandbox overview reports plane SANDBOX, reference.ready true and fakeRails.ok true; a Sandbox merchant overview reports at least 1 wallet, at least 1 LYD wallet, at least 1 application and at least 3 payment links. An optional merchantId checks that specific merchant; otherwise the verifier auto-resolves dev-merchant's Sandbox merchant (same merchant ID, usually named Sandbox Merchant <first 8 chars>) when present, else the lab merchant Sandbox Merchant 0192f6a0 (0192f6a0-1111-7111-8111-111111111111), and reports the verified merchant ID and name in its evidence.",
+    ],
+    failedReason:
+      "The Sandbox demo workspace is not seeded for the dev-merchant Sandbox merchant, the lab merchant, or the requested merchantId (missing wallet/application/links), or the Sandbox overview did not report plane SANDBOX with ready reference and Fake Rails health.",
+    failedFixHint:
+      "Seed the demo workspace by hand on Merchant Portal -> Sandbox Overview (/portal/sandbox/overview) using Seed demo workspace, or Admin Sandbox Merchants row Actions -> Seed demo workspace, or Data Lab dl-sbx-seed-demo (targets Sandbox Merchant 0192f6a0), then press Check now again.",
+  },
+  "v3-dev-merchant-scope": {
+    checkId: "v3-dev-merchant-scope",
     params: [],
     requiredParams: [],
     expected: [
-      "Sandbox overview reports plane SANDBOX, reference.ready true and fakeRails.ok true; the configured lab merchant overview reports at least 1 wallet, at least 1 application and at least 3 payment links (the seeded demo workspace).",
+      "The practice merchant account dev-merchant@payment-gateway.local exists and its appScopeIds is empty (unscoped), proving the non-production deploy setting DEV_MERCHANT_UNSCOPED=true was applied by the dev-users bootstrap so Create link in Sandbox Checkout Links can create custom Sandbox payment links.",
     ],
     failedReason:
-      "The Sandbox demo workspace for the configured lab merchant is not seeded (missing wallet/application/links) or the Sandbox overview did not report plane SANDBOX with ready reference and Fake Rails health.",
+      "The practice merchant account dev-merchant@payment-gateway.local is missing or still scoped to a Live application (non-empty appScopeIds); Create link in Sandbox Checkout Links will answer 403 APP_SCOPE_VIOLATION for the Sandbox application.",
     failedFixHint:
-      "Run Seed Sandbox demo workspace (Admin Sandbox Merchants dialog or Data Lab dl-sbx-seed-demo), then press Check now again.",
+      "Ask the operator to set DEV_MERCHANT_UNSCOPED=true in the non-production deploy config and apply the dev-users bootstrap (core-rs admin dev-users), then sign in to the Merchant portal again and press Check now. Do not edit user scope rows by hand.",
   },
   "v3-payment-settled-balanced": {
     checkId: "v3-payment-settled-balanced",

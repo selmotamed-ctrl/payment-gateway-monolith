@@ -5,6 +5,7 @@ import { makeResult, staticEvidence, type VerifierContext } from "./support.ts";
 import {
   verifyV3AdminDashboard,
   verifyV3AdminSession,
+  verifyV3DevMerchantScope,
   verifyV3FourWayMatch,
   verifyV3PaymentSettledBalanced,
   verifyV3SandboxDemoWorkspace,
@@ -29,6 +30,7 @@ export const V3_PARAMS_BY_CHECK: Record<string, { allowed: string[]; required: s
 const V3_HANDLERS: Record<string, V3VerifierHandler> = {
   "v3-stack-health": verifyV3StackHealth,
   "v3-admin-session": verifyV3AdminSession,
+  "v3-dev-merchant-scope": verifyV3DevMerchantScope,
   "v3-sandbox-demo-workspace": verifyV3SandboxDemoWorkspace,
   "v3-payment-settled-balanced": verifyV3PaymentSettledBalanced,
   "v3-four-way-match": verifyV3FourWayMatch,

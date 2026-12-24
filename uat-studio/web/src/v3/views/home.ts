@@ -2,6 +2,7 @@
 import { CHAPTERS, STEPS } from "../../../../catalog/path.ts";
 import { COVERAGE_ITEMS_BY_CATEGORY } from "../../../../catalog/coverage.ts";
 import { getStepContent } from "../../../../catalog/content/index.ts";
+import { computeGateSummary } from "../../../../catalog/gate.ts";
 import {
   activateRun,
   createRun,
@@ -66,13 +67,10 @@ export function renderHome(ctx: ViewContext): HTMLElement {
   const { state } = ctx;
   const root = h("div", { class: "v3-view v3-home" });
 
-  // Hero + Go-Live Gate banner
-  const passedAll = STEPS.filter((step) => {
-    const row = state.stepStates.find((entry) => entry.stepId === step.id);
-    return row?.status === "passed";
-  }).length;
-  const openDefects = state.defects.filter((defect) => defect.status === "OPEN").length;
-  const goLiveReady = passedAll === STEPS.length && openDefects === 0;
+  // Hero + Go-Live Gate banner (honest: manual passed alone is never enough)
+  const gate = computeGateSummary(state);
+  const goLiveReady = gate.ready;
+  const gateCounts = `Steps verified: ${gate.verifiedSteps}/${gate.totalSteps} · System checks passed: ${gate.passedSystemChecks}/${gate.totalSystemChecks} · Confirmations checked: ${gate.checkedConfirmations}/${gate.totalConfirmations} · Open defects: ${gate.openDefects}`;
   const authored = STEPS.filter((step) => getStepContent(step.id) !== null);
   const resumeTarget =
     authored.find((step) => state.stepStates.find((row) => row.stepId === step.id)?.status !== "passed") ??
@@ -103,12 +101,18 @@ export function renderHome(ctx: ViewContext): HTMLElement {
         h("span", { class: "v3-gate-title" }, t("goLiveBanner")),
         h(
           "strong",
-          { class: "v3-gate-state" },
-          goLiveReady ? "Ready for sign-off" : `Not ready — ${passedAll} / ${STEPS.length} steps passed, ${openDefects} open defect${openDefects === 1 ? "" : "s"}`,
+          { class: "v3-gate-state", "data-uat-v3-gate-state": goLiveReady ? "ready" : "blocked" },
+          goLiveReady ? "Ready for sign-off" : `Blocked — ${gateCounts}`,
         ),
-        h("span", { class: "v3-gate-detail" }, t("goLiveDetail")),
+        h(
+          "span",
+          { class: "v3-gate-detail", "data-uat-v3-gate-counts": "true" },
+          goLiveReady
+            ? t("goLiveDetail")
+            : `${gateCounts} (manual passed steps: ${gate.passedSteps}/${gate.totalSteps})`,
+        ),
         h("div", { class: "v3-progress-track", "aria-hidden": "true" },
-          h("span", { class: "v3-progress-fill", style: `width:${Math.round((passedAll / STEPS.length) * 100)}%` }),
+          h("span", { class: "v3-progress-fill", style: `width:${Math.round((gate.verifiedSteps / gate.totalSteps) * 100)}%` }),
         ),
       ),
     ),

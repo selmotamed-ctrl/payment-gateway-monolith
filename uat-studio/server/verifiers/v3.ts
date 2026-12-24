@@ -246,17 +246,27 @@ export async function verifyV3AdminSession(
     : failed(checkId, observed, evidence, ctx, target);
 }
 
+const DEV_MERCHANT_EMAIL_FALLBACK = "dev-merchant@payment-gateway.local";
+
+function devMerchantEmail(): string {
+  const raw = process.env.DEV_MERCHANT_EMAIL;
+  return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : DEV_MERCHANT_EMAIL_FALLBACK;
+}
+
+interface SandboxMerchantListRow {
+  id: string;
+  name: string;
+}
+
 export async function verifyV3SandboxDemoWorkspace(
-  _params: Record<string, string>,
+  params: Record<string, string>,
   ctx: VerifierContext,
 ): Promise<VerificationResult> {
   const checkId = "v3-sandbox-demo-workspace";
   const observed: string[] = [];
   const evidence: EvidenceRow[] = [];
   const overviewTarget = "/api/v1/admin/sandbox/overview";
-  const merchantId = labMerchantId();
-  const merchantTarget = `/api/v1/admin/sandbox/merchants/${merchantId}/overview`;
-  const defaultTarget = merchantTarget;
+  const defaultTarget = "/api/v1/admin/sandbox/merchants";
   let ok = true;
 
   const overview = await ctx.clients.verifier.adminGet("/sandbox/overview");
@@ -294,54 +304,251 @@ export async function verifyV3SandboxDemoWorkspace(
     if (!referenceReady || !fakeRailsOk) ok = false;
   }
 
-  const overviewPath = `/sandbox/merchants/${encodeURIComponent(merchantId)}/overview`;
-  const merchant = await ctx.clients.verifier.adminGet(overviewPath);
+  // List the Sandbox portfolio (names are searchable there; ids and names are reported below).
+  const listPath = "/sandbox/merchants?page=1&pageSize=200";
+  const listTarget = `/api/v1/admin${listPath}`;
+  const list = await ctx.clients.verifier.adminGet(listPath);
   evidence.push(
     evidenceRow(
-      `GET ${merchantTarget}`,
-      merchantTarget,
-      merchant,
-      merchant.ok ? `${shortHttpSummary(merchant)}; merchant sandbox overview read` : shortHttpSummary(merchant),
+      `GET ${listTarget}`,
+      listTarget,
+      list,
+      list.ok ? `${shortHttpSummary(list)}; Sandbox merchants list read` : shortHttpSummary(list),
     ),
   );
-  const blockedMerchant = blockedForResponse(
-    merchant,
-    checkId,
-    merchantTarget,
-    "admin edge",
-    observed,
-    evidence,
-    ctx,
-    defaultTarget,
-  );
-  if (blockedMerchant) return blockedMerchant;
-  if (!merchant.ok || merchant.status !== 200 || !isRecord(merchant.body)) {
-    ok = false;
-    observed.push(`Merchant overview ${shortHttpSummary(merchant)}`);
+  const blockedList = blockedForResponse(list, checkId, listTarget, "admin edge", observed, evidence, ctx, defaultTarget);
+  if (blockedList) return blockedList;
+  const merchants: SandboxMerchantListRow[] = [];
+  if (list.ok && list.status === 200 && isRecord(list.body)) {
+    for (const row of asArray(list.body.merchants).filter(isRecord)) {
+      const id = nonEmptyString(row.id);
+      if (id === null) continue;
+      const name =
+        nonEmptyString(row.tradeName) ??
+        nonEmptyString(row.legalName) ??
+        nonEmptyString(row.displayName) ??
+        `Sandbox Merchant ${id.slice(0, 8)}`;
+      merchants.push({ id, name });
+    }
+    observed.push(`Sandbox merchants listed=${merchants.length}`);
   } else {
+    observed.push(`Sandbox merchants list ${shortHttpSummary(list)}`);
+  }
+  const nameById = new Map(merchants.map((row) => [row.id, row.name]));
+
+  // Resolve the practice merchant's Live user -> mirrored Sandbox merchant id.
+  const email = devMerchantEmail();
+  const usersPath = `/users?search=${encodeURIComponent(email)}&page=1&pageSize=5`;
+  const usersTarget = `/api/v1/admin${usersPath}`;
+  const users = await ctx.clients.verifier.adminGet(usersPath);
+  evidence.push(
+    evidenceRow(
+      `GET ${usersTarget}`,
+      usersTarget,
+      users,
+      users.ok ? `${shortHttpSummary(users)}; dev-merchant account lookup read` : shortHttpSummary(users),
+    ),
+  );
+  let devMerchantId: string | null = null;
+  if (users.ok && users.status === 200 && isRecord(users.body)) {
+    const rows = asArray(users.body.users).filter(isRecord);
+    const devUser =
+      rows.find((row) => typeof row.email === "string" && row.email.toLowerCase() === email.toLowerCase()) ?? null;
+    devMerchantId = devUser ? nonEmptyString(devUser.merchantId) : null;
+    observed.push(
+      `dev-merchant account ${devUser ? "found" : "missing"}${devMerchantId ? ` merchantId=${devMerchantId}` : ""}`,
+    );
+  } else {
+    observed.push(`dev-merchant account lookup ${shortHttpSummary(users)}`);
+  }
+
+  interface Candidate {
+    id: string;
+    source: string;
+    name: string;
+  }
+  const candidates: Candidate[] = [];
+  const addCandidate = (id: string, source: string): void => {
+    if (candidates.some((candidate) => candidate.id === id)) return;
+    candidates.push({
+      id,
+      source,
+      name: nameById.get(id) ?? `Sandbox Merchant ${id.slice(0, 8)}`,
+    });
+  };
+  const requested = nonEmptyString(params.merchantId);
+  if (requested !== null) {
+    addCandidate(requested, "requested merchantId");
+  } else {
+    if (devMerchantId !== null && merchants.some((row) => row.id === devMerchantId)) {
+      addCandidate(devMerchantId, "dev-merchant Sandbox merchant");
+    }
+    const namedDev = merchants.find((row) => row.name.toLowerCase() === "development test merchant");
+    if (namedDev) addCandidate(namedDev.id, "Development Test Merchant row");
+    addCandidate(labMerchantId(), "lab merchant");
+  }
+
+  let verified: (Candidate & {
+    wallets: number;
+    applications: number;
+    links: number;
+  }) | null = null;
+
+  for (const candidate of candidates) {
+    const merchantPath = `/sandbox/merchants/${encodeURIComponent(candidate.id)}/overview`;
+    const merchantTarget = `/api/v1/admin${merchantPath}`;
+    const merchant = await ctx.clients.verifier.adminGet(merchantPath);
+    evidence.push(
+      evidenceRow(
+        `GET ${merchantTarget}`,
+        merchantTarget,
+        merchant,
+        merchant.ok ? `${shortHttpSummary(merchant)}; merchant sandbox overview read` : shortHttpSummary(merchant),
+      ),
+    );
+    const blockedMerchant = blockedForResponse(
+      merchant,
+      checkId,
+      merchantTarget,
+      "admin edge",
+      observed,
+      evidence,
+      ctx,
+      defaultTarget,
+    );
+    if (blockedMerchant) return blockedMerchant;
+    if (!merchant.ok || merchant.status !== 200 || !isRecord(merchant.body)) {
+      observed.push(
+        `merchant ${candidate.id} (${candidate.name}) [${candidate.source}]: overview ${shortHttpSummary(merchant)}`,
+      );
+      continue;
+    }
     const counts = isRecord(merchant.body.counts) ? merchant.body.counts : null;
     const wallets = counts ? numberValue(counts.wallets) : null;
     const applications = counts ? numberValue(counts.applications) : null;
     const links = counts ? numberValue(counts.links) : null;
     const walletRows = asArray(merchant.body.wallets).filter(isRecord);
     const lydWallet = walletRows.some((wallet) => wallet.currency === "LYD");
-    observed.push(
-      `lab merchant ${merchantId}: wallets=${String(wallets)} applications=${String(applications)} links=${String(links)} lydWallet=${String(lydWallet)}`,
-    );
-    if (
-      wallets === null ||
-      applications === null ||
-      links === null ||
-      wallets < 1 ||
-      applications < 1 ||
-      links < 3 ||
-      !lydWallet
-    ) {
-      ok = false;
+    const satisfied =
+      wallets !== null &&
+      applications !== null &&
+      links !== null &&
+      wallets >= 1 &&
+      applications >= 1 &&
+      links >= 3 &&
+      lydWallet;
+    const line = `merchant ${candidate.id} name=${candidate.name} source=${candidate.source}: wallets=${String(wallets)} applications=${String(applications)} links=${String(links)} lydWallet=${String(lydWallet)}`;
+    observed.push(satisfied ? `verified ${line}` : line);
+    if (satisfied) {
+      verified = {
+        ...candidate,
+        wallets,
+        applications,
+        links,
+      };
+      evidence.push(
+        staticEvidence(
+          "Verified Sandbox merchant",
+          merchantTarget,
+          `verified merchant name=${candidate.name} id=${candidate.id} source=${candidate.source} wallets=${wallets} applications=${applications} links=${links} lydWallet=true`,
+        ),
+      );
+      break;
     }
   }
 
+  if (verified === null) {
+    ok = false;
+    observed.push(
+      "No Sandbox demo workspace found for the dev-merchant Sandbox merchant, the lab merchant, or the requested merchantId.",
+    );
+  }
+
   return ok
+    ? passed(checkId, observed, evidence, ctx, defaultTarget)
+    : failed(checkId, observed, evidence, ctx, defaultTarget);
+}
+
+export async function verifyV3DevMerchantScope(
+  _params: Record<string, string>,
+  ctx: VerifierContext,
+): Promise<VerificationResult> {
+  const checkId = "v3-dev-merchant-scope";
+  const observed: string[] = [];
+  const evidence: EvidenceRow[] = [];
+  const email = devMerchantEmail();
+  const usersPath = `/users?search=${encodeURIComponent(email)}&page=1&pageSize=5`;
+  const usersTarget = `/api/v1/admin${usersPath}`;
+  const defaultTarget = usersTarget;
+  const users = await ctx.clients.verifier.adminGet(usersPath);
+  evidence.push(
+    evidenceRow(
+      `GET ${usersTarget}`,
+      usersTarget,
+      users,
+      users.ok ? `${shortHttpSummary(users)}; dev-merchant account lookup read` : shortHttpSummary(users),
+    ),
+  );
+  const blockedUsers = blockedForResponse(users, checkId, usersTarget, "admin edge", observed, evidence, ctx, defaultTarget);
+  if (blockedUsers) return blockedUsers;
+  if (!users.ok || users.status !== 200 || !isRecord(users.body)) {
+    observed.push(`dev-merchant account lookup ${shortHttpSummary(users)}`);
+    return failed(checkId, observed, evidence, ctx, defaultTarget);
+  }
+  const rows = asArray(users.body.users).filter(isRecord);
+  const row =
+    rows.find((entry) => typeof entry.email === "string" && entry.email.toLowerCase() === email.toLowerCase()) ?? null;
+  if (row === null) {
+    observed.push(`dev-merchant account ${email} not found`);
+    return failed(checkId, observed, evidence, ctx, defaultTarget);
+  }
+  const userId = nonEmptyString(row.id);
+  if (userId === null) {
+    observed.push(`dev-merchant account ${email} has no user id`);
+    return failed(checkId, observed, evidence, ctx, defaultTarget);
+  }
+  const detailPath = `/users/${encodeURIComponent(userId)}`;
+  const detailTarget = `/api/v1/admin${detailPath}`;
+  const detail = await ctx.clients.verifier.adminGet(detailPath);
+  evidence.push(
+    evidenceRow(
+      `GET ${detailTarget}`,
+      detailTarget,
+      detail,
+      detail.ok ? `${shortHttpSummary(detail)}; dev-merchant user detail read` : shortHttpSummary(detail),
+    ),
+  );
+  const blockedDetail = blockedForResponse(detail, checkId, detailTarget, "admin edge", observed, evidence, ctx, defaultTarget);
+  if (blockedDetail) return blockedDetail;
+  if (!detail.ok || detail.status !== 200 || !isRecord(detail.body)) {
+    observed.push(`dev-merchant user detail ${shortHttpSummary(detail)}`);
+    return failed(checkId, observed, evidence, ctx, defaultTarget);
+  }
+  const user = isRecord(detail.body.user) ? detail.body.user : null;
+  const rawScopes = user ? user.appScopeIds : undefined;
+  const scopes = Array.isArray(rawScopes) ? rawScopes : [];
+  const unscoped = user !== null && Array.isArray(rawScopes) && scopes.length === 0;
+  const merchantId = nonEmptyString(row.merchantId) ?? (user ? nonEmptyString(user.merchantId) : null);
+  observed.push(
+    `dev-merchant email=${email}`,
+    `userId=${userId}`,
+    `merchantId=${merchantId ?? "missing"}`,
+    `appScopeIds=${JSON.stringify(scopes)}`,
+    `scoped=${String(!unscoped)}`,
+    unscoped
+      ? "DEV_MERCHANT_UNSCOPED is applied: Create link can use the Sandbox application."
+      : "DEV_MERCHANT_UNSCOPED is NOT applied: Create link in Sandbox Checkout Links will return 403 APP_SCOPE_VIOLATION for the Sandbox application.",
+  );
+  evidence.push(
+    staticEvidence(
+      "dev-merchant app scopes",
+      usersTarget,
+      unscoped
+        ? `appScopeIds=[] (unscoped) for ${email}`
+        : `appScopeIds=${JSON.stringify(scopes)} (scoped) for ${email}`,
+    ),
+  );
+  return unscoped
     ? passed(checkId, observed, evidence, ctx, defaultTarget)
     : failed(checkId, observed, evidence, ctx, defaultTarget);
 }
