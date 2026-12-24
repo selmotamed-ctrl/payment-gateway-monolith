@@ -203,3 +203,23 @@ One entry per WP, with real gate output. Baseline: `86205220` (do not revert `ed
 - **Notes:** The served frontend is now v3.2; legacy L5 modules/tests remain in source for compatibility and root contracts until WP-10. The `bun run build` output is local; WP-04 will deploy the shell and authored content together on MoHANED. Step 1 still shows the honest unauthored placeholder until WP-04 writes Chapter 1 and `act09-s02`.
 
 ---
+
+## WP-03 fix — Environment diagnostics object-storage mTLS probe (`EPROTO`)
+
+- **Date:** 2026-12-24 UTC
+- **Symptom:** `/glossary` → **Live environment diagnostics** showed **Object storage daemon** as **Unreachable** with `EPROTO: The TLS handshake failed. Does the server speak TLS on this port?`.
+- **Root cause:** The object-storage daemon on `https://127.0.0.1:4095` requires a client certificate on every route (including `/v1/health`) and pins each client CN to its execution plane. UAT Studio's probe sent no client certificate, and the unit only loaded the Sandbox leaf (`obj-client-*`), which is rejected on the default Live plane (`403 forbidden`). This was a WP-03 probe defect, not missing WP-04 content.
+- **Fix:**
+  - `backend-rs/bins/pgctl/src/service_uat.rs` — `pg-uat-studio.service` now loads `obj-live-client-cert`/`obj-live-client-key` from `/etc/pg/credentials/pg-core-back/object-storage-live-client.{crt,key}` beside the existing Sandbox leaf; updated the unit test and added the missing `#[allow(clippy::too_many_arguments)]` on the WP-02 `deploy()` helper so `clippy -D warnings` passes.
+  - `uat-studio/server/routes/v3-state.ts` — `probeObjectStorage()` presents the Live client certificate and internal CA from `$CREDENTIALS_DIRECTORY` over TLS, requires HTTP 200 with `{"ok":true}` and reports `health ok (<mode>)`; missing credentials still fail closed rather than faking success. All environment probes now run concurrently, so an unreachable service is bounded by one 2.5 s timeout instead of stalling the request past Bun's 10 s idle timeout.
+  - `uat-studio/web/src/v3/views/glossary.ts` — diagnostics detail cell no longer prints a duplicated `· HTTP 200`.
+  - `uat-studio/test/v3-environment-mtls.test.ts` — real client-certificate-requiring TLS server proving the probe succeeds with the credentials directory and fails with `EPROTO`/TLS handshake without it.
+- **Live verification (payment-gateway-local-test):**
+  - `cd uat-studio && bun test` — 113 pass / 0 fail / 11,666 expect() calls / 15 files; `bunx --bun tsc --noEmit` exit 0; `bun run build` built the v3.2 bundle; `bun web/headless-check.ts` — 16 checks passed / 0 failed / 0 console errors / 0 page errors / 0 HTTP error responses.
+  - `cd backend-rs && cargo fmt --all --check`; `cargo test -p pgctl --bin pgctl` — 519 pass / 0 fail; `cargo clippy -p pgctl --all-targets -- -D warnings` clean; `cargo build --release --locked -p pgctl` finished.
+  - `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose` — exit 0 in 152 s (final deploy with concurrent probes); state backup + Google Drive round-trip drill PASSED (8 checks), pre-deploy server backup `76a27005-5095-47ab-81f7-560677f24174` + scratch restore drill `b555d809-d210-4ccc-a3e8-0f0aa44901a0` PASSED, watch window 2 min clean, `pg-uat-studio.service` active with the new credentials.
+  - Live `GET http://127.0.0.1:5299/api/v3/environment` — 8/8 probes ok; object storage: `{ok:true, status:200, detail:"health ok (FS_LOCAL)", url:"https://127.0.0.1:4095"}`.
+  - Cached-Chromium check of `http://localhost:8448/glossary` — **Object storage daemon** row is **Reachable** / `health ok (FS_LOCAL) · HTTP 200`; Journey Home health strip tile is green for `object-storage-daemon-rs`; 0 console errors and 0 page errors.
+- **Deployment:** To pick up future unit/credential changes, rebuild release `pgctl` (so the rendered unit includes `obj-live-client-*`) and run `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes`.
+
+---

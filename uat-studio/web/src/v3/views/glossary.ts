@@ -249,7 +249,11 @@ function renderEnvironment(ctx: ViewContext): HTMLElement {
             h("span", { class: `v3-status-chip status-${probe.ok ? "passed" : "failed"}` }, probe.ok ? t("probeOk") : t("probeFail")),
           ),
           h("td", null, h("code", { class: "v3-small" }, probe.url)),
-          h("td", null, `${probe.detail}${probe.status !== null ? ` · HTTP ${probe.status}` : ""}`),
+          h(
+            "td",
+            null,
+            `${probe.detail}${probe.status !== null && !probe.detail.includes(`HTTP ${probe.status}`) ? ` · HTTP ${probe.status}` : ""}`,
+          ),
         ),
       );
     }

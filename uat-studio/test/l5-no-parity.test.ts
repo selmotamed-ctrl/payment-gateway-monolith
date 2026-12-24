@@ -95,6 +95,8 @@ describe("WP-13 no legacy UAT parity or old artifacts remain", () => {
       "path.ts",
       "datalab.ts",
       "runners.ts",
+      "verifiers.ts",
+      "verifiers-v3.ts",
       "content",
     ]);
     const entries = readdirSync(join(root, "catalog")).sort();

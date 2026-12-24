@@ -192,7 +192,10 @@ pub fn resolve_uat_passwords(
 
 /// Runner credentials delivered to `pg-uat-studio.service` in addition to the four fixture
 /// passwords. Database URLs live in root-owned `0400` files under `/etc/pg/credentials/pg-uat-studio`;
-/// the remaining files are read by systemd as root from the Sandbox core credential directory.
+/// the remaining files are read by systemd as root from the core credential directories. Both
+/// object-storage plane leaves are delivered: `obj-client-*` is the Sandbox identity used by the
+/// Data Lab CLI runner and `obj-live-client-*` is the Live identity used by the environment
+/// diagnostics probe (the vault daemon is mTLS-only and enforces one plane per CN).
 #[must_use]
 pub fn uat_runner_credentials(config: &PgctlConfig) -> Vec<(String, String)> {
     let mut entries = vec![
@@ -250,6 +253,14 @@ pub fn uat_runner_credentials(config: &PgctlConfig) -> Vec<(String, String)> {
             (
                 "obj-client-key".to_owned(),
                 "/etc/pg/credentials/pg-core-sandbox/object-storage-sandbox-client.key".to_owned(),
+            ),
+            (
+                "obj-live-client-cert".to_owned(),
+                "/etc/pg/credentials/pg-core-back/object-storage-live-client.crt".to_owned(),
+            ),
+            (
+                "obj-live-client-key".to_owned(),
+                "/etc/pg/credentials/pg-core-back/object-storage-live-client.key".to_owned(),
             ),
             (
                 "object_storage_sandbox_kek_keyring".to_owned(),
@@ -625,6 +636,7 @@ fn provision_lab_database_roles(
 }
 
 /// Deploy UAT Studio (and the mail sink) on a connected host; returns operator log lines.
+#[allow(clippy::too_many_arguments)]
 pub fn deploy(
     runner: &mut RemoteRunner,
     config: &PgctlConfig,
@@ -1049,6 +1061,8 @@ mod tests {
             "LoadCredential=FAKE_RAILS_CONTROL_TOKEN:/etc/pg/credentials/pg-core-sandbox/fake_rails_control_token",
             "LoadCredential=FAKE_RAILS_SEEDER_TOKEN:/etc/pg/credentials/pg-core-sandbox/fake_rails_seeder_token",
             "LoadCredential=obj-client-cert:/etc/pg/credentials/pg-core-sandbox/object-storage-sandbox-client.crt",
+            "LoadCredential=obj-live-client-cert:/etc/pg/credentials/pg-core-back/object-storage-live-client.crt",
+            "LoadCredential=obj-live-client-key:/etc/pg/credentials/pg-core-back/object-storage-live-client.key",
             "Environment=UAT_CORE_BIN=/opt/pg-uat/current/backend-rs/target/release/core-rs",
             "Environment=UAT_PGCTL_BIN=/opt/pg-uat/current/backend-rs/target/release/pgctl",
             "Environment=UAT_RUNNER_ROOT=/opt/pg-uat/current",

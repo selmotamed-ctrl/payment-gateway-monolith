@@ -1,13 +1,20 @@
 // UAT Studio v3.2 run state, checks, confirmations, defects, environment diagnostics and exports.
+import fs from "node:fs";
+import path from "node:path";
 import { HttpError, json, readJsonBody } from "../http.ts";
 import type { StoredSession, UatStore } from "../store.ts";
 import { STEP_BY_ID, STEPS, CHAPTERS } from "../../catalog/path.ts";
 import { COVERAGE_TABS } from "../../catalog/coverage.ts";
-import { VERIFIER_SPECS } from "../../catalog/l5/verifiers.ts";
+import { ALL_VERIFIER_SPECS } from "../../catalog/verifiers.ts";
+import { V3_VERIFIER_SPECS } from "../../catalog/verifiers-v3.ts";
 import {
   PARAMS_BY_CHECK,
   runVerifier,
 } from "../verifiers/registry.ts";
+import {
+  V3_PARAMS_BY_CHECK,
+  runV3Verifier,
+} from "../verifiers/v3-registry.ts";
 import { createReadOnlyClients } from "../product-client.ts";
 import { getLastPreparedLinkKey } from "../datalab/actions.ts";
 import { redactString } from "../redact.ts";
@@ -47,7 +54,10 @@ function parseStepParams(checkId: string, body: unknown): Record<string, string>
   const rawParams = body.params;
   if (rawParams === undefined) return {};
   if (!isPlainObject(rawParams)) throw new HttpError(400, "INVALID_PARAMS", "Invalid parameter: params.");
-  const allowed = new Set(PARAMS_BY_CHECK[checkId]?.allowed ?? []);
+  const allowed = new Set([
+    ...(PARAMS_BY_CHECK[checkId]?.allowed ?? []),
+    ...(V3_PARAMS_BY_CHECK[checkId]?.allowed ?? []),
+  ]);
   const params: Record<string, string> = {};
   for (const [key, value] of Object.entries(rawParams)) {
     if (!allowed.has(key)) throw new HttpError(400, "INVALID_PARAMS", `Invalid parameter: ${key}.`);
@@ -59,18 +69,42 @@ function parseStepParams(checkId: string, body: unknown): Record<string, string>
   return params;
 }
 
-async function probeUrl(url: string, options: { allowSelfSigned?: boolean } = {}): Promise<{
+interface ProbeTlsOptions {
+  ca?: string;
+  cert?: string;
+  key?: string;
+  rejectUnauthorized?: boolean;
+}
+
+function readCredentialText(name: string): string | null {
+  const dir = process.env.CREDENTIALS_DIRECTORY?.trim();
+  if (!dir) return null;
+  try {
+    const file = path.join(dir, name);
+    if (!fs.statSync(file).isFile()) return null;
+    const value = fs.readFileSync(file, "utf8");
+    return value.length > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+async function probeUrl(
+  url: string,
+  options: { allowSelfSigned?: boolean; tls?: ProbeTlsOptions } = {},
+): Promise<{
   ok: boolean;
   status: number | null;
   detail: string;
 }> {
-  const init: RequestInit & { tls?: { rejectUnauthorized: boolean } } = {
+  const init: RequestInit & { tls?: ProbeTlsOptions } = {
     method: "GET",
     redirect: "manual",
     signal: AbortSignal.timeout(2500),
     headers: { accept: "application/json,text/html;q=0.8,*/*;q=0.5" },
   };
-  if (options.allowSelfSigned) init.tls = { rejectUnauthorized: false };
+  if (options.tls) init.tls = { rejectUnauthorized: true, ...options.tls };
+  else if (options.allowSelfSigned) init.tls = { rejectUnauthorized: false };
   try {
     const res = await fetch(url, init);
     return {
@@ -78,6 +112,57 @@ async function probeUrl(url: string, options: { allowSelfSigned?: boolean } = {}
       status: res.status,
       detail: `HTTP ${res.status}`,
     };
+  } catch (error) {
+    return {
+      ok: false,
+      status: null,
+      detail: redactString(error instanceof Error ? error.message : String(error)).slice(0, 200),
+    };
+  }
+}
+
+/** The object-storage vault is mTLS-only: present the Live client identity delivered by systemd. */
+async function probeObjectStorage(baseUrl: string): Promise<{
+  ok: boolean;
+  status: number | null;
+  detail: string;
+}> {
+  const root = baseUrl.replace(/\/+$/, "");
+  const url = `${root}/v1/health`;
+  let tls: ProbeTlsOptions | undefined;
+  if (/^https:\/\//i.test(root)) {
+    const cert = readCredentialText("obj-live-client-cert");
+    const key = readCredentialText("obj-live-client-key");
+    const ca = readCredentialText("tls-ca");
+    if (cert && key) {
+      tls = { cert, key, rejectUnauthorized: Boolean(ca), ...(ca ? { ca } : {}) };
+    } else {
+      tls = { rejectUnauthorized: false };
+    }
+  }
+  const init: RequestInit & { tls?: ProbeTlsOptions } = {
+    method: "GET",
+    redirect: "manual",
+    signal: AbortSignal.timeout(2500),
+    headers: { accept: "application/json" },
+  };
+  if (tls) init.tls = tls;
+  try {
+    const res = await fetch(url, init);
+    let healthOk = res.status === 200;
+    let detail = `HTTP ${res.status}`;
+    try {
+      const payload = (await res.json()) as { ok?: unknown; mode?: unknown } | null;
+      if (isPlainObject(payload) && typeof payload.ok === "boolean") {
+        healthOk = res.status === 200 && payload.ok === true;
+        detail = healthOk
+          ? `health ok${typeof payload.mode === "string" ? ` (${payload.mode})` : ""}`
+          : `health not ok (HTTP ${res.status})`;
+      }
+    } catch {
+      // Non-JSON body: keep the HTTP-only detail.
+    }
+    return { ok: healthOk, status: res.status, detail };
   } catch (error) {
     return {
       ok: false,
@@ -99,42 +184,45 @@ async function environmentDiagnostics(): Promise<Record<string, unknown>> {
     { key: "checkout", label: "Checkout portal", path: "/" },
     { key: "fakeRails", label: "Fake Rails portal", path: "/health", allowSelfSigned: true },
   ];
-  const probes: Array<Record<string, unknown>> = [];
+  const pending: Array<Promise<Record<string, unknown>>> = [];
   for (const item of apiPlanes) {
     const base = apiBase(item.key);
-    const result = await probeUrl(`${base}${item.path}`);
-    probes.push({
-      id: `api-${item.key}`,
-      label: item.label,
-      url: base,
-      kind: "api",
-      ...result,
-    });
+    pending.push(
+      probeUrl(`${base}${item.path}`).then((result) => ({
+        id: `api-${item.key}`,
+        label: item.label,
+        url: base,
+        kind: "api",
+        ...result,
+      })),
+    );
   }
   for (const item of portalKinds) {
     const base = portalBase(item.key);
-    const result = await probeUrl(`${base}${item.path}`, { allowSelfSigned: item.allowSelfSigned });
-    probes.push({
-      id: `portal-${item.key}`,
-      label: item.label,
-      url: base,
-      kind: "portal",
-      ...result,
-    });
+    pending.push(
+      probeUrl(`${base}${item.path}`, { allowSelfSigned: item.allowSelfSigned }).then((result) => ({
+        id: `portal-${item.key}`,
+        label: item.label,
+        url: base,
+        kind: "portal",
+        ...result,
+      })),
+    );
   }
   const objectStorageUrl = process.env.UAT_RUNNER_OBJECT_STORAGE_URL?.trim();
   if (objectStorageUrl) {
-    const result = await probeUrl(`${objectStorageUrl.replace(/\/+$/, "")}/v1/health`, {
-      allowSelfSigned: true,
-    });
-    probes.push({
-      id: "object-storage",
-      label: "Object storage daemon",
-      url: objectStorageUrl,
-      kind: "daemon",
-      ...result,
-    });
+    pending.push(
+      probeObjectStorage(objectStorageUrl).then((result) => ({
+        id: "object-storage",
+        label: "Object storage daemon",
+        url: objectStorageUrl,
+        kind: "daemon",
+        ...result,
+      })),
+    );
   }
+  // Run every probe concurrently: a down host cannot stall the response past Bun's idle timeout.
+  const probes = await Promise.all(pending);
   const safeProbes = probes.map((entry) => ({
     ...entry,
     url: typeof entry.url === "string" ? redactString(entry.url) : entry.url,
@@ -425,7 +513,7 @@ export async function handleV3StateRequest(
 
     if (kind === "checks" && stepMatch[5] === "run" && method === "POST") {
       const checkId = tail;
-      if (!VERIFIER_SPECS[checkId]) throw new HttpError(404, "VERIFIER_NOT_FOUND", "Unknown verifier check.");
+      if (!ALL_VERIFIER_SPECS[checkId]) throw new HttpError(404, "VERIFIER_NOT_FOUND", "Unknown verifier check.");
       const body = await readJsonBody(req, 8192);
       const params = parseStepParams(checkId, body);
       const clients = createReadOnlyClients({ readOnly: true });
@@ -434,7 +522,9 @@ export async function handleV3StateRequest(
         lastPreparedLinkKey: getLastPreparedLinkKey(session.id),
         now: new Date(),
       };
-      const result = await runVerifier(checkId, params, ctx);
+      const result = V3_VERIFIER_SPECS[checkId]
+        ? await runV3Verifier(checkId, params, ctx)
+        : await runVerifier(checkId, params, ctx);
       store.recordVerification({
         sessionId: session.id,
         checkId,

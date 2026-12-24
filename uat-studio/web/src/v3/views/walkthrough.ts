@@ -9,7 +9,7 @@ import {
 import { coverageForStep } from "../../../../catalog/coverage.ts";
 import { getStepContent } from "../../../../catalog/content/index.ts";
 import { TERM_BY_ID } from "../../../../catalog/terms.ts";
-import { VERIFIER_SPECS } from "../../../../catalog/l5/verifiers.ts";
+import { getVerifierSpec } from "../../../../catalog/verifiers.ts";
 import type {
   StepBlock,
   StepCheck,
@@ -216,7 +216,7 @@ function checkWidget(
 
   if (check.kind === "system" && check.verifierId) {
     const verifierId = check.verifierId;
-    const spec = VERIFIER_SPECS[verifierId];
+    const spec = getVerifierSpec(verifierId);
     const resultRow = [...ctx.state.checks].reverse().find((row) => row.stepId === step.id && row.checkId === verifierId);
     const lastResult = resultRow ? readResult(resultRow) : null;
     const expected = check.expected ?? (spec ? spec.expected.join(" ") : "");
@@ -228,15 +228,18 @@ function checkWidget(
       const paramRow = h("div", { class: "v3-param-grid" });
       for (const name of spec.params) {
         const key = `${step.id}:${verifierId}:${name}`;
+        const sharedKey = `${step.id}:*:${name}`;
         const required = spec.requiredParams.includes(name);
         const input = h("input", {
           type: "text",
           class: "v3-input",
-          value: paramValues.get(key) ?? "",
+          value: paramValues.get(key) ?? paramValues.get(sharedKey) ?? "",
           placeholder: required ? "required" : "optional",
           "data-param": name,
           onInput: (event: Event) => {
-            paramValues.set(key, (event.target as HTMLInputElement).value);
+            const value = (event.target as HTMLInputElement).value;
+            paramValues.set(key, value);
+            paramValues.set(sharedKey, value);
           },
         }) as HTMLInputElement;
         paramInputs.set(name, input);
@@ -267,7 +270,10 @@ function checkWidget(
           lastCheckErrors.delete(key);
           const params: Record<string, string> = {};
           for (const name of spec?.params ?? []) {
-            const value = paramValues.get(`${step.id}:${verifierId}:${name}`)?.trim() ?? "";
+            const value =
+              (paramValues.get(`${step.id}:${verifierId}:${name}`) ??
+                paramValues.get(`${step.id}:*:${name}`) ??
+                "").trim();
             if (value) params[name] = value;
           }
           ctx.rerender();
@@ -480,6 +486,40 @@ function renderDefectSection(ctx: ViewContext, step: StepMeta): HTMLElement {
 function renderContentCompleted(ctx: ViewContext, step: StepMeta, content: StepContent): HTMLElement {
   const wrap = h("div", { class: "v3-step-content" });
 
+  const introducedTermIds = [
+    ...new Set(
+      [...content.setupByHand, ...content.walkthrough]
+        .filter((block): block is Extract<StepBlock, { kind: "terms" }> => block.kind === "terms")
+        .flatMap((block) => block.termIds),
+    ),
+  ];
+  if (introducedTermIds.length > 0) {
+    const termCard = h(
+      "section",
+      { class: "v3-card v3-key-terms", "data-uat-v3-key-terms": "true" },
+      h("h2", null, t("keyTerms")),
+      h(
+        "div",
+        { class: "v3-term-chips" },
+        introducedTermIds.map((termId) => {
+          const term = TERM_BY_ID.get(termId);
+          if (!term) return h("span", { class: "v3-term-chip" }, termId);
+          return h(
+            "a",
+            {
+              class: "v3-term-chip",
+              href: `/glossary?term=${encodeURIComponent(term.id)}`,
+              title: term.full,
+            },
+            h("strong", null, term.term),
+            h("span", null, term.short),
+          );
+        }),
+      ),
+    );
+    wrap.appendChild(termCard);
+  }
+
   wrap.appendChild(
     h(
       "section",
@@ -526,13 +566,17 @@ function renderContentCompleted(ctx: ViewContext, step: StepMeta, content: StepC
   setup.appendChild(quick);
   wrap.appendChild(setup);
 
-  // Walkthrough
+  // Walkthrough (terms blocks are lifted into the "Key terms" card above)
   wrap.appendChild(
     h(
       "section",
       { class: "v3-card" },
       h("h2", null, t("walkthroughSection")),
-      h("div", { class: "v3-prose" }, ...renderBlocks(content.walkthrough)),
+      h(
+        "div",
+        { class: "v3-prose" },
+        ...renderBlocks(content.walkthrough.filter((block) => block.kind !== "terms")),
+      ),
     ),
   );
 

@@ -99,15 +99,50 @@ async function main(): Promise<void> {
   const filtered = await page.evaluate(() => document.querySelectorAll(".v3-coverage-item").length);
   check("coverage-search", filtered > 0, `${filtered} items match "sandbox"`);
 
-  // 3. Story Walkthrough (step 1 placeholder until WP-04 content)
+  // 3. Story Walkthrough — authored Chapter 1 step, authored act09-s02 drill, unauthored honest notice
   await goto("/chapters/1/act01-s01", ".v3-walkthrough-view");
   const walkthrough = await page.evaluate(() => ({
     h1: document.querySelector(".v3-step-header h1")?.textContent ?? "",
     outlineChapters: document.querySelectorAll(".v3-outline-chapter").length,
     statusControls: document.querySelectorAll(".v3-status-controls button").length,
+    keyTerms: document.querySelectorAll("[data-uat-v3-key-terms] .v3-term-chip").length,
+    checks: document.querySelectorAll(".v3-check-card").length,
     placeholder: document.body.textContent?.includes("scheduled for a later writing work package") ?? false,
   }));
-  check("walkthrough", walkthrough.h1.includes("Startup Safety Gates") && walkthrough.outlineChapters === 15 && walkthrough.statusControls === 4 && walkthrough.placeholder, JSON.stringify(walkthrough));
+  check(
+    "walkthrough",
+    walkthrough.h1.includes("Startup Safety Gates") &&
+      walkthrough.outlineChapters === 15 &&
+      walkthrough.statusControls === 4 &&
+      walkthrough.keyTerms > 5 &&
+      walkthrough.checks === 2 &&
+      !walkthrough.placeholder,
+    JSON.stringify(walkthrough),
+  );
+  await goto("/chapters/7/act09-s02", ".v3-walkthrough-view");
+  const drill = await page.evaluate(() => ({
+    h1: document.querySelector(".v3-step-header h1")?.textContent ?? "",
+    checks: document.querySelectorAll(".v3-check-card").length,
+    keyTerms: document.querySelectorAll("[data-uat-v3-key-terms] .v3-term-chip").length,
+    statusRows: Array.from(document.querySelectorAll(".v3-table tbody tr")).filter((row) =>
+      (row.textContent ?? "").includes("AttemptStatus "),
+    ).length,
+    placeholder: document.body.textContent?.includes("scheduled for a later writing work package") ?? false,
+  }));
+  check(
+    "authored-drill",
+    drill.h1.includes("Triggering UNKNOWN on Timeout") &&
+      drill.checks === 6 &&
+      drill.keyTerms > 3 &&
+      drill.statusRows === 14 &&
+      !drill.placeholder,
+    JSON.stringify(drill),
+  );
+  await goto("/chapters/3/act01-s04", ".v3-walkthrough-view");
+  const unauthored = await page.evaluate(() => ({
+    placeholder: document.body.textContent?.includes("scheduled for a later writing work package") ?? false,
+  }));
+  check("unauthored-notice", unauthored.placeholder, "later-step placeholder shown honestly");
 
   // 4. Data Lab
   await goto("/data-lab?action=dl-sbx-seed-demo", ".v3-datalab");

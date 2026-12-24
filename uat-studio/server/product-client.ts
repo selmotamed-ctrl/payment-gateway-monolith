@@ -337,6 +337,13 @@ export class ProductClient {
     return request(this.state, plane, "GET", fullPath);
   }
 
+  async healthGet(plane: ApiPlane): Promise<ProductResponse> {
+    if (plane !== "admin" && plane !== "merchant" && plane !== "checkout") {
+      return failure("INVALID_PLANE", "Unknown edge plane.");
+    }
+    return performHttp(apiBase(plane), "GET", "/health", undefined, null);
+  }
+
   async publicGet(
     url: string,
     opts?: { allowLoopbackSelfSigned?: boolean },

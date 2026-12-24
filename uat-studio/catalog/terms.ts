@@ -70,7 +70,7 @@ export const TERMS: GlossaryTerm[] = [
     term: "Route",
     aliases: ["payment route"],
     category: "Payments",
-    introducedIn: "act04-s04",
+    introducedIn: "act01-s03",
     short: "The active path that sends a rail's request to one gateway.",
     full: "A route connects a rail to a gateway and records priority, status, amount limits, daily caps, fee cost model, credential policy and health. A route that is paused, unhealthy or outside its limits is hidden from checkout.",
   },
@@ -133,7 +133,7 @@ export const TERMS: GlossaryTerm[] = [
     term: "Sandbox Live Mirror",
     aliases: ["mirror"],
     category: "Planes & test setup",
-    introducedIn: "act03-s04",
+    introducedIn: "act03-s01",
     short: "Admin pages that run the usual screens against the Sandbox plane.",
     full: "The Sandbox Live Mirror reuses admin pages under /sandbox/mirror/... while sending every API call to the Sandbox core. An amber banner marks the screen as Sandbox-only; returning to Live uses the Exit sandbox button.",
   },
@@ -142,7 +142,7 @@ export const TERMS: GlossaryTerm[] = [
     term: "Sandbox Studio",
     aliases: ["Sandbox Studio (Testing & Training)"],
     category: "Planes & test setup",
-    introducedIn: "act06-s03",
+    introducedIn: "act07-s02",
     short: "The Merchant Portal section for practising with Sandbox wallets, links and payments.",
     full: "Sandbox Studio is the merchant-facing set of eleven pages under /portal/sandbox/. It uses the Sandbox core and database, shows an amber Sandbox banner, and is fully isolated from the Live portal.",
   },
@@ -150,7 +150,7 @@ export const TERMS: GlossaryTerm[] = [
     id: "admin-portal",
     term: "Admin portal",
     category: "Portals & roles",
-    introducedIn: "act01-s02",
+    introducedIn: "act01-s01",
     short: "The staff web app for operating the gateway.",
     full: "The Admin portal runs at the admin nginx address and calls the admin edge. It hosts dashboards, onboarding queues, AML controls, finance ledgers, gateways, settings, reports and the Sandbox Live Mirror.",
   },
@@ -158,7 +158,7 @@ export const TERMS: GlossaryTerm[] = [
     id: "merchant-portal",
     term: "Merchant portal",
     category: "Portals & roles",
-    introducedIn: "act01-s02",
+    introducedIn: "act01-s01",
     short: "The shop's web app for links, payments, wallets, developers and Sandbox Studio.",
     full: "The Merchant portal runs at the merchant nginx address. Shop staff sign in here to create payment links, inspect payments, manage wallets and team access, and use Sandbox Studio for practice.",
   },
@@ -167,7 +167,7 @@ export const TERMS: GlossaryTerm[] = [
     term: "Checkout",
     aliases: ["Checkout portal", "checkout page"],
     category: "Portals & roles",
-    introducedIn: "act07-s02",
+    introducedIn: "act01-s01",
     short: "The public page where a payer completes a payment link.",
     full: "Checkout is the payer-facing web app at /pay/<linkKey> and /pay/status. It shows the amount, available rails and the bank's required action, without a sign-in.",
   },
@@ -176,7 +176,7 @@ export const TERMS: GlossaryTerm[] = [
     term: "Fake Rails portal",
     aliases: ["Fake Rails tester portal"],
     category: "Portals & roles",
-    introducedIn: "act01-s02",
+    introducedIn: "act01-s01",
     short: "The tester console for the pretend bank.",
     full: "The Fake Rails portal runs over HTTPS on the internal test certificate. It shows provider contracts, test accounts, transactions, scenarios, webhooks, statements and diagnostics for the emulator.",
   },
@@ -193,7 +193,7 @@ export const TERMS: GlossaryTerm[] = [
     id: "role",
     term: "Role",
     category: "Governance & security",
-    introducedIn: "act01-s04",
+    introducedIn: "act01-s03",
     short: "A named bundle of staff authorities, such as OPERATOR or COMPLIANCE.",
     full: "A role decides what a staff user can see and do. The gateway ships seven staff roles and three merchant roles, and also supports custom roles with a chosen set of authorities.",
   },
@@ -202,7 +202,7 @@ export const TERMS: GlossaryTerm[] = [
     term: "Authority",
     aliases: ["permission"],
     category: "Governance & security",
-    introducedIn: "act01-s04",
+    introducedIn: "act03-s01",
     short: "One specific permission check enforced by the core service.",
     full: "Each protected action names one or more authorities, such as merchant:read or sandbox:write. The core checks the signed-in user's authorities on every request; edge and UI checks are only early feedback.",
   },
@@ -226,7 +226,6 @@ export const TERMS: GlossaryTerm[] = [
   {
     id: "payment-link",
     term: "Payment link",
-    aliases: ["link"],
     category: "Payments",
     introducedIn: "act07-s02",
     short: "A shareable request for a fixed or open amount.",
@@ -298,7 +297,7 @@ export const TERMS: GlossaryTerm[] = [
     term: "LYD",
     aliases: ["Libyan dinar"],
     category: "Money & ledger",
-    introducedIn: "act07-s02",
+    introducedIn: "act03-s01",
     short: "The Libyan dinar, the main currency used in this walkthrough.",
     full: "Amounts are stored as exact decimal numbers, never floating point. The user interface shows LYD with three decimals, while the database and API carry four decimal places.",
   },
@@ -322,7 +321,7 @@ export const TERMS: GlossaryTerm[] = [
   {
     id: "gateway-fee",
     term: "Gateway fee",
-    aliases: ["provider fee"],
+    aliases: ["provider fee", "gateway fees"],
     category: "Money & ledger",
     introducedIn: "act07-s08",
     short: "The provider's cost for the payment, recorded separately from commission.",
@@ -358,7 +357,7 @@ export const TERMS: GlossaryTerm[] = [
     term: "Clearing",
     aliases: ["clearing account", "GATEWAY_CLEARING"],
     category: "Money & ledger",
-    introducedIn: "act07-s08",
+    introducedIn: "act03-s01",
     short: "The temporary account that holds money while a payment settles.",
     full: "Clearing represents funds received from the provider before they are fully allocated to the merchant and platform accounts. Settled payments debit clearing and credit merchant wallet, platform income and fee accrual.",
   },
@@ -384,7 +383,7 @@ export const TERMS: GlossaryTerm[] = [
     term: "UNKNOWN",
     aliases: ["unknown status"],
     category: "Failure & recovery",
-    introducedIn: "act09-s02",
+    introducedIn: "act01-s03",
     short: "The gateway does not know whether the bank took the money.",
     full: "When a money-moving step times out, returns a server error or gives an incomplete answer, the attempt becomes UNKNOWN. The gateway must not guess success or failure and must never automatically retry the money step.",
   },
@@ -392,7 +391,7 @@ export const TERMS: GlossaryTerm[] = [
     id: "paid-status",
     term: "Paid",
     category: "Failure & recovery",
-    introducedIn: "act09-s02",
+    introducedIn: "act07-s08",
     short: "A Fake Rails transaction status meaning the pretend bank approved and captured the payment.",
     full: "In Fake Rails the status label is Paid (not Settled). A held Awaiting action transaction becomes Paid after Approve, and Fake Rails records the settled amount while the held amount field can still show the original hold.",
   },
@@ -401,7 +400,7 @@ export const TERMS: GlossaryTerm[] = [
     term: "Awaiting action",
     aliases: ["AWAITING_ACTION"],
     category: "Failure & recovery",
-    introducedIn: "act09-s02",
+    introducedIn: "act07-s08",
     short: "A Fake Rails transaction waiting for a manual or simulated action, often while holding funds.",
     full: "Under the timeout fault, Fake Rails creates a transaction that holds the amount but waits for approval. The held amount is visible in the transaction detail drawer; the gateway attempt remains unresolved until it asks the bank again.",
   },
@@ -409,7 +408,7 @@ export const TERMS: GlossaryTerm[] = [
     id: "held-amount",
     term: "Held amount",
     category: "Failure & recovery",
-    introducedIn: "act09-s02",
+    introducedIn: "act07-s08",
     short: "Money reserved by the pretend bank while a payment is unresolved.",
     full: "Held amount is shown in the Fake Rails transaction detail. It is present while the transaction is Awaiting action and remains displayed in the API after approval, even though the status becomes Paid and the settled amount is set.",
   },
@@ -442,9 +441,8 @@ export const TERMS: GlossaryTerm[] = [
   {
     id: "operator-case",
     term: "Operator case",
-    aliases: ["case"],
     category: "Operations & workers",
-    introducedIn: "act09-s03",
+    introducedIn: "act09-s02",
     short: "A tracked work item that staff must investigate or resolve.",
     full: "Operator cases have a type, kind, priority, SLA, state and audit timeline. They are opened by workers, engines or staff when something needs a human decision, such as an unresolved payment or a failed monitor check.",
   },
@@ -471,7 +469,7 @@ export const TERMS: GlossaryTerm[] = [
     term: "Webhook",
     aliases: ["callback"],
     category: "Integrations",
-    introducedIn: "act06-s02",
+    introducedIn: "act01-s03",
     short: "An automatic HTTP message sent to notify another system about an event.",
     full: "Merchant webhooks deliver signed event payloads to the shop's endpoint. Fake Rails can also compose provider webhooks toward the gateway, including delayed, duplicate, out-of-order or tampered-signature deliveries for fault testing.",
   },
@@ -480,7 +478,7 @@ export const TERMS: GlossaryTerm[] = [
     term: "Application",
     aliases: ["merchant application"],
     category: "Payments",
-    introducedIn: "act06-s01",
+    introducedIn: "act03-s01",
     short: "A shop's named software integration, linked to one wallet.",
     full: "An application belongs to a merchant, points to a settlement wallet, and can restrict allowed rails or redirect domains. Payment links and API tokens are created against an application.",
   },
@@ -489,7 +487,7 @@ export const TERMS: GlossaryTerm[] = [
     term: "API token",
     aliases: ["developer token", "API key"],
     category: "Integrations",
-    introducedIn: "act06-s02",
+    introducedIn: "act03-s01",
     short: "A revocable secret that lets a server call the merchant API without a browser login.",
     full: "API tokens carry scopes, an environment and optional IP allowlists. Version 2 tokens support least-privilege scopes and are shown once at creation; the gateway stores only a hash.",
   },
@@ -541,7 +539,7 @@ export const TERMS: GlossaryTerm[] = [
     id: "reconciliation",
     term: "Reconciliation",
     category: "Money & ledger",
-    introducedIn: "act10-s05",
+    introducedIn: "act01-s03",
     short: "Comparing the gateway's records with the provider's statement to find differences.",
     full: "Reconciliation reads a provider statement, matches entries to gateway attempts, and classifies each as matched, amount mismatch, missing at gateway, missing locally or duplicate. Runs and items are reviewable by staff.",
   },
@@ -592,7 +590,7 @@ export const TERMS: GlossaryTerm[] = [
     term: "AML",
     aliases: ["anti-money-laundering"],
     category: "Onboarding & compliance",
-    introducedIn: "act13-s01",
+    introducedIn: "act01-s03",
     short: "Rules and controls that detect and report suspicious money movement.",
     full: "Anti-money-laundering controls include screening, transaction rules, confidential cases, holds, evidence and regulatory reports. Only staff with confidential AML authority can see confidential case details.",
   },
@@ -653,7 +651,7 @@ export const TERMS: GlossaryTerm[] = [
     id: "audit-log",
     term: "Audit log",
     category: "Governance & security",
-    introducedIn: "act12-s04",
+    introducedIn: "act01-s03",
     short: "The append-only record of who did what and when.",
     full: "Audit entries are written with critical changes and shipped to a hash-chained audit database. They cannot be edited or deleted through normal application paths; an anchor worker verifies chain continuity.",
   },
@@ -737,7 +735,7 @@ export const TERMS: GlossaryTerm[] = [
     term: "PlatformMonitorWorker",
     aliases: ["Platform Monitor"],
     category: "Operations & workers",
-    introducedIn: "act15-s04",
+    introducedIn: "act09-s02",
     short: "The watchdog worker that runs health checks and opens operator cases.",
     full: "PlatformMonitorWorker runs up to fourteen named checks, such as stale workers, aged outbox rows, backup failures and storage errors. Findings become keyed operator cases and clear automatically when healthy again. Six checks register only when their dependency is configured.",
   },
@@ -763,7 +761,7 @@ export const TERMS: GlossaryTerm[] = [
     term: "Object storage",
     aliases: ["object vault", "vault"],
     category: "Operations & workers",
-    introducedIn: "act15-s03",
+    introducedIn: "act01-s01",
     short: "The encrypted file store used for documents, statements, evidence and reports.",
     full: "An object-storage daemon stores blobs encrypted per execution plane using the pgos2 envelope format. Metadata, locks, legal holds, malware status and access logs live in the database; access is limited to the correct plane identity.",
   },
@@ -788,7 +786,7 @@ export const TERMS: GlossaryTerm[] = [
     term: "Backup",
     aliases: ["backup daemon"],
     category: "Operations & workers",
-    introducedIn: "act15-s01",
+    introducedIn: "act01-s01",
     short: "A saved copy of the database and related state that can restore the system.",
     full: "The backup daemon schedules full, delta and WAL archiving, records catalog status, monitors WAL lag and runs restore drills into a scratch database. A failed backup or stale drill appears in the admin Backups page and can open a monitor case.",
   },
@@ -797,7 +795,7 @@ export const TERMS: GlossaryTerm[] = [
     term: "WAL",
     aliases: ["write-ahead log", "wal-fetch"],
     category: "Operations & workers",
-    introducedIn: "act15-s02",
+    introducedIn: "act01-s01",
     short: "PostgreSQL's write-ahead log of every database change, used for archive and point-in-time recovery.",
     full: "WAL segments are streamed or archived so PostgreSQL can replay changes to a point in time. The wal-fetch CLI fetches a WAL segment for restore_command; the backup daemon also has its own encrypted repository helper.",
   },
@@ -900,7 +898,6 @@ export const TERMS: GlossaryTerm[] = [
   {
     id: "certificate",
     term: "Certificate verification",
-    aliases: ["certificate"],
     category: "Learning",
     introducedIn: "act17-s04",
     short: "The public page that checks whether an Academy certificate is valid, expired or revoked.",
@@ -1009,7 +1006,11 @@ export function termsForStep(stepId: string): GlossaryTerm[] {
  * Used by content gates; longer terms are matched first to avoid partial overlaps.
  */
 export function findTermsInText(text: string): GlossaryTerm[] {
-  const haystack = text.toLowerCase();
+  // Mask emails and URLs so domain labels like payment-gateway.local are not mistaken for prose.
+  let haystack = text
+    .toLowerCase()
+    .replace(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g, (value) => "\u0000".repeat(value.length))
+    .replace(/https?:\/\/\S+/g, (value) => "\u0000".repeat(value.length));
   const found: GlossaryTerm[] = [];
   const candidates: Array<{ term: GlossaryTerm; needle: string }> = [];
   for (const term of TERMS) {
@@ -1020,12 +1021,16 @@ export function findTermsInText(text: string): GlossaryTerm[] {
   candidates.sort((a, b) => b.needle.length - a.needle.length);
   const seen = new Set<string>();
   for (const { term, needle } of candidates) {
-    if (seen.has(term.id)) continue;
     const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const pattern = /^[a-z0-9]/.test(needle)
-      ? new RegExp(`(^|[^a-z0-9_])${escaped}([^a-z0-9_]|$)`, "i")
-      : new RegExp(escaped, "i");
-    if (pattern.test(haystack)) {
+      ? new RegExp(`(^|[^a-z0-9_])${escaped}([^a-z0-9_]|$)`, "gi")
+      : new RegExp(escaped, "gi");
+    let matched = false;
+    haystack = haystack.replace(pattern, (match) => {
+      matched = true;
+      return "\u0000".repeat(match.length);
+    });
+    if (matched && !seen.has(term.id)) {
       found.push(term);
       seen.add(term.id);
     }

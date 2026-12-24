@@ -1,5 +1,5 @@
 import type { VerificationResult, VerificationStatus } from "./types.ts";
-import { VERIFIER_SPECS } from "../../catalog/l5/verifiers.ts";
+import { getVerifierSpec } from "../../catalog/verifiers.ts";
 import { redactString } from "../redact.ts";
 import type { ProductResponse, VerifierClients } from "../product-client.ts";
 
@@ -105,7 +105,7 @@ export function makeResult(
   defaultTarget: string,
   overrides: ResultOverrides = {},
 ): VerificationResult {
-  const spec = VERIFIER_SPECS[checkId];
+  const spec = getVerifierSpec(checkId);
   const expected = spec ? [...spec.expected] : [];
   const safeObserved = (observed.length > 0 ? observed : ["No observation recorded."]).map((line) =>
     redactString(String(line)),
