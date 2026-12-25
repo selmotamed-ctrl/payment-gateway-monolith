@@ -198,6 +198,7 @@ fn guard_subject(subject: &ScreeningSubject) -> GuardSubject {
             .map(|date| date.format("%Y-%m-%d").to_string()),
         nationality: subject.nationality.clone(),
         identifier: subject.identifier.clone(),
+        additional_identifiers: Vec::new(),
         aliases: subject.aliases.clone(),
     }
 }
