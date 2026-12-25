@@ -218,25 +218,25 @@ impl FoundationGauges {
             Err(error) => warn!(%error, "metrics: route breaker query failed"),
         }
 
-        // Same parity definition as the restore drill (`backup-daemon-rs/src/drill.rs`).
+        // Incremental parity against the shard checkpoint: only rows after `checkpoint_seq` are
+        // scanned on the 15 s gauge tick, while the full-history proof remains in the restore
+        // drill (`backup-daemon-rs/src/drill.rs`). A non-OK checkpoint status still flags the
+        // shard immediately.
         match sqlx::query(
             "SELECT COUNT(*)::bigint AS count FROM gl_account_shards s \
              LEFT JOIN gl_shard_checkpoints c \
                ON c.gl_account_id = s.gl_account_id AND c.shard_id = s.shard_id \
              CROSS JOIN LATERAL ( \
-                SELECT COALESCE(SUM(x.signed), 0) AS total, \
-                       COALESCE(SUM(x.signed) FILTER (WHERE x.shard_seq <= COALESCE(c.checkpoint_seq, 0)), 0) AS upto_checkpoint, \
-                       COUNT(*) FILTER (WHERE x.shard_seq > COALESCE(c.baseline_seq, 0)) AS sequenced \
-                FROM ( \
-                    SELECT CASE WHEN l.direction = 'DEBIT' THEN l.amount ELSE -l.amount END AS signed, \
-                           l.shard_seq \
-                    FROM journal_lines l \
-                    WHERE l.gl_account_id = s.gl_account_id AND l.shard_id = s.shard_id \
-                ) x \
+                SELECT COALESCE(SUM(CASE WHEN l.direction = 'DEBIT' THEN l.amount ELSE -l.amount END), 0) AS delta, \
+                       COUNT(*)::bigint AS sequenced \
+                FROM journal_lines l \
+                WHERE l.gl_account_id = s.gl_account_id \
+                  AND l.shard_id = s.shard_id \
+                  AND l.shard_seq > COALESCE(c.checkpoint_seq, 0) \
              ) j \
-             WHERE s.current_balance <> j.total \
-                OR COALESCE(c.checkpoint_balance, 0) <> j.upto_checkpoint \
-                OR j.sequenced <> s.line_seq - COALESCE(c.baseline_seq, 0)",
+             WHERE COALESCE(c.status, 'OK') <> 'OK' \
+                OR s.current_balance <> COALESCE(c.checkpoint_balance, 0) + j.delta \
+                OR j.sequenced <> GREATEST(s.line_seq - COALESCE(c.checkpoint_seq, 0), 0)",
         )
         .fetch_one(pool)
         .await
