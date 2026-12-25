@@ -773,6 +773,10 @@ fn expected_role_count(postgres: &PostgresSettings) -> usize {
     count
 }
 
+pub(crate) const IO_URING_PROBE_CMD: &str = "if [ -r /proc/sys/kernel/io_uring_disabled ]; then [ \"$(cat /proc/sys/kernel/io_uring_disabled)\" = \"0\" ] || { printf 'worker\\n'; exit 0; }; else uname -r | awk -F. '{ exit !($1 > 5 || ($1 == 5 && $2 >= 6)) }' || { printf 'worker\\n'; exit 0; }; fi; ldconfig -p 2>/dev/null | grep -q liburing && printf 'io_uring\\n' || printf 'worker\\n'";
+
+pub(crate) const IO_URING_VERIFY_CMD: &str = "if [ -r /proc/sys/kernel/io_uring_disabled ]; then [ \"$(cat /proc/sys/kernel/io_uring_disabled)\" = \"0\" ] || exit 1; else uname -r | awk -F. '{ exit !($1 > 5 || ($1 == 5 && $2 >= 6)) }' || exit 1; fi; ldconfig -p 2>/dev/null | grep -q liburing";
+
 fn base_probes(postgres: &PostgresSettings) -> Vec<ProvisionStep> {
     let mut steps = vec![
         probe_step(
@@ -782,15 +786,15 @@ fn base_probes(postgres: &PostgresSettings) -> Vec<ProvisionStep> {
         ),
         probe_step(
             "probe-io-uring",
-            "detect io_uring support (kernel >= 5.6 and liburing present)",
-            "test -e /proc/sys/kernel/io_uring_disabled && printf 'worker\\n' || (ldconfig -p 2>/dev/null | grep -q liburing && printf 'io_uring\\n' || printf 'worker\\n')",
+            "detect io_uring support (sysctl value 0 or kernel >= 5.6 when absent, and liburing present)",
+            IO_URING_PROBE_CMD,
         ),
     ];
     if postgres.io_method == super::settings::IoMethod::IoUring {
         steps.push(verify_step(
             "verify-io-uring-available",
-            "the kernel exposes io_uring before the server is restarted",
-            "test -e /proc/sys/kernel/io_uring_disabled && exit 1 || ldconfig -p | grep -q liburing",
+            "the kernel exposes and permits io_uring before the server is restarted",
+            IO_URING_VERIFY_CMD,
             VerifyExpect::ExitZero,
         ));
     }
@@ -1185,5 +1189,15 @@ mod tests {
         let mut off = enabled.clone();
         off.postgres.synchronous_commit = super::super::settings::SyncCommit::Off;
         assert!(!conf(&off).contains("synchronous_standby_names"));
+    }
+
+    #[test]
+    fn io_uring_probe_checks_sysctl_value_instead_of_existence() {
+        assert!(!IO_URING_PROBE_CMD.contains("test -e /proc/sys/kernel/io_uring_disabled"));
+        assert!(!IO_URING_VERIFY_CMD.contains("test -e /proc/sys/kernel/io_uring_disabled"));
+        assert!(IO_URING_PROBE_CMD.contains("cat /proc/sys/kernel/io_uring_disabled"));
+        assert!(IO_URING_VERIFY_CMD.contains("cat /proc/sys/kernel/io_uring_disabled"));
+        assert!(IO_URING_PROBE_CMD.contains("= \"0\""));
+        assert!(IO_URING_VERIFY_CMD.contains("= \"0\""));
     }
 }

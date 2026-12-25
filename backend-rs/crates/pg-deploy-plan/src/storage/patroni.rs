@@ -539,15 +539,15 @@ fn node_steps(
         ),
         probe_step(
             "probe-io-uring",
-            "detect io_uring support (kernel >= 5.6 and liburing present)",
-            "test -e /proc/sys/kernel/io_uring_disabled && printf 'worker\\n' || (ldconfig -p 2>/dev/null | grep -q liburing && printf 'io_uring\\n' || printf 'worker\\n')",
+            "detect io_uring support (sysctl value 0 or kernel >= 5.6 when absent, and liburing present)",
+            super::postgres::IO_URING_PROBE_CMD,
         ),
     ];
     if settings.postgres.io_method == IoMethod::IoUring {
         steps.push(verify_step(
             "verify-io-uring-available",
-            "the kernel exposes io_uring before Patroni starts PostgreSQL",
-            "test -e /proc/sys/kernel/io_uring_disabled && exit 1 || ldconfig -p | grep -q liburing",
+            "the kernel exposes and permits io_uring before Patroni starts PostgreSQL",
+            super::postgres::IO_URING_VERIFY_CMD,
             VerifyExpect::ExitZero,
         ));
     }
