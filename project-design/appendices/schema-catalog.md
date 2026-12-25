@@ -5,7 +5,7 @@
 - Models: **158**
 - Enums: **133**
 - Schema version: **54**
-- Migrations: **83**
+- Migrations: **88**
 
 ## Models
 
@@ -389,3 +389,8 @@
 - `20261217120000_object_storage_plane_isolation`
 - `20261217130000_crypto_profile_tolerance_seconds`
 - `20261218100000_sandbox_refund_operations`
+- `20261226080000_outbox_aggregate_id_idx`
+- `20261226081000_partial_ledger_entry_id_unique`
+- `20261226090000_attempt_search_index_slim`
+- `20261226091000_drop_unused_attempt_indexes`
+- `20261226092000_plane_fence_update_fast_path`

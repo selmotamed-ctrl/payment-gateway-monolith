@@ -87,3 +87,8 @@
 | `20261217120000_object_storage_plane_isolation` | 379 | pgw:no-transaction |
 | `20261217130000_crypto_profile_tolerance_seconds` | 26 | Persist the crypto-profile tolerance (schema 53). |
 | `20261218100000_sandbox_refund_operations` | 77 | pgw:no-transaction |
+| `20261226080000_outbox_aggregate_id_idx` | 11 | pgw:no-transaction |
+| `20261226081000_partial_ledger_entry_id_unique` | 18 | pgw:no-transaction |
+| `20261226090000_attempt_search_index_slim` | 25 | pgw:no-transaction |
+| `20261226091000_drop_unused_attempt_indexes` | 20 | pgw:no-transaction |
+| `20261226092000_plane_fence_update_fast_path` | 25 | Add an UPDATE fast path to enforce_execution_plane_env_fence() when env is unchanged. |

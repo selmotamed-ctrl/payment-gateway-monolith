@@ -21,6 +21,8 @@ design_sources:
   - design/02-storage-and-performance/extreme_5x_10x_breakthrough_architecture_v3.md
   - design/02-storage-and-performance/platform_wide_triple_hotpath_architecture_v4.md
   - design/02-storage-and-performance/performance_maxxing_physical_ceiling_v5.md
+  - design/02-storage-and-performance/payment_gateway_performance_plan.md
+  - design/02-storage-and-performance/performance_plan_review_v6.md
   - design/15-system-finalization/00_full_system_finalization_plan.md
 tests:
   - backend-rs/bins/pg-bench
