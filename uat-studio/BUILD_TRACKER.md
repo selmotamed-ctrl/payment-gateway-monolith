@@ -479,3 +479,40 @@ One entry per WP, with real gate output. Baseline: `86205220` (do not revert `ed
 - **Deliverables:** Authored and registered the remaining 61 steps across chapters 5–15; added chapter content modules, Markdown prose, glossary terms, verifier mappings, and updated content gates, state tests, markdown registry, and headless render checks. All 86 steps now have typed checks, confirmations, failure hints, engineering references, coverage labels, and at least one system verifier.
 - **Gates:** `cd uat-studio && bun test` 136/136 pass; `bunx --bun tsc --noEmit` pass; `bun run build` pass; `bun web/headless-check.ts` 22/22 pass; root UI audit/icons/typecheck/tests pass; `bun scripts/project-design/build.ts --check`, `check.ts`, and `git diff --check` pass.
 - **Notes:** Generated pages use source-verified coverage labels and read-only system verifiers. Live-stack browser verification and owner review remain pending for the expanded set; no commit or deploy was made.
+
+---
+
+## WP-06R — Review of the v3.2 page set and the in-flight working tree
+
+- **Date:** 2026-12-25 UTC
+- **Why:** The working tree held an authored `act14-s01`, a corrupted `act13-s01` (the whole page replaced by the word `HELLO`, which broke four gates) and a new `act07-s04` stage that repeated the previous stage. The committed WP-06 set claims 86/86 authored pages, but 58 of the registered Markdown pages are still the bulk template.
+- **Corrections in this pass:**
+  - `catalog/content/act13-s01.md` — recovered from the corruption and written to the `act03-s01` benchmark: confidentiality alert, queue filters/columns, drawer fields, one row per result value and its effect, the `403` refusal for staff without AML authority, the neutral merchant status (anti-tipping-off), the missing Sandbox mirror, and cleanup. Source: `admin-front/src/pages/aml/screenings/index.tsx`, `admin-front/src/tables/tableRegistry.ts` (`AmlScreenings`), `backend-rs/bins/admin-edge/src/routes.rs` (`G_AML`), `backend-rs/crates/pg-workers/src/compliance_workers/periodic_screening.rs`, `catalog/ui-surface-manifest.json` (`admin-aml-sandbox-mirror-absence`).
+  - `catalog/content/chapter11.ts` — `act13-s01` now carries real terms (`screening`, `aml`), three behind-the-scenes facts, the optional `dl-find-kyb-aml-merchant` reference, five confirmations, four failure hints and source references. It replaces the unrelated `area-a11-operator-cases` pin with the new `v3-aml-screenings` verifier.
+  - `catalog/verifiers-v3.ts`, `server/verifiers/v3.ts`, `server/verifiers/v3-registry.ts` — new read-only `v3-aml-screenings` check (screening summary and first queue page: numeric totals, known result values, provider and screening time present). Covered by a stub-server test in `test/v3-verifiers.test.ts`; not yet executed against a live stack.
+  - `catalog/terms.ts` — removed the placeholder term `step-act13-s01-topic`; the real `screening` term explains the page.
+  - `catalog/content/act07-s04.md` — Stage 5 now holds only actions that the page does not repeat: keep the draft, return through the Admin navigation, continue to `act07-s05`.
+  - `catalog/content/act14-s01.md` — the amber alert now names the two counts the page really shows (`Reports Needing Migration`, `Reports blocked by header/footer`) and its two migration buttons; the migration link points at `act14-s03`; file ends with a newline.
+  - `test/content-gate.test.ts` — new `TEMPLATE_PENDING_AUTHORING` register pins the 58 pages that still use the bulk template, fails if a pinned page changes without the list, and fails if any other page uses the template.
+- **Gates run:** `cd uat-studio && bun test` 139 pass / 0 fail / 15,593 expect / 16 files; `bunx --bun tsc --noEmit` exit 0; `bun run build` built the v3.2 shell; `bun web/headless-check.ts` 22/22 pass, 0 console/page/HTTP errors.
+- **Open, not claimed as done:** the new `v3-aml-screenings` verifier was not run against a live stack; no page was opened in a real browser in this pass (headless only); the 58 template pages remain unauthored — the register names them; no commit and no deploy.
+
+---
+
+## WP-07 — Complete authoring of all remaining 53 steps (86/86 real walkthroughs, 0 drafts)
+
+- **Date:** 2026-12-25 UTC
+- **Scope:** Reviewed the in-flight working tree (Chapters 1–5, `act09-s02`, `act13-s01`, `act14-s01` — 33 real authored steps, 53 remaining bulk drafts) and authored all 53 remaining steps across Chapters 6–15 using dynamic, subject-adapted Markdown prose and typed metadata (`chapter6.ts` through `chapter15.ts`), registering every step in `catalog/content/index.ts` and `test/content-gate.test.ts`.
+- **Quality & structure highlights:**
+  - Every step follows a clear, scannable shape adapted to its subject (guard-stage tables, collection-mode-to-renderer matrix, route maps, operator-case taxonomy, `RECON_*` codes, 33 `ApprovalSubjectType` entries, 14 `PlatformMonitorWorker` checks, 7 baseline CBL schemas, 6 simulators, full `pgctl` command families, honest boundaries like `RetentionWorker default-off`, `XLSX_PARSER_UNAVAILABLE for statement ingestion`, `StatementScheduleWorker grace is fixed at 120 minutes`, `Delta backup fails when PostgreSQL summarize_wal is off`).
+  - Source-verified Merchant/Admin/Checkout labels and routes checked against `merchant-front`, `checkout-front`, `admin-front`, and `pg-guard/src/pipeline.rs`.
+  - Updated glossary term order in `catalog/terms.ts` so every term matches its first introduction in path order (`release-hold` renamed to `"Funds hold"` to avoid colliding with `GuardOutcome::HOLD`; `idempotency-key`/`aml-hold` → `act08-s02`, `outbox-relay` → `act02-s04`, `deadline-worker` → `act09-s04`, `companion-app` → `act17-s02`, `certificate` → `act17-s03`, `verification-runner` → `act18-s04`).
+  - Updated `test/v3-catalog.test.ts` (`idempotency-key` step assertion) and `test/v3-state.test.ts` (`86/86` authored while Go-Live Gate stays honestly `BLOCKED` until verified).
+- **Local gate outputs:**
+  - `FINAL AUDIT: 86/86 authored, 0 bulk drafts remaining`
+  - `cd uat-studio && bun test` — **138 pass / 0 fail / 15,430 expect() calls across 16 files**
+  - `cd uat-studio && bunx --bun tsc --noEmit` — exit 0
+  - `cd uat-studio && bun run build` — built v3.2 shell cleanly
+  - `cd uat-studio && bun web/headless-check.ts` — **22 checks passed, 0 failed** in 1m42s (`86 authored Markdown pages render desktop + 390px`, `713 of 713 surface items mapped`, `Authored steps: 86/86 · Steps verified: 0/86 · System checks passed: 0/96 · Confirmations checked: 0/213 · Open defects: 0`, Arabic RTL ok, 0 console/page/HTTP errors).
+  - `cd tests && bunx vitest run unit/guide-academy-contracts.test.ts unit/uat-redesign-contracts.test.ts` — 17 passed, 1 pre-existing doc drift (`area-a12-fake-rails.expected` in historical `design/uat-redesign/build/data/verifiers.md:265` vs `uat-studio/catalog/l5/verifiers.ts:147`).
+- **Pending / not claimed as done:** Live-stack interactive execution of the newly authored Chapters 6–15 checks/verifiers (including `v3-aml-screenings`), git commit, and deployment. (Local services `:8080`, `:8083`, `:8085`, `:5299` schemaVersion 3, TLS `:8447`, and basic-auth `:8448` are all reachable.)

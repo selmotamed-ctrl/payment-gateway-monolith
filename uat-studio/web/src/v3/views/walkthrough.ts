@@ -893,6 +893,7 @@ export function renderWalkthrough(
   const statusControls = h("div", { class: "v3-status-controls" });
   statusControls.appendChild(h("span", { class: "v3-muted v3-small" }, `${t("statusLabel")}:`));
   for (const nextStatus of ["in_progress", "passed", "failed", "blocked"] as const) {
+    if (!content && nextStatus === "passed") continue;
     statusControls.appendChild(
       h(
         "button",

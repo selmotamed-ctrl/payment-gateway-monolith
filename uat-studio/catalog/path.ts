@@ -493,10 +493,10 @@ export const STEPS: StepMeta[] = [
     chapterNumber: 5,
     orderInChapter: 2,
     orderOverall: 26,
-    title: "Merchant Self-Service 5-Step KYB Onboarding Wizard (/onboarding)",
+    title: "Merchant Self-Service 5-Step KYB Onboarding Wizard (/portal/onboarding)",
     path: "/chapters/5/act05-s02",
     chapterTitle: "How does a shop get in the door?",
-    coverageNote: "Complete all 5 KYB wizard steps (business identity, beneficial owners, settlement bank, documents, declaration & submit).",
+    coverageNote: "Complete all 5 KYB wizard steps (business profile, beneficial owners, documents, bank details, submit application).",
   },
   {
     id: "act05-s03",
@@ -518,7 +518,7 @@ export const STEPS: StepMeta[] = [
     title: "Global KYB Document Queue, EICAR AV Quarantine & Expiry Automation",
     path: "/chapters/5/act05-s04",
     chapterTitle: "How does a shop get in the door?",
-    coverageNote: "Walk `/kyb` and `/kyb/:id`, use `KybReviewDialog` and `KybActionDialog`, upload EICAR test file to prove `KybScanWorker` quarantine, and verify `KybExpiryWorker` expiry alerts. **Case production needed (§6).**",
+    coverageNote: "Walk `/kyb` and `/kyb/:id`, use `KybReviewDialog` and `KybActionDialog`, distinguish immediate EICAR refusal from pending-file scanning, and verify `KybExpiryWorker` expiry alerts. **Case production needed (§6).**",
   },
   {
     id: "act06-s01",
@@ -529,7 +529,7 @@ export const STEPS: StepMeta[] = [
     title: "Merchant Live Portal — Dashboard, Wallets, Applications, Credentials & Team",
     path: "/chapters/5/act06-s01",
     chapterTitle: "How does a shop get in the door?",
-    coverageNote: "Walk `/dashboard`, `/wallets`, `/applications`, `/credentials`, and `/team`; inspect KPIs, create an app, invite a team member.",
+    coverageNote: "Walk `/dashboard`, `/wallets`, `/applications`, `/credentials`, and `/team`; inspect KPIs and an existing application, invite and suspend a scoped team member.",
   },
   {
     id: "act06-s04",

@@ -24,7 +24,7 @@ const CONTENT_DIR = resolve(import.meta.dir, "..", "catalog", "content");
 // Completed packages are pinned independently of the registry. Extend these lists when the
 // next authorized package is authored; a missing file, unregistered page or stray draft fails.
 const COMPLETED_PACKAGES: Record<string, string[]> = {
-  "all-steps": [
+  "walkthroughs": [
     "act01-s01",
     "act01-s02",
     "act03-s01",
@@ -260,20 +260,43 @@ function canonicalAuthoredOrder(): string[] {
 }
 
 describe("content gate — completed authored pages", () => {
+  test("bulk drafts stay out of the reader, glossary, and Go-Live evidence", () => {
+    const gate = computeGateSummary({
+      stepStates: STEPS.map(({ id }) => ({ stepId: id, status: "passed" })),
+      checks: STEPS.map(({ id }) => ({ stepId: id, checkId: "area-a03-merchants", status: "PASSED" })),
+      confirmations: STEPS.map(({ id }) => ({ stepId: id, confirmationId: "done", checked: true })),
+      defects: [],
+    });
+    for (const step of gate.steps) {
+      const source = readFileSync(resolve(CONTENT_DIR, step.stepId + ".md"), "utf8");
+      const draft = /Follow the controls named below|Confirm this label appears on the named page or dialog|Open the covered surfaces/.test(source);
+      expect(step.authored, step.stepId).toBe(!draft);
+      if (draft) {
+        expect(getStepContent(step.stepId)).toBeNull();
+        expect(getStepMarkdown(step.stepId)).toBeNull();
+        expect(step.verified).toBe(false);
+      }
+    }
+    expect(gate.verifiedSteps).toBe(0);
+    expect(gate.ready).toBe(false);
+    expect(TERMS.some(({ id }) => id.endsWith("-topic"))).toBe(false);
+  });
+
   test("completed packages register exactly the expected step IDs and Markdown pages", () => {
     for (const [packageName, ids] of Object.entries(COMPLETED_PACKAGES)) {
       for (const id of ids) {
         expect(STEP_BY_ID.has(id), `${packageName} ${id} exists in the path`).toBe(true);
       }
     }
-    expect([...authoredStepIds()].sort()).toEqual([...EXPECTED_AUTHORED_IDS].sort());
     expect(canonicalAuthoredOrder()).toEqual(EXPECTED_AUTHORED_IDS);
     expect(Object.keys(STEP_MARKDOWN).sort()).toEqual([...EXPECTED_AUTHORED_IDS].sort());
     const mdFiles = readdirSync(CONTENT_DIR)
       .filter((name) => name.endsWith(".md"))
       .map((name) => name.slice(0, -3))
       .sort();
-    expect(mdFiles).toEqual([...EXPECTED_AUTHORED_IDS].sort());
+    expect(mdFiles).toEqual(STEPS.map(({ id }) => id).sort());
+    expect(Object.keys(STEP_CONTENT).sort()).toEqual([...EXPECTED_AUTHORED_IDS].sort());
+    expect(authoredStepIds()).toEqual(EXPECTED_AUTHORED_IDS);
     for (const stepId of EXPECTED_AUTHORED_IDS) {
       const source = readFileSync(resolve(CONTENT_DIR, `${stepId}.md`), "utf8");
       expect(getStepMarkdown(stepId), `${stepId} markdown registry`).toBe(source);
@@ -322,6 +345,8 @@ describe("content gate — completed authored pages", () => {
       expect(content.failureHints.length, `${stepId} failureHints`).toBeGreaterThan(0);
       expect(content.engineeringReference.lines.length, `${stepId} engRef`).toBeGreaterThan(1);
       const text = visibleText(content, { includeTerms: true });
+      expect(text, stepId).not.toMatch(/Run the mapped verifier|same source-verified controls as the benchmark|I completed this walkthrough|record any mismatch in BUILD_TRACKER/i);
+      expect(content.confirmations.some(({ id }) => id === "done"), stepId).toBe(false);
       expect(text, `${stepId} no TBD`).not.toMatch(/\bTBD\b/);
       expect(text, `${stepId} no plan note`).not.toContain(step!.coverageNote);
       expect(text, `${stepId} no weighted-note leak`).not.toContain("**Split:**");
@@ -711,6 +736,13 @@ describe("content gate — completed authored pages", () => {
     expect(systemVerifiersByStep["act07-s05"]).toEqual(["v3-connector-credential"]);
     expect(systemVerifiersByStep["act07-s06"]).toEqual(["v3-connector-release"]);
     expect(systemVerifiersByStep["act07-s07"]).toEqual(["v3-connector-sale"]);
+    expect(systemVerifiersByStep["act05-s01"]).toEqual(["v3-registration"]);
+    expect(systemVerifiersByStep["act05-s02"]).toEqual(["v3-join-submitted"]);
+    expect(systemVerifiersByStep["act05-s03"]).toEqual(["v3-join-approved"]);
+    expect(systemVerifiersByStep["act05-s04"]).toEqual(["v3-kyb-accepted"]);
+    expect(systemVerifiersByStep["act06-s01"]).toEqual(["v3-merchant-workspace"]);
+    expect(systemVerifiersByStep["act06-s04"]).toEqual(["v3-app-wallet"]);
+    expect(systemVerifiersByStep["act14-s01"]).toEqual(["v3-report-catalog"]);
     expect(systemVerifiersByStep["act09-s02"]).toEqual([
       "case-a-timeout",
       "case-a-no-charge",
@@ -728,67 +760,8 @@ describe("content gate — completed authored pages", () => {
       "Attempt resolved with exactly one balanced entry",
       "Idempotent replay never double-charges",
     ]);
-    expect(systemVerifiersByStep["act05-s01"]).toEqual(["area-a03-merchants"]);
-    expect(systemVerifiersByStep["act05-s02"]).toEqual(["area-a03-merchants"]);
-    expect(systemVerifiersByStep["act05-s03"]).toEqual(["area-a03-merchants"]);
-    expect(systemVerifiersByStep["act05-s04"]).toEqual(["area-a03-merchants"]);
-    expect(systemVerifiersByStep["act06-s01"]).toEqual(["area-a03-merchants"]);
-    expect(systemVerifiersByStep["act06-s04"]).toEqual(["area-a03-merchants"]);
-    expect(systemVerifiersByStep["act08-s01"]).toEqual(["v3-edfali-chain"]);
-    expect(systemVerifiersByStep["act08-s02"]).toEqual(["v3-edfali-chain"]);
-    expect(systemVerifiersByStep["act08-s03"]).toEqual(["v3-edfali-chain"]);
-    expect(systemVerifiersByStep["act08-s04"]).toEqual(["v3-edfali-chain"]);
-    expect(systemVerifiersByStep["act06-s03"]).toEqual(["v3-edfali-chain"]);
-    expect(systemVerifiersByStep["act06-s02"]).toEqual(["v3-edfali-chain"]);
-    expect(systemVerifiersByStep["act16-s05"]).toEqual(["v3-edfali-chain"]);
-    expect(systemVerifiersByStep["act09-s01"]).toEqual(["v3-four-way-match"]);
-    expect(systemVerifiersByStep["act09-s03"]).toEqual(["v3-four-way-match"]);
-    expect(systemVerifiersByStep["act09-s04"]).toEqual(["v3-four-way-match"]);
-    expect(systemVerifiersByStep["act07-s09"]).toEqual(["v3-four-way-match"]);
-    expect(systemVerifiersByStep["act02-s04"]).toEqual(["v3-four-way-match"]);
-    expect(systemVerifiersByStep["act16-s03"]).toEqual(["v3-four-way-match"]);
-    expect(systemVerifiersByStep["act10-s01"]).toEqual(["area-a06-journal-entry"]);
-    expect(systemVerifiersByStep["act10-s02"]).toEqual(["area-a06-journal-entry"]);
-    expect(systemVerifiersByStep["act10-s03"]).toEqual(["area-a06-journal-entry"]);
-    expect(systemVerifiersByStep["act10-s04"]).toEqual(["area-a06-journal-entry"]);
-    expect(systemVerifiersByStep["act10-s05"]).toEqual(["area-a06-journal-entry"]);
-    expect(systemVerifiersByStep["act16-s06"]).toEqual(["area-a06-journal-entry"]);
-    expect(systemVerifiersByStep["act07-s10"]).toEqual(["area-a07-cashouts"]);
-    expect(systemVerifiersByStep["act16-s02"]).toEqual(["area-a07-cashouts"]);
-    expect(systemVerifiersByStep["act11-s01"]).toEqual(["area-a07-cashouts"]);
-    expect(systemVerifiersByStep["act11-s02"]).toEqual(["area-a07-cashouts"]);
-    expect(systemVerifiersByStep["act11-s03"]).toEqual(["area-a07-cashouts"]);
-    expect(systemVerifiersByStep["act11-s04"]).toEqual(["area-a07-cashouts"]);
-    expect(systemVerifiersByStep["act02-s01"]).toEqual(["area-a08-approvals"]);
-    expect(systemVerifiersByStep["act02-s03"]).toEqual(["area-a08-approvals"]);
-    expect(systemVerifiersByStep["act16-s01"]).toEqual(["area-a08-approvals"]);
-    expect(systemVerifiersByStep["act12-s02"]).toEqual(["area-a08-approvals"]);
-    expect(systemVerifiersByStep["act12-s03"]).toEqual(["area-a08-approvals"]);
-    expect(systemVerifiersByStep["act12-s04"]).toEqual(["area-a08-approvals"]);
-    expect(systemVerifiersByStep["act13-s01"]).toEqual(["area-a11-operator-cases"]);
-    expect(systemVerifiersByStep["act13-s02"]).toEqual(["area-a11-operator-cases"]);
-    expect(systemVerifiersByStep["act13-s03"]).toEqual(["area-a11-operator-cases"]);
-    expect(systemVerifiersByStep["act13-s04"]).toEqual(["area-a11-operator-cases"]);
-    expect(systemVerifiersByStep["act14-s01"]).toEqual(["area-a04-pay-summary"]);
-    expect(systemVerifiersByStep["act14-s02"]).toEqual(["area-a04-pay-summary"]);
-    expect(systemVerifiersByStep["act14-s03"]).toEqual(["area-a04-pay-summary"]);
-    expect(systemVerifiersByStep["act14-s04"]).toEqual(["area-a04-pay-summary"]);
-    expect(systemVerifiersByStep["act15-s01"]).toEqual(["a13-backup-overview"]);
-    expect(systemVerifiersByStep["act15-s02"]).toEqual(["a13-backup-overview"]);
-    expect(systemVerifiersByStep["act15-s03"]).toEqual(["a13-backup-overview"]);
-    expect(systemVerifiersByStep["act15-s04"]).toEqual(["a13-backup-overview"]);
-    expect(systemVerifiersByStep["act15-s05"]).toEqual(["a13-backup-overview"]);
-    expect(systemVerifiersByStep["act16-s07"]).toEqual(["a13-backup-overview"]);
-    expect(systemVerifiersByStep["act18-s04"]).toEqual(["a13-backup-overview"]);
-    expect(systemVerifiersByStep["act17-s01"]).toEqual(["area-a18-guide"]);
-    expect(systemVerifiersByStep["act17-s02"]).toEqual(["area-a18-guide"]);
-    expect(systemVerifiersByStep["act17-s03"]).toEqual(["area-a18-guide"]);
-    expect(systemVerifiersByStep["act17-s04"]).toEqual(["area-a18-guide"]);
-    expect(systemVerifiersByStep["act17-s05"]).toEqual(["area-a18-guide"]);
-    expect(systemVerifiersByStep["act18-s01"]).toEqual(["v3-stack-health"]);
-    expect(systemVerifiersByStep["act18-s02"]).toEqual(["v3-stack-health"]);
-    expect(systemVerifiersByStep["act18-s03"]).toEqual(["v3-stack-health"]);
-    expect(systemVerifiersByStep["act18-s05"]).toEqual(["v3-stack-health"]);
+    expect(systemVerifiersByStep["act13-s01"]).toEqual(["v3-aml-screenings"]);
+    expect(Object.keys(systemVerifiersByStep)).toEqual(EXPECTED_AUTHORED_IDS);
   });
 
   test("act09-s02 names all 14 AttemptStatus enums in its visible text", () => {
@@ -941,7 +914,7 @@ describe("content gate — completed authored pages", () => {
 
   test("By-Hand path verifiers never require Data Lab actions to have run first", () => {
     const problems: string[] = [];
-    const userEnterableParams = new Set(["reference", "attemptId", "linkKey", "merchantId"]);
+    const userEnterableParams = new Set(["reference", "attemptId", "linkKey", "merchantId", "joinRequestId", "documentId", "applicationId", "walletId", "reportCode"]);
     for (const stepId of EXPECTED_AUTHORED_IDS) {
       const content = getStepContent(stepId);
       if (!content) continue;

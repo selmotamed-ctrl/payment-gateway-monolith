@@ -943,6 +943,59 @@ export async function verifyV3AdminDashboard(
     : failed(checkId, observed, evidence, ctx, defaultTarget);
 }
 
+export async function verifyV3AmlScreenings(
+  _params: Record<string, string>,
+  ctx: VerifierContext,
+): Promise<VerificationResult> {
+  const checkId = "v3-aml-screenings";
+  const summaryPath = "/aml/screenings/summary";
+  const listPath = "/aml/screenings?page=1&pageSize=5";
+  const defaultTarget = `/api/v1/admin${summaryPath}`;
+  const observed: string[] = [];
+  const evidence: EvidenceRow[] = [];
+  const knownResults = new Set(["CLEAR", "POTENTIAL_MATCH", "CONFIRMED_MATCH", "ERROR"]);
+  const count = (value: unknown): value is number =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+  // Match counts and screening counts have different units. One screening
+  // can have many matches. Keep all AML data out of persisted observations.
+  for (const path of [summaryPath, listPath]) {
+    const target = "/api/v1/admin" + path;
+    const response = await ctx.clients.verifier.adminGet(path);
+    evidence.push(evidenceRow("GET " + target, target, response, "HTTP " + response.status));
+    const blocked = blockedForResponse(response, checkId, target, "admin edge", observed, evidence, ctx, defaultTarget);
+    if (blocked) return blocked;
+    if (!response.ok || response.status !== 200 || !isRecord(response.body)) {
+      observed.push("Required AML read unavailable.");
+      return failed(checkId, observed, evidence, ctx, defaultTarget);
+    }
+    const body = response.body;
+    if (path === summaryPath) {
+      const summary = isRecord(body.summary) ? body.summary : body;
+      const { total, screened24h, unresolvedMatches, byResult } = summary;
+      if (!count(total) || !count(screened24h) || screened24h > total || !count(unresolvedMatches) ||
+          !isRecord(byResult) || !Object.entries(byResult).every(([key, n]) => knownResults.has(key) && count(n)) ||
+          Object.values(byResult).reduce<number>((sum, n) => sum + Number(n), 0) !== total) {
+        observed.push("Invalid screening summary.");
+        return failed(checkId, observed, evidence, ctx, defaultTarget);
+      }
+      observed.push("Screening summary is consistent.");
+    } else {
+      const { screenings, total } = body;
+      if (!count(total) || !Array.isArray(screenings) || screenings.length === 0 ||
+          screenings.length > Math.min(total, 5) || !screenings.every((row) =>
+            isRecord(row) && typeof row.result === "string" && knownResults.has(row.result) &&
+            nonEmptyString(row.provider) && typeof row.screenedAt === "string" &&
+            Number.isFinite(Date.parse(row.screenedAt)))) {
+        observed.push("The queue is empty or a record is incomplete.");
+        return failed(checkId, observed, evidence, ctx, defaultTarget);
+      }
+      observed.push("Screening queue fields validated.");
+    }
+  }
+  return passed(checkId, observed, evidence, ctx, defaultTarget);
+}
+
 export async function verifyV3CurrencySync(
   _params: Record<string, string>,
   ctx: VerifierContext,

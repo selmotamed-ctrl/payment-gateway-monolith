@@ -108,7 +108,7 @@ describe("v3 state routes — runs, steps, confirmations, defects, checks and ex
       instance,
       session,
       "PUT",
-      `/api/v3/runs/${stagingRunId}/steps/act07-s02/confirmations/conf-see-complete`,
+      `/api/v3/runs/${stagingRunId}/steps/act07-s02/confirmations/conf-saw-payment-complete`,
       { checked: true },
     );
     expect(confirmation.status).toBe(200);
@@ -257,7 +257,7 @@ describe("v3 state routes — runs, steps, confirmations, defects, checks and ex
     expect(bad.status).toBe(400);
   });
 
-  test("unauthored steps cannot count as verified in state, Home/Sign-Off gate, or exports", async () => {
+  test("all 86 authored steps still stay blocked in Go-Live gate until verified", async () => {
     const { instance, session } = await boot();
     const state = await call(instance, session, "GET", "/api/v3/state");
     const runId = state.json.activeRunId;

@@ -601,6 +601,7 @@ function renderGateSummary(gate: GateSummary): HTMLElement {
   );
   const facts = h("dl", { class: "v3-facts", "data-uat-v3-signoff-gate-counts": "true" });
   const rows: Array<[string, string]> = [
+    [t("authoredSteps"), `${gate.authoredSteps}/${gate.totalSteps}`],
     ["Steps verified", `${gate.verifiedSteps}/${gate.totalSteps}`],
     ["Manual passed steps", `${gate.passedSteps}/${gate.totalSteps}`],
     ["System checks passed", `${gate.passedSystemChecks}/${gate.totalSystemChecks}`],

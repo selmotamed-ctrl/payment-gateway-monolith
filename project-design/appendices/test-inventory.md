@@ -921,7 +921,7 @@
 | `companion-app/tests/search.test.ts` | 36 | 5 |
 | `companion-app/tests/transform-parity.test.ts` | 175 | 14 |
 | `companion-app/tests/updates.test.ts` | 25 | 4 |
-| `uat-studio/test/content-gate.test.ts` | 1173 | 21 |
+| `uat-studio/test/content-gate.test.ts` | 1146 | 23 |
 | `uat-studio/test/gate-coverage-100.test.ts` | 213 | 5 |
 | `uat-studio/test/l5-catalog.test.ts` | 923 | 24 |
 | `uat-studio/test/l5-datalab.test.ts` | 1756 | 11 |
@@ -930,13 +930,13 @@
 | `uat-studio/test/l5-server.test.ts` | 470 | 13 |
 | `uat-studio/test/l5-store-migration.test.ts` | 58 | 1 |
 | `uat-studio/test/l5-verifiers.test.ts` | 1559 | 22 |
-| `uat-studio/test/markdown.test.ts` | 202 | 5 |
+| `uat-studio/test/markdown.test.ts` | 204 | 5 |
 | `uat-studio/test/v3-catalog.test.ts` | 133 | 4 |
 | `uat-studio/test/v3-datalab-runners.test.ts` | 142 | 5 |
 | `uat-studio/test/v3-environment-mtls.test.ts` | 254 | 1 |
 | `uat-studio/test/v3-state.test.ts` | 368 | 6 |
 | `uat-studio/test/v3-store.test.ts` | 214 | 4 |
-| `uat-studio/test/v3-verifiers.test.ts` | 666 | 15 |
+| `uat-studio/test/v3-verifiers.test.ts` | 721 | 16 |
 | `tests/e2e/admin/a11y.spec.ts` | 37 | 2 |
 | `tests/e2e/admin/academy-a11y.spec.ts` | 118 | 6 |
 | `tests/e2e/admin/academy-exam.spec.ts` | 167 | 1 |
@@ -1067,4 +1067,4 @@
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
 - Total files: **1061**
-- Total literal test declarations: **7181**
+- Total literal test declarations: **7184**

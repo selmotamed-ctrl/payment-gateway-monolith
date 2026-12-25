@@ -47,6 +47,9 @@ interface StubState {
   paymentBadJournal: boolean;
   dashboardOk: boolean;
   invariantOk: boolean;
+  amlOk: boolean;
+  amlUnknownResult: boolean;
+  amlEmpty?: boolean;
 }
 
 const state: StubState = {
@@ -66,6 +69,8 @@ const state: StubState = {
   paymentBadJournal: false,
   dashboardOk: true,
   invariantOk: true,
+  amlOk: true,
+  amlUnknownResult: false,
 };
 
 function resetState(): void {
@@ -85,6 +90,9 @@ function resetState(): void {
   state.paymentBadJournal = false;
   state.dashboardOk = true;
   state.invariantOk = true;
+  state.amlOk = true;
+  state.amlUnknownResult = false;
+  state.amlEmpty = false;
 }
 
 function json(data: unknown, status = 200): Response {
@@ -259,6 +267,34 @@ function adminHandler(req: Request): Response {
       approvalPending: 0,
       operatorOpen: 1,
       routeHealth: { healthy: 20, degraded: 0, openBreaker: 0, forced: 0, conflicts: 0 },
+    });
+  }
+  if (path === "/api/v1/admin/aml/screenings/summary") {
+    if (!state.amlOk) return json({ code: "INTERNAL" }, 500);
+    return json({
+      summary: {
+        total: 12,
+        screened24h: 3,
+        unresolvedMatches: 15,
+        byResult: { CLEAR: 9, POTENTIAL_MATCH: 2, CONFIRMED_MATCH: 1 },
+        byTrigger: { ONBOARDING: 8, PERIODIC: 4 },
+        latestScreenedAt: "2026-12-24T00:00:00.000Z",
+      },
+    });
+  }
+  if (path === "/api/v1/admin/aml/screenings") {
+    if (!state.amlOk) return json({ code: "INTERNAL" }, 500);
+    return json({
+      screenings: state.amlEmpty ? [] : [
+        {
+          id: "screening-1",
+          subjectType: "MERCHANT",
+          result: state.amlUnknownResult ? "MAYBE" : "POTENTIAL_MATCH",
+          provider: "uat-screening",
+          screenedAt: "2026-12-24T00:00:00.000Z",
+        },
+      ],
+      total: 12,
     });
   }
   if (path === "/api/v1/admin/finance/invariant-check") {
@@ -444,7 +480,7 @@ function ctx(): VerifierContext {
 
 describe("v3 Check Now verifiers — specs and pass/fail with case present/absent", () => {
   test("v3 verifier specs are part of the combined lookup without changing legacy ids", () => {
-    expect(V3_VERIFIER_IDS.length).toBe(17);
+    expect(V3_VERIFIER_IDS.length).toBe(25);
     for (const id of V3_VERIFIER_IDS) {
       expect(ALL_VERIFIER_SPECS[id]?.checkId).toBe(id);
       expect(V3_VERIFIER_SPECS[id]?.expected.length).toBeGreaterThan(0);
@@ -645,6 +681,25 @@ describe("v3 Check Now verifiers — specs and pass/fail with case present/absen
     const missingParam = await runV3Verifier("v3-payment-settled-balanced", {}, ctx());
     expect(missingParam.status).toBe("FAILED");
     expect(missingParam.reason).toContain("Missing required parameter: reference");
+  });
+
+  test("v3-aml-screenings passes with a summary and a known queue row, and fails on an unknown result", async () => {
+    const ok = await runV3Verifier("v3-aml-screenings", {}, ctx());
+    expect(ok.status).toBe("PASSED");
+    expect(JSON.stringify(ok)).not.toMatch(/POTENTIAL_MATCH|uat-screening|screening-1|unresolvedMatches=15/);
+    state.amlEmpty = true;
+    expect((await runV3Verifier("v3-aml-screenings", {}, ctx())).status).toBe("FAILED");
+    state.amlEmpty = false;
+
+    state.amlUnknownResult = true;
+    const unknown = await runV3Verifier("v3-aml-screenings", {}, ctx());
+    expect(unknown.status).toBe("FAILED");
+    expect(JSON.stringify(unknown)).not.toContain("MAYBE");
+
+    resetState();
+    state.amlOk = false;
+    const down = await runV3Verifier("v3-aml-screenings", {}, ctx());
+    expect(down.status).toBe("FAILED");
   });
 
   test("v3-admin-dashboard passes with Live KPIs and zero drift, and fails when the invariant drifts", async () => {

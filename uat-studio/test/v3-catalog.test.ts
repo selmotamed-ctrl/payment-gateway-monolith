@@ -57,7 +57,7 @@ describe("v3 catalog foundations", () => {
       expect(getTerm(id)).toBeTruthy();
     }
     expect(termsForStep("act01-s03").some((term) => term.id === "unknown-status")).toBe(true);
-    expect(termsForStep("act09-s02").some((term) => term.id === "idempotency-key")).toBe(true);
+    expect(termsForStep("act08-s02").some((term) => term.id === "idempotency-key")).toBe(true);
     const found = findTermsInText("The UNKNOWN status keeps the idempotency key and asks Fake Rails for an inquiry.");
     expect(found.some((term) => term.id === "unknown-status")).toBe(true);
     expect(found.some((term) => term.id === "idempotency-key")).toBe(true);

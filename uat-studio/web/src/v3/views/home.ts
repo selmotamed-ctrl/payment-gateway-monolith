@@ -70,7 +70,7 @@ export function renderHome(ctx: ViewContext): HTMLElement {
   // Hero + Go-Live Gate banner (honest: manual passed alone is never enough)
   const gate = computeGateSummary(state);
   const goLiveReady = gate.ready;
-  const gateCounts = `Steps verified: ${gate.verifiedSteps}/${gate.totalSteps} · System checks passed: ${gate.passedSystemChecks}/${gate.totalSystemChecks} · Confirmations checked: ${gate.checkedConfirmations}/${gate.totalConfirmations} · Open defects: ${gate.openDefects}`;
+  const gateCounts = `${t("authoredSteps")}: ${gate.authoredSteps}/${gate.totalSteps} · Steps verified: ${gate.verifiedSteps}/${gate.totalSteps} · System checks passed: ${gate.passedSystemChecks}/${gate.totalSystemChecks} · Confirmations checked: ${gate.checkedConfirmations}/${gate.totalConfirmations} · Open defects: ${gate.openDefects}`;
   const authored = STEPS.filter((step) => getStepContent(step.id) !== null);
   const resumeTarget =
     authored.find((step) => state.stepStates.find((row) => row.stepId === step.id)?.status !== "passed") ??

@@ -1,5 +1,6 @@
 // v3 Check Now verifier registry (separate from the legacy 40-verifier L5 registry).
 import { V3_VERIFIER_SPECS } from "../../catalog/verifiers-v3.ts";
+import * as onboarding from "./onboarding.ts";
 import type { VerificationResult } from "./types.ts";
 import { makeResult, staticEvidence, type VerifierContext } from "./support.ts";
 import {
@@ -10,6 +11,7 @@ import {
   connectorCheck,
   verifyV3ConnectorSale,
   verifyV3AdminDashboard,
+  verifyV3AmlScreenings,
   verifyV3CurrencySync,
   verifyV3AdminSession,
   verifyV3DevMerchantScope,
@@ -35,6 +37,13 @@ export const V3_PARAMS_BY_CHECK: Record<string, { allowed: string[]; required: s
   );
 
 const V3_HANDLERS: Record<string, V3VerifierHandler> = {
+  "v3-registration": onboarding.registration,
+  "v3-join-submitted": onboarding.submission,
+  "v3-join-approved": onboarding.activation,
+  "v3-kyb-accepted": onboarding.documentReview,
+  "v3-merchant-workspace": onboarding.merchantWorkspace,
+  "v3-app-wallet": onboarding.assignment,
+  "v3-report-catalog": onboarding.reportCatalog,
   "v3-currency-sync": verifyV3CurrencySync,
   "v3-communication": verifyV3Communication,
   "v3-shop-reader": verifyV3ShopReader,
@@ -52,6 +61,7 @@ const V3_HANDLERS: Record<string, V3VerifierHandler> = {
   "v3-payment-settled-balanced": verifyV3PaymentSettledBalanced,
   "v3-four-way-match": verifyV3FourWayMatch,
   "v3-admin-dashboard": verifyV3AdminDashboard,
+  "v3-aml-screenings": verifyV3AmlScreenings,
 };
 
 export async function runV3Verifier(

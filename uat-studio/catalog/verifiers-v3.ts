@@ -3,6 +3,62 @@
 import type { VerifierSpec } from "./l5/types.ts";
 
 export const V3_VERIFIER_SPECS: Record<string, VerifierSpec> = {
+  "v3-registration": {
+    checkId: "v3-registration",
+    params: [],
+    requiredParams: [],
+    expected: ["The Merchant Portal reports email, registration and password reset enabled with no maintenance or suspension."],
+    failedReason: "Registration or password recovery is unavailable.",
+    failedFixHint: "Check the public maintenance message and test email channel with the operator.",
+  },
+  "v3-join-submitted": {
+    checkId: "v3-join-submitted",
+    params: ["joinRequestId"],
+    requiredParams: ["joinRequestId"],
+    expected: ["This self-service request is submitted or in review, with an active owner, saved payout details and clean uploads for every required type."],
+    failedReason: "The request or its saved evidence does not match the submission.",
+    failedFixHint: "Open the same request in Admin and compare the channel, state, owners and required document types.",
+  },
+  "v3-join-approved": {
+    checkId: "v3-join-approved",
+    params: ["joinRequestId"],
+    requiredParams: ["joinRequestId"],
+    expected: ["The request was approved through an executed approval with a different checker. Its merchant is active and verified."],
+    failedReason: "The selected request has no completed independent approval and activation.",
+    failedFixHint: "Check the approval ID and status. A direct decision cannot prove the two-person path.",
+  },
+  "v3-kyb-accepted": {
+    checkId: "v3-kyb-accepted",
+    params: ["joinRequestId", "documentId"],
+    requiredParams: ["joinRequestId", "documentId"],
+    expected: ["The selected document belongs to the request, is clean, available, accepted by a reviewer and has a current expiry date."],
+    failedReason: "The document is unrelated, unreviewed, unavailable, unsafe or out of date.",
+    failedFixHint: "Check the two IDs and review the expiry, file and decision badges in KYB Review.",
+  },
+  "v3-merchant-workspace": {
+    checkId: "v3-merchant-workspace",
+    params: ["merchantId", "walletId"],
+    requiredParams: ["merchantId", "walletId"],
+    expected: ["The active verified shop owns the active LYD wallet and has an active application assigned to it."],
+    failedReason: "The shop and wallet are not ready for this exercise.",
+    failedFixHint: "Compare the full IDs in Admin. Check the activation decision and the application's assigned wallet.",
+  },
+  "v3-app-wallet": {
+    checkId: "v3-app-wallet",
+    params: ["merchantId", "applicationId", "walletId"],
+    requiredParams: ["merchantId", "applicationId", "walletId"],
+    expected: ["The active application and active LYD wallet both belong to the selected merchant. The application settles to that exact wallet."],
+    failedReason: "The application and wallet do not match the selected merchant and assignment.",
+    failedFixHint: "Copy all three IDs again from the same merchant, application drawer and wallet page.",
+  },
+  "v3-report-catalog": {
+    checkId: "v3-report-catalog",
+    params: ["reportCode"],
+    requiredParams: ["reportCode"],
+    expected: ["The reader sees the exact published report code with a positive version and a supported default language."],
+    failedReason: "The published report or its language metadata could not be verified.",
+    failedFixHint: "Compare Copy code with the published catalog. Ask the operator to check reader visibility if the audiences differ.",
+  },
   "v3-currency-sync": {
     checkId: "v3-currency-sync",
     params: [],
@@ -166,5 +222,17 @@ export const V3_VERIFIER_SPECS: Record<string, VerifierSpec> = {
       "The Live dashboard overview did not return the KPI fields, or the Live ledger invariant check was not ok with zero drift.",
     failedFixHint:
       "Check the Admin edge, core Live stats and ledger invariant endpoint, then press Check now again.",
+  },
+  "v3-aml-screenings": {
+    checkId: "v3-aml-screenings",
+    params: [],
+    requiredParams: [],
+    expected: [
+      "GET /api/v1/admin/aml/screenings/summary answers HTTP 200 with numeric total, screened24h and unresolvedMatches and a byResult object; GET /api/v1/admin/aml/screenings?page=1&pageSize=5 answers HTTP 200 with a nonempty screenings array and a numeric total. Every row must have a known result, provider and screening time.",
+    ],
+    failedReason:
+      "The screening summary or queue did not return the expected fields. The page may be loading, or the AML query is not answering.",
+    failedFixHint:
+      "Press Refresh on AML Screenings, confirm your account holds AML authority, then press Check now again.",
   },
 };

@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { STEPS } from "../catalog/path.ts";
-import { getStepContent } from "../catalog/content/index.ts";
+import { authoredStepIds, getStepContent } from "../catalog/content/index.ts";
 import { createUatServer } from "../server/index.ts";
 
 const requireFromTests = createRequire(resolve(import.meta.dir, "../../tests/package.json"));
@@ -112,15 +112,16 @@ async function main(): Promise<void> {
   check("coverage-search", filtered > 0, `${filtered} items match "sandbox"`);
 
   // 3. Story Walkthrough — every authored step renders its per-step Markdown prose and typed UI.
-  const authoredRoutes = STEPS.map((step) => ({
-    path: step.path,
-    h1: step.title.slice(0, 8),
-    stages: -1,
-    checks: -1,
-    codeBlocks: -1,
-    statusRows: -1,
-    dataLab: -1,
-  }));
+  const authoredRoutes = STEPS.filter((step) => getStepContent(step.id)).map((step) => {
+    const content = getStepContent(step.id)!;
+    return {
+      path: step.path,
+      h1: step.title,
+      stages: content.markdown!.match(/^### Stage /gm)?.length ?? 0,
+      checks: content.checks.length,
+      dataLab: content.optionalDataLab.length,
+    };
+  });
   const markdownFailures: string[] = [];
   for (const spec of authoredRoutes) {
     await goto(spec.path, ".v3-walkthrough-view");
@@ -149,7 +150,7 @@ async function main(): Promise<void> {
         dataLabUsage: (document.querySelector(".v3-md-datalab")?.textContent ?? "").includes("Preflight · PASSED"),
         singleLayout: Boolean(document.querySelector(".v3-md-layout.is-single")),
         legacyWhatThisIs: (document.body.textContent ?? "").includes("What this is"),
-        placeholder: (document.body.textContent ?? "").includes("scheduled for a later writing work package"),
+        placeholder: (document.body.textContent ?? "").includes("This walkthrough is still being written"),
         codeBlocks: document.querySelectorAll(".v3-walkthrough-view .v3-code-block").length,
         copyButtons: document.querySelectorAll(".v3-walkthrough-view [data-copy-code]").length,
         statusRows: Array.from(document.querySelectorAll(".v3-md-prose table tbody tr")).filter((row) =>
@@ -172,7 +173,9 @@ async function main(): Promise<void> {
       data.tablesScrollable &&
       data.details >= 1 &&
       data.detailsClosed &&
-      (data.dataLabLinks >= 0) &&
+      data.stages === spec.stages &&
+      data.checks === spec.checks &&
+      data.dataLabLinks === spec.dataLab &&
       !data.legacyWhatThisIs &&
       !data.placeholder &&
       data.copyButtons === data.codeBlocks &&
@@ -242,8 +245,10 @@ async function main(): Promise<void> {
   const pending = STEPS.find((step) => !getStepContent(step.id));
   if (pending) {
     await goto(pending.path, ".v3-walkthrough-view");
-    const notice = await page.getByText("scheduled for a later writing work package").isVisible();
-    check("unauthored-notice", notice, pending.path);
+    const notice = await page.getByText("This walkthrough is still being written").isVisible();
+    const canPass = await page.locator(".v3-status-controls").getByRole("button", { name: "Passed", exact: true }).count();
+    const evidence = await page.locator(".v3-check-card, .v3-md-prose").count();
+    check("unauthored-notice", notice && !canPass && !evidence, pending.path);
   }
 
   // 4. Data Lab
@@ -302,6 +307,8 @@ async function main(): Promise<void> {
   const homeDefects = /Open defects: (.+?)(?: \(manual passed|$)/.exec(homeGate.counts)?.[1]?.trim() ?? "";
   check(
     "home-signoff-agree",
+    homeGate.counts.includes(`Authored steps: ${authoredStepIds().length}/86`) &&
+    signoffFacts["Authored steps"] === `${authoredStepIds().length}/86` &&
     homeSteps === signoffFacts["Steps verified"] &&
       homeChecks === signoffFacts["System checks passed"] &&
       homeConfirmations === signoffFacts["Confirmations checked"] &&

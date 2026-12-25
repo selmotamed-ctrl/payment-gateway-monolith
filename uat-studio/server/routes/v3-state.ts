@@ -5,6 +5,7 @@ import { HttpError, json, readJsonBody } from "../http.ts";
 import type { StoredSession, UatStore } from "../store.ts";
 import { STEP_BY_ID, STEPS, CHAPTERS } from "../../catalog/path.ts";
 import { COVERAGE_TABS } from "../../catalog/coverage.ts";
+import { getStepContent } from "../../catalog/content/index.ts";
 import { computeGateSummary } from "../../catalog/gate.ts";
 import { ALL_VERIFIER_SPECS } from "../../catalog/verifiers.ts";
 import { V3_VERIFIER_SPECS } from "../../catalog/verifiers-v3.ts";
@@ -502,6 +503,10 @@ export async function handleV3StateRequest(
     if (!STEP_BY_ID.has(stepId)) throw new HttpError(404, "STEP_NOT_FOUND", "Unknown step id.");
     validateRunOwned(store, session.id, runId);
     const kind = stepMatch[3];
+    const content = getStepContent(stepId);
+    if (!content && kind !== "status") {
+      throw new HttpError(409, "STEP_NOT_AUTHORED", "This step has no walkthrough yet.");
+    }
 
     if (kind === "status" && method === "PUT") {
       const body = await readJsonBody(req, 4096);
@@ -515,12 +520,19 @@ export async function handleV3StateRequest(
       if (body.notes !== undefined && typeof body.notes !== "string") {
         throw new HttpError(400, "INVALID_REQUEST", "notes must be a string.");
       }
+      if (!content && body.status === "passed") {
+        throw new HttpError(409, "STEP_NOT_AUTHORED", "A pending walkthrough cannot pass.");
+      }
       const row = store.setV3StepStatus(session.id, runId, stepId, body.status as StepStatus, body.notes as string | undefined);
       return json(req, { stepState: row });
     }
 
     if (kind === "confirmations" && stepMatch[5] === undefined && method === "PUT") {
       if (!tail) throw new HttpError(400, "INVALID_REQUEST", "Missing confirmation id.");
+      if (!content?.confirmations.some(({ id }) => id === tail) &&
+          !content?.checks.some((check) => check.kind !== "system" && check.id === tail)) {
+        throw new HttpError(404, "CONFIRMATION_NOT_FOUND", "Unknown confirmation for this step.");
+      }
       const body = await readJsonBody(req, 2048);
       if (!isPlainObject(body) || typeof body.checked !== "boolean") {
         throw new HttpError(400, "INVALID_REQUEST", "Body must contain boolean checked.");
@@ -531,7 +543,8 @@ export async function handleV3StateRequest(
 
     if (kind === "checks" && stepMatch[5] === "run" && method === "POST") {
       const checkId = tail;
-      if (!ALL_VERIFIER_SPECS[checkId]) throw new HttpError(404, "VERIFIER_NOT_FOUND", "Unknown verifier check.");
+      if (!content?.checks.some((check) => check.kind === "system" && check.verifierId === checkId) ||
+          !ALL_VERIFIER_SPECS[checkId]) throw new HttpError(404, "VERIFIER_NOT_FOUND", "Unknown verifier check.");
       const body = await readJsonBody(req, 8192);
       const params = parseStepParams(checkId, body);
       const clients = createServerReadOnlyClients();
