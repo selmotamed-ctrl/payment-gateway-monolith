@@ -863,32 +863,57 @@ impl OutboxRelayWorker {
     }
 
     /// Bounded prune below the oldest pending id (`outboxWorkers.ts:930`). Parked rows are kept.
+    ///
+    /// Drains in `prune_batch_size` chunks until a short batch is returned or the per-tick time
+    /// budget expires, so high write rates cannot permanently outrun a single-batch pruner.
     pub async fn prune(&self, now: DateTime<Utc>) -> Result<u64, WorkerError> {
+        const PRUNE_TICK_BUDGET: Duration = Duration::from_secs(5);
+
         let Some(retention) = &self.config.retention else {
             return Ok(0);
         };
-        if retention.retention_ms <= 0 {
+        if retention.retention_ms <= 0 || retention.prune_batch_size <= 0 {
             return Ok(0);
         }
         let cutoff = now - ChronoDuration::milliseconds(retention.retention_ms);
-        let result = sqlx::query(
-            "DELETE FROM outbox_events
-              WHERE id IN (
-                SELECT id FROM outbox_events
-                 WHERE id < COALESCE((SELECT min(id) FROM outbox_events WHERE processed_at IS NULL AND parked_at IS NULL), 9223372036854775807)
-                   AND processed_at IS NOT NULL
-                   AND parked_at IS NULL
-                   AND processed_at < $1::timestamptz
-                 ORDER BY id ASC
-                 LIMIT $2
-              )",
-        )
-        .bind(cutoff)
-        .bind(retention.prune_batch_size)
-        .execute(&self.pool)
-        .await
-        .map_err(relay_error)?;
-        Ok(result.rows_affected())
+        let batch_size = retention.prune_batch_size;
+        let started = std::time::Instant::now();
+        let mut total_deleted: u64 = 0;
+
+        loop {
+            let result = sqlx::query(
+                "DELETE FROM outbox_events
+                  WHERE id IN (
+                    SELECT id FROM outbox_events
+                     WHERE id < COALESCE((SELECT min(id) FROM outbox_events WHERE processed_at IS NULL AND parked_at IS NULL), 9223372036854775807)
+                       AND processed_at IS NOT NULL
+                       AND parked_at IS NULL
+                       AND processed_at < $1::timestamptz
+                     ORDER BY id ASC
+                     LIMIT $2
+                  )",
+            )
+            .bind(cutoff)
+            .bind(batch_size)
+            .execute(&self.pool)
+            .await
+            .map_err(relay_error)?;
+            let deleted = result.rows_affected();
+            total_deleted += deleted;
+
+            if deleted < u64::try_from(batch_size).unwrap_or(u64::MAX) {
+                break;
+            }
+            if started.elapsed() >= PRUNE_TICK_BUDGET {
+                warn!(
+                    total_deleted,
+                    batch_size,
+                    "outbox prune hit per-tick time budget; remaining rows will drain next tick"
+                );
+                break;
+            }
+        }
+        Ok(total_deleted)
     }
 }
 

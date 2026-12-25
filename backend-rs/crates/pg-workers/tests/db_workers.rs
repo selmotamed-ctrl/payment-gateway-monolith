@@ -316,6 +316,77 @@ async fn outbox_prune_never_touches_pending_rows() {
     .await;
 }
 
+#[tokio::test]
+async fn outbox_prune_drains_multiple_batches_until_expired_processed_rows_reach_zero() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let suffix = uuid::Uuid::now_v7().to_string();
+    let topic = format!("test.prune-loop.{suffix}");
+    let mut conn = pool.acquire().await.expect("conn");
+    let expired_count = 12_i64;
+    for index in 0..expired_count {
+        let event = OutboxEnvelope {
+            id: String::new(),
+            topic: topic.clone(),
+            aggregate_type: "TEST".to_owned(),
+            aggregate_id: format!("agg-{suffix}-{index}"),
+            merchant_id: None,
+            payload: serde_json::json!({}),
+        };
+        enqueue_outbox_event(&mut conn, &event, now_tz() - chrono::Duration::days(1))
+            .await
+            .expect("enqueue");
+        sqlx::query(
+            "UPDATE outbox_events SET processed_at = now() - interval '1 day' WHERE aggregate_id = $1",
+        )
+        .bind(&event.aggregate_id)
+        .execute(&mut *conn)
+        .await
+        .expect("mark processed");
+    }
+    drop(conn);
+
+    let relay = OutboxRelayWorker::new(
+        pool.clone(),
+        Arc::new(OutboxRegistry::new().with_known_topic(&topic)),
+        OutboxRelayConfig {
+            retention: Some(OutboxRetention {
+                retention_ms: 60_000,
+                prune_interval_ms: 0,
+                prune_batch_size: 5,
+            }),
+            topics: Some(vec![topic.clone()]),
+            ..OutboxRelayConfig::default()
+        },
+    );
+    let pruned = relay.prune(Utc::now()).await.expect("prune");
+    assert!(
+        pruned >= u64::try_from(expired_count).expect("u64"),
+        "expected prune loop to drain all {expired_count} expired rows across multiple batches, got {pruned}"
+    );
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outbox_events WHERE topic = $1 AND processed_at IS NOT NULL",
+    )
+    .bind(&topic)
+    .fetch_one(&pool)
+    .await
+    .expect("remaining");
+    assert_eq!(
+        remaining, 0,
+        "expired processed rows must drain to zero in one tick"
+    );
+
+    exec_cleanup(
+        &pool,
+        &[(
+            "DELETE FROM outbox_events WHERE topic = $1",
+            vec![topic.clone()],
+        )],
+    )
+    .await;
+}
+
 // -------------------------------------------------------------------------------------------
 // Inbound inbox
 // -------------------------------------------------------------------------------------------
