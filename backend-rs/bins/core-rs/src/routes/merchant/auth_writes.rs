@@ -5644,9 +5644,7 @@ mod tests {
         assert!(!verify_password("wrong password", &hash).await);
         assert!(!verify_password_or_dummy("whatever", None).await);
         assert!(!verify_password_or_dummy("whatever", Some("")).await);
-        assert!(
-            verify_password_or_dummy("correct horse battery", Some(&hash)).await
-        );
+        assert!(verify_password_or_dummy("correct horse battery", Some(&hash)).await);
     }
 
     #[test]

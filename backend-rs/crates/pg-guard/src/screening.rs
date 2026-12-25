@@ -947,10 +947,9 @@ impl InternalWatchlistProvider {
                     }
                 }
                 if let Some(hit_identifier) = subject_identifiers.iter().find(|identifier| {
-                    entry
-                        .identifiers
-                        .iter()
-                        .any(|entry_identifier| normalize_identifier(entry_identifier) == **identifier)
+                    entry.identifiers.iter().any(|entry_identifier| {
+                        normalize_identifier(entry_identifier) == **identifier
+                    })
                 }) {
                     best = 100;
                     if best_name.is_empty() {
