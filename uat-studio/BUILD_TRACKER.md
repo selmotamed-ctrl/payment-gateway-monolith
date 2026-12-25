@@ -516,3 +516,18 @@ One entry per WP, with real gate output. Baseline: `86205220` (do not revert `ed
   - `cd uat-studio && bun web/headless-check.ts` — **22 checks passed, 0 failed** in 1m42s (`86 authored Markdown pages render desktop + 390px`, `713 of 713 surface items mapped`, `Authored steps: 86/86 · Steps verified: 0/86 · System checks passed: 0/96 · Confirmations checked: 0/213 · Open defects: 0`, Arabic RTL ok, 0 console/page/HTTP errors).
   - `cd tests && bunx vitest run unit/guide-academy-contracts.test.ts unit/uat-redesign-contracts.test.ts` — 17 passed, 1 pre-existing doc drift (`area-a12-fake-rails.expected` in historical `design/uat-redesign/build/data/verifiers.md:265` vs `uat-studio/catalog/l5/verifiers.ts:147`).
 - **Pending / not claimed as done:** Live-stack interactive execution of the newly authored Chapters 6–15 checks/verifiers (including `v3-aml-screenings`), git commit, and deployment. (Local services `:8080`, `:8083`, `:8085`, `:5299` schemaVersion 3, TLS `:8447`, and basic-auth `:8448` are all reachable.)
+
+---
+
+## WP-07 Deploy & Live Read-Only Verification (`v0.1.0-51a3b9be`)
+
+- **Date:** 2026-12-25 UTC
+- **Commit:** `51a3b9be` (`feat(uat): complete all 86/86 real walkthroughs and verify 22/22 headless`)
+- **Deploy:** `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose` — **exit 0 in 154s**, release `v0.1.0-51a3b9be`, 16/16 stages:
+  - State backup & Google Drive round-trip drill PASSED (`payment-gateway-local-dragon-development-20261225T210534Z-51a3b9be`, 8 checks)
+  - Pre-deploy server full backup (`47a76196-4cba-472a-9c19-3d5023b12568`) & scratch restore drill (`bb84a539-2efc-4388-aa45-00dfbd978a75`) PASSED
+  - Fleet verify 2/2 PASSED; 2-minute live watch window clean (11 samples, 0 requests, 0 errors)
+- **Live read-only Check Now verification on `:5299` (`runId=61871f63-f2a9-42cf-a7bb-32c35effe77d`) — 9/9 PASSED:**
+  - `act01-s01/v3-stack-health`, `act01-s01/area-a17-portals`, `act01-s02/v3-admin-session`, `act01-s03/v3-admin-dashboard`, `act03-s01/area-a12-fake-rails`, `act03-s01/v3-sandbox-demo-workspace`, `act07-s02/v3-dev-merchant-scope`, `act09-s03/area-a11-operator-cases`, `act13-s01/v3-aml-screenings`
+- **Route smoke check:** 15/15 routes across `/`, `/coverage`, `/datalab`, `/signoff`, `/glossary`, and Chapters 6–15 returned HTTP `200`; `/api/health` returned `ok: true, schemaVersion: 3`.
+- **Honest gate status:** Go-Live Gate remains `BLOCKED` until human testers complete all remaining manual walkthroughs, confirmations, and defect triage.
