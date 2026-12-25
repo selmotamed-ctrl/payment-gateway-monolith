@@ -13657,6 +13657,12 @@ CREATE INDEX operator_cases_state_priority_idx ON public.operator_cases USING bt
 CREATE INDEX operator_cases_subject_type_subject_id_idx ON public.operator_cases USING btree (subject_type, subject_id);
 
 --
+-- Name: outbox_events_aggregate_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX outbox_events_aggregate_id_idx ON public.outbox_events USING btree (aggregate_id);
+
+--
 -- Name: outbox_events_created_brin_idx; Type: INDEX; Schema: public; Owner: -
 --
 
