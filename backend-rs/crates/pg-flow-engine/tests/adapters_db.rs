@@ -771,6 +771,77 @@ async fn case_sink_writes_one_case_and_its_opened_event() {
     tx.rollback().await.expect("rollback");
 }
 
+#[tokio::test]
+async fn finalize_no_key_update_with_ledger_entry_does_not_block_for_key_share() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let index_def: String = sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes \
+          WHERE schemaname = 'public' AND indexname = 'payment_attempts_ledger_entry_id_key'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("indexdef");
+    assert!(
+        index_def.contains("WHERE (ledger_entry_id IS NOT NULL)"),
+        "expected partial unique index on ledger_entry_id, got: {index_def}"
+    );
+
+    let pair: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT pa.id, je.id \
+           FROM (SELECT id FROM payment_attempts WHERE ledger_entry_id IS NULL LIMIT 1) pa \
+          CROSS JOIN ( \
+                SELECT id FROM journal_entries j \
+                 WHERE NOT EXISTS (SELECT 1 FROM payment_attempts p WHERE p.ledger_entry_id = j.id) \
+                 LIMIT 1 \
+          ) je",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("find attempt and unused journal entry");
+    let Some((attempt_id, entry_id)) = pair else {
+        eprintln!(
+            "SKIP two-session lock check: database lacks an unlinked payment_attempt + unused journal_entry"
+        );
+        return;
+    };
+
+    let store = PgFlowStore::new(pool.clone());
+    let mut tx1 = pool.begin().await.expect("tx1");
+    let loaded = store
+        .load_attempt_for_update_on(&mut tx1, &attempt_id.to_string())
+        .await
+        .expect("load_attempt_for_update_on");
+    assert!(loaded.is_some());
+    sqlx::query(
+        "UPDATE payment_attempts SET status = 'SUCCEEDED', ledger_entry_id = $2, updated_at = now() \
+          WHERE id = $1",
+    )
+    .bind(attempt_id)
+    .bind(entry_id)
+    .execute(&mut *tx1)
+    .await
+    .expect("tx1 update ledger_entry_id");
+
+    // A second session must be able to take FOR KEY SHARE immediately without blocking on tx1.
+    let mut tx2 = pool.begin().await.expect("tx2");
+    sqlx::query("SET LOCAL lock_timeout = '500ms'")
+        .execute(&mut *tx2)
+        .await
+        .expect("set lock_timeout");
+    let locked: Option<i32> =
+        sqlx::query_scalar("SELECT 1 FROM payment_attempts WHERE id = $1 FOR KEY SHARE")
+            .bind(attempt_id)
+            .fetch_optional(&mut *tx2)
+            .await
+            .expect("tx2 FOR KEY SHARE must not block behind tx1 FOR NO KEY UPDATE");
+    assert_eq!(locked, Some(1));
+
+    tx2.rollback().await.expect("rollback tx2");
+    tx1.rollback().await.expect("rollback tx1");
+}
+
 /// The in-memory attempt used by the provider test keeps the fixture's ids.
 #[allow(dead_code)]
 fn fixture_attempt(fixture: &adapters_support::Fixture) -> Attempt {

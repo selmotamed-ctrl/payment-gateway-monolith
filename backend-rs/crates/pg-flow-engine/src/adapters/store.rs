@@ -550,14 +550,17 @@ impl PgFlowStore {
     }
 
     /// Reads one attempt in the caller's transaction, locking the `payment_attempts` row
-    /// `FOR UPDATE OF pa`.
+    /// `FOR NO KEY UPDATE OF pa`.
+    ///
+    /// Combined with the partial unique index on `ledger_entry_id WHERE ledger_entry_id IS NOT NULL`,
+    /// finalize updates do not block concurrent `FOR KEY SHARE` foreign-key checks on this row.
     pub async fn load_attempt_for_update_on(
         &self,
         conn: &mut PgConnection,
         attempt_id: &str,
     ) -> Result<Option<Attempt>, StoreError> {
         let id = uid(attempt_id)?;
-        let sql = format!("{LOAD_ATTEMPT_SQL} FOR UPDATE OF pa");
+        let sql = format!("{LOAD_ATTEMPT_SQL} FOR NO KEY UPDATE OF pa");
         let row: Option<AttemptRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
             .bind(id)
             .fetch_optional(&mut *conn)

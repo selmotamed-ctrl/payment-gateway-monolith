@@ -13750,7 +13750,7 @@ CREATE INDEX payment_attempts_gateway_version_id_idx ON public.payment_attempts 
 -- Name: payment_attempts_ledger_entry_id_key; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX payment_attempts_ledger_entry_id_key ON public.payment_attempts USING btree (ledger_entry_id);
+CREATE UNIQUE INDEX payment_attempts_ledger_entry_id_key ON public.payment_attempts USING btree (ledger_entry_id) WHERE (ledger_entry_id IS NOT NULL);
 
 --
 -- Name: payment_attempts_link_id_created_at_idx; Type: INDEX; Schema: public; Owner: -
