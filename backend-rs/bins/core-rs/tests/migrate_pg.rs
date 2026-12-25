@@ -267,8 +267,8 @@ async fn prisma_created_rows_are_accepted_and_not_reapplied() {
     let migrator = Migrator::new(history);
     let report = migrator.deploy(&pool).await.expect("deploy after Prisma");
     assert_eq!(report.already_applied, 1);
-    assert_eq!(report.pending_before, 82);
-    assert_eq!(report.applied.len(), 82);
+    assert_eq!(report.pending_before, 87);
+    assert_eq!(report.applied.len(), 87);
     assert_ne!(report.applied.first().expect("applied").name, first.name);
 
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM _prisma_migrations")
@@ -447,7 +447,7 @@ async fn provider_policy_triggers_enforce_the_matrix_and_immutability() {
         .deploy(&pool)
         .await
         .expect("migrate scratch");
-    assert_eq!(report.applied.len(), 83);
+    assert_eq!(report.applied.len(), 88);
 
     // The fresh scratch database is LIVE. Production/Live accepts only official production.
     let insert = |code: &'static str, source: &'static str, environment: &'static str| {
