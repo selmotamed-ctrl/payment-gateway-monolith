@@ -11029,12 +11029,6 @@ CREATE INDEX idx_merchant_report_asset_bundles_storage_object ON public.merchant
 CREATE INDEX idx_notifications_queued_login_mfa_user ON public.notifications USING btree (recipient_user_id) WHERE ((status = 'QUEUED'::public."NotificationStatus") AND (template_code = 'LOGIN_MFA'::text));
 
 --
--- Name: idx_payment_attempts_provider_created; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_payment_attempts_provider_created ON public.payment_attempts USING btree (provider_source, provider_environment, created_at DESC);
-
---
 -- Name: idx_payment_links_env_created; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -13771,12 +13765,6 @@ CREATE INDEX payment_attempts_link_id_created_at_idx ON public.payment_attempts 
 CREATE UNIQUE INDEX payment_attempts_link_id_idempotency_key_key ON public.payment_attempts USING btree (link_id, idempotency_key);
 
 --
--- Name: payment_attempts_merchant_id_status_created_at_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX payment_attempts_merchant_id_status_created_at_idx ON public.payment_attempts USING btree (merchant_id, status, created_at);
-
---
 -- Name: payment_attempts_merchant_keyset_cov_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -13829,12 +13817,6 @@ CREATE INDEX payment_attempts_search_recency_cov_idx ON public.payment_attempts 
 --
 
 CREATE INDEX payment_attempts_status_created_at_idx ON public.payment_attempts USING btree (status, created_at);
-
---
--- Name: payment_attempts_status_next_check_at_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX payment_attempts_status_next_check_at_idx ON public.payment_attempts USING btree (status, next_check_at);
 
 --
 -- Name: payment_attempts_succeeded_settled_at_idx; Type: INDEX; Schema: public; Owner: -

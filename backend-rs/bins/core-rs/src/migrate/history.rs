@@ -452,8 +452,8 @@ mod tests {
         let history = history();
         assert_eq!(
             history.migrations.len(),
-            86,
-            "86 migrations imported (60 baseline + 8 Campaign 1 + 5 Campaign v2 R1/R2/R4 indexes + 1 approval integrity index + 1 access roles + 1 schema version 49 + 1 merchant RLS default privileges + 1 gateway suspension and health + 1 provider identity and plane policy + 1 provider identity indexes + 1 object-storage plane isolation + 1 crypto profile tolerance + 1 sandbox refund operations + 1 outbox aggregate_id index + 1 partial ledger_entry_id unique index + 1 slim attempt search trigram index)"
+            87,
+            "87 migrations imported (60 baseline + 8 Campaign 1 + 5 Campaign v2 R1/R2/R4 indexes + 1 approval integrity index + 1 access roles + 1 schema version 49 + 1 merchant RLS default privileges + 1 gateway suspension and health + 1 provider identity and plane policy + 1 provider identity indexes + 1 object-storage plane isolation + 1 crypto profile tolerance + 1 sandbox refund operations + 1 outbox aggregate_id index + 1 partial ledger_entry_id unique index + 1 slim attempt search trigram index + 1 drop unused attempt indexes)"
         );
         assert_eq!(
             history.migrations.first().map(|m| m.name.as_str()),
@@ -461,7 +461,7 @@ mod tests {
         );
         assert_eq!(
             history.migrations.last().map(|m| m.name.as_str()),
-            Some("20261226090000_attempt_search_index_slim")
+            Some("20261226091000_drop_unused_attempt_indexes")
         );
         let mut names = history.names();
         let sorted = {
