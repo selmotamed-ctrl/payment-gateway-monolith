@@ -623,11 +623,13 @@ function renderGateSummary(gate: GateSummary): HTMLElement {
     const authoredMissing = gate.steps.filter(
       (step) =>
         step.passed &&
-        (step.missingChecks.length > 0 || step.missingConfirmations.length > 0),
+        (!step.authored || step.missingChecks.length > 0 || step.missingConfirmations.length > 0),
     );
     const notPassed = gate.steps.filter((step) => !step.passed).length;
+    const unauthoredPassed = gate.steps.filter((step) => !step.authored && step.passed).length;
     const reasons: string[] = [];
     if (notPassed > 0) reasons.push(`${notPassed} step(s) not marked passed`);
+    if (unauthoredPassed > 0) reasons.push(`${unauthoredPassed} passed step(s) have no authored content`);
     if (gate.passedSystemChecks !== gate.totalSystemChecks) {
       reasons.push(`${gate.totalSystemChecks - gate.passedSystemChecks} required system check(s) unrun/failed`);
     }
@@ -641,6 +643,7 @@ function renderGateSummary(gate: GateSummary): HTMLElement {
         .slice(0, 12)
         .map((step) => {
           const parts: string[] = [];
+          if (!step.authored) parts.push("no authored content");
           if (step.missingChecks.length > 0) parts.push(`checks: ${step.missingChecks.join(", ")}`);
           if (step.missingConfirmations.length > 0) parts.push(`${step.missingConfirmations.length} confirmation(s)`);
           return `${step.stepId} (${parts.join("; ")})`;

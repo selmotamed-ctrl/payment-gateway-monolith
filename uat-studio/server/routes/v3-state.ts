@@ -280,6 +280,7 @@ function renderExport(store: UatStore, sessionId: string, format: string): {
           summary: {
             chapters: CHAPTERS.length,
             steps: STEPS.length,
+            authoredSteps: gate.authoredSteps,
             passedSteps: gate.passedSteps,
             verifiedSteps: gate.verifiedSteps,
             totalSystemChecks: gate.totalSystemChecks,
@@ -354,6 +355,7 @@ function renderExport(store: UatStore, sessionId: string, format: string): {
     `- Mode: ${active.mode}`,
     `- Chapters: ${CHAPTERS.length}; starting steps: ${STEPS.length}`,
     `- Go-Live Gate: ${gate.ready ? "READY for sign-off" : "BLOCKED — not ready for sign-off"}`,
+    `- Authored steps: ${gate.authoredSteps}/${gate.totalSteps}`,
     `- Steps verified: ${gate.verifiedSteps}/${gate.totalSteps} (manual passed: ${gate.passedSteps})`,
     `- System checks passed: ${gate.passedSystemChecks}/${gate.totalSystemChecks}`,
     `- Confirmations checked: ${gate.checkedConfirmations}/${gate.totalConfirmations}`,

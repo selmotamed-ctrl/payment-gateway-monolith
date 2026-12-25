@@ -1,18 +1,40 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { CHAPTERS, STEP_BY_ID } from "../catalog/path.ts";
+import { CHAPTERS, STEP_BY_ID, STEPS } from "../catalog/path.ts";
 import { coverageForStep } from "../catalog/coverage.ts";
-import { getStepContent } from "../catalog/content/index.ts";
+import {
+  authoredStepIds,
+  getStepContent,
+  getStepMarkdown,
+  STEP_CONTENT,
+  STEP_MARKDOWN,
+} from "../catalog/content/index.ts";
 import { computeGateSummary } from "../catalog/gate.ts";
 import { findTermsInText, TERM_BY_ID, TERMS } from "../catalog/terms.ts";
 import { ALL_VERIFIER_SPECS } from "../catalog/verifiers.ts";
 import { DATA_LAB_ACTION_V3_BY_ID } from "../catalog/datalab.ts";
 import type { StepBlock, StepContent } from "../catalog/types.ts";
 import { RECIPES } from "../catalog/recipes.ts";
+import { renderMarkdownToHtml } from "../web/src/v3/markdown.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 const CONTENT_DIR = resolve(import.meta.dir, "..", "catalog", "content");
+
+// Completed packages are pinned independently of the registry. Extend these lists when the
+// next authorized package is authored; a missing file, unregistered page or stray draft fails.
+const COMPLETED_PACKAGES: Record<string, string[]> = {
+  "chapter-1-and-drill": [
+    "act01-s01",
+    "act01-s02",
+    "act03-s01",
+    "act07-s02",
+    "act07-s08",
+    "act01-s03",
+    "act09-s02",
+  ],
+};
+const EXPECTED_AUTHORED_IDS = Object.values(COMPLETED_PACKAGES).flat();
 
 function proseBlocks(content: StepContent): StepBlock[] {
   const blocks: StepBlock[] = [];
@@ -30,6 +52,18 @@ function markdownWithoutFences(markdown: string): string {
   return markdown
     .replace(/^```[^\n]*\n[\s\S]*?^```\s*$/gm, "")
     .replace(/^~~~[^\n]*\n[\s\S]*?^~~~\s*$/gm, "");
+}
+
+function fencedBlocks(markdown: string): Array<{ info: string; content: string }> {
+  const blocks: Array<{ info: string; content: string }> = [];
+  for (const match of markdown.matchAll(/^```([^\n]*)\n([\s\S]*?)^```\s*$/gm)) {
+    blocks.push({ info: match[1] ?? "", content: match[2] ?? "" });
+  }
+  return blocks;
+}
+
+function markdownH2(markdown: string): string[] {
+  return [...markdown.matchAll(/^## (.+)$/gm)].map((match) => (match[1] ?? "").trim());
 }
 
 function routePatternsFromRouter(file: string, relativePrefix: string): string[] {
@@ -62,16 +96,6 @@ function routeMatches(patterns: string[], candidate: string): boolean {
   }
   return false;
 }
-
-const WP04_STEPS = [
-  "act01-s01",
-  "act01-s02",
-  "act03-s01",
-  "act07-s02",
-  "act07-s08",
-  "act01-s03",
-  "act09-s02",
-];
 
 function blockText(block: StepBlock, includeTerms: boolean): string {
   switch (block.kind) {
@@ -151,31 +175,67 @@ function definedTermIds(content: StepContent): string[] {
 }
 
 function canonicalAuthoredOrder(): string[] {
-  const chapter1 = CHAPTERS[0]!.stepIds;
-  return [...chapter1, "act09-s02"];
+  const expected = new Set(EXPECTED_AUTHORED_IDS);
+  return STEPS.map((step) => step.id).filter((id) => expected.has(id));
 }
 
-describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
-  test("all WP-04 steps have authored content with required sections and no placeholders", () => {
-    for (const stepId of WP04_STEPS) {
+describe("content gate — completed authored packages (Chapter 1 and act09-s02)", () => {
+  test("completed packages register exactly the expected step IDs and Markdown pages", () => {
+    for (const [packageName, ids] of Object.entries(COMPLETED_PACKAGES)) {
+      for (const id of ids) {
+        expect(STEP_BY_ID.has(id), `${packageName} ${id} exists in the path`).toBe(true);
+      }
+    }
+    expect([...authoredStepIds()].sort()).toEqual([...EXPECTED_AUTHORED_IDS].sort());
+    expect(canonicalAuthoredOrder()).toEqual(EXPECTED_AUTHORED_IDS);
+    expect(Object.keys(STEP_MARKDOWN).sort()).toEqual([...EXPECTED_AUTHORED_IDS].sort());
+    const mdFiles = readdirSync(CONTENT_DIR)
+      .filter((name) => name.endsWith(".md"))
+      .map((name) => name.slice(0, -3))
+      .sort();
+    expect(mdFiles).toEqual([...EXPECTED_AUTHORED_IDS].sort());
+    for (const stepId of EXPECTED_AUTHORED_IDS) {
+      const source = readFileSync(resolve(CONTENT_DIR, `${stepId}.md`), "utf8");
+      expect(getStepMarkdown(stepId), `${stepId} markdown registry`).toBe(source);
+      expect(getStepContent(stepId)?.markdown, `${stepId} content markdown`).toBe(source);
+    }
+  });
+
+  test("every completed Markdown page renders the approved page order and structure", () => {
+    for (const stepId of EXPECTED_AUTHORED_IDS) {
+      const source = readFileSync(resolve(CONTENT_DIR, `${stepId}.md`), "utf8");
+      const headings = markdownH2(source);
+      expect(headings[0], `${stepId} first heading`).toBe("What you'll do");
+      expect(headings[1], `${stepId} second heading`).toBe("Before you start");
+      expect(headings.at(-2), `${stepId} walkthrough heading`).toBe("Walkthrough");
+      expect(headings.at(-1), `${stepId} more-detail heading`).toBe("More detail");
+      expect(source, `${stepId} named stages`).toContain("### Stage ");
+      expect(source, `${stepId} details fold`).toContain("::: details");
+      expect(source, `${stepId} raw HTML not used`).not.toMatch(/<script\b|<details\b/i);
+      const html = renderMarkdownToHtml(source);
+      expect(html, `${stepId} rendered H2`).toContain("<h2>");
+      expect(html, `${stepId} rendered stage H3`).toContain("<h3>");
+      expect(html, `${stepId} rendered table wrapper`).toContain('class="v3-table-scroll"');
+      expect(html, `${stepId} rendered details`).toContain('<details class="v3-md-details">');
+      const fenceCount = fencedBlocks(source).length;
+      const copyCount = (html.match(/data-copy-code="true"/g) ?? []).length;
+      expect(copyCount, `${stepId} Copy button per fenced block`).toBe(fenceCount);
+    }
+  });
+
+  test("all completed steps have typed checks, confirmations, failure hints and no placeholders", () => {
+    for (const stepId of EXPECTED_AUTHORED_IDS) {
       const step = STEP_BY_ID.get(stepId);
       expect(step, stepId).toBeTruthy();
       const content = getStepContent(stepId);
       expect(content, stepId).not.toBeNull();
       if (!content) continue;
-      if (content.markdown !== undefined) {
-        expect(content.markdown.trim().length, `${stepId} markdown prose`).toBeGreaterThan(200);
-        expect(content.whatThisIs, `${stepId} legacy whatThisIs removed`).toBeUndefined();
-        expect(content.whyItMatters, `${stepId} legacy whyItMatters removed`).toBeUndefined();
-        expect(content.setupByHand, `${stepId} legacy setupByHand removed`).toBeUndefined();
-        expect(content.walkthrough, `${stepId} legacy walkthrough removed`).toBeUndefined();
-        expect(content.termIds?.length ?? 0, `${stepId} typed termIds`).toBeGreaterThan(0);
-      } else {
-        expect(content.whatThisIs?.trim().length ?? 0, `${stepId} whatThisIs`).toBeGreaterThan(60);
-        expect(content.whyItMatters?.trim().length ?? 0, `${stepId} whyItMatters`).toBeGreaterThan(40);
-        expect(content.setupByHand?.length ?? 0, `${stepId} setupByHand`).toBeGreaterThan(0);
-        expect(content.walkthrough?.length ?? 0, `${stepId} walkthrough`).toBeGreaterThan(1);
-      }
+      expect(content.markdown?.trim().length ?? 0, `${stepId} markdown prose`).toBeGreaterThan(200);
+      expect(content.whatThisIs, `${stepId} legacy whatThisIs removed`).toBeUndefined();
+      expect(content.whyItMatters, `${stepId} legacy whyItMatters removed`).toBeUndefined();
+      expect(content.setupByHand, `${stepId} legacy setupByHand removed`).toBeUndefined();
+      expect(content.walkthrough, `${stepId} legacy walkthrough removed`).toBeUndefined();
+      expect(content.termIds?.length ?? 0, `${stepId} typed termIds`).toBeGreaterThan(0);
       expect(content.behindTheScenes.length, `${stepId} behindTheScenes`).toBeGreaterThan(0);
       expect(content.checks.length, `${stepId} checks`).toBeGreaterThan(0);
       expect(content.confirmations.length, `${stepId} confirmations`).toBeGreaterThan(0);
@@ -190,7 +250,7 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
 
   test("every covered surface item is named in the step's visible text", () => {
     const missing: string[] = [];
-    for (const stepId of WP04_STEPS) {
+    for (const stepId of EXPECTED_AUTHORED_IDS) {
       const content = getStepContent(stepId);
       if (!content) continue;
       const text = visibleText(content, { includeTerms: true });
@@ -209,15 +269,18 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
         "merchant-edge",
         "checkout-edge",
         "fake-rails-rs",
+        "fake-rails-load",
         "core-rs serve (serve)",
         "core-rs config (validate)",
         "pg-edge",
         "pg-http",
         "Live service probes",
         "Glossary & Environment",
+        "Live environment diagnostics",
         "Check Now",
       ],
       "act01-s02": [
+        "Account-to-portal table",
         "Admin Back Office",
         "Merchant Portal",
         "Sign in to the tester portal",
@@ -225,9 +288,12 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
         "Password",
         "Username",
         "Login",
+        "Create Account",
+        "Forgot password?",
         "MFA code",
         "Verification Code",
         "Resend code",
+        "Resend Code",
         "dev-admin@payment-gateway.local",
         "dev-checker@payment-gateway.local",
         "dev-merchant@payment-gateway.local",
@@ -239,6 +305,9 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
         "uat.verifier@pg.dev",
         "uat.caseb.owner@uat.local",
         "MFA is a six-digit email/SMS code, not TOTP",
+        "role badge",
+        "mail sink",
+        "Account",
       ],
       "act03-s01": [
         "Sandbox & Fake Rails Health",
@@ -274,6 +343,8 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
         "Currency",
         "Fee bearer",
         "MERCHANT ABSORBS",
+        "Expires at",
+        "Redirect URL (optional)",
         "Payment link created",
         "Copy checkout URL",
         "Copied",
@@ -297,8 +368,12 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
         "APP_SCOPE_VIOLATION",
         "AWAITING_CUSTOMER",
         "SUCCEEDED",
+        "Practice merchant Sandbox link preflight",
+        "VITE_CHECKOUT_BASE_URL",
+        "Test wrong OTP (000000)",
       ],
       "act07-s08": [
+        "Four places for the same payment",
         "Sandbox Payments & Ledger",
         "Sandbox Payment",
         "Gateway fee",
@@ -307,6 +382,7 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
         "Available · LYD",
         "Payments",
         "Sandbox Overview",
+        "Sandbox Overview & Seeder",
         "Sandbox Live Mirror",
         "Sandbox Transactions",
         "Transactions",
@@ -358,6 +434,12 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
         "Admin header has no Ledger Solvency pill",
         "How this page works",
         "العربية",
+        "Operational",
+        "Live platform health, volume, and operational queues.",
+        "Needs review",
+        "Clear",
+        "30 seconds",
+        "Activity export checklist",
       ],
       "act09-s02": [
         "Scenarios & chaos",
@@ -396,6 +478,7 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
         "Prepare Edfali timeout link",
         "Reset Edfali timeout preparation",
         "Apply Fake Rails scenarios & chaos preset",
+        "Sandbox Overview & Seeder",
         "dl-prep-edfali-timeout",
         "dl-reset-edfali-timeout",
         "dl-fr-chaos-preset",
@@ -404,6 +487,12 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
         "pg-flow-engine",
         "Admin attempt inquiry 404 for Sandbox attempt",
         "Fake Rails approved transaction keeps Held amount populated",
+        "Attempt is UNKNOWN with zero books",
+        "No charge while bank holds funds",
+        "Edfali scenario is healthy baseline",
+        "Bank approved the held payment",
+        "Attempt resolved with exactly one balanced entry",
+        "Idempotent replay never double-charges",
       ],
     };
     const problems: string[] = [];
@@ -418,7 +507,7 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
         if (!text.includes(label)) problems.push(`${stepId} missing label: ${label}`);
       }
     }
-    const allText = WP04_STEPS.map((stepId) => {
+    const allText = EXPECTED_AUTHORED_IDS.map((stepId) => {
       const content = getStepContent(stepId);
       return content ? visibleText(content, { includeTerms: true }) : "";
     }).join("\n");
@@ -436,7 +525,7 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
   });
 
   test("Data Lab shortcut labels match catalog titles and every ID exists", () => {
-    for (const stepId of WP04_STEPS) {
+    for (const stepId of EXPECTED_AUTHORED_IDS) {
       const content = getStepContent(stepId);
       if (!content) continue;
       for (const ref of content.optionalDataLab) {
@@ -449,7 +538,7 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
 
   test("no glossary term appears before it is explained in path order", () => {
     const order = canonicalAuthoredOrder();
-    expect(order).toEqual(["act01-s01", "act01-s02", "act03-s01", "act07-s02", "act07-s08", "act01-s03", "act09-s02"]);
+    expect(order).toEqual(EXPECTED_AUTHORED_IDS);
     const explained = new Set<string>();
     const firstDefinedAt = new Map<string, string>();
     const violations: string[] = [];
@@ -491,10 +580,10 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
     expect(violations).toEqual([]);
   });
 
-  test("every system check target exists in the combined verifier registry and the expected WP-04 checks are present", () => {
+  test("every system check target exists in the combined verifier registry and expected checks are present", () => {
     const problems: string[] = [];
     const systemVerifiersByStep: Record<string, string[]> = {};
-    for (const stepId of WP04_STEPS) {
+    for (const stepId of EXPECTED_AUTHORED_IDS) {
       const content = getStepContent(stepId);
       if (!content) continue;
       systemVerifiersByStep[stepId] = [];
@@ -526,23 +615,33 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
       "case-a-resolved",
       "case-a-replay",
     ]);
+    const drillChecks = getStepContent("act09-s02")?.checks.map((check) => check.label) ?? [];
+    expect(drillChecks).toEqual([
+      "Attempt is UNKNOWN with zero books",
+      "No charge while bank holds funds",
+      "Edfali scenario is healthy baseline",
+      "Bank approved the held payment",
+      "Attempt resolved with exactly one balanced entry",
+      "Idempotent replay never double-charges",
+    ]);
   });
 
   test("act09-s02 names all 14 AttemptStatus enums in its visible text", () => {
     const content = getStepContent("act09-s02");
     expect(content).not.toBeNull();
     const text = content ? visibleText(content, { includeTerms: true }) : "";
-    for (const status of coverageForStep("act09-s02")
+    const statusLabels = coverageForStep("act09-s02")
       .filter((item) => item.category === "transcripts-cbl")
-      .map((item) => item.label)) {
+      .map((item) => item.label);
+    expect(statusLabels).toHaveLength(14);
+    for (const status of statusLabels) {
       expect(text, status).toContain(status);
     }
   });
 
-  test("no raw curl commands in prose; curl commands live only in fenced code blocks", () => {
+  test("no raw curl commands in prose; fenced bash commands carry Copy and the timeout drill's four calls", () => {
     const problems: string[] = [];
-    let act09CodeCurls = 0;
-    for (const stepId of WP04_STEPS) {
+    for (const stepId of EXPECTED_AUTHORED_IDS) {
       const content = getStepContent(stepId);
       if (!content) continue;
       for (const block of proseBlocks(content)) {
@@ -559,25 +658,66 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
           problems.push(`${stepId} callout title mentions curl: ${block.title}`);
         }
       }
-      if (content.markdown) {
-        for (const line of markdownWithoutFences(content.markdown).split("\n")) {
-          if (/\bcurl\b/.test(line)) {
-            problems.push(`${stepId} markdown prose contains curl: ${line.slice(0, 80)}`);
-          }
+      const source = getStepMarkdown(stepId);
+      if (!source) {
+        problems.push(`${stepId} has no Markdown prose`);
+        continue;
+      }
+      for (const line of markdownWithoutFences(source).split("\n")) {
+        if (/\bcurl\b/.test(line)) {
+          problems.push(`${stepId} markdown prose contains curl: ${line.slice(0, 80)}`);
         }
       }
-      for (const section of ["setupByHand", "walkthrough"] as const) {
-        for (const block of content[section] ?? []) {
-          if (block.kind !== "code") continue;
-          if (stepId === "act09-s02" && /\bcurl\s+-/.test(block.text)) act09CodeCurls += 1;
+      for (const block of fencedBlocks(source)) {
+        if (!block.content.includes("curl")) continue;
+        const info = block.info.trim();
+        if (!/^bash\b/.test(info)) {
+          problems.push(`${stepId} curl code block is not tagged bash: ${info}`);
+        }
+        if (info.split(/\s+/).length < 2) {
+          problems.push(`${stepId} curl code block has no label: ${info}`);
         }
       }
     }
     expect(problems).toEqual([]);
-    expect(act09CodeCurls).toBeGreaterThanOrEqual(4);
+
+    const drillMarkdown = getStepMarkdown("act09-s02") ?? "";
+    const drillBlocks = fencedBlocks(drillMarkdown);
+    const curlBlocks = drillBlocks.filter((block) => /\bcurl\s+-/.test(block.content));
+    expect(curlBlocks.length).toBeGreaterThanOrEqual(4);
+    expect(drillBlocks.length).toBeGreaterThanOrEqual(5);
+    const commands = curlBlocks.map((block) => block.content).join("\n");
+    expect(commands).toContain("/api/v1/pay/$LINK_KEY/initiate");
+    expect(commands).toContain("/api/v1/pay/$LINK_KEY/logs/$ATTEMPT_ID/confirm");
+    expect(commands).toContain("/api/v1/pay/$LINK_KEY/logs/$ATTEMPT_ID\"");
+    expect(commands).toContain("/api/v1/return/$REFERENCE?format=json");
+    expect(drillMarkdown).toContain("export CONFIRM_KEY=");
+    expect(curlBlocks.filter((block) => block.content.includes("/confirm\""))).toHaveLength(2);
+    expect(renderMarkdownToHtml(drillMarkdown)).toMatch(/data-copy-code="true"/);
+    // Every legacy code block was migrated into the Markdown fences; no typed code blocks remain.
+    const drillContent = getStepContent("act09-s02");
+    const legacyCodeBlocks = [...(drillContent?.setupByHand ?? []), ...(drillContent?.walkthrough ?? [])].filter(
+      (block) => block.kind === "code",
+    );
+    expect(legacyCodeBlocks).toHaveLength(0);
   });
 
-  test("every /sandbox/... and /portal/... route in recipes.ts, chapter*.ts and content *.md exists in the portal routers", () => {
+  test("Markdown step links resolve to real step URLs", () => {
+    const problems: string[] = [];
+    for (const stepId of EXPECTED_AUTHORED_IDS) {
+      const source = getStepMarkdown(stepId) ?? "";
+      for (const match of source.matchAll(/\]\((\/[^)\s]+)\)/g)) {
+        const href = match[1] ?? "";
+        if (!href.startsWith("/chapters/")) continue;
+        const id = href.split("/").filter(Boolean).at(-1) ?? "";
+        const step = STEP_BY_ID.get(id);
+        if (!step || step.path !== href) problems.push(`${stepId} link points to unknown step URL: ${href}`);
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  test("every /sandbox/... and /portal/... route in recipes.ts and content exists in the portal routers", () => {
     const adminRoutes = routePatternsFromRouter(
       resolve(REPO_ROOT, "admin-front", "src", "router", "index.ts"),
       "",
@@ -606,7 +746,7 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
     const sources: Array<{ label: string; text: string }> = [
       { label: "catalog/recipes.ts", text: RECIPES.map((recipe) => [recipe.purpose, ...recipe.steps, ...recipe.notes].join("\n")).join("\n") },
       ...readdirSync(CONTENT_DIR)
-        .filter((name) => /^chapter.*\.ts$/.test(name) || /\.md$/.test(name))
+        .filter((name) => /\.(ts|md)$/.test(name) && name !== "index.ts")
         .sort()
         .map((name) => ({
           label: `catalog/content/${name}`,
@@ -637,7 +777,7 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
   test("By-Hand path verifiers never require Data Lab actions to have run first", () => {
     const problems: string[] = [];
     const userEnterableParams = new Set(["reference", "attemptId", "linkKey", "merchantId"]);
-    for (const stepId of WP04_STEPS) {
+    for (const stepId of EXPECTED_AUTHORED_IDS) {
       const content = getStepContent(stepId);
       if (!content) continue;
       for (const check of content.checks) {
@@ -650,6 +790,11 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
         for (const required of spec.requiredParams) {
           if (!userEnterableParams.has(required)) {
             problems.push(`${stepId} ${check.verifierId} requires ${required}, which the By-Hand tester cannot supply`);
+          }
+        }
+        for (const param of spec.params) {
+          if (!userEnterableParams.has(param)) {
+            problems.push(`${stepId} ${check.verifierId} exposes param ${param}, which the By-Hand tester cannot supply`);
           }
         }
       }
@@ -668,10 +813,10 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
     expect(problems).toEqual([]);
   });
 
-  test("Go-Live gate requires manual pass + every required check PASSED + every confirmation checked", () => {
+  test("Go-Live gate requires authored content + manual pass + latest PASSED checks + confirmations", () => {
     const base = {
       stepStates: [] as Array<{ stepId: string; status: "passed" }>,
-      checks: [] as Array<{ stepId: string; checkId: string; status: "PASSED" | "FAILED"; checkedAt?: string }>,
+      checks: [] as Array<{ stepId: string; checkId: string; status: "PASSED" | "FAILED" | "BLOCKED" | "NOT_VERIFIED"; checkedAt?: string }>,
       confirmations: [] as Array<{ stepId: string; confirmationId: string; checked: boolean }>,
       defects: [] as Array<{ status: string }>,
     };
@@ -679,6 +824,22 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
     expect(content).not.toBeNull();
     if (!content) return;
     const requiredChecks = content.checks.filter((c) => c.kind === "system").map((c) => c.verifierId ?? c.id);
+
+    // An unauthored step marked passed must never count as verified.
+    const unauthored = computeGateSummary({
+      ...base,
+      stepStates: [{ stepId: "act03-s02", status: "passed" }],
+    });
+    expect(unauthored.authoredSteps).toBe(EXPECTED_AUTHORED_IDS.length);
+    expect(unauthored.passedSteps).toBe(1);
+    expect(unauthored.verifiedSteps).toBe(0);
+    expect(unauthored.steps.find((step) => step.stepId === "act03-s02")).toMatchObject({
+      authored: false,
+      passed: true,
+      verified: false,
+    });
+    expect(unauthored.ready).toBe(false);
+
     const manualOnly = computeGateSummary({
       ...base,
       stepStates: [{ stepId: "act01-s01", status: "passed" }],
@@ -705,7 +866,7 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
     expect(checksPassed.verifiedSteps).toBe(1);
     expect(checksPassed.passedSystemChecks).toBe(requiredChecks.length);
     expect(checksPassed.checkedConfirmations).toBe(content.confirmations.length);
-    // 85 other steps are still unpassed, so the overall gate remains blocked.
+    // 85 other steps are still unpassed/unauthored, so the overall gate remains blocked.
     expect(checksPassed.ready).toBe(false);
 
     const failedCheck = computeGateSummary({
@@ -724,5 +885,128 @@ describe("WP-04 content gate — Chapter 1 and act09-s02", () => {
       })),
     });
     expect(failedCheck.verifiedSteps).toBe(0);
+
+    // A newer FAILED result overrides an older PASSED result (both caller orders).
+    const passThenFail = computeGateSummary({
+      ...base,
+      stepStates: [{ stepId: "act01-s01", status: "passed" }],
+      checks: [
+        ...requiredChecks.map((checkId, index) => ({
+          stepId: "act01-s01",
+          checkId,
+          status: index === 0 ? ("FAILED" as const) : ("PASSED" as const),
+          checkedAt: index === 0 ? "2026-12-24T00:02:00.000Z" : "2026-12-24T00:02:00.000Z",
+        })),
+        ...requiredChecks.map((checkId) => ({
+          stepId: "act01-s01",
+          checkId,
+          status: "PASSED" as const,
+          checkedAt: "2026-12-24T00:01:00.000Z",
+        })),
+      ],
+      confirmations: content.confirmations.map((confirmation) => ({
+        stepId: "act01-s01",
+        confirmationId: confirmation.id,
+        checked: true,
+      })),
+    });
+    expect(passThenFail.verifiedSteps).toBe(0);
+    const failThenPass = computeGateSummary({
+      ...base,
+      stepStates: [{ stepId: "act01-s01", status: "passed" }],
+      checks: [
+        ...requiredChecks.map((checkId) => ({
+          stepId: "act01-s01",
+          checkId,
+          status: "PASSED" as const,
+          checkedAt: "2026-12-24T00:01:00.000Z",
+        })),
+        ...requiredChecks.map((checkId) => ({
+          stepId: "act01-s01",
+          checkId,
+          status: "PASSED" as const,
+          checkedAt: "2026-12-24T00:00:00.000Z",
+        })),
+      ],
+      confirmations: content.confirmations.map((confirmation) => ({
+        stepId: "act01-s01",
+        confirmationId: confirmation.id,
+        checked: true,
+      })),
+    });
+    expect(failThenPass.verifiedSteps).toBe(1);
+
+    // BLOCKED or NOT_VERIFIED results are never a pass.
+    const blockedCheck = computeGateSummary({
+      ...base,
+      stepStates: [{ stepId: "act01-s01", status: "passed" }],
+      checks: requiredChecks.map((checkId, index) => ({
+        stepId: "act01-s01",
+        checkId,
+        status: index === 0 ? ("BLOCKED" as const) : ("PASSED" as const),
+        checkedAt: "2026-12-24T00:00:00.000Z",
+      })),
+      confirmations: content.confirmations.map((confirmation) => ({
+        stepId: "act01-s01",
+        confirmationId: confirmation.id,
+        checked: true,
+      })),
+    });
+    expect(blockedCheck.verifiedSteps).toBe(0);
+
+    const notVerifiedCheck = computeGateSummary({
+      ...base,
+      stepStates: [{ stepId: "act01-s01", status: "passed" }],
+      checks: requiredChecks.map((checkId, index) => ({
+        stepId: "act01-s01",
+        checkId,
+        status: index === 0 ? ("NOT_VERIFIED" as const) : ("PASSED" as const),
+        checkedAt: "2026-12-24T00:00:00.000Z",
+      })),
+      confirmations: content.confirmations.map((confirmation) => ({
+        stepId: "act01-s01",
+        confirmationId: confirmation.id,
+        checked: true,
+      })),
+    });
+    expect(notVerifiedCheck.verifiedSteps).toBe(0);
+
+    // Every required confirmation is required; an unchecked one blocks verification.
+    const missingConfirmation = computeGateSummary({
+      ...base,
+      stepStates: [{ stepId: "act01-s01", status: "passed" }],
+      checks: requiredChecks.map((checkId) => ({
+        stepId: "act01-s01",
+        checkId,
+        status: "PASSED" as const,
+        checkedAt: "2026-12-24T00:00:00.000Z",
+      })),
+      confirmations: content.confirmations.map((confirmation, index) => ({
+        stepId: "act01-s01",
+        confirmationId: confirmation.id,
+        checked: index > 0,
+      })),
+    });
+    expect(missingConfirmation.verifiedSteps).toBe(0);
+
+    // An open defect is counted and blocks readiness.
+    const openDefect = computeGateSummary({
+      ...base,
+      stepStates: [{ stepId: "act01-s01", status: "passed" }],
+      checks: requiredChecks.map((checkId) => ({
+        stepId: "act01-s01",
+        checkId,
+        status: "PASSED" as const,
+        checkedAt: "2026-12-24T00:00:00.000Z",
+      })),
+      confirmations: content.confirmations.map((confirmation) => ({
+        stepId: "act01-s01",
+        confirmationId: confirmation.id,
+        checked: true,
+      })),
+      defects: [{ status: "OPEN" }],
+    });
+    expect(openDefect.openDefects).toBe(1);
+    expect(openDefect.ready).toBe(false);
   });
 });

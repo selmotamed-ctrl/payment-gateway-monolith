@@ -211,6 +211,7 @@ Every historical design file must map to a canonical part or be explicitly marke
 | `design/uat-redesign/prompt-planning-history/final-plan.md` | HISTORICAL (planning prompt history; not authority) | `parts/08-testing/06-story-uat-studio.md`, `TRACKER.md` |
 | `design/uat-redesign/uat_studio_update_prompt.md` | ACTIVE (2026-12-24): owner-approved WP-04P update prompt for UAT Studio v3.2 Markdown rendering and Chapter 1 readability (Phase 1 `act03-s01`, Phase 2 other six steps) | `parts/08-testing/06-story-uat-studio.md`, `TRACKER.md` |
 | `design/uat-redesign/uat_studio_context_report.md` | ACTIVE (2026-12-24): context report for UAT Studio v3.2 at commit `bb981927` (WP-04R baseline, known product findings and key files) | `parts/08-testing/06-story-uat-studio.md`, `TRACKER.md` |
+| `design/uat-redesign/uat_studio_continuation_prompt.md` | Reference prompt for WP-04P Phase 2 through WP-11, using the corrected `act03-s01` as the model page | `parts/08-testing/06-story-uat-studio.md`, `TRACKER.md` |
 ## Unmapped headings
 
 The generator/check script reports headings in `design/**` that are not represented here or in a part's `design_sources`. Add them before final verification.

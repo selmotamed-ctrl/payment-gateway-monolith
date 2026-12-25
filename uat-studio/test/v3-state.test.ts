@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createUatServer, type UatServerInstance } from "../server/index.ts";
+import { getStepContent } from "../catalog/content/index.ts";
+import { computeGateSummary } from "../catalog/gate.ts";
 
 interface Session {
   cookie: string;
@@ -253,5 +255,113 @@ describe("v3 state routes — runs, steps, confirmations, defects, checks and ex
 
     const bad = await call(instance, session, "GET", "/api/v3/signoff/export?format=pdf");
     expect(bad.status).toBe(400);
+  });
+
+  test("unauthored steps cannot count as verified in state, Home/Sign-Off gate, or exports", async () => {
+    const { instance, session } = await boot();
+    const state = await call(instance, session, "GET", "/api/v3/state");
+    const runId = state.json.activeRunId;
+
+    await call(instance, session, "PUT", `/api/v3/runs/${runId}/steps/act03-s02/status`, {
+      status: "passed",
+    });
+    const nextState = await call(instance, session, "GET", "/api/v3/state");
+    const gate = computeGateSummary(nextState.json);
+    expect(gate.authoredSteps).toBe(7);
+    expect(gate.passedSteps).toBe(1);
+    expect(gate.verifiedSteps).toBe(0);
+    expect(gate.ready).toBe(false);
+    expect(gate.steps.find((step) => step.stepId === "act03-s02")?.authored).toBe(false);
+
+    const jsonExport = await call(instance, session, "GET", "/api/v3/signoff/export?format=json");
+    expect(jsonExport.json.summary).toMatchObject({
+      steps: 86,
+      authoredSteps: 7,
+      passedSteps: 1,
+      verifiedSteps: 0,
+      goLiveReady: false,
+    });
+    const mdExport = await call(instance, session, "GET", "/api/v3/signoff/export?format=markdown");
+    expect(mdExport.text).toContain("Go-Live Gate: BLOCKED");
+    expect(mdExport.text).toContain("Authored steps: 7/86");
+    expect(mdExport.text).toContain("Steps verified: 0/86 (manual passed: 1)");
+  });
+
+  test("authored step checks, confirmations, newer failure override and blocked runner evidence stay honest", async () => {
+    const { instance, session } = await boot();
+    const sessionId = session.cookie.split("=")[1]!;
+    const state = await call(instance, session, "GET", "/api/v3/state");
+    const runId = state.json.activeRunId;
+    const content = getStepContent("act01-s01")!;
+    const requiredChecks = content.checks
+      .filter((check) => check.kind === "system")
+      .map((check) => check.verifierId ?? check.id);
+
+    await call(instance, session, "PUT", `/api/v3/runs/${runId}/steps/act01-s01/status`, {
+      status: "passed",
+    });
+    for (const confirmation of content.confirmations) {
+      await call(
+        instance,
+        session,
+        "PUT",
+        `/api/v3/runs/${runId}/steps/act01-s01/confirmations/${confirmation.id}`,
+        { checked: true },
+      );
+    }
+    instance.store.recordV3Check(sessionId, runId, {
+      stepId: "act01-s01",
+      checkId: requiredChecks[0]!,
+      status: "PASSED",
+      observed: { status: "PASSED" },
+      checkedAt: "2026-12-25T00:01:00.000Z",
+    });
+    instance.store.recordV3Check(sessionId, runId, {
+      stepId: "act01-s01",
+      checkId: requiredChecks[1]!,
+      status: "PASSED",
+      observed: { status: "PASSED" },
+      checkedAt: "2026-12-25T00:01:00.000Z",
+    });
+    const passedExport = await call(instance, session, "GET", "/api/v3/signoff/export?format=json");
+    expect(passedExport.json.summary.verifiedSteps).toBe(1);
+    expect(passedExport.json.summary.passedSystemChecks).toBe(requiredChecks.length);
+    expect(passedExport.json.summary.checkedConfirmations).toBe(content.confirmations.length);
+
+    // A newer FAILED run of the first check overrides the earlier PASSED.
+    instance.store.recordV3Check(sessionId, runId, {
+      stepId: "act01-s01",
+      checkId: requiredChecks[0]!,
+      status: "FAILED",
+      observed: { status: "FAILED" },
+      checkedAt: "2026-12-25T00:02:00.000Z",
+    });
+    const failedExport = await call(instance, session, "GET", "/api/v3/signoff/export?format=json");
+    expect(failedExport.json.summary.verifiedSteps).toBe(0);
+    expect(failedExport.json.summary.passedSystemChecks).toBe(requiredChecks.length - 1);
+    const failedMarkdown = await call(instance, session, "GET", "/api/v3/signoff/export?format=markdown");
+    expect(failedMarkdown.text).toContain("Go-Live Gate: BLOCKED");
+
+    // A blocked runner log remains visible in Sign-Off state and exports (never a false pass).
+    instance.store.recordV3Runner(sessionId, runId, {
+      runnerId: "vr-evolution-e2e",
+      ok: false,
+      summary: "Blocked: missing UAT_EVOLUTION_RUNNER_BIN or UAT_EVOLUTION_TEST_DATABASE_URL",
+      output: {
+        summary: "Blocked: missing UAT_EVOLUTION_RUNNER_BIN or UAT_EVOLUTION_TEST_DATABASE_URL",
+        stdout: "",
+        stderr: "",
+        details: { code: "EVOLUTION_RUNNER" },
+      },
+      durationMs: 3,
+      createdAt: "2026-12-25T00:03:00.000Z",
+    });
+    const runnerState = await call(instance, session, "GET", "/api/v3/state");
+    expect(runnerState.json.runnerLogs.some((log: any) => log.runnerId === "vr-evolution-e2e" && log.ok === false)).toBe(true);
+    const runnerJson = await call(instance, session, "GET", "/api/v3/signoff/export?format=json");
+    expect(runnerJson.json.runnerLogs.some((log: any) => log.runnerId === "vr-evolution-e2e" && log.ok === false)).toBe(true);
+    const runnerMd = await call(instance, session, "GET", "/api/v3/signoff/export?format=markdown");
+    expect(runnerMd.text).toContain("Runner vr-evolution-e2e: failed");
+    expect(runnerMd.text).toContain("missing UAT_EVOLUTION_RUNNER_BIN");
   });
 });

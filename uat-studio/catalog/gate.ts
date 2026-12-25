@@ -15,6 +15,7 @@ export interface GateStateInput {
 
 export interface GateStepState {
   stepId: string;
+  authored: boolean;
   passed: boolean;
   verified: boolean;
   missingChecks: string[];
@@ -23,6 +24,7 @@ export interface GateStepState {
 
 export interface GateSummary {
   totalSteps: number;
+  authoredSteps: number;
   passedSteps: number;
   verifiedSteps: number;
   totalSystemChecks: number;
@@ -62,6 +64,7 @@ export function computeGateSummary(input: GateStateInput): GateSummary {
   }
 
   const steps: GateStepState[] = [];
+  let authoredSteps = 0;
   let passedSteps = 0;
   let verifiedSteps = 0;
   let totalSystemChecks = 0;
@@ -71,6 +74,8 @@ export function computeGateSummary(input: GateStateInput): GateSummary {
 
   for (const step of STEPS) {
     const content = getStepContent(step.id);
+    const authored = content !== null;
+    if (authored) authoredSteps += 1;
     const status = statusByStep.get(step.id) ?? "not_started";
     const passed = status === "passed";
     if (passed) passedSteps += 1;
@@ -99,13 +104,15 @@ export function computeGateSummary(input: GateStateInput): GateSummary {
     totalConfirmations += requiredConfirmations.length;
     checkedConfirmations += requiredConfirmations.length - missingConfirmations.length;
 
-    const verified = passed && missingChecks.length === 0 && missingConfirmations.length === 0;
+    const verified =
+      authored && passed && missingChecks.length === 0 && missingConfirmations.length === 0;
     if (verified) verifiedSteps += 1;
-    steps.push({ stepId: step.id, passed, verified, missingChecks, missingConfirmations });
+    steps.push({ stepId: step.id, authored, passed, verified, missingChecks, missingConfirmations });
   }
 
   const openDefects = input.defects.filter((defect) => defect.status === "OPEN").length;
   const ready =
+    authoredSteps === STEPS.length &&
     verifiedSteps === STEPS.length &&
     passedSystemChecks === totalSystemChecks &&
     checkedConfirmations === totalConfirmations &&
@@ -113,6 +120,7 @@ export function computeGateSummary(input: GateStateInput): GateSummary {
 
   return {
     totalSteps: STEPS.length,
+    authoredSteps,
     passedSteps,
     verifiedSteps,
     totalSystemChecks,

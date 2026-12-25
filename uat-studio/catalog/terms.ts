@@ -193,7 +193,7 @@ export const TERMS: GlossaryTerm[] = [
     id: "role",
     term: "Role",
     category: "Governance & security",
-    introducedIn: "act01-s03",
+    introducedIn: "act01-s02",
     short: "A named bundle of staff authorities, such as OPERATOR or COMPLIANCE.",
     full: "A role decides what a staff user can see and do. The gateway ships seven staff roles and three merchant roles, and also supports custom roles with a chosen set of authorities.",
   },
