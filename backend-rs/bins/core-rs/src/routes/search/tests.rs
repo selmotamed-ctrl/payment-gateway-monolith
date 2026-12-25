@@ -452,7 +452,7 @@ async fn short_terms_return_the_same_newest_attempts_as_the_unbounded_or() {
               OR a.provider_reference ILIKE '%' || $1 || '%' \
               OR a.network_reference ILIKE '%' || $1 || '%' \
               OR a.gateway_reference ILIKE '%' || $1 || '%' \
-              OR a.idempotency_key ILIKE '%' || $1 || '%' \
+              OR a.idempotency_key = $1 \
               OR a.merchant_id IN (SELECT m2.id FROM merchants m2 \
                     WHERE m2.trade_name ILIKE '%' || $1 || '%' \
                        OR m2.legal_name ILIKE '%' || $1 || '%')) \
@@ -472,5 +472,63 @@ async fn short_terms_return_the_same_newest_attempts_as_the_unbounded_or() {
     assert!(
         actual.len() <= usize::try_from(take).expect("take"),
         "limit respected"
+    );
+}
+
+#[tokio::test]
+async fn full_idempotency_key_matches_but_partial_does_not() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let Some((attempt_id, full_key)): Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT a.id, a.idempotency_key FROM payment_attempts a \
+          WHERE length(a.idempotency_key) >= 10 \
+            AND a.idempotency_key NOT ILIKE '%' || a.reference || '%' \
+          ORDER BY a.created_at DESC, a.id DESC LIMIT 1",
+    )
+    .fetch_optional(&state.pools.main)
+    .await
+    .expect("load idempotency key") else {
+        eprintln!("SKIP: the search database has no suitable idempotency_key");
+        return;
+    };
+
+    let authorities = vec!["attempt:read".to_owned(), "merchant:read".to_owned()];
+    let actor = super::Actor {
+        role: "COMPLIANCE",
+        authorities: &authorities,
+    };
+
+    let parsed_full = pg_search::parse_query_with_limit(&full_key, 10).expect("full key");
+    let found = super::providers::run(
+        &state.pools.main,
+        SearchType::PaymentAttempt,
+        &parsed_full,
+        actor,
+        10,
+    )
+    .await
+    .expect("full search");
+    assert!(
+        found.iter().any(|row| row.hit.id == attempt_id.to_string()),
+        "exact idempotency_key {full_key:?} must find attempt {attempt_id}"
+    );
+
+    let partial = &full_key[..full_key.len() / 2];
+    let parsed_partial = pg_search::parse_query_with_limit(partial, 10).expect("partial key");
+    let not_found = super::providers::run(
+        &state.pools.main,
+        SearchType::PaymentAttempt,
+        &parsed_partial,
+        actor,
+        10,
+    )
+    .await
+    .expect("partial search");
+    assert!(
+        !not_found
+            .iter()
+            .any(|row| row.hit.id == attempt_id.to_string()),
+        "partial idempotency_key {partial:?} must not match attempt {attempt_id}"
     );
 }

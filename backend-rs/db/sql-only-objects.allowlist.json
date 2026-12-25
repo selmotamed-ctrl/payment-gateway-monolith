@@ -695,7 +695,7 @@
     {
       "kind": "INDEX",
       "name": "payment_attempts_trgm_search_idx",
-      "fingerprint": "afa276f30fff016397a4274b8e37bcba"
+      "fingerprint": "059f7674fe3e04702474ef974cd45b50"
     },
     {
       "kind": "INDEX",

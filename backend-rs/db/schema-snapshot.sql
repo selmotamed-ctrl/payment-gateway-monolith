@@ -13747,6 +13747,12 @@ CREATE INDEX payment_attempts_gateway_ref_idx ON public.payment_attempts USING b
 CREATE INDEX payment_attempts_gateway_version_id_idx ON public.payment_attempts USING btree (gateway_version_id);
 
 --
+-- Name: payment_attempts_idempotency_key_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX payment_attempts_idempotency_key_idx ON public.payment_attempts USING btree (idempotency_key);
+
+--
 -- Name: payment_attempts_ledger_entry_id_key; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -13840,7 +13846,7 @@ CREATE INDEX payment_attempts_succeeded_settled_at_idx ON public.payment_attempt
 -- Name: payment_attempts_trgm_search_idx; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX payment_attempts_trgm_search_idx ON public.payment_attempts USING gin (reference public.gin_trgm_ops, provider_reference public.gin_trgm_ops, gateway_reference public.gin_trgm_ops, network_reference public.gin_trgm_ops, idempotency_key public.gin_trgm_ops) WITH (fastupdate='on', gin_pending_list_limit='16384');
+CREATE INDEX payment_attempts_trgm_search_idx ON public.payment_attempts USING gin (reference public.gin_trgm_ops, provider_reference public.gin_trgm_ops, gateway_reference public.gin_trgm_ops, network_reference public.gin_trgm_ops) WITH (fastupdate='on', gin_pending_list_limit='16384');
 
 --
 -- Name: payment_attempts_wallet_id_idx; Type: INDEX; Schema: public; Owner: -

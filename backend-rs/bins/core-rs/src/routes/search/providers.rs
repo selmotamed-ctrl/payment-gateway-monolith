@@ -600,11 +600,12 @@ async fn payment_attempts_recent(
     decode_attempt_candidates(&rows)
 }
 
-/// Appends the shared attempt match predicate: the five reference/key columns on `attempt_prefix`.
+/// Appends the shared attempt match predicate: four reference columns (substring `ILIKE`) plus an
+/// exact, case-sensitive `idempotency_key` match on `attempt_prefix`.
 ///
 /// The final `OR` arm matches the owning merchant's names; `merchant_column` must belong to the
 /// same relation as `attempt_prefix` so the bounded window and the unbounded fallback agree
-/// (RADV-01). At least one `or_like` always emits a predicate, so the merchant arm always needs
+/// (RADV-01). At least one `or_like` always emits a predicate, so the following arms always need
 /// the leading `OR`.
 fn push_attempt_match(
     builder: &mut QueryBuilder<Postgres>,
@@ -619,7 +620,6 @@ fn push_attempt_match(
         "provider_reference",
         "network_reference",
         "gateway_reference",
-        "idempotency_key",
     ] {
         or_like(
             builder,
@@ -628,6 +628,9 @@ fn push_attempt_match(
             &parsed.term,
         );
     }
+    builder
+        .push(format!(" OR {attempt_prefix}idempotency_key = "))
+        .push_bind(&parsed.term);
     builder.push(" OR ");
     builder
         .push(merchant_column)
@@ -796,10 +799,12 @@ async fn payment_attempts_gin_branch(
         "a.provider_reference",
         "a.network_reference",
         "a.gateway_reference",
-        "a.idempotency_key",
     ] {
         or_like(&mut builder, &mut first, column, &parsed.term);
     }
+    builder
+        .push(" OR a.idempotency_key = ")
+        .push_bind(&parsed.term);
     builder.push(
         ")) \
          SELECT a.id, a.reference, a.provider_reference, a.network_reference, \
