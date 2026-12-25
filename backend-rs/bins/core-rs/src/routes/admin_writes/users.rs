@@ -1431,7 +1431,8 @@ async fn login(
         staff_user
             .as_ref()
             .and_then(|user| user.password_hash.as_deref()),
-    );
+    )
+    .await;
     let Some(user) = staff_user.filter(|_| password_ok) else {
         record_login_failure(state.auth.auth_state(), &identifier, ip.as_deref()).await?;
         return Err(ApiError::new(
@@ -1828,7 +1829,7 @@ async fn change_password(
         .ok_or_else(|| {
             ApiError::new(401, "AUTH_REQUIRED", "Authenticated user no longer exists")
         })?;
-    if !verify_password_or_dummy(&current_password, user.password_hash.as_deref()) {
+    if !verify_password_or_dummy(&current_password, user.password_hash.as_deref()).await {
         return Err(ApiError::new(
             401,
             "INVALID_CREDENTIALS",
@@ -1836,7 +1837,7 @@ async fn change_password(
         ));
     }
     let now = Utc::now();
-    let new_hash = hash_password(&new_password)?;
+    let new_hash = hash_password(&new_password).await?;
     let mut conn = state
         .pools
         .main
@@ -1981,7 +1982,7 @@ async fn accept_invitation(
             ));
         }
     }
-    let password_hash = hash_password(&body.password)?;
+    let password_hash = hash_password(&body.password).await?;
     let mut tx = state
         .pools
         .main

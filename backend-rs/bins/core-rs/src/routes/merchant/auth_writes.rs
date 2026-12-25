@@ -1674,6 +1674,30 @@ pub(crate) async fn record_mfa_failure(
 /* ---------------------------------------------------------------- password */
 
 static DUMMY_PASSWORD_HASH: OnceLock<String> = OnceLock::new();
+static BCRYPT_SEMAPHORE: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+
+fn bcrypt_semaphore() -> &'static tokio::sync::Semaphore {
+    BCRYPT_SEMAPHORE.get_or_init(|| {
+        let permits = std::thread::available_parallelism()
+            .map(|n| (n.get() / 2).clamp(2, 8))
+            .unwrap_or(4);
+        tokio::sync::Semaphore::new(permits)
+    })
+}
+
+pub(crate) async fn run_bcrypt_blocking<T, F>(work: F) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let _permit = bcrypt_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| ApiError::server_error())?;
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| ApiError::server_error())
+}
 
 fn dummy_password_hash() -> &'static str {
     DUMMY_PASSWORD_HASH.get_or_init(|| {
@@ -1686,23 +1710,34 @@ fn hex_lower(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// `hashPassword`: bcrypt cost 12.
-pub(crate) fn hash_password(plaintext: &str) -> Result<String, ApiError> {
-    bcrypt::hash(plaintext, PASSWORD_COST).map_err(|_| ApiError::server_error())
+/// `hashPassword`: bcrypt cost 12, offloaded onto the blocking pool behind a semaphore.
+pub(crate) async fn hash_password(plaintext: &str) -> Result<String, ApiError> {
+    let owned = plaintext.to_owned();
+    run_bcrypt_blocking(move || bcrypt::hash(owned, PASSWORD_COST))
+        .await?
+        .map_err(|_| ApiError::server_error())
 }
 
-/// `verifyPassword`.
-pub(crate) fn verify_password(plaintext: &str, password_hash: &str) -> bool {
-    bcrypt::verify(plaintext, password_hash).unwrap_or(false)
+/// `verifyPassword`, offloaded onto the blocking pool behind a semaphore.
+pub(crate) async fn verify_password(plaintext: &str, password_hash: &str) -> bool {
+    let owned_plain = plaintext.to_owned();
+    let owned_hash = password_hash.to_owned();
+    run_bcrypt_blocking(move || bcrypt::verify(owned_plain, &owned_hash).unwrap_or(false))
+        .await
+        .unwrap_or(false)
 }
 
 /// `verifyPasswordOrDummy`: an unknown user or one without a password still costs one bcrypt
 /// comparison, so the response time does not reveal whether the account exists.
-pub(crate) fn verify_password_or_dummy(plaintext: &str, password_hash: Option<&str>) -> bool {
+pub(crate) async fn verify_password_or_dummy(plaintext: &str, password_hash: Option<&str>) -> bool {
     match password_hash.filter(|value| !value.is_empty()) {
-        Some(password_hash) => verify_password(plaintext, password_hash),
+        Some(password_hash) => verify_password(plaintext, password_hash).await,
         None => {
-            let _ = bcrypt::verify(plaintext, dummy_password_hash());
+            let owned_plain = plaintext.to_owned();
+            let _ = run_bcrypt_blocking(move || {
+                let _ = bcrypt::verify(owned_plain, dummy_password_hash());
+            })
+            .await;
             false
         }
     }
@@ -2696,7 +2731,7 @@ pub(crate) async fn reset_password_with_code(
     )
     .await?;
     ensure_communication_templates(&mut connection, now).await?;
-    let password_hash = hash_password(new_password)?;
+    let password_hash = hash_password(new_password).await?;
     sqlx::query(
         "UPDATE users SET password_hash = $2, sessions_invalid_before = $3, updated_at = $4
           WHERE id = $1",
@@ -3329,7 +3364,7 @@ async fn register(
             "The email address is already linked to an account",
         ));
     }
-    let password_hash = hash_password(&body.password)?;
+    let password_hash = hash_password(&body.password).await?;
     let now = Utc::now();
     let currency = base_currency();
     let mut tx = state
@@ -3634,7 +3669,7 @@ async fn accept_invitation(state: &AppState, body: Option<Value>) -> Result<Valu
     let merchant_id: Option<Uuid> = row
         .try_get("merchant_id")
         .map_err(crate::routes::common::database_error)?;
-    let password_hash = hash_password(&body.password)?;
+    let password_hash = hash_password(&body.password).await?;
     let mut tx = state
         .pools
         .main
@@ -3721,7 +3756,8 @@ async fn login(
     let valid = verify_password_or_dummy(
         &body.password,
         user.as_ref().and_then(|user| user.password_hash.as_deref()),
-    );
+    )
+    .await;
     let Some(user) = user.filter(|_| valid) else {
         record_login_failure(state.auth.auth_state(), &identifier, ip.as_deref()).await?;
         return Err(ApiError::new(
@@ -5600,18 +5636,17 @@ mod tests {
         );
     }
 
-    #[test]
-    fn passwords_use_bcrypt_cost_twelve() {
-        let hash = hash_password("correct horse battery").expect("hash");
+    #[tokio::test]
+    async fn passwords_use_bcrypt_cost_twelve() {
+        let hash = hash_password("correct horse battery").await.expect("hash");
         assert!(hash.starts_with("$2"), "bcrypt hash: {hash}");
-        assert!(verify_password("correct horse battery", &hash));
-        assert!(!verify_password("wrong password", &hash));
-        assert!(!verify_password_or_dummy("whatever", None));
-        assert!(!verify_password_or_dummy("whatever", Some("")));
-        assert!(verify_password_or_dummy(
-            "correct horse battery",
-            Some(&hash)
-        ));
+        assert!(verify_password("correct horse battery", &hash).await);
+        assert!(!verify_password("wrong password", &hash).await);
+        assert!(!verify_password_or_dummy("whatever", None).await);
+        assert!(!verify_password_or_dummy("whatever", Some("")).await);
+        assert!(
+            verify_password_or_dummy("correct horse battery", Some(&hash)).await
+        );
     }
 
     #[test]

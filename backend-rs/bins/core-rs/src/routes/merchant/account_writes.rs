@@ -2846,10 +2846,13 @@ fn check_authority_grant(
 }
 
 /// `hashPassword`: bcrypt cost 12; bcrypt truncates at 72 bytes exactly as bcryptjs does.
-fn hash_password(password: &str) -> Result<String, ApiError> {
+/// Runs on the blocking pool behind the shared bcrypt semaphore.
+async fn hash_password(password: &str) -> Result<String, ApiError> {
     let bytes = password.as_bytes();
-    let truncated = &bytes[..bytes.len().min(72)];
-    bcrypt::hash(truncated, 12).map_err(|_| ApiError::server_error())
+    let truncated = bytes[..bytes.len().min(72)].to_vec();
+    crate::routes::merchant::auth_writes::run_bcrypt_blocking(move || bcrypt::hash(truncated, 12))
+        .await?
+        .map_err(|_| ApiError::server_error())
 }
 
 /// `POST /internal/merchant/users` (`merchant.ts:3538`).
@@ -2906,7 +2909,7 @@ pub fn create_user<'a>(
             Ok(None) => {}
             Err(error) => return error_response(request, database_error(error)),
         }
-        let password_hash = match hash_password(&body.password) {
+        let password_hash = match hash_password(&body.password).await {
             Ok(hash) => hash,
             Err(error) => return error_response(request, error),
         };
