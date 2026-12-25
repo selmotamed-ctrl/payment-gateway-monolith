@@ -122,6 +122,7 @@ impl<'a> MerchantScreeningService<'a> {
                 date_of_birth: spec.date_of_birth.clone(),
                 nationality: spec.nationality.clone(),
                 identifier: spec.identifier.clone(),
+                additional_identifiers: Vec::new(),
                 aliases: spec.aliases.clone(),
             });
             let raw_result = match self.screening.screen_local(&subject) {

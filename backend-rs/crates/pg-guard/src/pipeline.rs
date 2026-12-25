@@ -1995,11 +1995,12 @@ fn screen_hot_path(
             customer.name.clone(),
         ],
         identifier: identifiers.first().cloned(),
-        aliases: identifiers
+        additional_identifiers: identifiers
             .iter()
             .skip(1)
             .map(|value| Some(value.clone()))
             .collect(),
+        aliases: Vec::new(),
         ..ScreeningSubjectInput::default()
     });
     match screening.screen_local(&subject) {

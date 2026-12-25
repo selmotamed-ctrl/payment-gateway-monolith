@@ -139,6 +139,7 @@ pub struct ScreeningSubject {
     pub date_of_birth: Option<String>,
     pub nationality: Option<String>,
     pub identifier: Option<String>,
+    pub additional_identifiers: Vec<String>,
     pub aliases: Vec<String>,
 }
 
@@ -561,6 +562,22 @@ pub fn compute_screening_input_hash(subject: &ScreeningSubject) -> String {
             .map(|value| Value::String(normalize_identifier(value)))
             .unwrap_or(Value::Null),
     );
+    if !subject.additional_identifiers.is_empty() {
+        let mut extra: Vec<String> = subject
+            .additional_identifiers
+            .iter()
+            .map(|value| normalize_identifier(value))
+            .filter(|value| !value.is_empty())
+            .collect();
+        extra.sort();
+        extra.dedup();
+        if !extra.is_empty() {
+            canonical.insert(
+                "additionalIdentifiers".to_owned(),
+                Value::Array(extra.into_iter().map(Value::String).collect()),
+            );
+        }
+    }
     let text = serde_json::to_string(&canonical).unwrap_or_default();
     sha256_hex(text.as_bytes())
 }
@@ -593,10 +610,11 @@ pub struct ScreeningSubjectInput {
     pub date_of_birth: Option<String>,
     pub nationality: Option<String>,
     pub identifier: Option<String>,
+    pub additional_identifiers: Vec<Option<String>>,
     pub aliases: Vec<Option<String>>,
 }
 
-/// `buildScreeningSubject`: fold the names once, drop duplicate aliases, trim the identifier.
+/// `buildScreeningSubject`: fold the names once, drop duplicate aliases, trim the identifiers.
 #[must_use]
 pub fn build_screening_subject(input: &ScreeningSubjectInput) -> ScreeningSubject {
     let names = compact_names(&input.names);
@@ -613,6 +631,26 @@ pub fn build_screening_subject(input: &ScreeningSubjectInput) -> ScreeningSubjec
         .as_ref()
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty());
+    let mut seen_identifiers = BTreeSet::new();
+    if let Some(primary) = identifier.as_deref() {
+        let key = normalize_identifier(primary);
+        if !key.is_empty() {
+            seen_identifiers.insert(key);
+        }
+    }
+    let mut additional_identifiers = Vec::new();
+    for raw in &input.additional_identifiers {
+        let Some(value) = raw else { continue };
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = normalize_identifier(trimmed);
+        if key.is_empty() || !seen_identifiers.insert(key) {
+            continue;
+        }
+        additional_identifiers.push(trimmed.to_owned());
+    }
     ScreeningSubject {
         subject_type: input.subject_type.unwrap_or(ScreeningSubjectType::Merchant),
         subject_id: input.subject_id.clone(),
@@ -620,6 +658,7 @@ pub fn build_screening_subject(input: &ScreeningSubjectInput) -> ScreeningSubjec
         date_of_birth: input.date_of_birth.clone(),
         nationality: input.nationality.clone(),
         identifier,
+        additional_identifiers,
         aliases,
     }
 }
@@ -850,7 +889,13 @@ impl InternalWatchlistProvider {
             .chain(subject.aliases.iter())
             .map(|name| NormalizedName::new(name))
             .collect();
-        let subject_identifier = subject.identifier.as_deref().map(normalize_identifier);
+        let subject_identifiers: Vec<String> = subject
+            .identifier
+            .iter()
+            .chain(subject.additional_identifiers.iter())
+            .map(|value| normalize_identifier(value))
+            .filter(|value| !value.is_empty())
+            .collect();
 
         if let Some(compiled) = &self.compiled {
             for entry in &compiled.entries {
@@ -865,16 +910,15 @@ impl InternalWatchlistProvider {
                         }
                     }
                 }
-                if let Some(identifier) = &subject_identifier {
-                    let hit = entry
+                if let Some(hit_identifier) = subject_identifiers.iter().find(|identifier| {
+                    entry
                         .normalized_identifiers
                         .iter()
-                        .any(|entry_identifier| entry_identifier == identifier);
-                    if hit {
-                        best = 100;
-                        if best_name.is_empty() {
-                            best_name.clone_from(identifier);
-                        }
+                        .any(|entry_identifier| entry_identifier == *identifier)
+                }) {
+                    best = 100;
+                    if best_name.is_empty() {
+                        best_name.clone_from(hit_identifier);
                     }
                 }
                 if best >= self.potential_threshold {
@@ -902,15 +946,15 @@ impl InternalWatchlistProvider {
                         }
                     }
                 }
-                if let Some(identifier) = &subject_identifier {
-                    let hit = entry.identifiers.iter().any(|entry_identifier| {
-                        normalize_identifier(entry_identifier) == *identifier
-                    });
-                    if hit {
-                        best = 100;
-                        if best_name.is_empty() {
-                            best_name.clone_from(identifier);
-                        }
+                if let Some(hit_identifier) = subject_identifiers.iter().find(|identifier| {
+                    entry
+                        .identifiers
+                        .iter()
+                        .any(|entry_identifier| normalize_identifier(entry_identifier) == **identifier)
+                }) {
+                    best = 100;
+                    if best_name.is_empty() {
+                        best_name.clone_from(hit_identifier);
                     }
                 }
                 if best >= self.potential_threshold {
@@ -1316,6 +1360,7 @@ mod tests {
             date_of_birth: None,
             nationality: None,
             identifier: Some("123-45".to_owned()),
+            additional_identifiers: Vec::new(),
             aliases: Vec::new(),
         };
         let mut reformatted = base.clone();
@@ -1615,6 +1660,7 @@ mod tests {
             subject_id: "m-1".to_owned(),
             names: vec!["احمد محمد".to_owned()],
             identifier: Some("٠٩١١٢٣٤٥٦٧".to_owned()),
+            additional_identifiers: Vec::new(),
             date_of_birth: None,
             nationality: None,
             aliases: Vec::new(),
@@ -1623,6 +1669,67 @@ mod tests {
         assert_eq!(
             compiled_provider.lookup(&subject),
             plain_provider.lookup(&subject)
+        );
+    }
+
+    #[test]
+    fn additional_identifiers_match_watchlist_identifiers_not_names() {
+        let published = PublishedWatchlist {
+            version: "v43".to_owned(),
+            entries: vec![WatchlistEntry {
+                entry_ref: "WL-TAX".to_owned(),
+                list_type: ScreeningListType::InternalWatchlist,
+                list_name: "Sanctions".to_owned(),
+                names: vec!["Sanctioned Co".to_owned()],
+                identifiers: vec!["TAX-998877".to_owned()],
+                attributes: None,
+            }],
+        };
+        let mut plain_provider = InternalWatchlistProvider::default();
+        plain_provider.set_entries(published.entries.clone());
+        plain_provider.set_list_versions(BTreeMap::from([(
+            ScreeningListType::InternalWatchlist.as_str().to_owned(),
+            published.version.clone(),
+        )]));
+        let mut compiled_provider = InternalWatchlistProvider::default();
+        compiled_provider.set_compiled_watchlist(Arc::new(CompiledWatchlist::compile(published)));
+
+        // Secondary identifier hits entry.identifiers with score 100 on both paths.
+        let tax_subject = build_screening_subject(&ScreeningSubjectInput {
+            subject_type: Some(ScreeningSubjectType::Merchant),
+            subject_id: "m-2".to_owned(),
+            names: vec![Some("Benign Trading".to_owned())],
+            identifier: Some("REG-0001".to_owned()),
+            additional_identifiers: vec![
+                Some("tax 998877".to_owned()),
+                Some("091-555-1234".to_owned()),
+            ],
+            ..ScreeningSubjectInput::default()
+        });
+        assert!(tax_subject.aliases.is_empty());
+        assert_eq!(tax_subject.additional_identifiers.len(), 2);
+        let plain_res = plain_provider.lookup(&tax_subject);
+        let compiled_res = compiled_provider.lookup(&tax_subject);
+        assert_eq!(plain_res, compiled_res);
+        assert_eq!(compiled_res.result, ScreeningResultCode::ConfirmedMatch);
+        assert_eq!(compiled_res.highest_score, Some(100));
+
+        // An additional identifier equal to a watchlist NAME must NOT be matched as a name.
+        let name_collision = build_screening_subject(&ScreeningSubjectInput {
+            subject_type: Some(ScreeningSubjectType::Merchant),
+            subject_id: "m-3".to_owned(),
+            names: vec![Some("Benign Trading".to_owned())],
+            identifier: Some("REG-0002".to_owned()),
+            additional_identifiers: vec![Some("Sanctioned Co".to_owned())],
+            ..ScreeningSubjectInput::default()
+        });
+        assert_eq!(
+            compiled_provider.lookup(&name_collision).result,
+            ScreeningResultCode::Clear
+        );
+        assert_eq!(
+            plain_provider.lookup(&name_collision).result,
+            ScreeningResultCode::Clear
         );
     }
 }
