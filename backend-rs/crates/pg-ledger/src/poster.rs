@@ -489,21 +489,26 @@ async fn bump_shards(
     if folds.is_empty() {
         return Ok(HashMap::new());
     }
-    // Acquire the shard row locks explicitly in one global `(gl_account_id, shard_id)` order.
-    // A single `UPDATE ... FROM unnest(...)` does not guarantee row-lock acquisition follows the
-    // array order (the planner may hash-join), which lets simultaneous postings lock two shared
-    // shard rows in opposite orders and deadlock. Defensive sorting also keeps callers safe.
+    // Acquire the shard row locks in one round-trip, strictly ordered by `(gl_account_id, shard_id)`.
+    // PostgreSQL places `LockRows` above `Sort`, so row locks are acquired in the global sort order
+    // (avoiding deadlocks across concurrent postings that share shards) without N sequential
+    // round-trips. A bare `UPDATE ... FROM unnest(...)` does not guarantee that lock order.
     let mut ordered: Vec<&ShardFold> = folds.iter().collect();
     ordered.sort_by_key(|fold| (fold.gl_account_id, fold.shard_id));
-    for fold in ordered {
-        sqlx::query(
-            "SELECT 1 FROM gl_account_shards               WHERE gl_account_id = $1::uuid AND shard_id = $2::smallint               FOR UPDATE",
-        )
-        .bind(fold.gl_account_id)
-        .bind(fold.shard_id as i16)
-        .fetch_optional(&mut *conn)
-        .await?;
-    }
+    let lock_accounts: Vec<Uuid> = ordered.iter().map(|fold| fold.gl_account_id).collect();
+    let lock_shards: Vec<i16> = ordered.iter().map(|fold| fold.shard_id as i16).collect();
+    sqlx::query(
+        "SELECT s.gl_account_id \
+           FROM gl_account_shards s \
+           JOIN unnest($1::uuid[], $2::smallint[]) AS k(gl_account_id, shard_id) \
+             ON s.gl_account_id = k.gl_account_id AND s.shard_id = k.shard_id \
+          ORDER BY s.gl_account_id, s.shard_id \
+          FOR UPDATE OF s",
+    )
+    .bind(lock_accounts.as_slice())
+    .bind(lock_shards.as_slice())
+    .fetch_all(&mut *conn)
+    .await?;
     // Try the fast UPDATE path first; only fall back to `SHARD_UPSERT` for any shards that do
     // not yet exist in `gl_account_shards` (the explicit lock above is a no-op for missing rows;
     // the sorted upsert handles concurrent creation).
