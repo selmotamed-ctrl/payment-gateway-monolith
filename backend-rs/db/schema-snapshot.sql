@@ -1608,6 +1608,9 @@ CREATE FUNCTION public.enforce_execution_plane_env_fence() RETURNS trigger
 DECLARE
   v_plane VARCHAR(16);
 BEGIN
+  IF TG_OP = 'UPDATE' AND NEW."env" IS NOT DISTINCT FROM OLD."env" THEN
+    RETURN NEW;
+  END IF;
   SELECT "plane" INTO v_plane FROM "system_execution_plane" WHERE "id" = 1;
   IF v_plane IS NULL THEN
     RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: system_execution_plane row is missing'
