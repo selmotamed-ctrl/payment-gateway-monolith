@@ -3,7 +3,14 @@ import { V3_VERIFIER_SPECS } from "../../catalog/verifiers-v3.ts";
 import type { VerificationResult } from "./types.ts";
 import { makeResult, staticEvidence, type VerifierContext } from "./support.ts";
 import {
+  verifyV3Communication,
+  verifyV3ShopReader,
+  verifyV3EdfaliChain,
+  verifyV3SandboxRoutes,
+  connectorCheck,
+  verifyV3ConnectorSale,
   verifyV3AdminDashboard,
+  verifyV3CurrencySync,
   verifyV3AdminSession,
   verifyV3DevMerchantScope,
   verifyV3FourWayMatch,
@@ -28,6 +35,16 @@ export const V3_PARAMS_BY_CHECK: Record<string, { allowed: string[]; required: s
   );
 
 const V3_HANDLERS: Record<string, V3VerifierHandler> = {
+  "v3-currency-sync": verifyV3CurrencySync,
+  "v3-communication": verifyV3Communication,
+  "v3-shop-reader": verifyV3ShopReader,
+  "v3-edfali-chain": verifyV3EdfaliChain,
+  "v3-sandbox-routes": verifyV3SandboxRoutes,
+  "v3-connector-draft": connectorCheck("draft"),
+  "v3-connector-import": connectorCheck("import"),
+  "v3-connector-credential": connectorCheck("credential"),
+  "v3-connector-release": connectorCheck("release"),
+  "v3-connector-sale": verifyV3ConnectorSale,
   "v3-stack-health": verifyV3StackHealth,
   "v3-admin-session": verifyV3AdminSession,
   "v3-dev-merchant-scope": verifyV3DevMerchantScope,

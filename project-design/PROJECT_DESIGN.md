@@ -15830,7 +15830,7 @@ The harness is verified by `pgctl` unit tests with a scripted transport. These c
 
 <a id="testinguat-studio"></a>
 
-> **Part ID:** `testing.uat-studio` · **Status:** `implemented` · **Last verified:** 2026-12-25 · **Verified against:** `uat-studio-v3-2-wp-04p-phase2`
+> **Part ID:** `testing.uat-studio` · **Status:** `implemented` · **Last verified:** 2026-12-25 · **Verified against:** `uat-studio-v3-2-wp-05-act03-s02`
 
 # Standalone Part Wall UAT Studio
 
@@ -16065,7 +16065,15 @@ The CI `uat-studio` job installs the frozen lockfile and runs `bun test` and `bu
 - **Deploy (owner-authorized redeploy, 2026-12-25):** `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose` exited 0 in 150 s as release `v0.1.0-2e5bbca1` (16/16 stages; state/Google Drive round-trip drill 8 checks PASSED; pre-deploy server backup `21fa20fd-1466-4834-8a11-631fa63a66cb` + scratch restore drill `c97400d7-7730-454a-adc8-0eea83f569a5` PASSED; 2-minute watch clean). Deployed Chromium smoke against `http://127.0.0.1:8448` across all 7 authored pages at 1440 and 390 px: 14/14 pass, 0 console/page/HTTP errors; log `/tmp/opencode/wp04p2-deployed-verify.log`; screenshots `/tmp/opencode/wp04p2-deployed-<step>-desktop.png`.
 - **Unverified / stop state:** full by-hand mutation workflows for the migrated payment/four-way/timeout pages were not re-run because Sandbox mirror transactions total 0 after WP-04R reset (WP-04R evidence covers them; this pass verified rendering, source labels, read-only checks and negative cases); no independent fresh-reader review of the six migrated pages was performed yet. **STOP for owner review/approval of the six rendered pages before WP-05** (`/chapters/2/act03-s02` is the first WP-05 review page).
 
+### 8.7 WP-05 first page — Admin Fake Rails (2026-12-25)
+
+The Chapter 2 entry at `/chapters/2/act03-s02` follows the Chapter 1 Edfali receipt through Admin **Fake Rails Accounts & Clearing**. Six stages cover Transactions, the receipt check, Accounts, Clearing, Webhooks and Chaos. The tester inspects the bank without changing its state. An optional typed `dataLabGuidance` field replaces generic instructions when the only shortcut is global cleanup. The warning precedes the action link and explains that the Sandbox bank removes merchant copies and restores shared presets.
+
+The two system checks are `v3-four-way-match` and `case-a-healthy-scenario`. Four tester confirmations cover facts visible in the product. Both `v3-four-way-match` and `v3-payment-settled-balanced` require exact bank reference equality, Edfali and LYD. The local run verified one new simulated 25.000 LYD payment, a missing reference case, the healthy scenario, all five Admin tabs and four dialogs. The test left the payment available for subsequent steps. The deployed environment still serves WP-04P Phase 2. See `uat-studio/BUILD_TRACKER.md` for the local evidence and review checkpoint.
+
 ## 7. Change history
+
+- 2026-12-25: Added the first WP-05 Markdown page, tightened bank receipt verification, and extended the content, state, verifier and Chromium checks. Owner review precedes `act03-s03`.
 
 - 2026-11-29: initial Story UAT Studio (Acts 1–16 baseline).
 - 2026-12-02: Act 17 / Evolution v2 added; counts corrected to 17 acts / 70 steps / 485 checks / 138 routes / 27 actions / 9 Evolution features; LOCAL/STAGING/RELEASE profiles.

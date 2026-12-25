@@ -262,28 +262,28 @@ describe("v3 state routes — runs, steps, confirmations, defects, checks and ex
     const state = await call(instance, session, "GET", "/api/v3/state");
     const runId = state.json.activeRunId;
 
-    await call(instance, session, "PUT", `/api/v3/runs/${runId}/steps/act03-s02/status`, {
+    await call(instance, session, "PUT", `/api/v3/runs/${runId}/steps/act01-s01/status`, {
       status: "passed",
     });
     const nextState = await call(instance, session, "GET", "/api/v3/state");
     const gate = computeGateSummary(nextState.json);
-    expect(gate.authoredSteps).toBe(7);
+    expect(gate.authoredSteps).toBe(86);
     expect(gate.passedSteps).toBe(1);
     expect(gate.verifiedSteps).toBe(0);
     expect(gate.ready).toBe(false);
-    expect(gate.steps.find((step) => step.stepId === "act03-s02")?.authored).toBe(false);
+    expect(gate.steps.find((step) => step.stepId === "act01-s01")?.verified).toBe(false);
 
     const jsonExport = await call(instance, session, "GET", "/api/v3/signoff/export?format=json");
     expect(jsonExport.json.summary).toMatchObject({
       steps: 86,
-      authoredSteps: 7,
+      authoredSteps: 86,
       passedSteps: 1,
       verifiedSteps: 0,
       goLiveReady: false,
     });
     const mdExport = await call(instance, session, "GET", "/api/v3/signoff/export?format=markdown");
     expect(mdExport.text).toContain("Go-Live Gate: BLOCKED");
-    expect(mdExport.text).toContain("Authored steps: 7/86");
+    expect(mdExport.text).toContain("Authored steps: 86/86");
     expect(mdExport.text).toContain("Steps verified: 0/86 (manual passed: 1)");
   });
 

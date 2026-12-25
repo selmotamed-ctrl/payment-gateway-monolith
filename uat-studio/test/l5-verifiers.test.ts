@@ -1,3 +1,4 @@
+import { EMULATED_PROVIDERS } from "../catalog/providers.ts";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import fs from "node:fs";
@@ -53,6 +54,7 @@ const CANONICAL_MERCHANT_NAME = "زينب الغرياني للمواد الغذ
 const CANONICAL_SUBJECT_REF = "PA-MXVMDH1X-9D1A69552A";
 
 interface StubConfig {
+  duplicateProvider?: boolean;
   scenarioMode: "timeout" | "healthy";
   overviewPlane: string;
   amlSearchSupported: boolean;
@@ -154,10 +156,10 @@ function scenarioHealthy(): Record<string, unknown> {
 
 function scenarioList(mode: "timeout" | "healthy"): Record<string, unknown>[] {
   const list: Record<string, unknown>[] = [mode === "healthy" ? scenarioHealthy() : scenarioTimeout()];
-  for (let index = 1; index < 20; index += 1) {
+  for (const [gatewayCode, railCode] of Object.entries(EMULATED_PROVIDERS)) {
+    if (gatewayCode === "edfali") continue;
     list.push({
-      railCode: `other_${index}`,
-      gatewayCode: `other_${index}`,
+      railCode, gatewayCode,
       enabled: true,
       overallFailureChancePercent: 0,
       phaseBreakdown: { submitFailWeight: 0 },
@@ -432,7 +434,9 @@ function handleAdmin(url: URL, method: string, req: Request, tokenInfo: { channe
     });
   }
   if (method === "GET" && pathname === "/api/v1/admin/sandbox/fake-rails/scenarios") {
-    return respondJson(200, { rails: [], scenarios: scenarioList(config.scenarioMode) });
+    const scenarios = scenarioList(config.scenarioMode);
+    if (config.duplicateProvider) scenarios[1] = scenarios[0]!;
+    return respondJson(200, { rails: [], scenarios });
   }
   if (method === "GET" && pathname === "/api/v1/admin/sandbox/fake-rails/transactions") {
     const reference = url.searchParams.get("reference") ?? "";
@@ -1467,6 +1471,13 @@ describe("honest FAILED cases and stub shape guards", () => {
     expect(timeout.reason).toBe(
       "The Sandbox Edfali scenario is not the Healthy baseline (failure 0%, SUBMIT weight 40, timeout-hang weight 14).",
     );
+  });
+
+  test("area-a12 rejects a duplicate hiding a missing provider even at 20 rows", async () => {
+    const id = "area-a12-fake-rails";
+    assertResultShape(await runVerifier(id, {}, ctxWithLink()), id, "PASSED");
+    stubState.config.duplicateProvider = true;
+    assertResultShape(await runVerifier(id, {}, ctxWithLink()), id, "FAILED");
   });
 
   test("area-a03 requires the summary wrapper and kybStatus", async () => {

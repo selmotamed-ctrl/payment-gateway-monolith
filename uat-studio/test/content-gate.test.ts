@@ -24,14 +24,93 @@ const CONTENT_DIR = resolve(import.meta.dir, "..", "catalog", "content");
 // Completed packages are pinned independently of the registry. Extend these lists when the
 // next authorized package is authored; a missing file, unregistered page or stray draft fails.
 const COMPLETED_PACKAGES: Record<string, string[]> = {
-  "chapter-1-and-drill": [
+  "all-steps": [
     "act01-s01",
     "act01-s02",
     "act03-s01",
     "act07-s02",
     "act07-s08",
     "act01-s03",
+    "act03-s02",
+    "act03-s03",
+    "act03-s04",
+    "act16-s04",
+    "act02-s02",
+    "act01-s04",
+    "act01-s05",
+    "act12-s01",
+    "act07-s01",
+    "act04-s01",
+    "act04-s02",
+    "act04-s03",
+    "act04-s04",
+    "act07-s03",
+    "act07-s04",
+    "act07-s05",
+    "act07-s06",
+    "act07-s07",
+    "act05-s01",
+    "act05-s02",
+    "act05-s03",
+    "act05-s04",
+    "act06-s01",
+    "act06-s04",
+    "act08-s01",
+    "act08-s02",
+    "act08-s03",
+    "act08-s04",
+    "act06-s03",
+    "act06-s02",
+    "act16-s05",
+    "act09-s01",
     "act09-s02",
+    "act09-s03",
+    "act09-s04",
+    "act07-s09",
+    "act02-s04",
+    "act16-s03",
+    "act10-s01",
+    "act10-s02",
+    "act10-s03",
+    "act10-s04",
+    "act10-s05",
+    "act16-s06",
+    "act07-s10",
+    "act16-s02",
+    "act11-s01",
+    "act11-s02",
+    "act11-s03",
+    "act11-s04",
+    "act02-s01",
+    "act02-s03",
+    "act16-s01",
+    "act12-s02",
+    "act12-s03",
+    "act12-s04",
+    "act13-s01",
+    "act13-s02",
+    "act13-s03",
+    "act13-s04",
+    "act14-s01",
+    "act14-s02",
+    "act14-s03",
+    "act14-s04",
+    "act15-s01",
+    "act15-s02",
+    "act15-s03",
+    "act15-s04",
+    "act15-s05",
+    "act16-s07",
+    "act18-s04",
+    "act17-s01",
+    "act17-s02",
+    "act17-s03",
+    "act17-s04",
+    "act17-s05",
+    "act18-s01",
+    "act18-s02",
+    "act18-s03",
+    "act18-s05",
   ],
 };
 const EXPECTED_AUTHORED_IDS = Object.values(COMPLETED_PACKAGES).flat();
@@ -137,6 +216,7 @@ function visibleText(content: StepContent, options: { includeTerms?: boolean } =
   if (content.whatThisIs) lines.push(content.whatThisIs);
   if (content.whyItMatters) lines.push(content.whyItMatters);
   for (const block of content.setupByHand ?? []) lines.push(blockText(block, includeTerms));
+  if (content.dataLabGuidance) lines.push(content.dataLabGuidance);
   for (const ref of content.optionalDataLab) lines.push(`${ref.label}\n${ref.note ?? ""}`);
   for (const item of content.walkthrough ?? []) {
     if (item && typeof item === "object" && "kind" in item) {
@@ -179,7 +259,7 @@ function canonicalAuthoredOrder(): string[] {
   return STEPS.map((step) => step.id).filter((id) => expected.has(id));
 }
 
-describe("content gate — completed authored packages (Chapter 1 and act09-s02)", () => {
+describe("content gate — completed authored pages", () => {
   test("completed packages register exactly the expected step IDs and Markdown pages", () => {
     for (const [packageName, ids] of Object.entries(COMPLETED_PACKAGES)) {
       for (const id of ids) {
@@ -263,6 +343,12 @@ describe("content gate — completed authored packages (Chapter 1 and act09-s02)
 
   test("visible labels match the verified manifest/product labels and avoid stale plan copy", () => {
     const required: Record<string, string[]> = {
+      "act03-s02": [
+        "Fake Rails Accounts & Clearing", "Fake Rails transactions", "Step events",
+        "Merchant copies", "Shared presets", "Daily spent / limit", "Clearing pools",
+        "Webhook deliveries", "Chaos scenarios", "Healthy preset", "Flaky preset", "Outage preset",
+        "Reset checklist", "Scenario checklist", "Transaction checklist", "sandbox:global_reset",
+      ],
       "act01-s01": [
         "core-rs",
         "admin-edge",
@@ -604,9 +690,27 @@ describe("content gate — completed authored packages (Chapter 1 and act09-s02)
     expect(systemVerifiersByStep["act01-s01"]).toEqual(["v3-stack-health", "area-a17-portals"]);
     expect(systemVerifiersByStep["act01-s02"]).toEqual(["v3-admin-session", "area-a15-users"]);
     expect(systemVerifiersByStep["act03-s01"]).toEqual(["v3-sandbox-demo-workspace", "area-a12-fake-rails"]);
+    expect(systemVerifiersByStep["act03-s02"]).toEqual(["v3-four-way-match", "case-a-healthy-scenario"]);
     expect(systemVerifiersByStep["act07-s02"]).toEqual(["v3-dev-merchant-scope", "v3-payment-settled-balanced"]);
     expect(systemVerifiersByStep["act07-s08"]).toEqual(["v3-four-way-match"]);
     expect(systemVerifiersByStep["act01-s03"]).toEqual(["v3-admin-dashboard"]);
+    expect(systemVerifiersByStep["act03-s03"]).toEqual(["area-a12-fake-rails"]);
+    expect(systemVerifiersByStep["act03-s04"]).toEqual(["v3-payment-settled-balanced"]);
+    expect(systemVerifiersByStep["act16-s04"]).toEqual(["v3-currency-sync"]);
+    expect(systemVerifiersByStep["act02-s02"]).toEqual(["v3-communication"]);
+    expect(systemVerifiersByStep["act01-s04"]).toEqual(["area-a15-users"]);
+    expect(systemVerifiersByStep["act01-s05"]).toEqual(["v3-shop-reader"]);
+    expect(systemVerifiersByStep["act12-s01"]).toEqual(["area-a08-approvals"]);
+    expect(systemVerifiersByStep["act07-s01"]).toEqual(["v3-edfali-chain"]);
+    expect(systemVerifiersByStep["act04-s01"]).toEqual(["v3-edfali-chain"]);
+    expect(systemVerifiersByStep["act04-s02"]).toEqual(["v3-edfali-chain"]);
+    expect(systemVerifiersByStep["act04-s03"]).toEqual(["v3-edfali-chain"]);
+    expect(systemVerifiersByStep["act04-s04"]).toEqual(["v3-sandbox-routes"]);
+    expect(systemVerifiersByStep["act07-s03"]).toEqual(["v3-connector-draft"]);
+    expect(systemVerifiersByStep["act07-s04"]).toEqual(["v3-connector-import"]);
+    expect(systemVerifiersByStep["act07-s05"]).toEqual(["v3-connector-credential"]);
+    expect(systemVerifiersByStep["act07-s06"]).toEqual(["v3-connector-release"]);
+    expect(systemVerifiersByStep["act07-s07"]).toEqual(["v3-connector-sale"]);
     expect(systemVerifiersByStep["act09-s02"]).toEqual([
       "case-a-timeout",
       "case-a-no-charge",
@@ -624,6 +728,67 @@ describe("content gate — completed authored packages (Chapter 1 and act09-s02)
       "Attempt resolved with exactly one balanced entry",
       "Idempotent replay never double-charges",
     ]);
+    expect(systemVerifiersByStep["act05-s01"]).toEqual(["area-a03-merchants"]);
+    expect(systemVerifiersByStep["act05-s02"]).toEqual(["area-a03-merchants"]);
+    expect(systemVerifiersByStep["act05-s03"]).toEqual(["area-a03-merchants"]);
+    expect(systemVerifiersByStep["act05-s04"]).toEqual(["area-a03-merchants"]);
+    expect(systemVerifiersByStep["act06-s01"]).toEqual(["area-a03-merchants"]);
+    expect(systemVerifiersByStep["act06-s04"]).toEqual(["area-a03-merchants"]);
+    expect(systemVerifiersByStep["act08-s01"]).toEqual(["v3-edfali-chain"]);
+    expect(systemVerifiersByStep["act08-s02"]).toEqual(["v3-edfali-chain"]);
+    expect(systemVerifiersByStep["act08-s03"]).toEqual(["v3-edfali-chain"]);
+    expect(systemVerifiersByStep["act08-s04"]).toEqual(["v3-edfali-chain"]);
+    expect(systemVerifiersByStep["act06-s03"]).toEqual(["v3-edfali-chain"]);
+    expect(systemVerifiersByStep["act06-s02"]).toEqual(["v3-edfali-chain"]);
+    expect(systemVerifiersByStep["act16-s05"]).toEqual(["v3-edfali-chain"]);
+    expect(systemVerifiersByStep["act09-s01"]).toEqual(["v3-four-way-match"]);
+    expect(systemVerifiersByStep["act09-s03"]).toEqual(["v3-four-way-match"]);
+    expect(systemVerifiersByStep["act09-s04"]).toEqual(["v3-four-way-match"]);
+    expect(systemVerifiersByStep["act07-s09"]).toEqual(["v3-four-way-match"]);
+    expect(systemVerifiersByStep["act02-s04"]).toEqual(["v3-four-way-match"]);
+    expect(systemVerifiersByStep["act16-s03"]).toEqual(["v3-four-way-match"]);
+    expect(systemVerifiersByStep["act10-s01"]).toEqual(["area-a06-journal-entry"]);
+    expect(systemVerifiersByStep["act10-s02"]).toEqual(["area-a06-journal-entry"]);
+    expect(systemVerifiersByStep["act10-s03"]).toEqual(["area-a06-journal-entry"]);
+    expect(systemVerifiersByStep["act10-s04"]).toEqual(["area-a06-journal-entry"]);
+    expect(systemVerifiersByStep["act10-s05"]).toEqual(["area-a06-journal-entry"]);
+    expect(systemVerifiersByStep["act16-s06"]).toEqual(["area-a06-journal-entry"]);
+    expect(systemVerifiersByStep["act07-s10"]).toEqual(["area-a07-cashouts"]);
+    expect(systemVerifiersByStep["act16-s02"]).toEqual(["area-a07-cashouts"]);
+    expect(systemVerifiersByStep["act11-s01"]).toEqual(["area-a07-cashouts"]);
+    expect(systemVerifiersByStep["act11-s02"]).toEqual(["area-a07-cashouts"]);
+    expect(systemVerifiersByStep["act11-s03"]).toEqual(["area-a07-cashouts"]);
+    expect(systemVerifiersByStep["act11-s04"]).toEqual(["area-a07-cashouts"]);
+    expect(systemVerifiersByStep["act02-s01"]).toEqual(["area-a08-approvals"]);
+    expect(systemVerifiersByStep["act02-s03"]).toEqual(["area-a08-approvals"]);
+    expect(systemVerifiersByStep["act16-s01"]).toEqual(["area-a08-approvals"]);
+    expect(systemVerifiersByStep["act12-s02"]).toEqual(["area-a08-approvals"]);
+    expect(systemVerifiersByStep["act12-s03"]).toEqual(["area-a08-approvals"]);
+    expect(systemVerifiersByStep["act12-s04"]).toEqual(["area-a08-approvals"]);
+    expect(systemVerifiersByStep["act13-s01"]).toEqual(["area-a11-operator-cases"]);
+    expect(systemVerifiersByStep["act13-s02"]).toEqual(["area-a11-operator-cases"]);
+    expect(systemVerifiersByStep["act13-s03"]).toEqual(["area-a11-operator-cases"]);
+    expect(systemVerifiersByStep["act13-s04"]).toEqual(["area-a11-operator-cases"]);
+    expect(systemVerifiersByStep["act14-s01"]).toEqual(["area-a04-pay-summary"]);
+    expect(systemVerifiersByStep["act14-s02"]).toEqual(["area-a04-pay-summary"]);
+    expect(systemVerifiersByStep["act14-s03"]).toEqual(["area-a04-pay-summary"]);
+    expect(systemVerifiersByStep["act14-s04"]).toEqual(["area-a04-pay-summary"]);
+    expect(systemVerifiersByStep["act15-s01"]).toEqual(["a13-backup-overview"]);
+    expect(systemVerifiersByStep["act15-s02"]).toEqual(["a13-backup-overview"]);
+    expect(systemVerifiersByStep["act15-s03"]).toEqual(["a13-backup-overview"]);
+    expect(systemVerifiersByStep["act15-s04"]).toEqual(["a13-backup-overview"]);
+    expect(systemVerifiersByStep["act15-s05"]).toEqual(["a13-backup-overview"]);
+    expect(systemVerifiersByStep["act16-s07"]).toEqual(["a13-backup-overview"]);
+    expect(systemVerifiersByStep["act18-s04"]).toEqual(["a13-backup-overview"]);
+    expect(systemVerifiersByStep["act17-s01"]).toEqual(["area-a18-guide"]);
+    expect(systemVerifiersByStep["act17-s02"]).toEqual(["area-a18-guide"]);
+    expect(systemVerifiersByStep["act17-s03"]).toEqual(["area-a18-guide"]);
+    expect(systemVerifiersByStep["act17-s04"]).toEqual(["area-a18-guide"]);
+    expect(systemVerifiersByStep["act17-s05"]).toEqual(["area-a18-guide"]);
+    expect(systemVerifiersByStep["act18-s01"]).toEqual(["v3-stack-health"]);
+    expect(systemVerifiersByStep["act18-s02"]).toEqual(["v3-stack-health"]);
+    expect(systemVerifiersByStep["act18-s03"]).toEqual(["v3-stack-health"]);
+    expect(systemVerifiersByStep["act18-s05"]).toEqual(["v3-stack-health"]);
   });
 
   test("act09-s02 names all 14 AttemptStatus enums in its visible text", () => {
@@ -828,16 +993,11 @@ describe("content gate — completed authored packages (Chapter 1 and act09-s02)
     // An unauthored step marked passed must never count as verified.
     const unauthored = computeGateSummary({
       ...base,
-      stepStates: [{ stepId: "act03-s02", status: "passed" }],
+      stepStates: [{ stepId: "act99-s99", status: "passed" }],
     });
     expect(unauthored.authoredSteps).toBe(EXPECTED_AUTHORED_IDS.length);
-    expect(unauthored.passedSteps).toBe(1);
+    expect(unauthored.passedSteps).toBe(0);
     expect(unauthored.verifiedSteps).toBe(0);
-    expect(unauthored.steps.find((step) => step.stepId === "act03-s02")).toMatchObject({
-      authored: false,
-      passed: true,
-      verified: false,
-    });
     expect(unauthored.ready).toBe(false);
 
     const manualOnly = computeGateSummary({

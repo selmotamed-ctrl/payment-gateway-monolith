@@ -17,6 +17,9 @@ code:
   - backend-rs/bins/fake-rails-rs/src/bin/fake-rails-load.rs
 design_sources:
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#7-testing-and-benchmarks
+  - design/02-storage-and-performance/database_and_rust_hotpath_performance_audit_v2.md
+  - design/02-storage-and-performance/extreme_5x_10x_breakthrough_architecture_v3.md
+  - design/02-storage-and-performance/platform_wide_triple_hotpath_architecture_v4.md
   - design/15-system-finalization/00_full_system_finalization_plan.md
 tests:
   - backend-rs/bins/pg-bench

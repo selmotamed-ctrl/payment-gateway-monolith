@@ -1,3 +1,4 @@
+import { SANDBOX_RAILS } from "../catalog/providers.ts";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createReadOnlyClients } from "../server/product-client.ts";
 import type { VerifierContext } from "../server/verifiers/support.ts";
@@ -22,6 +23,14 @@ const ENTRY_KEYS = [
 const savedEnv: Partial<Record<(typeof ENTRY_KEYS)[number], string | undefined>> = {};
 
 interface StubState {
+  custom?: boolean;
+  gateFailure?: boolean;
+  wrongRoute?: boolean;
+  wrongFlow?: boolean;
+  roleOverrides?: Record<string, unknown>;
+  mismatchedLanguage?: boolean;
+  disabledSms?: boolean;
+  syncAudits?: unknown[];
   checkoutHealthy: boolean;
   fakeRailsHealthy: boolean;
   backupHealthy: boolean;
@@ -32,6 +41,9 @@ interface StubState {
   devMerchantScoped: boolean;
   devUserPresent: boolean;
   paymentPresent: boolean;
+  bankReference: string;
+  bankRail: string;
+  bankCurrency: string;
   paymentBadJournal: boolean;
   dashboardOk: boolean;
   invariantOk: boolean;
@@ -48,6 +60,9 @@ const state: StubState = {
   devMerchantScoped: false,
   devUserPresent: true,
   paymentPresent: true,
+  bankReference: REFERENCE,
+  bankRail: "edfali",
+  bankCurrency: "LYD",
   paymentBadJournal: false,
   dashboardOk: true,
   invariantOk: true,
@@ -64,6 +79,9 @@ function resetState(): void {
   state.devMerchantScoped = false;
   state.devUserPresent = true;
   state.paymentPresent = true;
+  state.bankReference = REFERENCE;
+  state.bankRail = "edfali";
+  state.bankCurrency = "LYD";
   state.paymentBadJournal = false;
   state.dashboardOk = true;
   state.invariantOk = true;
@@ -100,10 +118,62 @@ function adminHandler(req: Request): Response {
       version: "stub",
     });
   }
+  if (path === "/api/v1/admin/roles" && url.searchParams.get("search") === "uat_shop_reader") {
+    return json({ roles: [{ slug: "uat_shop_reader", authorityKeys: ["merchant:read"], isSystem: false,
+      defaultIsMaker: false, defaultIsChecker: false, assignedUserCount: 1, status: "ACTIVE",
+      pendingApprovalId: null, ...state.roleOverrides }] });
+  }
+  if (path === "/api/v1/admin/sandbox/mirror/settings/communication/status") {
+    const ready = { enabled: true, configured: true };
+    return json({ status: { email: ready, sms: { ...ready, enabled: !state.disabledSms }, google: ready } });
+  }
+  if (path === "/api/v1/admin/sandbox/mirror/settings/notification-templates") {
+    const template = { code: "SAMPLE", active: true, channel: "EMAIL", bodyTemplate: "sample body" };
+    return json({ templates: [{ ...template, lang: "EN" },
+      { ...template, lang: "AR", code: state.mismatchedLanguage ? "OTHER" : "SAMPLE" }] });
+  }
+  const identity = { providerSource: "EMULATED_FAKE_RAILS", providerEnvironment: "EMULATOR", executionPlane: "SANDBOX" };
+  const v1 = { id: "v1", versionNumber: 1, state: "DRAFT" };
+  if (path === "/api/v1/admin/gateways") {
+    return json({ gateways: state.custom ? [{ id: "ai", code: "uat_ai_review", executionPlane: "LIVE", versions: [v1] }] : [] });
+  }
+  if (path === "/api/v1/admin/sandbox/mirror/gateways" && state.custom) {
+    return json({ gateways: [{ ...identity, id: "custom", code: "uat_edfali", activeVersionId: "v2", status: "LIVE",
+      versions: [v1, { id: "v2", versionNumber: 2, state: "LIVE" }] }] });
+  }
+  if (/^\/api\/v1\/admin\/sandbox\/mirror\/gateway-versions\/v[12]$/.test(path)) {
+    return json({ ...identity, gatewayId: "custom", versionId: path.slice(-2), state: path.endsWith("v2") ? "LIVE" : "DRAFT",
+      rollbackVersionId: "v1", gateReport: { passed: true, gates: Array.from({ length: 12 }, (_, i) =>
+        ({ number: i + 1, passed: !(state.gateFailure && i === 11) })) },
+      environments: [{ env: "SANDBOX", enabled: true }], auth: { env: "SANDBOX", method: "API_KEY" },
+      credentialSets: [{ env: "SANDBOX", status: "VERIFIED" }],
+      rails: [{ id: "rail", routeId: "route", code: "uat_mobile", currency: "LYD", collectionMode: "OTP_PULL",
+        fields: [{ fieldKey: "customer_mobile" }, { fieldKey: "otp" }] }],
+      flows: ["INITIATE", "SUBMIT", "VERIFY", "REFUND", "VOID"].map(phase => ({ phase, railId: "rail", steps: [{}] })) });
+  }
+  if (path === "/api/v1/admin/sandbox/mirror/gateways") {
+    return json({ gateways: [{ ...identity, id: "edfali", code: "edfali", activeVersionId: "active", status: "LIVE" }] });
+  }
+  if (path === "/api/v1/admin/sandbox/mirror/gateway-versions/active") {
+    return json({ ...identity, gatewayId: "edfali", versionId: "active", state: "LIVE",
+      environments: [{ env: "SANDBOX", enabled: true }], auth: { env: "SANDBOX", method: "API_KEY" },
+      credentialSets: [{ env: "SANDBOX", status: "VERIFIED", secret: "never-record-this" }],
+      rails: [{ id: "rail", routeId: "route", code: "edfali", currency: "LYD", collectionMode: "OTP_PULL" }],
+      flows: ["INITIATE", "SUBMIT", "VERIFY", "REFUND", "VOID"].map(phase =>
+        ({ phase, railId: state.wrongFlow && phase === "SUBMIT" ? "other" : "rail", steps: [{}] })) });
+  }
+  if (path === "/api/v1/admin/sandbox/mirror/routes") {
+    return json({ routes: Object.entries(SANDBOX_RAILS).map(([gatewayCode, railCode]) => ({
+      ...identity, id: "route", gatewayId: gatewayCode, railId: "rail", gatewayCode, railCode,
+      status: "ACTIVE", credentialState: "VERIFIED", effectiveHealthState: "HEALTHY",
+      executionPlane: state.wrongRoute && gatewayCode === "edfali" ? "LIVE" : "SANDBOX",
+    })) });
+  }
   if (path === "/api/v1/admin/sandbox/overview") {
     return json({
       plane: "SANDBOX",
       reference: { ready: true },
+      liveSyncRevision: 8, syncAudits: state.syncAudits,
       fakeRails: { ok: true },
     });
   }
@@ -215,6 +285,8 @@ function adminHandler(req: Request): Response {
             {
               id: ATTEMPT_ID,
               reference: REFERENCE,
+              gateway: { code: state.custom ? "uat_edfali" : "edfali" },
+              rail: { code: state.custom ? "uat_mobile" : "edfali" },
               status: "SUCCEEDED",
               requestedAmount: "25.0000",
               currency: "LYD",
@@ -290,7 +362,9 @@ function adminHandler(req: Request): Response {
       plane: "SANDBOX",
       rows: [
         {
-          our_reference: REFERENCE,
+          our_reference: state.bankReference,
+          rail_code: state.bankRail,
+          currency: state.bankCurrency,
           status: "PAID",
           settled_amount_lyd: "25.0000",
           held_amount_lyd: null,
@@ -370,12 +444,82 @@ function ctx(): VerifierContext {
 
 describe("v3 Check Now verifiers — specs and pass/fail with case present/absent", () => {
   test("v3 verifier specs are part of the combined lookup without changing legacy ids", () => {
-    expect(V3_VERIFIER_IDS.length).toBe(7);
+    expect(V3_VERIFIER_IDS.length).toBe(17);
     for (const id of V3_VERIFIER_IDS) {
       expect(ALL_VERIFIER_SPECS[id]?.checkId).toBe(id);
       expect(V3_VERIFIER_SPECS[id]?.expected.length).toBeGreaterThan(0);
     }
     // legacy registry stays at 40 (verified by l5-verifiers.test.ts)
+  });
+
+  test("communication requires enabled channels and both languages on the same code", async () => {
+    const run = () => runV3Verifier("v3-communication", {}, ctx());
+    const good = await run();
+    expect(good.status).toBe("PASSED");
+    expect(JSON.stringify(good)).not.toContain("sample body");
+    state.mismatchedLanguage = true;
+    expect((await run()).status).toBe("FAILED");
+    state.mismatchedLanguage = false;
+    state.disabledSms = true;
+    expect((await run()).status).toBe("FAILED");
+    state.disabledSms = false;
+  });
+
+  test("shop reader rejects extra access, lookalike names and unapplied assignments", async () => {
+    const run = () => runV3Verifier("v3-shop-reader", {}, ctx());
+    expect((await run()).status).toBe("PASSED");
+    for (const change of [{ slug: "uat_shop_reader_old" }, { authorityKeys: ["merchant:read", "*"] },
+      { defaultIsChecker: true }, { pendingApprovalId: "pending" }, { assignedUserCount: 0 }, { assignedUserCount: 2 }]) {
+      state.roleOverrides = change;
+      expect((await run()).status).toBe("FAILED");
+    }
+    delete state.roleOverrides;
+  });
+
+  test("Sandbox checks reject wrong-plane rows and flows linked to another rail", async () => {
+    for (const id of ["v3-edfali-chain", "v3-sandbox-routes"]) {
+      const good = await runV3Verifier(id, {}, ctx());
+      expect(good.status).toBe("PASSED");
+      expect(JSON.stringify(good)).not.toContain("never-record-this");
+      state.wrongRoute = true;
+      expect((await runV3Verifier(id, {}, ctx())).status).toBe("FAILED");
+      state.wrongRoute = false;
+    }
+    state.wrongFlow = true;
+    expect((await runV3Verifier("v3-edfali-chain", {}, ctx())).status).toBe("FAILED");
+    state.wrongFlow = false;
+  });
+
+  test("custom exercises require dedicated records, all gates and a custom receipt", async () => {
+    const run = (step: string) => runV3Verifier("v3-connector-" + step, { reference: REFERENCE }, ctx());
+    for (const step of ["draft", "import", "credential", "release", "sale"]) {
+      state.custom = false;
+      expect((await run(step)).status, step).toBe("FAILED");
+      state.custom = true;
+      expect((await run(step)).status, step).toBe("PASSED");
+    }
+    state.gateFailure = true;
+    expect((await run("release")).status).toBe("FAILED");
+    state.gateFailure = false;
+    state.custom = false;
+  });
+
+  test("currency sync requires the latest audit, one exact merge and the matching revision", async () => {
+    const check = () => runV3Verifier("v3-currency-sync", {}, ctx());
+    const summary = { previous_revision: 7, blueprint_revision: 8, tables: [{ table: "currencies", rows: 1 }], skipped: [] };
+    const audit = { syncType: "REFERENCE_SYNC", actorRole: "pgctl", blueprintRevision: 8, summaryJson: summary };
+    state.syncAudits = [];
+    expect((await check()).status).toBe("FAILED");
+    state.syncAudits = [audit];
+    expect((await check()).status).toBe("PASSED");
+    for (const change of [
+      { previous_revision: 6 }, { blueprint_revision: 9 }, { tables: [{ table: "currencies", rows: 0 }] },
+      { skipped: ["gateways"] }, { tables: [...summary.tables, { table: "users", rows: 1 }] },
+    ]) {
+      state.syncAudits = [{ ...audit, summaryJson: { ...summary, ...change } }, audit];
+      expect((await check()).status).toBe("FAILED");
+    }
+    delete state.syncAudits;
   });
 
   test("v3-stack-health passes with all services present and fails when checkout or backup is absent", async () => {
@@ -464,6 +608,17 @@ describe("v3 Check Now verifiers — specs and pass/fail with case present/absen
     const missing = await runV3Verifier("v3-dev-merchant-scope", {}, ctx());
     expect(missing.status).toBe("FAILED");
     expect(missing.observed.join(" ")).toContain("not found");
+  });
+
+  test("a similar bank reference, wrong rail or wrong currency cannot prove the receipt", async () => {
+    for (const mismatch of [{ bankReference: REFERENCE + "-2" }, { bankRail: "sadad" }, { bankCurrency: "USD" }]) {
+      resetState();
+      Object.assign(state, mismatch);
+      for (const id of ["v3-four-way-match", "v3-payment-settled-balanced"]) {
+        const result = await runV3Verifier(id, { reference: REFERENCE }, ctx());
+        expect(result.status).toBe("FAILED");
+      }
+    }
   });
 
   test("v3-payment-settled-balanced and v3-four-way-match pass with the settled payment and fail when absent or mismatched", async () => {

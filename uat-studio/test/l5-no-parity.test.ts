@@ -93,6 +93,7 @@ describe("WP-13 no legacy UAT parity or old artifacts remain", () => {
       "terms.ts",
       "recipes.ts",
       "path.ts",
+      "providers.ts",
       "datalab.ts",
       "runners.ts",
       "verifiers.ts",

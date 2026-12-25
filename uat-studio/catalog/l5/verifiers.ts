@@ -144,9 +144,9 @@ export const VERIFIER_SPECS: Record<string, VerifierSpec> = {
     checkId: "area-a12-fake-rails",
     params: [],
     requiredParams: [],
-    expected: ["Sandbox overview reports plane SANDBOX with reference ready and 20 rails; scenarios list contains 20 rail entries."],
-    failedReason: "Sandbox overview or scenarios did not report plane SANDBOX, reference ready, 20 rails and 20 scenario rows.",
-    failedFixHint: "Run the Sandbox provider seed and check the Fake Rails control service.",
+    expected: ["Sandbox overview reports plane SANDBOX with reference ready and 20 rails; scenarios contain each of the 20 expected gateway and rail pairs exactly once."],
+    failedReason: "Sandbox overview or scenarios did not report plane SANDBOX, reference ready, 20 rails and the 20 expected gateway and rail pairs.",
+    failedFixHint: "Compare the missing codes with the provider manuals and check the Fake Rails control service before considering a Sandbox seed.",
   },
   "area-a14-platform-settings": {
     checkId: "area-a14-platform-settings",

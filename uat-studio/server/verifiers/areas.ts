@@ -1,3 +1,4 @@
+import { EMULATED_PROVIDERS } from "../../catalog/providers.ts";
 import type { VerificationResult } from "./types.ts";
 import {
   asArray,
@@ -544,7 +545,13 @@ export async function verifyAreaA12FakeRails(
   } else {
     const rows = asArray(scenarios.body.scenarios);
     observed.push(`scenarios length=${rows.length}`);
-    if (rows.length !== 20) ok = false;
+    const expected = Object.entries(EMULATED_PROVIDERS);
+    const missing = expected.filter(([gateway, rail]) =>
+      !rows.some(row => isRecord(row) && row.gatewayCode === gateway && row.railCode === rail)
+    );
+    observed.push(`matched provider pairs=${expected.length - missing.length}/${expected.length}`);
+    if (missing.length) observed.push(`missing or mismatched gateways=${missing.map(([code]) => code).join(", ")}`);
+    if (rows.length !== expected.length || missing.length) ok = false;
   }
   return ok
     ? passed(checkId, observed, evidence, ctx, scenariosTarget)

@@ -3,6 +3,86 @@
 import type { VerifierSpec } from "./l5/types.ts";
 
 export const V3_VERIFIER_SPECS: Record<string, VerifierSpec> = {
+  "v3-currency-sync": {
+    checkId: "v3-currency-sync",
+    params: [],
+    requiredParams: [],
+    expected: ["The latest Sandbox REFERENCE_SYNC is a pgctl currencies-only merge with positive rows, no skips and a one-step increase to the current revision."],
+    failedReason: "Recent Sandbox audits do not show the required currency merge at the current revision.",
+    failedFixHint: "Compare the command summary and Admin revision. Check for another operator's sync or skipped tables before considering another run.",
+  },
+  "v3-communication": {
+    checkId: "v3-communication",
+    params: [],
+    requiredParams: [],
+    expected: ["Sandbox email, SMS and Google sign-in are enabled and configured. Active English and Arabic email bodies share a template code."],
+    failedReason: "The observed configuration does not meet the step requirements.",
+    failedFixHint: "Check Missing fields and the active languages for the same email code.",
+  },
+  "v3-shop-reader": {
+    checkId: "v3-shop-reader",
+    params: [],
+    requiredParams: [],
+    expected: ["The active custom uat_shop_reader role grants merchant:read alone, has no default maker or checker flags or pending change and has exactly one assigned user."],
+    failedReason: "The observed configuration does not meet the step requirements.",
+    failedFixHint: "Check the role slug, authority list, assigned users and both approval decisions.",
+  },
+  "v3-edfali-chain": {
+    checkId: "v3-edfali-chain",
+    params: [],
+    requiredParams: [],
+    expected: ["The active Edfali version links an enabled Sandbox environment, API key method, five flows, LYD OTP rail, active route and verified credentials."],
+    failedReason: "The Sandbox connection does not match the expected seeded configuration.",
+    failedFixHint: "Compare the active version and rail with the route. Inspect the credential status without rotating keys.",
+  },
+  "v3-sandbox-routes": {
+    checkId: "v3-sandbox-routes",
+    params: [],
+    requiredParams: [],
+    expected: ["All twenty expected Sandbox checkout pairs have one active emulator route with verified credentials and a reported health state."],
+    failedReason: "The Sandbox connection does not match the expected seeded configuration.",
+    failedFixHint: "Compare the listed gateway codes with the Sandbox route inventory and inspect health separately.",
+  },
+  "v3-connector-draft": {
+    checkId: "v3-connector-draft",
+    params: [],
+    requiredParams: [],
+    expected: ["Sandbox uat_edfali v1 is a draft with API key authentication, an enabled environment, linked uat_mobile rail, both payer inputs and five populated flows."],
+    failedReason: "The recorded connector draft evidence does not match this exercise.",
+    failedFixHint: "Check the exact gateway code and plane, then compare the observed result with the walkthrough before retrying.",
+  },
+  "v3-connector-import": {
+    checkId: "v3-connector-import",
+    params: [],
+    requiredParams: [],
+    expected: ["The ordinary test Admin catalog contains an unpublished uat_ai_review v1 draft."],
+    failedReason: "The recorded connector import evidence does not match this exercise.",
+    failedFixHint: "Check the exact gateway code and plane, then compare the observed result with the walkthrough before retrying.",
+  },
+  "v3-connector-credential": {
+    checkId: "v3-connector-credential",
+    params: [],
+    requiredParams: [],
+    expected: ["The Sandbox uat_edfali v1 connection includes a verified Sandbox credential."],
+    failedReason: "The recorded connector credential evidence does not match this exercise.",
+    failedFixHint: "Check the exact gateway code and plane, then compare the observed result with the walkthrough before retrying.",
+  },
+  "v3-connector-release": {
+    checkId: "v3-connector-release",
+    params: [],
+    requiredParams: [],
+    expected: ["The active Sandbox uat_edfali v2 points back to v1, has verified credentials and passes all twelve gates."],
+    failedReason: "The recorded connector release evidence does not match this exercise.",
+    failedFixHint: "Check the exact gateway code and plane, then compare the observed result with the walkthrough before retrying.",
+  },
+  "v3-connector-sale": {
+    checkId: "v3-connector-sale",
+    params: ["reference"],
+    requiredParams: ["reference"],
+    expected: ["The uat_mobile sale used uat_edfali, settled 25.000 LYD at the simulated Edfali bank and produced one balanced five-line journal."],
+    failedReason: "The recorded connector sale evidence does not match this exercise.",
+    failedFixHint: "Check the exact gateway code and plane, then compare the observed result with the walkthrough before retrying.",
+  },
   "v3-stack-health": {
     checkId: "v3-stack-health",
     params: [],
@@ -56,7 +136,7 @@ export const V3_VERIFIER_SPECS: Record<string, VerifierSpec> = {
     params: ["reference"],
     requiredParams: ["reference"],
     expected: [
-      "The Sandbox attempt with the supplied PA- reference is SUCCEEDED for 25.0000 LYD with a ledger entry; exactly 1 balanced journal entry exists for the attempt with 5 lines (GATEWAY_CLEARING debit 25.0000, GATEWAY_FEE_EXPENSE debit 0.3000, MERCHANT_WALLET credit 24.2500, PLATFORM_INCOME credit 0.7500, GATEWAY_FEE_ACCRUAL credit 0.3000, totals 25.3000, description Platform-held confirmation with gateway fee accrual); Fake Rails holds exactly 1 transaction for the reference in status PAID with settled_amount_lyd 25.0000.",
+      "The Sandbox attempt with the supplied PA- reference is SUCCEEDED for 25.0000 LYD with a ledger entry; exactly 1 balanced journal entry exists for the attempt with 5 lines (GATEWAY_CLEARING debit 25.0000, GATEWAY_FEE_EXPENSE debit 0.3000, MERCHANT_WALLET credit 24.2500, PLATFORM_INCOME credit 0.7500, GATEWAY_FEE_ACCRUAL credit 0.3000, totals 25.3000, description Platform-held confirmation with gateway fee accrual); Fake Rails holds exactly one PAID Edfali transaction with the full reference and 25.0000 LYD settled.",
     ],
     failedReason:
       "The referenced payment is not succeeded, its journal entry is missing or unbalanced, or the Fake Rails transaction does not show one PAID row with settled_amount_lyd 25.0000.",
@@ -68,7 +148,7 @@ export const V3_VERIFIER_SPECS: Record<string, VerifierSpec> = {
     params: ["reference"],
     requiredParams: ["reference"],
     expected: [
-      "The Sandbox attempt with the supplied PA- reference is SUCCEEDED for 25.0000 LYD with ledger entry and attemptGroup.successCount 1; the link has exactly 1 attempt row; exactly 1 balanced 5-line journal entry totals 25.3000 LYD with description Platform-held confirmation with gateway fee accrual; Fake Rails holds exactly 1 transaction for the reference in status PAID with settled_amount_lyd 25.0000.",
+      "The Sandbox attempt with the supplied PA- reference is SUCCEEDED for 25.0000 LYD with ledger entry and attemptGroup.successCount 1; the link has exactly 1 attempt row; exactly 1 balanced 5-line journal entry totals 25.3000 LYD with description Platform-held confirmation with gateway fee accrual; Fake Rails holds exactly one PAID Edfali transaction with the full reference and 25.0000 LYD settled.",
     ],
     failedReason:
       "The same payment does not agree across the Sandbox attempt, its link's single attempt row, the balanced 5-line journal entry and the single PAID Fake Rails transaction.",

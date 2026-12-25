@@ -110,6 +110,8 @@ export interface StepContent {
   whatThisIs?: string;
   whyItMatters?: string;
   setupByHand?: StepBlock[];
+  /** Step-specific guidance shown before shortcuts, e.g. when the only action is destructive cleanup. */
+  dataLabGuidance?: string;
   optionalDataLab: DataLabReference[];
   walkthrough?: StepBlock[];
   behindTheScenes: string[];

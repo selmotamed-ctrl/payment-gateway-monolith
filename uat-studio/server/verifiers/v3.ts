@@ -1,4 +1,5 @@
 // UAT Studio v3.2 Check Now verifiers for authored chapters (read-only product API checks).
+import { SANDBOX_RAILS } from "../../catalog/providers.ts";
 // Every handler is GET-only through the read-only ProductClient and reports observed values.
 import type { VerificationResult } from "./types.ts";
 import {
@@ -602,6 +603,12 @@ async function verifyPaymentByReference(
       ok = false;
     } else {
       const row = matching[0];
+      if (checkId === "v3-connector-sale") {
+        const custom = isRecord(row.gateway) && row.gateway.code === "uat_edfali" &&
+          isRecord(row.rail) && row.rail.code === "uat_mobile";
+        observed.push(`custom gateway and rail=${custom}`);
+        if (!custom) ok = false;
+      }
       attemptId = nonEmptyString(row.id);
       linkId = nonEmptyString(row.linkId);
       observed.push(
@@ -800,9 +807,7 @@ async function verifyPaymentByReference(
   } else {
     const plane = nonEmptyString(txs.body.plane);
     const rows = asArray(txs.body.rows).filter(isRecord);
-    const matching = rows.filter(
-      (row) => typeof row.our_reference === "string" && row.our_reference.includes(reference),
-    );
+    const matching = rows.filter((row) => row.our_reference === reference);
     if (plane !== "SANDBOX" || matching.length !== 1) {
       ok = false;
       observed.push(`Fake Rails plane=${plane ?? "missing"} rows for reference=${matching.length}`);
@@ -820,6 +825,10 @@ async function verifyPaymentByReference(
       observed.push(
         `Fake Rails row status=${status ?? "missing"} settled=${String(row.settled_amount_lyd)} held=${String(held)}`,
       );
+      if (row.rail_code !== "edfali" || row.currency !== "LYD") {
+        observed.push("Expected the Edfali rail and LYD currency for this receipt.");
+        ok = false;
+      }
       if (status !== "PAID" || !settledOk || !heldOk) ok = false;
     }
   }
@@ -932,4 +941,276 @@ export async function verifyV3AdminDashboard(
   return ok
     ? passed(checkId, observed, evidence, ctx, defaultTarget)
     : failed(checkId, observed, evidence, ctx, defaultTarget);
+}
+
+export async function verifyV3CurrencySync(
+  _params: Record<string, string>,
+  ctx: VerifierContext,
+): Promise<VerificationResult> {
+  const checkId = "v3-currency-sync";
+  const target = "/api/v1/admin/sandbox/overview";
+  const response = await ctx.clients.verifier.adminGet("/sandbox/overview");
+  const evidence = [evidenceRow(`GET ${target}`, target, response, shortHttpSummary(response))];
+  const observed: string[] = [];
+  const blocked = blockedForResponse(response, checkId, target, "admin edge", observed, evidence, ctx, target);
+  if (blocked) return blocked;
+  if (!response.ok || response.status !== 200 || !isRecord(response.body)) {
+    return failed(checkId, [shortHttpSummary(response)], evidence, ctx, target);
+  }
+  const body = response.body;
+  if (body.plane !== "SANDBOX") return blockedPlaneMismatch(checkId, observed, evidence, ctx, target);
+  // Overview returns the 20 most recent events, newest first. Never fall back to an older success.
+  const audit = asArray(body.syncAudits).find(row => isRecord(row) && row.syncType === "REFERENCE_SYNC");
+  if (!isRecord(audit) || !isRecord(audit.summaryJson)) {
+    return failed(checkId, ["No recent reference sync summary"], evidence, ctx, target);
+  }
+  const summary = audit.summaryJson;
+  const tables = asArray(summary.tables);
+  const table = tables[0];
+  const revision = body.liveSyncRevision;
+  const currencyOnly = tables.length === 1 && isRecord(table) && table.table === "currencies";
+  const rows = currencyOnly && typeof table.rows === "number" ? table.rows : 0;
+  const clean = Array.isArray(summary.skipped) && summary.skipped.length === 0;
+  const current = typeof revision === "number" && Number.isSafeInteger(revision) && revision > 0 &&
+    audit.blueprintRevision === revision && summary.blueprint_revision === revision &&
+    summary.previous_revision === revision - 1;
+  observed.push(`current revision matched=${current}`, `currencies only=${currencyOnly}`,
+    `currency rows=${rows}`, `no skips=${clean}`, `pgctl actor=${audit.actorRole === "pgctl"}`);
+  return current && clean && audit.actorRole === "pgctl" && Number.isSafeInteger(rows) && rows > 0
+    ? passed(checkId, observed, evidence, ctx, target)
+    : failed(checkId, observed, evidence, ctx, target);
+}
+
+export async function verifyV3Communication(
+  _params: Record<string, string>,
+  ctx: VerifierContext,
+): Promise<VerificationResult> {
+  const id = "v3-communication";
+  const observed: string[] = [];
+  const evidence: EvidenceRow[] = [];
+  const settings = "/sandbox/mirror/settings";
+  const target = `/api/v1/admin${settings}/communication/status`;
+  let ok = true;
+  for (const path of ["/communication/status", "/notification-templates?pageSize=200"]) {
+    const url = `/api/v1/admin${settings}${path}`;
+    const response = await ctx.clients.verifier.adminGet(settings + path);
+    evidence.push(evidenceRow(`GET ${url}`, url, response, shortHttpSummary(response)));
+    const blocked = blockedForResponse(response, id, url, "admin edge", observed, evidence, ctx, target);
+    if (blocked) return blocked;
+    if (!response.ok || response.status !== 200 || !isRecord(response.body)) {
+      return failed(id, [...observed, shortHttpSummary(response)], evidence, ctx, target);
+    }
+    if (path === "/communication/status") {
+      const status = response.body.status;
+      for (const key of ["email", "sms", "google"]) {
+        const channel = isRecord(status) ? status[key] : null;
+        const configured = isRecord(channel) && channel.enabled === true && channel.configured === true;
+        observed.push(`${key} enabled and configured=${configured}`);
+        if (!configured) ok = false;
+      }
+    } else {
+      const languages = new Map<string, Set<string>>();
+      for (const row of asArray(response.body.templates)) {
+        if (!isRecord(row) || row.active !== true || row.channel !== "EMAIL" ||
+            !nonEmptyString(row.code) || !nonEmptyString(row.bodyTemplate)) continue;
+        const code = String(row.code);
+        const langs = languages.get(code) ?? new Set<string>();
+        langs.add(String(row.lang));
+        languages.set(code, langs);
+      }
+      const pairs = [...languages.values()].filter(langs => langs.has("EN") && langs.has("AR")).length;
+      observed.push(`active bilingual email pairs=${pairs}`);
+      if (!pairs) ok = false;
+    }
+  }
+  return ok ? passed(id, observed, evidence, ctx, target) : failed(id, observed, evidence, ctx, target);
+}
+
+export async function verifyV3ShopReader(
+  _params: Record<string, string>,
+  ctx: VerifierContext,
+): Promise<VerificationResult> {
+  const id = "v3-shop-reader";
+  const path = "/roles?search=uat_shop_reader&pageSize=200";
+  const target = "/api/v1/admin" + path;
+  const response = await ctx.clients.verifier.adminGet(path);
+  const evidence = [evidenceRow(`GET ${target}`, target, response, shortHttpSummary(response))];
+  const blocked = blockedForResponse(response, id, target, "admin edge", [], evidence, ctx, target);
+  if (blocked) return blocked;
+  const roles = response.ok && response.status === 200 && isRecord(response.body)
+    ? asArray(response.body.roles).filter(row => isRecord(row) && row.slug === "uat_shop_reader") : [];
+  const role = roles[0];
+  if (roles.length !== 1 || !isRecord(role)) {
+    return failed(id, [`exact role matches=${roles.length}`], evidence, ctx, target);
+  }
+  const keys = asArray(role.authorityKeys);
+  const limited = keys.length === 1 && keys[0] === "merchant:read" &&
+    role.defaultIsMaker === false && role.defaultIsChecker === false;
+  const active = role.isSystem === false && role.status === "ACTIVE" && role.pendingApprovalId === null;
+  const assigned = role.assignedUserCount === 1;
+  const observed = [`active custom role without pending changes=${active}`, `read access only=${limited}`,
+    `one assigned user=${assigned}`];
+  return limited && active && assigned
+    ? passed(id, observed, evidence, ctx, target) : failed(id, observed, evidence, ctx, target);
+}
+
+function isEmulatedSandbox(row: Record<string, unknown>): boolean {
+  return row.executionPlane === "SANDBOX" && row.providerSource === "EMULATED_FAKE_RAILS"
+    && row.providerEnvironment === "EMULATOR";
+}
+
+function isSeededRoute(row: Record<string, unknown>, gateway: string, rail: string): boolean {
+  return row.gatewayCode === gateway && row.railCode === rail && isEmulatedSandbox(row) &&
+    row.credentialState === "VERIFIED" && row.status === "ACTIVE" && Boolean(nonEmptyString(row.effectiveHealthState));
+}
+
+export async function verifyV3SandboxRoutes(
+  _params: Record<string, string>,
+  ctx: VerifierContext,
+): Promise<VerificationResult> {
+  const id = "v3-sandbox-routes";
+  const path = "/sandbox/mirror/routes?pageSize=200";
+  const target = "/api/v1/admin" + path;
+  const response = await ctx.clients.verifier.adminGet(path);
+  const evidence = [evidenceRow(`GET ${target}`, target, response, shortHttpSummary(response))];
+  const blocked = blockedForResponse(response, id, target, "admin edge", [], evidence, ctx, target);
+  if (blocked) return blocked;
+  if (!response.ok || response.status !== 200 || !isRecord(response.body)) {
+    return failed(id, [shortHttpSummary(response)], evidence, ctx, target);
+  }
+  const routes = asArray(response.body.routes).filter(isRecord);
+  const expected = Object.entries(SANDBOX_RAILS);
+  const missing = expected.filter(([gateway, rail]) =>
+    routes.filter(row => isSeededRoute(row, gateway, rail)).length !== 1);
+  const observed = [`matched Sandbox pairs=${expected.length - missing.length}/${expected.length}`];
+  if (missing.length) observed.push(`missing, duplicate or invalid pairs for ${missing.map(([g]) => g).join(", ")}`);
+  return missing.length ? failed(id, observed, evidence, ctx, target) : passed(id, observed, evidence, ctx, target);
+}
+
+export async function verifyV3EdfaliChain(
+  _params: Record<string, string>,
+  ctx: VerifierContext,
+): Promise<VerificationResult> {
+  const id = "v3-edfali-chain";
+  const root = "/sandbox/mirror";
+  const target = "/api/v1/admin" + root + "/gateways";
+  const evidence: EvidenceRow[] = [];
+  const observed: string[] = [];
+  let gateway: Record<string, unknown> | undefined;
+  let rail: Record<string, unknown> | undefined;
+  for (const section of ["gateways", "version", "routes"]) {
+    const path = section === "version"
+      ? `${root}/gateway-versions/${encodeURIComponent(String(gateway?.activeVersionId))}`
+      : `${root}/${section}?pageSize=200`;
+    const response = await ctx.clients.verifier.adminGet(path);
+    const url = "/api/v1/admin" + path;
+    evidence.push(evidenceRow(`GET ${url}`, url, response, shortHttpSummary(response)));
+    const blocked = blockedForResponse(response, id, url, "admin edge", observed, evidence, ctx, target);
+    if (blocked) return blocked;
+    if (!response.ok || response.status !== 200 || !isRecord(response.body)) {
+      return failed(id, [...observed, shortHttpSummary(response)], evidence, ctx, target);
+    }
+    const body = response.body;
+    if (section === "gateways") {
+      gateway = asArray(body.gateways).filter(isRecord).find(row => row.code === "edfali");
+      if (!gateway || !isEmulatedSandbox(gateway) || gateway.status !== "LIVE" ||
+          !nonEmptyString(gateway.id) || !nonEmptyString(gateway.activeVersionId)) {
+        return failed(id, ["No active Sandbox Edfali gateway"], evidence, ctx, target);
+      }
+      observed.push("Sandbox Edfali gateway active");
+    } else if (section === "version") {
+      const active = isEmulatedSandbox(body) && body.gatewayId === gateway?.id &&
+        body.versionId === gateway?.activeVersionId && body.state === "LIVE";
+      const enabled = asArray(body.environments).some(row => isRecord(row) && row.env === "SANDBOX" && row.enabled === true);
+      const auth = isRecord(body.auth) && body.auth.env === "SANDBOX" && body.auth.method === "API_KEY";
+      const verified = asArray(body.credentialSets).some(row => isRecord(row) && row.env === "SANDBOX" && row.status === "VERIFIED");
+      rail = asArray(body.rails).filter(isRecord).find(row => row.code === "edfali" && row.currency === "LYD" && row.collectionMode === "OTP_PULL");
+      const phases = ["INITIATE", "SUBMIT", "VERIFY", "REFUND", "VOID"];
+      const flows = phases.every(phase => asArray(body.flows).some(row => isRecord(row) && row.phase === phase &&
+        row.railId === rail?.id && asArray(row.steps).length > 0));
+      observed.push(`active version linked=${active}`, `environment enabled=${enabled}`, `API key method=${auth}`,
+        `verified Sandbox credentials=${verified}`, `LYD OTP rail=${Boolean(rail)}`, `five flows present=${flows}`);
+      if (!active || !enabled || !auth || !verified || !flows || !rail || !nonEmptyString(rail.id) || !nonEmptyString(rail.routeId)) {
+        return failed(id, observed, evidence, ctx, target);
+      }
+    } else {
+      const linked = asArray(body.routes).some(row => isRecord(row) && isSeededRoute(row, "edfali", "edfali") &&
+        row.id === rail?.routeId && row.railId === rail?.id && row.gatewayId === gateway?.id);
+      observed.push(`route links rail and gateway=${linked}`);
+      if (!linked) return failed(id, observed, evidence, ctx, target);
+    }
+  }
+  return passed(id, observed, evidence, ctx, target);
+}
+
+type ConnectorStage = "draft" | "import" | "credential" | "release";
+
+export function connectorCheck(stage: ConnectorStage) {
+  return async (_params: Record<string, string>, ctx: VerifierContext): Promise<VerificationResult> => {
+    const id = `v3-connector-${stage}`;
+    const imported = stage === "import";
+    const code = imported ? "uat_ai_review" : "uat_edfali";
+    const prefix = imported ? "" : "/sandbox/mirror";
+    const path = `${prefix}/gateways?pageSize=200`;
+    const target = "/api/v1/admin" + path;
+    const evidence: EvidenceRow[] = [];
+    const observed: string[] = [];
+    const finish = (ok: boolean) => (ok ? passed : failed)(id, observed, evidence, ctx, target);
+    const list = await ctx.clients.verifier.adminGet(path);
+    evidence.push(evidenceRow(`GET ${target}`, target, list, shortHttpSummary(list)));
+    const blocked = blockedForResponse(list, id, target, "admin edge", observed, evidence, ctx, target);
+    if (blocked) return blocked;
+    const matches = list.ok && list.status === 200 && isRecord(list.body)
+      ? asArray(list.body.gateways).filter(isRecord).filter(row => row.code === code) : [];
+    const gateway = matches[0];
+    observed.push(`${code} exact matches=${matches.length}`);
+    if (!gateway || matches.length !== 1 || !nonEmptyString(gateway.id)) return finish(false);
+    const versions = asArray(gateway.versions).filter(isRecord);
+    const v1 = versions.find(row => row.versionNumber === 1);
+    if (imported) {
+      const draft = gateway.executionPlane === "LIVE" && v1?.state === "DRAFT" && !gateway.activeVersionId;
+      observed.push(`unpublished test Admin draft=${draft}`);
+      return finish(draft);
+    }
+    if (!isEmulatedSandbox(gateway) || !v1 || !nonEmptyString(v1.id)) return finish(false);
+    const release = stage === "release";
+    const version = release ? versions.find(row => row.versionNumber === 2) : v1;
+    if (!version || !nonEmptyString(version.id)) return finish(false);
+    const versionPath = `${prefix}/gateway-versions/${encodeURIComponent(String(version.id))}`;
+    const url = "/api/v1/admin" + versionPath;
+    const detail = await ctx.clients.verifier.adminGet(versionPath);
+    evidence.push(evidenceRow(`GET ${url}`, url, detail, shortHttpSummary(detail)));
+    const unavailable = blockedForResponse(detail, id, url, "admin edge", observed, evidence, ctx, target);
+    if (unavailable) return unavailable;
+    if (!detail.ok || detail.status !== 200 || !isRecord(detail.body)) return finish(false);
+    const body = detail.body;
+    if (!isEmulatedSandbox(body) || body.gatewayId !== gateway.id || body.versionId !== version.id) return finish(false);
+    const rail = asArray(body.rails).filter(isRecord).find(row =>
+      row.code === "uat_mobile" && row.collectionMode === "OTP_PULL" && row.currency === "LYD");
+    const inputs = asArray(rail?.fields).filter(isRecord).map(row => row.fieldKey);
+    const flows = ["INITIATE", "SUBMIT", "VERIFY", "REFUND", "VOID"].every(phase =>
+      asArray(body.flows).some(row => isRecord(row) && row.phase === phase && row.railId === rail?.id && asArray(row.steps).length > 0));
+    const ready = Boolean(nonEmptyString(rail?.id) && nonEmptyString(rail?.routeId)) &&
+      inputs.includes("customer_mobile") && inputs.includes("otp") && flows &&
+      asArray(body.environments).some(row => isRecord(row) && row.env === "SANDBOX" && row.enabled === true) &&
+      isRecord(body.auth) && body.auth.method === "API_KEY" && body.auth.env === "SANDBOX";
+    observed.push(`Sandbox environment, API key method, route, inputs and five phases present=${ready}`);
+    if (!ready) return finish(false);
+    if (stage === "draft") return finish(body.state === "DRAFT");
+    const verified = asArray(body.credentialSets).some(row => isRecord(row) && row.env === "SANDBOX" && row.status === "VERIFIED");
+    observed.push(`verified Sandbox credential=${verified}`);
+    if (!verified || !release) return finish(verified);
+    const report = isRecord(body.gateReport) ? body.gateReport : null;
+    const gates = asArray(report?.gates);
+    const green = report?.passed === true && gates.length === 12 && Array.from({ length: 12 }, (_, i) => i + 1)
+      .every(n => gates.some(row => isRecord(row) && row.number === n && row.passed === true));
+    const active = gateway.activeVersionId === version.id && gateway.status === "LIVE" && body.state === "LIVE";
+    const rollback = body.rollbackVersionId === v1.id;
+    observed.push(`v2 active=${active}`, `rollback to v1=${rollback}`, `all twelve gates passed=${green}`);
+    return finish(active && rollback && green);
+  };
+}
+
+export async function verifyV3ConnectorSale(params: Record<string, string>, ctx: VerifierContext) {
+  return verifyPaymentByReference(params, ctx, { checkId: "v3-connector-sale", fourWay: true });
 }

@@ -131,8 +131,8 @@ export const DATA_LAB_ACTIONS_V3: DataLabActionMeta[] = [
     risk: "Destructive",
     confirmPhrase: "RESET FAKE RAILS ACCOUNTS",
     description:
-      "Calls the Sandbox Fake Rails emulator to remove its simulated customer accounts and balances through the admin Sandbox proxy. Scenario presets and Sandbox gateway data are left alone.",
-    cleanup: "The action removes the simulated accounts itself; run it again whenever you need a clean bank customer list.",
+      "Removes every merchant’s simulated bank accounts and restores shared account presets in Sandbox. Scenario settings and Sandbox gateway data stay unchanged.",
+    cleanup: "Check that shared presets are available again. Merchant copies must be recreated as needed.",
     params: [],
     stepIds: ["act03-s02"],
   },

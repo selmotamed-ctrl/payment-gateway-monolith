@@ -4,7 +4,7 @@ title: Standalone Part Wall UAT Studio
 status: implemented
 confidence: high
 last_verified: 2026-12-25
-verified_against: uat-studio-v3-2-wp-04p-phase2
+verified_against: uat-studio-v3-2-wp-05-act03-s02
 code:
   - uat-studio/package.json
   - uat-studio/README.md
@@ -77,7 +77,7 @@ tests:
   - tests/unit/guide-academy-contracts.test.ts
 gaps:
   - The legacy Part Wall modules and API are pinned in-process by seven `l5-*.test.ts` suites plus the L5 contract test in `tests/unit/guide-academy-contracts.test.ts` and remain in source until L5 deletion (WP-10); the served UI is now the v3.2 6-view SPA (WP-03). v3.2 tests (`test/v3-*.test.ts`) cover catalog/coverage/store, the Data Lab/Runner action engine and state/run/export APIs, while live Data Lab/runner execution is proved on the test server in `uat-studio/BUILD_TRACKER.md`.
-  - WP-03/WP-04/WP-04R/WP-04P add `uat-studio/web/headless-check.ts`, which boots the built v3.2 SPA on a temporary server and drives all 6 views, authored Chapter 1/act09-s02 Markdown content, gate honesty/counts, sessionStorage persistence, clickable URLs, code copy buttons, the honest unauthored-step notice and Arabic RTL in headless Chromium (22 checks, zero console/page/HTTP errors); there is no separate Playwright spec under `tests/e2e` targeting UAT Studio yet, and the legacy gate-09 script still targets the retired Part Wall DOM. All six Chapter 1 steps and `act09-s02` are authored in per-step Markdown (7 Markdown steps including `act03-s01`) at WP-04P Phase 2; Chapters 2–15 remain scheduled for WP-05..WP-09, and owner approval is pending before WP-05.
+  - Eight of 86 steps have Markdown content in the working tree. WP-05 awaits owner review of its first page, `act03-s02`. Seventeen more pages remain in WP-05. Independent fresh-reader review is outstanding. The Studio headless test covers all six views and all authored pages. No dedicated Studio Playwright spec exists in `tests/e2e`.
   - WP-04P Phase 2 was verified on the working-tree build via a temporary local UAT server (`http://127.0.0.1:5310`) and read-only local stack label checks, then deployed to the local UAT test stack on owner authorization as release `v0.1.0-2e5bbca1` (deployed Chromium smoke 14/14 across the 7 authored pages at 1440/390 px, 0 console/page/HTTP errors). Full by-hand mutation workflows for the migrated payment/four-way/timeout pages were not re-run in this pass (Sandbox mirror transactions were 0 after the prior reset; WP-04R evidence covers them), and no independent fresh-reader review of the six migrated pages was performed yet.
   - External official-provider sandbox and attested testing-server live certification remain `BLOCKED_EXTERNAL`; UAT verifiers report BLOCKED/NOT_VERIFIED honestly where that evidence is absent.
   - Gate-10 (fresh-reader Phase 5 evidence) is deliberately not produced by Phase 4 or the automated suite; it requires two real fresh-reader sessions plus SQLite verification-log cross-checks.
@@ -318,7 +318,15 @@ The CI `uat-studio` job installs the frozen lockfile and runs `bun test` and `bu
 - **Deploy (owner-authorized redeploy, 2026-12-25):** `./deploy/deploy.sh deploy/deploy.local.env --update --only=uat-studio --yes --verbose` exited 0 in 150 s as release `v0.1.0-2e5bbca1` (16/16 stages; state/Google Drive round-trip drill 8 checks PASSED; pre-deploy server backup `21fa20fd-1466-4834-8a11-631fa63a66cb` + scratch restore drill `c97400d7-7730-454a-adc8-0eea83f569a5` PASSED; 2-minute watch clean). Deployed Chromium smoke against `http://127.0.0.1:8448` across all 7 authored pages at 1440 and 390 px: 14/14 pass, 0 console/page/HTTP errors; log `/tmp/opencode/wp04p2-deployed-verify.log`; screenshots `/tmp/opencode/wp04p2-deployed-<step>-desktop.png`.
 - **Unverified / stop state:** full by-hand mutation workflows for the migrated payment/four-way/timeout pages were not re-run because Sandbox mirror transactions total 0 after WP-04R reset (WP-04R evidence covers them; this pass verified rendering, source labels, read-only checks and negative cases); no independent fresh-reader review of the six migrated pages was performed yet. **STOP for owner review/approval of the six rendered pages before WP-05** (`/chapters/2/act03-s02` is the first WP-05 review page).
 
+### 8.7 WP-05 first page — Admin Fake Rails (2026-12-25)
+
+The Chapter 2 entry at `/chapters/2/act03-s02` follows the Chapter 1 Edfali receipt through Admin **Fake Rails Accounts & Clearing**. Six stages cover Transactions, the receipt check, Accounts, Clearing, Webhooks and Chaos. The tester inspects the bank without changing its state. An optional typed `dataLabGuidance` field replaces generic instructions when the only shortcut is global cleanup. The warning precedes the action link and explains that the Sandbox bank removes merchant copies and restores shared presets.
+
+The two system checks are `v3-four-way-match` and `case-a-healthy-scenario`. Four tester confirmations cover facts visible in the product. Both `v3-four-way-match` and `v3-payment-settled-balanced` require exact bank reference equality, Edfali and LYD. The local run verified one new simulated 25.000 LYD payment, a missing reference case, the healthy scenario, all five Admin tabs and four dialogs. The test left the payment available for subsequent steps. The deployed environment still serves WP-04P Phase 2. See `uat-studio/BUILD_TRACKER.md` for the local evidence and review checkpoint.
+
 ## 7. Change history
+
+- 2026-12-25: Added the first WP-05 Markdown page, tightened bank receipt verification, and extended the content, state, verifier and Chromium checks. Owner review precedes `act03-s03`.
 
 - 2026-11-29: initial Story UAT Studio (Acts 1–16 baseline).
 - 2026-12-02: Act 17 / Evolution v2 added; counts corrected to 17 acts / 70 steps / 485 checks / 138 routes / 27 actions / 9 Evolution features; LOCAL/STAGING/RELEASE profiles.

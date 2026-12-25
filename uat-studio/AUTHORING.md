@@ -38,9 +38,9 @@ Use the shape the task needs: a trace can use a comparison table, a failure dril
 
 Check every route, label, precondition and container (page header, row button, row menu or dialog) against the `.tsx` / `.rs` source **and** the running product before publishing. Reconcile discrepancies with source and the running product, and record every factual correction and its source in `uat-studio/BUILD_TRACKER.md`. Never put planning bullets, reviewer notes or a list of coverage strings into the tutorial.
 
-## One-page review rule
+## Review and continuation
 
-**In each new work package, finish the first page end to end, show it to the owner and stop before writing the other pages.** Apply the feedback to the page, this guide and the relevant tests. After the owner approves that page, complete the package in path order. Never infer approval from a file, a commit or passing tests.
+The owner approved the WP-05 reference page on 2026-12-25 and authorised automatic continuation across work packages. Follow the path in order and review each page against the benchmark without waiting for another editorial approval. Record missing evidence explicitly. Editorial approval does not authorise a deployment, a shared reset or a Live-plane mutation.
 
 ## Technical contract
 

@@ -627,7 +627,8 @@ function renderOptionalDataLabCard(content: StepContent): HTMLElement {
       "p",
       { class: "v3-muted v3-small" },
       ...inlineNodes(
-        "Data Lab is optional. Each shortcut opens Data Lab with the action selected. Press **Preflight** until **Preflight · PASSED**, type the exact phrase under **Type exactly:** into **Type the exact confirmation phrase**, press **Run action**, and read the **Result** box. A shortcut replaces only the matching by-hand step; the testing and proof stay with you. Do not assume the shortcut ran; if **Result · Run failed**, follow the failure hints below.",
+        content.dataLabGuidance ??
+          "Data Lab is optional. Each shortcut opens Data Lab with the action selected. Press **Preflight** until **Preflight · PASSED**, type the exact phrase under **Type exactly:** into **Type the exact confirmation phrase**, press **Run action**, and read the **Result** box. A shortcut replaces only the matching by-hand step; the testing and proof stay with you. Do not assume the shortcut ran; if **Result · Run failed**, follow the failure hints below.",
       ),
     ),
   );
