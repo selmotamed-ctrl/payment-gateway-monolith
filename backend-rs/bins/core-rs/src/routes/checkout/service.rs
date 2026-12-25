@@ -469,6 +469,13 @@ pub(crate) async fn attempt_provider_identity(
     pool: &PgPool,
     attempt_id: &str,
 ) -> Result<AttemptProviderIdentity, ApiError> {
+    let Ok(attempt_uuid) = Uuid::parse_str(attempt_id) else {
+        return Err(ApiError::new(
+            500,
+            "PROVIDER_POLICY_UNRESOLVED",
+            "The payment attempt has no provider classification snapshot",
+        ));
+    };
     let row: Result<Option<AttemptIdentityRow>, sqlx::Error> = sqlx::query_as(
         "SELECT a.provider_source::text AS attempt_source,
                 a.provider_environment::text AS attempt_environment,
@@ -485,9 +492,9 @@ pub(crate) async fn attempt_provider_identity(
            JOIN gateway_versions gv ON gv.id = a.gateway_version_id
            JOIN gateways g ON g.id = gv.gateway_id
            JOIN rail_routes rr ON rr.id = a.route_id
-          WHERE a.id::text = $1",
+          WHERE a.id = $1",
     )
-    .bind(attempt_id)
+    .bind(attempt_uuid)
     .fetch_optional(pool)
     .await;
     let row = match row {
