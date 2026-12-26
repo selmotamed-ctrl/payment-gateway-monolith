@@ -284,6 +284,7 @@ export const TERMINAL_STATUSES: AttemptStatus[] = [
     "BLOCKED",
     "PARTIALLY_REFUNDED",
     "REFUNDED",
+    "DISPUTED",
 ];
 
 export const PENDING_STATUSES: AttemptStatus[] = [

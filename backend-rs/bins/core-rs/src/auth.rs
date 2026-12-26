@@ -769,6 +769,21 @@ pub fn claims_fallback_allowed_for(
     })
 }
 
+/// Verified session claims attached to the request by [`AuthService::authenticate_request`].
+#[derive(Debug, Clone)]
+pub struct VerifiedSessionExtension(pub pg_domain_auth::VerifiedSession);
+
+/// Read the verified session claims attached during authentication, if any.
+#[must_use]
+pub fn verified_session_from_request(
+    request: &HttpRequest,
+) -> Option<pg_domain_auth::VerifiedSession> {
+    request
+        .extensions()
+        .get::<VerifiedSessionExtension>()
+        .map(|ext| ext.0.clone())
+}
+
 /// The authenticator of one process.
 #[derive(Clone)]
 pub struct AuthService {
@@ -1473,8 +1488,10 @@ impl AuthService {
 
     /// `authenticate(request)`: choose the token family and resolve the principal.
     pub async fn authenticate(&self, headers: &HeaderMap, now: DateTime<Utc>) -> AuthResult {
-        self.authenticate_with_client_ip(headers, client_ip_from_header(headers), now)
-            .await
+        let (principal, _) = self
+            .authenticate_with_client_ip(headers, client_ip_from_header(headers), now)
+            .await?;
+        Ok(principal)
     }
 
     /// `authenticate` for a real request, with the trusted client address.
@@ -1483,8 +1500,15 @@ impl AuthService {
         request: &HttpRequest,
         now: DateTime<Utc>,
     ) -> AuthResult {
-        self.authenticate_with_client_ip(request.headers(), crate::http::client_ip(request), now)
-            .await
+        let (principal, verified) = self
+            .authenticate_with_client_ip(request.headers(), crate::http::client_ip(request), now)
+            .await?;
+        if let Some(session) = verified {
+            request
+                .extensions_mut()
+                .insert(VerifiedSessionExtension(session));
+        }
+        Ok(principal)
     }
 
     async fn authenticate_with_client_ip(
@@ -1492,7 +1516,7 @@ impl AuthService {
         headers: &HeaderMap,
         client_ip: Option<String>,
         now: DateTime<Utc>,
-    ) -> AuthResult {
+    ) -> Result<(Principal, Option<VerifiedSession>), ApiError> {
         let token = bearer_token(headers).ok_or_else(|| api_error(AuthError::auth_required()))?;
         if is_api_token(&token) {
             if !token_matches_plane(&token, self.plane) {
@@ -1501,9 +1525,11 @@ impl AuthService {
                     self.plane,
                 )));
             }
-            return self.resolve_api_token(&token, client_ip, now).await;
+            let principal = self.resolve_api_token(&token, client_ip, now).await?;
+            return Ok((principal, None));
         }
-        self.resolve_session(&token, now).await
+        let (principal, verified) = self.resolve_session(&token, now).await?;
+        Ok((principal, Some(verified)))
     }
 
     /// `resolveApiTokenPrincipal` supporting v1 SHA-256 and v2 `public_id` + HMAC tokens
@@ -1631,14 +1657,22 @@ impl AuthService {
     }
 
     /// `resolveSessionPrincipal`.
-    async fn resolve_session(&self, token: &str, now: DateTime<Utc>) -> AuthResult {
+    async fn resolve_session(
+        &self,
+        token: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(Principal, VerifiedSession), ApiError> {
         match self.plane {
             ExecutionPlane::Live => self.resolve_live_session(token, now).await,
             ExecutionPlane::Sandbox => self.resolve_sandbox_session(token, now).await,
         }
     }
 
-    async fn resolve_live_session(&self, token: &str, now: DateTime<Utc>) -> AuthResult {
+    async fn resolve_live_session(
+        &self,
+        token: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(Principal, VerifiedSession), ApiError> {
         let verified = self.verify_and_check_plane(token, now).await?;
         if self.revocations.is_revoked(verified.jti(), now).await? {
             return Err(api_error(AuthError::session_revoked(
@@ -1652,17 +1686,22 @@ impl AuthService {
         }
         // Keep the activity clock and shared auth-context snapshot fresh (debounced).
         self.after_authenticated_async(user.id, now, true);
-        Ok(Principal::from_session(
+        let principal = Principal::from_session(
             &verified,
             user.id.to_string(),
             user.role,
             user.merchant_id.map(|id| id.to_string()),
             authorities,
             string_array(&user.app_scope_ids),
-        ))
+        );
+        Ok((principal, verified))
     }
 
-    async fn resolve_sandbox_session(&self, token: &str, now: DateTime<Utc>) -> AuthResult {
+    async fn resolve_sandbox_session(
+        &self,
+        token: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(Principal, VerifiedSession), ApiError> {
         match &self.mirror_mode {
             MirrorMode::Live => self.resolve_live_session(token, now).await,
             MirrorMode::Introspect { .. } => self.resolve_sandbox_introspected(token, now).await,
@@ -1672,7 +1711,11 @@ impl AuthService {
 
     /// Sandbox session resolution when Live introspection is configured: Live verifies the token,
     /// revocation, MFA/status and merchant state, and the mirror copies that authoritative context.
-    async fn resolve_sandbox_introspected(&self, token: &str, now: DateTime<Utc>) -> AuthResult {
+    async fn resolve_sandbox_introspected(
+        &self,
+        token: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(Principal, VerifiedSession), ApiError> {
         let response = self.introspect_live(token).await?;
         let context = &response.context;
         if !response.active || context.status != "ACTIVE" {
@@ -1757,20 +1800,25 @@ impl AuthService {
             channel: Some(channel),
             claims,
         };
-        Ok(Principal::from_session(
+        let principal = Principal::from_session(
             &verified,
             user.id.to_string(),
             user.role,
             user.merchant_id.map(|id| id.to_string()),
             authorities,
             context.app_scope_ids.clone(),
-        ))
+        );
+        Ok((principal, verified))
     }
 
     /// Sandbox fallback bridge using the plane-neutral snapshot published by Live; in
     /// development/test only, a missing snapshot falls back to signed claims. Production/staging
     /// fails closed when neither introspection nor a snapshot is available.
-    async fn resolve_sandbox_bridged(&self, token: &str, now: DateTime<Utc>) -> AuthResult {
+    async fn resolve_sandbox_bridged(
+        &self,
+        token: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(Principal, VerifiedSession), ApiError> {
         let verified = self.verify_and_check_plane(token, now).await?;
         if self.revocations.is_revoked(verified.jti(), now).await? {
             return Err(api_error(AuthError::session_revoked(
@@ -1880,12 +1928,13 @@ impl AuthService {
             )
             .map_err(api_error)?;
             self.touch_activity_async(user.id, now);
-            return self.build_sandbox_principal(
+            let principal = self.build_sandbox_principal(
                 &verified,
                 &user,
                 &context.authorities,
                 &context.app_scope_ids,
-            );
+            )?;
+            return Ok((principal, verified));
         }
 
         if !self.claims_fallback_allowed {
@@ -1942,7 +1991,9 @@ impl AuthService {
             return Err(api_error(AuthError::session_authorities_empty()));
         }
         let app_scope_ids = string_array(&user.app_scope_ids);
-        self.build_sandbox_principal(&verified, &user, &authorities, &app_scope_ids)
+        let principal =
+            self.build_sandbox_principal(&verified, &user, &authorities, &app_scope_ids)?;
+        Ok((principal, verified))
     }
 
     fn build_sandbox_principal(

@@ -53,33 +53,14 @@ impl MultipartForm {
     }
 }
 
-fn boundary_of(content_type: &str) -> Option<String> {
-    let lower = content_type.to_ascii_lowercase();
-    if !lower.starts_with("multipart/form-data") {
-        return None;
-    }
-    let boundary_index = lower.find("boundary=")?;
-    let raw = &content_type[boundary_index + "boundary=".len()..];
-    let raw = raw.split(';').next().unwrap_or(raw).trim();
-    let raw = raw.trim_matches('"');
-    if raw.is_empty() || raw.len() > 200 {
-        return None;
-    }
-    Some(raw.to_owned())
-}
-
 fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
+    if needle.is_empty() || haystack.len().checked_sub(from)? < needle.len() {
         return None;
     }
-    let mut index = from;
-    while index + needle.len() <= haystack.len() {
-        if &haystack[index..index + needle.len()] == needle {
-            return Some(index);
-        }
-        index += 1;
-    }
-    None
+    haystack[from..]
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .map(|pos| from + pos)
 }
 
 fn parse_disposition(value: &str) -> (Option<String>, Option<String>) {
@@ -107,17 +88,18 @@ pub fn parse_multipart(
     max_file_bytes: u64,
     max_fields: usize,
 ) -> Result<MultipartForm, ApiError> {
-    let Some(boundary) = boundary_of(content_type) else {
+    let Ok(boundary) = pg_edge::multipart::extract_boundary(content_type) else {
         return Err(ApiError::new(
             400,
             "UPLOAD_INVALID",
             "The multipart payload could not be parsed",
         ));
     };
-    let delimiter = format!("--{boundary}").into_bytes();
+    let first_delimiter = format!("--{boundary}").into_bytes();
+    let body_delimiter = format!("\r\n--{boundary}").into_bytes();
     let mut form = MultipartForm::default();
-    let mut cursor = match find(body, &delimiter, 0) {
-        Some(index) => index + delimiter.len(),
+    let mut cursor = match find(body, &first_delimiter, 0) {
+        Some(index) => index + first_delimiter.len(),
         None => {
             return Err(ApiError::new(
                 400,
@@ -131,9 +113,14 @@ pub fn parse_multipart(
         if body.get(cursor..cursor + 2) == Some(b"--") {
             break;
         }
-        if body.get(cursor..cursor + 2) == Some(b"\r\n") {
-            cursor += 2;
+        if body.get(cursor..cursor + 2) != Some(b"\r\n") {
+            return Err(ApiError::new(
+                400,
+                "UPLOAD_INVALID",
+                "The multipart payload could not be parsed",
+            ));
         }
+        cursor += 2;
         let Some(header_end) = find(body, b"\r\n\r\n", cursor) else {
             return Err(ApiError::new(
                 400,
@@ -141,30 +128,16 @@ pub fn parse_multipart(
                 "The multipart payload could not be parsed",
             ));
         };
-        let headers = String::from_utf8_lossy(&body[cursor..header_end]).to_string();
+        let headers = String::from_utf8_lossy(&body[cursor..header_end]);
         let content_start = header_end + 4;
-        let Some(next) = find(body, &delimiter, content_start) else {
+        let Some(next) = find(body, &body_delimiter, content_start) else {
             return Err(ApiError::new(
                 400,
                 "UPLOAD_INVALID",
                 "The multipart payload could not be parsed",
             ));
         };
-        // The CRLF before the delimiter belongs to the framing, not the content.
-        let mut content_end = next;
-        if content_end >= 2 && body.get(content_end - 2..content_end) == Some(b"\r\n") {
-            content_end -= 2;
-        }
-        // A part whose delimiter immediately follows the header block has no content; without
-        // this guard `content_end` could fall below `content_start` and the slice below panics
-        // (Campaign v2 R7, admin multipart DoS).
-        if content_end < content_start {
-            return Err(ApiError::new(
-                400,
-                "UPLOAD_INVALID",
-                "The multipart payload could not be parsed",
-            ));
-        }
+        let content = &body[content_start..next];
         let mut name = None;
         let mut filename = None;
         let mut part_type = "application/octet-stream".to_owned();
@@ -201,8 +174,7 @@ pub fn parse_multipart(
                         "Unexpected file field in the multipart payload",
                     ));
                 }
-                let bytes = body[content_start..content_end].to_vec();
-                if bytes.len() as u64 > max_file_bytes {
+                if content.len() as u64 > max_file_bytes {
                     return Err(ApiError::new(
                         413,
                         "UPLOAD_TOO_LARGE",
@@ -212,7 +184,7 @@ pub fn parse_multipart(
                 form.file = Some(UploadFile {
                     filename,
                     content_type: part_type,
-                    bytes,
+                    bytes: content.to_vec(),
                 });
             }
             None => {
@@ -223,13 +195,11 @@ pub fn parse_multipart(
                         "The multipart payload could not be parsed",
                     ));
                 }
-                form.fields.push((
-                    name,
-                    String::from_utf8_lossy(&body[content_start..content_end]).to_string(),
-                ));
+                form.fields
+                    .push((name, String::from_utf8_lossy(content).into_owned()));
             }
         }
-        cursor = next + delimiter.len();
+        cursor = next + body_delimiter.len();
     }
     Ok(form)
 }
@@ -473,6 +443,42 @@ mod tests {
             .expect_err("error");
         assert_eq!(error.status, 413);
         assert_eq!(error.code, "UPLOAD_TOO_LARGE");
+    }
+
+    #[test]
+    fn boundary_parameter_ignores_substring_in_other_params() {
+        let body = multipart(
+            "real",
+            &[("file", Some("doc.pdf"), "application/pdf", b"%PDF-1.7")],
+        );
+        let form = parse_multipart(
+            "multipart/form-data; foo=\"xboundary=fake\"; boundary=real",
+            &body,
+            "file",
+            1024,
+            32,
+        )
+        .expect("parsed");
+        assert_eq!(form.file.expect("file").bytes, b"%PDF-1.7");
+    }
+
+    #[test]
+    fn file_body_containing_bare_boundary_is_not_truncated() {
+        let content = b"a,b--xyz,c";
+        let body = multipart("xyz", &[("file", Some("a.csv"), "text/csv", content)]);
+        let form = parse_multipart("multipart/form-data; boundary=xyz", &body, "file", 1024, 32)
+            .expect("parsed");
+        assert_eq!(form.file.expect("file").bytes, content);
+    }
+
+    #[test]
+    fn delimiter_without_crlf_or_closing_dashes_is_rejected() {
+        let body =
+            b"--xyz!bad\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nv\r\n--xyz--\r\n";
+        let error = parse_multipart("multipart/form-data; boundary=xyz", body, "file", 1024, 32)
+            .expect_err("error");
+        assert_eq!(error.status, 400);
+        assert_eq!(error.code, "UPLOAD_INVALID");
     }
 
     #[test]

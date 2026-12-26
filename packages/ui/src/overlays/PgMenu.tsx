@@ -44,6 +44,8 @@ export const PgMenu = dc(
         let closeTimer: ReturnType<typeof setTimeout> | undefined;
         let openTimer: ReturnType<typeof setTimeout> | undefined;
         let restoreFocus = false;
+        let unmounted = false;
+        let listenersAttached = false;
         /** Plain mirror so the activator slot is not re-rendered by open state. */
         let openMirror = openState.value;
 
@@ -177,6 +179,20 @@ export const PgMenu = dc(
             else void openPanel(keyboard);
         };
 
+        const attachListeners = () => {
+            if (listenersAttached || typeof window === "undefined") return;
+            window.addEventListener("resize", updatePosition, { passive: true });
+            window.addEventListener("scroll", updatePosition, { capture: true, passive: true });
+            listenersAttached = true;
+        };
+
+        const detachListeners = () => {
+            if (!listenersAttached || typeof window === "undefined") return;
+            window.removeEventListener("resize", updatePosition);
+            window.removeEventListener("scroll", updatePosition, true);
+            listenersAttached = false;
+        };
+
         watch(
             openState,
             (open, previous) => {
@@ -190,19 +206,14 @@ export const PgMenu = dc(
                 }
                 if (open) {
                     void nextTick(() => {
+                        if (unmounted || !openState.value) return;
                         updatePosition();
                         decorateActivator();
                         if (restoreFocus) focusFirst();
-                        if (typeof window !== "undefined") {
-                            window.addEventListener("resize", updatePosition, { passive: true });
-                            window.addEventListener("scroll", updatePosition, true);
-                        }
+                        attachListeners();
                     });
                 } else {
-                    if (typeof window !== "undefined") {
-                        window.removeEventListener("resize", updatePosition);
-                        window.removeEventListener("scroll", updatePosition, true);
-                    }
+                    detachListeners();
                     decorateActivator();
                     if (previous && restoreFocus) activatorElement()?.focus?.();
                     restoreFocus = false;
@@ -214,7 +225,12 @@ export const PgMenu = dc(
         watch(
             () => props.location,
             () => {
-                if (isOpen()) void nextTick(updatePosition);
+                if (isOpen()) {
+                    void nextTick(() => {
+                        if (unmounted || !openState.value) return;
+                        updatePosition();
+                    });
+                }
             },
         );
 
@@ -261,13 +277,11 @@ export const PgMenu = dc(
         void nextTick(decorateActivator);
 
         onBeforeUnmount(() => {
+            unmounted = true;
             clearTimers();
             if (overlayId) closeOverlay(overlayId);
             overlayId = null;
-            if (typeof window !== "undefined") {
-                window.removeEventListener("resize", updatePosition);
-                window.removeEventListener("scroll", updatePosition, true);
-            }
+            detachListeners();
         });
 
         return () => (

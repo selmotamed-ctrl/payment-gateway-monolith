@@ -325,6 +325,8 @@ export const Table = defineComponent(
                               const indicator =
                                   tone === "error" ? "danger" : tone === "neutral" || tone === "primary" ? null : tone;
 
+                              const rowKey = rowKeyOf(row, index);
+
                               return (
                                   <tr
                                       key={`${index + (props.skip ?? 0)}`}
@@ -340,7 +342,7 @@ export const Table = defineComponent(
                                           .filter(Boolean)
                                           .join(" ")}
                                       aria-selected={
-                                          props.selectable ? (isSelected(rowKeyOf(row, index)) ? "true" : "false") : undefined
+                                          props.selectable ? (isSelected(rowKey) ? "true" : "false") : undefined
                                       }
                                       onClick={
                                           typeof props.onRowClick === "function"
@@ -357,16 +359,16 @@ export const Table = defineComponent(
                                                   <PgCheckbox
                                                       density="compact"
                                                       hideDetails
-                                                      modelValue={isSelected(rowKeyOf(row, index))}
+                                                      modelValue={isSelected(rowKey)}
                                                       onUpdate:modelValue={(checked: unknown) =>
-                                                          toggleRowSelection(rowKeyOf(row, index), checked)
+                                                          toggleRowSelection(rowKey, checked)
                                                       }
                                                   />
                                               </label>
                                           </td>
                                       )}
                                       {headersList.map((header, headerIndex) => {
-                                          const cellKey = `${index}${headerIndex}`;
+                                          const cellKey = `${rowKey}::${header.key}`;
 
                                           if (header.Value) {
                                               return (

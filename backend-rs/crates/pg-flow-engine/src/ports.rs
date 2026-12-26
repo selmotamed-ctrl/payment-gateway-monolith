@@ -665,6 +665,17 @@ pub trait FlowStore: Send + Sync {
         idempotency_key_hash: Option<&str>,
     ) -> Result<bool, StoreError>;
 
+    /// Cumulative executed/executing refund and chargeback amount for an attempt, optionally
+    /// excluding the adjustment currently being executed or replayed. Defaults to zero for
+    /// lightweight in-memory stores that do not track adjustments.
+    async fn refunded_amount(
+        &self,
+        _attempt_id: &str,
+        _exclude_adjustment_id: Option<&str>,
+    ) -> Result<Decimal, StoreError> {
+        Ok(Decimal::ZERO)
+    }
+
     /// `cancelAttemptAtomically`. The default implementation walks the same preconditions with a
     /// compare-and-set; an adapter overrides it with the one conditional `UPDATE`.
     async fn cancel_attempt(&self, attempt_id: &str) -> Result<CancelOutcome, StoreError> {
@@ -684,6 +695,7 @@ pub trait FlowStore: Send + Sync {
                     | PaymentStatus::Expired
                     | PaymentStatus::Cancelled
                     | PaymentStatus::Blocked
+                    | PaymentStatus::Disputed
             );
         if !cancellable {
             return Ok(CancelOutcome {

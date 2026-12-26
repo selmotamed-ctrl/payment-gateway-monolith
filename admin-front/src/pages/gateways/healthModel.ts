@@ -1,3 +1,6 @@
+import Decimal from "decimal.js";
+import { toDecimal } from "@/utils/money";
+
 /**
  * Pure chart models for the gateway health drawer. The API returns per-route health samples
  * (oldest first, `successRate` 0..1 or null) and 30 days of per-currency route volume.
@@ -78,8 +81,8 @@ export const latencyAxisMax = (samples: readonly HealthSample[]): number => {
 export interface VolumeSeries {
     days: string[];
     currencies: string[];
-    /** One array per currency, aligned with `days`; missing days are 0. */
-    amountByCurrency: Record<string, number[]>;
+    /** One array of 4-decimal strings per currency, aligned with `days`; missing days are "0.0000". */
+    amountByCurrency: Record<string, string[]>;
     attempts: number[];
     successes: number[];
     totalAttempts: number;
@@ -100,17 +103,22 @@ export const buildVolumeSeries = (rows: readonly DailyVolume[]): VolumeSeries =>
     }
     const index = new Map(days.map((day, position) => [day, position]));
     const currencies = [...new Set(rows.map((row) => row.currency))].sort();
-    const amountByCurrency: Record<string, number[]> = Object.fromEntries(currencies.map((currency) => [currency, days.map(() => 0)]));
+    const decimalByCurrency: Record<string, Decimal[]> = Object.fromEntries(
+        currencies.map((currency) => [currency, days.map(() => new Decimal(0))]),
+    );
     const attempts = days.map(() => 0);
     const successes = days.map(() => 0);
     for (const row of rows) {
         const position = index.get(row.day);
         if (position === undefined) continue;
-        const amounts = amountByCurrency[row.currency];
-        if (amounts) amounts[position] = roundTo((amounts[position] ?? 0) + Number(row.volumeAmount || 0), 4);
+        const amounts = decimalByCurrency[row.currency];
+        if (amounts) amounts[position] = (amounts[position] ?? new Decimal(0)).plus(toDecimal(row.volumeAmount));
         attempts[position] = (attempts[position] ?? 0) + row.attemptCount;
         successes[position] = (successes[position] ?? 0) + row.successCount;
     }
+    const amountByCurrency: Record<string, string[]> = Object.fromEntries(
+        currencies.map((currency) => [currency, (decimalByCurrency[currency] ?? []).map((value) => value.toFixed(4))]),
+    );
     return {
         days,
         currencies,

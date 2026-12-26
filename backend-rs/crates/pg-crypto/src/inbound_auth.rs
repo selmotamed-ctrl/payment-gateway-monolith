@@ -60,6 +60,13 @@ pub struct InboundCallbackInput<'a> {
     pub now: DateTime<Utc>,
 }
 
+fn is_timestamp_within_window(now_seconds: i64, ts_seconds: i64, tolerance_seconds: i64) -> bool {
+    if tolerance_seconds < 0 {
+        return false;
+    }
+    now_seconds.abs_diff(ts_seconds) <= tolerance_seconds.unsigned_abs()
+}
+
 /// Verify callback authentication strictly per gateway `policy` (`E-SEC-09`).
 pub fn verify_inbound_callback(
     policy: InboundSignaturePolicy,
@@ -89,7 +96,7 @@ pub fn verify_inbound_callback(
             let ts = input
                 .timestamp_seconds
                 .ok_or(InboundAuthError::TimestampOutOfWindow)?;
-            if (input.now.timestamp() - ts).abs() > input.tolerance_seconds {
+            if !is_timestamp_within_window(input.now.timestamp(), ts, input.tolerance_seconds) {
                 return Err(InboundAuthError::TimestampOutOfWindow);
             }
             let ts_str = ts.to_string();
@@ -109,7 +116,7 @@ pub fn verify_inbound_callback(
         }
         InboundSignaturePolicy::RequiredHmacSha256Hex => {
             if let Some(ts) = input.timestamp_seconds {
-                if (input.now.timestamp() - ts).abs() > input.tolerance_seconds {
+                if !is_timestamp_within_window(input.now.timestamp(), ts, input.tolerance_seconds) {
                     return Err(InboundAuthError::TimestampOutOfWindow);
                 }
             }
@@ -209,5 +216,51 @@ mod tests {
             replay.check_and_record("msg-1", now),
             Err(InboundAuthError::ReplayDetected)
         );
+    }
+
+    #[test]
+    fn rejects_extreme_timestamps_without_overflow() {
+        let now = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).expect("now");
+        let sec = standard_webhook_secret();
+        let body = r#"{"ok":true}"#;
+        let wrapping_ts = now.timestamp().wrapping_sub(i64::MIN);
+
+        for policy in [
+            InboundSignaturePolicy::RequiredStandardWebhook,
+            InboundSignaturePolicy::RequiredHmacSha256Hex,
+        ] {
+            for ts in [i64::MIN, wrapping_ts, i64::MAX] {
+                assert_eq!(
+                    verify_inbound_callback(
+                        policy,
+                        std::slice::from_ref(&sec),
+                        InboundCallbackInput {
+                            body,
+                            signature_header: Some("deadbeef"),
+                            nonce_or_id: Some("msg-1"),
+                            timestamp_seconds: Some(ts),
+                            tolerance_seconds: 300,
+                            now,
+                        },
+                    ),
+                    Err(InboundAuthError::TimestampOutOfWindow)
+                );
+            }
+            assert_eq!(
+                verify_inbound_callback(
+                    policy,
+                    std::slice::from_ref(&sec),
+                    InboundCallbackInput {
+                        body,
+                        signature_header: Some("deadbeef"),
+                        nonce_or_id: Some("msg-1"),
+                        timestamp_seconds: Some(now.timestamp()),
+                        tolerance_seconds: -1,
+                        now,
+                    },
+                ),
+                Err(InboundAuthError::TimestampOutOfWindow)
+            );
+        }
     }
 }

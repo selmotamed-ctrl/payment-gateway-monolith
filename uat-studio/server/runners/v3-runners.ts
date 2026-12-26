@@ -634,6 +634,38 @@ async function verifyPackagedTestBinary(
   };
 }
 
+const PRODUCTION_TARGET_RE =
+  /^\s*(?:export\s+)?(?:DEPLOY_ENV|DEPLOYMENT_ENV|ENVIRONMENT)\s*=\s*(?:"production"|'production'|production)\s*(?:#.*)?$/im;
+
+function resolveBenchTargetEnv():
+  | { ok: true; envPath: string }
+  | { ok: false; stderr: string } {
+  const envPath =
+    process.env.UAT_BENCH_TARGET_ENV?.trim() || readCredential("UAT_BENCH_TARGET_ENV") || "";
+  if (!envPath || !fs.existsSync(envPath)) {
+    return {
+      ok: false,
+      stderr: "Missing server-held pg-bench target deployment document (UAT_BENCH_TARGET_ENV).",
+    };
+  }
+  let raw: string;
+  try {
+    raw = fs.readFileSync(envPath, "utf8");
+  } catch {
+    return {
+      ok: false,
+      stderr: "Server-held pg-bench target deployment document (UAT_BENCH_TARGET_ENV) could not be read.",
+    };
+  }
+  if (PRODUCTION_TARGET_RE.test(raw)) {
+    return {
+      ok: false,
+      stderr: "Refusing pg-bench smoke against a production deployment.",
+    };
+  }
+  return { ok: true, envPath };
+}
+
 async function verifyBenchSmoke(): Promise<{
   ok: boolean;
   exitCode: number | null;
@@ -645,19 +677,11 @@ async function verifyBenchSmoke(): Promise<{
   if (!binaryExists(binary)) {
     return { ok: false, exitCode: 127, stdout: "", stderr: "Packaged pg-bench binary is missing." };
   }
-  const envPath = process.env.UAT_BENCH_TARGET_ENV?.trim() || readCredential("UAT_BENCH_TARGET_ENV") || "";
-  if (!envPath || !fs.existsSync(envPath)) {
-    return {
-      ok: false,
-      exitCode: 127,
-      stdout: "",
-      stderr: "Missing server-held pg-bench target deployment document (UAT_BENCH_TARGET_ENV).",
-    };
+  const target = resolveBenchTargetEnv();
+  if (!target.ok) {
+    return { ok: false, exitCode: 127, stdout: "", stderr: target.stderr };
   }
-  const raw = fs.readFileSync(envPath, "utf8");
-  if (/^\s*(?:DEPLOY_ENV|DEPLOYMENT_ENV|ENVIRONMENT)\s*=\s*production\b/im.test(raw)) {
-    return { ok: false, exitCode: 127, stdout: "", stderr: "Refusing pg-bench smoke against a production deployment." };
-  }
+  const { envPath } = target;
   const runId = `uat-smoke-${Date.now()}`;
   const env = baseEnv({
     DEV_PASSWORD: readCredential("DEV_PASSWORD") || "",
@@ -728,6 +752,7 @@ export async function preflightRunner(
   const add = (code: string, label: string, ok: boolean, detail: string) =>
     checks.push(check(code, label, ok, detail));
 
+  const benchTarget = runner.id === "vr-bench-smoke" ? resolveBenchTargetEnv() : null;
   const assetChecks: Record<string, boolean> = {
     "vr-verify-transcripts": fs.existsSync(
       asset("backend-rs", "tests", "golden-vectors", "report-transcripts", "manifest.json"),
@@ -751,8 +776,7 @@ export async function preflightRunner(
     "vr-evolution-e2e": Boolean(process.env.UAT_EVOLUTION_RUNNER_BIN && binaryExists(process.env.UAT_EVOLUTION_RUNNER_BIN)) &&
       readCredential("UAT_EVOLUTION_TEST_DATABASE_URL") !== null,
     "vr-bench-smoke":
-      binaryExists(benchBinary()) &&
-      Boolean(process.env.UAT_BENCH_TARGET_ENV && fs.existsSync(process.env.UAT_BENCH_TARGET_ENV)),
+      binaryExists(benchBinary()) && Boolean(benchTarget?.ok),
     "vr-ledger-shard-repair":
       Boolean(process.env.UAT_LEDGER_REPAIR_RUNNER_BIN && binaryExists(process.env.UAT_LEDGER_REPAIR_RUNNER_BIN)) &&
       readCredential("UAT_LEDGER_REPAIR_TEST_DATABASE_URL") !== null,
@@ -830,7 +854,9 @@ export async function preflightRunner(
       prodGuard,
       prodGuard
         ? "pg-bench and a non-production UAT_BENCH_TARGET_ENV are configured."
-        : "Missing packaged pg-bench binary or non-production UAT_BENCH_TARGET_ENV.",
+        : (benchTarget && !benchTarget.ok
+            ? benchTarget.stderr
+            : "Missing packaged pg-bench binary or non-production UAT_BENCH_TARGET_ENV."),
     );
   } else if (runner.id === "vr-ledger-shard-repair") {
     add(

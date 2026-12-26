@@ -216,12 +216,29 @@ pub fn set_arabic_fts_enabled(enabled: bool) {
     ARABIC_FTS_ENABLED.store(enabled, Ordering::Relaxed);
 }
 
+/// Escape `\`, `%`, and `_` in one pass for PostgreSQL `LIKE`/`ILIKE ... ESCAPE '\'`.
+/// Returns [`std::borrow::Cow::Borrowed`] when the input contains no metacharacters.
+fn escape_like(value: &str) -> std::borrow::Cow<'_, str> {
+    if !value.bytes().any(|b| matches!(b, b'\\' | b'%' | b'_')) {
+        return std::borrow::Cow::Borrowed(value);
+    }
+    let mut escaped = String::with_capacity(value.len() + 4);
+    for ch in value.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    std::borrow::Cow::Owned(escaped)
+}
+
 fn or_like(builder: &mut QueryBuilder<Postgres>, first: &mut bool, column: &str, value: &str) {
     if *first {
         *first = false;
     } else {
         builder.push(" OR ");
     }
+    let escaped_value = escape_like(value).into_owned();
     let arabic_normalized = pg_search::fts::normalize_arabic_fts(value);
     if ARABIC_FTS_ENABLED.load(Ordering::Relaxed)
         && value
@@ -229,23 +246,24 @@ fn or_like(builder: &mut QueryBuilder<Postgres>, first: &mut bool, column: &str,
             .any(|ch| ('\u{0600}'..='\u{06FF}').contains(&ch))
         && !arabic_normalized.is_empty()
     {
+        let escaped_arabic = escape_like(&arabic_normalized).into_owned();
         builder
             .push("(")
             .push(column)
             .push(" ILIKE '%' || ")
-            .push_bind(value.to_owned())
-            .push(" || '%' OR pgw_normalize_arabic(COALESCE(")
+            .push_bind(escaped_value)
+            .push(" || '%' ESCAPE '\\' OR pgw_normalize_arabic(COALESCE(")
             .push(column)
             .push(", '')) LIKE '%' || ")
-            .push_bind(arabic_normalized)
-            .push(" || '%'")
+            .push_bind(escaped_arabic)
+            .push(" || '%' ESCAPE '\\'")
             .push(")");
     } else {
         builder
             .push(column)
             .push(" ILIKE '%' || ")
-            .push_bind(value.to_owned())
-            .push(" || '%'");
+            .push_bind(escaped_value)
+            .push(" || '%' ESCAPE '\\'");
     }
 }
 
@@ -264,8 +282,8 @@ fn or_like_phone(
         builder
             .push(column)
             .push(" ILIKE '%' || ")
-            .push_bind(variant.clone())
-            .push(" || '%'");
+            .push_bind(escape_like(variant).into_owned())
+            .push(" || '%' ESCAPE '\\'");
     }
 }
 
@@ -479,10 +497,14 @@ const SHORT_TERM_WINDOW_ATTEMPTS: i64 = 2_000;
 /// scan for shorter `LIKE '%…%'` patterns, so a 1-2 character term never benefits from the GIN.
 const TRIGRAM_MIN_CHARS: usize = 3;
 
-/// Whether a term is too short for the trigram index (counted in characters, like PostgreSQL's
-/// `pg_trgm` pattern extraction, so Arabic terms are classified correctly).
+/// Whether a term is too short for the trigram index (counted in non-wildcard characters,
+/// like PostgreSQL's `pg_trgm` pattern extraction, so Arabic terms are classified correctly and
+/// wildcard-padded terms cannot bypass the bounded short-term window).
 fn is_short_search_term(term: &str) -> bool {
-    term.chars().count() < TRIGRAM_MIN_CHARS
+    term.chars()
+        .filter(|ch| !matches!(ch, '%' | '_' | '\\'))
+        .count()
+        < TRIGRAM_MIN_CHARS
 }
 
 async fn payment_attempts(
@@ -2527,12 +2549,25 @@ mod tests {
 
     #[test]
     fn short_search_terms_are_the_ones_the_trigram_index_cannot_serve() {
-        for term in ["a", "ab", "PL", "12", "لا", "٠١"] {
+        for term in [
+            "a", "ab", "PL", "12", "لا", "٠١", "%%%", "a%%", "__a", r"\%%",
+        ] {
             assert!(is_short_search_term(term), "{term} should be short");
         }
         for term in ["abc", "PAY-1", "لا م", "123"] {
             assert!(!is_short_search_term(term), "{term} should not be short");
         }
+    }
+
+    #[test]
+    fn escape_like_escapes_metacharacters_and_borrows_clean_input() {
+        assert!(matches!(
+            escape_like("hello"),
+            std::borrow::Cow::Borrowed("hello")
+        ));
+        assert_eq!(escape_like(r"a%b_c\d").as_ref(), r"a\%b\_c\\d");
+        assert_eq!(escape_like("%%").as_ref(), r"\%\%");
+        assert_eq!(escape_like("متجر_100%").as_ref(), r"متجر\_100\%");
     }
 
     #[test]

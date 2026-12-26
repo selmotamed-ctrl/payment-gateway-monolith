@@ -66,6 +66,8 @@ validate_db_name() {
 }
 validate_db_name "$DB_NAME"
 validate_db_name "$SANDBOX_DB_NAME"
+validate_db_name "$FAKE_RAILS_DB_NAME"
+validate_db_name "$FAKE_RAILS_DB_USER"
 usage() { sed -n '3,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 in_codespaces() { [[ -n "${CODESPACE_NAME:-}" && -n "${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-}" ]]; }
 
@@ -198,10 +200,21 @@ start_front() {
   fi
   (
     cd "$ROOT/$name"
-    env -u DATABASE_URL -u KMS_MASTER_KEY -u OBJECT_STORAGE_KEK_KEYRING \
-      NODE_ENV=production VITE_API_URL="http://127.0.0.1:$api" VITE_FAKE_RAILS_API="http://127.0.0.1:$api" \
-      VITE_MY_TAILSCALE="$(public_host "$port")" \
-      nohup bun run preview -- --port "$port" --strictPort --host 127.0.0.1 >> "$LOGS/$name.log" 2>&1 < /dev/null &
+    local env_args=(
+      PATH="$PATH"
+      HOME="$HOME"
+      NODE_ENV=production
+      VITE_API_URL="http://127.0.0.1:$api"
+      VITE_FAKE_RAILS_API="http://127.0.0.1:$api"
+      VITE_MY_TAILSCALE="$(public_host "$port")"
+    )
+    [[ -n "${TMPDIR:-}" ]] && env_args+=(TMPDIR="$TMPDIR")
+    [[ -n "${BUN_INSTALL:-}" ]] && env_args+=(BUN_INSTALL="$BUN_INSTALL")
+    [[ -n "${USER:-}" ]] && env_args+=(USER="$USER")
+    [[ -n "${LANG:-}" ]] && env_args+=(LANG="$LANG")
+    [[ -n "${LC_ALL:-}" ]] && env_args+=(LC_ALL="$LC_ALL")
+    nohup env -i "${env_args[@]}" \
+      bun run preview -- --port "$port" --strictPort --host 127.0.0.1 >> "$LOGS/$name.log" 2>&1 < /dev/null &
     echo $! > "$pf"
   )
   info "started $name (port $port)"
@@ -334,16 +347,28 @@ cmd_start() {
 
   step "PostgreSQL 18 & Databases"
   pg_isready --host="$DB_HOST" --port="$DB_PORT" >/dev/null 2>&1 || die "PostgreSQL is not reachable at ${DB_HOST}:${DB_PORT}"
-  for db in "$DB_NAME" "$SANDBOX_DB_NAME"; do
-    psql_admin --dbname=postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$db'" | grep -q 1 \
-      || psql_admin --dbname=postgres -c "CREATE DATABASE \"$db\"" >/dev/null
-  done
-  # Dedicated Fake Rails PostgreSQL store (own role + database; never Live/Sandbox).
-  psql_admin --dbname=postgres -tAc "SELECT 1 FROM pg_roles WHERE rolname = '$FAKE_RAILS_DB_USER'" | grep -q 1 \
-    || psql_admin --dbname=postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE \"$FAKE_RAILS_DB_USER\" LOGIN PASSWORD '$FAKE_RAILS_DB_PASSWORD'" >/dev/null
-  psql_admin --dbname=postgres -v ON_ERROR_STOP=1 -c "ALTER ROLE \"$FAKE_RAILS_DB_USER\" WITH LOGIN PASSWORD '$FAKE_RAILS_DB_PASSWORD'" >/dev/null
-  psql_admin --dbname=postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$FAKE_RAILS_DB_NAME'" | grep -q 1 \
-    || psql_admin --dbname=postgres -c "CREATE DATABASE \"$FAKE_RAILS_DB_NAME\" OWNER \"$FAKE_RAILS_DB_USER\"" >/dev/null
+  psql_admin --dbname=postgres --no-password \
+    -v ON_ERROR_STOP=1 \
+    -v live_db="$DB_NAME" \
+    -v sandbox_db="$SANDBOX_DB_NAME" \
+    -v fake_role="$FAKE_RAILS_DB_USER" \
+    -v fake_password="$FAKE_RAILS_DB_PASSWORD" \
+    -v fake_db="$FAKE_RAILS_DB_NAME" >/dev/null <<'SQL'
+SELECT format('CREATE DATABASE %I', :'live_db')
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'live_db')
+\gexec
+SELECT format('CREATE DATABASE %I', :'sandbox_db')
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'sandbox_db')
+\gexec
+SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'fake_role', :'fake_password')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'fake_role')
+\gexec
+SELECT format('ALTER ROLE %I WITH LOGIN PASSWORD %L', :'fake_role', :'fake_password')
+\gexec
+SELECT format('CREATE DATABASE %I OWNER %I', :'fake_db', :'fake_role')
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'fake_db')
+\gexec
+SQL
 
   step "mTLS Certificates & Migrations"
   [[ -f "$CERTS/core-back.crt" ]] || "$PGCTL_BIN" pki dev --dir "$CERTS"
@@ -525,9 +550,18 @@ cmd_logs() {
 cmd_reset_db() {
   [[ "${1:-}" == "--yes-delete-dev-database" ]] || die "re-run with --yes-delete-dev-database to confirm."
   cmd_stop
-  psql_admin --dbname=postgres -c "DROP DATABASE IF EXISTS \"${DB_NAME}\" WITH (FORCE)" >/dev/null
-  psql_admin --dbname=postgres -c "DROP DATABASE IF EXISTS \"${SANDBOX_DB_NAME}\" WITH (FORCE)" >/dev/null
-  psql_admin --dbname=postgres -c "DROP DATABASE IF EXISTS \"${FAKE_RAILS_DB_NAME}\" WITH (FORCE)" >/dev/null
+  psql_admin --dbname=postgres --no-password \
+    -v ON_ERROR_STOP=1 \
+    -v live_db="$DB_NAME" \
+    -v sandbox_db="$SANDBOX_DB_NAME" \
+    -v fake_db="$FAKE_RAILS_DB_NAME" >/dev/null <<'SQL'
+SELECT format('DROP DATABASE IF EXISTS %I WITH (FORCE)', :'live_db')
+\gexec
+SELECT format('DROP DATABASE IF EXISTS %I WITH (FORCE)', :'sandbox_db')
+\gexec
+SELECT format('DROP DATABASE IF EXISTS %I WITH (FORCE)', :'fake_db')
+\gexec
+SQL
   rm -f "$SECRETS_FILE" "$KMS_FINGERPRINT_FILE" "$STATE"/*.stamp "$STATE"/seed*.done
   rm -rf "$STATE/object-storage" "$STATE/fake-rails-data"
 }

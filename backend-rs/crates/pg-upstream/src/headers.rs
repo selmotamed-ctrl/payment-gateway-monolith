@@ -267,17 +267,21 @@ pub fn build_core_headers(
         None => headers.remove("x-pg-min-lsn"),
     }
 
-    if let Some(key) = meta
+    match meta
         .idempotency_key
         .filter(|key| valid_idempotency_key(key))
     {
-        headers.set("idempotency-key", key);
+        Some(key) => headers.set("idempotency-key", key),
+        None => headers.remove("idempotency-key"),
     }
 
     if meta.plane == Plane::Sandbox {
         for (name, value) in crate::config::sandbox_headers(meta.channel) {
             headers.set(name, value);
         }
+    } else {
+        headers.remove("x-execution-plane");
+        headers.remove("x-sandbox-proxy");
     }
 
     // E-OPS-01: preserve valid W3C `traceparent` if present, otherwise mint a trace header derived
@@ -566,6 +570,30 @@ mod tests {
         request.channel = EdgeChannel::Admin;
         let headers = build_core_headers(&[], &request).expect("headers");
         assert_eq!(headers.get("x-sandbox-proxy"), Some("admin-back"));
+    }
+
+    #[test]
+    fn live_plane_strips_spoofed_plane_and_invalid_idempotency_headers() {
+        let mut request = meta(EdgeChannel::Admin);
+        request.plane = Plane::Live;
+        request.idempotency_key = None;
+        let headers = build_core_headers(
+            &[
+                ("x-execution-plane", "SANDBOX"),
+                ("x-sandbox-proxy", "admin-back"),
+                ("idempotency-key", "caller-supplied-key"),
+            ],
+            &request,
+        )
+        .expect("headers");
+        assert!(!headers.contains("x-execution-plane"));
+        assert!(!headers.contains("x-sandbox-proxy"));
+        assert!(!headers.contains("idempotency-key"));
+
+        request.idempotency_key = Some("bad");
+        let headers = build_core_headers(&[("idempotency-key", "caller-supplied-key")], &request)
+            .expect("headers");
+        assert!(!headers.contains("idempotency-key"));
     }
 
     #[test]

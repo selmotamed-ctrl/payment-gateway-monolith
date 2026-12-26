@@ -741,47 +741,10 @@ pub struct StatementRow {
     pub row_type: String,
 }
 
-/// `parseCsvRows`: RFC 4180 quoting, `\r` ignored, empty rows dropped.
+/// `parseCsvRows`: RFC 4180 quoting, `\r` ignored, empty rows dropped, leading UTF-8 BOM stripped.
 #[must_use]
 pub fn parse_csv_rows(input: &str, delimiter: char) -> Vec<Vec<String>> {
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    let mut current: Vec<String> = Vec::new();
-    let mut field = String::new();
-    let mut in_quotes = false;
-    let mut characters = input.chars().peekable();
-    while let Some(character) = characters.next() {
-        if in_quotes {
-            if character == '"' {
-                if characters.peek() == Some(&'"') {
-                    field.push('"');
-                    characters.next();
-                    continue;
-                }
-                in_quotes = false;
-                continue;
-            }
-            field.push(character);
-            continue;
-        }
-        match character {
-            '"' => in_quotes = true,
-            character if character == delimiter => {
-                current.push(std::mem::take(&mut field));
-            }
-            '\r' => {}
-            '\n' => {
-                current.push(std::mem::take(&mut field));
-                rows.push(std::mem::take(&mut current));
-            }
-            other => field.push(other),
-        }
-    }
-    if !field.is_empty() || !current.is_empty() {
-        current.push(field);
-        rows.push(current);
-    }
-    rows.retain(|row| row.iter().any(|cell| !cell.trim().is_empty()));
-    rows
+    pg_domain_recon::parse_csv_rows(input, delimiter)
 }
 
 /// `normalizeColumnMap`: the camelCase name first, then the snake_case alias.
@@ -889,10 +852,30 @@ pub fn detect_row_type(raw: Option<&str>) -> &'static str {
     ROW_UNKNOWN
 }
 
+/// Returns `true` when `raw` represents a `SETTLEMENT` row type (case-insensitive, zero-alloc).
+#[must_use]
+fn is_settlement_row_type(raw: &str) -> bool {
+    raw.trim().eq_ignore_ascii_case(ROW_SETTLEMENT)
+}
+
+/// Validates strict 3-digit thousands grouping (e.g. `1,234,567` or `1.234.567`).
+fn is_valid_grouped_int(int_part: &str, sep: char) -> bool {
+    let mut groups = int_part.split(sep);
+    let Some(first) = groups.next() else {
+        return false;
+    };
+    if first.is_empty() || first.len() > 3 || !first.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    groups.all(|group| group.len() == 3 && group.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Parses one monetary cell to four decimals, half away from zero.
 ///
 /// A blank cell is `Ok(None)` (optional fee). Any non-blank value containing anything except
-/// digits, a leading sign, `.` and `,` is a typed error; malformed text is never coerced to zero.
+/// digits, a leading sign, `.` and `,` is a typed error; malformed or ambiguous values (such as
+/// comma-only `1,250` where thousands vs. decimal separator cannot be distinguished) are rejected
+/// instead of silently shifting magnitude by 1,000x.
 fn parse_money_field(raw: &str) -> Result<Option<Decimal>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -904,28 +887,92 @@ fn parse_money_field(raw: &str) -> Result<Option<Decimal>, String> {
     if !allowed {
         return Err(format!("invalid monetary amount '{trimmed}'"));
     }
-    let unsigned = trimmed
-        .strip_prefix('-')
-        .or_else(|| trimmed.strip_prefix('+'))
-        .unwrap_or(trimmed);
+    let (negative, unsigned) = if let Some(rest) = trimmed.strip_prefix('-') {
+        (true, rest)
+    } else if let Some(rest) = trimmed.strip_prefix('+') {
+        (false, rest)
+    } else {
+        (false, trimmed)
+    };
     if unsigned.is_empty() || unsigned.contains('-') || unsigned.contains('+') {
         return Err(format!("invalid monetary amount '{trimmed}'"));
     }
-    let normalised = if trimmed.contains(',') && !trimmed.contains('.') {
-        trimmed.replace(',', ".")
-    } else {
-        trimmed.replace(',', "")
+
+    let last_dot = unsigned.rfind('.');
+    let last_comma = unsigned.rfind(',');
+    let normalised: std::borrow::Cow<'_, str> = match (last_dot, last_comma) {
+        (None, None) => std::borrow::Cow::Borrowed(unsigned),
+        (Some(_), None) => {
+            if unsigned.matches('.').count() > 1
+                || unsigned.starts_with('.')
+                || unsigned.ends_with('.')
+            {
+                return Err(format!("invalid monetary amount '{trimmed}'"));
+            }
+            std::borrow::Cow::Borrowed(unsigned)
+        }
+        (Some(dot_pos), Some(comma_pos)) => {
+            let (thousands_sep, decimal_pos) = if dot_pos > comma_pos {
+                (',', dot_pos)
+            } else {
+                ('.', comma_pos)
+            };
+            let int_part = &unsigned[..decimal_pos];
+            let frac_part = &unsigned[decimal_pos + 1..];
+            if frac_part.is_empty()
+                || !frac_part.bytes().all(|b| b.is_ascii_digit())
+                || !is_valid_grouped_int(int_part, thousands_sep)
+            {
+                return Err(format!("invalid monetary amount '{trimmed}'"));
+            }
+            let mut buf = String::with_capacity(unsigned.len());
+            for ch in int_part.chars() {
+                if ch != thousands_sep {
+                    buf.push(ch);
+                }
+            }
+            buf.push('.');
+            buf.push_str(frac_part);
+            std::borrow::Cow::Owned(buf)
+        }
+        (None, Some(_)) => {
+            let comma_count = unsigned.matches(',').count();
+            if comma_count > 1 {
+                if !is_valid_grouped_int(unsigned, ',') {
+                    return Err(format!("invalid monetary amount '{trimmed}'"));
+                }
+                std::borrow::Cow::Owned(unsigned.replace(',', ""))
+            } else {
+                let Some((int_part, frac_part)) = unsigned.split_once(',') else {
+                    return Err(format!("invalid monetary amount '{trimmed}'"));
+                };
+                if int_part.is_empty() || frac_part.is_empty() {
+                    return Err(format!("invalid monetary amount '{trimmed}'"));
+                }
+                // `^[1-9]\d{0,2},\d{3}$` is ambiguous between thousands grouping (e.g. `1,250`)
+                // and a three-decimal comma value (e.g. `1.250` LYD). Refuse rather than guess.
+                if !int_part.starts_with('0')
+                    && frac_part.len() == 3
+                    && (1..=3).contains(&int_part.len())
+                {
+                    return Err(format!(
+                        "ambiguous monetary amount '{trimmed}': omit thousands separators or include an explicit decimal separator"
+                    ));
+                }
+                std::borrow::Cow::Owned(unsigned.replace(',', "."))
+            }
+        }
     };
-    if normalised.matches('.').count() > 1
-        || normalised.starts_with('.')
-        || normalised.ends_with('.')
-    {
-        return Err(format!("invalid monetary amount '{trimmed}'"));
+
+    let mut parsed = Decimal::from_str_exact(normalised.as_ref())
+        .map_err(|_| format!("invalid monetary amount '{trimmed}'"))?;
+    if negative && !parsed.is_zero() {
+        parsed = -parsed;
     }
-    normalised
-        .parse::<Decimal>()
-        .map(|value| Some(value.round_dp_with_strategy(4, RoundingStrategy::MidpointAwayFromZero)))
-        .map_err(|_| format!("invalid monetary amount '{trimmed}'"))
+    Ok(Some(parsed.round_dp_with_strategy(
+        4,
+        RoundingStrategy::MidpointAwayFromZero,
+    )))
 }
 
 #[cfg(test)]
@@ -1829,6 +1876,37 @@ async fn load_group_settlement_state(
     Ok((state, false))
 }
 
+/// Namespaced per-row deduplication key for statement ingestion.
+///
+/// Includes `row_type` and key source so a `CHARGEBACK` and `SETTLEMENT` referencing the same
+/// payment do not collide, and never keys on `batch_reference` alone (combining it with amount
+/// and occurrence timestamp so distinct lines inside one batch are all preserved).
+fn statement_row_dedupe_key(row: &StatementRow) -> String {
+    let row_type = row.row_type.trim().to_ascii_uppercase();
+    let occurred = || {
+        row.occurred_at
+            .map(|value| {
+                DateTime::<Utc>::from_naive_utc_and_offset(value, Utc)
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            })
+            .unwrap_or_default()
+    };
+    if let Some(reference) = row.our_reference.as_deref().filter(|v| !v.is_empty()) {
+        return format!("{row_type}:our:{reference}");
+    }
+    if let Some(reference) = row.provider_reference.as_deref().filter(|v| !v.is_empty()) {
+        return format!("{row_type}:prov:{reference}");
+    }
+    if let Some(reference) = row.batch_reference.as_deref().filter(|v| !v.is_empty()) {
+        return format!(
+            "{row_type}:batch:{reference}|{}|{}",
+            money_text(row.amount),
+            occurred()
+        );
+    }
+    format!("{row_type}:amt:{}|{}", money_text(row.amount), occurred())
+}
+
 impl ReconciliationJobHandler {
     #[must_use]
     pub fn new(config: ReconciliationHandlerConfig) -> Self {
@@ -1988,6 +2066,7 @@ impl ReconciliationJobHandler {
 
         let mut tx = self.config.pool.begin().await.map_err(db_error)?;
         let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut seen_refs: BTreeSet<String> = BTreeSet::new();
         let mut matched = 0_i64;
         let mut amount_mismatch = 0_i64;
         let mut missing_at_gateway = 0_i64;
@@ -1997,23 +2076,7 @@ impl ReconciliationJobHandler {
         let mut ambiguous = 0_i64;
 
         for row in &normalized {
-            let dedupe_key = row
-                .our_reference
-                .clone()
-                .or_else(|| row.provider_reference.clone())
-                .or_else(|| row.batch_reference.clone())
-                .unwrap_or_else(|| {
-                    format!(
-                        "{}|{}",
-                        money_text(row.amount),
-                        row.occurred_at
-                            .map(|value| {
-                                DateTime::<Utc>::from_naive_utc_and_offset(value, Utc)
-                                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-                            })
-                            .unwrap_or_default()
-                    )
-                });
+            let dedupe_key = statement_row_dedupe_key(row);
             if seen.contains(&dedupe_key) {
                 duplicates += 1;
                 insert_item(
@@ -2035,6 +2098,12 @@ impl ReconciliationJobHandler {
                 continue;
             }
             seen.insert(dedupe_key.clone());
+            if let Some(r) = row.our_reference.as_deref().filter(|v| !v.is_empty()) {
+                seen_refs.insert(r.to_owned());
+            }
+            if let Some(r) = row.provider_reference.as_deref().filter(|v| !v.is_empty()) {
+                seen_refs.insert(r.to_owned());
+            }
 
             let row_currency = row.currency.clone().or_else(|| source_currency.clone());
             let scope = MatchScope {
@@ -2122,7 +2191,17 @@ impl ReconciliationJobHandler {
                     }
                     continue;
                 }
-                AttemptMatch::One(attempt) => *attempt,
+                AttemptMatch::One(attempt) => {
+                    seen_refs.insert(attempt.reference.clone());
+                    if let Some(r) = attempt
+                        .provider_reference
+                        .as_deref()
+                        .filter(|v| !v.is_empty())
+                    {
+                        seen_refs.insert(r.to_owned());
+                    }
+                    *attempt
+                }
             };
             let expected = attempt
                 .settled_amount
@@ -2168,7 +2247,14 @@ impl ReconciliationJobHandler {
             )
             .await?;
 
-            if attempt.settlement_sweepable() {
+            if !is_settlement_row_type(&row.row_type) {
+                info!(
+                    run_id = %run_id,
+                    attempt_id = %attempt.id,
+                    row_type = %row.row_type,
+                    "fee variance skipped for non-settlement statement row"
+                );
+            } else if attempt.settlement_sweepable() {
                 let accrued_fee = round_money(attempt.gateway_fee_amount.unwrap_or(Decimal::ZERO));
                 let statement_fee = round_money(row.fee);
                 let Some(currency) = context.currency.clone() else {
@@ -2280,7 +2366,7 @@ impl ReconciliationJobHandler {
                 Some(value) => value.clone(),
                 None => reference.clone(),
             };
-            if seen.contains(&key) || seen.contains(&reference) {
+            if seen_refs.contains(&key) || seen_refs.contains(&reference) {
                 continue;
             }
             missing_locally += 1;
@@ -2423,9 +2509,9 @@ impl ReconciliationJobHandler {
         let batch_source = statement_parser_config(&parser_config, false).supports_batch_net
             || settlement_lag_days > 0;
         let items = sqlx::query(
-            "SELECT id, attempt_id, result::text AS result, statement_amount, statement_fee, batch_reference,
-                    currency, gateway_id, env::text AS env, credential_set_id, operator_case_id,
-                    our_reference, provider_reference
+            "SELECT id, attempt_id, result::text AS result, row_type, statement_amount, statement_fee,
+                    batch_reference, currency, gateway_id, env::text AS env, credential_set_id,
+                    operator_case_id, our_reference, provider_reference
                FROM reconciliation_items WHERE run_id = $1 ORDER BY created_at ASC",
         )
         .bind(run_id)
@@ -2435,6 +2521,12 @@ impl ReconciliationJobHandler {
         let mut candidate_items = Vec::new();
         for item in items {
             let result: String = item.try_get("result").map_err(row_error)?;
+            let row_type: Option<String> = item.try_get("row_type").unwrap_or(None);
+            if !row_type.as_deref().is_some_and(is_settlement_row_type) {
+                // Only explicit SETTLEMENT rows may feed positive SETTLEMENT_SWEEP credits;
+                // debits, chargebacks, reversals, fees and unclassified rows are excluded.
+                continue;
+            }
             let operator_case_id: Option<String> = item.try_get("operator_case_id").unwrap_or(None);
             if operator_case_id.is_some() {
                 // An ambiguous match (or another pre-cased exception) must not be swept.
@@ -4203,14 +4295,92 @@ mod tests {
         );
         assert_eq!(
             parse_money("1.234,56").expect("money"),
-            Decimal::new(12346, 4)
+            Decimal::new(12345600, 4)
         );
+        assert_eq!(
+            parse_money("1.234.567,89").expect("money"),
+            Decimal::new(12345678900, 4)
+        );
+        assert_eq!(
+            parse_money("1,000,000").expect("money"),
+            Decimal::new(10000000000, 4)
+        );
+        assert_eq!(
+            parse_money("1234,50").expect("money"),
+            Decimal::new(12345000, 4)
+        );
+        assert_eq!(
+            parse_money("0,125").expect("zero-leading decimal comma"),
+            Decimal::new(1250, 4)
+        );
+        assert_eq!(
+            parse_money("-1.234,56").expect("money"),
+            Decimal::new(-12345600, 4)
+        );
+        assert_eq!(
+            parse_money("-1,234.50").expect("money"),
+            Decimal::new(-12345000, 4)
+        );
+        assert_eq!(parse_money("-0.00").expect("zero"), Decimal::ZERO);
         assert_eq!(parse_money("").expect("empty fee"), Decimal::ZERO);
         assert_eq!(money_text(Decimal::new(1234, 4)), "0.1234");
         assert_eq!(money_text(Decimal::new(-12345, 4)), "-1.2345");
-        for bad in ["12abc", "1.2.3", "abc", "1,", "-"] {
+        for bad in [
+            "12abc", "1.2.3", "abc", "1,", "-", ",5", "1,250", "12,345", "-1,250", "1,00,000",
+            "1.2.3,45", "1,2,3.45",
+        ] {
             assert!(parse_money(bad).is_err(), "{bad:?} must be a parse error");
         }
+    }
+
+    #[test]
+    fn dedupe_key_namespaces_row_type_and_batch_rows() {
+        let occurred =
+            NaiveDate::from_ymd_opt(2026, 12, 1).and_then(|date| date.and_hms_opt(10, 0, 0));
+        let settlement = StatementRow {
+            our_reference: Some("PAY-1001".to_owned()),
+            provider_reference: None,
+            batch_reference: None,
+            amount: Decimal::new(1000000, 4),
+            fee: Decimal::ZERO,
+            currency: Some("LYD".to_owned()),
+            occurred_at: occurred,
+            row_type: ROW_SETTLEMENT.to_owned(),
+        };
+        let chargeback = StatementRow {
+            row_type: ROW_CHARGEBACK.to_owned(),
+            ..settlement.clone()
+        };
+        assert_ne!(
+            statement_row_dedupe_key(&settlement),
+            statement_row_dedupe_key(&chargeback)
+        );
+
+        let batch_a = StatementRow {
+            our_reference: None,
+            provider_reference: None,
+            batch_reference: Some("BATCH-1".to_owned()),
+            amount: Decimal::new(100000, 4),
+            ..settlement.clone()
+        };
+        let batch_b = StatementRow {
+            amount: Decimal::new(200000, 4),
+            ..batch_a.clone()
+        };
+        assert_ne!(
+            statement_row_dedupe_key(&batch_a),
+            statement_row_dedupe_key(&batch_b)
+        );
+        assert_eq!(
+            statement_row_dedupe_key(&batch_a),
+            statement_row_dedupe_key(&batch_a.clone())
+        );
+        assert!(is_settlement_row_type("SETTLEMENT"));
+        assert!(is_settlement_row_type(" settlement "));
+        assert!(!is_settlement_row_type("REVERSAL"));
+        assert!(!is_settlement_row_type("CHARGEBACK"));
+        assert!(!is_settlement_row_type("FEE"));
+        assert!(!is_settlement_row_type("UNKNOWN"));
     }
 
     #[test]

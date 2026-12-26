@@ -113,13 +113,9 @@ VERSION_NAME="${COMPANION_VERSION_NAME:-1.0.${VERSION_CODE}}"
 CONTENT_HASH="$(node -e "const m=require('./public/content/manifest.json'); process.stdout.write(m.contentHash.slice(0,7))")"
 
 GRADLE_ARGS=(-PCOMPANION_VERSION_CODE="$VERSION_CODE" -PCOMPANION_VERSION_NAME="$VERSION_NAME")
+USE_RELEASE_SIGNING=0
 if [[ "$MODE" == "release" && -n "${COMPANION_KEYSTORE_FILE:-}" ]]; then
-    GRADLE_ARGS+=(
-        -PCOMPANION_KEYSTORE_FILE="$COMPANION_KEYSTORE_FILE"
-        -PCOMPANION_KEYSTORE_PASSWORD="$COMPANION_KEYSTORE_PASSWORD"
-        -PCOMPANION_KEY_ALIAS="$COMPANION_KEY_ALIAS"
-        -PCOMPANION_KEY_PASSWORD="$COMPANION_KEY_PASSWORD"
-    )
+    USE_RELEASE_SIGNING=1
     GRADLE_TASK="assembleRelease"
     APK_DIR="$ROOT/android/app/build/outputs/apk/release"
     APK_SOURCE="$APK_DIR/app-release.apk"
@@ -138,6 +134,11 @@ echo "==> building $BUILD_KIND APK (version $VERSION_NAME / $VERSION_CODE)"
 chmod +x android/gradlew
 (
     cd android
+    # Pass signing secrets via environment variables (read by android/app/build.gradle)
+    # so they never appear on ./gradlew's command line or in /proc/<pid>/cmdline.
+    if [[ "$USE_RELEASE_SIGNING" -eq 1 ]]; then
+        export COMPANION_KEYSTORE_FILE COMPANION_KEYSTORE_PASSWORD COMPANION_KEY_ALIAS COMPANION_KEY_PASSWORD
+    fi
     ./gradlew "$GRADLE_TASK" --no-daemon "${GRADLE_ARGS[@]}"
 )
 

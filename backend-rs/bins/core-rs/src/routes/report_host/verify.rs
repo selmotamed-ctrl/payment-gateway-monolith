@@ -409,7 +409,7 @@ pub async fn dry_run_with(
                         LAYER_QUERY,
                         path,
                         "QUERY_COMPILATION_FAILED",
-                        format!("The dataset could not be compiled or explained: {error}"),
+                        error.message().to_owned(),
                     )
                     .with_hint("Check every model, alias, column, relation and binding against the transcript."),
                 );
@@ -434,12 +434,19 @@ pub async fn dry_run_with(
                 }
             }
             Err(error) => {
+                tracing::warn!(
+                    kind = ?error.kind,
+                    sqlstate = ?error.sqlstate,
+                    error = %crate::security::pan::redact_text(&error.message),
+                    dataset = %dataset.dataset_id,
+                    "report dry-run explain failed"
+                );
                 diagnostics.push(
                     ReportDiagnostic::error(
                         LAYER_QUERY,
                         path,
                         "QUERY_COMPILATION_FAILED",
-                        format!("The dataset could not be compiled or explained: {error}"),
+                        safe_explain_error_message(error.kind),
                     )
                     .with_hint("Check every model, alias, column, relation and binding against the transcript."),
                 );
@@ -458,12 +465,19 @@ pub async fn dry_run_with(
                 datasets.insert(dataset.dataset_id.clone(), result.rows);
             }
             Err(error) => {
+                tracing::warn!(
+                    kind = ?error.kind,
+                    sqlstate = ?error.sqlstate,
+                    error = %crate::security::pan::redact_text(&error.message),
+                    dataset = %dataset.dataset_id,
+                    "report dry-run execution failed"
+                );
                 diagnostics.push(
                     ReportDiagnostic::error(
                         LAYER_EXECUTION,
                         "datasets",
                         "DRY_RUN_EXECUTION_FAILED",
-                        format!("Read-only dry-run failed: {error}"),
+                        safe_dry_run_error_message(error.kind),
                     )
                     .with_hint(
                         "Check the dataset WHERE bindings, relation names, column names and input defaults; the dry-run uses synthesized sample values.",
@@ -500,6 +514,36 @@ pub async fn dry_run_with(
         );
     }
     diagnostics
+}
+
+fn safe_explain_error_message(kind: pg_report_engine::runtime::DatabaseErrorKind) -> &'static str {
+    use pg_report_engine::runtime::DatabaseErrorKind;
+    match kind {
+        DatabaseErrorKind::ReadOnlyViolation => {
+            "The dataset query was rejected because it is not read-only."
+        }
+        DatabaseErrorKind::Timeout | DatabaseErrorKind::LockTimeout => {
+            "The dataset query plan check timed out."
+        }
+        DatabaseErrorKind::Connection => "The reporting database is temporarily unavailable.",
+        DatabaseErrorKind::Query => "The dataset could not be compiled or explained.",
+    }
+}
+
+fn safe_dry_run_error_message(kind: pg_report_engine::runtime::DatabaseErrorKind) -> &'static str {
+    use pg_report_engine::runtime::DatabaseErrorKind;
+    match kind {
+        DatabaseErrorKind::ReadOnlyViolation => {
+            "Read-only dry-run rejected because the query is not read-only."
+        }
+        DatabaseErrorKind::Timeout | DatabaseErrorKind::LockTimeout => {
+            "Read-only dry-run timed out."
+        }
+        DatabaseErrorKind::Connection => {
+            "Read-only dry-run failed because the reporting database is temporarily unavailable."
+        }
+        DatabaseErrorKind::Query => "Read-only dry-run failed due to a query error.",
+    }
 }
 
 /// The staff dry run with the default host limits.

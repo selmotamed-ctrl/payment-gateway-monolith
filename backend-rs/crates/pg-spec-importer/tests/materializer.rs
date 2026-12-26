@@ -449,7 +449,8 @@ async fn an_invalid_spec_is_refused_before_any_write() {
 async fn the_plan_reports_the_route_and_credential_decisions() {
     let spec = pg_spec_importer::schema::decode_integration_spec(&otp_spec()).expect("valid");
     let credentials = BTreeMap::from([("MerchantSecretKey".to_owned(), "abc".to_owned())]);
-    let plan = plan_materialization(&spec, ImportMode::NewVersion, &credentials, &TestSealer);
+    let plan = plan_materialization(&spec, ImportMode::NewVersion, &credentials, &TestSealer)
+        .expect("plan");
     assert_eq!(plan.rail_route.status, "PAUSED");
     assert_eq!(
         plan.change_note,
@@ -561,4 +562,38 @@ async fn the_simulator_runs_inside_the_materialiser_against_the_stored_spec() {
         error,
         ImportError::Store(StoreError::new("connection reset"))
     );
+}
+
+struct FailingSealer;
+
+impl SecretSealer for FailingSealer {
+    fn seal(&self, _plaintext: &str, _key_id: &str) -> Result<String, String> {
+        Err("kms unavailable".to_owned())
+    }
+}
+
+#[tokio::test]
+async fn seal_failure_aborts_plan_and_materialization_without_storing_empty_secret() {
+    let spec = pg_spec_importer::schema::decode_integration_spec(&otp_spec()).expect("valid");
+    let credentials = BTreeMap::from([("MerchantSecretKey".to_owned(), "super-secret".to_owned())]);
+    let error = plan_materialization(&spec, ImportMode::CreateNew, &credentials, &FailingSealer)
+        .expect_err("sealing failure must propagate");
+    match error {
+        ImportError::Store(err) => {
+            assert!(err.message.contains("CREDENTIAL_SEAL_FAILED"));
+            assert!(!err.message.contains("super-secret"));
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    let mut store = MemStore::new();
+    let result = materialize_spec(
+        &mut store,
+        &input(otp_spec(), ImportMode::CreateNew, credentials),
+        &SimulateOptions::default(),
+        &FailingSealer,
+    )
+    .await;
+    assert!(matches!(result, Err(ImportError::Store(_))));
+    assert!(store.calls.is_empty());
 }

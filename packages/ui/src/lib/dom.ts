@@ -61,9 +61,40 @@ const FOCUSABLE =
     'a[href],button:not([disabled]),textarea:not([disabled]),input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])';
 
 /** Focus trap + initial focus + focus return for modal surfaces. */
-export const useFocusTrap = (root: Ref<HTMLElement | null>, active: Ref<boolean>) => {
+export const useFocusTrap = (
+    root: Ref<HTMLElement | null>,
+    active: Ref<boolean>,
+    isTop?: () => boolean,
+) => {
     if (!isBrowser) return;
     let restoreTo: HTMLElement | null = null;
+    let rafId: number | null = null;
+    let listening = false;
+
+    const cancelRaf = () => {
+        if (rafId !== null) {
+            cancelAnimationFrame(rafId);
+            rafId = null;
+        }
+    };
+
+    const attach = () => {
+        if (listening) return;
+        document.addEventListener("keydown", onKeydown);
+        listening = true;
+    };
+
+    const detach = () => {
+        if (!listening) return;
+        document.removeEventListener("keydown", onKeydown);
+        listening = false;
+    };
+
+    const restoreFocus = () => {
+        const target = restoreTo;
+        restoreTo = null;
+        if (target && target.isConnected) target.focus?.();
+    };
 
     const focusables = (): HTMLElement[] => {
         const element = root.value;
@@ -75,19 +106,23 @@ export const useFocusTrap = (root: Ref<HTMLElement | null>, active: Ref<boolean>
 
     const onKeydown = (event: KeyboardEvent) => {
         if (event.key !== "Tab" || !active.value) return;
+        if (isTop && !isTop()) return;
+        const container = root.value;
+        if (!container) return;
         const list = focusables();
         if (!list.length) {
             event.preventDefault();
-            root.value?.focus();
+            container.focus();
             return;
         }
         const first = list[0]!;
         const last = list[list.length - 1]!;
         const current = document.activeElement as HTMLElement | null;
-        if (event.shiftKey && (current === first || current === root.value)) {
+        const inside = current ? container.contains(current) : false;
+        if (event.shiftKey && (!inside || current === first || current === container)) {
             event.preventDefault();
             last.focus();
-        } else if (!event.shiftKey && current === last) {
+        } else if (!event.shiftKey && (!inside || current === last)) {
             event.preventDefault();
             first.focus();
         }
@@ -97,23 +132,30 @@ export const useFocusTrap = (root: Ref<HTMLElement | null>, active: Ref<boolean>
         active,
         (open) => {
             if (!open) {
-                if (restoreTo) restoreTo.focus?.();
-                restoreTo = null;
+                cancelRaf();
+                detach();
+                restoreFocus();
                 return;
             }
             restoreTo = document.activeElement as HTMLElement | null;
-            requestAnimationFrame(() => {
+            cancelRaf();
+            rafId = requestAnimationFrame(() => {
+                rafId = null;
+                if (!active.value) return;
                 const autofocus = root.value?.querySelector<HTMLElement>("[autofocus]");
                 const first = autofocus ?? focusables()[0];
                 (first ?? root.value)?.focus?.();
             });
-            document.addEventListener("keydown", onKeydown);
+            attach();
         },
         { immediate: true },
     );
 
     onBeforeUnmount(() => {
-        document.removeEventListener("keydown", onKeydown);
+        cancelRaf();
+        detach();
+        if (active.value) restoreFocus();
+        else restoreTo = null;
         stopWatch();
     });
 };

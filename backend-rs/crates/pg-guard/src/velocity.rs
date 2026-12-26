@@ -159,7 +159,9 @@ pub struct VelocityScope {
     pub currency: String,
 }
 
-/// `matchesScope`: a rule with no `scope_value` applies to every subject of that type.
+/// `matchesScope`: a rule with no `scope_value` applies to every subject of that type that
+/// carries the subject attribute (`END_CLIENT_*` rules never match when that client fact is
+/// absent).
 #[must_use]
 pub fn matches_scope(rule: &VelocityRule, scope: &VelocityScope) -> bool {
     match rule.scope_type {
@@ -179,22 +181,18 @@ pub fn matches_scope(rule: &VelocityRule, scope: &VelocityScope) -> bool {
             .scope_value
             .as_ref()
             .is_none_or(|value| *value == scope.rail_code),
-        VelocityScopeType::EndClientIp => rule
-            .scope_value
+        VelocityScopeType::EndClientIp => scope
+            .client_ip
             .as_ref()
-            .is_none_or(|value| scope.client_ip.as_ref().is_some_and(|ip| ip == value)),
-        VelocityScopeType::EndClientPhone => rule.scope_value.as_ref().is_none_or(|value| {
-            scope
-                .client_phone
-                .as_ref()
-                .is_some_and(|phone| phone == value)
-        }),
-        VelocityScopeType::EndClientCard => rule.scope_value.as_ref().is_none_or(|value| {
-            scope
-                .card_alias
-                .as_ref()
-                .is_some_and(|alias| alias == value)
-        }),
+            .is_some_and(|ip| rule.scope_value.as_ref().is_none_or(|value| ip == value)),
+        VelocityScopeType::EndClientPhone => scope
+            .client_phone
+            .as_ref()
+            .is_some_and(|phone| rule.scope_value.as_ref().is_none_or(|value| phone == value)),
+        VelocityScopeType::EndClientCard => scope
+            .card_alias
+            .as_ref()
+            .is_some_and(|alias| rule.scope_value.as_ref().is_none_or(|value| alias == value)),
     }
 }
 
@@ -408,12 +406,30 @@ mod tests {
             &rule(VelocityScopeType::EndClientIp, Some("5.6.7.8")),
             &scope
         ));
-        // An END_CLIENT rule whose client fact is absent does not match.
+        // An END_CLIENT rule whose client fact is absent does not match (even with no scope_value).
         let mut anonymous = scope.clone();
+        anonymous.client_ip = None;
         anonymous.client_phone = None;
+        anonymous.card_alias = None;
         assert!(!matches_scope(
             &rule(VelocityScopeType::EndClientPhone, Some("0912345678")),
             &anonymous
+        ));
+        assert!(!matches_scope(
+            &rule(VelocityScopeType::EndClientIp, None),
+            &anonymous
+        ));
+        assert!(!matches_scope(
+            &rule(VelocityScopeType::EndClientPhone, None),
+            &anonymous
+        ));
+        assert!(!matches_scope(
+            &rule(VelocityScopeType::EndClientCard, None),
+            &anonymous
+        ));
+        assert!(matches_scope(
+            &rule(VelocityScopeType::EndClientIp, None),
+            &scope
         ));
     }
 

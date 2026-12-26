@@ -71,19 +71,16 @@ pub enum AmlCaseAction {
 }
 
 impl AmlCaseAction {
-    /// `amlActionOf`: unknown or missing actions default to `RELEASE`, exactly like the TS.
+    /// Parse an AML case action strictly; missing, empty, or unknown actions return `None` so
+    /// callers fail closed instead of defaulting to `RELEASE`.
     #[must_use]
-    pub fn parse_wire(value: Option<&str>) -> Self {
-        match value
-            .unwrap_or("RELEASE")
-            .trim()
-            .to_ascii_uppercase()
-            .as_str()
-        {
-            "HOLD" => Self::Hold,
-            "REJECT" => Self::Reject,
-            "ESCALATE" => Self::Escalate,
-            _ => Self::Release,
+    pub fn parse_wire(value: Option<&str>) -> Option<Self> {
+        match value?.trim().to_ascii_uppercase().as_str() {
+            "HOLD" => Some(Self::Hold),
+            "RELEASE" => Some(Self::Release),
+            "REJECT" => Some(Self::Reject),
+            "ESCALATE" => Some(Self::Escalate),
+            _ => None,
         }
     }
 
@@ -380,15 +377,25 @@ mod tests {
 
     #[test]
     fn aml_actions_and_terminal_states() {
-        assert_eq!(AmlCaseAction::parse_wire(None), AmlCaseAction::Release);
+        assert_eq!(AmlCaseAction::parse_wire(None), None);
+        assert_eq!(AmlCaseAction::parse_wire(Some("")), None);
+        assert_eq!(
+            AmlCaseAction::parse_wire(Some(" release ")),
+            Some(AmlCaseAction::Release)
+        );
         assert_eq!(
             AmlCaseAction::parse_wire(Some(" reject ")),
-            AmlCaseAction::Reject
+            Some(AmlCaseAction::Reject)
         );
         assert_eq!(
-            AmlCaseAction::parse_wire(Some("nonsense")),
-            AmlCaseAction::Release
+            AmlCaseAction::parse_wire(Some("HOLD")),
+            Some(AmlCaseAction::Hold)
         );
+        assert_eq!(
+            AmlCaseAction::parse_wire(Some("ESCALATE")),
+            Some(AmlCaseAction::Escalate)
+        );
+        assert_eq!(AmlCaseAction::parse_wire(Some("nonsense")), None);
         assert_eq!(
             AmlCaseAction::Release.target_status(),
             AmlCaseStatus::Released

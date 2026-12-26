@@ -250,6 +250,68 @@ pub fn declared_body_error(request: &HttpRequest) -> Option<ApiError> {
     None
 }
 
+/// The matched route's declared [`pg_http::BodyRule`], attached by `app::route`.
+#[derive(Debug, Clone)]
+pub struct RouteBodyRuleExtension(pub pg_http::BodyRule);
+
+/// Attach the matched route's declared body rule to the request.
+pub fn attach_route_body_rule(request: &HttpRequest, rule: &pg_http::BodyRule) {
+    request
+        .extensions_mut()
+        .insert(RouteBodyRuleExtension(rule.clone()));
+}
+
+/// Return the effective JSON body limit for the request, preferring the matched route's
+/// declared `BodyRule::Json { limit }` when available.
+#[must_use]
+pub fn route_json_limit_for(request: &HttpRequest) -> u64 {
+    let global = json_limit_for(request.path());
+    request
+        .extensions()
+        .get::<RouteBodyRuleExtension>()
+        .and_then(|ext| match ext.0 {
+            pg_http::BodyRule::Json { limit } => Some(limit),
+            _ => None,
+        })
+        .unwrap_or(global)
+}
+
+/// Enforce the matched route's declared `Content-Length` limit (catches per-route limits
+/// tighter than the global path-prefix limit checked before routing).
+#[must_use]
+pub fn declared_route_body_error(
+    request: &HttpRequest,
+    rule: &pg_http::BodyRule,
+) -> Option<ApiError> {
+    let content_type = request
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())?;
+    let limit = if is_json_content_type(content_type) {
+        match rule {
+            pg_http::BodyRule::Json { limit } | pg_http::BodyRule::Raw { limit } => *limit,
+            _ => return None,
+        }
+    } else if is_urlencoded_content_type(content_type) {
+        match rule {
+            pg_http::BodyRule::Urlencoded { limit } | pg_http::BodyRule::Raw { limit } => *limit,
+            pg_http::BodyRule::Json { .. } => URLENCODED_LIMIT,
+            _ => return None,
+        }
+    } else {
+        return None;
+    };
+    let declared = request
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())?;
+    if declared > limit {
+        return Some(oversize_error(request.path(), limit));
+    }
+    None
+}
+
 /// Read a payload with a hard byte limit (used by handlers that accept a body).
 ///
 /// The TS parsers abort as soon as the limit is crossed, so this stops reading at `limit + 1`
@@ -686,6 +748,31 @@ mod tests {
             br#"{"customerFields":{"card_number":"4111111111111111"}}"#,
         )
         .is_ok());
+    }
+
+    #[test]
+    fn route_body_rule_tighter_than_prefix_is_enforced() {
+        let request = ntex::web::test::TestRequest::default()
+            .method(ntex::http::Method::POST)
+            .uri("/internal/merchant/external/reports/sales/execute")
+            .header("content-type", "application/json")
+            .header("content-length", "262145")
+            .to_http_request();
+        let rule = pg_http::BodyRule::Json { limit: 256 * 1024 };
+        assert!(declared_route_body_error(&request, &rule).is_some());
+        attach_route_body_rule(&request, &rule);
+        assert_eq!(route_json_limit_for(&request), 256 * 1024);
+
+        let webhook_req = ntex::web::test::TestRequest::default()
+            .method(ntex::http::Method::POST)
+            .uri("/internal/merchant/external/webhooks/endpoints")
+            .header("content-type", "application/json")
+            .header("content-length", "65537")
+            .to_http_request();
+        let webhook_rule = pg_http::BodyRule::Json { limit: 64 * 1024 };
+        assert!(declared_route_body_error(&webhook_req, &webhook_rule).is_some());
+        attach_route_body_rule(&webhook_req, &webhook_rule);
+        assert_eq!(route_json_limit_for(&webhook_req), 64 * 1024);
     }
 
     #[test]

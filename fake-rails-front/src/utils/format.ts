@@ -1,3 +1,5 @@
+import Decimal from "decimal.js";
+
 export const safeJsonParse = <T = unknown>(value: unknown, fallback: T): T => {
   if (typeof value !== "string" || !value.trim()) return fallback;
   try {
@@ -74,14 +76,22 @@ export const isCapturedStatus = (status: string | null | undefined): boolean => 
 
 export const parseAnomalies = (raw: string | null | undefined): Record<string, unknown> => safeJsonParse<Record<string, unknown>>(raw, {});
 
-/** Parses an anomaly monetary amount while preserving an explicit 0 (empty/invalid -> fallback). */
-export const parseAnomalyAmount = (raw: string | number | null | undefined, fallback = 0.15): number => {
+/** Parses an anomaly monetary amount as an exact decimal string (empty/invalid -> fallback, negative -> "0"). */
+export const parseAnomalyAmountDecimal = (raw: string | number | null | undefined, fallback = "0.15"): string => {
   const text = String(raw ?? "").trim();
   if (!text) return fallback;
-  const parsed = Number(text);
-  if (!Number.isFinite(parsed)) return fallback;
-  return Math.max(0, parsed);
+  try {
+    const parsed = new Decimal(text);
+    if (!parsed.isFinite()) return fallback;
+    return parsed.isNegative() ? "0" : parsed.toFixed();
+  } catch {
+    return fallback;
+  }
 };
+
+/** Parses an anomaly monetary amount while preserving an explicit 0 (empty/invalid -> fallback). */
+export const parseAnomalyAmount = (raw: string | number | null | undefined, fallback = 0.15): number =>
+  new Decimal(parseAnomalyAmountDecimal(raw, String(fallback))).toNumber();
 
 export const parseAnomalyPercent = (raw: string | number | null | undefined): number => {
   const parsed = Number(raw ?? 0);

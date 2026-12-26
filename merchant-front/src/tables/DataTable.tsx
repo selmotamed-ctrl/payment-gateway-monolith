@@ -22,7 +22,7 @@ import {
 } from "@pg/ui";
 import { useLocale } from "@/utils/vael-compat";
 import { useDisplay } from "@/utils/vuetify-compat";
-import { computed, onMounted, provide, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { defineComponent } from "@/utils/dc";
 import { useRoute } from "vue-router";
 import { api } from "@/state/api";
@@ -82,6 +82,9 @@ export const DataTable = defineComponent(
 
         let fetchTimer: ReturnType<typeof setTimeout> | undefined;
         let fetchSequence = 0;
+        let mounted = false;
+
+        const numberOfItemsPerPage = computed(() => props.numberOfItemsPerPage || 10);
 
         const persistServerState = () => {
             if (!isServer.value || typeof sessionStorage === "undefined") return;
@@ -97,17 +100,19 @@ export const DataTable = defineComponent(
             }
         };
 
-        const fetchServerRows = async () => {
+        const fetchServerRows = async (targetPage = 1) => {
             const config = server.value;
             if (!config) return;
             const mine = ++fetchSequence;
+            const pageSize = Math.min(Math.max(numberOfItemsPerPage.value, 1), 200);
+            const page = Math.max(1, targetPage);
             serverLoading.value = true;
             serverError.value = null;
             try {
                 const response = await api.get(config.url, {
                     params: {
-                        page: 1,
-                        pageSize: 200,
+                        page,
+                        pageSize,
                         ...(serverSearch.value ? { search: serverSearch.value } : {}),
                         ...(serverSortBy.value ? { sortKey: serverSortBy.value, sortDirection: serverSortDirection.value } : {}),
                         ...buildFilterQuery(config.filters ?? [], serverFilterValues.value),
@@ -118,24 +123,41 @@ export const DataTable = defineComponent(
                 const payload = response.data?.data ?? response.data ?? {};
                 const raw = payload[config.listKey] ?? payload.rows ?? payload.items ?? [];
                 const rows = (config.map ? config.map(raw as any[]) : raw) as T[];
-                serverRows.value = rows;
-                serverTotal.value = Number(payload.total ?? rows.length);
-                refresh({ nextSkip: 0 });
+                const rawTotal = payload.total;
+                const parsedTotal = rawTotal !== undefined && rawTotal !== null ? Number(rawTotal) : rows.length;
+                const safeTotal = Number.isFinite(parsedTotal) && parsedTotal >= 0 ? parsedTotal : rows.length;
+                const maxPage = Math.max(1, Math.ceil(safeTotal / pageSize));
+                if (page > maxPage) {
+                    serverRows.value = [];
+                    serverTotal.value = safeTotal;
+                    total.value = safeTotal;
+                    skip.value = (maxPage - 1) * pageSize;
+                    void fetchServerRows(maxPage);
+                    return;
+                }
+                const pageRows = rows.length > pageSize ? rows.slice((page - 1) * pageSize, page * pageSize) : rows;
+                serverRows.value = pageRows;
+                serverTotal.value = safeTotal;
+                total.value = safeTotal;
+                skip.value = (page - 1) * pageSize;
+                data.value = pageRows;
             } catch (cause) {
                 if (mine === fetchSequence) {
                     serverError.value = extractApiErrorMessage(cause);
                     serverRows.value = [];
-                    refresh({ nextSkip: 0 });
+                    serverTotal.value = 0;
+                    total.value = 0;
+                    data.value = [];
                 }
             } finally {
                 if (mine === fetchSequence) serverLoading.value = false;
             }
         };
 
-        const scheduleServerFetch = (delay = 0) => {
+        const scheduleServerFetch = (delay = 0, targetPage = 1) => {
             if (!isServer.value) return;
             if (fetchTimer) clearTimeout(fetchTimer);
-            fetchTimer = setTimeout(() => void fetchServerRows(), delay);
+            fetchTimer = setTimeout(() => void fetchServerRows(targetPage), delay);
         };
 
         if (isServer.value && typeof sessionStorage !== "undefined") {
@@ -153,30 +175,31 @@ export const DataTable = defineComponent(
             }
         }
 
-        onMounted(() => scheduleServerFetch());
+        onMounted(() => {
+            mounted = true;
+            scheduleServerFetch(0, 1);
+        });
+
+        onBeforeUnmount(() => {
+            if (fetchTimer) clearTimeout(fetchTimer);
+            fetchSequence += 1;
+        });
 
         watch(
             [serverSearch, serverFilterValues, serverSortBy, serverSortDirection],
             () => {
+                skip.value = 0;
                 persistServerState();
-                scheduleServerFetch(300);
+                scheduleServerFetch(300, 1);
             },
             { deep: true },
         );
 
-        const numberOfItemsPerPage = computed(() => props.numberOfItemsPerPage || 10);
-
         const refresh: RefreshMethodData = async ({ nextSkip }: { nextSkip: number }) => {
             if (isServer.value) {
-                const totalLength = allData.value.length;
-                let target = nextSkip;
-                if (target > totalLength - 1) target = 0;
-                const pageRows = numberOfItemsPerPage.value > 0
-                    ? allData.value.slice(target, target + numberOfItemsPerPage.value)
-                    : allData.value;
-                total.value = totalLength;
-                skip.value = target;
-                data.value = pageRows as T[];
+                total.value = serverTotal.value;
+                skip.value = nextSkip;
+                data.value = serverRows.value as T[];
                 return;
             }
             const search = effectiveSearch.value;
@@ -199,13 +222,23 @@ export const DataTable = defineComponent(
             data.value = _data;
         };
 
-        const reset = () =>
-            refresh({
+        const reset = () => {
+            if (isServer.value) {
+                skip.value = 0;
+                scheduleServerFetch(0, 1);
+                return;
+            }
+            return refresh({
                 nextSkip: 0,
             });
+        };
 
         const refreshAsIs = () => {
-            refresh({
+            if (isServer.value) {
+                scheduleServerFetch(0, currentPage.value);
+                return;
+            }
+            return refresh({
                 nextSkip: skip.value,
             });
         };
@@ -213,6 +246,11 @@ export const DataTable = defineComponent(
         watch(
             () => props.numberOfItemsPerPage,
             () => {
+                if (isServer.value) {
+                    skip.value = 0;
+                    if (mounted) scheduleServerFetch(0, 1);
+                    return;
+                }
                 reset();
             },
             {
@@ -224,7 +262,6 @@ export const DataTable = defineComponent(
             () => effectiveSearch.value,
             () => {
                 if (isServer.value) {
-                    scheduleServerFetch(300);
                     return;
                 }
                 reset();
@@ -232,6 +269,9 @@ export const DataTable = defineComponent(
         );
 
         watch([() => skip.value, () => props.data], () => {
+            if (isServer.value) {
+                return;
+            }
             refresh({
                 nextSkip: skip.value,
             });
@@ -244,12 +284,17 @@ export const DataTable = defineComponent(
         });
 
         const currentPage = computed(() => {
-            return numberOfItemsPerPage.value < 1 ? 1 : Math.ceil(Math.abs(skip.value / numberOfItemsPerPage.value) + 1);
+            return numberOfItemsPerPage.value < 1 ? 1 : Math.floor(Math.max(0, skip.value) / numberOfItemsPerPage.value) + 1;
         });
 
         const goToPage = (targetPageNumber: number) => {
             if (targetPageNumber <= numberOfPages.value && targetPageNumber > 0 && targetPageNumber != currentPage.value) {
                 const newSkipValue = numberOfItemsPerPage.value * (targetPageNumber - 1);
+                if (isServer.value) {
+                    skip.value = newSkipValue;
+                    scheduleServerFetch(0, targetPageNumber);
+                    return;
+                }
                 refresh({
                     nextSkip: newSkipValue,
                 });
@@ -351,7 +396,7 @@ export const DataTable = defineComponent(
                         <PgAlert tone="danger" density="compact">
                             <PgView class="pg-inline" style={{ justifyContent: "space-between", width: "100%" }}>
                                 <ThemedText>{serverError.value}</ThemedText>
-                                <PgButton size="sm" variant="outlined" onClick={() => scheduleServerFetch()}>
+                                <PgButton size="sm" variant="outlined" onClick={() => scheduleServerFetch(0, currentPage.value)}>
                                     {t("Retry")}
                                 </PgButton>
                             </PgView>
@@ -399,7 +444,7 @@ export const DataTable = defineComponent(
                         currentPage={currentPage.value}
                         goToPage={goToPage}
                         numberOfPages={numberOfPages.value}
-                        loading={props.loading || false}
+                        loading={!!effectiveLoading.value}
                         hasNext={hasNext.value}
                         hasPrev={hasPrev.value}
                         next={next}

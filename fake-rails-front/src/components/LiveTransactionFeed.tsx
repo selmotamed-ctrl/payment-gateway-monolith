@@ -61,24 +61,32 @@ export const LiveTransactionFeed = dc(
 
     const connect = async () => {
       if (stopped) return;
+      let url: string;
       try {
         // The ticket is single-use, so every reconnect needs a fresh one.
-        source = new EventSource(await streamUrl());
+        url = await streamUrl();
       } catch {
-        reconnectTimer = setTimeout(() => void connect(), 5_000);
+        if (!stopped) reconnectTimer = setTimeout(() => void connect(), 5_000);
         return;
       }
-      source.addEventListener("ready", () => {
-        connected.value = true;
+      if (stopped) return;
+      const es = new EventSource(url);
+      source = es;
+      es.addEventListener("ready", () => {
+        if (!stopped) connected.value = true;
       });
-      source.onmessage = (event) => push("message", (event as MessageEvent).data);
+      es.onmessage = (event) => {
+        if (!stopped) push("message", (event as MessageEvent).data);
+      };
       for (const eventName of LIVE_FEED_EVENTS) {
-        source.addEventListener(eventName, (event) => push(eventName, (event as MessageEvent).data));
+        es.addEventListener(eventName, (event) => {
+          if (!stopped) push(eventName, (event as MessageEvent).data);
+        });
       }
-      source.onerror = () => {
+      es.onerror = () => {
         connected.value = false;
-        source?.close();
-        source = undefined;
+        es.close();
+        if (source === es) source = undefined;
         if (!stopped) reconnectTimer = setTimeout(() => void connect(), 3_000);
       };
     };
@@ -89,8 +97,15 @@ export const LiveTransactionFeed = dc(
 
     onBeforeUnmount(() => {
       stopped = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      source?.close();
+      connected.value = false;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+      }
+      if (source) {
+        source.close();
+        source = undefined;
+      }
     });
 
     return () => (

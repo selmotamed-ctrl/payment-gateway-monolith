@@ -26,7 +26,7 @@
 
 #![forbid(unsafe_code)]
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use pg_http::ApiError;
 
@@ -122,6 +122,45 @@ fn pan_ranges(text: &str) -> Vec<(usize, usize)> {
     ranges
 }
 
+/// Check whether a text contains any PAN-shaped run without allocating a `Vec`.
+///
+/// Same linear-time window (capped at 19 digits per starting digit) as [`pan_ranges`],
+/// returning `true` on the first Luhn-valid candidate.
+#[must_use]
+fn has_pan_run(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while start < bytes.len() {
+        if !bytes[start].is_ascii_digit() {
+            start += 1;
+            continue;
+        }
+        let mut digits = [0_u8; 19];
+        let mut count = 0_usize;
+        let mut end = start;
+        while end < bytes.len() && count < digits.len() {
+            let byte = bytes[end];
+            if byte.is_ascii_digit() {
+                digits[count] = byte - b'0';
+                count += 1;
+                end += 1;
+            } else if matches!(byte, b' ' | b'-' | b'.' | b'_')
+                && end + 1 < bytes.len()
+                && bytes[end + 1].is_ascii_digit()
+            {
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        if count >= 13 && luhn_digits(&digits[..count]) {
+            return true;
+        }
+        start += 1;
+    }
+    false
+}
+
 /// Luhn check over ASCII digit values.
 #[must_use]
 fn luhn_digits(digits: &[u8]) -> bool {
@@ -158,19 +197,27 @@ pub fn luhn_valid(digits: &str) -> bool {
 /// True when the whole string (ignoring spaces, hyphens, dots and underscores) is a PAN candidate.
 #[must_use]
 pub fn is_pan_value(value: &str) -> bool {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
+    let bytes = value.trim().as_bytes();
+    if bytes.is_empty() {
         return false;
     }
-    let digits: String = trimmed
-        .chars()
-        .filter(|character| !matches!(character, ' ' | '-' | '.' | '_'))
-        .collect();
-    if !(13..=19).contains(&digits.len()) {
-        return false;
+    let mut digits = [0_u8; 19];
+    let mut count = 0_usize;
+    for &byte in bytes {
+        if matches!(byte, b' ' | b'-' | b'.' | b'_') {
+            continue;
+        }
+        if !byte.is_ascii_digit() || count >= digits.len() {
+            return false;
+        }
+        digits[count] = byte - b'0';
+        count += 1;
     }
-    digits.bytes().all(|byte| byte.is_ascii_digit()) && luhn_valid(&digits)
+    count >= 13 && luhn_digits(&digits[..count])
 }
+
+/// Maximum byte length of any entry in [`PAN_FIELD_NAMES`].
+const MAX_PAN_FIELD_LEN: usize = 21;
 
 /// Normalise a field name (`cardNumber` → `cardnumber`, `card_number` → `cardnumber`).
 fn normalise_field(name: &str) -> String {
@@ -180,19 +227,34 @@ fn normalise_field(name: &str) -> String {
         .collect()
 }
 
-/// True when the field name names card data.
+/// True when the field name names card data (stack-only fast path for ASCII names).
 #[must_use]
 pub fn pan_field_name(name: &str) -> bool {
+    if name.is_ascii() {
+        let mut buf = [0_u8; MAX_PAN_FIELD_LEN];
+        let mut len = 0_usize;
+        for byte in name.bytes() {
+            if byte.is_ascii_alphanumeric() {
+                if len >= buf.len() {
+                    return false;
+                }
+                buf[len] = byte.to_ascii_lowercase();
+                len += 1;
+            }
+        }
+        return std::str::from_utf8(&buf[..len])
+            .is_ok_and(|normalised| PAN_FIELD_NAMES.contains(&normalised));
+    }
     PAN_FIELD_NAMES.contains(&normalise_field(name).as_str())
 }
 
 /// True when the path may be scanned for card data (payer and merchant channels).
 #[must_use]
 pub fn guard_applies(path: &str) -> bool {
-    if PAN_ALLOWLIST_PREFIXES
-        .iter()
-        .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")))
-    {
+    if PAN_ALLOWLIST_PREFIXES.iter().any(|prefix| {
+        path == *prefix
+            || (path.starts_with(prefix) && path.as_bytes().get(prefix.len()) == Some(&b'/'))
+    }) {
         return false;
     }
     path.starts_with("/internal/checkout")
@@ -275,23 +337,65 @@ impl PanViolation {
     }
 }
 
-/// Find the first PAN/CVV field or value in a JSON document.
-#[must_use]
-pub fn scan_json(value: &Value) -> Option<PanViolation> {
-    scan_value(value, "$", 0)
+/// Stack-linked path node so [`scan_json`] never allocates while traversing valid JSON.
+enum PathNode<'a> {
+    Root,
+    Key(&'a PathNode<'a>, &'a str),
+    Index(&'a PathNode<'a>, usize),
 }
 
-fn scan_value(value: &Value, path: &str, depth: usize) -> Option<PanViolation> {
+impl PathNode<'_> {
+    fn format_path(&self) -> String {
+        let mut segments = Vec::new();
+        let mut current = self;
+        while !matches!(current, PathNode::Root) {
+            match current {
+                PathNode::Key(parent, key) => {
+                    segments.push(Ok(*key));
+                    current = parent;
+                }
+                PathNode::Index(parent, index) => {
+                    segments.push(Err(*index));
+                    current = parent;
+                }
+                PathNode::Root => unreachable!(),
+            }
+        }
+        let mut out = String::from("$");
+        for segment in segments.into_iter().rev() {
+            match segment {
+                Ok(key) => {
+                    out.push('.');
+                    out.push_str(key);
+                }
+                Err(index) => {
+                    use std::fmt::Write;
+                    let _ = write!(out, "[{index}]");
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Find the first PAN/CVV field or value in a JSON document without cloning or allocating on the
+/// clean path.
+#[must_use]
+pub fn scan_json(value: &Value) -> Option<PanViolation> {
+    scan_value(value, &PathNode::Root, 0)
+}
+
+fn scan_value(value: &Value, path: &PathNode<'_>, depth: usize) -> Option<PanViolation> {
     if depth > MAX_SCAN_DEPTH {
         // `panGuard.ts:52`: an arbitrarily deep body is refused rather than traversed.
-        return Some(PanViolation::value(path));
+        return Some(PanViolation::value(&path.format_path()));
     }
     match value {
         Value::Object(map) => {
             for (key, child) in map {
-                let child_path = format!("{path}.{key}");
+                let child_path = PathNode::Key(path, key.as_str());
                 if pan_field_name(key) {
-                    return Some(PanViolation::field_name(&child_path));
+                    return Some(PanViolation::field_name(&child_path.format_path()));
                 }
                 if let Some(found) = scan_value(child, &child_path, depth + 1) {
                     return Some(found);
@@ -299,20 +403,29 @@ fn scan_value(value: &Value, path: &str, depth: usize) -> Option<PanViolation> {
             }
             None
         }
-        Value::Array(items) => items
-            .iter()
-            .enumerate()
-            .find_map(|(index, child)| scan_value(child, &format!("{path}[{index}]"), depth + 1)),
+        Value::Array(items) => items.iter().enumerate().find_map(|(index, child)| {
+            let child_path = PathNode::Index(path, index);
+            scan_value(child, &child_path, depth + 1)
+        }),
         Value::String(text) => {
-            if is_pan_value(text) || !pan_ranges(text).is_empty() {
-                Some(PanViolation::value(path))
+            if is_pan_value(text) || has_pan_run(text) {
+                Some(PanViolation::value(&path.format_path()))
             } else {
                 None
             }
         }
         Value::Number(number) => {
+            if let Some(u) = number.as_u64() {
+                if u < 1_000_000_000_000 {
+                    return None;
+                }
+            } else if let Some(i) = number.as_i64() {
+                if i.unsigned_abs() < 1_000_000_000_000 {
+                    return None;
+                }
+            }
             if is_pan_value(&number.to_string()) {
-                Some(PanViolation::value(path))
+                Some(PanViolation::value(&path.format_path()))
             } else {
                 None
             }
@@ -363,11 +476,31 @@ pub fn guard_bytes(path: &str, content_type: Option<&str>, body: &[u8]) -> Resul
         .trim()
         .to_ascii_lowercase();
     if base == "application/x-www-form-urlencoded" {
-        let mut map = Map::new();
         for (key, value) in url::form_urlencoded::parse(body) {
-            map.insert(key.into_owned(), Value::String(value.into_owned()));
+            if pan_field_name(&key) {
+                return Err(ApiError::new(
+                    400,
+                    PAN_NOT_ACCEPTED,
+                    "Card data is not accepted by this endpoint",
+                )
+                .with_details(serde_json::json!({
+                    "path": format!("$.{key}"),
+                    "reason": PanReason::FieldName.as_str(),
+                })));
+            }
+            if is_pan_value(&value) || has_pan_run(&value) {
+                return Err(ApiError::new(
+                    400,
+                    PAN_NOT_ACCEPTED,
+                    "Card data is not accepted by this endpoint",
+                )
+                .with_details(serde_json::json!({
+                    "path": format!("$.{key}"),
+                    "reason": PanReason::Value.as_str(),
+                })));
+            }
         }
-        return assert_no_pan_json(path, &Value::Object(map));
+        return Ok(());
     }
     if base == "application/json" || base.ends_with("+json") {
         if let Ok(value) = serde_json::from_slice::<Value>(body) {
@@ -375,14 +508,14 @@ pub fn guard_bytes(path: &str, content_type: Option<&str>, body: &[u8]) -> Resul
         }
     }
     let text = String::from_utf8_lossy(body);
-    if pan_ranges(&text).is_empty() {
-        Ok(())
-    } else {
+    if has_pan_run(&text) {
         Err(ApiError::new(
             400,
             PAN_NOT_ACCEPTED,
             "Card data is not accepted by this endpoint",
         ))
+    } else {
+        Ok(())
     }
 }
 

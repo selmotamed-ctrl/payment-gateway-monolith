@@ -1472,7 +1472,7 @@ export const PgDateRangeInput = dc(
                                             hoverDay={(iso: string) => {
                                                 if (picking.value === "end") hoverIso.value = iso;
                                             }}
-                                            viewChange={(next: Date) => (viewDate.value = next)}
+                                            viewChange={(next: Date) => (viewDate.value = shiftMonth(next, -1))}
                                         />
                                     </div>
                                 </div>

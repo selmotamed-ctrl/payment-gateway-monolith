@@ -31,6 +31,25 @@ LOCK = threading.Lock()
 NEXT_ID = 1
 
 
+def _coerce_text(value: object) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (bytes, bytearray)):
+        return value.decode("utf-8", "replace")
+    return str(value)
+
+
+def _extract_part_text(part: email.message.Message, fallback: bytes = b"") -> str:
+    try:
+        content = part.get_content()
+    except Exception:
+        payload = part.get_payload(decode=True)
+        if isinstance(payload, (bytes, bytearray)):
+            return payload.decode("utf-8", "replace")
+        return fallback.decode("utf-8", "replace")
+    return _coerce_text(content)
+
+
 def _record(raw: bytes) -> None:
     global NEXT_ID
     parsed = email.message_from_bytes(raw, policy=policy.default)
@@ -38,15 +57,12 @@ def _record(raw: bytes) -> None:
     if parsed.is_multipart():
         for part in parsed.walk():
             if part.get_content_type() == "text/plain":
-                body = part.get_content()
+                body = _extract_part_text(part)
                 break
             if part.get_content_type() == "text/html" and not body:
-                body = part.get_content()
+                body = _extract_part_text(part)
     else:
-        try:
-            body = parsed.get_content()
-        except Exception:
-            body = raw.decode("utf-8", "replace")
+        body = _extract_part_text(parsed, fallback=raw)
     with LOCK:
         MESSAGES.append(
             {

@@ -320,7 +320,7 @@ export interface StatementGenerateRequest {
   currency?: string;
   anomalies?: {
     feeVariancePercent?: number;
-    feeVarianceAmount?: number;
+    feeVarianceAmount?: number | string;
     omitOne?: boolean;
     addUnrecorded?: boolean;
   };

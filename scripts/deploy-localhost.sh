@@ -104,6 +104,9 @@ for s in KMS_MASTER_KEY KMS_KEYS_JSON OBJECT_STORAGE_KEK_KEYRING DEV_PASSWORD FA
   ensure_secret "$s"
 done
 
+validate_pg_ident() {
+  [[ "$1" =~ ^[A-Za-z0-9_]+$ ]] || { echo "invalid PostgreSQL identifier '$1' (only letters, digits and underscore are allowed)" >&2; exit 1; }
+}
 DB_HOST="${DB_HOST:-127.0.0.1}"
 DB_PORT="${DB_PORT:-5432}"
 DB_USER="${DB_USER:-postgres}"
@@ -111,6 +114,10 @@ DB_NAME="${DB_NAME:-payment_gateway_monolith}"
 SANDBOX_DB_NAME="${SANDBOX_DB_NAME:-${DB_NAME}_sandbox}"
 FAKE_RAILS_DB_NAME="${FAKE_RAILS_DB_NAME:-payment_gateway_fake_rails}"
 FAKE_RAILS_DB_USER="${FAKE_RAILS_DB_USER:-gw_fake_rails}"
+validate_pg_ident "$DB_NAME"
+validate_pg_ident "$SANDBOX_DB_NAME"
+validate_pg_ident "$FAKE_RAILS_DB_NAME"
+validate_pg_ident "$FAKE_RAILS_DB_USER"
 if [[ -z "${DATABASE_URL:-}" ]]; then
   if [[ -n "${DB_PASSWORD:-}" ]]; then
     DATABASE_URL="postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}"
@@ -159,23 +166,27 @@ PGCTL_BIN="$BIN_DIR/pgctl"
 
 step "Preparing dev mTLS certificates & databases"
 [[ -f "$CERTS/core-back.crt" ]] || "$PGCTL_BIN" pki dev --dir "$CERTS"
-# The Sandbox database is mandatory. Create it when missing (psql/createdb on PATH).
+# The Sandbox and Fake Rails databases are mandatory. Create/update them in one psql session
+# using psql variables and format(%I/%L) on stdin (no SQL interpolation or argv passwords).
 if command -v psql >/dev/null 2>&1; then
-  PGPASSWORD="${DB_PASSWORD:-}" psql --host="$DB_HOST" --port="$DB_PORT" --username="$DB_USER" --dbname=postgres \
-    -tAc "SELECT 1 FROM pg_database WHERE datname = '$SANDBOX_DB_NAME'" | grep -q 1 \
-    || PGPASSWORD="${DB_PASSWORD:-}" psql --host="$DB_HOST" --port="$DB_PORT" --username="$DB_USER" --dbname=postgres \
-      -c "CREATE DATABASE \"$SANDBOX_DB_NAME\"" >/dev/null
-  # Dedicated Fake Rails PostgreSQL store: own login role + database (never Live/Sandbox).
-  PGPASSWORD="${DB_PASSWORD:-}" psql --host="$DB_HOST" --port="$DB_PORT" --username="$DB_USER" --dbname=postgres \
-    -tAc "SELECT 1 FROM pg_roles WHERE rolname = '$FAKE_RAILS_DB_USER'" | grep -q 1 \
-    || PGPASSWORD="${DB_PASSWORD:-}" psql --host="$DB_HOST" --port="$DB_PORT" --username="$DB_USER" --dbname=postgres \
-      -v ON_ERROR_STOP=1 -c "CREATE ROLE \"$FAKE_RAILS_DB_USER\" LOGIN PASSWORD '$FAKE_RAILS_DB_PASSWORD'" >/dev/null
-  PGPASSWORD="${DB_PASSWORD:-}" psql --host="$DB_HOST" --port="$DB_PORT" --username="$DB_USER" --dbname=postgres \
-    -v ON_ERROR_STOP=1 -c "ALTER ROLE \"$FAKE_RAILS_DB_USER\" WITH LOGIN PASSWORD '$FAKE_RAILS_DB_PASSWORD'" >/dev/null
-  PGPASSWORD="${DB_PASSWORD:-}" psql --host="$DB_HOST" --port="$DB_PORT" --username="$DB_USER" --dbname=postgres \
-    -tAc "SELECT 1 FROM pg_database WHERE datname = '$FAKE_RAILS_DB_NAME'" | grep -q 1 \
-    || PGPASSWORD="${DB_PASSWORD:-}" psql --host="$DB_HOST" --port="$DB_PORT" --username="$DB_USER" --dbname=postgres \
-      -c "CREATE DATABASE \"$FAKE_RAILS_DB_NAME\" OWNER \"$FAKE_RAILS_DB_USER\"" >/dev/null
+  PGPASSWORD="${DB_PASSWORD:-}" psql --host="$DB_HOST" --port="$DB_PORT" --username="$DB_USER" --dbname=postgres --no-password \
+    -v ON_ERROR_STOP=1 \
+    -v sandbox_db="$SANDBOX_DB_NAME" \
+    -v fake_role="$FAKE_RAILS_DB_USER" \
+    -v fake_password="$FAKE_RAILS_DB_PASSWORD" \
+    -v fake_db="$FAKE_RAILS_DB_NAME" >/dev/null <<'SQL'
+SELECT format('CREATE DATABASE %I', :'sandbox_db')
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'sandbox_db')
+\gexec
+SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'fake_role', :'fake_password')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'fake_role')
+\gexec
+SELECT format('ALTER ROLE %I WITH LOGIN PASSWORD %L', :'fake_role', :'fake_password')
+\gexec
+SELECT format('CREATE DATABASE %I OWNER %I', :'fake_db', :'fake_role')
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'fake_db')
+\gexec
+SQL
 fi
 "$CORE_BIN" migrate deploy
 DATABASE_URL="$SANDBOX_MIGRATE_URL" "$CORE_BIN" migrate deploy
@@ -198,7 +209,7 @@ fi
 if [[ "$RESEED" = "1" || ! -f "$SEED_MARKER" ]]; then
   KMS_MASTER_KEY="$KMS_MASTER_KEY" KMS_KEYS_JSON="$KMS_KEYS_JSON" "$CORE_BIN" seed base
   MTLS_REQUIRED=false DATABASE_URL="$SANDBOX_DATABASE_URL" KMS_MASTER_KEY="$KMS_MASTER_KEY" KMS_KEYS_JSON="$KMS_KEYS_JSON" "$CORE_BIN" seed base
-  DEV_MERCHANT_UNSCOPED=true KMS_KEYS_JSON="$KMS_KEYS_JSON" "$CORE_BIN" admin dev-users --password "$DEV_PASSWORD"
+  DEV_MERCHANT_UNSCOPED=true KMS_KEYS_JSON="$KMS_KEYS_JSON" DEV_PASSWORD="$DEV_PASSWORD" "$CORE_BIN" admin dev-users
   if ! curl -fsS --max-time 2 "http://127.0.0.1:${FAKE_RAILS_BACK_PORT:-4104}/health" >/dev/null 2>&1; then
     (
       NODE_ENV=production HOST=127.0.0.1 PORT="${FAKE_RAILS_BACK_PORT:-4104}" \
@@ -296,9 +307,20 @@ start_portal() {
   fi
   (
     cd "$ROOT/$name"
-    env -u DATABASE_URL -u KMS_MASTER_KEY -u OBJECT_STORAGE_KEK_KEYRING \
-      NODE_ENV=production VITE_API_URL="http://127.0.0.1:$api" VITE_FAKE_RAILS_API="http://127.0.0.1:$api" \
-      nohup bun run preview -- --port "$port" --strictPort --host 127.0.0.1 >> "$LOGS/$name.log" 2>&1 < /dev/null &
+    local env_args=(
+      PATH="$PATH"
+      HOME="$HOME"
+      NODE_ENV=production
+      VITE_API_URL="http://127.0.0.1:$api"
+      VITE_FAKE_RAILS_API="http://127.0.0.1:$api"
+    )
+    [[ -n "${TMPDIR:-}" ]] && env_args+=(TMPDIR="$TMPDIR")
+    [[ -n "${BUN_INSTALL:-}" ]] && env_args+=(BUN_INSTALL="$BUN_INSTALL")
+    [[ -n "${USER:-}" ]] && env_args+=(USER="$USER")
+    [[ -n "${LANG:-}" ]] && env_args+=(LANG="$LANG")
+    [[ -n "${LC_ALL:-}" ]] && env_args+=(LC_ALL="$LC_ALL")
+    nohup env -i "${env_args[@]}" \
+      bun run preview -- --port "$port" --strictPort --host 127.0.0.1 >> "$LOGS/$name.log" 2>&1 < /dev/null &
     echo $! > "$pidfile"
   )
 }

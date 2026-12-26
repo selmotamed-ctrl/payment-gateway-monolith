@@ -83,6 +83,9 @@ export const OtpFormRenderer = dc(
         const resendDisabled = computed(() => props.resending === true || cooldown.value > 0);
 
         const submit = () => {
+            if (props.submitting) {
+                return;
+            }
             const normalized = normalizeArabicDigits(otp.value).replace(/\s+/g, "");
             if (normalized.length !== props.action.otp_length) {
                 localError.value = t("Invalid Code");
@@ -127,7 +130,7 @@ export const OtpFormRenderer = dc(
                             localError.value = null;
                         }}
                         onKeydown={(e: KeyboardEvent) => {
-                            if (e.key === "Enter") {
+                            if (e.key === "Enter" && !props.submitting) {
                                 submit();
                             }
                         }}
@@ -164,7 +167,7 @@ export const OtpFormRenderer = dc(
                     )}
                 </ThemedView>
 
-                <PgButton color="primary" size="large" block loading={props.submitting} onClick={submit}>
+                <PgButton color="primary" size="large" block loading={props.submitting} disabled={props.submitting === true} onClick={submit}>
                     {t("Verify & Pay")}
                 </PgButton>
             </ThemedView>

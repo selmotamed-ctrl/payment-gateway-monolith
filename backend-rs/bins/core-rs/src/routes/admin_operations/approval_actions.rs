@@ -1612,47 +1612,42 @@ pub fn merchant_checker_allowed(role: &str, payload: &Value) -> bool {
         return matches!(role, "COMPLIANCE" | "MLRO");
     }
     if kind == "EDIT" {
-        if let Some(patch) = payload.get("patch").and_then(Value::as_array) {
-            let fields: Vec<String> = patch
-                .iter()
-                .map(|entry| {
-                    entry
-                        .get("path")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .trim_start_matches('/')
-                        .split('/')
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned()
-                })
-                .collect();
-            let financial = fields.iter().any(|field| {
-                matches!(
-                    field.as_str(),
-                    "commissionReceivableCeiling" | "negativeBalanceCeiling"
-                )
-            });
-            let compliance = fields.iter().any(|field| {
-                matches!(
-                    field.as_str(),
-                    "legalName"
-                        | "taxId"
-                        | "registrationNo"
-                        | "businessCategory"
-                        | "payoutBankDetailsJson"
-                        | "riskTier"
-                        | "kybStatus"
-                        | "contactEmail"
-                        | "contactPhone"
-                )
-            });
-            if financial && !compliance {
-                return matches!(role, "FINANCE" | "COMPLIANCE" | "MLRO");
+        let Some(patch) = payload
+            .as_array()
+            .or_else(|| payload.get("patch").and_then(Value::as_array))
+        else {
+            return false;
+        };
+        let mut financial = false;
+        let mut compliance = false;
+        for entry in patch {
+            let field = entry
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim_start_matches('/')
+                .split('/')
+                .next()
+                .unwrap_or_default();
+            match field {
+                "commissionReceivableCeiling" | "negativeBalanceCeiling" => financial = true,
+                "legalName"
+                | "taxId"
+                | "registrationNo"
+                | "businessCategory"
+                | "payoutBankDetailsJson"
+                | "riskTier"
+                | "kybStatus"
+                | "contactEmail"
+                | "contactPhone" => compliance = true,
+                _ => {}
             }
-            if compliance {
-                return matches!(role, "COMPLIANCE" | "MLRO");
-            }
+        }
+        if financial && !compliance {
+            return matches!(role, "FINANCE" | "COMPLIANCE" | "MLRO");
+        }
+        if compliance {
+            return matches!(role, "COMPLIANCE" | "MLRO");
         }
     }
     role != "SUPPORT"
@@ -2090,6 +2085,22 @@ mod tests {
         assert!(!merchant_checker_allowed(
             "SUPPORT",
             &json!({ "kind": "EDIT", "patch": [] })
+        ));
+        // Bare JSON Patch arrays must obey the same financial/compliance gates.
+        let bare_financial =
+            json!([{ "op": "replace", "path": "/negativeBalanceCeiling", "value": "0" }]);
+        assert!(merchant_checker_allowed("FINANCE", &bare_financial));
+        assert!(!merchant_checker_allowed("OPERATOR", &bare_financial));
+        let bare_compliance =
+            json!([{ "op": "replace", "path": "/payoutBankDetailsJson", "value": {} }]);
+        assert!(!merchant_checker_allowed("FINANCE", &bare_compliance));
+        assert!(!merchant_checker_allowed("OPERATOR", &bare_compliance));
+        assert!(merchant_checker_allowed("COMPLIANCE", &bare_compliance));
+        assert!(merchant_checker_allowed("MLRO", &bare_compliance));
+        // Missing patch array on EDIT fails closed.
+        assert!(!merchant_checker_allowed(
+            "MLRO",
+            &json!({ "kind": "EDIT" })
         ));
     }
 

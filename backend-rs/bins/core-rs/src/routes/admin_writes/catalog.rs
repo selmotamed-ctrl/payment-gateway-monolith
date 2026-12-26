@@ -8403,10 +8403,15 @@ pub(crate) async fn probe_credential_set_for_import(
         {
             Ok(env) => env,
             Err(error) => {
+                tracing::error!(
+                    credential_set_id = %credential_set_id,
+                    error = %crate::security::pan::redact_text(&error.to_string()),
+                    "failed to load credential set during spec import probe"
+                );
                 return json!({
                     "status": "FAILING",
-                    "reason": format!("The credential set could not be loaded: {error}"),
-                })
+                    "reason": "The credential set could not be loaded",
+                });
             }
         };
     let Some(env) = env else {

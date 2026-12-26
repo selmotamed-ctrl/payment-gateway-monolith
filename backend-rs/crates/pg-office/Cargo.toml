@@ -9,5 +9,6 @@ publish.workspace = true
 [dependencies]
 thiserror.workspace = true
 serde.workspace = true
+rust_decimal.workspace = true
 rust_xlsxwriter.workspace = true
 zip.workspace = true

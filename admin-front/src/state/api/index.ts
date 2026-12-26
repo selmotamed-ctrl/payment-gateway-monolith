@@ -69,28 +69,27 @@ let sandboxWarningShown = false;
 
 api.interceptors.response.use(undefined, async (error) => {
     const extractedError = extractApiError(error);
-    if (extractedError) {
-        const url = String(error?.config?.url ?? "");
-        const isCredentialRequest = url.includes("/auth/login") || url.includes("/auth/mfa");
-        const token = user.value?.token;
-        if (extractedError.status == 401 && !isCredentialRequest && token) {
-            if (isSandboxPlaneUrl(url) && (await liveSessionStillValid(token))) {
-                if (!sandboxWarningShown) {
-                    sandboxWarningShown = true;
-                    setTimeout(() => {
-                        sandboxWarningShown = false;
-                    }, 10_000);
-                    showSnackBar({
-                        type: "warning",
-                        message: "The Sandbox could not verify your session. Your Live session is still active.",
-                    });
-                }
-            } else if (user.value?.token === token) {
-                expireSession();
+    const status = extractedError?.status ?? error?.response?.status;
+    const url = String(error?.config?.url ?? "");
+    const isCredentialRequest = url.includes("/auth/login") || url.includes("/auth/mfa");
+    const token = user.value?.token;
+    if (status == 401 && !isCredentialRequest && token) {
+        if (isSandboxPlaneUrl(url) && (await liveSessionStillValid(token))) {
+            if (!sandboxWarningShown) {
+                sandboxWarningShown = true;
+                setTimeout(() => {
+                    sandboxWarningShown = false;
+                }, 10_000);
+                showSnackBar({
+                    type: "warning",
+                    message: "The Sandbox could not verify your session. Your Live session is still active.",
+                });
             }
-        } else if (isAppSuspendedError(extractedError)) {
-            void logout();
+        } else if (user.value?.token === token) {
+            expireSession();
         }
+    } else if (extractedError && isAppSuspendedError(extractedError)) {
+        void logout();
     }
     throw error;
 });

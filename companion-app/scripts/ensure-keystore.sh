@@ -17,14 +17,14 @@ mkdir -p "$KEY_DIR"
 chmod 700 "$KEY_DIR"
 
 PASSWORD="$(openssl rand -hex 24)"
-keytool -genkeypair \
+PG_KEYSTORE_PASS="$PASSWORD" keytool -genkeypair \
     -keystore "$KEYSTORE" \
     -alias pg-companion \
     -keyalg RSA \
     -keysize 4096 \
     -validity 10000 \
-    -storepass "$PASSWORD" \
-    -keypass "$PASSWORD" \
+    -storepass:env PG_KEYSTORE_PASS \
+    -keypass:env PG_KEYSTORE_PASS \
     -dname "CN=PG Companion, OU=Payment Gateway, O=Payment Gateway, L=Tripoli, C=LY" \
     >/dev/null 2>&1
 

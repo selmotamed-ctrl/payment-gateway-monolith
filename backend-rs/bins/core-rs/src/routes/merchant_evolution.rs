@@ -1136,17 +1136,38 @@ fn external_payment_refund<'a>(
         let body: Value = if bytes.iter().all(u8::is_ascii_whitespace) {
             json!({})
         } else {
-            match parse_json_body(&bytes) {
+            match crate::http::parse_json_body_for_path(request.path(), &bytes) {
                 Ok(v) => v,
                 Err(e) => return error_response(request, e),
             }
         };
-        let obj = body.as_object().cloned().unwrap_or_default();
+        let Some(obj) = body.as_object() else {
+            return error_response(
+                request,
+                ApiError::new(
+                    400,
+                    "VALIDATION_FAILED",
+                    "Request body must be a JSON object",
+                ),
+            );
+        };
+        for key in obj.keys() {
+            if !matches!(key.as_str(), "amount" | "reason" | "idempotencyKey") {
+                return error_response(
+                    request,
+                    ApiError::new(
+                        400,
+                        "VALIDATION_FAILED",
+                        format!("Unknown field '{key}' in refund request"),
+                    ),
+                );
+            }
+        }
         let requested_amount = match parse_refund_amount(obj.get("amount")) {
             Ok(value) => value,
             Err(e) => return error_response(request, e),
         };
-        let idempotency_key = refund_idempotency_key(request, &obj);
+        let idempotency_key = refund_idempotency_key(request, obj);
         let reason = obj
             .get("reason")
             .and_then(Value::as_str)

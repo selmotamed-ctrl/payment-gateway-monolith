@@ -71,15 +71,29 @@ const WalletsPage = dc(() => {
     const dialogOpen = ref(false);
     const form = ref({ name: "", currency: "LYD", applicationId: "" });
     const applicationOptions = ref<{ title: string; value: string }[]>([]);
+    const applicationOptionsError = ref("");
     const formError = ref("");
 
     const loadApplications = async () => {
-        const response = await api.get(urlsMap.options("applications"), { params: { limit: 100 } });
-        const payload = response.data?.data ?? response.data ?? {};
-        applicationOptions.value = (payload.items ?? []).map((item: { title: string; value: string }) => ({
-            title: item.title,
-            value: item.value,
-        }));
+        const previousError = applicationOptionsError.value;
+        applicationOptionsError.value = "";
+        try {
+            const response = await api.get(urlsMap.options("applications"), { params: { limit: 100 } });
+            const payload = response.data?.data ?? response.data ?? {};
+            applicationOptions.value = (payload.items ?? []).map((item: { title: string; value: string }) => ({
+                title: item.title,
+                value: item.value,
+            }));
+            if (previousError && formError.value === previousError) {
+                formError.value = "";
+            }
+        } catch (e) {
+            const message = extractApiErrorMessage(e);
+            applicationOptions.value = [];
+            applicationOptionsError.value = message;
+            formError.value = message;
+            showSnackBar({ type: "error", message });
+        }
     };
     const actionLoading = ref(false);
 
@@ -217,6 +231,7 @@ const WalletsPage = dc(() => {
                             onClick={() => {
                                 form.value = { name: "", currency: "LYD", applicationId: "" };
                                 formError.value = "";
+                                applicationOptionsError.value = "";
                                 void loadApplications();
                                 dialogOpen.value = true;
                             }}
@@ -264,6 +279,11 @@ const WalletsPage = dc(() => {
                             hideDetails
                         />
                     </FormField>
+                    {applicationOptionsError.value ? (
+                        <PgButton size="sm" variant="outlined" onClick={() => void loadApplications()}>
+                            {t("Retry")}
+                        </PgButton>
+                    ) : null}
                     <FormField label={t("Wallet Name")} required>
                         <PgTextField
                             modelValue={form.value.name}

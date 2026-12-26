@@ -1712,7 +1712,7 @@ fn password_reset_handler<'a>(
 
 async fn password_reset(state: &AppState, body: Option<Value>) -> Result<Value, ApiError> {
     let body = parse_password_reset(body.as_ref(), 12)?;
-    let user_id = reset_password_with_code(
+    let (user_id, user_role) = reset_password_with_code(
         &state.pools.main,
         &body.email,
         &body.code,
@@ -1722,7 +1722,7 @@ async fn password_reset(state: &AppState, body: Option<Value>) -> Result<Value, 
     )
     .await?;
     state.auth.publish_user_context(user_id, Utc::now()).await;
-    let actor = actor_for_user(user_id, "GATEWAY_ADMIN", None);
+    let actor = actor_for_user(user_id, &user_role, None);
     audit_standalone(
         state,
         &actor,
@@ -2440,6 +2440,9 @@ async fn patch_user(
         &body.direct_authorities,
         &body.denied_authorities,
     );
+    if is_active {
+        assert_staff_invitation_completed(&user)?;
+    }
     if !user_patch_changes_anything(&user, &body) {
         return Err(ApiError::new(
             409,

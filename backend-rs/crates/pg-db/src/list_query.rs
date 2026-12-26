@@ -946,6 +946,68 @@ pub fn decode_cursor(plan: &KeysetPlan, token: &str) -> Option<Vec<CursorValue>>
     entries.iter().map(CursorValue::from_json).collect()
 }
 
+/// Validate every decoded cursor value against its mapped [`ColumnKind`] so crafted cursor tokens
+/// fall back to OFFSET pagination instead of triggering a SQLSTATE `22P02` cast error.
+fn cursor_value_matches_column(value: &CursorValue, column: &Column) -> bool {
+    match column.kind {
+        ColumnKind::Text => true,
+        ColumnKind::Uuid => {
+            matches!(value, CursorValue::Text(text) if Uuid::parse_str(text).is_ok())
+        }
+        ColumnKind::Bool => match value {
+            CursorValue::Bool(_) => true,
+            CursorValue::Text(text) => matches!(text.as_str(), "true" | "false"),
+            _ => false,
+        },
+        ColumnKind::Timestamp | ColumnKind::Timestamptz => match value {
+            CursorValue::Date(iso) | CursorValue::Text(iso) => parse_date(iso, false).is_some(),
+            _ => false,
+        },
+        ColumnKind::Decimal => match value {
+            CursorValue::Numeric(text) | CursorValue::Text(text) => is_decimal_text(text),
+            CursorValue::Number(number) => number.is_finite(),
+            CursorValue::Bool(_) | CursorValue::Date(_) => false,
+        },
+        ColumnKind::BigInt => match value {
+            CursorValue::Numeric(text) | CursorValue::Text(text) => text.parse::<i64>().is_ok(),
+            CursorValue::Number(number) => {
+                // Both bounds are exact powers of two (-2^63 and 2^63) in IEEE-754 f64.
+                number.is_finite()
+                    && number.fract() == 0.0
+                    && *number >= -9_223_372_036_854_775_808.0
+                    && *number < 9_223_372_036_854_775_808.0
+            }
+            CursorValue::Bool(_) | CursorValue::Date(_) => false,
+        },
+        ColumnKind::Integer => match value {
+            CursorValue::Numeric(text) | CursorValue::Text(text) => text.parse::<i32>().is_ok(),
+            CursorValue::Number(number) => {
+                number.is_finite()
+                    && number.fract() == 0.0
+                    && *number >= f64::from(i32::MIN)
+                    && *number <= f64::from(i32::MAX)
+            }
+            CursorValue::Bool(_) | CursorValue::Date(_) => false,
+        },
+        ColumnKind::Enum { allowed, .. } => {
+            matches!(value, CursorValue::Text(text) if allowed.contains(&text.as_str()))
+        }
+    }
+}
+
+fn cursor_values_match_columns(
+    plan: &KeysetPlan,
+    values: &[CursorValue],
+    columns: &ColumnMap,
+) -> bool {
+    values.len() == plan.fields.len()
+        && plan.fields.iter().zip(values).all(|(field, value)| {
+            columns
+                .get(&field.path)
+                .is_some_and(|column| cursor_value_matches_column(value, column))
+        })
+}
+
 /// Build the SQL query for a request.
 pub fn build_list_query(
     raw: &Map<String, Value>,
@@ -1112,7 +1174,8 @@ pub fn build_list_query(
     };
 
     let cursor_values = match (&keyset, query.cursor.as_deref()) {
-        (Some(plan), Some(token)) => decode_cursor(plan, token),
+        (Some(plan), Some(token)) => decode_cursor(plan, token)
+            .filter(|values| cursor_values_match_columns(plan, values, columns)),
         _ => None,
     };
 
@@ -1480,6 +1543,26 @@ mod tests {
             None,
             "an unparseable date must fall back to OFFSET, not reach a SQL cast"
         );
+    }
+
+    #[test]
+    fn crafted_typed_cursors_fall_back_to_offset() {
+        for raw in [
+            br#"["not-a-date","not-a-uuid"]"#.as_slice(),
+            br#"["2026-01-02T00:00:00.000Z","not-a-uuid"]"#.as_slice(),
+            br#"[true,"00000000-0000-4000-8000-000000000009"]"#.as_slice(),
+        ] {
+            let token = URL_SAFE_NO_PAD.encode(raw);
+            let built = build_list_query(
+                &map(&[("cursor", &token), ("page", "2"), ("pageSize", "10")]),
+                &spec(),
+                &columns(),
+            )
+            .expect("invalid typed cursor must fall back to OFFSET");
+            assert!(!built.cursor_applied);
+            assert_eq!(built.skip, 10);
+            assert!(built.where_sql.is_empty());
+        }
     }
 
     #[test]

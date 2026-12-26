@@ -64,8 +64,17 @@ const verifySignature = async (manifest: UpdateManifest): Promise<void> => {
     if (!ok) throw new Error("the update manifest signature is invalid");
 };
 
-const resolveBundleUrl = (manifest: UpdateManifest): string =>
-    new URL(manifest.bundleUrl, manifestUrl()).toString();
+export const resolveBundleUrl = (manifest: Pick<UpdateManifest, "bundleUrl">, sourceManifestUrl = manifestUrl()): string => {
+    const originUrl = new URL(sourceManifestUrl);
+    const target = new URL(manifest.bundleUrl, originUrl);
+    if (target.protocol !== "https:") {
+        throw new Error("the update bundle URL must use HTTPS");
+    }
+    if (target.origin !== originUrl.origin) {
+        throw new Error("the update bundle URL must match the update manifest origin");
+    }
+    return target.toString();
+};
 
 /**
  * Rollback protection on AUTHENTICATED data. The manifest dates are not signed (the signature covers
@@ -110,15 +119,15 @@ export const checkForUpdate = async (download = true): Promise<UpdateManifest | 
             throw new Error("the update is older than the installed content");
         }
         updateState.available = manifest;
-        updateState.checkedAt = new Date().toISOString();
         if (download) await installUpdate(manifest);
+        updateState.checkedAt = new Date().toISOString();
+        await Preferences.set({ key: LAST_CHECK_KEY, value: updateState.checkedAt });
         return manifest;
     } catch (error) {
         updateState.error = error instanceof Error ? error.message : String(error);
         throw error;
     } finally {
         updateState.checking = false;
-        await Preferences.set({ key: LAST_CHECK_KEY, value: updateState.checkedAt || new Date().toISOString() });
     }
 };
 

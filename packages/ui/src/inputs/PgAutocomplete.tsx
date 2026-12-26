@@ -7,6 +7,8 @@ import { dc } from "../lib/dc";
 import {
   controlSize,
   normalizeOptions,
+  sameValue,
+  valueKey,
   type NormalizeAccessors,
   type PgOption,
 } from "../lib/options";
@@ -20,8 +22,6 @@ import { PgSpinner } from "../actions/PgFeedbackAtoms";
 export type { PgOption };
 
 const FILTER_KEYS = ["label", "subtitle"] as const;
-
-const same = (a: any, b: any) => String(a) === String(b);
 
 /**
  * 2026 combobox: searchable single/multi select, creatable, fully keyboard
@@ -51,7 +51,7 @@ export const PgAutocomplete = dc(
       (next) => {
         if (props.multiple && Array.isArray(next) && Array.isArray(valueState.value)) {
           const current = valueState.value;
-          if (next.length === current.length && next.every((entry: any, index: number) => same(entry, current[index]))) return;
+          if (next.length === current.length && next.every((entry: any, index: number) => sameValue(entry, current[index]))) return;
         }
         valueState.value = next;
       },
@@ -97,7 +97,8 @@ export const PgAutocomplete = dc(
           /* a broken label adapter must not break the control */
         }
       } else if (source && typeof source === "object") {
-        const label = source[String(value)];
+        const key = valueKey(value);
+        const label = source[key] ?? (typeof value !== "object" ? source[String(value)] : undefined);
         if (label !== null && label !== undefined && label !== "") {
           return String(label);
         }
@@ -107,7 +108,7 @@ export const PgAutocomplete = dc(
     const selectedOptions = computed<PgOption[]>(() =>
       selectedValues.value.map(
         (value) =>
-          options.value.find((option) => same(option.value, value)) ?? {
+          options.value.find((option) => sameValue(option.value, value)) ?? {
             value,
             label: labelForValue(value) ?? String(value),
           },
@@ -128,7 +129,7 @@ export const PgAutocomplete = dc(
       );
     });
     const isSelected = (value: any) =>
-      selectedValues.value.some((entry) => same(entry, value));
+      selectedValues.value.some((entry) => sameValue(entry, value));
     const maxVisibleChips = computed(() => Number(props.maxVisibleChips ?? 3));
     const overflowCount = computed(() =>
       Math.max(0, selectedOptions.value.length - maxVisibleChips.value),
@@ -258,7 +259,7 @@ export const PgAutocomplete = dc(
       if (option.disabled) return;
       if (multiple.value) {
         const next = isSelected(option.value)
-          ? selectedValues.value.filter((value) => !same(value, option.value))
+          ? selectedValues.value.filter((value) => !sameValue(value, option.value))
           : [...selectedValues.value, option.value];
         valueState.value = next;
         emit?.("update:modelValue", next);
@@ -280,7 +281,7 @@ export const PgAutocomplete = dc(
     const removeChip = (value: any) => {
       if (props.disabled || props.readonly) return;
       if (multiple.value) {
-        const next = selectedValues.value.filter((entry) => !same(entry, value));
+        const next = selectedValues.value.filter((entry) => !sameValue(entry, value));
         valueState.value = next;
         emit?.("update:modelValue", next);
         emit?.("change", next);
@@ -493,7 +494,7 @@ export const PgAutocomplete = dc(
                 {selectedOptions.value
                   .slice(0, maxVisibleChips.value)
                   .map((chip) => (
-                    <span key={String(chip.value)} class="pg-ac-chip" title={chip.label}>
+                    <span key={valueKey(chip.value)} class="pg-ac-chip" title={chip.label}>
                       <span class="pg-ac-chip__label">{chip.label}</span>
                       {!props.disabled && !props.readonly && (
                         <button
@@ -615,7 +616,7 @@ export const PgAutocomplete = dc(
                 {filtered.value.map((option, index) => {
                   return (
                     <button
-                      key={`${String(option.value)}-${index}`}
+                      key={`${valueKey(option.value)}-${index}`}
                       id={`pg-ac-opt-${uid}-${index}`}
                       data-index={index}
                       data-value={String(option.value)}

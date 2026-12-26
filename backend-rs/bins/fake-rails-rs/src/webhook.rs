@@ -41,16 +41,23 @@ pub struct WebhookBehavior {
 impl WebhookBehavior {
     fn normalized(&self) -> Self {
         Self {
-            delay_seconds: self.delay_seconds.max(0.0),
-            duplicate_count: if self.duplicate_count > 0.0 {
-                self.duplicate_count.min(5.0)
+            delay_seconds: if self.delay_seconds.is_finite() {
+                self.delay_seconds
+                    .clamp(0.0, crate::chaos::MAX_WEBHOOK_DELAY_SECONDS)
+            } else {
+                0.0
+            },
+            duplicate_count: if self.duplicate_count.is_finite() && self.duplicate_count > 0.0 {
+                self.duplicate_count.clamp(1.0, 5.0)
             } else {
                 1.0
             },
             out_of_order_pending_after_paid: self.out_of_order_pending_after_paid,
-            corrupt_signature_chance_percent: self
-                .corrupt_signature_chance_percent
-                .clamp(0.0, 100.0),
+            corrupt_signature_chance_percent: if self.corrupt_signature_chance_percent.is_finite() {
+                self.corrupt_signature_chance_percent.clamp(0.0, 100.0)
+            } else {
+                0.0
+            },
         }
     }
 }
@@ -401,17 +408,51 @@ async fn resolve_webhook_target(url: &url::Url) -> Result<Option<Vec<SocketAddr>
     Ok(Some(addrs))
 }
 
-fn build_webhook_client_pinned(host: &str, addrs: &[SocketAddr]) -> reqwest::Client {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .https_only(false)
-        .pool_max_idle_per_host(64)
-        .pool_idle_timeout(Duration::from_secs(30))
-        .tcp_nodelay(true)
-        .resolve_to_addrs(host, addrs)
-        .build()
-        .expect("pinned webhook reqwest::Client")
+/// Custom `reqwest::dns::Resolve` installed on the shared webhook `reqwest::Client`.
+/// Rejects any non-public resolution result right before connect (preventing DNS rebinding)
+/// while preserving HTTP keep-alive connection pooling across deliveries.
+/// Literal IP targets explicitly placed on the allowlist bypass `dns_resolver` in reqwest.
+struct ValidatingResolver;
+
+impl reqwest::dns::Resolve for ValidatingResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let bare = host
+                .trim()
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .trim_end_matches('.');
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((bare, 0))
+                .await
+                .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> {
+                    Box::new(std::io::Error::new(
+                        error.kind(),
+                        format!("webhook target resolution failed: {error}"),
+                    ))
+                })?
+                .collect();
+            if addrs.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "webhook target did not resolve to any address",
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            if let Some(blocked) = addrs.iter().find(|addr| is_non_public_ip(addr.ip())) {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "webhook target resolves to non-public address {}",
+                        blocked.ip()
+                    ),
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let iter: reqwest::dns::Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
 }
 
 fn percent_encode_path(value: &str) -> String {
@@ -749,34 +790,23 @@ impl WebhookService {
                 return;
             }
         };
-        let resolved_addrs = match resolve_webhook_target(&parsed_url).await {
-            Ok(addrs) => addrs,
-            Err(error) => {
-                self.hub.broadcast_in_plane(
-                    &delivery.execution_plane,
-                    "webhook.failed",
-                    json!({
-                        "type": "webhook.failed",
-                        "deliveryId": delivery.id,
-                        "transactionId": delivery.transaction_id,
-                        "gatewayCode": delivery.gateway_code,
-                        "event": delivery.event,
-                        "state": "FAILED",
-                        "detail": { "error": error },
-                    }),
-                );
-                return;
-            }
-        };
-        let pinned_client = if let (Some(addrs), Some(host)) = (
-            resolved_addrs.as_deref(),
-            parsed_url.host_str().map(str::to_owned),
-        ) {
-            Some(build_webhook_client_pinned(&host, addrs))
-        } else {
-            None
-        };
-        let client = pinned_client.as_ref().unwrap_or(&self.client);
+        if let Err(error) = resolve_webhook_target(&parsed_url).await {
+            self.hub.broadcast_in_plane(
+                &delivery.execution_plane,
+                "webhook.failed",
+                json!({
+                    "type": "webhook.failed",
+                    "deliveryId": delivery.id,
+                    "transactionId": delivery.transaction_id,
+                    "gatewayCode": delivery.gateway_code,
+                    "event": delivery.event,
+                    "state": "FAILED",
+                    "detail": { "error": error },
+                }),
+            );
+            return;
+        }
+        let client = &self.client;
         let max_attempts = contract_for_gateway(&delivery.gateway_code)
             .webhooks
             .max_attempts
@@ -904,10 +934,20 @@ impl WebhookService {
         }
         let request_headers_json =
             serde_json::to_string(&headers).unwrap_or_else(|_| "{}".to_owned());
-        let delay_ms = (behavior.delay_seconds.max(0.0) * 1000.0) as u64;
-        let scheduled_for = (chrono::Utc::now()
-            + chrono::Duration::milliseconds((behavior.delay_seconds.max(0.0) * 1000.0) as i64))
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let delay_secs = if behavior.delay_seconds.is_finite() {
+            // Allow the +2s out-of-order pending-after-paid offset above MAX_WEBHOOK_DELAY_SECONDS.
+            behavior
+                .delay_seconds
+                .clamp(0.0, crate::chaos::MAX_WEBHOOK_DELAY_SECONDS + 60.0)
+        } else {
+            0.0
+        };
+        let delay_ms = (delay_secs * 1000.0).round() as u64;
+        let scheduled_for =
+            chrono::TimeDelta::try_milliseconds(delay_ms.min(i64::MAX as u64) as i64)
+                .and_then(|delta| chrono::Utc::now().checked_add_signed(delta))
+                .unwrap_or_else(chrono::Utc::now)
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let id = uuid_v7();
         let created_at = now_iso();
         Ok(PreparedDelivery {
@@ -1031,15 +1071,12 @@ impl WebhookService {
             .as_str()
             .and_then(|raw| serde_json::from_str(raw).ok())
             .unwrap_or_default();
-        let (target_error, resolved_addrs) = if !webhook_target_allowed(&url, &self.allowed_hosts) {
-            (Some("webhook target host is not allowed".to_owned()), None)
+        let target_error = if !webhook_target_allowed(&url, &self.allowed_hosts) {
+            Some("webhook target host is not allowed".to_owned())
         } else {
             match url::Url::parse(&url) {
-                Ok(parsed) => match resolve_webhook_target(&parsed).await {
-                    Ok(addrs) => (None, addrs),
-                    Err(error) => (Some(error), None),
-                },
-                Err(_) => (Some("webhook target URL is invalid".to_owned()), None),
+                Ok(parsed) => resolve_webhook_target(&parsed).await.err(),
+                Err(_) => Some("webhook target URL is invalid".to_owned()),
             }
         };
         if let Some(error) = target_error {
@@ -1071,19 +1108,8 @@ impl WebhookService {
             .unwrap_or_default()
             .to_owned();
         let timeout = Duration::from_millis(self.config.webhook_timeout_ms);
-        let pinned_client = if let (Some(addrs), Some(host)) = (
-            resolved_addrs.as_deref(),
-            url::Url::parse(&url)
-                .ok()
-                .and_then(|parsed| parsed.host_str().map(str::to_owned)),
-        ) {
-            Some(build_webhook_client_pinned(&host, addrs))
-        } else {
-            None
-        };
-        let client = pinned_client.as_ref().unwrap_or(&self.client);
-        match http_post_with_client(client, &url, &headers, &body, timeout).await {
-            Ok((status, response_body)) => {
+        match http_post_with_client(&self.client, &url, &headers, &body, timeout).await {
+            Ok((status, stored_response)) => {
                 let state = if (200..300).contains(&status) {
                     "SENT"
                 } else if attempt >= max_attempts {
@@ -1091,9 +1117,6 @@ impl WebhookService {
                 } else {
                     "QUEUED"
                 };
-                let stored_response = crate::redact::redact_body(
-                    &response_body.chars().take(4000).collect::<String>(),
-                );
                 let now = now_iso();
                 let changed = if state == "SENT" {
                     self.db
@@ -1384,6 +1407,7 @@ fn build_webhook_client() -> reqwest::Client {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .https_only(false)
+        .dns_resolver(ValidatingResolver)
         .pool_max_idle_per_host(64)
         .pool_idle_timeout(Duration::from_secs(30))
         .tcp_nodelay(true)
@@ -1437,7 +1461,7 @@ pub async fn http_post_with_client(
     let status = response.status().as_u16();
     let bytes = response.bytes().await.map_err(|error| error.to_string())?;
     let capped = &bytes[..bytes.len().min(64 * 1024)];
-    let response_body: String = String::from_utf8_lossy(capped).chars().take(4000).collect();
+    let response_body = crate::redact::redact_and_truncate(&String::from_utf8_lossy(capped), 4000);
     Ok((status, response_body))
 }
 

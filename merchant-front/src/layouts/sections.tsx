@@ -73,6 +73,11 @@ export const routesAuthorities: {
     SandboxMirrorReportsNeedsMigration: ["reports.studio"],
 };
 
+const canAccessRoute = (routeName: string): boolean => {
+    const required = routesAuthorities[routeName];
+    return !required?.length || hasOneOfAuthorities(required);
+};
+
 export const useSections = () => {
     const { t, current } = useLocale();
     // A computed so the labels are re-translated when the locale changes; the
@@ -116,7 +121,7 @@ export const useSections = () => {
                     label: t("Wallets"),
                     name: "Wallets",
                     icon: "mdi-wallet-outline",
-                    if: () => hasOneOfAuthorities(["wallets.read", "statements.read"]),
+                    if: () => canAccessRoute("Wallets"),
                 },
                 {
                     label: t("Cash-Outs"),
@@ -140,7 +145,7 @@ export const useSections = () => {
                     label: t("Payment Links"),
                     name: "Links",
                     icon: "mdi-link-variant",
-                    if: () => hasOneOfAuthorities(["links.read", "links.create"]),
+                    if: () => canAccessRoute("Links"),
                 },
                 {
                     label: t("Applications"),
@@ -217,7 +222,7 @@ export const useSections = () => {
                     label: t("Webhooks"),
                     name: "Webhooks",
                     icon: "mdi-webhook",
-                    if: () => hasOneOfAuthorities(["applications.read"]),
+                    if: () => canAccessRoute("Webhooks"),
                 },
                 {
                     label: t("Events & OpenAPI"),
@@ -268,7 +273,7 @@ export const useSections = () => {
             .filter((section) => !section.if || section.if())
             .map((section) => ({
                 ...section,
-                routes: section.routes.filter((route) => !route.if || route.if()),
+                routes: section.routes.filter((route) => (!route.if || route.if()) && canAccessRoute(route.name)),
             }))
             // A section whose every route is hidden must not render an empty header.
             .filter((section) => section.routes.length > 0);

@@ -506,11 +506,18 @@ impl AuthStateStore for RedisAuthStateStore {
 
 /// Redis first, per-process copy on any failure (`FallbackAuthStateStore`).
 ///
-/// This is the TS policy and not a fail-closed one: an authentication outage must not lock every
-/// operator out, and the durable MFA attempt counter plus the 12 h session lifetime bound the
-/// exposure. A flag is mirrored locally before the Redis write, so a lockout or revocation written
-/// during a Redis outage is still honoured on this node; a Redis write that succeeds is still seen
-/// by every other node.
+/// This is the TS availability-over-strictness policy and **not** a fail-closed store: an
+/// authentication outage must not lock every operator out, and the durable MFA attempt counter plus
+/// the 12 h session lifetime bound the exposure. A flag is mirrored locally before the Redis write,
+/// so a lockout or revocation written during a Redis outage is still honoured on this node; a Redis
+/// write that succeeds is still seen by every other node. Primary failures on counter/flag
+/// operations are logged (without keys or values) and masked with the local copy / `Ok(())`.
+///
+/// Fail-closed callers (such as `core-rs` auth throttles and `merchant/auth_writes.rs`) must
+/// construct [`RedisAuthStateStore`] directly and never use [`FallbackAuthStateStore`] or
+/// [`auth_state_for`]. Value operations (`set_value`/`get_value`/`supports_values`) are forwarded
+/// directly to `primary` without masking errors because [`MemoryAuthStateStore`] does not store
+/// arbitrary values.
 #[derive(Clone)]
 pub struct FallbackAuthStateStore {
     primary: Arc<dyn AuthStateStore>,
@@ -548,14 +555,30 @@ impl AuthStateStore for FallbackAuthStateStore {
             Ok(count) => Ok(count),
             // The counter is not mirrored: the shared window is the authority, and a local copy
             // would double-count once Redis recovers.
-            Err(_) => self.fallback.incr_window(key, window_ms).await,
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    "fallback auth state primary incr_window failed; using local fallback"
+                );
+                self.fallback.incr_window(key, window_ms).await
+            }
         }
     }
 
     async fn set_flag(&self, key: &str, ttl_ms: u64) -> Result<(), AuthStateError> {
         // Mirrored first so an outage cannot lose the flag for this node.
-        let _ = self.fallback.set_flag(key, ttl_ms).await;
-        let _ = self.primary.set_flag(key, ttl_ms).await;
+        if let Err(error) = self.fallback.set_flag(key, ttl_ms).await {
+            tracing::warn!(
+                error = %error,
+                "fallback auth state local set_flag mirror failed"
+            );
+        }
+        if let Err(error) = self.primary.set_flag(key, ttl_ms).await {
+            tracing::warn!(
+                error = %error,
+                "fallback auth state primary set_flag failed; flag mirrored locally only"
+            );
+        }
         Ok(())
     }
 
@@ -567,20 +590,58 @@ impl AuthStateStore for FallbackAuthStateStore {
             .unwrap_or_default();
         match self.primary.flag_remaining_ms(key).await {
             Ok(shared) => Ok(local.max(shared)),
-            Err(_) => Ok(local),
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    "fallback auth state primary flag_remaining_ms failed; using local copy"
+                );
+                Ok(local)
+            }
         }
     }
 
     async fn del(&self, keys: &[String]) -> Result<(), AuthStateError> {
-        let _ = self.fallback.del(keys).await;
-        let _ = self.primary.del(keys).await;
+        if let Err(error) = self.fallback.del(keys).await {
+            tracing::warn!(
+                error = %error,
+                "fallback auth state local del failed"
+            );
+        }
+        if let Err(error) = self.primary.del(keys).await {
+            tracing::warn!(
+                error = %error,
+                "fallback auth state primary del failed; local copy cleared only"
+            );
+        }
         Ok(())
     }
 
     async fn clear(&self) -> Result<(), AuthStateError> {
-        let _ = self.fallback.clear().await;
-        let _ = self.primary.clear().await;
+        if let Err(error) = self.fallback.clear().await {
+            tracing::warn!(
+                error = %error,
+                "fallback auth state local clear failed"
+            );
+        }
+        if let Err(error) = self.primary.clear().await {
+            tracing::warn!(
+                error = %error,
+                "fallback auth state primary clear failed"
+            );
+        }
         Ok(())
+    }
+
+    async fn set_value(&self, key: &str, value: &str, ttl_ms: u64) -> Result<(), AuthStateError> {
+        self.primary.set_value(key, value, ttl_ms).await
+    }
+
+    async fn get_value(&self, key: &str) -> Result<Option<String>, AuthStateError> {
+        self.primary.get_value(key).await
+    }
+
+    fn supports_values(&self) -> bool {
+        self.primary.supports_values()
     }
 }
 
@@ -611,30 +672,31 @@ struct Flag {
     generation: u64,
 }
 
-/// One live map entry in insertion order. A stale entry (removed by `del`, expiry or eviction)
-/// is skipped lazily when it reaches the front; the `generation` prevents a stale entry from
-/// evicting a key that was re-inserted after the original was deleted.
+/// One live map entry in insertion order. Stale entries (removed by `del`, expiry or eviction)
+/// are skipped lazily when popped or pruned during bounded compaction; `generation` prevents a
+/// stale entry from evicting a key that was re-inserted after the original was removed.
 #[derive(Debug, Clone)]
-enum OrderEntry {
-    Counter { key: String, generation: u64 },
-    Flag { key: String, generation: u64 },
+struct OrderEntry {
+    key: String,
+    generation: u64,
 }
 
 /// The bounded maps behind [`MemoryAuthStateStore`] (the TS `MemoryAuthStateStore` data).
 ///
 /// Capacity is the hard cap on **counters + flags together** (20,000 in production, not per map).
-/// A write that finds the store at the cap first drops expired entries, then evicts the oldest
-/// inserted live entries until at most half the capacity remains, so a key flood cannot thrash the
-/// store one eviction per write. This mirrors the TS `prune()` guard (which drops the oldest half
-/// of each map); the TypeScript remembers insertion order, so the Rust order queue does too.
-/// A key re-written after it was deleted gets a fresh generation, so a stale order entry never
-/// evicts its replacement.
+/// Existing-key updates never trigger eviction. When inserting a new entry at the cap, expired
+/// entries go first, then the oldest live counters are evicted until at most half the capacity
+/// remains. Counter inserts never evict live lockout/revocation flags; flag inserts only evict
+/// oldest live flags when counters are already empty and flags alone fill the cap. Insertion-order
+/// queues are lazily compacted when they reach `2 * capacity` so deletions and expiries cannot leak
+/// memory.
 #[derive(Debug, Clone)]
 pub struct MemoryAuthState {
     capacity: usize,
     counters: HashMap<String, Counter>,
     flags: HashMap<String, Flag>,
-    order: VecDeque<OrderEntry>,
+    counter_order: VecDeque<OrderEntry>,
+    flag_order: VecDeque<OrderEntry>,
     generation_counter: u64,
 }
 
@@ -651,7 +713,8 @@ impl MemoryAuthState {
             capacity: capacity.max(1),
             counters: HashMap::new(),
             flags: HashMap::new(),
-            order: VecDeque::new(),
+            counter_order: VecDeque::new(),
+            flag_order: VecDeque::new(),
             generation_counter: 0,
         }
     }
@@ -687,7 +750,6 @@ impl MemoryAuthState {
 
     /// Port of `incrWindow`: start a fresh window when none is active, then increment.
     pub fn incr_window(&mut self, key: &str, window_ms: u64, now_ms: i64) -> u64 {
-        self.reserve_slot(now_ms);
         let window_ms = i64::try_from(window_ms).unwrap_or(i64::MAX);
         if let Some(entry) = self.counters.get_mut(key) {
             if entry.expires_at_ms <= now_ms {
@@ -697,17 +759,25 @@ impl MemoryAuthState {
             entry.count = entry.count.saturating_add(1);
             return entry.count;
         }
+        if !self.reserve_slot(now_ms, false) {
+            // Preserve live lock/revocation flags when flags alone fill capacity.
+            return 1;
+        }
+        if self.counter_order.len() >= self.capacity.saturating_mul(2) {
+            self.compact_counter_order();
+        }
         let generation = self.next_generation();
+        let owned_key = key.to_owned();
         self.counters.insert(
-            key.to_owned(),
+            owned_key.clone(),
             Counter {
                 count: 1,
                 expires_at_ms: now_ms.saturating_add(window_ms),
                 generation,
             },
         );
-        self.order.push_back(OrderEntry::Counter {
-            key: key.to_owned(),
+        self.counter_order.push_back(OrderEntry {
+            key: owned_key,
             generation,
         });
         1
@@ -715,7 +785,6 @@ impl MemoryAuthState {
 
     /// Port of `setFlag`: `SET key 1 PX ttl`, stored here as an absolute expiry.
     pub fn set_flag(&mut self, key: &str, ttl_ms: u64, now_ms: i64) {
-        self.reserve_slot(now_ms);
         let ttl_ms = i64::try_from(ttl_ms.max(1)).unwrap_or(i64::MAX);
         let expires_at_ms = now_ms.saturating_add(ttl_ms);
         if let Some(flag) = self.flags.get_mut(key) {
@@ -723,16 +792,23 @@ impl MemoryAuthState {
             flag.expires_at_ms = expires_at_ms;
             return;
         }
+        if !self.reserve_slot(now_ms, true) {
+            return;
+        }
+        if self.flag_order.len() >= self.capacity.saturating_mul(2) {
+            self.compact_flag_order();
+        }
         let generation = self.next_generation();
+        let owned_key = key.to_owned();
         self.flags.insert(
-            key.to_owned(),
+            owned_key.clone(),
             Flag {
                 expires_at_ms,
                 generation,
             },
         );
-        self.order.push_back(OrderEntry::Flag {
-            key: key.to_owned(),
+        self.flag_order.push_back(OrderEntry {
+            key: owned_key,
             generation,
         });
     }
@@ -761,7 +837,8 @@ impl MemoryAuthState {
     pub fn clear(&mut self) {
         self.counters.clear();
         self.flags.clear();
-        self.order.clear();
+        self.counter_order.clear();
+        self.flag_order.clear();
     }
 
     fn next_generation(&mut self) -> u64 {
@@ -770,50 +847,80 @@ impl MemoryAuthState {
         generation
     }
 
-    /// Make room for one write. Below the cap this is a no-op (no full scan on every login
-    /// failure); at the cap, expired entries go first and the oldest live half is evicted.
-    fn reserve_slot(&mut self, now_ms: i64) {
+    fn compact_counter_order(&mut self) {
+        self.counter_order.retain(|entry| {
+            self.counters
+                .get(&entry.key)
+                .is_some_and(|counter| counter.generation == entry.generation)
+        });
+    }
+
+    fn compact_flag_order(&mut self) {
+        self.flag_order.retain(|entry| {
+            self.flags
+                .get(&entry.key)
+                .is_some_and(|flag| flag.generation == entry.generation)
+        });
+    }
+
+    /// Make room for one new insert. Below the cap this is a no-op (no full scan on every login
+    /// failure); at the cap, expired entries go first, then oldest live counters are evicted, and
+    /// oldest live flags are only evicted when `allow_flag_eviction` is true and no live counters
+    /// remain. Returns `true` when `self.len() < self.capacity`.
+    fn reserve_slot(&mut self, now_ms: i64, allow_flag_eviction: bool) -> bool {
         if self.len() < self.capacity {
-            return;
+            return true;
         }
         self.counters
             .retain(|_, entry| entry.expires_at_ms > now_ms);
         self.flags.retain(|_, entry| entry.expires_at_ms > now_ms);
+        let compact_threshold = self.capacity.saturating_mul(2);
+        if self.counter_order.len() >= compact_threshold {
+            self.compact_counter_order();
+        }
+        if self.flag_order.len() >= compact_threshold {
+            self.compact_flag_order();
+        }
         if self.len() < self.capacity {
-            return;
+            return true;
         }
         let target = self.capacity / 2;
         while self.len() > target {
-            if !self.evict_oldest() {
+            if self.evict_oldest_counter() {
+                continue;
+            }
+            if !allow_flag_eviction || !self.evict_oldest_flag() {
                 break;
             }
         }
+        self.len() < self.capacity
     }
 
-    /// Remove the oldest live entry. Stale order entries (already deleted or expired) are skipped.
-    fn evict_oldest(&mut self) -> bool {
-        while let Some(entry) = self.order.pop_front() {
-            match entry {
-                OrderEntry::Counter { key, generation } => {
-                    if self
-                        .counters
-                        .get(&key)
-                        .is_some_and(|counter| counter.generation == generation)
-                    {
-                        self.counters.remove(&key);
-                        return true;
-                    }
-                }
-                OrderEntry::Flag { key, generation } => {
-                    if self
-                        .flags
-                        .get(&key)
-                        .is_some_and(|flag| flag.generation == generation)
-                    {
-                        self.flags.remove(&key);
-                        return true;
-                    }
-                }
+    /// Remove the oldest live counter. Stale order entries are skipped.
+    fn evict_oldest_counter(&mut self) -> bool {
+        while let Some(entry) = self.counter_order.pop_front() {
+            if self
+                .counters
+                .get(&entry.key)
+                .is_some_and(|counter| counter.generation == entry.generation)
+            {
+                self.counters.remove(&entry.key);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Remove the oldest live flag. Stale order entries are skipped.
+    fn evict_oldest_flag(&mut self) -> bool {
+        while let Some(entry) = self.flag_order.pop_front() {
+            if self
+                .flags
+                .get(&entry.key)
+                .is_some_and(|flag| flag.generation == entry.generation)
+            {
+                self.flags.remove(&entry.key);
+                return true;
             }
         }
         false
@@ -936,6 +1043,57 @@ mod tests {
     }
 
     #[test]
+    fn existing_key_updates_at_capacity_do_not_evict_or_reset() {
+        let mut store = MemoryAuthState::new(4);
+        assert_eq!(store.incr_window("hot", 60_000, 0), 1);
+        assert_eq!(store.incr_window("hot", 60_000, 0), 2);
+        store.set_flag("lock", 60_000, 0);
+        store.incr_window("c1", 60_000, 0);
+        store.incr_window("c2", 60_000, 0);
+        assert_eq!(store.len(), 4);
+        // Updating an existing counter or flag at capacity must never trigger eviction.
+        assert_eq!(store.incr_window("hot", 60_000, 10), 3);
+        store.set_flag("lock", 90_000, 10);
+        assert!(store.contains_counter("hot"));
+        assert!(store.contains_flag("lock"));
+        assert!(store.contains_counter("c1"));
+        assert!(store.contains_counter("c2"));
+    }
+
+    #[test]
+    fn counter_flood_never_evicts_live_flags() {
+        let mut store = MemoryAuthState::new(10);
+        store.set_flag("active-lock", 60_000, 0);
+        for index in 0..200 {
+            store.incr_window(&format!("flood-{index}"), 60_000, index);
+        }
+        assert!(store.len() <= store.capacity(), "len={}", store.len());
+        assert!(store.contains_flag("active-lock"));
+    }
+
+    #[test]
+    fn order_queues_are_compacted_on_repeated_deletions() {
+        let mut store = MemoryAuthState::new(10);
+        for index in 0..200 {
+            let key = format!("ephemeral-{index}");
+            store.incr_window(&key, 60_000, index);
+            store.set_flag(&key, 60_000, index);
+            store.del(&[key]);
+        }
+        assert!(store.is_empty());
+        assert!(
+            store.counter_order.len() <= store.capacity() * 2,
+            "counter_order={}",
+            store.counter_order.len()
+        );
+        assert!(
+            store.flag_order.len() <= store.capacity() * 2,
+            "flag_order={}",
+            store.flag_order.len()
+        );
+    }
+
+    #[test]
     fn ttl_of_zero_is_at_least_one_millisecond() {
         let mut store = MemoryAuthState::new(10);
         store.set_flag("flag", 0, 0);
@@ -968,6 +1126,7 @@ mod tests {
         now_ms: i64,
         counters: StdHashMap<String, (i64, i64)>,
         flags: StdHashMap<String, i64>,
+        values: StdHashMap<String, String>,
     }
 
     impl FakeRedis {
@@ -1022,6 +1181,20 @@ mod tests {
                 state.flags.remove(key);
             }
             Ok(())
+        }
+
+        async fn set_value(
+            &self,
+            key: &str,
+            value: &str,
+            _ttl_ms: u64,
+        ) -> Result<(), AuthStateError> {
+            self.lock().values.insert(key.to_owned(), value.to_owned());
+            Ok(())
+        }
+
+        async fn get_value(&self, key: &str) -> Result<Option<String>, AuthStateError> {
+            Ok(self.lock().values.get(key).cloned())
         }
     }
 
@@ -1273,6 +1446,29 @@ mod tests {
                 .expect("remaining"),
             0
         );
+    }
+
+    #[tokio::test]
+    async fn fallback_forwards_value_operations_to_primary() {
+        let redis = Arc::new(FakeRedis::default());
+        let store = FallbackAuthStateStore::new(
+            Arc::new(RedisAuthStateStore::with_commands(redis)),
+            Arc::new(MemoryAuthStateStore::new(10)),
+        );
+        assert!(store.supports_values());
+        store
+            .set_value("ctx:1", "payload", 60_000)
+            .await
+            .expect("set_value");
+        assert_eq!(
+            store
+                .get_value("ctx:1")
+                .await
+                .expect("get_value")
+                .as_deref(),
+            Some("payload")
+        );
+        assert_eq!(store.get_value("ctx:missing").await.expect("missing"), None);
     }
 
     #[tokio::test]

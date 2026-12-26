@@ -21,7 +21,7 @@ describe("Schema v54 migration contracts", () => {
         // migration fail CI even though every manifest entry was correct.
         expect(MIGRATION_NAMES.length).toBeGreaterThan(0);
         expect(MIGRATION_NAMES[0]).toBe("20261103000000_postgres18_init");
-        expect(LAST_MIGRATION).toBe("20261218100000_sandbox_refund_operations");
+        expect(LAST_MIGRATION).toBe("20261226092000_plane_fence_update_fast_path");
         expect(MIGRATION_NAMES).toContain("20261203090000_system_finalization_runtime");
 
         const manifest = read("backend-rs/db/migrations.sha256").trim().split("\n");

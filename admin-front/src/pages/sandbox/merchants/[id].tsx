@@ -22,6 +22,8 @@ import {FormChecklist} from "@pg/ui";
 import { SandboxBanner } from "@/features/sandbox/SandboxBanner";
 import { adminSandbox, type AdminSandboxMerchantDetail } from "@/api/sandbox";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
+import Decimal from "decimal.js";
+import { toDecimal } from "@/utils/money";
 import { auditClientExport } from "@/utils/audit/clientExport";
 import { showSnackBar } from "@/utils/snackBar";
 
@@ -65,7 +67,24 @@ const AdminSandboxMerchantDetailPage = dc(() => {
     const metrics = computed<MetricItem[]>(() => {
         const data = detail.value;
         if (!data) return [];
-        const available = data.wallets.reduce((sum, wallet) => sum + Number(wallet.availableBalance || 0), 0);
+        const availableByCurrency = new Map<string, Decimal>();
+        for (const wallet of data.wallets) {
+            const currency = (wallet.currency || "LYD").toUpperCase();
+            availableByCurrency.set(
+                currency,
+                (availableByCurrency.get(currency) ?? new Decimal(0)).plus(toDecimal(wallet.availableBalance)),
+            );
+        }
+        const sortedBalances = [...availableByCurrency.entries()].sort(([a], [b]) => a.localeCompare(b));
+        const balanceMetrics: MetricItem[] =
+            sortedBalances.length > 0
+                ? sortedBalances.map(([currency, total]) => ({
+                      key: `available-${currency}`,
+                      label: sortedBalances.length > 1 ? `${t("Available")} (${currency})` : t("Available"),
+                      moneyAmount: total.toFixed(4),
+                      currency,
+                  }))
+                : [{ key: "available", label: t("Available"), value: "—" }];
         return [
             { key: "wallets", label: t("Wallets"), value: String(data.wallets.length) },
             { key: "applications", label: t("Applications"), value: String(data.applications.length) },
@@ -74,7 +93,7 @@ const AdminSandboxMerchantDetailPage = dc(() => {
             { key: "cashouts", label: t("Cash-outs"), value: String(data.cashouts.length) },
             { key: "disputes", label: t("Disputes"), value: String(data.disputes.length) },
             { key: "accounts", label: t("Fake Rails accounts"), value: String(data.accounts.length) },
-            { key: "available", label: t("Available"), moneyAmount: available.toFixed(4), currency: "LYD" },
+            ...balanceMetrics,
         ];
     });
 

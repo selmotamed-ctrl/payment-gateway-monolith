@@ -4,6 +4,8 @@ import { useLocale } from "@/utils/vael-compat";
 import {PgAlert, PgButton, PgChoice, PgChip, PgDivider, PgAutocomplete, PgTextField, PgProviderBadge} from "@pg/ui";
 import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
+import { isAllowedRedirect } from "@/utils/redirect";
+import { safeDeepLink } from "@/utils/security/deepLink";
 import {MonoRef, StatusBadge, SurfaceCard} from "@pg/ui";
 import type {
   SandboxAccountItem,
@@ -22,6 +24,7 @@ export interface SandboxCheckoutInspectorProps {
   providerFamily?: string;
   gatewayCode?: string | null;
   executionPlane?: string;
+  allowlistedRedirectHosts?: string[];
   onAutoFillAccount: (account: SandboxAccountItem) => void;
   onAutoConfirmOtp: (otp: string) => void;
   onRefreshAttempt: () => void;
@@ -150,6 +153,11 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
   const selectedAccount = computed(
     () => filteredAccounts.value.find((account) => account.id === selectedAccountId.value) ?? filteredAccounts.value[0] ?? null,
   );
+  const safeDeepLinkUrl = computed(() => safeDeepLink(activeSecrets.value?.deepLinkUrl));
+  const safeRedirectUrl = computed(() => {
+    const raw = activeSecrets.value?.redirectUrl;
+    return typeof raw === "string" && isAllowedRedirect(raw, props.allowlistedRedirectHosts) ? raw.trim() : null;
+  });
 
   const patchAccount = async (accountId: string, payload: Record<string, unknown>) => {
     busyAction.value = accountId;
@@ -374,12 +382,26 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
               ) : null}
               {activeSecrets.value?.deepLinkUrl ? (
                 <div class="text-caption">
-                  {t("Deep link")}: <a href={activeSecrets.value.deepLinkUrl} target="_blank" rel="noreferrer">{activeSecrets.value.deepLinkUrl}</a>
+                  {t("Deep link")}:{" "}
+                  {safeDeepLinkUrl.value ? (
+                    <a href={safeDeepLinkUrl.value} target="_blank" rel="noopener noreferrer">
+                      {safeDeepLinkUrl.value}
+                    </a>
+                  ) : (
+                    <span class="pg-mono">{activeSecrets.value.deepLinkUrl}</span>
+                  )}
                 </div>
               ) : null}
               {activeSecrets.value?.redirectUrl ? (
                 <div class="text-caption">
-                  {t("Redirect")}: <a href={activeSecrets.value.redirectUrl} target="_blank" rel="noreferrer">{activeSecrets.value.redirectUrl}</a>
+                  {t("Redirect")}:{" "}
+                  {safeRedirectUrl.value ? (
+                    <a href={safeRedirectUrl.value} target="_blank" rel="noopener noreferrer">
+                      {safeRedirectUrl.value}
+                    </a>
+                  ) : (
+                    <span class="pg-mono">{activeSecrets.value.redirectUrl}</span>
+                  )}
                 </div>
               ) : null}
               {activeSecrets.value?.recentWireEvents?.length ? (

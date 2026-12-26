@@ -54,7 +54,6 @@ pub const MERCHANT_PATCH_FIELDS: &[&str] = &[
     "kybStatus",
     "commissionReceivableCeiling",
     "negativeBalanceCeiling",
-    "status",
 ];
 
 /// `MERCHANT_SUSPENSION_REASON_CODES`.
@@ -823,10 +822,6 @@ fn merchant_assignment(
         "taxId" => ("tax_id", BoundValue::Text(text_value(value))),
         "registrationNo" => ("registration_no", BoundValue::Text(text_value(value))),
         "businessCategory" => ("business_category", BoundValue::Text(text_value(value))),
-        "status" => (
-            "status",
-            BoundValue::Enum(text_value(value), "MerchantStatus"),
-        ),
         "riskTier" => ("risk_tier", BoundValue::Enum(text_value(value), "RiskTier")),
         "kybStatus" => (
             "kyb_status",
@@ -1935,7 +1930,7 @@ async fn execute_join_request(
 
     let join_request = sqlx::query(
         "SELECT id, merchant_id, status::text AS status, proposed_risk_tier::text AS proposed_risk_tier
-           FROM join_requests WHERE id = $1::uuid",
+           FROM join_requests WHERE id = $1::uuid FOR UPDATE",
     )
     .bind(join_request_id)
     .fetch_optional(&mut *connection)
@@ -1952,7 +1947,7 @@ async fn execute_join_request(
     let merchant = sqlx::query(
         "SELECT id, status::text AS status, kyb_status::text AS kyb_status,
                 risk_tier::text AS risk_tier, version
-           FROM merchants WHERE id = $1::uuid",
+           FROM merchants WHERE id = $1::uuid FOR UPDATE",
     )
     .bind(merchant_id)
     .fetch_optional(&mut *connection)
@@ -1974,18 +1969,35 @@ async fn execute_join_request(
                 join_request_id.to_string(),
             ));
         }
-        sqlx::query(
+        if !matches!(
+            join_status.as_str(),
+            "SUBMITTED" | "IN_REVIEW" | "INFO_REQUESTED" | "PENDING_CHECKER"
+        ) {
+            return Err(GovExecError::conflict(
+                "JOIN_REQUEST_NOT_APPROVABLE",
+                format!("The join request is '{join_status}' and cannot be rejected"),
+            ));
+        }
+        let updated = sqlx::query(
             "UPDATE join_requests
                 SET status = 'REJECTED', decision = 'REJECTED', decision_reason_code = $2,
                     decision_notes = $3, updated_at = $4
-              WHERE id = $1::uuid",
+              WHERE id = $1::uuid AND status = $5::\"JoinRequestStatus\"",
         )
         .bind(join_request_id)
         .bind(reason_code)
         .bind(notes)
         .bind(input.now.naive_utc())
+        .bind(&join_status)
         .execute(&mut *connection)
-        .await?;
+        .await?
+        .rows_affected();
+        if updated == 0 {
+            return Err(GovExecError::conflict(
+                "JOIN_REQUEST_NOT_APPROVABLE",
+                "The join request state changed before rejection could be applied",
+            ));
+        }
         let next_merchant_status = if merchant_status == "PENDING" {
             "REJECTED"
         } else {
@@ -2037,6 +2049,23 @@ async fn execute_join_request(
             join_request_id.to_string(),
         ));
     }
+    if !matches!(
+        join_status.as_str(),
+        "SUBMITTED" | "IN_REVIEW" | "INFO_REQUESTED" | "PENDING_CHECKER"
+    ) {
+        return Err(GovExecError::conflict(
+            "JOIN_REQUEST_NOT_APPROVABLE",
+            format!("The join request is '{join_status}' and cannot be approved"),
+        ));
+    }
+    if merchant_status != "PENDING" {
+        return Err(GovExecError::conflict(
+            "JOIN_REQUEST_NOT_APPROVABLE",
+            format!(
+                "The merchant is '{merchant_status}' and cannot be activated by a join request"
+            ),
+        ));
+    }
     let proposed = payload
         .get("proposedRiskTier")
         .and_then(Value::as_str)
@@ -2058,24 +2087,32 @@ async fn execute_join_request(
     let months = kyb_refresh_months(setting.as_ref(), Some(risk_tier.as_str()));
     let next_review = next_kyb_review_at(Some(risk_tier.as_str()), activated_at, months);
 
-    sqlx::query(
+    let join_updated = sqlx::query(
         "UPDATE join_requests
             SET status = 'APPROVED', decision = 'APPROVED', decision_reason_code = $2,
                 decision_notes = $3, proposed_risk_tier = $4::\"RiskTier\", updated_at = $5
-          WHERE id = $1::uuid",
+          WHERE id = $1::uuid AND status = $6::\"JoinRequestStatus\"",
     )
     .bind(join_request_id)
     .bind(reason_code)
     .bind(notes)
     .bind(&risk_tier)
     .bind(activated_at.naive_utc())
+    .bind(&join_status)
     .execute(&mut *connection)
-    .await?;
-    sqlx::query(
+    .await?
+    .rows_affected();
+    if join_updated == 0 {
+        return Err(GovExecError::conflict(
+            "JOIN_REQUEST_NOT_APPROVABLE",
+            "The join request state changed before approval could be applied",
+        ));
+    }
+    let merchant_updated = sqlx::query(
         "UPDATE merchants
             SET status = 'ACTIVE', kyb_status = 'VERIFIED', risk_tier = $2::\"RiskTier\",
                 activated_at = $3, next_kyb_review_at = $4, version = version + 1, updated_at = $5
-          WHERE id = $1::uuid",
+          WHERE id = $1::uuid AND status = 'PENDING'::\"MerchantStatus\"",
     )
     .bind(merchant_id)
     .bind(&risk_tier)
@@ -2083,7 +2120,14 @@ async fn execute_join_request(
     .bind(next_review.naive_utc())
     .bind(activated_at.naive_utc())
     .execute(&mut *connection)
-    .await?;
+    .await?
+    .rows_affected();
+    if merchant_updated == 0 {
+        return Err(GovExecError::conflict(
+            "JOIN_REQUEST_NOT_APPROVABLE",
+            "The merchant state changed before approval could be applied",
+        ));
+    }
 
     // An approved merchant must never be left without a wallet.
     let wallet_count: i64 =
@@ -2116,7 +2160,8 @@ async fn execute_join_request(
         .await?;
     }
     sqlx::query(
-        "UPDATE wallets SET status = 'ACTIVE', updated_at = $2 WHERE merchant_id = $1::uuid",
+        "UPDATE wallets SET status = 'ACTIVE', updated_at = $2
+          WHERE merchant_id = $1::uuid AND status = 'PENDING'::\"WalletStatus\"",
     )
     .bind(merchant_id)
     .bind(activated_at.naive_utc())
@@ -2787,6 +2832,18 @@ mod tests {
         .expect("operations");
         let error =
             assert_merchant_patch_fields(&forbidden, MERCHANT_PATCH_FIELDS).expect_err("forbidden");
+        assert_eq!(error.code, "MERCHANT_PATCH_FIELD_FORBIDDEN");
+
+        let forbidden_status = merchant_patch_operations(&json!([
+            { "op": "replace", "path": "/status", "value": "CLOSED" }
+        ]))
+        .expect("status operations");
+        let error = assert_merchant_patch_fields(&forbidden_status, MERCHANT_PATCH_FIELDS)
+            .expect_err("status forbidden");
+        assert_eq!(error.code, "MERCHANT_PATCH_FIELD_FORBIDDEN");
+        let Err(error) = merchant_assignment("status", &json!("CLOSED")) else {
+            panic!("status assignment must be forbidden");
+        };
         assert_eq!(error.code, "MERCHANT_PATCH_FIELD_FORBIDDEN");
 
         let nested = merchant_patch_operations(&json!([

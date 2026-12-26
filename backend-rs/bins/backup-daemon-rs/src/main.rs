@@ -30,7 +30,7 @@ use backup_daemon::instance_lock::{acquire_instance_lock, InstanceLockDeps};
 use backup_daemon::job_queue::JobQueue;
 use backup_daemon::scheduler::BackupScheduler;
 use backup_daemon::server::{BackupDaemonHandler, ServerOptions};
-use backup_daemon::wal_names::WalTarget;
+use backup_daemon::wal_names::{is_archivable_wal_file, WalTarget};
 use backup_daemon::{artifacts, server};
 
 #[derive(Parser, Debug)]
@@ -507,6 +507,9 @@ async fn catalog() -> std::io::Result<()> {
 }
 
 async fn wal_fetch(target: &str, file: &str, destination: &Path) -> std::io::Result<()> {
+    if !is_archivable_wal_file(file) {
+        return Err(io_err(format!("refusing unsafe WAL file name: {file}")));
+    }
     let config = Config::load_default().map_err(io_err)?;
     let runner: Arc<dyn CommandRunner> = Arc::new(SpawnCommandRunner::new(
         false,
@@ -531,15 +534,30 @@ async fn wal_fetch(target: &str, file: &str, destination: &Path) -> std::io::Res
     )
     .await
     .map_err(io_err)?;
-    if let Some(parent) = destination.parent() {
-        std::fs::create_dir_all(parent).map_err(io_err)?;
+    let len = plain.len() as u64;
+    write_file_atomic_0600(destination, &plain)?;
+    eprintln!("wal-fetch: restored {file} ({len} bytes)");
+    Ok(())
+}
+
+/// Write decrypted WAL bytes to a `0600` temp sibling, fsync, and atomically rename into `destination`.
+fn write_file_atomic_0600(destination: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let parent = match destination.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    std::fs::create_dir_all(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        temp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
-    std::fs::write(destination, plain).map_err(io_err)?;
-    eprintln!(
-        "wal-fetch: restored {file} ({} bytes)",
-        std::fs::metadata(destination)
-            .map(|meta| meta.len())
-            .unwrap_or(0)
-    );
+    temp.as_file_mut().write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist(destination).map_err(|error| error.error)?;
     Ok(())
 }

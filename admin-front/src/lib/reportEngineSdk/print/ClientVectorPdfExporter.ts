@@ -1,4 +1,5 @@
 import * as echarts from "echarts";
+import { sanitizeReportCss } from "../sanitizer/ClientDomSanitizer";
 import type { ReportExecutionBundle } from "../types/bundle";
 
 export type { ReportExecutionBundle };
@@ -63,27 +64,39 @@ export function buildPagedMediaHtmlDocument(params: {
   const assetOrigin =
     params.assetOrigin ?? (typeof window !== "undefined" ? window.location.origin : "");
 
+  const escapedLocale = escapeHtml(locale);
+  const escapedAssetOrigin = escapeHtml(assetOrigin);
+  const headerScopedCss = bundle.resolvedHeaderChrome?.template.scoped_css
+    ? sanitizeReportCss(bundle.resolvedHeaderChrome.template.scoped_css)
+    : "";
+  const footerScopedCss = bundle.resolvedFooterChrome?.template.scoped_css
+    ? sanitizeReportCss(bundle.resolvedFooterChrome.template.scoped_css)
+    : "";
+  const globalScopedCss = page_layout.global_scoped_css
+    ? sanitizeReportCss(page_layout.global_scoped_css)
+    : "";
+
   return `<!DOCTYPE html>
-<html lang="${locale}" dir="${dir}" data-report-preview-theme="${previewTheme}">
+<html lang="${escapedLocale}" dir="${dir}" data-report-preview-theme="${previewTheme}">
 <head>
   <meta charset="utf-8" />
   <title>${escapeHtml(bundle.spec.i18n.locales[locale]?.["report.title"] ?? bundle.spec.report.code)}</title>
   <style>
     @font-face {
       font-family: "Report Sans";
-      src: url("${assetOrigin}/report-engine/fonts/plus-jakarta-sans-400-normal.ttf") format("truetype");
+      src: url("${escapedAssetOrigin}/report-engine/fonts/plus-jakarta-sans-400-normal.ttf") format("truetype");
       font-weight: 200 800;
       font-style: normal;
     }
     @font-face {
       font-family: "Report Arabic";
-      src: url("${assetOrigin}/report-engine/fonts/cairo-400-normal.ttf") format("truetype");
+      src: url("${escapedAssetOrigin}/report-engine/fonts/cairo-400-normal.ttf") format("truetype");
       font-weight: 200 900;
       font-style: normal;
     }
     @font-face {
       font-family: "Report Mono";
-      src: url("${assetOrigin}/report-engine/fonts/jetbrains-mono-latin-600-normal.woff2") format("woff2");
+      src: url("${escapedAssetOrigin}/report-engine/fonts/jetbrains-mono-latin-600-normal.woff2") format("woff2");
       font-weight: 600;
       font-style: normal;
     }
@@ -300,9 +313,9 @@ export function buildPagedMediaHtmlDocument(params: {
     .pagedjs_page_content > div { max-width: 100%; min-width: 0; }
     ${firstPageHeaderHidden ? `@page :first { margin-top: ${m.top}mm; @top-center { content: none; } }` : ""}
     ${firstPageFooterHidden ? `@page :first { margin-bottom: ${m.bottom}mm; @bottom-center { content: none; } }` : ""}
-    ${bundle.resolvedHeaderChrome?.template.scoped_css ?? ""}
-    ${bundle.resolvedFooterChrome?.template.scoped_css ?? ""}
-    ${page_layout.global_scoped_css ?? ""}
+    ${headerScopedCss}
+    ${footerScopedCss}
+    ${globalScopedCss}
   </style>
 </head>
 <body data-report-paper="${page_layout.paper_size}" data-report-paper-width="${page_layout.paper_size === "LETTER" ? "215.9" : page_layout.paper_size === "LEGAL" ? "215.9" : "210"}" data-report-paper-height="${page_layout.paper_size === "LETTER" ? "279.4" : page_layout.paper_size === "LEGAL" ? "355.6" : "297"}" data-report-margin-top="${contentMarginTop}" data-report-margin-right="${m.right}" data-report-margin-bottom="${contentMarginBottom}" data-report-margin-left="${m.left}">

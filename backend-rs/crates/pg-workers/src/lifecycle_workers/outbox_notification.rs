@@ -31,8 +31,8 @@ use uuid::Uuid;
 use crate::db::now_utc;
 use crate::lifecycle_workers::notification::{
     load_communication_configuration, mask_phone, redact_delivery_error, render_notification,
-    resolve_notification_template, seal_address, DeliveryResult, DeliveryStatus,
-    NotificationAddressVault, NotificationChannelKind, NotificationRow, NotificationTransportPort,
+    resolve_notification_template, DeliveryResult, DeliveryStatus, NotificationAddressVault,
+    NotificationChannelKind, NotificationRow, NotificationTransportPort, NOTIFICATION_ADDRESS_KEY,
 };
 use crate::runtime::{Worker, WorkerContext, WorkerError, WorkerOutcome};
 
@@ -108,8 +108,16 @@ impl OutboxNotificationWorker {
     pub async fn run_once(&self) -> Result<u64, WorkerError> {
         let claimed = self.claim().await?;
         let count = claimed.len() as u64;
+        let mut first_error: Option<WorkerError> = None;
         for notification in claimed {
-            self.deliver(notification).await;
+            if let Err(error) = self.deliver(notification).await {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
         }
         Ok(count)
     }
@@ -128,12 +136,12 @@ impl OutboxNotificationWorker {
                SELECT id FROM notifications
                 WHERE status = 'QUEUED'
                   AND (next_attempt_at IS NULL OR next_attempt_at <= $1)
-                ORDER BY next_attempt_at ASC
+                ORDER BY next_attempt_at ASC NULLS FIRST, created_at ASC
                 LIMIT $2
                 FOR UPDATE SKIP LOCKED
              )
              UPDATE notifications n
-                SET next_attempt_at = $3, updated_at = now()
+                SET attempts = n.attempts + 1, next_attempt_at = $3, updated_at = now()
                FROM claimed
               WHERE n.id = claimed.id
               RETURNING n.id, n.event_id, n.recipient_user_id, n.recipient_merchant_id,
@@ -177,11 +185,18 @@ impl OutboxNotificationWorker {
         Ok(notifications)
     }
 
-    async fn deliver(&self, notification: NotificationRow) {
+    async fn deliver(&self, notification: NotificationRow) -> Result<(), WorkerError> {
+        let now = now_utc();
+        // `claim` already incremented `attempts`. If a poison-pill row crashed workers past
+        // `max_attempts`, terminate it cleanly without calling the transport or SMS fan-out.
+        if notification.attempts > self.config.max_attempts.max(1) {
+            return self
+                .fail(&notification, now, "max delivery attempts exceeded")
+                .await;
+        }
         if notification.channel == NotificationChannelKind::Email {
             self.fan_out_sms(&notification).await;
         }
-        let now = now_utc();
         let template = match resolve_notification_template(
             &self.config.pool,
             &notification.template_code,
@@ -192,58 +207,45 @@ impl OutboxNotificationWorker {
         {
             Ok(Some(template)) => template,
             Ok(None) => {
-                self.fail(
-                    &notification,
-                    now,
-                    &format!("Template not found: {}", notification.template_code),
-                    notification.attempts,
-                )
-                .await;
-                return;
+                return self
+                    .fail(
+                        &notification,
+                        now,
+                        &format!("Template not found: {}", notification.template_code),
+                    )
+                    .await;
             }
             Err(error) => {
-                self.fail(
-                    &notification,
-                    now,
-                    &error.to_string(),
-                    notification.attempts,
-                )
-                .await;
-                return;
+                return self.fail(&notification, now, &error.to_string()).await;
             }
         };
 
         let payload = match self.delivery_payload(&notification).await {
             Ok(payload) => payload,
             Err(reason) => {
-                self.fail(&notification, now, &reason, notification.attempts)
-                    .await;
-                return;
+                return self.fail(&notification, now, &reason).await;
             }
         };
         let rendered = match render_notification(&template, &payload) {
             Ok(rendered) => rendered,
             Err(reason) => {
-                self.fail(&notification, now, &reason, notification.attempts)
-                    .await;
-                return;
+                return self.fail(&notification, now, &reason).await;
             }
         };
         let result = self.transport.deliver(&notification, &rendered).await;
         match result.status {
             DeliveryStatus::Failed if result.permanent => {
-                self.suppress(&notification, &result).await;
+                self.suppress(&notification, &result).await
             }
             DeliveryStatus::Failed => {
                 let reason = result
                     .error
                     .clone()
                     .unwrap_or_else(|| "Sender reported failure".to_owned());
-                self.fail(&notification, now, &reason, notification.attempts)
-                    .await;
+                self.fail(&notification, now, &reason).await
             }
             DeliveryStatus::Sent | DeliveryStatus::Delivered => {
-                self.mark_delivered(&notification, now, &result).await;
+                self.mark_delivered(&notification, now, &result).await
             }
         }
     }
@@ -354,9 +356,26 @@ impl OutboxNotificationWorker {
                 );
                 return Ok(());
             };
-            let sealed = seal_address(Some(vault.as_ref()), &phone).ok_or_else(|| {
-                WorkerError::Failed("notification address seal failed".to_owned())
-            })?;
+            let sms_id = Uuid::now_v7();
+            let source_id = notification.id.to_string();
+            let target_id = sms_id.to_string();
+            let sealed = vault
+                .seal_row_bound(
+                    &phone,
+                    NOTIFICATION_ADDRESS_KEY,
+                    "notifications",
+                    "address_ciphertext",
+                    &target_id,
+                )
+                .ok_or_else(|| {
+                    WorkerError::Failed("notification address seal failed".to_owned())
+                })?;
+            let sms_payload = reseal_payload_for_row(
+                vault.as_ref(),
+                &notification.payload_json,
+                &source_id,
+                &target_id,
+            )?;
             let event_id = if let Some(stem) = notification.event_id.strip_suffix(":EMAIL") {
                 format!("{stem}:SMS")
             } else {
@@ -372,7 +391,7 @@ impl OutboxNotificationWorker {
                            $8::\"NotificationLang\", $9::jsonb, 'QUEUED', 0)
                  ON CONFLICT (event_id) DO NOTHING",
             )
-            .bind(Uuid::now_v7())
+            .bind(sms_id)
             .bind(&event_id)
             .bind(notification.recipient_user_id)
             .bind(notification.recipient_merchant_id)
@@ -380,7 +399,7 @@ impl OutboxNotificationWorker {
             .bind(sealed)
             .bind(&notification.template_code)
             .bind(notification.lang.as_str())
-            .bind(&notification.payload_json)
+            .bind(sms_payload.as_ref())
             .execute(&self.config.pool)
             .await
             .map_err(|error| WorkerError::Failed(format!("notification fan-out: {error}")))?
@@ -406,46 +425,70 @@ impl OutboxNotificationWorker {
         notification: &NotificationRow,
         now: chrono::NaiveDateTime,
         result: &DeliveryResult,
-    ) {
+    ) -> Result<(), WorkerError> {
         // `sent_at` / `delivered_at` are `timestamptz`; bind a UTC instant, not a naive timestamp.
         let now_tz = chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(now, chrono::Utc);
         let delivered = result.status == DeliveryStatus::Delivered;
-        let _ = sqlx::query(
+        sqlx::query(
             "UPDATE notifications
                 SET status = $2::\"NotificationStatus\", provider_message_id = $3, attempts = $4,
                     next_attempt_at = NULL,
                     last_error = NULL, sent_at = $5, delivered_at = $6, updated_at = now()
-              WHERE id = $1",
+              WHERE id = $1 AND status = 'QUEUED'",
         )
         .bind(notification.id)
         .bind(result.status.as_str())
         .bind(result.provider_message_id.as_deref())
-        .bind(notification.attempts.saturating_add(1))
+        .bind(notification.attempts)
         .bind(if delivered { None } else { Some(now_tz) })
         .bind(if delivered { Some(now_tz) } else { None })
         .execute(&self.config.pool)
-        .await;
+        .await
+        .map_err(|error| {
+            let reason = redact_delivery_error(&error.to_string());
+            error!(
+                notification_id = %notification.id,
+                reason = %reason,
+                "failed to mark notification delivered"
+            );
+            WorkerError::Failed(format!("notification mark_delivered: {reason}"))
+        })?;
+        Ok(())
     }
 
-    async fn suppress(&self, notification: &NotificationRow, result: &DeliveryResult) {
+    async fn suppress(
+        &self,
+        notification: &NotificationRow,
+        result: &DeliveryResult,
+    ) -> Result<(), WorkerError> {
         let reason =
             redact_delivery_error(result.error.as_deref().unwrap_or("Delivery suppressed"));
-        let _ = sqlx::query(
+        sqlx::query(
             "UPDATE notifications
                 SET status = 'SUPPRESSED', attempts = $2, next_attempt_at = NULL, last_error = $3,
                     updated_at = now()
-              WHERE id = $1",
+              WHERE id = $1 AND status = 'QUEUED'",
         )
         .bind(notification.id)
-        .bind(notification.attempts.saturating_add(1))
+        .bind(notification.attempts)
         .bind(&reason)
         .execute(&self.config.pool)
-        .await;
+        .await
+        .map_err(|error| {
+            let err_reason = redact_delivery_error(&error.to_string());
+            error!(
+                notification_id = %notification.id,
+                reason = %err_reason,
+                "failed to mark notification suppressed"
+            );
+            WorkerError::Failed(format!("notification suppress: {err_reason}"))
+        })?;
         warn!(
             notification_id = %notification.id,
             reason = %reason,
             "notification suppressed"
         );
+        Ok(())
     }
 
     async fn fail(
@@ -453,28 +496,37 @@ impl OutboxNotificationWorker {
         notification: &NotificationRow,
         now: chrono::NaiveDateTime,
         reason: &str,
-        previous_attempts: i32,
-    ) {
-        let attempts = previous_attempts.saturating_add(1);
+    ) -> Result<(), WorkerError> {
+        // `claim` already incremented `attempts`.
+        let attempts = notification.attempts;
         let last_error = redact_delivery_error(reason);
-        if attempts >= self.config.max_attempts {
-            let _ = sqlx::query(
+        if attempts >= self.config.max_attempts.max(1) {
+            sqlx::query(
                 "UPDATE notifications
                     SET status = 'FAILED', attempts = $2, next_attempt_at = NULL, last_error = $3,
                         updated_at = now()
-                  WHERE id = $1",
+                  WHERE id = $1 AND status = 'QUEUED'",
             )
             .bind(notification.id)
             .bind(attempts)
             .bind(&last_error)
             .execute(&self.config.pool)
-            .await;
+            .await
+            .map_err(|error| {
+                let err_reason = redact_delivery_error(&error.to_string());
+                error!(
+                    notification_id = %notification.id,
+                    reason = %err_reason,
+                    "failed to mark notification permanently failed"
+                );
+                WorkerError::Failed(format!("notification fail: {err_reason}"))
+            })?;
             error!(
                 notification_id = %notification.id,
                 reason = %last_error,
                 "notification permanently failed"
             );
-            return;
+            return Ok(());
         }
         let delay = backoff_delay_ms(
             attempts,
@@ -482,18 +534,27 @@ impl OutboxNotificationWorker {
             self.config.max_backoff_ms,
         );
         let next_attempt_at = now + chrono::Duration::milliseconds(delay);
-        let _ = sqlx::query(
+        sqlx::query(
             "UPDATE notifications
                 SET status = 'QUEUED', attempts = $2, next_attempt_at = $3, last_error = $4,
                     updated_at = now()
-              WHERE id = $1",
+              WHERE id = $1 AND status = 'QUEUED'",
         )
         .bind(notification.id)
         .bind(attempts)
         .bind(next_attempt_at)
         .bind(&last_error)
         .execute(&self.config.pool)
-        .await;
+        .await
+        .map_err(|error| {
+            let err_reason = redact_delivery_error(&error.to_string());
+            error!(
+                notification_id = %notification.id,
+                reason = %err_reason,
+                "failed to schedule notification retry"
+            );
+            WorkerError::Failed(format!("notification retry: {err_reason}"))
+        })?;
         warn!(
             notification_id = %notification.id,
             attempts,
@@ -501,7 +562,77 @@ impl OutboxNotificationWorker {
             reason = %last_error,
             "notification delivery failed, will retry"
         );
+        Ok(())
     }
+}
+
+/// Extracts the Vault key id embedded in a v2 (`v2:<key_id>:<version>:...`) or v1
+/// (`<key_id>:<iv>:<tag>:<ct>`) ciphertext header, falling back to `default_key_id`.
+fn ciphertext_key_id<'a>(ciphertext: &'a str, default_key_id: &'a str) -> &'a str {
+    let candidate = if let Some(rest) = ciphertext.strip_prefix("v2:") {
+        rest.split_once(':').map(|(key_id, _)| key_id)
+    } else {
+        ciphertext.split_once(':').map(|(key_id, _)| key_id)
+    };
+    candidate
+        .filter(|key_id| !key_id.is_empty())
+        .unwrap_or(default_key_id)
+}
+
+/// Re-seals any row-bound secret fields (`codeCiphertext`, `tokenCiphertext`) from
+/// `source_row_id` to `target_row_id` so fanned-out rows remain decryptable when
+/// `VAULT_V2_BOUND_AAD_ENABLED` is enabled. Borrows `payload_json` without cloning when neither
+/// secret field is present.
+fn reseal_payload_for_row<'a>(
+    vault: &dyn NotificationAddressVault,
+    payload_json: &'a Value,
+    source_row_id: &str,
+    target_row_id: &str,
+) -> Result<std::borrow::Cow<'a, Value>, WorkerError> {
+    let Value::Object(map) = payload_json else {
+        return Ok(std::borrow::Cow::Borrowed(payload_json));
+    };
+    let has_secret = matches!(map.get("codeCiphertext"), Some(Value::String(_)))
+        || matches!(map.get("tokenCiphertext"), Some(Value::String(_)));
+    if !has_secret {
+        return Ok(std::borrow::Cow::Borrowed(payload_json));
+    }
+    let mut resealed = map.clone();
+    for (field, column, default_key_id, label) in [
+        (
+            "codeCiphertext",
+            "payload_json.codeCiphertext",
+            "mfa-sms",
+            "MFA code",
+        ),
+        (
+            "tokenCiphertext",
+            "payload_json.tokenCiphertext",
+            "staff-invitation",
+            "invitation token",
+        ),
+    ] {
+        let Some(Value::String(ciphertext)) = map.get(field) else {
+            continue;
+        };
+        let plaintext = vault
+            .open_bound("notifications", column, source_row_id, ciphertext)
+            .ok_or_else(|| {
+                WorkerError::Failed(format!(
+                    "notification fan-out: {label} could not be opened for re-sealing"
+                ))
+            })?;
+        let key_id = ciphertext_key_id(ciphertext, default_key_id);
+        let new_ciphertext = vault
+            .seal_row_bound(&plaintext, key_id, "notifications", column, target_row_id)
+            .ok_or_else(|| {
+                WorkerError::Failed(format!(
+                    "notification fan-out: {label} could not be re-sealed for SMS row"
+                ))
+            })?;
+        resealed.insert(field.to_owned(), Value::String(new_ciphertext));
+    }
+    Ok(std::borrow::Cow::Owned(Value::Object(resealed)))
 }
 
 fn claim_error(error: sqlx::Error) -> WorkerError {
@@ -549,5 +680,78 @@ mod tests {
     #[test]
     fn the_worker_reports_its_typescript_name() {
         assert_eq!(WORKER_NAME, "OutboxNotificationWorker");
+    }
+
+    #[test]
+    fn ciphertext_key_id_handles_v2_and_v1_headers() {
+        assert_eq!(
+            ciphertext_key_id("v2:mfa-sms:1:nonce:ct", "fallback"),
+            "mfa-sms"
+        );
+        assert_eq!(
+            ciphertext_key_id("staff-invitation:iv:tag:ct", "fallback"),
+            "staff-invitation"
+        );
+        assert_eq!(ciphertext_key_id("opaque", "fallback"), "fallback");
+    }
+
+    #[test]
+    fn reseal_payload_rebinds_secrets_to_sms_row_id() {
+        use crate::lifecycle_workers::notification::ProcessVault;
+        use pg_crypto::vault::VAULT_V2_BOUND_AAD_ENABLED_ENV;
+
+        let key = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(
+            "KMS_KEYS_JSON".to_owned(),
+            format!(r#"{{"mfa-sms":"{key}","staff-invitation":"{key}"}}"#),
+        );
+        map.insert(VAULT_V2_BOUND_AAD_ENABLED_ENV.to_owned(), "true".to_owned());
+        let vault = ProcessVault::from_map(map);
+        let email_id = Uuid::now_v7().to_string();
+        let sms_id = Uuid::now_v7().to_string();
+        let sealed_code = vault
+            .seal_bound(
+                "123456",
+                "mfa-sms",
+                "notifications",
+                "payload_json.codeCiphertext",
+                &email_id,
+            )
+            .expect("sealed code");
+        let payload = serde_json::json!({
+            "codeCiphertext": sealed_code,
+            "ttlMinutes": 5,
+        });
+        let trait_vault: &dyn NotificationAddressVault = &vault;
+        let resealed = reseal_payload_for_row(trait_vault, &payload, &email_id, &sms_id)
+            .expect("resealed payload");
+        assert!(matches!(resealed, std::borrow::Cow::Owned(_)));
+        let new_code = resealed["codeCiphertext"].as_str().expect("code string");
+        assert_eq!(
+            trait_vault
+                .open_bound(
+                    "notifications",
+                    "payload_json.codeCiphertext",
+                    &sms_id,
+                    new_code
+                )
+                .as_deref(),
+            Some("123456")
+        );
+        assert_eq!(
+            trait_vault.open_bound(
+                "notifications",
+                "payload_json.codeCiphertext",
+                &email_id,
+                new_code
+            ),
+            None
+        );
+
+        let plain = serde_json::json!({ "reference": "PAY-1" });
+        let borrowed = reseal_payload_for_row(trait_vault, &plain, &email_id, &sms_id)
+            .expect("borrowed payload");
+        assert!(matches!(borrowed, std::borrow::Cow::Borrowed(_)));
     }
 }

@@ -104,14 +104,6 @@ const ENTRY_INSERT: &str =
 const ENTRY_SELECT: &str = "SELECT id, created_at, description, payload_hash FROM journal_entries \
      WHERE ref_type = $1::\"JournalRefType\" AND ref_id = $2 LIMIT 1";
 
-const SHARD_UPDATE: &str = "UPDATE gl_account_shards AS s \
-     SET current_balance = s.current_balance + t.delta, \
-         line_seq = s.line_seq + t.n, \
-         updated_at = now() \
-     FROM unnest($1::uuid[], $2::smallint[], $3::numeric[], $4::bigint[]) AS t(gl_account_id, shard_id, delta, n) \
-     WHERE s.gl_account_id = t.gl_account_id AND s.shard_id = t.shard_id \
-     RETURNING s.gl_account_id, s.shard_id, s.line_seq";
-
 const SHARD_UPSERT: &str = "INSERT INTO gl_account_shards AS s \
        (gl_account_id, shard_id, current_balance, line_seq, updated_at) \
      SELECT t.gl_account_id, t.shard_id, t.delta, t.n, now() \
@@ -144,26 +136,75 @@ struct EntryRow {
 /// Deterministic SHA-256 hex digest of the canonical posting template (`E-DB-08`).
 #[must_use]
 pub fn canonical_template_hash(template: &JournalTemplate) -> String {
+    let normalized_currency = template.currency.trim().to_ascii_uppercase();
+    canonical_template_hash_with_currency(template, &normalized_currency)
+}
+
+fn canonical_template_hash_with_currency(
+    template: &JournalTemplate,
+    normalized_currency: &str,
+) -> String {
     use sha2::{Digest, Sha256};
 
-    let canonical_lines: Vec<serde_json::Value> = template
+    #[derive(serde::Serialize)]
+    struct CanonicalLine<'a> {
+        account_type: &'static str,
+        account_id: Option<String>,
+        owner_id: Option<&'a str>,
+        gateway_id: Option<String>,
+        credential_set_id: Option<String>,
+        env: Option<String>,
+        currency: Option<String>,
+        direction: &'static str,
+        amount: String,
+    }
+
+    #[derive(serde::Serialize)]
+    struct CanonicalPayload<'a> {
+        ref_type: &'a str,
+        ref_id: &'a str,
+        currency: &'a str,
+        lines: Vec<CanonicalLine<'a>>,
+    }
+
+    let lines = template
         .lines
         .iter()
-        .map(|line| {
-            serde_json::json!({
-                "account": format!("{:?}", line.account),
-                "direction": format!("{:?}", line.direction),
-                "amount": line.amount.to_string(),
-            })
+        .map(|line| CanonicalLine {
+            account_type: line.account.account_type.as_str(),
+            account_id: line.account.account_id.map(|id| id.to_string()),
+            owner_id: line
+                .account
+                .owner_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty()),
+            gateway_id: line.account.gateway_id.map(|id| id.to_string()),
+            credential_set_id: line.account.credential_set_id.map(|id| id.to_string()),
+            env: line
+                .account
+                .env
+                .as_deref()
+                .map(|value| value.trim().to_ascii_uppercase())
+                .filter(|value| !value.is_empty()),
+            currency: line
+                .account
+                .currency
+                .as_deref()
+                .map(|value| value.trim().to_ascii_uppercase())
+                .filter(|value| !value.is_empty()),
+            direction: line.direction.as_str(),
+            amount: pg_types::Money4::new(money4(line.amount)).to_fixed_4(),
         })
         .collect();
-    let payload = serde_json::json!({
-        "ref_type": template.ref_type,
-        "ref_id": template.ref_id,
-        "currency": template.currency,
-        "lines": canonical_lines,
-    });
-    hex::encode(Sha256::digest(payload.to_string().as_bytes()))
+    let payload = CanonicalPayload {
+        ref_type: &template.ref_type,
+        ref_id: &template.ref_id,
+        currency: normalized_currency,
+        lines,
+    };
+    let encoded = serde_json::to_vec(&payload).unwrap_or_default();
+    hex::encode(Sha256::digest(encoded.as_slice()))
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -199,13 +240,14 @@ pub async fn post_entry(
     if validated.lines.len() != template.lines.len() {
         return Err(LedgerError::TemplateLineMismatch);
     }
-    if options.require_currency && template.currency.trim().is_empty() {
+    let normalized_currency = template.currency.trim().to_ascii_uppercase();
+    if options.require_currency && normalized_currency.is_empty() {
         return Err(LedgerError::MissingCurrency);
     }
 
     // Step 2: insert the entry, or read the one a replay already created.
     let entry_id = Uuid::now_v7();
-    let payload_hash = canonical_template_hash(template);
+    let payload_hash = canonical_template_hash_with_currency(template, &normalized_currency);
     let inserted = sqlx::query_as::<_, EntryRow>(ENTRY_INSERT)
         .bind(entry_id)
         .bind(&template.ref_type)
@@ -297,7 +339,7 @@ pub async fn post_entry(
     crate::projection::apply_entry_deltas_to_daily_balances(
         conn,
         entry.created_at.date(),
-        &template.currency,
+        &normalized_currency,
         &daily_deltas,
     )
     .await?;
@@ -458,30 +500,6 @@ async fn load_shard_widths(
         .collect())
 }
 
-async fn exec_shard_batch<'a>(
-    conn: &mut PgConnection,
-    sql: &'static str,
-    folds: impl Iterator<Item = &'a ShardFold>,
-) -> Result<Vec<ShardRow>, LedgerError> {
-    let mut account_ids = Vec::new();
-    let mut shard_ids = Vec::new();
-    let mut deltas = Vec::new();
-    let mut counts = Vec::new();
-    for fold in folds {
-        account_ids.push(fold.gl_account_id);
-        shard_ids.push(fold.shard_id as i16);
-        deltas.push(money4(fold.delta));
-        counts.push(fold.line_count);
-    }
-    Ok(sqlx::query_as::<_, ShardRow>(sql)
-        .bind(account_ids.as_slice())
-        .bind(shard_ids.as_slice())
-        .bind(deltas.as_slice())
-        .bind(counts.as_slice())
-        .fetch_all(&mut *conn)
-        .await?)
-}
-
 async fn bump_shards(
     conn: &mut PgConnection,
     folds: &[ShardFold],
@@ -489,44 +507,30 @@ async fn bump_shards(
     if folds.is_empty() {
         return Ok(HashMap::new());
     }
-    // Acquire the shard row locks in one round-trip, strictly ordered by `(gl_account_id, shard_id)`.
-    // PostgreSQL places `LockRows` above `Sort`, so row locks are acquired in the global sort order
-    // (avoiding deadlocks across concurrent postings that share shards) without N sequential
-    // round-trips. A bare `UPDATE ... FROM unnest(...)` does not guarantee that lock order.
-    let mut ordered: Vec<&ShardFold> = folds.iter().collect();
-    ordered.sort_by_key(|fold| (fold.gl_account_id, fold.shard_id));
-    let lock_accounts: Vec<Uuid> = ordered.iter().map(|fold| fold.gl_account_id).collect();
-    let lock_shards: Vec<i16> = ordered.iter().map(|fold| fold.shard_id as i16).collect();
-    sqlx::query(
-        "SELECT s.gl_account_id \
-           FROM gl_account_shards s \
-           JOIN unnest($1::uuid[], $2::smallint[]) AS k(gl_account_id, shard_id) \
-             ON s.gl_account_id = k.gl_account_id AND s.shard_id = k.shard_id \
-          ORDER BY s.gl_account_id, s.shard_id \
-          FOR UPDATE OF s",
-    )
-    .bind(lock_accounts.as_slice())
-    .bind(lock_shards.as_slice())
-    .fetch_all(&mut *conn)
-    .await?;
-    // Try the fast UPDATE path first; only fall back to `SHARD_UPSERT` for any shards that do
-    // not yet exist in `gl_account_shards` (the explicit lock above is a no-op for missing rows;
-    // the sorted upsert handles concurrent creation).
-    let rows = exec_shard_batch(conn, SHARD_UPDATE, folds.iter()).await?;
-    let mut result: HashMap<(Uuid, i32), i64> = rows
+    // Single sorted upsert: PostgreSQL executes `INSERT ... SELECT ... ORDER BY ... ON CONFLICT DO
+    // UPDATE` in strict `(gl_account_id, shard_id)` order, so row locks and speculative inserts
+    // follow one global order with zero split-window AB-BA deadlock and only one DB round-trip.
+    let mut account_ids = Vec::with_capacity(folds.len());
+    let mut shard_ids = Vec::with_capacity(folds.len());
+    let mut deltas = Vec::with_capacity(folds.len());
+    let mut counts = Vec::with_capacity(folds.len());
+    for fold in folds {
+        account_ids.push(fold.gl_account_id);
+        shard_ids.push(fold.shard_id as i16);
+        deltas.push(money4(fold.delta));
+        counts.push(fold.line_count);
+    }
+    let rows = sqlx::query_as::<_, ShardRow>(SHARD_UPSERT)
+        .bind(account_ids.as_slice())
+        .bind(shard_ids.as_slice())
+        .bind(deltas.as_slice())
+        .bind(counts.as_slice())
+        .fetch_all(&mut *conn)
+        .await?;
+    Ok(rows
         .into_iter()
         .map(|row| ((row.gl_account_id, i32::from(row.shard_id)), row.line_seq))
-        .collect();
-    if result.len() != folds.len() {
-        let missing = folds
-            .iter()
-            .filter(|fold| !result.contains_key(&(fold.gl_account_id, fold.shard_id as i32)));
-        let inserted = exec_shard_batch(conn, SHARD_UPSERT, missing).await?;
-        for row in inserted {
-            result.insert((row.gl_account_id, i32::from(row.shard_id)), row.line_seq);
-        }
-    }
-    Ok(result)
+        .collect())
 }
 
 async fn insert_lines(
@@ -813,5 +817,49 @@ mod tests {
         assert_eq!(deltas[2].credit_total, dec("15.0000"));
         assert_eq!(deltas[2].net_balance, dec("-15.0000"));
         assert_eq!(deltas[2].line_count, 1);
+    }
+
+    #[test]
+    fn canonical_template_hash_normalizes_scale_currency_and_selector_fields() {
+        let first = JournalTemplate::new("ADJUSTMENT", "ref-1", "balanced", "LYD")
+            .with_line(crate::template::LedgerLineTemplate::debit(
+                dec("10.0000"),
+                AccountSelector::new(AccountType::Treasury)
+                    .with_env("LIVE")
+                    .with_currency("LYD"),
+            ))
+            .with_line(crate::template::LedgerLineTemplate::credit(
+                dec("10.0000"),
+                AccountSelector::new(AccountType::MerchantWallet).with_owner("m-1"),
+            ));
+        let second = JournalTemplate::new("ADJUSTMENT", "ref-1", "balanced", " lyd ")
+            .with_line(crate::template::LedgerLineTemplate::debit(
+                dec("10.00"),
+                AccountSelector::new(AccountType::Treasury)
+                    .with_env(" live ")
+                    .with_currency("lyd"),
+            ))
+            .with_line(crate::template::LedgerLineTemplate::credit(
+                dec("10"),
+                AccountSelector::new(AccountType::MerchantWallet).with_owner(" m-1 "),
+            ));
+        assert_eq!(
+            canonical_template_hash(&first),
+            canonical_template_hash(&second)
+        );
+
+        let different = JournalTemplate::new("ADJUSTMENT", "ref-1", "balanced", "LYD")
+            .with_line(crate::template::LedgerLineTemplate::debit(
+                dec("11.0000"),
+                AccountSelector::new(AccountType::Treasury),
+            ))
+            .with_line(crate::template::LedgerLineTemplate::credit(
+                dec("11.0000"),
+                AccountSelector::new(AccountType::MerchantWallet).with_owner("m-1"),
+            ));
+        assert_ne!(
+            canonical_template_hash(&first),
+            canonical_template_hash(&different)
+        );
     }
 }

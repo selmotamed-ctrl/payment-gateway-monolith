@@ -296,7 +296,7 @@ impl S3Store {
         payload_hash: &str,
         response: &Path,
         upload: Option<&Path>,
-    ) -> Result<Vec<String>, StoreError> {
+    ) -> Result<(Vec<String>, Vec<u8>), StoreError> {
         let amz_date = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
         let canonical = canonical_query(query);
         let authorization = authorization_header(&SigningRequest {
@@ -310,8 +310,18 @@ impl S3Store {
             access_key: &self.access_key,
             secret_key: &self.secret_key,
         })?;
+        // Pass SigV4 headers via curl `--config -` on stdin so credentials/signatures never
+        // appear in argv (`/proc/<pid>/cmdline`, dry-run records, or timeout errors).
+        let mut header_config =
+            String::with_capacity(authorization.len() + payload_hash.len() + amz_date.len() + 128);
+        push_curl_header(&mut header_config, "authorization", &authorization);
+        push_curl_header(&mut header_config, "x-amz-content-sha256", payload_hash);
+        push_curl_header(&mut header_config, "x-amz-date", &amz_date);
+
         let seconds = (self.timeout_ms / 1000).max(1).to_string();
         let mut args = vec![
+            "--config".to_owned(),
+            "-".to_owned(),
             "--silent".to_owned(),
             "--show-error".to_owned(),
             "--max-time".to_owned(),
@@ -324,12 +334,6 @@ impl S3Store {
             response.to_string_lossy().into_owned(),
             "--write-out".to_owned(),
             "%{http_code}".to_owned(),
-            "--header".to_owned(),
-            format!("authorization: {authorization}"),
-            "--header".to_owned(),
-            format!("x-amz-content-sha256: {payload_hash}"),
-            "--header".to_owned(),
-            format!("x-amz-date: {amz_date}"),
         ];
         args.push("--proto".to_owned());
         args.push(if self.endpoint.scheme == "https" {
@@ -342,7 +346,7 @@ impl S3Store {
             args.push(path.to_string_lossy().into_owned());
         }
         args.push(self.url(canonical_uri, &canonical));
-        Ok(args)
+        Ok((args, header_config.into_bytes()))
     }
 
     async fn request(
@@ -356,13 +360,15 @@ impl S3Store {
         let uri = self.object_uri(key)?;
         let response =
             tempfile::NamedTempFile::new().map_err(|error| StoreError::Io(error.to_string()))?;
-        let args = self.signed_args(method, &uri, query, payload_hash, response.path(), upload)?;
+        let (args, header_config) =
+            self.signed_args(method, &uri, query, payload_hash, response.path(), upload)?;
         let result = self
             .runner
             .run(
                 "curl",
                 &args,
                 RunOptions {
+                    input: Some(header_config),
                     timeout_ms: Some(self.timeout_ms),
                     ..RunOptions::default()
                 },
@@ -387,13 +393,15 @@ impl S3Store {
                 .await
                 .map_err(|error| StoreError::Io(error.to_string()))?;
         }
-        let args = self.signed_args("GET", &uri, "", EMPTY_SHA256, destination, None)?;
+        let (args, header_config) =
+            self.signed_args("GET", &uri, "", EMPTY_SHA256, destination, None)?;
         let result = self
             .runner
             .run(
                 "curl",
                 &args,
                 RunOptions {
+                    input: Some(header_config),
                     timeout_ms: Some(self.timeout_ms),
                     ..RunOptions::default()
                 },
@@ -645,6 +653,15 @@ impl ArtifactStore for S3Store {
     }
 }
 
+fn push_curl_header(out: &mut String, name: &str, value: &str) {
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    out.push_str("header = \"");
+    out.push_str(name);
+    out.push_str(": ");
+    out.push_str(&escaped);
+    out.push_str("\"\n");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -718,5 +735,54 @@ mod tests {
             "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>",
         );
         assert!(last.next_token.is_none());
+    }
+
+    #[test]
+    fn signed_args_keeps_sigv4_headers_in_stdin_config_not_argv() {
+        let store = SshSafeDummy::store();
+        let (args, stdin) = store
+            .signed_args(
+                "GET",
+                "/bucket/key",
+                "",
+                EMPTY_SHA256,
+                Path::new("/tmp/out"),
+                None,
+            )
+            .expect("signed args");
+        assert!(args.windows(2).any(|w| w == ["--config", "-"]));
+        for arg in &args {
+            assert!(!arg.to_ascii_lowercase().contains("authorization"), "{arg}");
+            assert!(!arg.contains("AKIDEXAMPLE"), "{arg}");
+            assert!(!arg.to_ascii_lowercase().contains("x-amz-"), "{arg}");
+        }
+        let config = String::from_utf8(stdin).expect("utf8");
+        assert!(
+            config.contains("header = \"authorization: AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/")
+        );
+        assert!(config.contains(&format!(
+            "header = \"x-amz-content-sha256: {EMPTY_SHA256}\""
+        )));
+        assert!(config.contains("header = \"x-amz-date: "));
+    }
+
+    struct SshSafeDummy;
+    impl SshSafeDummy {
+        fn store() -> S3Store {
+            S3Store {
+                runner: Arc::new(crate::command_runner::SpawnCommandRunner::new(true, None)),
+                endpoint: Endpoint {
+                    scheme: "https".to_owned(),
+                    host: "s3.example.com".to_owned(),
+                    base_path: String::new(),
+                },
+                bucket: "bucket".to_owned(),
+                prefix: String::new(),
+                access_key: "AKIDEXAMPLE".to_owned(),
+                secret_key: "secret".to_owned(),
+                region: "us-east-1".to_owned(),
+                timeout_ms: 5_000,
+            }
+        }
     }
 }

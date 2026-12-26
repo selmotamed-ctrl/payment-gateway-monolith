@@ -352,6 +352,28 @@ mod tests {
     }
 
     #[test]
+    fn a_put_or_delete_with_an_idempotency_key_is_not_replayed_after_send() {
+        let pool = make_pool(&["https://a", "https://b"]);
+        let mut put = AttemptLoop::new(&pool, CoreMethod::Put, Some("order-12345678"), defaults());
+        assert_eq!(put.max_attempts(), 2);
+        put.next_node(0).expect("first");
+        assert_eq!(put.record_response(503, 0), AttemptDecision::Accept);
+
+        let mut delete = AttemptLoop::new(
+            &pool,
+            CoreMethod::Delete,
+            Some("order-12345678"),
+            defaults(),
+        );
+        assert_eq!(delete.max_attempts(), 2);
+        delete.next_node(0).expect("first");
+        assert!(matches!(
+            delete.record_transport(TransportFailure::ConnectionReset, false, 0),
+            AttemptDecision::Fail(_)
+        ));
+    }
+
+    #[test]
     fn a_post_connect_failure_does_not_retry_without_an_opt_in() {
         // TS `retryAttemptsFor`: POST is not in `IDEMPOTENT_METHODS`, so the default budget is
         // one attempt even for a connect-phase failure. The loop asks for the next node and gets

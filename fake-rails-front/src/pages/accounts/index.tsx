@@ -47,6 +47,7 @@ import {
   QUICK_PRESETS,
   QUICK_PRESET_KEYS,
 } from "@/utils/labels";
+import { formatMoney, isZeroMoney, sumMoney } from "@/utils/money";
 import type { AccountRow, ClearingPool, ProviderDescriptor } from "@/types/api";
 
 interface MovementsResponse {
@@ -708,7 +709,21 @@ const AccountsPage = dc(() => {
   ];
 
   const detailValue = (): AccountRow | null => detail.value;
-  const clearedPools = (): number => pools.value.filter((pool) => Number(pool.pending_settlement_lyd) === 0).length;
+  const clearedPools = (): number => pools.value.filter((pool) => isZeroMoney(pool.pending_settlement_lyd)).length;
+  const pendingSettlementSummary = (): string => {
+    if (pools.value.length === 0) return formatMoney("0", { currency: "LYD", precision: 4 });
+    const grouped = new Map<string, string[]>();
+    for (const pool of pools.value) {
+      const code = String(pool.currency || "LYD").toUpperCase();
+      const bucket = grouped.get(code);
+      if (bucket) bucket.push(pool.pending_settlement_lyd);
+      else grouped.set(code, [pool.pending_settlement_lyd]);
+    }
+    return Array.from(grouped.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([code, values]) => formatMoney(sumMoney(values), { currency: code, precision: 4 }))
+      .join(" · ");
+  };
 
   watch(tab, (value) => {
     if (value === "clearing") void loadPools();
@@ -901,7 +916,7 @@ const AccountsPage = dc(() => {
                 {
                   key: "pending",
                   label: t("Pending settlement total"),
-                  value: pools.value.reduce((sum, pool) => sum + (Number(pool.pending_settlement_lyd) || 0), 0).toFixed(4),
+                  value: pendingSettlementSummary(),
                   icon: "mdi-cash-sync",
                 },
               ]}

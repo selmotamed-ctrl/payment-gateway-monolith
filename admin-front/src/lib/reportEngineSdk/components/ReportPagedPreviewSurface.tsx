@@ -52,13 +52,17 @@ export const ReportPagedPreviewSurface = defineComponent({
         "base-uri 'none'",
         "form-action 'none'",
       ].join("; ");
+      // Place the meta CSP at the start of <head> so it applies before any <style> tag is parsed.
+      const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${csp}" />`;
       // External same-origin scripts are allowed by the portal CSP
       // (`script-src 'self'`) and by the meta policy above; no inline script
       // needs a nonce or a matching header hash.
-      const head = `<meta http-equiv="Content-Security-Policy" content="${csp}" />` +
+      const scripts =
         `<script src="/report-engine/paged.polyfill.min.js"></script>` +
         `<script src="/report-engine/paged-preview-bridge.js" data-report-token="${token}"></script>`;
-      return base.replace("</head>", `${head}</head>`);
+      return base
+        .replace("<head>", `<head>\n  ${cspMeta}`)
+        .replace("</head>", `${scripts}</head>`);
     };
 
     const renderPaginatedPreview = async () => {
@@ -101,10 +105,51 @@ export const ReportPagedPreviewSurface = defineComponent({
       // in Chrome (it can print the portal shell or a blank page).
       const doc = iframe.contentDocument;
       if (doc) {
-        const html = doc.documentElement.outerHTML.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
+        const cloned = doc.documentElement.cloneNode(true) as HTMLElement;
+        cloned
+          .querySelectorAll('script, iframe, object, embed, base, meta[http-equiv="Content-Security-Policy" i]')
+          .forEach((node) => node.remove());
+        for (const el of cloned.querySelectorAll("*")) {
+          for (let i = el.attributes.length - 1; i >= 0; i -= 1) {
+            const attr = el.attributes[i];
+            if (!attr) continue;
+            const name = attr.name.toLowerCase();
+            if (name.startsWith("on")) {
+              el.removeAttribute(attr.name);
+            } else if (
+              (name === "href" || name === "src" || name === "xlink:href") &&
+              /^\s*(?:javascript|vbscript|data\s*:\s*text\/html)\s*:/i.test(attr.value)
+            ) {
+              el.removeAttribute(attr.name);
+            }
+          }
+        }
+        const printCsp = [
+          "default-src 'none'",
+          "style-src 'unsafe-inline'",
+          "img-src data: asset:",
+          "font-src 'self' data:",
+          "script-src 'none'",
+          "connect-src 'none'",
+          "frame-src 'none'",
+          "object-src 'none'",
+          "base-uri 'none'",
+          "form-action 'none'",
+        ].join("; ");
+        let head = cloned.querySelector("head");
+        if (!head) {
+          head = doc.createElement("head");
+          cloned.insertBefore(head, cloned.firstChild);
+        }
+        const cspMeta = doc.createElement("meta");
+        cspMeta.setAttribute("http-equiv", "Content-Security-Policy");
+        cspMeta.setAttribute("content", printCsp);
+        head.insertBefore(cspMeta, head.firstChild);
+        const html = cloned.outerHTML;
         const printWindow = window.open("", "_blank");
         if (printWindow) {
           try {
+            printWindow.opener = null;
             printWindow.document.open();
             printWindow.document.write(`<!DOCTYPE html>${html}`);
             printWindow.document.close();

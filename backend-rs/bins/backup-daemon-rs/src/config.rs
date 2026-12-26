@@ -881,7 +881,7 @@ impl Config {
     /// Secret values that must never appear in an HTTP response or a log line.
     #[must_use]
     pub fn secret_values(&self) -> Vec<String> {
-        [
+        let mut values: Vec<String> = [
             self.encryption_key_hex.as_str(),
             self.primary_s3_access_key.as_str(),
             self.primary_s3_secret_key.as_str(),
@@ -895,7 +895,18 @@ impl Config {
         .into_iter()
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
-        .collect()
+        .collect();
+        if let Some(redis_url) = self.redis_url.as_deref() {
+            if let Some(password) = extract_url_userinfo_password(redis_url) {
+                let decoded = percent_decode_lossy(&password);
+                let has_decoded = !decoded.is_empty() && decoded != password;
+                values.push(password);
+                if has_decoded {
+                    values.push(decoded);
+                }
+            }
+        }
+        values
     }
 
     /// The configured backup execution planes as uppercase `LIVE` / `SANDBOX` values.
@@ -1158,7 +1169,72 @@ pub fn redact_text(text: &str, secret_values: &[String]) -> String {
     for secret in secrets {
         redacted = redacted.replace(secret.as_str(), "[REDACTED]");
     }
+    let redacted = redact_url_userinfo(&redacted);
     redact_credential_pairs(&redacted)
+}
+
+/// Mask the password in `scheme://[user]:password@host` URLs.
+fn redact_url_userinfo(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(scheme) = rest.find("://") {
+        let after = &rest[scheme + 3..];
+        out.push_str(&rest[..scheme + 3]);
+        let auth_end = after
+            .find(|c: char| matches!(c, '/' | '?' | '#' | '\'' | '"') || c.is_whitespace())
+            .unwrap_or(after.len());
+        let authority = &after[..auth_end];
+        if let Some(at) = authority.rfind('@') {
+            let userinfo = &authority[..at];
+            if let Some(colon) = userinfo.find(':') {
+                out.push_str(&userinfo[..colon]);
+                out.push_str(":[REDACTED]@");
+                out.push_str(&authority[at + 1..]);
+                rest = &after[auth_end..];
+                continue;
+            }
+        }
+        out.push_str(authority);
+        rest = &after[auth_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn extract_url_userinfo_password(url: &str) -> Option<String> {
+    let after = url.split_once("://")?.1;
+    let auth_end = after
+        .find(|c: char| matches!(c, '/' | '?' | '#' | '\'' | '"') || c.is_whitespace())
+        .unwrap_or(after.len());
+    let authority = &after[..auth_end];
+    let at = authority.rfind('@')?;
+    let userinfo = &authority[..at];
+    let password = userinfo.split_once(':')?.1;
+    if password.is_empty() {
+        None
+    } else {
+        Some(password.to_owned())
+    }
+}
+
+fn percent_decode_lossy(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// `(password|passwd|secret|token|api[_-]?key|access[_-]?key|authorization)(\s*[=:]\s*)(value)`.
@@ -1536,5 +1612,26 @@ mod tests {
         );
         assert_eq!(redacted["nested"]["secret"], "[REDACTED]");
         assert_eq!(redacted["nested"]["keep"], "yes");
+
+        let url_text = redact_text(
+            "connect failed rediss://:my-redis-pass@10.0.0.31:6379/0 and postgres://app:db%21pass@db/pg",
+            &[],
+        );
+        assert!(!url_text.contains("my-redis-pass"), "{url_text}");
+        assert!(!url_text.contains("db%21pass"), "{url_text}");
+        assert!(
+            url_text.contains("rediss://:[REDACTED]@10.0.0.31:6379/0"),
+            "{url_text}"
+        );
+        assert!(
+            url_text.contains("postgres://app:[REDACTED]@db/pg"),
+            "{url_text}"
+        );
+
+        let cfg = Config::from_env(
+            &base_env().with_value("REDIS_URL", "rediss://:my-redis-pass@10.0.0.31:6379/0"),
+        )
+        .expect("config");
+        assert!(cfg.secret_values().iter().any(|v| v == "my-redis-pass"));
     }
 }

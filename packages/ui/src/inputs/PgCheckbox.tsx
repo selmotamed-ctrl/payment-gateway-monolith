@@ -53,21 +53,22 @@ export const PgCheckbox = dc(
             localError.value = ruleError(next);
         };
 
-        const toggle = () => {
+        const toggle = (desiredOn?: boolean) => {
             if (props.disabled) return;
+            const on = desiredOn ?? !isOn.value;
             let next: any;
             if (Array.isArray(props.modelValue)) {
                 const list = [...props.modelValue];
                 if (props.value === undefined) {
-                    next = list.length > 0 ? [] : [true];
+                    next = on ? (list.length > 0 ? list : [true]) : [];
                 } else {
                     const index = list.findIndex((entry: any) => sameValue(entry, props.value));
-                    if (index >= 0) list.splice(index, 1);
-                    else list.push(props.value);
+                    if (on && index < 0) list.push(props.value);
+                    else if (!on && index >= 0) list.splice(index, 1);
                     next = list;
                 }
             } else {
-                next = isOn.value ? falseValue.value : trueValue.value;
+                next = on ? trueValue.value : falseValue.value;
             }
             emit?.("update:modelValue", next);
             emit?.("change", next);
@@ -111,13 +112,11 @@ export const PgCheckbox = dc(
             if (target?.closest?.("a,button,select,textarea")) return;
             // A direct click on the native input already flips the DOM checkbox.
             // Keep that immediate state (automation and assistive tech rely on
-            // it) and only emit; clicks on the label/box still need one manual
-            // toggle because the native forwarding is cancelled.
+            // it) and route through toggle() so array and custom true/false
+            // models are preserved; clicks on the label/box still need one
+            // manual toggle because the native forwarding is cancelled.
             if (target === inputEl.value) {
-                const next = inputEl.value?.checked ?? !isOn.value;
-                emit?.("update:modelValue", next);
-                emit?.("change", next);
-                validate(next);
+                toggle(inputEl.value?.checked);
                 return;
             }
             event.preventDefault();

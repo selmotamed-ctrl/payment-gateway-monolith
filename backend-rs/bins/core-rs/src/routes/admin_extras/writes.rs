@@ -338,12 +338,15 @@ async fn backup_call(
             ))
         }
         Ok(Err(error)) => {
+            tracing::error!(
+                error = %crate::security::pan::redact_text(&error.to_string()),
+                "backup daemon request failed"
+            );
             return Err(ApiError::new(
                 502,
                 "BACKUP_DAEMON_UNREACHABLE",
-                format!("Backup daemon unreachable: {error}"),
-            )
-            .with_details(json!({ "cause": error.to_string() })))
+                "Backup daemon unreachable",
+            ));
         }
         Ok(Ok(response)) => response,
     };

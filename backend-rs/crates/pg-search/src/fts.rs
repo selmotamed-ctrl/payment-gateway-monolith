@@ -45,25 +45,33 @@ pub fn normalize_arabic_fts(input: &str) -> String {
 #[must_use]
 pub fn build_simple_prefix_tsquery(raw_query: &str) -> Option<String> {
     let normalized = normalize_arabic_fts(raw_query);
-    let tokens: Vec<String> = normalized
-        .split_whitespace()
-        .filter_map(|tok| {
-            let cleaned: String = tok
-                .chars()
-                .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
-                .collect();
-            if cleaned.is_empty() {
-                None
-            } else {
-                Some(format!("{cleaned}:*"))
-            }
-        })
-        .collect();
-    if tokens.is_empty() {
+    let mut out = String::with_capacity(normalized.len() + 8);
+    let mut token = String::new();
+    for ch in normalized.chars() {
+        if ch.is_whitespace() || ch == '-' || ch == '_' {
+            push_tsquery_token(&mut out, &mut token);
+        } else if ch.is_alphanumeric() {
+            token.push(ch);
+        }
+    }
+    push_tsquery_token(&mut out, &mut token);
+    if out.is_empty() {
         None
     } else {
-        Some(tokens.join(" & "))
+        Some(out)
     }
+}
+
+fn push_tsquery_token(out: &mut String, token: &mut String) {
+    if token.is_empty() {
+        return;
+    }
+    if !out.is_empty() {
+        out.push_str(" & ");
+    }
+    out.push_str(token);
+    out.push_str(":*");
+    token.clear();
 }
 
 #[cfg(test)]
@@ -78,5 +86,20 @@ mod tests {
             Some("احمد:* & علي:*".to_owned())
         );
         assert_eq!(build_simple_prefix_tsquery("   !!!  "), None);
+        assert_eq!(build_simple_prefix_tsquery("-"), None);
+        assert_eq!(build_simple_prefix_tsquery("--"), None);
+        assert_eq!(build_simple_prefix_tsquery("_"), None);
+        assert_eq!(
+            build_simple_prefix_tsquery("acme - test"),
+            Some("acme:* & test:*".to_owned())
+        );
+        assert_eq!(
+            build_simple_prefix_tsquery("acme-test"),
+            Some("acme:* & test:*".to_owned())
+        );
+        assert_eq!(
+            build_simple_prefix_tsquery("pay_123"),
+            Some("pay:* & 123:*".to_owned())
+        );
     }
 }

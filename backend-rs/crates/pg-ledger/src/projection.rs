@@ -39,7 +39,7 @@ pub struct DailyBalanceDelta {
     pub line_count: i64,
 }
 
-/// Upsert of pre-folded deltas into the projection (zero joins, no `to_regclass` round-trip).
+/// Upsert of pre-folded deltas into the projection (zero joins).
 const APPLY_DELTAS_SQL: &str = "INSERT INTO rm_ledger_daily_balances
      (balance_date, gl_account_id, currency, shard_id, debit_total, credit_total, net_balance, line_count)
  SELECT $1::date,
@@ -135,27 +135,43 @@ pub async fn apply_entry_to_daily_balances(
 /// Add one freshly inserted entry's pre-folded deltas to `rm_ledger_daily_balances`.
 ///
 /// Must run in the transaction that inserted the lines, exactly once per entry. Uses a single
-/// `unnest` upsert with zero joins and no `to_regclass` round-trip. Returns `Ok(0)` if `deltas`
-/// is empty or if `rm_ledger_daily_balances` is absent (SQLSTATE `42P01`).
+/// `unnest` upsert with zero joins after checking table existence via [`projection_exists`] so an
+/// absent table never aborts the caller's PostgreSQL transaction (`25P02`). Returns `Ok(0)` if
+/// `deltas` is empty or if `rm_ledger_daily_balances` is absent.
 pub async fn apply_entry_deltas_to_daily_balances(
     conn: &mut PgConnection,
     balance_date: NaiveDate,
     currency: &str,
     deltas: &[DailyBalanceDelta],
 ) -> Result<u64, LedgerError> {
-    if deltas.is_empty() {
+    if deltas.is_empty() || !projection_exists(conn).await? {
         return Ok(0);
     }
-    let account_ids: Vec<Uuid> = deltas.iter().map(|d| d.gl_account_id).collect();
-    let shard_ids: Vec<i16> = deltas.iter().map(|d| d.shard_id).collect();
-    let debit_totals: Vec<Decimal> = deltas.iter().map(|d| d.debit_total).collect();
-    let credit_totals: Vec<Decimal> = deltas.iter().map(|d| d.credit_total).collect();
-    let net_balances: Vec<Decimal> = deltas.iter().map(|d| d.net_balance).collect();
-    let line_counts: Vec<i64> = deltas.iter().map(|d| d.line_count).collect();
+    let normalized_currency =
+        if currency.len() == 3 && currency.bytes().all(|b| b.is_ascii_uppercase()) {
+            std::borrow::Cow::Borrowed(currency)
+        } else {
+            std::borrow::Cow::Owned(currency.trim().to_ascii_uppercase())
+        };
+    let n = deltas.len();
+    let mut account_ids = Vec::with_capacity(n);
+    let mut shard_ids = Vec::with_capacity(n);
+    let mut debit_totals = Vec::with_capacity(n);
+    let mut credit_totals = Vec::with_capacity(n);
+    let mut net_balances = Vec::with_capacity(n);
+    let mut line_counts = Vec::with_capacity(n);
+    for d in deltas {
+        account_ids.push(d.gl_account_id);
+        shard_ids.push(d.shard_id);
+        debit_totals.push(d.debit_total);
+        credit_totals.push(d.credit_total);
+        net_balances.push(d.net_balance);
+        line_counts.push(d.line_count);
+    }
 
-    match sqlx::query(APPLY_DELTAS_SQL)
+    let done = sqlx::query(APPLY_DELTAS_SQL)
         .bind(balance_date)
-        .bind(currency)
+        .bind(normalized_currency.as_ref())
         .bind(account_ids.as_slice())
         .bind(shard_ids.as_slice())
         .bind(debit_totals.as_slice())
@@ -163,12 +179,8 @@ pub async fn apply_entry_deltas_to_daily_balances(
         .bind(net_balances.as_slice())
         .bind(line_counts.as_slice())
         .execute(&mut *conn)
-        .await
-    {
-        Ok(done) => Ok(done.rows_affected()),
-        Err(sqlx::Error::Database(db_err)) if db_err.code().as_deref() == Some("42P01") => Ok(0),
-        Err(error) => Err(LedgerError::Db(error)),
-    }
+        .await?;
+    Ok(done.rows_affected())
 }
 
 /// Result of [`rebuild_daily_balances`].

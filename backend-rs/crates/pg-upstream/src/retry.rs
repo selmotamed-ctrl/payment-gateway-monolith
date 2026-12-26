@@ -7,12 +7,13 @@
 //! There are two independent decisions:
 //!
 //! * a **connect-phase** failure sent nothing, so `GET/HEAD/PUT/DELETE/OPTIONS` are always retried;
-//! * a **replay after send** can duplicate an effect, so it is limited to read-only methods,
-//!   an explicit caller opt-in, or a request carrying a forwardable `Idempotency-Key`. A
-//!   `PUT`/`DELETE` is never replayed after send even though HTTP calls them idempotent: core's
-//!   `PUT` routes create a new version per call. A key alone does not widen the attempt budget
-//!   ([`RetryPolicy::attempts_for_request`]): core has no replay store (GAP-034), so the key only
-//!   makes an opt-in replay recognisable on the other side.
+//! * a **replay after send** can duplicate an effect, so it is limited to read-only methods or
+//!   an explicit caller opt-in (`retry_idempotent: Some(true)` or `retry_if_unavailable: true`).
+//!   A `PUT`/`DELETE` is never replayed after send even though HTTP calls them idempotent: core's
+//!   `PUT` routes create a new version per call. An `Idempotency-Key` alone neither widens the
+//!   attempt budget ([`RetryPolicy::attempts_for_request`]) nor authorises replay after send: core
+//!   has no replay store (GAP-034), so the key only makes an opt-in replay recognisable on the
+//!   other side.
 
 #![forbid(unsafe_code)]
 
@@ -141,14 +142,17 @@ impl RetryPolicy {
     }
 
     /// `mayReplayAfterSend`: a request that already reached the wire may be replayed.
+    ///
+    /// An `Idempotency-Key` alone does not authorise replay after send because core has no
+    /// persistent replay store (GAP-034) and `PUT` routes create a new version per call; a
+    /// mutating request requires explicit caller opt-in.
     #[must_use]
     pub fn may_replay_after_send(
         method: CoreMethod,
-        has_idempotency_key: bool,
+        _has_idempotency_key: bool,
         options: RetryOptions,
     ) -> bool {
         method.is_replay_safe()
-            || has_idempotency_key
             || options.retry_idempotent == Some(true)
             || options.retry_if_unavailable
     }
@@ -324,13 +328,18 @@ mod tests {
             false,
             defaults
         ));
-        assert!(RetryPolicy::may_replay_after_send(
+        assert!(!RetryPolicy::may_replay_after_send(
             CoreMethod::Post,
             true,
             defaults
         ));
-        assert!(RetryPolicy::may_replay_after_send(
+        assert!(!RetryPolicy::may_replay_after_send(
             CoreMethod::Put,
+            true,
+            defaults
+        ));
+        assert!(!RetryPolicy::may_replay_after_send(
+            CoreMethod::Delete,
             true,
             defaults
         ));
@@ -371,11 +380,33 @@ mod tests {
             None,
             defaults
         ));
-        assert!(RetryPolicy::retryable(
+        assert!(!RetryPolicy::retryable(
             CoreMethod::Post,
             503,
             Some("order-123456"),
             defaults
+        ));
+        assert!(!RetryPolicy::retryable(
+            CoreMethod::Put,
+            503,
+            Some("order-123456"),
+            defaults
+        ));
+        assert!(!RetryPolicy::retryable(
+            CoreMethod::Delete,
+            503,
+            Some("order-123456"),
+            defaults
+        ));
+        let opted_in = RetryOptions {
+            retry_idempotent: Some(true),
+            ..RetryOptions::default()
+        };
+        assert!(RetryPolicy::retryable(
+            CoreMethod::Put,
+            503,
+            Some("order-123456"),
+            opted_in
         ));
         // A key the edge would strip must not authorise a replay.
         assert!(!RetryPolicy::retryable(
@@ -454,7 +485,8 @@ mod tests {
             2
         );
 
-        // The key still decides whether a replay is *allowed*, and only when it is forwardable.
+        // `replay_key_present` only checks whether a key is forwardable; it does not authorise
+        // replay without explicit opt-in until core implements a replay store (GAP-034).
         assert!(RetryPolicy::replay_key_present(Some("order-12345678")));
         assert!(RetryPolicy::replay_key_present(Some(
             "018f0000-0000-7000-8000-000000000001"

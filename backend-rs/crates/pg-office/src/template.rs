@@ -39,6 +39,38 @@ const FORBIDDEN_ENTRIES: [&str; 6] = [
     "customUI/",
 ];
 
+const FORBIDDEN_ENTRIES_LOWER: [&str; 6] = [
+    "vbaproject.bin",
+    "xl/externallinks/",
+    "xl/connections.xml",
+    "xl/embeddings/",
+    "xl/oleobject",
+    "customui/",
+];
+
+const MAX_ZIP_ENTRIES: usize = 4_096;
+
+/// Returns `true` when a zip entry name matches any forbidden OOXML part (case-insensitive).
+pub(crate) fn is_forbidden_entry(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    FORBIDDEN_ENTRIES_LOWER
+        .iter()
+        .any(|entry| lower.contains(*entry))
+}
+
+/// Reads at most `remaining + 1` bytes from `reader`, returning `Ok(None)` when the decompressed
+/// stream exceeds `remaining` so attacker-controlled ZIP headers can never trigger an OOM.
+fn read_entry_bounded(reader: &mut impl Read, remaining: u64) -> std::io::Result<Option<Vec<u8>>> {
+    let mut content = Vec::new();
+    reader
+        .take(remaining.saturating_add(1))
+        .read_to_end(&mut content)?;
+    if u64::try_from(content.len()).unwrap_or(u64::MAX) > remaining {
+        return Ok(None);
+    }
+    Ok(Some(content))
+}
+
 /// One validation issue (`ValidationIssue` of the reporting types).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TemplateIssue {
@@ -355,23 +387,28 @@ impl WorkbookTemplate {
         let mut entries: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         let mut total: u64 = 0;
         let mut zip_bomb = false;
-        for index in 0..archive.len() {
-            let Ok(mut entry) = archive.by_index(index) else {
-                continue;
-            };
-            let Ok(name) = entry.name().map(std::borrow::Cow::into_owned) else {
-                continue;
-            };
-            if total.saturating_add(entry.size()) > MAX_UNCOMPRESSED_BYTES {
-                zip_bomb = true;
-                continue;
+        if archive.len() > MAX_ZIP_ENTRIES {
+            zip_bomb = true;
+        } else {
+            for index in 0..archive.len() {
+                let Ok(mut entry) = archive.by_index(index) else {
+                    continue;
+                };
+                let Ok(name) = entry.name().map(std::borrow::Cow::into_owned) else {
+                    continue;
+                };
+                let remaining = MAX_UNCOMPRESSED_BYTES.saturating_sub(total);
+                let content = match read_entry_bounded(&mut entry, remaining) {
+                    Ok(Some(content)) => content,
+                    Ok(None) => {
+                        zip_bomb = true;
+                        break;
+                    }
+                    Err(_) => continue,
+                };
+                total = total.saturating_add(u64::try_from(content.len()).unwrap_or(u64::MAX));
+                entries.insert(name, content);
             }
-            total = total.saturating_add(entry.size());
-            let mut content = Vec::new();
-            if entry.read_to_end(&mut content).is_err() {
-                continue;
-            }
-            entries.insert(name, content);
         }
         if zip_bomb || total > MAX_UNCOMPRESSED_BYTES {
             issues.push(TemplateIssue::new(
@@ -380,16 +417,15 @@ impl WorkbookTemplate {
                 "The uncompressed workbook is too large",
             ));
         }
-        let names: Vec<String> = entries.keys().cloned().collect();
         let forbidden: Vec<String> = FORBIDDEN_ENTRIES
             .iter()
-            .filter(|entry| {
-                names.iter().any(|name| {
-                    name.to_ascii_lowercase()
-                        .contains(&entry.to_ascii_lowercase())
-                })
+            .zip(FORBIDDEN_ENTRIES_LOWER.iter())
+            .filter(|(_, lower_entry)| {
+                entries
+                    .keys()
+                    .any(|name| name.to_ascii_lowercase().contains(*lower_entry))
             })
-            .map(|entry| (*entry).to_owned())
+            .map(|(entry, _)| (*entry).to_owned())
             .collect();
         let macros = forbidden.iter().any(|entry| entry == "vbaProject.bin");
         let external_links = forbidden.iter().any(|entry| entry == "xl/externalLinks/");
@@ -823,5 +859,26 @@ mod tests {
             template_binding_required(None)[0].rule,
             "template-binding".to_owned()
         );
+    }
+
+    #[test]
+    fn read_entry_bounded_enforces_actual_decompressed_length() {
+        let mut exact = Cursor::new(vec![b'a'; 10]);
+        assert_eq!(
+            read_entry_bounded(&mut exact, 10).expect("read").as_deref(),
+            Some(&b"aaaaaaaaaa"[..])
+        );
+
+        let mut oversized = Cursor::new(vec![b'b'; 1024]);
+        assert_eq!(read_entry_bounded(&mut oversized, 10).expect("read"), None);
+        assert!(oversized.position() <= 11);
+    }
+
+    #[test]
+    fn is_forbidden_entry_matches_case_insensitively() {
+        assert!(is_forbidden_entry("xl/VBAPROJECT.BIN"));
+        assert!(is_forbidden_entry("xl/ExternalLinks/externalLink1.xml"));
+        assert!(is_forbidden_entry("customUI/customUI.xml"));
+        assert!(!is_forbidden_entry("xl/worksheets/sheet1.xml"));
     }
 }

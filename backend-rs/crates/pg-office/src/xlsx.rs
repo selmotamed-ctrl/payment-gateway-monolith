@@ -426,8 +426,10 @@ pub fn render_workbook(sheets: &[XlsxSheet]) -> Result<Vec<u8>, OfficeError> {
             let column = u16::try_from(index).map_err(|_| {
                 OfficeError::XlsxRender("a sheet has more than 65535 columns".to_owned())
             })?;
+            let header_text =
+                crate::regulatory_workbook::safe_text_cow(column_header(sheet, index));
             worksheet
-                .write_string_with_format(0, column, column_header(sheet, index), &header)
+                .write_string_with_format(0, column, header_text.as_ref(), &header)
                 .map_err(|error| OfficeError::XlsxRender(error.to_string()))?;
             worksheet
                 .set_column_width(column, f64::from(column_width(sheet, index)))
@@ -453,7 +455,9 @@ pub fn render_workbook(sheets: &[XlsxSheet]) -> Result<Vec<u8>, OfficeError> {
                     XlsxCellKind::Number => match cell.text.trim().parse::<f64>() {
                         Ok(number) => worksheet.write_number(row_index, column_index, number),
                         Err(_) => {
-                            worksheet.write_string(row_index, column_index, cell.text.as_str())
+                            let safe =
+                                crate::regulatory_workbook::safe_text_cow(cell.text.as_str());
+                            worksheet.write_string(row_index, column_index, safe.as_ref())
                         }
                     },
                     XlsxCellKind::Boolean => worksheet.write_boolean(
@@ -462,7 +466,8 @@ pub fn render_workbook(sheets: &[XlsxSheet]) -> Result<Vec<u8>, OfficeError> {
                         cell.text.eq_ignore_ascii_case("true"),
                     ),
                     XlsxCellKind::Text | XlsxCellKind::Date | XlsxCellKind::Empty => {
-                        worksheet.write_string(row_index, column_index, cell.text.as_str())
+                        let safe = crate::regulatory_workbook::safe_text_cow(cell.text.as_str());
+                        worksheet.write_string(row_index, column_index, safe.as_ref())
                     }
                 };
                 written.map_err(|error| OfficeError::XlsxRender(error.to_string()))?;
@@ -718,5 +723,47 @@ mod tests {
             render_workbook(&[sheet]),
             Err(OfficeError::UnknownColumn { .. })
         ));
+    }
+
+    #[test]
+    fn the_renderer_neutralizes_formula_injection_without_corrupting_numbers() {
+        use std::io::Read;
+
+        let mut sheet = XlsxSheet::new(
+            "Safe",
+            0,
+            vec![
+                XlsxColumn::new("note", "=Header", XlsxColumnType::Text),
+                XlsxColumn::new("amount", "Amount", XlsxColumnType::Number),
+            ],
+        );
+        sheet.rows = vec![
+            XlsxRow::new()
+                .with("note", XlsxCell::text("=cmd|'/C calc'!A0"))
+                .with("amount", XlsxCell::number("-42.5000")),
+            XlsxRow::new()
+                .with("note", XlsxCell::text("\t+1+1"))
+                .with("amount", XlsxCell::number("=SUM(A1:A2)")),
+        ];
+        let bytes = render_workbook(&[sheet]).expect("workbook renders");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("zip");
+        let mut shared = String::new();
+        archive
+            .by_name("xl/sharedStrings.xml")
+            .expect("sharedStrings")
+            .read_to_string(&mut shared)
+            .expect("read sharedStrings");
+        assert!(shared.contains("'=Header"), "{shared}");
+        assert!(shared.contains("'=cmd|"), "{shared}");
+        assert!(shared.contains("'\t+1+1"), "{shared}");
+        assert!(shared.contains("'=SUM(A1:A2)"), "{shared}");
+
+        let mut sheet_xml = String::new();
+        archive
+            .by_name("xl/worksheets/sheet1.xml")
+            .expect("sheet1")
+            .read_to_string(&mut sheet_xml)
+            .expect("read sheet1");
+        assert!(sheet_xml.contains("<v>-42.5</v>"), "{sheet_xml}");
     }
 }

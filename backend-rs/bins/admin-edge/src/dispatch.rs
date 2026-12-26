@@ -29,7 +29,7 @@ use crate::error::{body_parser_error, map_core_http_error, not_found, ApiError, 
 use crate::limits::{Decision, Limiters};
 use crate::routes::{Guard, Kind, Local, RawMode, Route, UploadRoute, UploadSpec};
 use crate::sandbox;
-use crate::schema::{parse_or_throw, Schema};
+use crate::schema::{is_uuid, parse_or_throw, Schema};
 use crate::upload::{self, UploadFile};
 
 /// Everything a request needs.
@@ -571,7 +571,7 @@ async fn route_request(
             return error_response(&error);
         }
         if relative == "/sandbox/mirror" || relative.starts_with("/sandbox/mirror/") {
-            let mirror_path = relative.trim_start_matches("/sandbox");
+            let mirror_path = relative.strip_prefix("/sandbox").unwrap_or("");
             return sandbox_mirror_dispatch(
                 &state,
                 request_id,
@@ -584,7 +584,7 @@ async fn route_request(
             )
             .await;
         }
-        let sandbox_path = relative.trim_start_matches("/sandbox");
+        let sandbox_path = relative.strip_prefix("/sandbox").unwrap_or("");
         return sandbox_proxy(
             &state,
             request_id,
@@ -1368,6 +1368,10 @@ fn scalar_query(query: &Value) -> Vec<(String, QueryValue)> {
     let Some(map) = query.as_object() else {
         return Vec::new();
     };
+    scalar_query_map(map)
+}
+
+fn scalar_query_map(map: &Map<String, Value>) -> Vec<(String, QueryValue)> {
     let mut output = Vec::new();
     for (key, value) in map {
         match value {
@@ -2821,17 +2825,18 @@ async fn sandbox_proxy(
         Ok(target) => target,
         Err(error) => return error_response(&error),
     };
+    let original_query = parse_query(req.query_string()).ok();
     let mut query: Vec<(String, QueryValue)> = target
         .query
         .iter()
         .map(|(key, value)| (key.clone(), QueryValue::Text(value.clone())))
         .collect();
-    if let Ok(original) = parse_query(req.query_string()) {
-        query.extend(scalar_query(&Value::Object(original)));
-    }
-    let mut forward_body = body.clone();
-    if path == "/reset" && method == "POST" {
-        forward_body = sandbox::reset_body(&body);
+    if let Some(original) = original_query.as_ref() {
+        query.extend(
+            scalar_query_map(original)
+                .into_iter()
+                .filter(|(key, _)| !target.query.iter().any(|(existing, _)| existing == key)),
+        );
     }
     let mut extra_headers = vec![
         ("x-execution-plane".to_owned(), "SANDBOX".to_owned()),
@@ -2841,30 +2846,65 @@ async fn sandbox_proxy(
     // body → query → header, so a later spread overwrites an earlier one: the caller's
     // `x-sandbox-merchant-id` wins, then the query string, then the body selector. The mirror
     // branch of the TS router sends only the two plane headers, so no merchant header is added
-    // there.
+    // there. When `sandbox::target_path` pinned a validated `merchantId` in `target.query`, it
+    // takes precedence and a mismatching `x-sandbox-merchant-id` header is rejected.
+    let pinned_merchant = target
+        .query
+        .iter()
+        .find(|(key, _)| key == "merchantId")
+        .map(|(_, value)| value.as_str());
     let merchant_from_body = body.get("merchantId").and_then(Value::as_str);
-    let merchant_from_query = parse_query(req.query_string()).ok().and_then(|query| {
-        query
-            .get("merchantId")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
+    let merchant_from_query = original_query
+        .as_ref()
+        .and_then(|map| map.get("merchantId"))
+        .and_then(Value::as_str);
+    let merchant_from_header = match req.headers().get("x-sandbox-merchant-id") {
+        Some(value) => {
+            let Ok(text) = value.to_str() else {
+                return error_response(&ApiError::validation_failed(vec![serde_json::json!({
+                    "code": "invalid_format",
+                    "path": ["merchantId"],
+                    "message": "Invalid UUID",
+                })]));
+            };
+            if !is_uuid(text) {
+                return error_response(&ApiError::validation_failed(vec![serde_json::json!({
+                    "code": "invalid_format",
+                    "path": ["merchantId"],
+                    "message": "Invalid UUID",
+                })]));
+            }
+            Some(text)
+        }
+        None => None,
+    };
+    if let (Some(pinned), Some(header)) = (pinned_merchant, merchant_from_header) {
+        if !header.eq_ignore_ascii_case(pinned) {
+            return error_response(&ApiError::validation_failed(vec![serde_json::json!({
+                "code": "invalid_format",
+                "path": ["merchantId"],
+                "message": "x-sandbox-merchant-id does not match the target merchant",
+            })]));
+        }
+    }
+    let selected_merchant = pinned_merchant.or_else(|| {
+        merchant_from_header
+            .or(merchant_from_query)
+            .or(merchant_from_body)
     });
-    let merchant_from_header = req
-        .headers()
-        .get("x-sandbox-merchant-id")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
-    if let Some(merchant) = merchant_from_header
-        .or(merchant_from_query)
-        .or_else(|| merchant_from_body.map(str::to_owned))
-    {
-        extra_headers.push(("x-sandbox-merchant-id".to_owned(), merchant));
+    if let Some(merchant) = selected_merchant {
+        extra_headers.push(("x-sandbox-merchant-id".to_owned(), merchant.to_owned()));
     }
     let payload_bytes = if matches!(method, "GET" | "HEAD") {
         None
+    } else if path == "/reset" && method == "POST" {
+        let reset = sandbox::reset_body(&body);
+        Some(Bytes::from(
+            serde_json::to_vec(&reset).unwrap_or_else(|_| b"{}".to_vec()),
+        ))
     } else {
         Some(Bytes::from(
-            serde_json::to_vec(&forward_body).unwrap_or_else(|_| b"{}".to_vec()),
+            serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec()),
         ))
     };
     let Some(core_method) = CoreMethod::parse(method) else {

@@ -8,8 +8,8 @@
 //!
 //! 1. the URL is validated by [`validate_target_with`], which resolves the name **once** and pins
 //!    exactly one address; the HTTP client then connects to that pinned address
-//!    (`ClientBuilder::resolve`) while keeping the URL host for `Host` and SNI, so a second DNS
-//!    answer can never redirect the request;
+//!    (`ClientBuilder::dns_resolver` with no system fallback) while keeping the URL host for
+//!    `Host` and SNI, so a second DNS answer can never redirect the request;
 //! 2. HTTPS only unless [`EgressPolicy::allow_insecure_http`] is set (development / Fake Rails), no
 //!    proxy, no redirects, connect/read/total timeouts and a hard response cap;
 //! 3. the body is serialized before the authentication is applied, so a `REQUEST_SIGNATURE` covers
@@ -22,9 +22,9 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::StreamExt;
 use moka::sync::Cache;
@@ -67,6 +67,8 @@ pub const DEFAULT_CLIENT_CACHE_CAPACITY: u64 = 64;
 pub const DEFAULT_DNS_CACHE_TTL: Duration = Duration::from_secs(30);
 /// Bounded capacity for cached DNS entries.
 pub const DEFAULT_DNS_CACHE_CAPACITY: u64 = 256;
+/// How often cached file-backed mTLS identities are re-checked against filesystem metadata.
+pub const DEFAULT_TLS_IDENTITY_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 
 /// A monotonic-enough wall clock, injected so token expiry is testable.
 pub trait Clock: Send + Sync {
@@ -592,6 +594,88 @@ impl From<&ClientTlsPaths> for TlsPathsKey {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileMeta {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl FileMeta {
+    fn from_path(path: &Path) -> Result<Self, GatewayError> {
+        let metadata = std::fs::metadata(path).map_err(|error| {
+            GatewayError::InvalidRequest(format!(
+                "cannot stat mutual TLS file {}: {error}",
+                path.display()
+            ))
+        })?;
+        Ok(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            #[cfg(unix)]
+            ino: {
+                use std::os::unix::fs::MetadataExt;
+                metadata.ino()
+            },
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TlsFilesMeta {
+    ca_cert: FileMeta,
+    client_cert: FileMeta,
+    client_key: FileMeta,
+}
+
+impl TlsFilesMeta {
+    fn from_paths(paths: &ClientTlsPaths) -> Result<Self, GatewayError> {
+        Ok(Self {
+            ca_cert: FileMeta::from_path(&paths.ca_cert)?,
+            client_cert: FileMeta::from_path(&paths.client_cert)?,
+            client_key: FileMeta::from_path(&paths.client_key)?,
+        })
+    }
+}
+
+#[derive(Clone)]
+struct CachedTlsIdentity {
+    identity: Arc<TlsIdentity>,
+    meta: TlsFilesMeta,
+    checked_at: Instant,
+}
+
+struct PinnedResolver {
+    host: String,
+    address: SocketAddr,
+}
+
+fn host_matches_pinned(name: &str, pinned_host: &str) -> bool {
+    let trimmed = name.trim();
+    let without_open = trimmed.strip_prefix('[').unwrap_or(trimmed);
+    let without_brackets = without_open.strip_suffix(']').unwrap_or(without_open);
+    let without_root = without_brackets
+        .strip_suffix('.')
+        .unwrap_or(without_brackets);
+    without_root.eq_ignore_ascii_case(pinned_host)
+}
+
+impl reqwest::dns::Resolve for PinnedResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        if host_matches_pinned(name.as_str(), &self.host) {
+            let addrs: reqwest::dns::Addrs = Box::new(std::iter::once(self.address));
+            Box::pin(std::future::ready(Ok(addrs)))
+        } else {
+            let error: Box<dyn std::error::Error + Send + Sync> = Box::new(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "unpinned DNS lookup blocked",
+            ));
+            Box::pin(std::future::ready(Err(error)))
+        }
+    }
+}
+
 struct CachedAddressesResolver<'a>(&'a [IpAddr]);
 
 impl Resolver for CachedAddressesResolver<'_> {
@@ -613,7 +697,7 @@ pub struct EgressClient {
     rotation: Option<Arc<dyn RefreshTokenSink>>,
     clients: Cache<ClientKey, Client>,
     dns_cache: Cache<String, Vec<IpAddr>>,
-    tls_identities: Cache<TlsPathsKey, TlsIdentity>,
+    tls_identities: Cache<TlsPathsKey, CachedTlsIdentity>,
     trust_roots: Vec<reqwest::Certificate>,
 }
 
@@ -684,6 +768,16 @@ impl EgressClient {
         self.tokens.invalidate(key);
     }
 
+    /// Drop one cached file-backed mutual-TLS identity so the next call reloads it immediately.
+    pub fn invalidate_tls_identity(&self, paths: &ClientTlsPaths) {
+        self.tls_identities.invalidate(&TlsPathsKey::from(paths));
+    }
+
+    /// Drop all cached file-backed mutual-TLS identities (for example after an mTLS reload signal).
+    pub fn invalidate_tls_identities(&self) {
+        self.tls_identities.invalidate_all();
+    }
+
     /// Validate the URL and resolve its host off the async worker thread.
     ///
     /// [`Resolver::resolve`] is synchronous (`getaddrinfo`), so calling it directly inside
@@ -730,17 +824,88 @@ impl EgressClient {
         Ok(target)
     }
 
-    fn resolve_tls_identity(&self, context: &CallContext<'_>) -> Result<TlsIdentity, GatewayError> {
+    fn resolve_tls_identity(
+        &self,
+        context: &CallContext<'_>,
+    ) -> Result<Arc<TlsIdentity>, GatewayError> {
+        self.resolve_tls_identity_with_interval(context, DEFAULT_TLS_IDENTITY_CHECK_INTERVAL)
+    }
+
+    fn resolve_tls_identity_with_interval(
+        &self,
+        context: &CallContext<'_>,
+        check_interval: Duration,
+    ) -> Result<Arc<TlsIdentity>, GatewayError> {
         if let Some(paths) = context.tls_paths {
             let key = TlsPathsKey::from(paths);
             if let Some(cached) = self.tls_identities.get(&key) {
-                return Ok(cached);
+                if cached.checked_at.elapsed() < check_interval {
+                    return Ok(Arc::clone(&cached.identity));
+                }
+                let now = Instant::now();
+                match TlsFilesMeta::from_paths(paths) {
+                    Ok(meta) if meta == cached.meta => {
+                        self.tls_identities.insert(
+                            key,
+                            CachedTlsIdentity {
+                                identity: Arc::clone(&cached.identity),
+                                meta,
+                                checked_at: now,
+                            },
+                        );
+                        return Ok(cached.identity);
+                    }
+                    Ok(meta) => {
+                        if let Ok(identity) = TlsIdentity::from_paths(paths) {
+                            let identity = Arc::new(identity);
+                            self.tls_identities.insert(
+                                key,
+                                CachedTlsIdentity {
+                                    identity: Arc::clone(&identity),
+                                    meta,
+                                    checked_at: now,
+                                },
+                            );
+                            return Ok(identity);
+                        }
+                        // Fail-safe during an in-flight rotation: retain last good identity.
+                        self.tls_identities.insert(
+                            key,
+                            CachedTlsIdentity {
+                                identity: Arc::clone(&cached.identity),
+                                meta: cached.meta,
+                                checked_at: now,
+                            },
+                        );
+                        return Ok(cached.identity);
+                    }
+                    Err(_) => {
+                        // Keep serving the previous valid identity if a file is briefly missing.
+                        self.tls_identities.insert(
+                            key,
+                            CachedTlsIdentity {
+                                identity: Arc::clone(&cached.identity),
+                                meta: cached.meta,
+                                checked_at: now,
+                            },
+                        );
+                        return Ok(cached.identity);
+                    }
+                }
             }
-            let identity = TlsIdentity::from_paths(paths)?;
-            self.tls_identities.insert(key, identity.clone());
+            let meta = TlsFilesMeta::from_paths(paths)?;
+            let identity = Arc::new(TlsIdentity::from_paths(paths)?);
+            self.tls_identities.insert(
+                key,
+                CachedTlsIdentity {
+                    identity: Arc::clone(&identity),
+                    meta,
+                    checked_at: Instant::now(),
+                },
+            );
             return Ok(identity);
         }
-        TlsIdentity::resolve(context)
+        TlsIdentity::resolve(context).map(Arc::new)
     }
 
     /// Execute a call with the TS `request` semantics: refresh once on 401/403, and retry a
@@ -928,7 +1093,7 @@ impl EgressClient {
             method: request.method.clone(),
             headers,
             body: Some(prepared),
-            tls: tls.as_ref(),
+            tls: tls.as_deref(),
             timeout: request.timeout,
             money_uncertain: request.money_uncertain(),
         })
@@ -1310,8 +1475,11 @@ impl EgressClient {
             .pool_idle_timeout(Duration::from_secs(30))
             .pool_max_idle_per_host(64)
             .tls_backend_rustls()
-            // The pin: this host always connects to the address that passed validation.
-            .resolve(&key.host, key.address);
+            // The pin: strictly serve only the validated address and never fall back to system DNS.
+            .dns_resolver(PinnedResolver {
+                host: key.host.clone(),
+                address: key.address,
+            });
         let mut roots = self.trust_roots.clone();
         let mut pinned_roots = false;
         if let Some(identity) = tls {
@@ -1872,5 +2040,88 @@ mod tests {
 
         let second = egress.resolve_tls_identity(&ctx).expect("second");
         assert_eq!(first.digest, second.digest);
+    }
+
+    #[test]
+    fn tls_identity_cache_reloads_on_rotation_and_invalidation() {
+        let dir =
+            std::env::temp_dir().join(format!("pg-egress-tls-rotate-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let ca = dir.join("ca.pem");
+        let cert = dir.join("cert.pem");
+        let key = dir.join("key.pem");
+        std::fs::write(
+            &ca,
+            b"-----BEGIN CERTIFICATE-----\nca-v1\n-----END CERTIFICATE-----\n",
+        )
+        .expect("ca");
+        std::fs::write(
+            &cert,
+            b"-----BEGIN CERTIFICATE-----\nc-v1\n-----END CERTIFICATE-----\n",
+        )
+        .expect("cert");
+        std::fs::write(
+            &key,
+            b"-----BEGIN PRIVATE KEY-----\nk-v1\n-----END PRIVATE KEY-----\n",
+        )
+        .expect("key");
+
+        let paths = ClientTlsPaths {
+            ca_cert: ca.clone(),
+            client_cert: cert.clone(),
+            client_key: key.clone(),
+        };
+        let auth = GatewayAuthConfig::new(ApiConsumerAuth::MutualTls);
+        let creds = GatewayCredentials::new();
+        let ctx = CallContext::new(&auth, &creds, TokenKey::new("gw", "cs", "LIVE"))
+            .with_tls_paths(&paths);
+
+        let egress = client(policy());
+        let first = egress.resolve_tls_identity(&ctx).expect("first");
+
+        // Rotate the leaf certificate with a different length.
+        std::fs::write(
+            &cert,
+            b"-----BEGIN CERTIFICATE-----\nc-v2-rotated\n-----END CERTIFICATE-----\n",
+        )
+        .expect("rotate cert");
+        // With an elapsed check interval, metadata mismatch triggers a reload.
+        let rotated = egress
+            .resolve_tls_identity_with_interval(&ctx, Duration::ZERO)
+            .expect("rotated");
+        assert_ne!(first.digest, rotated.digest);
+
+        // Explicit invalidation forces an immediate reload even inside the check interval.
+        std::fs::write(
+            &ca,
+            b"-----BEGIN CERTIFICATE-----\nca-v2-rotated\n-----END CERTIFICATE-----\n",
+        )
+        .expect("rotate ca");
+        egress.invalidate_tls_identity(&paths);
+        let reloaded = egress.resolve_tls_identity(&ctx).expect("reloaded");
+        assert_ne!(rotated.digest, reloaded.digest);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn pinned_resolver_matches_trailing_dot_and_blocks_other_hosts() {
+        use reqwest::dns::Resolve;
+
+        let pinned_addr: SocketAddr = "93.184.216.34:443".parse().expect("addr");
+        let resolver = PinnedResolver {
+            host: "gateway.example".to_owned(),
+            address: pinned_addr,
+        };
+        for host in ["gateway.example", "gateway.example.", "GATEWAY.EXAMPLE."] {
+            let name = host.parse::<reqwest::dns::Name>().expect("name");
+            let addrs: Vec<SocketAddr> = resolver.resolve(name).await.expect("resolved").collect();
+            assert_eq!(addrs, vec![pinned_addr], "{host}");
+        }
+        let other = "other.example"
+            .parse::<reqwest::dns::Name>()
+            .expect("other name");
+        assert!(resolver.resolve(other).await.is_err());
     }
 }

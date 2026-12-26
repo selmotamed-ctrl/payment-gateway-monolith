@@ -33,7 +33,7 @@ import {
   formatDate,
   formatDateTime,
   parseAnomalies,
-  parseAnomalyAmount,
+  parseAnomalyAmountDecimal,
   parseAnomalyPercent,
   startOfDayIso,
   todayIso,
@@ -145,7 +145,7 @@ const StatementsPage = dc(() => {
     ...(currency.value ? { currency: currency.value } : {}),
     anomalies: {
       feeVariancePercent: parseAnomalyPercent(feeVariancePercent.value),
-      feeVarianceAmount: parseAnomalyAmount(feeVarianceAmount.value),
+      feeVarianceAmount: parseAnomalyAmountDecimal(feeVarianceAmount.value),
       omitOne: omitOne.value,
       addUnrecorded: addUnrecorded.value,
     },
@@ -210,7 +210,7 @@ const StatementsPage = dc(() => {
     const anomalies = parseAnomalies(row.anomaly_json);
     const parts: string[] = [];
     const percent = parseAnomalyPercent(anomalies.feeVariancePercent as any);
-    const amount = parseAnomalyAmount(anomalies.feeVarianceAmount as any);
+    const amount = parseAnomalyAmountDecimal(anomalies.feeVarianceAmount as any);
     if (percent > 0) parts.push(`${t("Fee variance")}: ${percent}% (+${amount})`);
     if (anomalies.omitOne) parts.push(t("Omit one"));
     if (anomalies.addUnrecorded) parts.push(t("Add unrecorded"));

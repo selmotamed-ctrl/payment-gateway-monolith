@@ -294,8 +294,8 @@ describe("gateway health model", () => {
     ]);
     expect(series.days).toEqual(["2026-01-01", "2026-01-02", "2026-01-03"]);
     expect(series.currencies).toEqual(["LYD", "USD"]);
-    expect(series.amountByCurrency.LYD).toEqual([10.5, 0, 4]);
-    expect(series.amountByCurrency.USD).toEqual([0, 0, 2]);
+    expect(series.amountByCurrency.LYD).toEqual(["10.5000", "0.0000", "4.0000"]);
+    expect(series.amountByCurrency.USD).toEqual(["0.0000", "0.0000", "2.0000"]);
     expect(series.attempts).toEqual([3, 0, 3]);
     expect(series.totalAttempts).toBe(6);
     expect(series.totalSuccesses).toBe(4);

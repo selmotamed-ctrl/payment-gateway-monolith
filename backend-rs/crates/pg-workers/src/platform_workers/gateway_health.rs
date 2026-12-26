@@ -794,7 +794,17 @@ pub const SAMPLES_INSERT_SQL: &str = "INSERT INTO gateway_health_samples
    ) AS t(
        route_id, window_start, successes, definitive_failures,
        ambiguous_unknowns, rate_limits_429, ignored_outcomes, p50_ms, p95_ms, p99_ms
-   )";
+   )
+ ON CONFLICT (route_id, window_start) DO UPDATE SET
+     updated_at = now(),
+     successes = EXCLUDED.successes,
+     definitive_failures = EXCLUDED.definitive_failures,
+     ambiguous_unknowns = EXCLUDED.ambiguous_unknowns,
+     rate_limits_429 = EXCLUDED.rate_limits_429,
+     ignored_outcomes = EXCLUDED.ignored_outcomes,
+     p50_ms = EXCLUDED.p50_ms,
+     p95_ms = EXCLUDED.p95_ms,
+     p99_ms = EXCLUDED.p99_ms";
 
 pub const ROUTES_SQL: &str =
     "SELECT id, status::text AS status, health_state::text AS health_state,
@@ -813,7 +823,7 @@ pub const EXPIRED_OVERRIDES_SQL: &str = "SELECT id FROM rail_routes
 pub const LOCK_ROUTE_SQL: &str = "SELECT health_state::text AS health_state,
         health_computed_state::text AS health_computed_state,
         health_computed_reason, health_override_state::text AS health_override_state,
-        health_override_expires_at, health_computed_at
+        health_override_expires_at, health_computed_at, health_next_probe_at
    FROM rail_routes WHERE id = $1::uuid FOR UPDATE";
 
 pub const EXPIRE_OVERRIDE_SQL: &str = "UPDATE rail_routes SET
@@ -1045,7 +1055,13 @@ impl GatewayHealthWorker {
 
         let bucket_seconds = policy.sample_bucket_seconds.max(1);
         let lookback_seconds = MIN_LOOKBACK_SECONDS.max(policy.window_seconds + bucket_seconds);
-        let since = now_naive - chrono::Duration::seconds(lookback_seconds);
+        let raw_since = now_naive - chrono::Duration::seconds(lookback_seconds);
+        // Align `since` down to the start of its sample bucket so the fetch covers the full
+        // boundary bucket and the delete removes every bucket we are about to rewrite.
+        let since_ms = bucket_start_ms(raw_since.and_utc().timestamp_millis(), bucket_seconds);
+        let since = DateTime::from_timestamp_millis(since_ms)
+            .map(|at| at.naive_utc())
+            .unwrap_or(raw_since);
         let rows = sqlx::query(HEALTH_ROWS_SQL)
             .bind(self.config.env.as_str())
             .bind(since)
@@ -1606,6 +1622,8 @@ impl GatewayHealthWorker {
                 .map_err(health_error)?;
             let computed_at: Option<NaiveDateTime> =
                 row.try_get("health_computed_at").map_err(health_error)?;
+            let current_next_probe: Option<NaiveDateTime> =
+                row.try_get("health_next_probe_at").map_err(health_error)?;
             let current_state = HealthState::from_db_str(&current_state).unwrap_or(*computed);
             let current_computed = HealthState::from_db_str(&current_computed).unwrap_or(*computed);
             let override_state = override_state.and_then(|state| HealthState::from_db_str(&state));
@@ -1626,15 +1644,20 @@ impl GatewayHealthWorker {
             } else {
                 *computed
             };
-            let next_probe = match probe_target {
-                HealthState::Healthy => None,
-                HealthState::OpenBreaker => {
-                    Some(now_naive + chrono::Duration::seconds(policy.open_cooldown_seconds.max(0)))
-                }
-                HealthState::Degraded => Some(
-                    now_naive + chrono::Duration::seconds(policy.probe_interval_seconds.max(1)),
-                ),
-            };
+            let previous_probe_target =
+                if override_active && override_state != Some(HealthState::Healthy) {
+                    override_state.unwrap_or(current_computed)
+                } else {
+                    current_computed
+                };
+            let next_probe = compute_next_probe(
+                probe_target,
+                previous_probe_target,
+                computed_changed,
+                current_next_probe,
+                now_naive,
+                policy,
+            );
             let computed_at = if computed_changed {
                 Some(now_naive)
             } else {
@@ -1776,16 +1799,8 @@ impl GatewayHealthWorker {
             .execute(&self.pool)
             .await
             .map_err(health_error)?;
-        let mut successes = if result.status == RouteHealthProbeStatus::Passed {
-            route.probe_successes + 1
-        } else {
-            0
-        };
-        let failures = if result.status == RouteHealthProbeStatus::Failed {
-            route.probe_failures + 1
-        } else {
-            0
-        };
+        let (mut successes, failures) =
+            next_probe_counters(result.status, route.probe_successes, route.probe_failures);
         let exponent = u32::try_from(failures.clamp(0, 8)).unwrap_or(0);
         let backoff = policy
             .probe_interval_seconds
@@ -1841,12 +1856,17 @@ impl GatewayHealthWorker {
         } else {
             Some(next)
         };
+        let (persisted_successes, persisted_failures) = if state == HealthState::Healthy {
+            (0, 0)
+        } else {
+            (successes, failures)
+        };
         sqlx::query(PROBE_UPDATE_SQL)
             .bind(route.id)
             .bind(now_naive)
             .bind(next)
-            .bind(i32::try_from(successes).unwrap_or(i32::MAX))
-            .bind(i32::try_from(failures).unwrap_or(i32::MAX))
+            .bind(i32::try_from(persisted_successes).unwrap_or(i32::MAX))
+            .bind(i32::try_from(persisted_failures).unwrap_or(i32::MAX))
             .execute(&self.pool)
             .await
             .map_err(health_error)?;
@@ -1892,6 +1912,54 @@ impl GatewayHealthWorker {
         clear_keyed_case(&mut tx, CaseKind::ManualReview, subject_key, detail, now).await?;
         tx.commit().await.map_err(health_error)?;
         Ok(())
+    }
+}
+
+/// Computes the next probe timestamp without resetting an active cooldown/backoff when only
+/// `consecutive_failures` changes and the probe target state stays unchanged.
+fn compute_next_probe(
+    probe_target: HealthState,
+    previous_probe_target: HealthState,
+    computed_changed: bool,
+    current_next_probe: Option<NaiveDateTime>,
+    now_naive: NaiveDateTime,
+    policy: &RouteHealthPolicy,
+) -> Option<NaiveDateTime> {
+    match probe_target {
+        HealthState::Healthy => None,
+        HealthState::OpenBreaker => {
+            if computed_changed
+                || probe_target != previous_probe_target
+                || current_next_probe.is_none()
+            {
+                Some(now_naive + chrono::Duration::seconds(policy.open_cooldown_seconds.max(0)))
+            } else {
+                current_next_probe
+            }
+        }
+        HealthState::Degraded => {
+            if computed_changed
+                || probe_target != previous_probe_target
+                || current_next_probe.is_none()
+            {
+                Some(now_naive + chrono::Duration::seconds(policy.probe_interval_seconds.max(1)))
+            } else {
+                current_next_probe
+            }
+        }
+    }
+}
+
+/// Updates probe recovery/backoff counters; skipped probes preserve prior counters.
+fn next_probe_counters(
+    status: RouteHealthProbeStatus,
+    current_successes: i64,
+    current_failures: i64,
+) -> (i64, i64) {
+    match status {
+        RouteHealthProbeStatus::Passed => (current_successes + 1, 0),
+        RouteHealthProbeStatus::Failed => (0, current_failures + 1),
+        RouteHealthProbeStatus::Skipped => (current_successes, current_failures),
     }
 }
 
@@ -2384,5 +2452,95 @@ mod tests {
         assert_eq!(derive_gateway_health(2, 0, 1), "DEGRADED");
         assert_eq!(derive_gateway_health(2, 0, 2), "OPEN_BREAKER");
         assert_eq!(derive_gateway_health(1, 0, 1), "OPEN_BREAKER");
+    }
+
+    #[test]
+    fn compute_next_probe_preserves_timer_when_target_is_unchanged() {
+        let policy = RouteHealthPolicy::default();
+        let now = DateTime::from_timestamp(1_700_000_000, 0)
+            .expect("now")
+            .naive_utc();
+        let existing = now + chrono::Duration::seconds(42);
+        // Unchanged OPEN_BREAKER target (e.g. only consecutive_failures moved): keep timer.
+        assert_eq!(
+            compute_next_probe(
+                HealthState::OpenBreaker,
+                HealthState::OpenBreaker,
+                false,
+                Some(existing),
+                now,
+                &policy,
+            ),
+            Some(existing)
+        );
+        // Unchanged DEGRADED target: keep timer.
+        assert_eq!(
+            compute_next_probe(
+                HealthState::Degraded,
+                HealthState::Degraded,
+                false,
+                Some(existing),
+                now,
+                &policy,
+            ),
+            Some(existing)
+        );
+        // Transition into OPEN_BREAKER: schedule cooldown.
+        assert_eq!(
+            compute_next_probe(
+                HealthState::OpenBreaker,
+                HealthState::Degraded,
+                true,
+                Some(existing),
+                now,
+                &policy,
+            ),
+            Some(now + chrono::Duration::seconds(policy.open_cooldown_seconds))
+        );
+        // Missing existing timer: schedule cooldown/interval.
+        assert_eq!(
+            compute_next_probe(
+                HealthState::Degraded,
+                HealthState::Degraded,
+                false,
+                None,
+                now,
+                &policy,
+            ),
+            Some(now + chrono::Duration::seconds(policy.probe_interval_seconds))
+        );
+        // Healthy clears probe timer.
+        assert_eq!(
+            compute_next_probe(
+                HealthState::Healthy,
+                HealthState::Degraded,
+                true,
+                Some(existing),
+                now,
+                &policy,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn skipped_probes_preserve_recovery_and_backoff_counters() {
+        assert_eq!(
+            next_probe_counters(RouteHealthProbeStatus::Skipped, 1, 3),
+            (1, 3)
+        );
+        assert_eq!(
+            next_probe_counters(RouteHealthProbeStatus::Passed, 1, 3),
+            (2, 0)
+        );
+        assert_eq!(
+            next_probe_counters(RouteHealthProbeStatus::Failed, 1, 3),
+            (0, 4)
+        );
+    }
+
+    #[test]
+    fn samples_insert_sql_upserts_on_conflict() {
+        assert!(SAMPLES_INSERT_SQL.contains("ON CONFLICT (route_id, window_start) DO UPDATE"));
     }
 }

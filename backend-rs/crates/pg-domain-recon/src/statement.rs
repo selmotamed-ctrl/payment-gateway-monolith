@@ -194,30 +194,27 @@ impl StatementLine {
         }
     }
 
-    /// The de-duplication key of `matchStatement`:
-    /// `ourReference ?? providerReference ?? batchReference ?? "${amountMinor}|${occurredAt}"`.
+    /// Namespaced per-row de-duplication key.
+    ///
+    /// Includes `row_type` and key source so a `CHARGEBACK` and `SETTLEMENT` sharing a reference
+    /// never collide, and combines `batch_reference` with amount and occurrence date so distinct
+    /// lines within one batch are never dropped as duplicates.
     #[must_use]
     pub fn dedupe_key(&self) -> String {
+        let kind = self.row_type.as_str();
         if let Some(reference) = self
             .our_reference
             .as_deref()
             .filter(|value| !value.is_empty())
         {
-            return reference.to_owned();
+            return format!("{kind}:our:{reference}");
         }
         if let Some(reference) = self
             .provider_reference
             .as_deref()
             .filter(|value| !value.is_empty())
         {
-            return reference.to_owned();
-        }
-        if let Some(reference) = self
-            .batch_reference
-            .as_deref()
-            .filter(|value| !value.is_empty())
-        {
-            return reference.to_owned();
+            return format!("{kind}:prov:{reference}");
         }
         let amount = self
             .amount_minor()
@@ -225,7 +222,14 @@ impl StatementLine {
         let occurred = self
             .occurred_on
             .map_or_else(String::new, |date| format!("{date}T00:00:00.000Z"));
-        format!("{amount}|{occurred}")
+        if let Some(reference) = self
+            .batch_reference
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
+            return format!("{kind}:batch:{reference}|{amount}|{occurred}");
+        }
+        format!("{kind}:amt:{amount}|{occurred}")
     }
 }
 
@@ -284,20 +288,40 @@ mod tests {
             .with_provider_reference("GW-1")
             .with_batch_reference("BATCH-1")
             .with_occurred_on(date);
-        assert_eq!(line.dedupe_key(), "GW-1");
+        assert_eq!(line.dedupe_key(), "UNKNOWN:prov:GW-1");
 
         let line = line.with_our_reference("PAY-1");
-        assert_eq!(line.dedupe_key(), "PAY-1");
+        assert_eq!(line.dedupe_key(), "UNKNOWN:our:PAY-1");
+
+        let settlement = line.clone().with_row_type(StatementRowType::Settlement);
+        let chargeback = line.with_row_type(StatementRowType::Chargeback);
+        assert_eq!(settlement.dedupe_key(), "SETTLEMENT:our:PAY-1");
+        assert_eq!(chargeback.dedupe_key(), "CHARGEBACK:our:PAY-1");
+        assert_ne!(settlement.dedupe_key(), chargeback.dedupe_key());
+
+        let batch_a = StatementLine::new(parse_amount("10").expect("amount"), Decimal::ZERO)
+            .with_row_type(StatementRowType::Settlement)
+            .with_batch_reference("BATCH-1")
+            .with_occurred_on(date);
+        let batch_b = StatementLine::new(parse_amount("20").expect("amount"), Decimal::ZERO)
+            .with_row_type(StatementRowType::Settlement)
+            .with_batch_reference("BATCH-1")
+            .with_occurred_on(date);
+        assert_eq!(
+            batch_a.dedupe_key(),
+            "SETTLEMENT:batch:BATCH-1|100000|2026-11-01T00:00:00.000Z"
+        );
+        assert_ne!(batch_a.dedupe_key(), batch_b.dedupe_key());
 
         let no_references = StatementLine::new(parse_amount("10").expect("amount"), Decimal::ZERO)
             .with_occurred_on(date);
         assert_eq!(
             no_references.dedupe_key(),
-            "100000|2026-11-01T00:00:00.000Z"
+            "UNKNOWN:amt:100000|2026-11-01T00:00:00.000Z"
         );
 
         let without_date = StatementLine::new(parse_amount("-2.5").expect("amount"), Decimal::ZERO);
-        assert_eq!(without_date.dedupe_key(), "-25000|");
+        assert_eq!(without_date.dedupe_key(), "UNKNOWN:amt:-25000|");
     }
 
     #[test]

@@ -434,7 +434,11 @@ pub fn logged_path(path: &str) -> &str {
     if path.len() <= MAX_LOGGED_PATH {
         path
     } else {
-        &path[..MAX_LOGGED_PATH]
+        let mut end = MAX_LOGGED_PATH;
+        while !path.is_char_boundary(end) {
+            end -= 1;
+        }
+        &path[..end]
     }
 }
 
@@ -480,6 +484,15 @@ mod tests {
         assert_eq!(format_duration(12.34), "12.3ms");
         assert_eq!(format_duration(999.99), "1000.0ms");
         assert_eq!(format_duration(1_234.0), "1.23s");
+    }
+
+    #[test]
+    fn logged_path_truncates_on_utf8_char_boundary() {
+        let mut path = "a".repeat(MAX_LOGGED_PATH - 1);
+        path.push('é'); // 2 bytes straddling MAX_LOGGED_PATH
+        let clamped = logged_path(&path);
+        assert_eq!(clamped.len(), MAX_LOGGED_PATH - 1);
+        assert!(clamped.is_ascii());
     }
 
     #[test]

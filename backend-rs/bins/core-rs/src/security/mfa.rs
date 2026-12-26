@@ -153,6 +153,31 @@ pub fn same_subject(principal_user_id: Option<&str>, token_sub: &str) -> bool {
         .is_some_and(|principal_user| principal_user == token_user)
 }
 
+async fn check_mfa_for_session(
+    auth: &AuthService,
+    principal: &Principal,
+    session: &pg_domain_auth::VerifiedSession,
+) -> Result<(), ApiError> {
+    if !same_subject(principal.user_id.as_deref(), &session.claims.sub) {
+        // The authenticated principal and the token must be the same identity; otherwise fail
+        // closed rather than deciding MFA for a different user.
+        return Err(ApiError::new(
+            401,
+            "SESSION_INVALID",
+            "The session token is invalid or expired",
+        ));
+    }
+    let required = mfa_required_cached(auth, principal).await?;
+    match decide(principal.kind, session.claims.mfa, required) {
+        MfaDecision::Required => Err(ApiError::new(
+            403,
+            MFA_REQUIRED,
+            "This action requires a session that completed multi-factor authentication",
+        )),
+        MfaDecision::Allowed | MfaDecision::NotApplicable => Ok(()),
+    }
+}
+
 /// The route guard: `403 MFA_REQUIRED` when the user requires MFA and this session did not
 /// complete it.
 ///
@@ -177,28 +202,15 @@ pub async fn require_mfa(
         )
     })?;
     let session = auth.verify_session_claims(&token, now)?;
-    if !same_subject(principal.user_id.as_deref(), &session.claims.sub) {
-        // The authenticated principal and the token must be the same identity; otherwise fail
-        // closed rather than deciding MFA for a different user.
-        return Err(ApiError::new(
-            401,
-            "SESSION_INVALID",
-            "The session token is invalid or expired",
-        ));
-    }
-    let required = mfa_required_cached(auth, principal).await?;
-    match decide(principal.kind, session.claims.mfa, required) {
-        MfaDecision::Required => Err(ApiError::new(
-            403,
-            MFA_REQUIRED,
-            "This action requires a session that completed multi-factor authentication",
-        )),
-        MfaDecision::Allowed | MfaDecision::NotApplicable => Ok(()),
-    }
+    check_mfa_for_session(auth, principal, &session).await
 }
 
 /// Central check: only staff routes and merchant-sensitive routes are inspected, so ordinary
 /// payment reads with a pre-MFA token keep working exactly as before.
+///
+/// Reuses the [`pg_domain_auth::VerifiedSession`] attached by
+/// [`AuthService::authenticate_request`] when present, avoiding a redundant local-cache signature
+/// check (and keeping Sandbox `MirrorMode::Introspect` working for EdDSA sessions).
 ///
 /// # Errors
 /// As [`require_mfa`].
@@ -210,6 +222,12 @@ pub async fn require_route_mfa(
 ) -> Result<(), ApiError> {
     if !route_requires_mfa(principal, request.path()) {
         return Ok(());
+    }
+    if principal.kind == PrincipalKind::ApiToken {
+        return Ok(());
+    }
+    if let Some(session) = crate::auth::verified_session_from_request(request) {
+        return check_mfa_for_session(auth, principal, &session).await;
     }
     require_mfa(auth, request.headers(), principal, now).await
 }

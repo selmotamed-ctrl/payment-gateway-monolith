@@ -270,6 +270,10 @@ pub async fn touch_user_activity(
     Ok(())
 }
 
+const REVOKE_REFRESH_FAMILIES_FOR_USER_SQL: &str = "UPDATE refresh_token_families
+            SET revoked = TRUE, updated_at = $2
+          WHERE user_id = $1 AND revoked = FALSE";
+
 /// Revoke every refresh-token family of a user (logout everywhere, reuse detection, password
 /// reset/change, suspension).
 pub async fn revoke_refresh_families_for_user(
@@ -277,15 +281,11 @@ pub async fn revoke_refresh_families_for_user(
     user_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<u64, DbError> {
-    let result = sqlx::query(
-        "UPDATE refresh_token_families
-            SET revoked = TRUE, updated_at = $2
-          WHERE user_id = $1 AND revoked = FALSE",
-    )
-    .bind(user_id)
-    .bind(now.naive_utc())
-    .execute(pool)
-    .await?;
+    let result = sqlx::query(REVOKE_REFRESH_FAMILIES_FOR_USER_SQL)
+        .bind(user_id)
+        .bind(now)
+        .execute(pool)
+        .await?;
     Ok(result.rows_affected())
 }
 
@@ -303,7 +303,7 @@ pub async fn revoke_refresh_family(
     )
     .bind(family_id)
     .bind(user_id)
-    .bind(now.naive_utc())
+    .bind(now)
     .execute(pool)
     .await?;
     Ok(result.rows_affected())
@@ -319,13 +319,19 @@ pub async fn invalidate_user_sessions(
     user_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<(), DbError> {
+    let mut tx = pool.begin().await?;
     sqlx::query("UPDATE users SET sessions_invalid_before = $2, updated_at = $3 WHERE id = $1")
         .bind(user_id)
         .bind(now)
         .bind(now.naive_utc())
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
-    revoke_refresh_families_for_user(pool, user_id, now).await?;
+    sqlx::query(REVOKE_REFRESH_FAMILIES_FOR_USER_SQL)
+        .bind(user_id)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 

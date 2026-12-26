@@ -644,7 +644,8 @@ pub fn build_canonical_value(
         serde_json::json!({ "metric": "Unknown", "value": js_count(rail_sum("unknown")) }),
     ];
     let aggregates = {
-        let mut object = map_section(payload, "sections")
+        let mut object = payload
+            .get("sections")
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
@@ -906,6 +907,7 @@ mod tests {
         });
         let context =
             build_canonical_value(&report(), &payload, &Map::new(), None, None, None, None);
+        assert_eq!(context["aggregates"]["refunds"]["2026-10::LYD"]["count"], 2);
         let rows = context["aggregates"]["refundsRows"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
         let with_null_amount = rows

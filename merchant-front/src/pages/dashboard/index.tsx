@@ -28,6 +28,7 @@ import {SurfaceCard} from "@pg/ui";
 type Overview = {
     currency?: string;
     walletBalance?: string;
+    volume?: string;
     todayVolume?: string;
     successRate?: string;
     pendingCashouts?: string;
@@ -82,6 +83,19 @@ const DashboardPage = dc(() => {
 
     const currency = () => overview.value?.currency ?? "LYD";
 
+    const volumeLabel = computed(() => {
+        switch (period.value) {
+            case "today":
+                return t("Today's Volume");
+            case "last_7d":
+                return t("7-Day Volume");
+            case "last_90d":
+                return t("90-Day Volume");
+            default:
+                return t("Monthly Volume");
+        }
+    });
+
     const metricItems = computed<MetricItem[]>(() => [
         {
             key: "balance",
@@ -91,8 +105,8 @@ const DashboardPage = dc(() => {
         },
         {
             key: "volume",
-            label: t("Monthly Volume"),
-            moneyAmount: overview.value?.todayVolume ?? "0",
+            label: volumeLabel.value,
+            moneyAmount: overview.value?.volume ?? "0",
             currency: currency(),
         },
         {
@@ -220,7 +234,7 @@ const DashboardPage = dc(() => {
                         <MetricStrip items={metricItems.value} loading={loading.value} />
 
                         <ThemedView style={{ flexDirection: "row", flexWrap: "wrap", gap: "18px" }}>
-                            <SurfaceCard title={t("Monthly Volume")} style={{ flex: "1 1 440px" }}>
+                            <SurfaceCard title={volumeLabel.value} style={{ flex: "1 1 440px" }}>
                                 <EChart option={volumeChart()} height="300px" empty={!(overview.value?.volumeByDay ?? []).length} emptyText={t("No data for this period")} />
                             </SurfaceCard>
                             <SurfaceCard title={t("By Rail")} style={{ flex: "1 1 340px" }}>
@@ -240,7 +254,7 @@ const DashboardPage = dc(() => {
 
                         <ThemedView style={{ flexDirection: "row", justifyContent: "space-between" }}>
                             <ThemedText style={{ fontSize: "12px", color: "var(--pg-ink-muted)" }}>
-                                {t("Gross")}: <MoneyDisplay amount={overview.value?.todayVolume ?? "0"} currency={currency()} />
+                                {t("Gross")}: <MoneyDisplay amount={overview.value?.volume ?? "0"} currency={currency()} />
                             </ThemedText>
                             <ThemedText style={{ fontSize: "12px", color: "var(--pg-ink-muted)" }}>
                                 {formatPlainNumber(overview.value?.volumeByRail?.length ?? 0)} {t("By Rail")}

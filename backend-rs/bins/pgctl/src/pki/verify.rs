@@ -504,19 +504,43 @@ pub fn verify(paths: &PkiPaths, options: &VerifyOptions<'_>) -> Result<VerifyRep
         // Verify the CRL even when the list is empty: after a CA rotation an old CRL signed by the
         // previous intermediate would otherwise stay undetected until PostgreSQL refused it.
         if let Some(intermediate) = &intermediate {
-            if let Err(error) = revocation::verify_crl_signature(paths, intermediate, options.now) {
+            if let Err(error) = revocation::verify_crl_bundle_signatures(
+                paths,
+                intermediate,
+                root.as_ref(),
+                options.now,
+            ) {
                 problems.push("CRL_SIGNATURE", "crl.pem", format!("{error:#}"));
             }
         }
         for entry in &list.entries {
-            match revocation::crl_contains(paths, &entry.serial) {
-                Ok(true) => {}
-                Ok(false) => problems.push(
-                    "CRL_STALE",
-                    entry.name.as_deref().unwrap_or("crl.pem"),
-                    format!("serial {} is on the list but not in crl.pem", entry.serial),
-                ),
-                Err(error) => problems.push("CRL", "crl.pem", format!("{error:#}")),
+            let is_intermediate = intermediate
+                .as_ref()
+                .is_some_and(|ca| ca.serial.eq_ignore_ascii_case(&entry.serial))
+                || entry.name.as_deref() == Some("intermediate-ca");
+            if is_intermediate {
+                match revocation::root_crl_contains(paths, &entry.serial) {
+                    Ok(true) => {}
+                    Ok(false) => problems.push(
+                        "CRL_STALE",
+                        entry.name.as_deref().unwrap_or("intermediate-ca"),
+                        format!(
+                            "intermediate CA serial {} is on the revocation list but not in the root-issued CRL block of crl.pem",
+                            entry.serial
+                        ),
+                    ),
+                    Err(error) => problems.push("CRL", "crl.pem", format!("{error:#}")),
+                }
+            } else {
+                match revocation::crl_contains(paths, &entry.serial) {
+                    Ok(true) => {}
+                    Ok(false) => problems.push(
+                        "CRL_STALE",
+                        entry.name.as_deref().unwrap_or("crl.pem"),
+                        format!("serial {} is on the list but not in crl.pem", entry.serial),
+                    ),
+                    Err(error) => problems.push("CRL", "crl.pem", format!("{error:#}")),
+                }
             }
         }
     } else {

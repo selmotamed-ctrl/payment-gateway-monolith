@@ -22,7 +22,9 @@ use crate::pki::verify::{verify as verify_pki, VerifyOptions};
 use crate::secrets::{AgeStore, SecretMap};
 use crate::util;
 
-use super::bundle::{open_and_unpack_bundle, set_dir_mode_0700, BundleManifest};
+use super::bundle::{
+    open_and_unpack_bundle, set_dir_mode_0700, validate_safe_file_path, BundleManifest,
+};
 use super::critical_data_key_names;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -263,10 +265,17 @@ pub fn run_bundle_restore_drill(
 fn verify_manifest_files(root: &Path, manifest: &BundleManifest) -> Result<(), String> {
     let mut expected_paths = BTreeSet::new();
     for entry in &manifest.files {
-        expected_paths.insert(entry.path.clone());
-        let p = root.join(&entry.path);
-        if !p.is_file() {
-            return Err(format!("missing file in unpacked bundle: {}", entry.path));
+        validate_safe_file_path(&entry.path)?;
+        let normalized = entry.path.trim_start_matches("./");
+        expected_paths.insert(normalized.to_owned());
+        let p = root.join(normalized);
+        let meta = std::fs::symlink_metadata(&p)
+            .map_err(|_| format!("missing file in unpacked bundle: {}", entry.path))?;
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "refusing non-regular file in unpacked bundle: {}",
+                entry.path
+            ));
         }
         let actual_sha =
             util::sha256_file(&p).map_err(|e| format!("hash unpacked {}: {e}", entry.path))?;
@@ -281,6 +290,37 @@ fn verify_manifest_files(root: &Path, manifest: &BundleManifest) -> Result<(), S
         if entry.mode == "0600" {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    for walk_entry in walkdir::WalkDir::new(root) {
+        let walk_entry = walk_entry.map_err(|e| format!("scan unpacked bundle directory: {e}"))?;
+        let file_type = walk_entry.file_type();
+        if file_type.is_symlink() {
+            return Err(format!(
+                "refusing symlink in unpacked bundle: {}",
+                walk_entry.path().display()
+            ));
+        }
+        if file_type.is_dir() {
+            continue;
+        }
+        if !file_type.is_file() {
+            return Err(format!(
+                "refusing special file in unpacked bundle: {}",
+                walk_entry.path().display()
+            ));
+        }
+        let rel = walk_entry
+            .path()
+            .strip_prefix(root)
+            .map_err(|e| format!("compute relative unpacked path: {e}"))?;
+        let rel_str = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        if rel_str != "bundle-manifest.json" && !expected_paths.contains(&rel_str) {
+            return Err(format!("unlisted file in unpacked bundle: {rel_str}"));
         }
     }
     Ok(())

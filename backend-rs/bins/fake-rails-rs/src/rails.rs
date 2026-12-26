@@ -1830,9 +1830,9 @@ async fn record_rail_event_async(context: &RailContext<'_>, response: &RailRespo
     // S-SEC-10: never persist bearer tokens, cookies or API keys from the inbound request.
     let headers = crate::redact::redact_headers(&context.request.headers);
     let headers_json = serde_json::to_string(&headers).unwrap_or_else(|_| "{}".to_owned());
-    let request_body_raw: String = context.request.raw_body.chars().take(200_000).collect();
+    let request_body_raw = crate::redact::redact_and_truncate(&context.request.raw_body, 200_000);
     let response_status = Some(i64::from(response.status));
-    let response_body_raw: String = response.body_text().chars().take(200_000).collect();
+    let response_body_raw = crate::redact::redact_and_truncate(&response.body_text(), 200_000);
     let injected_fault = context
         .fault
         .as_ref()
@@ -1892,7 +1892,7 @@ fn precompute_request_audit(request: &RailRequest, skip: bool) -> PrecomputedReq
     // S-SEC-10: never persist bearer tokens, cookies or API keys from the inbound request.
     let headers = crate::redact::redact_headers(&request.headers);
     let headers_json = serde_json::to_string(&headers).unwrap_or_else(|_| "{}".to_owned());
-    let request_body_raw: String = request.raw_body.chars().take(200_000).collect();
+    let request_body_raw = crate::redact::redact_and_truncate(&request.raw_body, 200_000);
     PrecomputedRequestAudit {
         headers_json,
         request_body_raw,
@@ -1909,7 +1909,7 @@ fn insert_step_event_for_context(
     if skip_step_events() {
         return None;
     }
-    let response_body_raw: String = response.body_text().chars().take(200_000).collect();
+    let response_body_raw = crate::redact::redact_and_truncate(&response.body_text(), 200_000);
     insert_step_event_new_conn(
         connection,
         &NewStepEvent {
@@ -2304,8 +2304,9 @@ async fn commit_rail_outcome(
     } else {
         let headers = crate::redact::redact_headers(&context.request.headers);
         let headers_json = serde_json::to_string(&headers).unwrap_or_else(|_| "{}".to_owned());
-        let request_body_raw: String = context.request.raw_body.chars().take(200_000).collect();
-        let response_body_raw: String = response.body_text().chars().take(200_000).collect();
+        let request_body_raw =
+            crate::redact::redact_and_truncate(&context.request.raw_body, 200_000);
+        let response_body_raw = crate::redact::redact_and_truncate(&response.body_text(), 200_000);
         (headers_json, request_body_raw, response_body_raw)
     };
     let tx_id = context.transaction.id.clone();
@@ -3142,8 +3143,8 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                     let headers_json = audit.headers_json;
                     let request_body_raw = audit.request_body_raw;
                     let response_status = Some(i64::from(decision.status));
-                    let response_body_raw: String =
-                        decision.body_text().chars().take(200_000).collect();
+                    let response_body_raw =
+                        crate::redact::redact_and_truncate(&decision.body_text(), 200_000);
                     let injected_fault = context
                         .fault
                         .as_ref()
@@ -3296,7 +3297,7 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                         let response_body_raw: String = if skip_events {
                             String::new()
                         } else {
-                            response.body_text().chars().take(200_000).collect()
+                            crate::redact::redact_and_truncate(&response.body_text(), 200_000)
                         };
                         let tx_id = context.transaction.id.clone();
                         let expected_status = expected_status.clone();

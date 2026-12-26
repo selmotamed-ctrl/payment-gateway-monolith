@@ -74,9 +74,9 @@ const ApplicationsPage = dc(() => {
         mode.value = nextMode;
         formError.value = "";
         descriptive.value = {
-            name: row.name,
-            businessUseDescription: row.businessUseDescription,
-            expectedMonthlyVolume: row.expectedMonthlyVolume,
+            name: row.name ?? "",
+            businessUseDescription: row.businessUseDescription ?? "",
+            expectedMonthlyVolume: row.expectedMonthlyVolume ?? "",
         };
         sensitive.value = {
             assignedWalletId: row.assignedWalletId ?? "",
@@ -95,22 +95,44 @@ const ApplicationsPage = dc(() => {
         formError.value = "";
         try {
             if (mode.value === "DESCRIPTIVE") {
-                await api.patch(urlsMap.applicationPatch(selected.value.id), descriptive.value);
+                const payload: Record<string, unknown> = {
+                    businessUseDescription: descriptive.value.businessUseDescription.trim(),
+                };
+                const trimmedName = descriptive.value.name.trim();
+                if (trimmedName) {
+                    payload.name = trimmedName;
+                }
+                const trimmedVolume = descriptive.value.expectedMonthlyVolume.trim();
+                if (trimmedVolume) {
+                    payload.expectedMonthlyVolume = trimmedVolume;
+                }
+                await api.patch(urlsMap.applicationPatch(selected.value.id), payload);
             } else {
-                await api.patch(urlsMap.applicationPatch(selected.value.id), {
-                    sensitive: {
-                        assignedWalletId: sensitive.value.assignedWalletId,
-                        railWhitelist: sensitive.value.railWhitelist
-                            .split(",")
-                            .map((entry) => entry.trim())
-                            .filter((entry) => !!entry),
-                        redirectDomainAllowlist: sensitive.value.redirectDomainAllowlist
-                            .split(",")
-                            .map((entry) => entry.trim())
-                            .filter((entry) => !!entry),
-                    },
-                    reason: sensitive.value.reason,
-                });
+                const sensitivePayload: Record<string, unknown> = {};
+                const walletId = sensitive.value.assignedWalletId.trim();
+                if (walletId) {
+                    sensitivePayload.assignedWalletId = walletId;
+                }
+                const railWhitelist = sensitive.value.railWhitelist
+                    .split(",")
+                    .map((entry) => entry.trim())
+                    .filter(Boolean);
+                if (railWhitelist.length > 0) {
+                    sensitivePayload.railWhitelist = railWhitelist;
+                }
+                const redirectDomainAllowlist = sensitive.value.redirectDomainAllowlist
+                    .split(",")
+                    .map((entry) => entry.trim())
+                    .filter(Boolean);
+                if (redirectDomainAllowlist.length > 0) {
+                    sensitivePayload.redirectDomainAllowlist = redirectDomainAllowlist;
+                }
+                const body: Record<string, unknown> = { sensitive: sensitivePayload };
+                const reason = sensitive.value.reason.trim();
+                if (reason) {
+                    body.reason = reason;
+                }
+                await api.patch(urlsMap.applicationPatch(selected.value.id), body);
             }
             dialogOpen.value = false;
             showSnackBar({ type: "success", message: t("Saved") });

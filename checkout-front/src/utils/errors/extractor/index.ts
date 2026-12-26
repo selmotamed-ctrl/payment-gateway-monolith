@@ -48,7 +48,17 @@ export const extractApiError = (_error: any): ApiError | null => {
         };
     }
 
+    const responseStatus = typeof _error?.response?.status === "number" ? _error.response.status : undefined;
+
     if (!_error?.response?.data || typeof _error?.response?.data != "object") {
+        if (responseStatus !== undefined) {
+            return {
+                code: "UNKNOWN",
+                error: "",
+                errors: [],
+                status: responseStatus,
+            };
+        }
         return null;
     }
 
@@ -60,16 +70,20 @@ export const extractApiError = (_error: any): ApiError | null => {
         }),
     ) as any;
 
-    const responseStatus = typeof _error?.response?.status === "number" ? _error.response.status : undefined;
     const errorStatus: number | undefined = typeof normalized?.status === "number" ? normalized.status : responseStatus;
-    const errorMessage: string | undefined = normalized?.error ?? normalized?.message;
-    const errorCode: string | undefined = normalized?.code;
+    const errorMessage: string =
+        typeof normalized?.error === "string"
+            ? normalized.error
+            : typeof normalized?.message === "string"
+                ? normalized.message
+                : "";
+    const errorCode: string = typeof normalized?.code === "string" && normalized.code ? normalized.code : "UNKNOWN";
 
-    if (errorCode && errorStatus && errorMessage) {
+    if (typeof errorStatus === "number") {
         return {
             code: errorCode,
             error: errorMessage,
-            errors: normalized.errors ?? [],
+            errors: Array.isArray(normalized.errors) ? normalized.errors : [],
             status: errorStatus,
         };
     }

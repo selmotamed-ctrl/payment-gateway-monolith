@@ -1447,11 +1447,50 @@ impl RailEngine {
                 "Refund amount must be greater than zero",
             ));
         }
-        if amount > current.total_charged_amount {
+        if !current.status.holds_money()
+            || current.status == PaymentStatus::Refunded
+            || current.is_aml_held()
+        {
+            return Err(EngineError::new(
+                409,
+                codes::ATTEMPT_TERMINAL,
+                format!(
+                    "A refund needs a settled payment; the attempt is {}{}",
+                    current.status.as_str(),
+                    if current.is_aml_held() {
+                        " (AML hold)"
+                    } else {
+                        ""
+                    }
+                ),
+            ));
+        }
+        let refundable_cap = current
+            .settled_amount
+            .unwrap_or(current.total_charged_amount);
+        if amount > refundable_cap {
             return Err(EngineError::new(
                 400,
                 codes::REFUND_AMOUNT_EXCEEDED,
                 "Refund amount exceeds the settled amount",
+            ));
+        }
+        let prior_refunded = self
+            .store
+            .refunded_amount(&current.id, Some(adjustment_id))
+            .await?;
+        let cumulative_refunded = prior_refunded.checked_add(amount).ok_or_else(|| {
+            EngineError::new(
+                400,
+                codes::REFUND_AMOUNT_EXCEEDED,
+                "Refund amount exceeds the remaining refundable amount",
+            )
+        })?;
+        if cumulative_refunded > refundable_cap {
+            return Err(EngineError::new(
+                400,
+                codes::REFUND_AMOUNT_EXCEEDED,
+                "Refund amount exceeds the remaining refundable amount",
             ));
         }
         let phase = if current.settled_amount.is_none() {
@@ -1489,7 +1528,7 @@ impl RailEngine {
             }
             return Ok(self.to_result(&current, &execution));
         }
-        let fully_refunded = amount == current.total_charged_amount;
+        let fully_refunded = cumulative_refunded == refundable_cap;
         let next = if fully_refunded {
             PaymentStatus::Refunded
         } else {
@@ -1536,13 +1575,42 @@ impl RailEngine {
     /// the local attempt atomically (`E-F07`).
     pub async fn cancel_at_gateway(&self, attempt_id: &str) -> Result<CancelResult, EngineError> {
         let mut current = self.get_attempt(attempt_id).await?;
+        let cancellable = current.terminal_at.is_none()
+            && !current.point_of_no_return
+            && !current.is_aml_held()
+            && !matches!(
+                current.status,
+                PaymentStatus::Succeeded
+                    | PaymentStatus::Authorizing
+                    | PaymentStatus::Refunded
+                    | PaymentStatus::PartiallyRefunded
+                    | PaymentStatus::Failed
+                    | PaymentStatus::Expired
+                    | PaymentStatus::Cancelled
+                    | PaymentStatus::Blocked
+                    | PaymentStatus::Disputed
+            );
+        if !cancellable {
+            if current.status == PaymentStatus::Cancelled {
+                return Ok(CancelResult {
+                    attempt_id: attempt_id.to_owned(),
+                    status: current.status,
+                    released: false,
+                });
+            }
+            return Err(EngineError::new(
+                409,
+                codes::ATTEMPT_NOT_CANCELLABLE,
+                "The attempt can no longer be cancelled",
+            ));
+        }
         let cancel_steps = self.flow.get_steps_arc(FlowPhase::Cancel, &current).await?;
         if !cancel_steps.is_empty() {
             let execution = self
                 .run_phase(FlowPhase::Cancel, &mut current, &Map::new())
                 .await?;
-            self.persist_phase_outputs(&mut current, &execution).await?;
             if execution.status == PaymentStatus::Failed {
+                self.persist_phase_outputs(&mut current, &execution).await?;
                 return Err(EngineError::with_code(
                     502,
                     execution
@@ -1551,6 +1619,31 @@ impl RailEngine {
                     "Gateway cancel phase rejected the cancellation",
                 ));
             }
+            if execution.status == PaymentStatus::Unknown {
+                if current.status == PaymentStatus::Unknown
+                    || is_allowed(current.status, PaymentStatus::Unknown)
+                {
+                    self.transition(
+                        &mut current,
+                        PaymentStatus::Unknown,
+                        with_phase_outputs(execution_error_patch(&execution), &execution),
+                    )
+                    .await?;
+                } else {
+                    self.persist_phase_outputs(&mut current, &execution).await?;
+                }
+                if let Some(scheduler) = &self.reconciliation {
+                    scheduler.schedule(&current.id, None);
+                }
+                return Err(EngineError::with_code(
+                    502,
+                    execution
+                        .canonical_error
+                        .unwrap_or_else(|| "GATEWAY_CANCEL_UNKNOWN".to_owned()),
+                    "Gateway cancel outcome is unknown; cancellation deferred for reconciliation",
+                ));
+            }
+            self.persist_phase_outputs(&mut current, &execution).await?;
         }
         self.cancel(attempt_id).await
     }
@@ -1558,15 +1651,88 @@ impl RailEngine {
     /// Execute the `CAPTURE` phase for two-phase authorize-then-capture flows (`E-F07`).
     pub async fn capture(&self, attempt_id: &str) -> Result<RailResult, EngineError> {
         let mut current = self.get_attempt(attempt_id).await?;
-        let execution = self
+        match finalize_guard(current.status) {
+            FinalizeGuard::Idempotent => {
+                return Ok(RailResult::persisted(current));
+            }
+            FinalizeGuard::Refuse => {
+                return Err(EngineError::terminal_cannot_finalize(
+                    current.status.as_str(),
+                ));
+            }
+            FinalizeGuard::Allow => {}
+        }
+        if current.status == PaymentStatus::Failed
+            && current.substatus.as_deref() == Some(AML_VOID_SUBSTATUS)
+        {
+            return Err(EngineError::terminal_aml_void());
+        }
+        if current.is_aml_held() {
+            return Err(EngineError::new(
+                409,
+                codes::ATTEMPT_TERMINAL,
+                "The attempt is under AML hold and cannot be captured",
+            ));
+        }
+        if !matches!(
+            current.status,
+            PaymentStatus::Authorizing | PaymentStatus::Unknown | PaymentStatus::Verifying
+        ) {
+            return Err(EngineError::new(
+                409,
+                codes::ATTEMPT_TERMINAL,
+                format!(
+                    "The attempt is {} and is not awaiting capture",
+                    current.status.as_str()
+                ),
+            ));
+        }
+        let mut execution = self
             .run_phase(FlowPhase::Capture, &mut current, &Map::new())
             .await?;
-        self.persist_phase_outputs(&mut current, &execution).await?;
         if execution.status == PaymentStatus::Succeeded {
+            let response = execution
+                .response
+                .as_ref()
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let trusted = verify_trusted_success_facts(&response, &current);
+            if !trusted.trusted {
+                self.seal_execution_context(&mut current, &mut execution, false)?;
+                self.transition(
+                    &mut current,
+                    PaymentStatus::Unknown,
+                    with_phase_outputs(
+                        AttemptPatch {
+                            canonical_error: Some(codes::TRUSTED_SUCCESS_FACTS_FAILED.to_owned()),
+                            ..AttemptPatch::default()
+                        },
+                        &execution,
+                    ),
+                )
+                .await?;
+                return Ok(RailResult {
+                    status: PaymentStatus::Unknown,
+                    substatus: None,
+                    canonical_error: Some(codes::TRUSTED_SUCCESS_FACTS_FAILED.to_owned()),
+                    client_action: None,
+                    settlement: None,
+                    outputs: execution.outputs.public.clone(),
+                    attempt: current,
+                    deferred_phase_patch: None,
+                });
+            }
+            let sealed_trusted = self.seal_execution_context(&mut current, &mut execution, true)?;
+            self.persist_phase_outputs(&mut current, &execution).await?;
+            if sealed_trusted && execution.step_count > 0 {
+                self.mark_trusted_sealed(&current.id);
+            }
             let slot = self.finalize_success(&current).await?;
             let refreshed = self.get_attempt(&current.id).await?;
             return Ok(self.success_result(refreshed, execution.outputs.public, slot));
         }
+        self.persist_phase_outputs(&mut current, &execution).await?;
         Ok(self.to_result(&current, &execution))
     }
 
@@ -2441,13 +2607,57 @@ fn idempotent_commit(attempt: &Attempt) -> SlotCommit {
     crate::finalize::idempotent_commit(attempt)
 }
 
+fn write_canonical_json(value: &Value, out: &mut String) {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            out.push('{');
+            for (index, key) in keys.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                if let Ok(encoded) = serde_json::to_string(*key) {
+                    out.push_str(&encoded);
+                }
+                out.push(':');
+                if let Some(child) = map.get(*key) {
+                    write_canonical_json(child, out);
+                }
+            }
+            out.push('}');
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                write_canonical_json(item, out);
+            }
+            out.push(']');
+        }
+        other => {
+            if let Ok(encoded) = serde_json::to_string(other) {
+                out.push_str(&encoded);
+            }
+        }
+    }
+}
+
 fn callback_dedupe_key(channel: &str, raw_request: &Value, attempt_id: &str) -> String {
     if let Some(map) = raw_request.as_object() {
         if let Some(explicit) = map.get("dedupeKey").or_else(|| map.get("dedupe_key")) {
-            return format!("{channel}:{}", stringify_value(explicit));
+            let value = stringify_value(explicit);
+            if !value.trim().is_empty() {
+                return format!("{channel}:{value}");
+            }
         }
     }
-    format!("{channel}:{attempt_id}")
+    let mut canonical = String::new();
+    write_canonical_json(raw_request, &mut canonical);
+    let digest = pg_crypto::sha256_hex(canonical.as_bytes());
+    format!("{channel}:{attempt_id}:{digest}")
 }
 
 /// `clientActionFrom`.
@@ -2579,9 +2789,14 @@ mod tests {
             callback_dedupe_key("webhook", &json!({"dedupeKey": "x"}), "a1"),
             "webhook:x"
         );
+        let processing = callback_dedupe_key("webhook", &json!({"status": "PROCESSING"}), "a1");
+        let succeeded = callback_dedupe_key("webhook", &json!({"status": "SUCCEEDED"}), "a1");
+        assert!(processing.starts_with("webhook:a1:"));
+        assert!(succeeded.starts_with("webhook:a1:"));
+        assert_ne!(processing, succeeded);
         assert_eq!(
-            callback_dedupe_key("webhook", &json!({}), "a1"),
-            "webhook:a1"
+            callback_dedupe_key("webhook", &json!({"a": 1, "b": 2}), "a1"),
+            callback_dedupe_key("webhook", &json!({"b": 2, "a": 1}), "a1")
         );
     }
 
@@ -2622,6 +2837,7 @@ mod tests {
 
     struct TestStore {
         attempt: Mutex<Attempt>,
+        refunded: Mutex<Decimal>,
     }
 
     impl TestStore {
@@ -2630,6 +2846,7 @@ mod tests {
             attempt.status = status;
             Arc::new(Self {
                 attempt: Mutex::new(attempt),
+                refunded: Mutex::new(Decimal::ZERO),
             })
         }
     }
@@ -2638,6 +2855,14 @@ mod tests {
     impl FlowStore for TestStore {
         async fn load_attempt(&self, _attempt_id: &str) -> Result<Option<Attempt>, StoreError> {
             Ok(Some(self.attempt.lock().expect("store lock").clone()))
+        }
+
+        async fn refunded_amount(
+            &self,
+            _attempt_id: &str,
+            _exclude_adjustment_id: Option<&str>,
+        ) -> Result<Decimal, StoreError> {
+            Ok(*self.refunded.lock().expect("store lock"))
         }
 
         async fn update_attempt(
@@ -2747,6 +2972,7 @@ mod tests {
     #[derive(Default)]
     struct TestEgress {
         requests: Mutex<Vec<EgressRequest>>,
+        response_override: Mutex<Option<Value>>,
     }
 
     #[async_trait::async_trait]
@@ -2756,11 +2982,25 @@ mod tests {
                 .lock()
                 .expect("egress lock")
                 .push(request.clone());
+            let data = self
+                .response_override
+                .lock()
+                .expect("egress lock")
+                .clone()
+                .unwrap_or_else(|| {
+                    json!({
+                        "status": "PAID",
+                        "reference": "ORD-1",
+                        "amount": "100.0000",
+                        "currency": "LYD",
+                        "environment": "LIVE"
+                    })
+                });
             Ok(EgressResponse {
                 status: 200,
                 headers: std::collections::BTreeMap::new(),
-                raw_text: "{\"status\":\"PAID\"}".to_owned(),
-                data: json!({"status": "PAID"}),
+                raw_text: data.to_string(),
+                data,
                 url: request.url,
             })
         }
@@ -2807,6 +3047,174 @@ mod tests {
             reporting: None,
             pan_field_names: Vec::new(),
         })
+    }
+
+    #[tokio::test]
+    async fn capture_rejects_mismatched_facts_and_non_capturable_states() {
+        let store = TestStore::new(PaymentStatus::Authorizing);
+        let slots = Arc::new(TestSlots::default());
+        let egress = Arc::new(TestEgress::default());
+        *egress.response_override.lock().expect("egress lock") = Some(json!({
+            "status": "PAID",
+            "reference": "ORD-1",
+            "amount": "99.0000",
+            "currency": "LYD",
+            "environment": "LIVE"
+        }));
+        let engine = test_engine(
+            store.clone(),
+            slots.clone(),
+            TestFlow {
+                capture: true,
+                cancel: false,
+                settlement: false,
+            },
+            egress.clone(),
+        );
+
+        let result = engine.capture("a1").await.expect("capture");
+        assert_eq!(result.status, PaymentStatus::Unknown);
+        assert_eq!(
+            result.canonical_error.as_deref(),
+            Some(codes::TRUSTED_SUCCESS_FACTS_FAILED)
+        );
+        assert_eq!(*slots.commits.lock().expect("slots lock"), 0);
+
+        let blocked = TestStore::new(PaymentStatus::Blocked);
+        let blocked_egress = Arc::new(TestEgress::default());
+        let blocked_engine = test_engine(
+            blocked,
+            Arc::new(TestSlots::default()),
+            TestFlow {
+                capture: true,
+                cancel: false,
+                settlement: false,
+            },
+            blocked_egress.clone(),
+        );
+        let err = blocked_engine.capture("a1").await.expect_err("blocked");
+        assert_eq!(err.code, codes::ATTEMPT_TERMINAL);
+        assert!(blocked_egress
+            .requests
+            .lock()
+            .expect("egress lock")
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancel_at_gateway_refuses_non_cancellable_before_calling_gateway() {
+        let store = TestStore::new(PaymentStatus::Succeeded);
+        let egress = Arc::new(TestEgress::default());
+        let engine = test_engine(
+            store,
+            Arc::new(TestSlots::default()),
+            TestFlow {
+                capture: false,
+                cancel: true,
+                settlement: false,
+            },
+            egress.clone(),
+        );
+
+        let err = engine
+            .cancel_at_gateway("a1")
+            .await
+            .expect_err("not cancellable");
+        assert_eq!(err.code, codes::ATTEMPT_NOT_CANCELLABLE);
+        assert!(egress.requests.lock().expect("egress lock").is_empty());
+    }
+
+    #[tokio::test]
+    async fn refund_enforces_status_and_cumulative_cap_before_gateway() {
+        struct RefundFlow;
+        #[async_trait::async_trait]
+        impl FlowProvider for RefundFlow {
+            async fn get_steps(
+                &self,
+                phase: FlowPhase,
+                _attempt: &Attempt,
+            ) -> Result<Vec<FlowStep>, EngineError> {
+                let step = match phase {
+                    FlowPhase::Refund | FlowPhase::Void => Some(
+                        FlowStep::json("refund", HttpMethod::Post, "https://api.example/refund")
+                            .side_effect(SideEffect::MovesMoney),
+                    ),
+                    _ => None,
+                };
+                Ok(step.into_iter().collect())
+            }
+        }
+
+        let failed_store = TestStore::new(PaymentStatus::Failed);
+        let failed_egress = Arc::new(TestEgress::default());
+        let make_engine = |store: Arc<TestStore>, egress: Arc<TestEgress>| {
+            let executor = StepExecutor::new(
+                egress,
+                Arc::new(crate::clock::SystemClock),
+                Arc::new(crate::clock::OsRng),
+            )
+            .with_options(crate::step::StepExecutorOptions {
+                allowed_hosts: None,
+                allow_any_host: true,
+                ..crate::step::StepExecutorOptions::default()
+            });
+            RailEngine::new(RailEngineOptions {
+                store,
+                slots: Arc::new(TestSlots::default()),
+                flow: Arc::new(RefundFlow),
+                executor: Arc::new(executor),
+                clock: Arc::new(crate::clock::SystemClock),
+                vault: None,
+                ledger: None,
+                credentials: Some(Arc::new(TestCredentials)),
+                transition_sink: None,
+                callback_verifier: None,
+                callback_inbox: None,
+                reconciliation: None,
+                cases: None,
+                reporting: None,
+                pan_field_names: Vec::new(),
+            })
+        };
+
+        let failed_engine = make_engine(failed_store, failed_egress.clone());
+        let err = failed_engine
+            .refund("a1", Decimal::from(10), "adj-1")
+            .await
+            .expect_err("failed attempt");
+        assert_eq!(err.code, codes::ATTEMPT_TERMINAL);
+        assert!(failed_egress
+            .requests
+            .lock()
+            .expect("egress lock")
+            .is_empty());
+
+        let settled_store = TestStore::new(PaymentStatus::PartiallyRefunded);
+        settled_store
+            .attempt
+            .lock()
+            .expect("store lock")
+            .settled_amount = Some(Decimal::from(100));
+        *settled_store.refunded.lock().expect("store lock") = Decimal::from(40);
+        let settled_egress = Arc::new(TestEgress::default());
+        let settled_engine = make_engine(settled_store, settled_egress.clone());
+
+        let over = settled_engine
+            .refund("a1", Decimal::from(61), "adj-2")
+            .await
+            .expect_err("cumulative over-refund");
+        assert_eq!(over.code, codes::REFUND_AMOUNT_EXCEEDED);
+        assert!(settled_egress
+            .requests
+            .lock()
+            .expect("egress lock")
+            .is_empty());
+
+        let final_refund = settled_engine
+            .refund("a1", Decimal::from(60), "adj-3")
+            .await
+            .expect("completing refund");
+        assert_eq!(final_refund.status, PaymentStatus::Refunded);
     }
 
     #[tokio::test]

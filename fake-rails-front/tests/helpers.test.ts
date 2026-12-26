@@ -13,6 +13,7 @@ import {
   isCapturedStatus,
   isOpenStatus,
   parseAnomalyAmount,
+  parseAnomalyAmountDecimal,
   parseAnomalyPercent,
   prettyJson,
   safeJsonParse,
@@ -210,6 +211,12 @@ describe("formatting and status helpers", () => {
     expect(parseAnomalyAmount("")).toBe(0.15);
     expect(parseAnomalyAmount("nonsense")).toBe(0.15);
     expect(parseAnomalyAmount("-4")).toBe(0);
+    expect(parseAnomalyAmountDecimal("0")).toBe("0");
+    expect(parseAnomalyAmountDecimal("123456789012345678.1234")).toBe("123456789012345678.1234");
+    expect(parseAnomalyAmountDecimal("")).toBe("0.15");
+    expect(parseAnomalyAmountDecimal("nonsense")).toBe("0.15");
+    expect(parseAnomalyAmountDecimal("Infinity")).toBe("0.15");
+    expect(parseAnomalyAmountDecimal("-4")).toBe("0");
     expect(parseAnomalyPercent(150)).toBe(100);
     expect(parseAnomalyPercent(-5)).toBe(0);
     expect(parseAnomalyPercent(undefined)).toBe(0);

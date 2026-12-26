@@ -315,7 +315,7 @@ pub fn apply_firewall(
     executed.push("snapshot".to_owned());
 
     let revert = format!(
-        "set -euo pipefail\nnft delete table inet {FIREWALL_TABLE} 2>/dev/null || true\nif [ -s {previous} ]; then nft -f {previous}; fi\n",
+        "#!/usr/bin/env bash\nset -euo pipefail\nnft delete table inet {FIREWALL_TABLE} 2>/dev/null || true\nif [ -s {previous} ]; then nft -f {previous}; fi\n",
         previous = shell_quote(&previous_path)
     );
     actuator.write_file(&revert_path, 0o700, revert.as_bytes())?;
@@ -550,6 +550,10 @@ mod tests {
             host.files
                 .get("/etc/pgctl/firewall-revert.sh")
                 .expect("revert script"),
+        );
+        assert!(
+            revert.starts_with("#!/usr/bin/env bash\n"),
+            "revert script must start with a bash shebang for systemd-run: {revert}"
         );
         assert!(
             revert.contains("nft delete table inet pgctl"),

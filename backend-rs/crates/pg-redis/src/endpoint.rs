@@ -46,7 +46,8 @@ impl RedisTlsConfig {
             client_key_path: to_path(client_key_path),
         };
         if cfg.ca_cert_path.is_some()
-            || (cfg.client_cert_path.is_some() && cfg.client_key_path.is_some())
+            || cfg.client_cert_path.is_some()
+            || cfg.client_key_path.is_some()
         {
             Some(cfg)
         } else {
@@ -233,5 +234,22 @@ mod tests {
 
         let plain = build_redis_client("redis://127.0.0.1:6379", Some(&missing));
         assert!(plain.is_ok());
+    }
+
+    #[test]
+    fn from_env_paths_preserves_incomplete_mtls_pairs_to_fail_closed() {
+        assert_eq!(RedisTlsConfig::from_env_paths(None, None, None), None);
+        let cert_only = RedisTlsConfig::from_env_paths(None, Some("/tmp/only-cert.pem"), None)
+            .expect("cert-only config must be returned");
+        assert!(matches!(
+            build_redis_client("rediss://127.0.0.1:6379", Some(&cert_only)),
+            Err(RedisClientError::IncompleteClientCert)
+        ));
+        let key_only = RedisTlsConfig::from_env_paths(None, None, Some("/tmp/only-key.pem"))
+            .expect("key-only config must be returned");
+        assert!(matches!(
+            build_redis_client("rediss://127.0.0.1:6379", Some(&key_only)),
+            Err(RedisClientError::IncompleteClientCert)
+        ));
     }
 }

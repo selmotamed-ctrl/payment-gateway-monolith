@@ -4,9 +4,9 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use pg_deploy_config::parse_env_source;
 use secrecy::SecretString;
@@ -505,45 +505,23 @@ pub fn open_and_unpack_bundle(
     util::write_atomic(&tar_path, &tar_zst, 0o600)
         .map_err(|e| format!("stage decrypted archive: {e}"))?;
 
-    // Inspect archive entries first (`tar --zstd -tvf`) to reject any unsafe entry before unpacking.
-    let list_out = Command::new("tar")
-        .arg("--zstd")
-        .arg("-tvf")
-        .arg(&tar_path)
-        .output()
-        .map_err(|e| format!("inspect tar entries: {e}"))?;
-    if !list_out.status.success() {
-        return Err(format!(
-            "tar --zstd -tvf failed: {}",
-            String::from_utf8_lossy(&list_out.stderr)
-        ));
-    }
-    let listing = String::from_utf8_lossy(&list_out.stdout);
-    for line in listing.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let first = trimmed.chars().next().unwrap_or('-');
-        if matches!(first, 'l' | 'h' | 'b' | 'c' | 'p') {
-            return Err(format!("refusing unsafe archive entry type: {trimmed}"));
-        }
-        if let Some(entry_path) = trimmed.split_whitespace().last() {
-            validate_safe_rel_path(entry_path)?;
-        }
-    }
+    // Decompress into a 0600 temp file (bounded to MAX_BUNDLE_BYTES) and validate every raw
+    // 512-byte tar header before unpacking — never parse whitespace-delimited `tar -tvf` output.
+    let raw_tar_path = tmp.path().join("bundle.tar");
+    decompress_zstd_bounded(&tar_path, &raw_tar_path, MAX_BUNDLE_BYTES)?;
+    validate_tar_file(&raw_tar_path, MAX_BUNDLE_BYTES)?;
 
     let extract_out = Command::new("tar")
-        .arg("--zstd")
+        .arg("--no-same-owner")
         .arg("-xf")
-        .arg(&tar_path)
+        .arg(&raw_tar_path)
         .arg("-C")
         .arg(dest_dir)
         .output()
-        .map_err(|e| format!("unpack tar --zstd: {e}"))?;
+        .map_err(|e| format!("unpack validated tar: {e}"))?;
     if !extract_out.status.success() {
         return Err(format!(
-            "tar --zstd -xf failed: {}",
+            "tar -xf failed: {}",
             String::from_utf8_lossy(&extract_out.stderr)
         ));
     }
@@ -559,10 +537,298 @@ pub fn open_and_unpack_bundle(
             manifest.format_version
         ));
     }
+    for entry in &manifest.files {
+        validate_safe_file_path(&entry.path)?;
+    }
     Ok(manifest)
 }
 
-fn validate_safe_rel_path(raw: &str) -> Result<(), String> {
+fn decompress_zstd_bounded(src: &Path, dst: &Path, max_bytes: usize) -> Result<(), String> {
+    let mut child = Command::new("zstd")
+        .arg("-d")
+        .arg("-q")
+        .arg("-c")
+        .arg(src)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("spawn zstd -d: {e}"))?;
+    let mut out_opts = std::fs::OpenOptions::new();
+    out_opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        out_opts.mode(0o600);
+    }
+    let mut out_file = out_opts
+        .open(dst)
+        .map_err(|e| format!("create temp raw tar: {e}"))?;
+    let limit = (max_bytes as u64).saturating_add(1);
+    let copied = if let Some(mut stdout) = child.stdout.take() {
+        std::io::copy(&mut stdout.by_ref().take(limit), &mut out_file)
+            .map_err(|e| format!("decompress bundle tar stream: {e}"))?
+    } else {
+        0
+    };
+    if copied > max_bytes as u64 {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("decompressed bundle tar exceeds maximum allowed size".to_owned());
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("wait for zstd -d: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "zstd -d failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    out_file
+        .sync_all()
+        .map_err(|e| format!("sync temp raw tar: {e}"))?;
+    Ok(())
+}
+
+/// Validate every tar header directly from the archive bytes using a strict allowlist
+/// (regular files and directories only), supporting POSIX ustar `prefix`, PAX extended `path`,
+/// and GNU LongName (`L`) headers so whitespace or control chars can never bypass path checks.
+fn validate_tar_file(path: &Path, max_total_bytes: usize) -> Result<(), String> {
+    const BLOCK: usize = 512;
+    const MAX_META_BYTES: u64 = 1024 * 1024;
+    let mut file = std::fs::File::open(path).map_err(|e| format!("open raw tar: {e}"))?;
+    let mut header = [0u8; BLOCK];
+    let mut pax_path: Option<String> = None;
+    let mut gnu_long_name: Option<String> = None;
+    let mut total_bytes = 0u64;
+
+    loop {
+        if !read_exact_or_eof(&mut file, &mut header)? {
+            break;
+        }
+        if header.iter().all(|&b| b == 0) {
+            break;
+        }
+        verify_tar_checksum(&header)?;
+        let size = parse_tar_size(&header[124..136])?;
+        let padded = size
+            .checked_add((BLOCK as u64 - (size % BLOCK as u64)) % BLOCK as u64)
+            .ok_or_else(|| "tar entry size overflow".to_owned())?;
+        total_bytes = total_bytes
+            .checked_add(BLOCK as u64)
+            .and_then(|v| v.checked_add(padded))
+            .ok_or_else(|| "tar archive size overflow".to_owned())?;
+        if total_bytes > max_total_bytes as u64 {
+            return Err("tar archive exceeds maximum allowed size".to_owned());
+        }
+
+        let typeflag = header[156];
+        match typeflag {
+            b'x' | b'g' => {
+                if size > MAX_META_BYTES {
+                    return Err("PAX header exceeds maximum allowed size".to_owned());
+                }
+                let mut meta = vec![0u8; size as usize];
+                file.read_exact(&mut meta)
+                    .map_err(|e| format!("read PAX header: {e}"))?;
+                let pad = padded - size;
+                if pad > 0 {
+                    file.seek(SeekFrom::Current(pad as i64))
+                        .map_err(|e| format!("skip PAX padding: {e}"))?;
+                }
+                if let Some(p) = parse_pax_records(&meta, typeflag == b'g')? {
+                    pax_path = Some(p);
+                }
+            }
+            b'L' => {
+                if size > 64 * 1024 {
+                    return Err("GNU LongName header exceeds maximum allowed size".to_owned());
+                }
+                let mut meta = vec![0u8; size as usize];
+                file.read_exact(&mut meta)
+                    .map_err(|e| format!("read GNU LongName header: {e}"))?;
+                let pad = padded - size;
+                if pad > 0 {
+                    file.seek(SeekFrom::Current(pad as i64))
+                        .map_err(|e| format!("skip GNU LongName padding: {e}"))?;
+                }
+                let trimmed = match meta.iter().position(|&b| b == 0) {
+                    Some(end) => &meta[..end],
+                    None => &meta[..],
+                };
+                if trimmed.contains(&0) {
+                    return Err("refusing NUL byte in GNU LongName path".to_owned());
+                }
+                let name = std::str::from_utf8(trimmed)
+                    .map_err(|_| "non-UTF-8 GNU LongName path in bundle".to_owned())?;
+                gnu_long_name = Some(name.to_owned());
+            }
+            b'0' | b'\0' | b'5' => {
+                let entry_path = if let Some(p) = pax_path.take() {
+                    gnu_long_name = None;
+                    p
+                } else if let Some(p) = gnu_long_name.take() {
+                    p
+                } else {
+                    header_entry_path(&header)?
+                };
+                if typeflag == b'5' {
+                    validate_safe_rel_path(&entry_path)?;
+                } else {
+                    validate_safe_file_path(&entry_path)?;
+                }
+                if padded > 0 {
+                    file.seek(SeekFrom::Current(padded as i64))
+                        .map_err(|e| format!("skip tar entry payload: {e}"))?;
+                }
+            }
+            other => {
+                return Err(format!(
+                    "refusing unsafe archive entry type byte 0x{other:02x}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_exact_or_eof(reader: &mut impl Read, buf: &mut [u8]) -> Result<bool, String> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) if filled == 0 => return Ok(false),
+            Ok(0) => return Err("truncated tar header in bundle".to_owned()),
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("read tar header: {e}")),
+        }
+    }
+    Ok(true)
+}
+
+fn verify_tar_checksum(header: &[u8; 512]) -> Result<(), String> {
+    let field = &header[148..156];
+    let expected = parse_tar_octal(field)?;
+    let mut sum = 0u64;
+    for (idx, &byte) in header.iter().enumerate() {
+        if (148..156).contains(&idx) {
+            sum += u64::from(b' ');
+        } else {
+            sum += u64::from(byte);
+        }
+    }
+    if sum != expected {
+        return Err(format!(
+            "invalid tar header checksum (expected {expected}, computed {sum})"
+        ));
+    }
+    Ok(())
+}
+
+fn parse_tar_octal(field: &[u8]) -> Result<u64, String> {
+    let start = field
+        .iter()
+        .position(|&b| b != b' ' && b != 0)
+        .unwrap_or(field.len());
+    let rest = &field[start..];
+    let end = rest
+        .iter()
+        .position(|&b| b == 0 || b == b' ')
+        .unwrap_or(rest.len());
+    let trimmed = &rest[..end];
+    if trimmed.is_empty() {
+        return Ok(0);
+    }
+    let text = std::str::from_utf8(trimmed)
+        .map_err(|_| "non-UTF-8 octal field in tar header".to_owned())?;
+    u64::from_str_radix(text, 8)
+        .map_err(|e| format!("invalid octal field '{text}' in tar header: {e}"))
+}
+
+fn parse_tar_size(field: &[u8]) -> Result<u64, String> {
+    if field.first().is_some_and(|b| b & 0x80 != 0) {
+        // GNU base-256 unsigned encoding (positive sizes have bit 6 clear).
+        if field[0] & 0x40 != 0 {
+            return Err("refusing negative tar entry size".to_owned());
+        }
+        let mut value = u64::from(field[0] & 0x7f);
+        for &byte in &field[1..] {
+            value = value
+                .checked_shl(8)
+                .and_then(|v| v.checked_add(u64::from(byte)))
+                .ok_or_else(|| "tar base-256 size overflow".to_owned())?;
+        }
+        return Ok(value);
+    }
+    parse_tar_octal(field)
+}
+
+fn parse_pax_records(data: &[u8], is_global: bool) -> Result<Option<String>, String> {
+    let mut path_override = None;
+    let mut pos = 0;
+    while pos < data.len() {
+        let Some(space_rel) = data[pos..].iter().position(|&b| b == b' ') else {
+            return Err("malformed PAX record (missing length separator)".to_owned());
+        };
+        let len_str = std::str::from_utf8(&data[pos..pos + space_rel])
+            .map_err(|_| "malformed PAX record length".to_owned())?;
+        let record_len = len_str
+            .parse::<usize>()
+            .map_err(|_| "invalid PAX record length".to_owned())?;
+        if record_len < space_rel + 2 || pos + record_len > data.len() {
+            return Err("PAX record length out of bounds".to_owned());
+        }
+        let body = &data[pos + space_rel + 1..pos + record_len];
+        if !body.ends_with(b"\n") {
+            return Err("PAX record missing trailing newline".to_owned());
+        }
+        let kv = &body[..body.len() - 1];
+        if let Some(eq) = kv.iter().position(|&b| b == b'=') {
+            let key = &kv[..eq];
+            let val = &kv[eq + 1..];
+            if key == b"linkpath" || key == b"GNU.sparse.name" {
+                return Err("refusing forbidden PAX linkpath/sparse override in bundle".to_owned());
+            }
+            if key == b"path" {
+                if is_global {
+                    return Err("refusing path override in PAX global header".to_owned());
+                }
+                if val.contains(&0) {
+                    return Err("refusing NUL byte in PAX path".to_owned());
+                }
+                let text = std::str::from_utf8(val)
+                    .map_err(|_| "non-UTF-8 PAX path in bundle".to_owned())?;
+                path_override = Some(text.to_owned());
+            }
+        }
+        pos += record_len;
+    }
+    Ok(path_override)
+}
+
+fn cstr_utf8(field: &[u8]) -> Result<&str, String> {
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    std::str::from_utf8(&field[..end]).map_err(|_| "non-UTF-8 path in tar header".to_owned())
+}
+
+fn header_entry_path(header: &[u8; 512]) -> Result<String, String> {
+    let name = cstr_utf8(&header[0..100])?;
+    let prefix = if &header[257..262] == b"ustar" {
+        cstr_utf8(&header[345..500])?
+    } else {
+        ""
+    };
+    if prefix.is_empty() {
+        Ok(name.to_owned())
+    } else {
+        Ok(format!("{prefix}/{name}"))
+    }
+}
+
+pub(super) fn validate_safe_rel_path(raw: &str) -> Result<(), String> {
+    if raw.contains('\0') {
+        return Err("refusing NUL byte in bundle path".to_owned());
+    }
     let cleaned = raw.trim_start_matches("./");
     if cleaned.is_empty() || cleaned == "." {
         return Ok(());
@@ -575,6 +841,15 @@ fn validate_safe_rel_path(raw: &str) -> Result<(), String> {
             Component::Normal(_) => {}
             _ => return Err(format!("refusing unsafe path component in bundle: {raw}")),
         }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_safe_file_path(raw: &str) -> Result<(), String> {
+    validate_safe_rel_path(raw)?;
+    let cleaned = raw.trim_start_matches("./");
+    if cleaned.is_empty() || cleaned == "." {
+        return Err(format!("refusing empty/dot file path in bundle: {raw}"));
     }
     Ok(())
 }
@@ -657,5 +932,54 @@ mod tests {
             std::fs::read_to_string(unpack_dir.path().join("source/deploy.hydrated.env"))
                 .expect("hydrated");
         assert!(hydrated.contains("AUTO_GENERATE_MISSING_SECRETS=false"));
+    }
+
+    fn make_tar_header(name: &str, typeflag: u8, size: usize) -> [u8; 512] {
+        let mut h = [0u8; 512];
+        let nb = name.as_bytes();
+        h[..nb.len()].copy_from_slice(nb);
+        h[100..107].copy_from_slice(b"0000644");
+        h[124..135].copy_from_slice(format!("{size:011o}").as_bytes());
+        h[148..156].copy_from_slice(b"        ");
+        h[156] = typeflag;
+        h[257..263].copy_from_slice(b"ustar\0");
+        let sum: u64 = h.iter().map(|&b| u64::from(b)).sum();
+        let chk = format!("{sum:06o}\0 ");
+        h[148..156].copy_from_slice(chk.as_bytes());
+        h
+    }
+
+    #[test]
+    fn tar_validator_rejects_traversal_with_spaces_and_special_entries() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        // Regular file with safe spaces must be accepted.
+        let ok_tar = tmp.path().join("ok.tar");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&make_tar_header("dir/safe name.txt", b'0', 2));
+        let mut payload = [0u8; 512];
+        payload[..2].copy_from_slice(b"ok");
+        bytes.extend_from_slice(&payload);
+        bytes.extend_from_slice(&[0u8; 1024]);
+        std::fs::write(&ok_tar, &bytes).expect("write ok");
+        assert!(validate_tar_file(&ok_tar, MAX_BUNDLE_BYTES).is_ok());
+
+        // Traversal hidden before whitespace must be rejected.
+        let slip_tar = tmp.path().join("slip.tar");
+        let mut slip = Vec::new();
+        slip.extend_from_slice(&make_tar_header("../etc/cron.d/pwn safe", b'0', 0));
+        slip.extend_from_slice(&[0u8; 1024]);
+        std::fs::write(&slip_tar, &slip).expect("write slip");
+        assert!(validate_tar_file(&slip_tar, MAX_BUNDLE_BYTES).is_err());
+
+        // Symlink and hardlink must be rejected.
+        for (name, flag) in [("sym.tar", b'2'), ("hard.tar", b'1'), ("fifo.tar", b'6')] {
+            let p = tmp.path().join(name);
+            let mut buf = Vec::new();
+            buf.extend_from_slice(&make_tar_header("a", flag, 0));
+            buf.extend_from_slice(&[0u8; 1024]);
+            std::fs::write(&p, &buf).expect("write");
+            assert!(validate_tar_file(&p, MAX_BUNDLE_BYTES).is_err(), "{name}");
+        }
     }
 }

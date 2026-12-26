@@ -13,6 +13,7 @@ import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
 import { xlsxUIPipeline } from "@/utils/xlsx";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
+import { toDecimal } from "@/utils/money";
 import { showSnackBar } from "@/utils/snackBar";
 
 import {SurfaceCard} from "@pg/ui";
@@ -152,6 +153,10 @@ const LiquidityPage = dc(() => {
     };
 
     const currency = () => data.value?.currency ?? "LYD";
+    const coverBelowOne = computed(() => {
+        const raw = data.value?.coverRatio;
+        return raw !== undefined && raw !== null && raw !== "" && toDecimal(raw).lt(1);
+    });
 
     return () => (
         <ScreenContainer>
@@ -170,7 +175,7 @@ const LiquidityPage = dc(() => {
                     <StateView loading={true} />
                 ) : (
                     <ThemedView style={{ flexDirection: "column", gap: "18px" }}>
-                        {Number(data.value?.coverRatio ?? 1) < 1 && (
+                        {coverBelowOne.value && (
                             <PgAlert tone="danger">
                                 {t("Treasury cover is below 1. Review clearing balances and cash-out demand before releasing payouts.")}
                             </PgAlert>
@@ -178,9 +183,9 @@ const LiquidityPage = dc(() => {
 
                         <MetricStrip items={[
                             { key: "treasury", label: t("Treasury Balance"), moneyAmount: data.value?.treasuryBalance ?? "0", currency: currency() },
-                            { key: "clearing", label: t("Clearing Ageing"), moneyAmount: data.value?.clearingBalances ?? "0", currency: currency() },
-                            { key: "receivables", label: t("Receivables"), moneyAmount: data.value?.obligations ?? "0", currency: currency() },
-                            { key: "cover", label: t("Treasury Cover"), value: data.value?.coverRatio ?? "-", badge: Number(data.value?.coverRatio ?? 1) < 1 ? t("Failed") : t("Passed"), badgeTone: Number(data.value?.coverRatio ?? 1) < 1 ? "danger" : "success" },
+                            { key: "clearing", label: t("Clearing Balances"), moneyAmount: data.value?.clearingBalances ?? "0", currency: currency() },
+                            { key: "obligations", label: t("Wallet Obligations"), moneyAmount: data.value?.obligations ?? "0", currency: currency() },
+                            { key: "cover", label: t("Treasury Cover"), value: data.value?.coverRatio ?? "-", badge: coverBelowOne.value ? t("Failed") : t("Passed"), badgeTone: coverBelowOne.value ? "danger" : "success" },
                         ]} />
 
                         <ThemedView style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(340px, 100%), 1fr))", gap: "18px" }}>
@@ -198,7 +203,7 @@ const LiquidityPage = dc(() => {
                             <SurfaceCard title={t("Holds And Reserves")}>
                                 <DescriptionList
                                     items={[
-                                        { label: t("Holds And Reserves"), value: data.value?.holdsAndReserves?.amlHold ?? "0", money: true, currency: currency() },
+                                        { label: t("AML Hold"), value: data.value?.holdsAndReserves?.amlHold ?? "0", money: true, currency: currency() },
                                         { label: t("Chargeback"), value: data.value?.holdsAndReserves?.chargebackReserve ?? "0", money: true, currency: currency() },
                                         { label: t("Suspense"), value: data.value?.holdsAndReserves?.suspense ?? "0", money: true, currency: currency() },
                                         { label: t("Commission Receivable"), value: data.value?.receivables?.commissionReceivable ?? "0", money: true, currency: currency() },

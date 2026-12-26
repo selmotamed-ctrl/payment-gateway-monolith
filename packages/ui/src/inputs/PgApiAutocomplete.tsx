@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { dc } from "../lib/dc";
 import { usePgUiConfig } from "../lib/config";
-import { normalizeOptions } from "../lib/options";
+import { normalizeOptions, valueKey } from "../lib/options";
 import { PgAutocomplete } from "./PgAutocomplete";
 
 type ApiResult = { items: any[]; hasMore?: boolean; total?: number };
@@ -59,7 +59,7 @@ export const PgApiAutocomplete = dc(
             for (const item of items) {
                 const value = valueOf(item, accessors.value);
                 if (value === null || value === undefined) continue;
-                next[String(value)] = { item, label: labelOf(item, accessors.value) };
+                next[valueKey(value)] = { item, label: labelOf(item, accessors.value) };
             }
             cache.value = next;
         };
@@ -94,12 +94,17 @@ export const PgApiAutocomplete = dc(
 
         /** Selected rows first so chips keep their icon/subtitle out of page one. */
         const combinedItems = computed(() => {
-            const present = new Set(
-                options.value.map((item) => String(valueOf(item, accessors.value))),
-            );
-            const selected = selectedValues.value
-                .filter((value) => !present.has(String(value)) && cache.value[String(value)])
-                .map((value) => cache.value[String(value)]!.item);
+            const present = new Set<string>();
+            for (const item of options.value) {
+                present.add(valueKey(valueOf(item, accessors.value)));
+            }
+            const selected: any[] = [];
+            for (const value of selectedValues.value) {
+                const key = valueKey(value);
+                if (present.has(key)) continue;
+                const entry = cache.value[key];
+                if (entry) selected.push(entry.item);
+            }
             // When every selected value is already in the server page, keep the
             // exact same array. Returning a fresh array on every selection made
             // the autocomplete rebuild every option row (and lose hover/scroll).
@@ -110,7 +115,7 @@ export const PgApiAutocomplete = dc(
             const seen = new Set<string>();
             const result: any[] = [];
             for (const item of items) {
-                const key = String(valueOf(item, accessors.value));
+                const key = valueKey(valueOf(item, accessors.value));
                 if (seen.has(key)) continue;
                 seen.add(key);
                 result.push(item);
@@ -225,7 +230,7 @@ export const PgApiAutocomplete = dc(
         const resolveSelected = async () => {
             if (typeof props.resolveSelected !== "function") return;
             const missing = selectedValues.value.filter(
-                (value) => !cache.value[String(value)],
+                (value) => !cache.value[valueKey(value)],
             );
             if (!missing.length) return;
             resolveController?.abort();

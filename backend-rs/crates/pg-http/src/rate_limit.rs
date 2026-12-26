@@ -27,12 +27,19 @@ struct Window {
     reset_epoch_seconds: u64,
 }
 
+struct SweepState {
+    last_sweep: Instant,
+    /// Lower bound on the earliest `reset_at` among entries surviving the last sweep.
+    /// Avoids O(max_keys) rescans when the map is full of unexpired keys.
+    next_expiry: Option<Instant>,
+}
+
 /// A fixed-window limiter with a bounded number of keys.
 pub struct FixedWindowLimiter {
     window: Duration,
     max_keys: usize,
     entries: DashMap<String, Window>,
-    last_sweep: Mutex<Instant>,
+    sweep_state: Mutex<SweepState>,
 }
 
 impl FixedWindowLimiter {
@@ -42,11 +49,14 @@ impl FixedWindowLimiter {
             window,
             max_keys,
             entries: DashMap::new(),
-            last_sweep: Mutex::new(Instant::now()),
+            sweep_state: Mutex::new(SweepState {
+                last_sweep: Instant::now(),
+                next_expiry: None,
+            }),
         }
     }
 
-    /// Count one hit for `key` against `limit`.
+    /// Count one request for `key` against `limit`.
     pub fn check(&self, key: &str, limit: u64) -> RateDecision {
         let now = Instant::now();
         self.sweep(now);
@@ -55,15 +65,18 @@ impl FixedWindowLimiter {
             .map(|duration| duration.as_secs())
             .unwrap_or(0);
         if self.entries.len() >= self.max_keys && !self.entries.contains_key(key) {
-            // Bounded: refuse new keys rather than grow without limit. Existing keys keep their
-            // windows; the sweep removes expired entries on the next call.
-            return RateDecision {
-                allowed: false,
-                limit,
-                remaining: 0,
-                retry_after_seconds: self.window.as_secs().max(1),
-                reset_epoch_seconds: epoch + self.window.as_secs(),
-            };
+            // Bounded memory: purge expired windows immediately when at least one may have
+            // expired; skip rescanning if the last sweep proved all entries are still live.
+            self.purge_if_expired(now);
+            if self.entries.len() >= self.max_keys {
+                return RateDecision {
+                    allowed: false,
+                    limit,
+                    remaining: 0,
+                    retry_after_seconds: self.window.as_secs().max(1),
+                    reset_epoch_seconds: epoch + self.window.as_secs(),
+                };
+            }
         }
         let mut window = self.entries.entry(key.to_owned()).or_insert(Window {
             count: 0,
@@ -97,12 +110,36 @@ impl FixedWindowLimiter {
     }
 
     fn sweep(&self, now: Instant) {
-        let mut last = self.last_sweep.lock();
-        if now.duration_since(*last) < self.window.min(Duration::from_secs(30)) {
+        let mut state = self.sweep_state.lock();
+        if now.duration_since(state.last_sweep) < self.window.min(Duration::from_secs(30)) {
             return;
         }
-        *last = now;
-        self.entries.retain(|_, window| window.reset_at > now);
+        self.retain_live(&mut state, now);
+    }
+
+    fn purge_if_expired(&self, now: Instant) {
+        let mut state = self.sweep_state.lock();
+        if state.next_expiry.is_some_and(|earliest| now < earliest) {
+            return;
+        }
+        if self.entries.len() < self.max_keys {
+            return;
+        }
+        self.retain_live(&mut state, now);
+    }
+
+    fn retain_live(&self, state: &mut SweepState, now: Instant) {
+        let mut earliest: Option<Instant> = None;
+        self.entries.retain(|_, window| {
+            if window.reset_at > now {
+                earliest = Some(earliest.map_or(window.reset_at, |cur| cur.min(window.reset_at)));
+                true
+            } else {
+                false
+            }
+        });
+        state.last_sweep = now;
+        state.next_expiry = earliest;
     }
 
     #[must_use]
@@ -136,5 +173,24 @@ mod tests {
         let limiter = FixedWindowLimiter::new(Duration::from_secs(60), 1);
         assert!(limiter.check("a", 1).allowed);
         assert!(!limiter.check("b", 1).allowed);
+    }
+
+    #[test]
+    fn purges_expired_entries_before_rejecting_new_keys() {
+        let limiter = FixedWindowLimiter::new(Duration::from_secs(60), 1);
+        limiter.entries.insert(
+            "expired".to_owned(),
+            Window {
+                count: 1,
+                reset_at: Instant::now() - Duration::from_secs(1),
+                reset_epoch_seconds: 0,
+            },
+        );
+        // Periodic sweep interval (30s) has not elapsed, yet the expired slot must be reclaimed.
+        assert!(limiter.check("new", 1).allowed);
+        assert!(!limiter.entries.contains_key("expired"));
+        // When the map is full of live entries, a new key is rejected without evicting "new".
+        assert!(!limiter.check("other", 1).allowed);
+        assert!(limiter.entries.contains_key("new"));
     }
 }

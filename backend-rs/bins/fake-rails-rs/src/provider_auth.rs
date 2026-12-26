@@ -1566,8 +1566,32 @@ fn authenticate_request_signature(
             "Unknown provider API key",
         ));
     };
-    let secret =
-        embedded_secret.unwrap_or_else(|| derived_signature_secret(keys, &credential.key_id));
+    let secret = if let Some(embedded) = embedded_secret {
+        let Some(stored_hash) = row_secret_hash(state, &credential.id)? else {
+            return Err(ApiError::new(
+                401,
+                "UNAUTHENTICATED",
+                "Invalid request signature secret",
+            ));
+        };
+        let supplied_hash = secret_hash(keys, &credential.key_id, &embedded);
+        if !constant_time_eq(&supplied_hash, &stored_hash) {
+            return Err(ApiError::new(
+                401,
+                "UNAUTHENTICATED",
+                "Invalid request signature secret",
+            ));
+        }
+        embedded
+    } else if scheme_uses_signature_secret(&credential.scheme) {
+        derived_signature_secret(keys, &credential.key_id)
+    } else {
+        return Err(ApiError::new(
+            401,
+            "UNAUTHENTICATED",
+            "Credential is not issued for request-signature authentication",
+        ));
+    };
     let algorithm =
         crate::crypto::CryptoAlgorithm::parse(signature_spec.algorithm).ok_or_else(|| {
             ApiError::new(
@@ -1696,10 +1720,18 @@ fn authenticate_request_signature(
             base64::engine::general_purpose::STANDARD.encode(&computed_bytes)
         }
     };
-    if !constant_time_eq(
-        &computed.to_ascii_lowercase(),
-        &supplied_signature.trim().to_ascii_lowercase(),
-    ) {
+    let signature_matches = match output_encoding {
+        crate::crypto::OutputEncoding::HexLower | crate::crypto::OutputEncoding::HexUpper => {
+            constant_time_eq(
+                &computed.to_ascii_lowercase(),
+                &supplied_signature.trim().to_ascii_lowercase(),
+            )
+        }
+        crate::crypto::OutputEncoding::Base64 => {
+            constant_time_eq(&computed, supplied_signature.trim())
+        }
+    };
+    if !signature_matches {
         return Err(ApiError::new(
             401,
             "UNAUTHENTICATED",
@@ -2740,5 +2772,52 @@ mod tests {
         )
         .expect("query signed GET")
         .is_some());
+    }
+
+    #[test]
+    fn request_signature_rejects_forged_embedded_secret() {
+        let mut config = Config::test_config(":memory:");
+        config.require_provider_auth = true;
+        let state = state_with_config(config);
+        let issued = issue_credential(
+            &state.db,
+            &state.config.seeder_token,
+            &IssueInput {
+                provider: "gpay_libya".to_owned(),
+                merchant_id: None,
+                execution_plane: "SANDBOX".to_owned(),
+                label: None,
+                scheme: None,
+                expires_in_seconds: None,
+            },
+        )
+        .expect("issue");
+        let body = json!({"reference": "FORGE-1", "amount": "10.00"});
+        let canonical = "amount=10.00&reference=FORGE-1";
+        let forged_secret = "attacker-chosen-secret";
+        let forged_signature = crate::crypto::hex_lower(
+            &crate::crypto::hmac_sha256(forged_secret.as_bytes(), canonical.as_bytes())
+                .expect("hmac"),
+        );
+        let forged_key = format!("{}.{forged_secret}", issued.credential.key_id);
+        let now = chrono::Utc::now().timestamp().to_string();
+        let forged_headers = headers(&[
+            ("x-api-key", &forged_key),
+            ("x-timestamp", &now),
+            ("x-signature", &forged_signature),
+        ]);
+        let query = BTreeMap::new();
+        let forged_request = ProviderAuthRequest {
+            headers: &forged_headers,
+            method: "POST",
+            path: "/request",
+            query: &query,
+            body: &body,
+            raw_body: canonical,
+        };
+        let err =
+            authenticate_provider_request_http(&state, "gpay_libya", "SANDBOX", &forged_request)
+                .expect_err("forged embedded secret must be rejected");
+        assert_eq!(err.status, 401);
     }
 }

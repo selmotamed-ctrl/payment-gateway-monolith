@@ -185,7 +185,7 @@ const REPAIR_CHECKPOINT_SQL: &str = "INSERT INTO gl_shard_checkpoints AS c \
        checkpoint_seq = EXCLUDED.checkpoint_seq, \
        checkpoint_at = now(), verified_at = now(), status = 'OK', failure_kind = NULL, \
        consecutive_failures = 0, last_failure_at = NULL, baseline_seq = EXCLUDED.baseline_seq \
-     WHERE c.checkpoint_seq <= EXCLUDED.checkpoint_seq";
+     WHERE c.checkpoint_seq <= GREATEST(EXCLUDED.checkpoint_seq, $6::bigint)";
 
 const REPAIR_INSERT_SQL: &str = "INSERT INTO gl_shard_repairs \
        (id, gl_account_id, shard_id, kind, mode, plan_hash, before_balance, after_balance, delta, \
@@ -259,14 +259,14 @@ fn build_plan(gl_account_id: Uuid, shard_id: i32, row: &DeepRow) -> ShardRepairP
             row.max_seq == row.line_seq
         };
 
-    let checkpoint_proven = row.cp_balance == row.upto_cp;
+    let checkpoint_proven = row.cp_seq <= row.line_seq && row.cp_balance == row.upto_cp;
     let needs_repair =
         !(sequence_intact && row.balance == row.total && checkpoint_proven && row.status == "OK");
 
     let new_line_seq = if sequence_intact {
         row.line_seq
     } else {
-        row.line_seq.max(row.max_seq)
+        row.line_seq.max(row.max_seq).max(row.baseline_seq).max(0)
     };
     let after = ShardRepairState {
         balance: row.total,
@@ -386,14 +386,18 @@ pub async fn apply_shard_repair(
         });
     }
 
-    sqlx::query(REPAIR_CHECKPOINT_SQL)
+    let checkpoint_updated = sqlx::query(REPAIR_CHECKPOINT_SQL)
         .bind(input.gl_account_id)
         .bind(input.shard_id as i16)
         .bind(money4(plan.after.checkpoint_balance))
         .bind(plan.after.checkpoint_seq)
         .bind(plan.after.baseline_seq)
+        .bind(plan.before.checkpoint_seq)
         .execute(&mut *conn)
         .await?;
+    if checkpoint_updated.rows_affected() == 0 {
+        return Err(LedgerError::RepairPlanChanged);
+    }
 
     let repair_id = Uuid::now_v7();
     sqlx::query(REPAIR_INSERT_SQL)
@@ -623,5 +627,25 @@ mod tests {
         assert_eq!(money(dec("1.5")), "1.5000");
         assert_eq!(money(dec("0")), "0.0000");
         assert_eq!(money(dec("-2.00005")), "-2.0001");
+    }
+
+    #[test]
+    fn checkpoint_ahead_of_line_seq_requires_repair() {
+        let mut ahead = healthy();
+        ahead.cp_seq = 10;
+        let plan = build_plan(Uuid::nil(), 0, &ahead);
+        assert!(plan.needs_repair);
+        assert_eq!(plan.after.checkpoint_seq, 5);
+    }
+
+    #[test]
+    fn rebaseline_never_regresses_baseline_seq() {
+        let corrupt = row("100.0000", 5, "0", 0, 100, "GAP", "100.0000", "0", 0, 0, 5);
+        let plan = build_plan(Uuid::nil(), 0, &corrupt);
+        assert!(plan.needs_repair);
+        assert!(!plan.sequence_intact);
+        assert_eq!(plan.kind, Some(ShardRepairKind::Rebaseline));
+        assert_eq!(plan.after.line_seq, 100);
+        assert_eq!(plan.after.baseline_seq, 100);
     }
 }

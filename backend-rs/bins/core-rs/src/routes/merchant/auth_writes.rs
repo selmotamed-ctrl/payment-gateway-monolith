@@ -323,7 +323,7 @@ pub(crate) async fn read_body(
         if !matches!(first, Some(&b'{') | Some(&b'[')) {
             return Err(ApiError::malformed_json());
         }
-        return http::parse_json_body(bytes.as_ref()).map(Some);
+        return http::parse_json_body_for_path(request.path(), bytes.as_ref()).map(Some);
     }
     if http::is_urlencoded_content_type(content_type) {
         let bytes = http::read_payload(payload, MAX_JSON_BODY_BYTES_DEFAULT).await?;
@@ -331,7 +331,9 @@ pub(crate) async fn read_body(
         for (key, value) in url::form_urlencoded::parse(bytes.as_ref()) {
             map.insert(key.into_owned(), Value::String(value.into_owned()));
         }
-        return Ok(Some(Value::Object(map)));
+        let value = Value::Object(map);
+        crate::security::pan::assert_no_pan_json(request.path(), &value)?;
+        return Ok(Some(value));
     }
     Ok(None)
 }
@@ -2695,7 +2697,7 @@ pub(crate) async fn reset_password_with_code(
     new_password: &str,
     channel: AuthChannel,
     now: DateTime<Utc>,
-) -> Result<Uuid, ApiError> {
+) -> Result<(Uuid, String), ApiError> {
     let invalid = || {
         ApiError::new(
             401,
@@ -2759,7 +2761,7 @@ pub(crate) async fn reset_password_with_code(
     .map_err(crate::routes::common::database_error)?;
     // The notice is best effort; a failure must not undo the reset.
     let _ = queue_password_changed_notice(&mut connection, pool, &user, channel, now).await;
-    Ok(user.id)
+    Ok((user.id, user.role))
 }
 
 pub(crate) async fn queue_password_changed_notice(
@@ -4544,7 +4546,7 @@ async fn password_reset(state: &AppState, body: Option<Value>) -> Result<Value, 
             "Merchant registration and sign-in are unavailable until email delivery is configured in Platform Settings",
         ));
     }
-    let user_id = reset_password_with_code(
+    let (user_id, user_role) = reset_password_with_code(
         &state.pools.main,
         &body.email,
         &body.code,
@@ -4554,7 +4556,7 @@ async fn password_reset(state: &AppState, body: Option<Value>) -> Result<Value, 
     )
     .await?;
     state.auth.publish_user_context(user_id, Utc::now()).await;
-    let actor = actor_for_user(user_id, "MERCHANT_ADMIN", None);
+    let actor = actor_for_user(user_id, &user_role, None);
     audit_standalone(
         state,
         &actor,

@@ -100,15 +100,27 @@ pub enum MultiSigEvaluation {
     PendingMoreApprovals { collected: usize, remaining: usize },
 }
 
-/// Enforce `maker != every checker`, allowed checker role, and M-of-N approval quorum (`E-F06`).
+/// Enforce `maker != every checker`, non-empty non-automation identities, allowed checker role,
+/// and M-of-N approval quorum (`E-F06`).
 pub fn evaluate_multi_approvals(
     maker_id: &str,
     votes: &[ApprovalVote],
     policy: &ApprovalPolicyV2,
 ) -> Result<MultiSigEvaluation, GovError> {
+    let maker_id = maker_id.trim();
+    if maker_id.is_empty() {
+        return Err(GovError::MakerMissing);
+    }
     let mut distinct_checkers = BTreeSet::new();
     for vote in votes {
-        if vote.checker_id == maker_id {
+        let checker_id = vote.checker_id.trim();
+        if checker_id.is_empty() {
+            return Err(GovError::CheckerMissing);
+        }
+        if crate::approval::is_system_automation(checker_id) {
+            return Err(GovError::AutomationCannotActAsChecker);
+        }
+        if checker_id == maker_id {
             return Err(GovError::MakerCheckerSameUser);
         }
         if !policy.checker_roles.is_empty() && !policy.checker_roles.contains(&vote.checker_role) {
@@ -116,7 +128,7 @@ pub fn evaluate_multi_approvals(
                 subject: crate::subject::ApprovalSubjectType::PlatformSetting,
             });
         }
-        distinct_checkers.insert(vote.checker_id.as_str());
+        distinct_checkers.insert(checker_id);
     }
     let required = usize::try_from(policy.required_approvals.max(1)).unwrap_or(1);
     let collected = distinct_checkers.len();
@@ -246,5 +258,50 @@ mod tests {
         );
         assert_eq!(diffs.len(), 1);
         assert_eq!(diffs[0].field_path, "tradeName");
+    }
+
+    #[test]
+    fn rejects_empty_and_automation_identities() {
+        let now = Utc::now();
+        let policy =
+            ApprovalPolicyV2::default_single_checker("RESTORE_DRILL", vec![Role::SecurityAdmin]);
+        let valid_vote = [ApprovalVote {
+            checker_id: "c-1".to_owned(),
+            checker_role: Role::SecurityAdmin,
+            approved_at: now,
+        }];
+        assert_eq!(
+            evaluate_multi_approvals("", &valid_vote, &policy),
+            Err(GovError::MakerMissing)
+        );
+        assert_eq!(
+            evaluate_multi_approvals(
+                "maker-1",
+                &[ApprovalVote {
+                    checker_id: "  ".to_owned(),
+                    checker_role: Role::SecurityAdmin,
+                    approved_at: now,
+                }],
+                &policy,
+            ),
+            Err(GovError::CheckerMissing)
+        );
+        for automation in [
+            crate::approval::SYSTEM_AUTOMATION,
+            crate::approval::SYSTEM_AUTOMATION_EMAIL,
+        ] {
+            assert_eq!(
+                evaluate_multi_approvals(
+                    "maker-1",
+                    &[ApprovalVote {
+                        checker_id: automation.to_owned(),
+                        checker_role: Role::SecurityAdmin,
+                        approved_at: now,
+                    }],
+                    &policy,
+                ),
+                Err(GovError::AutomationCannotActAsChecker)
+            );
+        }
     }
 }

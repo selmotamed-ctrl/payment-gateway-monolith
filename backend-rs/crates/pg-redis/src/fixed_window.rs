@@ -71,7 +71,32 @@ pub struct FixedWindowDecision {
 
 impl FixedWindowDecision {
     fn from_parts(count: u64, limit: u64, ttl_ms: i64, window_ms: u64, window_epoch: i64) -> Self {
-        let allowed = count <= limit;
+        Self::build(count, limit, ttl_ms, window_ms, window_epoch, false)
+    }
+
+    fn from_peek_parts(
+        count: u64,
+        limit: u64,
+        ttl_ms: i64,
+        window_ms: u64,
+        window_epoch: i64,
+    ) -> Self {
+        Self::build(count, limit, ttl_ms, window_ms, window_epoch, true)
+    }
+
+    fn build(
+        count: u64,
+        limit: u64,
+        ttl_ms: i64,
+        window_ms: u64,
+        window_epoch: i64,
+        is_peek: bool,
+    ) -> Self {
+        let allowed = if is_peek {
+            count < limit
+        } else {
+            count <= limit
+        };
         let remaining = limit.saturating_sub(count);
         let retry_after_seconds = if allowed {
             0
@@ -328,7 +353,7 @@ impl DistributedFixedWindow {
     /// Inspect the current budget without consuming it.
     pub async fn peek(&self, key: &str, limit: u64) -> Option<FixedWindowDecision> {
         let (count, ttl, epoch) = self.eval_triple(PEEK_LUA, key, None).await?;
-        Some(FixedWindowDecision::from_parts(
+        Some(FixedWindowDecision::from_peek_parts(
             count, limit, ttl, 1_000, epoch,
         ))
     }
@@ -372,10 +397,21 @@ mod tests {
         assert_eq!(allowed.remaining, 3);
         assert_eq!(allowed.window_epoch, 42);
         assert_eq!(allowed.retry_after_seconds, 0);
+        let hit_at_limit = FixedWindowDecision::from_parts(5, 5, 12_500, 60_000, 42);
+        assert!(hit_at_limit.allowed);
+        assert_eq!(hit_at_limit.remaining, 0);
         let denied = FixedWindowDecision::from_parts(6, 5, 12_500, 60_000, 42);
         assert!(!denied.allowed);
         assert_eq!(denied.remaining, 0);
         assert_eq!(denied.retry_after_seconds, 13);
+        let peek_allowed = FixedWindowDecision::from_peek_parts(4, 5, 12_500, 60_000, 42);
+        assert!(peek_allowed.allowed);
+        assert_eq!(peek_allowed.remaining, 1);
+        assert_eq!(peek_allowed.retry_after_seconds, 0);
+        let peek_at_limit = FixedWindowDecision::from_peek_parts(5, 5, 12_500, 60_000, 42);
+        assert!(!peek_at_limit.allowed);
+        assert_eq!(peek_at_limit.remaining, 0);
+        assert_eq!(peek_at_limit.retry_after_seconds, 13);
     }
 
     #[tokio::test]
@@ -400,11 +436,14 @@ mod tests {
         // A late undo from the previous window must not decrement the new window's count.
         limiter.undo(&key, first.window_epoch).await;
         let peeked = limiter.peek(&key, 1).await.expect("peek");
+        assert!(!peeked.allowed, "budget is exhausted before undo");
         assert_eq!(peeked.remaining, 0, "stale undo must be ignored");
+        assert!(peeked.retry_after_seconds >= 1);
         assert!(peeked.window_epoch >= second.window_epoch);
         // Undoing with the current epoch releases this window's hit.
         limiter.undo(&key, second.window_epoch).await;
         let after = limiter.peek(&key, 1).await.expect("peek after undo");
+        assert!(after.allowed);
         assert_eq!(after.remaining, 1);
     }
 

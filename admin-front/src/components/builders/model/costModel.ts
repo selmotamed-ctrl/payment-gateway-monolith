@@ -1,3 +1,5 @@
+import Decimal from "decimal.js";
+import { currencyPrecision, formatMoney as formatDecimalMoney, toDecimal } from "@/utils/money";
 import {
     MONEY_PATTERN,
     PERCENT_PATTERN,
@@ -170,27 +172,25 @@ export type CostModelErrorCode =
 
 export type CostModelError = { code: CostModelErrorCode; field: string };
 
-const num = (text: string): number => Number(text.trim());
-
 export const validateCostModel = (form: CostModelForm): CostModelError[] => {
     const errors: CostModelError[] = [];
     if (!isBlank(form.flat) && !MONEY_PATTERN.test(form.flat.trim())) errors.push({ code: "FLAT_INVALID", field: "flat" });
     if (!isBlank(form.percent)) {
         if (!PERCENT_PATTERN.test(form.percent.trim())) errors.push({ code: "PERCENT_INVALID", field: "percent" });
-        else if (num(form.percent) > 100) errors.push({ code: "PERCENT_OVER_100", field: "percent" });
+        else if (toDecimal(form.percent.trim()).gt(100)) errors.push({ code: "PERCENT_OVER_100", field: "percent" });
     }
     if (!isBlank(form.min) && !MONEY_PATTERN.test(form.min.trim())) errors.push({ code: "MIN_INVALID", field: "min" });
     if (!isBlank(form.max) && !MONEY_PATTERN.test(form.max.trim())) errors.push({ code: "MAX_INVALID", field: "max" });
     if (
         !isBlank(form.min) && !isBlank(form.max) &&
         MONEY_PATTERN.test(form.min.trim()) && MONEY_PATTERN.test(form.max.trim()) &&
-        num(form.min) > num(form.max)
+        toDecimal(form.min.trim()).gt(toDecimal(form.max.trim()))
     ) {
         errors.push({ code: "MIN_GT_MAX", field: "min" });
     }
     const tiered = form.calcType === "TIERED" || form.calcType === "HYBRID";
     if (tiered && form.tiers.length === 0) errors.push({ code: "TIERS_REQUIRED", field: "tiers" });
-    let previous = -1;
+    let previous = new Decimal(-1);
     form.tiers.forEach((tier, index) => {
         const field = `tiers.${index}`;
         if (isBlank(tier.upTo) && isBlank(tier.flat) && isBlank(tier.percent)) {
@@ -203,12 +203,12 @@ export const validateCostModel = (form: CostModelForm): CostModelError[] => {
         } else if (!MONEY_PATTERN.test(tier.upTo.trim())) {
             errors.push({ code: "TIER_UP_TO_INVALID", field: `${field}.upTo` });
         } else {
-            const value = num(tier.upTo);
-            if (value <= previous) errors.push({ code: "TIER_UP_TO_ORDER", field: `${field}.upTo` });
+            const value = toDecimal(tier.upTo.trim());
+            if (value.lte(previous)) errors.push({ code: "TIER_UP_TO_ORDER", field: `${field}.upTo` });
             previous = value;
         }
         if (!isBlank(tier.flat) && !MONEY_PATTERN.test(tier.flat.trim())) errors.push({ code: "TIER_FLAT_INVALID", field: `${field}.flat` });
-        if (!isBlank(tier.percent) && (!PERCENT_PATTERN.test(tier.percent.trim()) || num(tier.percent) > 100)) {
+        if (!isBlank(tier.percent) && (!PERCENT_PATTERN.test(tier.percent.trim()) || toDecimal(tier.percent.trim()).gt(100))) {
             errors.push({ code: "TIER_PERCENT_INVALID", field: `${field}.percent` });
         }
     });
@@ -221,15 +221,24 @@ export type CostFormatLabels = { min: string; max: string; tiers: string; tiered
 const DEFAULT_LABELS: CostFormatLabels = { min: "min", max: "max", tiers: "tiers", tiered: "Tiered" };
 
 const trimZeros = (text: string): string => {
-    const value = Number(text);
-    return Number.isFinite(value) ? String(value) : text;
+    try {
+        return new Decimal(text).toFixed().replace(/(\.\d*?[1-9])0+$/, "$1").replace(/\.0+$/, "");
+    } catch {
+        return text;
+    }
 };
-/** LYD has 3 decimals; other currencies use 2. Display only (never used for arithmetic). */
+/** Uses shared currency precision (3 decimals for LYD/TND/JOD, 2 otherwise), preserving up to 4 decimals for fees. */
 const money = (text: string, currency: string): string => {
-    const value = Number(text);
-    if (!Number.isFinite(value)) return `${text} ${currency}`.trim();
-    return `${value.toFixed(currency === "LYD" ? 3 : 2)} ${currency}`.trim();
+    try {
+        const decimal = new Decimal(text);
+        const precision = Math.max(currencyPrecision(currency), Math.min(4, decimal.decimalPlaces()));
+        return formatDecimalMoney(decimal, { currency, precision });
+    } catch {
+        return `${text} ${currency}`.trim();
+    }
 };
+
+const isNonZero = (text: string): boolean => !isBlank(text) && !toDecimal(text.trim()).isZero();
 
 /**
  * `1.25% + 0.500 LYD (min 0.100 LYD, max 5.000 LYD)`; tiered models append `· Tiered · 3 tiers`.
@@ -240,12 +249,12 @@ export const formatCostModel = (raw: unknown, options: { currency?: string; labe
     const labels = { ...DEFAULT_LABELS, ...options.labels };
     const { form } = parseCostModel(raw);
     const core: string[] = [];
-    if (!isBlank(form.percent) && Number(form.percent) !== 0) core.push(`${trimZeros(form.percent.trim())}%`);
-    if (!isBlank(form.flat) && Number(form.flat) !== 0) core.push(money(form.flat.trim(), currency));
+    if (isNonZero(form.percent)) core.push(`${trimZeros(form.percent.trim())}%`);
+    if (isNonZero(form.flat)) core.push(money(form.flat.trim(), currency));
     let text = core.join(" + ");
     const bounds: string[] = [];
-    if (!isBlank(form.min) && Number(form.min) !== 0) bounds.push(`${labels.min} ${money(form.min.trim(), currency)}`);
-    if (!isBlank(form.max) && Number(form.max) !== 0) bounds.push(`${labels.max} ${money(form.max.trim(), currency)}`);
+    if (isNonZero(form.min)) bounds.push(`${labels.min} ${money(form.min.trim(), currency)}`);
+    if (isNonZero(form.max)) bounds.push(`${labels.max} ${money(form.max.trim(), currency)}`);
     if (bounds.length > 0) text = text ? `${text} (${bounds.join(", ")})` : bounds.join(", ");
     if ((form.calcType === "TIERED" || form.calcType === "HYBRID") && form.tiers.length > 0) {
         const tierText = `${labels.tiered} · ${form.tiers.length} ${labels.tiers}`;

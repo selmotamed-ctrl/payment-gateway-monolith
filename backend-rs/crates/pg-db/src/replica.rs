@@ -164,6 +164,10 @@ pub struct ReplicaNode {
     pub state: Arc<ReplicaState>,
 }
 
+const REPLICA_PROBE_SQL: &str =
+    "SELECT (EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp())) * 1000)::double precision,
+            pg_last_wal_replay_lsn()::text";
+
 /// Primary plus replicas. A missing replica always falls back to the primary.
 #[derive(Debug)]
 pub struct ReplicaRouter {
@@ -297,12 +301,9 @@ impl ReplicaRouter {
     /// not replayed a transaction yet).
     pub async fn refresh(&self) {
         for node in &self.replicas {
-            match sqlx::query_as::<_, (Option<f64>, Option<String>)>(
-                "SELECT EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp())) * 1000,
-                        pg_last_wal_replay_lsn()::text",
-            )
-            .fetch_one(&node.pool)
-            .await
+            match sqlx::query_as::<_, (Option<f64>, Option<String>)>(REPLICA_PROBE_SQL)
+                .fetch_one(&node.pool)
+                .await
             {
                 Ok((lag, lsn)) => match lsn.as_deref().and_then(PgLsn::parse) {
                     Some(lsn) => {
@@ -357,6 +358,11 @@ mod tests {
             pool: lazy_pool(),
             state: Arc::new(state),
         }
+    }
+
+    #[test]
+    fn probe_sql_casts_lag_ms_to_double_precision() {
+        assert!(REPLICA_PROBE_SQL.contains("::double precision"));
     }
 
     #[test]

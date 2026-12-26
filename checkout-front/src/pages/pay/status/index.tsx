@@ -46,6 +46,9 @@ const PayStatusPage = dc(() => {
     const snapshot = ref<ReturnedStatus | null>(null);
     let timer: number | null = null;
     let polls = 0;
+    let disposed = false;
+    let requestEpoch = 0;
+    let requestController: AbortController | null = null;
 
     const attemptToken = computed(() =>
         String(route.query.attempt_token ?? route.query.attemptToken ?? route.query.reference ?? ""),
@@ -62,7 +65,7 @@ const PayStatusPage = dc(() => {
 
     const scheduleNext = () => {
         cancelTimer();
-        if (!snapshot.value || settled.value || polls >= MAX_POLLS) {
+        if (disposed || !snapshot.value || settled.value || polls >= MAX_POLLS) {
             return;
         }
         polls += 1;
@@ -70,30 +73,51 @@ const PayStatusPage = dc(() => {
     };
 
     const load = async (silent = false) => {
+        if (disposed) {
+            return;
+        }
         cancelTimer();
+        requestController?.abort();
+        const epoch = ++requestEpoch;
+        const controller = new AbortController();
+        requestController = controller;
         if (!silent) {
             loading.value = true;
             error.value = null;
             polls = 0;
         }
         if (!attemptToken.value) {
+            requestController = null;
             loading.value = false;
             error.value = t("The return link is incomplete");
             return;
         }
         try {
-            const response = await api.get(`v1/return/${encodeURIComponent(attemptToken.value)}?format=json`);
+            const response = await api.get(`v1/return/${encodeURIComponent(attemptToken.value)}?format=json`, {
+                signal: controller.signal,
+            });
+            if (disposed || epoch !== requestEpoch) {
+                return;
+            }
             snapshot.value = (response.data?.data ?? response.data) as ReturnedStatus;
             error.value = null;
         } catch (e) {
+            if (disposed || epoch !== requestEpoch || controller.signal.aborted) {
+                return;
+            }
             const extracted = extractApiError(e);
             error.value =
                 extracted?.status === 404
                     ? t("This Payment Link Is No Longer Available")
                     : t(errorKeyForCode(extracted?.code, extracted?.status));
         } finally {
-            loading.value = false;
-            scheduleNext();
+            if (requestController === controller) {
+                requestController = null;
+            }
+            if (!disposed && epoch === requestEpoch) {
+                loading.value = false;
+                scheduleNext();
+            }
         }
     };
 
@@ -101,13 +125,22 @@ const PayStatusPage = dc(() => {
         void load();
     });
 
-    onBeforeUnmount(cancelTimer);
+    onBeforeUnmount(() => {
+        disposed = true;
+        requestEpoch += 1;
+        requestController?.abort();
+        requestController = null;
+        cancelTimer();
+    });
 
     const outcomeTitle = computed(() => {
         const status = snapshot.value?.status;
         if (status === "SUCCEEDED") return t("Payment Complete");
         if (status === "EXPIRED") return t("Payment Expired");
         if (status === "CANCELLED") return t("Payment Cancelled");
+        if (status === "REFUNDED") return t("Payment Refunded");
+        if (status === "PARTIALLY_REFUNDED") return t("Payment Partially Refunded");
+        if (status === "DISPUTED") return t("Payment Disputed");
         if (status === "FAILED" || status === "BLOCKED") return t("Payment Failed");
         return t("Your payment is still being processed");
     });

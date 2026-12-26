@@ -145,6 +145,10 @@ const PayPage = dc(() => {
     let manualController: AbortController | null = null;
     // Invalidates callbacks from an older stream after a reset/attempt switch.
     let streamEpoch = 0;
+    let loadEpoch = 0;
+    let loadController: AbortController | null = null;
+    let attemptEpoch = 0;
+    let cancelling = false;
     let countdownTimer: number | null = null;
     let expiresAt: number | null = null;
     const remainingSeconds = ref<number | null>(null);
@@ -184,17 +188,26 @@ const PayPage = dc(() => {
         remainingSeconds.value = null;
     };
 
-    const resumeAttempt = async () => {
-        const savedId = loadAttemptId(linkKey.value);
+    const abortLoad = () => {
+        loadEpoch += 1;
+        loadController?.abort();
+        loadController = null;
+    };
+
+    const resumeAttempt = async (epoch: number, activeLinkKey: string, signal?: AbortSignal) => {
+        const savedId = loadAttemptId(activeLinkKey);
         if (!savedId) {
             return;
         }
         try {
-            const response = await api.get(urlsMap.payLogs(linkKey.value, savedId));
+            const response = await api.get(urlsMap.payLogs(activeLinkKey, savedId), { signal });
+            if (epoch !== loadEpoch || linkKey.value !== activeLinkKey || signal?.aborted) {
+                return;
+            }
             const snapshot = (response.data?.data ?? response.data) as AttemptSnapshot;
             if (!snapshot?.attemptId) {
-                clearAttemptId(linkKey.value);
-                clearIdempotencyKey("initiate", linkKey.value);
+                clearAttemptId(activeLinkKey);
+                clearIdempotencyKey("initiate", activeLinkKey);
                 return;
             }
             actionError.value = null;
@@ -206,12 +219,15 @@ const PayPage = dc(() => {
                 openStream(snapshot.attemptId);
             }
         } catch (e) {
+            if (epoch !== loadEpoch || linkKey.value !== activeLinkKey || signal?.aborted) {
+                return;
+            }
             const extracted = extractApiError(e);
             // Only a deleted/unknown attempt invalidates the saved id. A network
             // blip or a 5xx must not silently throw the payer's attempt away.
             if (extracted?.status === 404) {
-                clearAttemptId(linkKey.value);
-                clearIdempotencyKey("initiate", linkKey.value);
+                clearAttemptId(activeLinkKey);
+                clearIdempotencyKey("initiate", activeLinkKey);
                 return;
             }
             actionError.value = safeError(e);
@@ -219,11 +235,19 @@ const PayPage = dc(() => {
     };
 
     const loadSummary = async () => {
+        abortLoad();
+        const epoch = loadEpoch;
+        const activeLinkKey = linkKey.value;
+        const controller = new AbortController();
+        loadController = controller;
         loading.value = true;
         loadError.value = null;
         loadErrorStatus.value = null;
         try {
-            const response = await api.get(urlsMap.payLink(linkKey.value));
+            const response = await api.get(urlsMap.payLink(activeLinkKey), { signal: controller.signal });
+            if (epoch !== loadEpoch || linkKey.value !== activeLinkKey) {
+                return;
+            }
             const payload = response.data?.data ?? response.data ?? {};
             summary.value = payload.summary ?? payload;
             const rails = summary.value?.visibleRails ?? [];
@@ -231,13 +255,21 @@ const PayPage = dc(() => {
             // `resumeAttempt()` restores the rail of an existing attempt when there is one.
             selectedRail.value = null;
             phase.value = "FORM";
-            await resumeAttempt();
+            await resumeAttempt(epoch, activeLinkKey, controller.signal);
         } catch (e) {
+            if (epoch !== loadEpoch || linkKey.value !== activeLinkKey || controller.signal.aborted) {
+                return;
+            }
             loadErrorStatus.value = extractApiError(e)?.status ?? null;
             loadError.value = safeError(e);
             phase.value = "ERROR";
         } finally {
-            loading.value = false;
+            if (loadController === controller) {
+                loadController = null;
+            }
+            if (epoch === loadEpoch && linkKey.value === activeLinkKey) {
+                loading.value = false;
+            }
         }
     };
 
@@ -318,10 +350,11 @@ const PayPage = dc(() => {
     };
 
     const startPolling = (attemptId: string) => {
+        const activeLinkKey = linkKey.value;
         poller?.stop();
         poller = startStatusPolling<AttemptSnapshot>({
             fetchSnapshot: async () => {
-                const response = await api.get(urlsMap.payLogs(linkKey.value, attemptId));
+                const response = await api.get(urlsMap.payLogs(activeLinkKey, attemptId));
                 return (response.data?.data ?? response.data) as AttemptSnapshot;
             },
             onSnapshot: (snapshot) => applySnapshot(snapshot),
@@ -511,17 +544,9 @@ const PayPage = dc(() => {
         if (isTerminalStatus(snapshot.status)) {
             clearAttemptId(linkKey.value);
             clearIdempotencyKey("initiate", linkKey.value);
-        }
-        if (snapshot.status === "SUCCEEDED") {
-            phase.value = "RECEIPT";
             clearCountdown();
             closeStream();
-            return;
-        }
-        if (["FAILED", "EXPIRED", "CANCELLED", "BLOCKED"].includes(snapshot.status)) {
-            phase.value = "ERROR";
-            clearCountdown();
-            closeStream();
+            phase.value = snapshot.status === "SUCCEEDED" ? "RECEIPT" : "ERROR";
             return;
         }
         // A captured payment under an AML hold is not settled until compliance
@@ -562,6 +587,8 @@ const PayPage = dc(() => {
     };
 
     const resetAttemptState = (options: { cancelActive?: boolean } = {}) => {
+        attemptEpoch += 1;
+        cancelling = false;
         const active = attempt.value;
         if (options.cancelActive && active && !isTerminalStatus(attemptStatus.value)) {
             // A rail switch is a new intent; abandon the old attempt without
@@ -597,16 +624,21 @@ const PayPage = dc(() => {
         if (!validate()) {
             return;
         }
+        const activeLinkKey = linkKey.value;
+        const epoch = attemptEpoch;
         submitting.value = true;
         actionError.value = null;
         try {
-            const response = await api.post(urlsMap.payInitiate(linkKey.value), {
+            const response = await api.post(urlsMap.payInitiate(activeLinkKey), {
                 railCode: rail.code,
                 formData: formValues.value,
-                idempotencyKey: getOrCreateIdempotencyKey("initiate", linkKey.value),
+                idempotencyKey: getOrCreateIdempotencyKey("initiate", activeLinkKey),
             });
+            if (epoch !== attemptEpoch || linkKey.value !== activeLinkKey) {
+                return;
+            }
             const payload = (response.data?.data ?? response.data ?? {}) as InitiateResponse;
-            saveAttemptId(linkKey.value, payload.attemptId);
+            saveAttemptId(activeLinkKey, payload.attemptId);
             reference.value = payload.reference ?? null;
             attemptStatus.value = payload.status ?? "CREATED";
             clientAction.value = payload.clientAction ?? null;
@@ -626,33 +658,49 @@ const PayPage = dc(() => {
             phase.value = "ACTION";
             openStream(payload.attemptId);
         } catch (e) {
+            if (epoch !== attemptEpoch || linkKey.value !== activeLinkKey) {
+                return;
+            }
             const status = extractApiError(e)?.status ?? 0;
             // A definitive client error means this intent is dead: the next click is a new intent.
             if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
-                clearIdempotencyKey("initiate", linkKey.value);
+                clearIdempotencyKey("initiate", activeLinkKey);
             }
             actionError.value = safeError(e);
         } finally {
-            submitting.value = false;
+            if (epoch === attemptEpoch && linkKey.value === activeLinkKey) {
+                submitting.value = false;
+            }
         }
     };
 
     const confirmOtp = async (otp: string) => {
-        if (!attempt.value) {
+        const current = attempt.value;
+        if (!current || submitting.value || isTerminalStatus(attemptStatus.value)) {
             return;
         }
+        const activeLinkKey = linkKey.value;
+        const activeAttemptId = current.attemptId;
+        const epoch = attemptEpoch;
+        if (!confirmIntent || confirmIntent.otp !== otp) {
+            confirmIntent = { otp, key: generateIdempotencyKey() };
+        }
+        const idempotencyKey = confirmIntent.key;
         submitting.value = true;
         actionError.value = null;
         try {
-            const response = await api.post(urlsMap.payConfirm(linkKey.value, attempt.value.attemptId), {
+            const response = await api.post(urlsMap.payConfirm(activeLinkKey, activeAttemptId), {
                 otp,
-                idempotencyKey: (() => {
-                    if (!confirmIntent || confirmIntent.otp !== otp) {
-                        confirmIntent = { otp, key: generateIdempotencyKey() };
-                    }
-                    return confirmIntent.key;
-                })(),
+                idempotencyKey,
             });
+            if (
+                epoch !== attemptEpoch
+                || linkKey.value !== activeLinkKey
+                || attempt.value?.attemptId !== activeAttemptId
+                || isTerminalStatus(attemptStatus.value)
+            ) {
+                return;
+            }
             const payload = (response.data?.data ?? response.data ?? {}) as AttemptSnapshot;
             resumedAction.value = false;
             applySnapshot(payload);
@@ -660,20 +708,37 @@ const PayPage = dc(() => {
                 phase.value = "CONFIRMING";
             }
         } catch (e) {
+            if (
+                epoch !== attemptEpoch
+                || linkKey.value !== activeLinkKey
+                || attempt.value?.attemptId !== activeAttemptId
+                || isTerminalStatus(attemptStatus.value)
+            ) {
+                return;
+            }
             actionError.value = safeError(e);
         } finally {
-            submitting.value = false;
+            if (epoch === attemptEpoch && linkKey.value === activeLinkKey) {
+                submitting.value = false;
+            }
         }
     };
 
     const resendOtp = async () => {
-        if (!attempt.value || resending.value) {
+        const current = attempt.value;
+        if (!current || resending.value || isTerminalStatus(attemptStatus.value)) {
             return;
         }
+        const activeLinkKey = linkKey.value;
+        const activeAttemptId = current.attemptId;
+        const epoch = attemptEpoch;
         resending.value = true;
         actionError.value = null;
         try {
-            const response = await api.post(urlsMap.payResend(linkKey.value, attempt.value.attemptId), {});
+            const response = await api.post(urlsMap.payResend(activeLinkKey, activeAttemptId), {});
+            if (epoch !== attemptEpoch || linkKey.value !== activeLinkKey || attempt.value?.attemptId !== activeAttemptId) {
+                return;
+            }
             const payload = (response.data?.data ?? response.data ?? {}) as {
                 resendAttemptsRemaining?: number;
                 resendAvailableInSeconds?: number;
@@ -687,25 +752,42 @@ const PayPage = dc(() => {
             resendNonce.value += 1;
             showNotice("Code sent");
         } catch (e) {
+            if (epoch !== attemptEpoch || linkKey.value !== activeLinkKey || attempt.value?.attemptId !== activeAttemptId) {
+                return;
+            }
             actionError.value = safeError(e);
         } finally {
-            resending.value = false;
+            if (epoch === attemptEpoch && linkKey.value === activeLinkKey) {
+                resending.value = false;
+            }
         }
     };
 
     const cancelAttempt = async (options: { byPayer?: boolean } = {}) => {
         const current = attempt.value;
-        if (!current) {
+        if (!current || cancelling || isTerminalStatus(attemptStatus.value)) {
             return;
         }
+        const activeLinkKey = linkKey.value;
+        const activeAttemptId = current.attemptId;
+        const epoch = attemptEpoch;
+        cancelling = true;
         try {
-            await api.post(urlsMap.payCancel(linkKey.value, current.attemptId), {});
+            await api.post(urlsMap.payCancel(activeLinkKey, activeAttemptId), {});
+            if (
+                epoch !== attemptEpoch
+                || linkKey.value !== activeLinkKey
+                || attempt.value?.attemptId !== activeAttemptId
+                || isTerminalStatus(attemptStatus.value)
+            ) {
+                return;
+            }
             actionError.value = null;
             closeStream();
             clearCountdown();
             // A cancelled attempt is terminal: the next click is a new intent.
-            clearIdempotencyKey("initiate", linkKey.value);
-            clearAttemptId(linkKey.value);
+            clearIdempotencyKey("initiate", activeLinkKey);
+            clearAttemptId(activeLinkKey);
             attempt.value = null;
             clientAction.value = null;
             attemptStatus.value = "CANCELLED";
@@ -713,7 +795,19 @@ const PayPage = dc(() => {
             resetResendState();
             phase.value = "ERROR";
         } catch (e) {
+            if (
+                epoch !== attemptEpoch
+                || linkKey.value !== activeLinkKey
+                || attempt.value?.attemptId !== activeAttemptId
+                || isTerminalStatus(attemptStatus.value)
+            ) {
+                return;
+            }
             actionError.value = safeError(e);
+        } finally {
+            if (epoch === attemptEpoch && linkKey.value === activeLinkKey) {
+                cancelling = false;
+            }
         }
     };
 
@@ -750,28 +844,45 @@ const PayPage = dc(() => {
     };
 
     const sendClientEvent = async (event: string, data: Record<string, unknown>) => {
-        if (!attempt.value || isTerminalStatus(attemptStatus.value)) {
+        const current = attempt.value;
+        if (!current || isTerminalStatus(attemptStatus.value)) {
             return;
         }
+        const activeLinkKey = linkKey.value;
+        const activeAttemptId = current.attemptId;
+        const epoch = attemptEpoch;
         const normalize = (value: string) => value.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
         const normalized = normalize(event);
         const aliasKey = Object.keys(CLIENT_EVENT_ALIASES).find((key) => normalize(key) === normalized);
         const canonical = aliasKey ? CLIENT_EVENT_ALIASES[aliasKey] : event;
         const cancelRequested = CANCEL_EVENTS.has(normalized);
         const payload = stripMonetaryFields(data) as Record<string, unknown>;
-        const idempotencyScope = `${attempt.value.attemptId}:${canonical}`;
+        const idempotencyScope = `${activeAttemptId}:${canonical}`;
         const idempotencyKey = getOrCreateIdempotencyKey("client-event", idempotencyScope);
         try {
-            await api.post(urlsMap.payClientEvent(linkKey.value, attempt.value.attemptId), {
+            await api.post(urlsMap.payClientEvent(activeLinkKey, activeAttemptId), {
                 event: canonical,
                 payload,
                 idempotencyKey,
             });
             clearIdempotencyKey("client-event", idempotencyScope);
         } catch (e) {
-            actionError.value = safeError(e);
+            if (
+                epoch === attemptEpoch
+                && linkKey.value === activeLinkKey
+                && attempt.value?.attemptId === activeAttemptId
+                && !isTerminalStatus(attemptStatus.value)
+            ) {
+                actionError.value = safeError(e);
+            }
         }
-        if (cancelRequested) {
+        if (
+            cancelRequested
+            && epoch === attemptEpoch
+            && linkKey.value === activeLinkKey
+            && attempt.value?.attemptId === activeAttemptId
+            && !isTerminalStatus(attemptStatus.value)
+        ) {
             // The provider's lightbox was closed/cancelled: reflect it on the
             // attempt instead of leaving it AWAITING_CUSTOMER until expiry.
             await cancelAttempt({ byPayer: true });
@@ -832,6 +943,7 @@ const PayPage = dc(() => {
                 next[field.key] = account.identifier;
             }
         }
+        clearIdempotencyKey("initiate", linkKey.value);
         formValues.value = next;
         formErrors.value = {};
         showNotice("Sandbox test account applied");
@@ -840,13 +952,22 @@ const PayPage = dc(() => {
     const refreshAttempt = () => {
         const current = attempt.value;
         if (!current) return;
+        const activeLinkKey = linkKey.value;
+        const activeAttemptId = current.attemptId;
+        const epoch = attemptEpoch;
         void api
-            .get(urlsMap.payLogs(linkKey.value, current.attemptId))
+            .get(urlsMap.payLogs(activeLinkKey, activeAttemptId))
             .then((response) => {
+                if (epoch !== attemptEpoch || linkKey.value !== activeLinkKey || attempt.value?.attemptId !== activeAttemptId) {
+                    return;
+                }
                 const snapshot = (response.data?.data ?? response.data) as AttemptSnapshot;
                 applySnapshot(snapshot);
             })
             .catch((e) => {
+                if (epoch !== attemptEpoch || linkKey.value !== activeLinkKey || attempt.value?.attemptId !== activeAttemptId) {
+                    return;
+                }
                 actionError.value = safeError(e);
             });
     };
@@ -856,6 +977,9 @@ const PayPage = dc(() => {
         if (!file || !current) {
             return;
         }
+        const activeLinkKey = linkKey.value;
+        const activeAttemptId = current.attemptId;
+        const epoch = attemptEpoch;
         proofUploading.value = true;
         actionError.value = null;
         try {
@@ -864,18 +988,26 @@ const PayPage = dc(() => {
             // The core endpoint is part of the proof-upload contract; it is only
             // called when the rail advertises `proof_upload_allowed`.
             await api.post(
-                `v1/pay/${encodeURIComponent(linkKey.value)}/logs/${encodeURIComponent(current.attemptId)}/proof`,
+                `v1/pay/${encodeURIComponent(activeLinkKey)}/logs/${encodeURIComponent(activeAttemptId)}/proof`,
                 body,
             );
-            showNotice("Proof uploaded");
+            if (epoch === attemptEpoch && linkKey.value === activeLinkKey && attempt.value?.attemptId === activeAttemptId) {
+                showNotice("Proof uploaded");
+            }
         } catch (e) {
-            actionError.value = safeError(e);
+            if (epoch === attemptEpoch && linkKey.value === activeLinkKey && attempt.value?.attemptId === activeAttemptId) {
+                actionError.value = safeError(e);
+            }
         } finally {
-            proofUploading.value = false;
+            if (epoch === attemptEpoch && linkKey.value === activeLinkKey) {
+                proofUploading.value = false;
+            }
         }
     };
 
     onBeforeUnmount(() => {
+        abortLoad();
+        attemptEpoch += 1;
         closeStream();
         clearCountdown();
     });
@@ -1191,6 +1323,9 @@ const PayPage = dc(() => {
                                             values={formValues.value}
                                             errors={formErrors.value}
                                             onChange={(key, value) => {
+                                                if (formValues.value[key] !== value) {
+                                                    clearIdempotencyKey("initiate", linkKey.value);
+                                                }
                                                 formValues.value = { ...formValues.value, [key]: value };
                                                 if (formErrors.value[key]) {
                                                     const next = { ...formErrors.value };
@@ -1341,7 +1476,13 @@ const PayPage = dc(() => {
                                             ? t("Payment Cancelled")
                                             : attemptStatus.value === "EXPIRED"
                                                 ? t("Payment Expired")
-                                                : t("Payment Failed")}
+                                                : attemptStatus.value === "REFUNDED"
+                                                    ? t("Payment Refunded")
+                                                    : attemptStatus.value === "PARTIALLY_REFUNDED"
+                                                        ? t("Payment Partially Refunded")
+                                                        : attemptStatus.value === "DISPUTED"
+                                                            ? t("Payment Disputed")
+                                                            : t("Payment Failed")}
                                     </ThemedText>
                                     {actionError.value ? (
                                         <PgAlert tone="danger" density="compact">
@@ -1353,7 +1494,13 @@ const PayPage = dc(() => {
                                                 ? t("You cancelled this payment. You can try another method.")
                                                 : attemptStatus.value === "EXPIRED"
                                                     ? t("Payment Attempt Expired")
-                                                    : t("Cannot process this payment")}
+                                                    : attemptStatus.value === "REFUNDED"
+                                                        ? t("This payment has been refunded.")
+                                                        : attemptStatus.value === "PARTIALLY_REFUNDED"
+                                                            ? t("This payment has been partially refunded.")
+                                                            : attemptStatus.value === "DISPUTED"
+                                                                ? t("This payment is under dispute.")
+                                                                : t("Cannot process this payment")}
                                         </ThemedText>
                                     )}
                                     <div
@@ -1388,6 +1535,7 @@ const PayPage = dc(() => {
                                 providerFamily={(providerInput.value as any)?.family ?? undefined}
                                 gatewayCode={selectedGatewayCode.value}
                                 executionPlane={executionPlane.value}
+                                allowlistedRedirectHosts={summary.value?.allowlistedRedirectHosts ?? []}
                                 onAutoFillAccount={autoFillSandboxAccount}
                                 onAutoConfirmOtp={(otp: string) => void confirmOtp(otp)}
                                 onRefreshAttempt={refreshAttempt}

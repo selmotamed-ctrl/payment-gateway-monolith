@@ -248,17 +248,26 @@ fn repository_tiers_are_ordered_local_then_s3_then_vault() {
 #[tokio::test]
 async fn the_s3_tier_uses_sigv4_path_style_curl() {
     let config = make_config(&[("BACKUP_ENGINE_MODE", "pg-native")]);
-    let concrete = Arc::new(common::RecordingRunner::new(|command, _args, _options| {
-        backup_daemon::command_runner::CommandResult {
-            code: 0,
-            stdout: if command == "curl" {
-                "200".to_owned()
-            } else {
-                String::new()
-            },
-            stderr: String::new(),
-        }
-    }));
+    let captured_stdin = Arc::new(std::sync::Mutex::new(None::<Vec<u8>>));
+    let stdin_sink = captured_stdin.clone();
+    let concrete = Arc::new(common::RecordingRunner::new(
+        move |command, _args, options| {
+            if command == "curl" {
+                if let Ok(mut slot) = stdin_sink.lock() {
+                    *slot = options.input.clone();
+                }
+            }
+            backup_daemon::command_runner::CommandResult {
+                code: 0,
+                stdout: if command == "curl" {
+                    "200".to_owned()
+                } else {
+                    String::new()
+                },
+                stderr: String::new(),
+            }
+        },
+    ));
     let runner: Arc<dyn CommandRunner> = concrete.clone();
     let repository = build_repository(&config, runner).expect("repository");
     let s3 = repository
@@ -276,10 +285,28 @@ async fn the_s3_tier_uses_sigv4_path_style_curl() {
         .expect("curl call");
     let args = call.args.join(" ");
     assert!(
-        args.contains("--header authorization: AWS4-HMAC-SHA256 Credential="),
-        "{args}"
+        args.contains("--config -"),
+        "expected curl --config - for SigV4 headers: {args}"
     );
-    assert!(args.contains("x-amz-content-sha256"), "{args}");
+    assert!(
+        !args.to_ascii_lowercase().contains("authorization:"),
+        "SigV4 authorization header must never be on argv: {args}"
+    );
+    assert!(
+        !args.to_ascii_lowercase().contains("x-amz-"),
+        "SigV4 x-amz-* headers must never be on argv: {args}"
+    );
+    let stdin_bytes = captured_stdin
+        .lock()
+        .expect("stdin lock")
+        .clone()
+        .expect("curl stdin config");
+    let stdin_text = String::from_utf8(stdin_bytes).expect("utf8 curl config");
+    assert!(
+        stdin_text.contains("header = \"authorization: AWS4-HMAC-SHA256 Credential="),
+        "{stdin_text}"
+    );
+    assert!(stdin_text.contains("x-amz-content-sha256"), "{stdin_text}");
     assert!(
         args.contains("https://s3.eu-central-1.amazonaws.com/libya-pg-backups-primary/"),
         "{args}"

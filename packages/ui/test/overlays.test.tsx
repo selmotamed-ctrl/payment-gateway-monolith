@@ -11,6 +11,7 @@ import { PgCommandPalette } from "../src/overlays/PgCommandPalette";
 import { PgMenu } from "../src/overlays/PgMenu";
 import { PgTooltip } from "../src/overlays/PgTooltip";
 import { PgTextField } from "../src/inputs/PgTextField";
+import { PgRadioGroup } from "../src/inputs/PgToggle";
 import { resetOverlayStack } from "../src/lib/overlayStack";
 
 const pointerDown = (target: EventTarget) => {
@@ -303,6 +304,42 @@ describe("PgDialog", () => {
         unmount();
         trigger.remove();
     });
+
+    it("closes only the top stacked overlay on Escape and restores focus on unmount while open", async () => {
+        const trigger = document.createElement("button");
+        document.body.appendChild(trigger);
+        trigger.focus();
+
+        const drawerOpen = ref(true);
+        const dialogOpen = ref(true);
+        const Host = dc(() => () => (
+            <div>
+                <PgDrawer
+                    modelValue={drawerOpen.value}
+                    onUpdate:modelValue={(value: boolean) => (drawerOpen.value = value)}
+                    title="Drawer"
+                />
+                <PgDialog
+                    modelValue={dialogOpen.value}
+                    onUpdate:modelValue={(value: boolean) => (dialogOpen.value = value)}
+                    title="Dialog"
+                />
+            </div>
+        ));
+        const { el, unmount } = mount(Host as any, {});
+        await nextFrame();
+        expect(el.querySelector(".pg-slideover")).toBeTruthy();
+        expect(el.querySelector(".pg-dialog")).toBeTruthy();
+
+        pressEscape();
+        await nextTick();
+        expect(el.querySelector(".pg-dialog")).toBeNull();
+        expect(el.querySelector(".pg-slideover")).toBeTruthy();
+
+        unmount();
+        expect(document.activeElement).toBe(trigger);
+        trigger.remove();
+    });
 });
 
 describe("PgConfirmDialog", () => {
@@ -390,6 +427,60 @@ describe("PgConfirmDialog", () => {
         expect(document.querySelector(".pg-dialog")).toBeNull();
         unmount();
     });
+
+    it("clears confirmHandler on settle and ignores stale async confirm resolution", async () => {
+        const model = ref(false);
+        let api: { show: (options: any) => Promise<boolean> } | null = null;
+        const firstHandler = vi.fn();
+        const Host = dc(() => {
+            const dialog = ref<any>(null);
+            api = { show: (options: any) => dialog.value.show(options) };
+            return () => (
+                <PgConfirmDialog
+                    ref={dialog}
+                    modelValue={model.value}
+                    onUpdate:modelValue={(value: boolean) => (model.value = value)}
+                />
+            );
+        });
+        const { unmount } = mount(Host as any, {});
+        await nextTick();
+
+        const first = api!.show({ title: "First", message: "Delete?", onConfirm: firstHandler });
+        await nextFrame();
+        (document.querySelector(".pg-confirm__confirm") as HTMLButtonElement).click();
+        await nextFrame();
+        await expect(first).resolves.toBe(true);
+        expect(firstHandler).toHaveBeenCalledTimes(1);
+
+        // Declarative reopen must not re-invoke the previous show()'s handler.
+        model.value = true;
+        await nextFrame();
+        (document.querySelector(".pg-confirm__confirm") as HTMLButtonElement).click();
+        await nextFrame();
+        expect(firstHandler).toHaveBeenCalledTimes(1);
+
+        // Async race: reopening while slowOpA is pending must ignore slowOpA finishing.
+        let finishSlow!: () => void;
+        const slowGate = new Promise<void>((resolve) => (finishSlow = resolve));
+        const p1 = api!.show({ title: "Slow", message: "First op", onConfirm: () => slowGate });
+        await nextFrame();
+        (document.querySelector(".pg-confirm__confirm") as HTMLButtonElement).click();
+        await nextTick();
+
+        const p2 = api!.show({ title: "Second", message: "Second op" });
+        await nextFrame();
+        await expect(p1).resolves.toBe(false);
+
+        finishSlow();
+        await nextFrame();
+        expect(document.querySelector(".pg-dialog")?.textContent).toContain("Second");
+
+        (document.querySelector(".pg-confirm__cancel") as HTMLButtonElement).click();
+        await nextFrame();
+        await expect(p2).resolves.toBe(false);
+        unmount();
+    });
 });
 
 describe("PgFormModal", () => {
@@ -460,6 +551,38 @@ describe("PgFormModal", () => {
         await nextTick();
         const alert = el.querySelector(".pg-dialog__body .pg-alert--danger");
         expect(alert?.textContent).toContain("Server rejected the change");
+        unmount();
+    });
+
+    it("accepts a required PgRadioGroup once an option is selected", async () => {
+        const onSubmit = vi.fn();
+        const method = ref("");
+        const Host = dc(() => () => (
+            <PgFormModal modelValue={true} title="Choose method" onSubmit={onSubmit}>
+                <PgRadioGroup
+                    modelValue={method.value}
+                    onUpdate:modelValue={(next: string) => (method.value = next)}
+                    required
+                    options={[
+                        { label: "Card", value: "card" },
+                        { label: "Bank", value: "bank" },
+                    ]}
+                />
+            </PgFormModal>
+        ));
+        const { el, unmount } = mount(Host as any, {});
+        await nextTick();
+
+        const submit = el.querySelector(".pg-dialog__footer .pg-btn--primary") as HTMLButtonElement;
+        submit.click();
+        await wait(20);
+        expect(onSubmit).not.toHaveBeenCalled();
+
+        (el.querySelector("input[type='radio'][value='card']") as HTMLInputElement).click();
+        await nextTick();
+        submit.click();
+        await wait(20);
+        expect(onSubmit).toHaveBeenCalledTimes(1);
         unmount();
     });
 });
@@ -633,6 +756,17 @@ describe("PgMenu", () => {
         expect(left).toBeGreaterThanOrEqual(8);
         expect(left + 190).toBeLessThanOrEqual(window.innerWidth - 8);
         unmount();
+    });
+
+    it("does not attach window resize/scroll listeners if unmounted before nextTick", async () => {
+        const addSpy = vi.spyOn(window, "addEventListener");
+        const { el, unmount } = menuHost();
+        (el.querySelector(".menu-trigger") as HTMLButtonElement).click();
+        unmount();
+        await nextTick();
+        const leaked = addSpy.mock.calls.filter(([type]) => type === "resize" || type === "scroll");
+        expect(leaked).toHaveLength(0);
+        addSpy.mockRestore();
     });
 });
 

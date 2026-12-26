@@ -334,17 +334,28 @@ const TeamPage = dc(() => {
                             />
                         </FormField>
                     )}
-                    <FormField label={t("Email")} required style={{ minWidth: "200px" }}>
+                    <FormField
+                        label={t("Email")}
+                        required={!editing.value}
+                        hint={editing.value ? t("Cannot be changed here.") : undefined}
+                        style={{ minWidth: "200px" }}
+                    >
                         <PgTextField
                             modelValue={form.value.email}
                             onUpdate:modelValue={(v: string) => (form.value.email = v)}
+                            disabled={!!editing.value}
                             hideDetails
                         />
                     </FormField>
-                    <FormField label={t("Phone")} style={{ minWidth: "180px" }}>
+                    <FormField
+                        label={t("Phone")}
+                        hint={editing.value ? t("Cannot be changed here.") : undefined}
+                        style={{ minWidth: "180px" }}
+                    >
                         <PgTextField
                             modelValue={form.value.phone}
                             onUpdate:modelValue={(v: string) => (form.value.phone = v)}
+                            disabled={!!editing.value}
                             hideDetails
                         />
                     </FormField>

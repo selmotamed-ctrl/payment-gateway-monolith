@@ -247,7 +247,7 @@ async fn read_json_body(
         if !matches!(first, Some(&b'{') | Some(&b'[')) {
             return Err(ApiError::malformed_json());
         }
-        return http::parse_json_body(bytes.as_ref()).map(Some);
+        return http::parse_json_body_for_path(request.path(), bytes.as_ref()).map(Some);
     }
     if http::is_urlencoded_content_type(content_type) {
         let bytes = http::read_payload(payload, URLENCODED_LIMIT).await?;
@@ -255,7 +255,9 @@ async fn read_json_body(
         for (key, value) in url::form_urlencoded::parse(bytes.as_ref()) {
             map.insert(key.into_owned(), Value::String(value.into_owned()));
         }
-        return Ok(Some(Value::Object(map)));
+        let value = Value::Object(map);
+        crate::security::pan::assert_no_pan_json(request.path(), &value)?;
+        return Ok(Some(value));
     }
     Ok(None)
 }

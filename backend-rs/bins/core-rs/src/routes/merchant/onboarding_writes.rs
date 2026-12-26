@@ -81,7 +81,7 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
-use crate::http::{error_response, parse_json_body, read_payload, BodyLimit};
+use crate::http::{error_response, parse_json_body_for_path, read_payload, BodyLimit};
 use crate::routes::common::{database_error, json_response};
 use crate::routes::merchant::tenant::begin_merchant_tx;
 use crate::routes::write_support::{write_audit_on, AuditActor};
@@ -276,7 +276,7 @@ async fn read_json_body(request: &HttpRequest, payload: Payload) -> Result<Value
             if bytes.is_empty() {
                 return Ok(json!({}));
             }
-            parse_json_body(bytes.as_ref())
+            parse_json_body_for_path(request.path(), bytes.as_ref())
         }
         // No matching parser: Express 5 leaves `req.body` undefined.
         _ => Ok(Value::Null),

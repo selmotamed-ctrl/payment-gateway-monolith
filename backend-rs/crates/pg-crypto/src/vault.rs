@@ -146,6 +146,14 @@ pub struct VaultV2Settings {
     invalid_active_versions: bool,
 }
 
+fn parse_env_bool(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed == "1"
+        || trimmed.eq_ignore_ascii_case("true")
+        || trimmed.eq_ignore_ascii_case("yes")
+        || trimmed.eq_ignore_ascii_case("on")
+}
+
 impl VaultV2Settings {
     /// Read the process environment (these values are configuration, not secrets).
     #[must_use]
@@ -166,20 +174,12 @@ impl VaultV2Settings {
     /// Build from an explicit map (tests and embedders).
     #[must_use]
     pub fn from_map(values: &BTreeMap<String, String>) -> Self {
-        let write_enabled = values.get(VAULT_V2_WRITE_ENABLED_ENV).is_some_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "true" | "1" | "yes" | "on"
-            )
-        });
+        let write_enabled = values
+            .get(VAULT_V2_WRITE_ENABLED_ENV)
+            .is_some_and(|value| parse_env_bool(value));
         let bound_aad_enabled = values
             .get(VAULT_V2_BOUND_AAD_ENABLED_ENV)
-            .is_some_and(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "true" | "1" | "yes" | "on"
-                )
-            });
+            .is_some_and(|value| parse_env_bool(value));
         let mut active_versions = BTreeMap::new();
         let mut invalid_active_versions = false;
         if let Some(raw) = values.get(VAULT_V2_ACTIVE_VERSIONS_ENV) {
@@ -259,38 +259,14 @@ impl EnvironmentKeyResolver {
     /// Build from an explicit map (tests, embedders). Mirrors reading `process.env`.
     #[must_use]
     pub fn from_map(env: BTreeMap<String, String>) -> Self {
-        let v2_write_enabled = env
-            .get(VAULT_V2_WRITE_ENABLED_ENV)
-            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
-        let bound_aad_enabled = env
-            .get(VAULT_V2_BOUND_AAD_ENABLED_ENV)
-            .is_some_and(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "true" | "1" | "yes" | "on"
-                )
-            });
-        let mut v2_active_versions = HashMap::new();
-        if let Some(serde_json::Value::Object(entries)) = env
-            .get(VAULT_V2_ACTIVE_VERSIONS_ENV)
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-        {
-            for (key_id, value) in entries {
-                if let Some(version) = value
-                    .as_u64()
-                    .and_then(|v| u32::try_from(v).ok())
-                    .filter(|v| *v >= 1)
-                {
-                    v2_active_versions.insert(key_id, version);
-                }
-            }
-        }
+        let v2_settings = VaultV2Settings::from_map(&env);
+        let v2_active_versions = v2_settings.active_versions.into_iter().collect();
         Self {
             source: env,
             material: OnceLock::new(),
-            v2_write_enabled,
+            v2_write_enabled: v2_settings.write_enabled,
             v2_active_versions,
-            bound_aad_enabled,
+            bound_aad_enabled: v2_settings.bound_aad_enabled,
             derived_v1_cache: RwLock::new(HashMap::new()),
             derived_v2_cache: RwLock::new(HashMap::new()),
         }
@@ -914,5 +890,20 @@ mod tests {
         assert!(settings.invalid_active_versions());
         assert!(!VaultV2Settings::default().write_enabled);
         assert_eq!(VaultV2Settings::default().active_version("pii-enc"), 1);
+
+        for truthy in ["true", " TRUE ", "1", "yes", "YES", "on", "On"] {
+            let map = BTreeMap::from([(VAULT_V2_WRITE_ENABLED_ENV.to_owned(), truthy.to_owned())]);
+            assert!(
+                EnvironmentKeyResolver::from_map(map).v2_write_enabled(),
+                "expected truthy for {truthy:?}"
+            );
+        }
+        for falsy in ["false", "0", "no", "off", ""] {
+            let map = BTreeMap::from([(VAULT_V2_WRITE_ENABLED_ENV.to_owned(), falsy.to_owned())]);
+            assert!(
+                !EnvironmentKeyResolver::from_map(map).v2_write_enabled(),
+                "expected falsy for {falsy:?}"
+            );
+        }
     }
 }

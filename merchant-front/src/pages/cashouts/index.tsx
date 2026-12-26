@@ -95,17 +95,31 @@ const CashoutsPage = dc(() => {
     const accountNumber = ref("");
     const iban = ref("");
     const walletOptions = ref<{ title: string; value: string }[]>([]);
+    const walletOptionsError = ref("");
     const formError = ref("");
     // One idempotency key per cash-out intent: reused when the same request is retried, renewed after success or when the dialog is reopened.
     let intentKey = randomIntentKey();
 
     const loadWallets = async () => {
-        const response = await api.get(urlsMap.options("wallets"), { params: { limit: 100 } });
-        const payload = response.data?.data ?? response.data ?? {};
-        walletOptions.value = (payload.items ?? []).map((item: { title: string; value: string }) => ({
-            title: item.title,
-            value: item.value,
-        }));
+        const previousError = walletOptionsError.value;
+        walletOptionsError.value = "";
+        try {
+            const response = await api.get(urlsMap.options("wallets"), { params: { limit: 100 } });
+            const payload = response.data?.data ?? response.data ?? {};
+            walletOptions.value = (payload.items ?? []).map((item: { title: string; value: string }) => ({
+                title: item.title,
+                value: item.value,
+            }));
+            if (previousError && formError.value === previousError) {
+                formError.value = "";
+            }
+        } catch (e) {
+            const message = extractApiErrorMessage(e);
+            walletOptions.value = [];
+            walletOptionsError.value = message;
+            formError.value = message;
+            showSnackBar({ type: "error", message });
+        }
     };
     const actionLoading = ref(false);
 
@@ -232,6 +246,7 @@ ${t("IBAN (optional)")}: ${iban.value}` : ""}`,
                                 accountNumber.value = "";
                                 iban.value = "";
                                 formError.value = "";
+                                walletOptionsError.value = "";
                                 intentKey = randomIntentKey();
                                 void loadWallets();
                                 dialogOpen.value = true;
@@ -297,6 +312,11 @@ ${t("IBAN (optional)")}: ${iban.value}` : ""}`,
                             hideDetails
                         />
                     </FormField>
+                    {walletOptionsError.value ? (
+                        <PgButton size="sm" variant="outlined" onClick={() => void loadWallets()}>
+                            {t("Retry")}
+                        </PgButton>
+                    ) : null}
                     <FormField label={t("Amount")} required>
                         <PgTextField
                             modelValue={amount.value}

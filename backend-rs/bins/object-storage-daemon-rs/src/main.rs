@@ -30,6 +30,7 @@ use serde_json::json;
 use tracing::{error, info, warn};
 
 const DEFAULT_MAX_BODY_BYTES: usize = 8 * 1024 * 1024 * 1024;
+const MAX_INITIAL_BODY_CAPACITY: usize = 64 * 1024;
 const DAEMON_ERROR_FORBIDDEN: &str = "client certificate is not authorized";
 
 #[derive(Parser, Debug)]
@@ -571,8 +572,14 @@ async fn dispatch_request(
             .into_http();
         }
     }
-    let max_body = if logical_path.starts_with("/v1/blobs/") {
+    let is_blob_path = logical_path.starts_with("/v1/blobs/");
+    let streaming_put = req.method() == ntex::http::Method::PUT && is_blob_path;
+    let skip_body =
+        req.method() == ntex::http::Method::GET || req.method() == ntex::http::Method::HEAD;
+    let max_body = if streaming_put {
         DEFAULT_MAX_BODY_BYTES
+    } else if skip_body {
+        0
     } else {
         4096
     };
@@ -581,8 +588,6 @@ async fn dispatch_request(
         .get(ntex::http::header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<usize>().ok());
-    let streaming_put =
-        req.method() == ntex::http::Method::PUT && logical_path.starts_with("/v1/blobs/");
     if streaming_put {
         if let Err(error) = tokio::fs::create_dir_all(store.tmp_dir()).await {
             return RouteResponse::json(
@@ -602,6 +607,10 @@ async fn dispatch_request(
                     .into_http();
             }
         }
+    } else if skip_body {
+        // GET and HEAD do not consume a request body; skip buffering so a spoofed
+        // Content-Length header on /v1/blobs/ can never reserve gigabytes of RAM.
+        (Vec::new(), None, None)
     } else {
         match read_body(body, max_body, content_length).await {
             Ok(body) => (body, None, None),
@@ -716,19 +725,14 @@ async fn stream_blob(state: &DaemonState, plane: ExecutionPlane, rest: &str) -> 
     builder.streaming(stream)
 }
 
-async fn handle_route(state: &DaemonState, mut request: RouteRequest) -> RouteResponse {
-    // Direct callers/tests may pass a plane-prefixed path; dispatch normalizes it before here.
+async fn handle_route(state: &DaemonState, request: RouteRequest) -> RouteResponse {
+    // `dispatch_request` normalizes and ACL-checks the single `/v1/planes/{PLANE}` prefix before
+    // calling here. Never rewrite `request.plane` a second time; reject any lingering prefix.
     if request.path.starts_with("/v1/planes/") {
-        match split_plane_path(&request.path) {
-            Ok((Some(plane), logical)) => {
-                request.plane = plane;
-                request.path = logical;
-            }
-            Ok((None, _)) => {}
-            Err(code) => {
-                return RouteResponse::json(StatusCode::BAD_REQUEST, json!({"error": code}));
-            }
-        }
+        return RouteResponse::json(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "INVALID_PLANE_PATH", "path": request.path}),
+        );
     }
     let Some(store) = state.store(request.plane) else {
         return RouteResponse::json(
@@ -765,11 +769,19 @@ async fn handle_route(state: &DaemonState, mut request: RouteRequest) -> RouteRe
                     Some(sha) => sha.to_owned(),
                     None => hex::encode(pg_crypto::sha256(&request.body)),
                 };
-                if let Some(expected) = request
-                    .header("x-content-sha256")
-                    .filter(|value| value.len() == 64)
-                {
-                    if actual != expected {
+                if let Some(expected) = request.header("x-content-sha256") {
+                    if expected.len() != 64
+                        || !expected.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    {
+                        return RouteResponse::json(
+                            StatusCode::BAD_REQUEST,
+                            json!({
+                                "error": "INVALID_SHA256_HEADER",
+                                "message": "x-content-sha256 must be 64 hexadecimal characters"
+                            }),
+                        );
+                    }
+                    if !actual.eq_ignore_ascii_case(expected) {
                         return RouteResponse::json(
                             StatusCode::BAD_REQUEST,
                             json!({
@@ -942,6 +954,9 @@ fn split_plane_path(path: &str) -> Result<(Option<ExecutionPlane>, String), &'st
         let Some(plane) = ExecutionPlane::parse(raw) else {
             return Err("INVALID_PLANE");
         };
+        if suffix == "planes" || suffix.starts_with("planes/") {
+            return Err("INVALID_PLANE_PATH");
+        }
         return Ok((Some(plane), format!("/v1/{suffix}")));
     }
     Ok((None, path.to_owned()))
@@ -1033,7 +1048,7 @@ async fn read_body_to_file(
         let mut total = 0_u64;
         while let Some(chunk) = body.next().await {
             let chunk = chunk.map_err(|error| format!("PAYLOAD_ERROR: {error}"))?;
-            if total as usize + chunk.len() > max {
+            if total.saturating_add(chunk.len() as u64) > max as u64 {
                 return Err(format!("Request body exceeds {max} bytes"));
             }
             hasher.update(&chunk);
@@ -1065,10 +1080,15 @@ async fn read_body(
             return Err(format!("Request body exceeds {max} bytes"));
         }
     }
-    let mut output = Vec::with_capacity(content_length.unwrap_or(0).min(max));
+    let mut output = Vec::with_capacity(
+        content_length
+            .unwrap_or(0)
+            .min(max)
+            .min(MAX_INITIAL_BODY_CAPACITY),
+    );
     while let Some(chunk) = body.next().await {
         let chunk = chunk.map_err(|error| format!("PAYLOAD_ERROR: {error}"))?;
-        if output.len() + chunk.len() > max {
+        if output.len().saturating_add(chunk.len()) > max {
             return Err(format!("Request body exceeds {max} bytes"));
         }
         output.extend_from_slice(&chunk);
@@ -1457,23 +1477,36 @@ mod tests {
         assert_eq!(worker_count(&invalid), 2);
     }
 
+    async fn handle_plane_route(state: &DaemonState, mut req: RouteRequest) -> RouteResponse {
+        match split_plane_path(&req.path) {
+            Ok((plane, logical)) => {
+                if let Some(plane) = plane {
+                    req.plane = plane;
+                }
+                req.path = logical;
+                handle_route(state, req).await
+            }
+            Err(code) => RouteResponse::json(StatusCode::BAD_REQUEST, json!({"error": code})),
+        }
+    }
+
     #[tokio::test]
     async fn plane_prefixed_paths_are_physically_isolated_and_cross_plane_paths_denied() {
         let (dir, plane_state) =
             state_for_planes(&[ExecutionPlane::Live, ExecutionPlane::Sandbox]).await;
-        let put = handle_route(
+        let put = handle_plane_route(
             &plane_state,
             request("PUT", "/v1/planes/SANDBOX/blobs/HOT/a.bin", b"sandbox"),
         )
         .await;
         assert_eq!(put.status, StatusCode::CREATED);
-        let get_live = handle_route(
+        let get_live = handle_plane_route(
             &plane_state,
             request("GET", "/v1/planes/LIVE/blobs/HOT/a.bin", b""),
         )
         .await;
         assert_eq!(get_live.status, StatusCode::NOT_FOUND);
-        let get_sandbox = handle_route(
+        let get_sandbox = handle_plane_route(
             &plane_state,
             request("GET", "/v1/planes/SANDBOX/blobs/HOT/a.bin", b""),
         )
@@ -1485,15 +1518,91 @@ mod tests {
 
         // A single-plane daemon refuses the disabled plane path even when it is named explicitly.
         let (_single_dir, single) = state().await;
-        let denied = handle_route(
+        let denied = handle_plane_route(
             &single,
             request("PUT", "/v1/planes/SANDBOX/blobs/HOT/x.bin", b"x"),
         )
         .await;
         assert_eq!(denied.status, StatusCode::FORBIDDEN);
         let invalid =
-            handle_route(&single, request("GET", "/v1/planes/NOPE/blobs/HOT/x", b"")).await;
+            handle_plane_route(&single, request("GET", "/v1/planes/NOPE/blobs/HOT/x", b"")).await;
         assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn double_plane_prefix_is_rejected_without_plane_rewrite() {
+        assert_eq!(
+            split_plane_path("/v1/planes/SANDBOX/planes/LIVE/purge-trash"),
+            Err("INVALID_PLANE_PATH")
+        );
+        assert_eq!(
+            split_plane_path("/v1/planes/SANDBOX/planes/LIVE/blobs/HOT/key"),
+            Err("INVALID_PLANE_PATH")
+        );
+        assert_eq!(
+            split_plane_path("/v1/planes/SANDBOX/planes"),
+            Err("INVALID_PLANE_PATH")
+        );
+
+        let (_dir, plane_state) =
+            state_for_planes(&[ExecutionPlane::Live, ExecutionPlane::Sandbox]).await;
+        let direct = handle_route(
+            &plane_state,
+            request("POST", "/v1/planes/LIVE/purge-trash", b"{}"),
+        )
+        .await;
+        assert_eq!(direct.status, StatusCode::BAD_REQUEST);
+        assert!(String::from_utf8_lossy(&direct.body).contains("INVALID_PLANE_PATH"));
+
+        let payload = web::types::Payload(ntex::http::Payload::None);
+        let dispatched = dispatch(
+            plane_state,
+            ntex::web::test::TestRequest::default()
+                .method(ntex::http::Method::POST)
+                .uri("/v1/planes/SANDBOX/planes/LIVE/purge-trash")
+                .to_http_request(),
+            payload,
+        )
+        .await;
+        assert_eq!(dispatched.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn get_and_head_on_blobs_ignore_huge_content_length_without_oom() {
+        let (_dir, state) = state().await;
+        for method in [ntex::http::Method::GET, ntex::http::Method::HEAD] {
+            let req = ntex::web::test::TestRequest::default()
+                .method(method)
+                .uri("/v1/blobs/HOT/missing.bin")
+                .header("content-length", "8589934592")
+                .to_http_request();
+            let payload = web::types::Payload(ntex::http::Payload::None);
+            let response = dispatch(state.clone(), req, payload).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        }
+    }
+
+    #[tokio::test]
+    async fn sha256_header_validation_rejects_malformed_and_accepts_uppercase() {
+        let (_dir, state) = state().await;
+        let invalid_hex = "z".repeat(64);
+        let padded = format!(" {} ", "0".repeat(62));
+        for bad in ["", "abcd", invalid_hex.as_str(), padded.as_str()] {
+            let mut req = request("PUT", "/v1/blobs/HOT/a.bin", b"hello");
+            req.headers
+                .insert("x-content-sha256".to_owned(), bad.to_owned());
+            let response = handle_route(&state, req).await;
+            assert_eq!(response.status, StatusCode::BAD_REQUEST, "{bad:?}");
+            assert!(
+                String::from_utf8_lossy(&response.body).contains("INVALID_SHA256_HEADER"),
+                "{bad:?}"
+            );
+        }
+        let upper_sha = hex::encode(pg_crypto::sha256(b"hello")).to_ascii_uppercase();
+        let mut req = request("PUT", "/v1/blobs/HOT/upper.bin", b"hello");
+        req.headers.insert("x-content-sha256".to_owned(), upper_sha);
+        let response = handle_route(&state, req).await;
+        assert_eq!(response.status, StatusCode::CREATED);
     }
 
     #[tokio::test]
@@ -1501,7 +1610,7 @@ mod tests {
         let (_dir, state) =
             state_for_planes(&[ExecutionPlane::Live, ExecutionPlane::Sandbox]).await;
         for plane in ["LIVE", "SANDBOX"] {
-            let put = handle_route(
+            let put = handle_plane_route(
                 &state,
                 request(
                     "PUT",
@@ -1513,20 +1622,24 @@ mod tests {
             assert_eq!(put.status, StatusCode::CREATED);
             let mut trash = request("POST", &format!("/v1/planes/{plane}/trash/COLD/a.bin"), b"");
             trash.body = br#"{"trashDateIso":"2026-12-01"}"#.to_vec();
-            assert_eq!(handle_route(&state, trash).await.status, StatusCode::OK);
+            assert_eq!(
+                handle_plane_route(&state, trash).await.status,
+                StatusCode::OK
+            );
         }
         let purge = request(
             "POST",
             "/v1/planes/LIVE/purge-trash",
             br#"{"cutoffDateIso":"2026-12-02"}"#,
         );
-        let response = handle_route(&state, purge).await;
+        let response = handle_plane_route(&state, purge).await;
         assert_eq!(response.status, StatusCode::OK);
         assert!(
             String::from_utf8_lossy(&response.body).contains("\"purgedCount\":1"),
             "LIVE purge must not count or delete SANDBOX trash"
         );
-        let list = handle_route(&state, request("GET", "/v1/planes/SANDBOX/list/COLD", b"")).await;
+        let list =
+            handle_plane_route(&state, request("GET", "/v1/planes/SANDBOX/list/COLD", b"")).await;
         assert_eq!(list.status, StatusCode::OK);
     }
 

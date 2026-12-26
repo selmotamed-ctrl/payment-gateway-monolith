@@ -315,7 +315,9 @@ impl<R: VaultKeyResolver> VaultV2<R> {
     /// `true` for an envelope-encrypted payload (`v2e:...`).
     #[must_use]
     pub fn is_enveloped(payload: &str) -> bool {
-        payload.starts_with(ENVELOPE_PREFIX)
+        payload
+            .strip_prefix(ENVELOPE_PREFIX)
+            .is_some_and(|rest| rest.starts_with(':'))
     }
 
     /// Encrypt with a fresh DEK that is wrapped by a [`KeyProvider`] (`E-SEC-05`).
@@ -531,6 +533,10 @@ mod tests {
             .expect("envelope encrypt");
         assert!(sealed.starts_with("v2e:gateway-credentials:1:"));
         assert!(VaultV2::<EnvironmentKeyResolver>::is_enveloped(&sealed));
+        assert!(!VaultV2::<EnvironmentKeyResolver>::is_enveloped(
+            "v2enc:iv:tag:ct"
+        ));
+        assert!(vault.needs_rewrap("v2enc:iv:tag:ct", KEY_CLASS_GATEWAY_CREDENTIALS));
         assert_eq!(
             vault
                 .decrypt_enveloped(&sealed, row1, &provider)

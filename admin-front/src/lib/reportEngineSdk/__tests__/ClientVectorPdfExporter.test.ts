@@ -138,4 +138,37 @@ describe("RE-T19: paged media document builder", () => {
     expect(html).toContain("@page :first { margin-top: 26mm; @top-center { content: none; } }");
     expect(html).toContain("@page :first { margin-bottom: 24mm; @bottom-center { content: none; } }");
   });
+
+  it("sanitizes scoped CSS and escapes locale attributes in the print document", () => {
+    const hostileBundle = {
+      ...bundle,
+      spec: {
+        ...spec,
+        page_layout: {
+          ...spec.page_layout,
+          global_scoped_css: "</style><script>alert(1)</script>.a{color:red}",
+        },
+      },
+      resolvedHeaderChrome: {
+        chrome: { show_on_first_page: true },
+        template: { scoped_css: "@import url(https://evil.test/x.css);" },
+      },
+      resolvedFooterChrome: {
+        chrome: { show_on_first_page: true },
+        template: { scoped_css: ".b{background:url(javascript:alert(1))}" },
+      },
+    } as unknown as ReportExecutionBundle;
+    const html = buildPagedMediaHtmlDocument({
+      bundle: hostileBundle,
+      locale: 'en" onclick="alert(1)',
+      renderedSectionsHtml: "<p>Body</p>",
+      renderedHeaderHtml: "",
+      renderedFooterHtml: "",
+      assetOrigin: "https://admin.test",
+    });
+    expect(html).toContain('lang="en&quot; onclick=&quot;alert(1)"');
+    expect(html).not.toContain("</style><script>");
+    expect(html).not.toContain("@import");
+    expect(html).not.toContain("javascript:");
+  });
 });

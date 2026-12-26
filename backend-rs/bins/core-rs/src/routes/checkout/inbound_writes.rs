@@ -180,6 +180,15 @@ fn inbound<'a>(
                 return http::error_response(request, mapped);
             }
         };
+        let content_type = request
+            .headers()
+            .get(ntex::http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok());
+        if let Err(error) =
+            crate::security::pan::guard_bytes(request.path(), content_type, &raw_body)
+        {
+            return http::error_response(request, error);
+        }
         match process_inbound(
             state,
             request,

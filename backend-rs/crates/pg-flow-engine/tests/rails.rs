@@ -1533,6 +1533,12 @@ async fn refunds_move_the_attempt_to_partial_then_full() {
         .await
         .expect("partial refund");
     assert_eq!(partial.status, PaymentStatus::PartiallyRefunded);
+    let error = harness
+        .engine
+        .refund("attempt-1", dec("100.0100"), "adjustment-3")
+        .await
+        .expect_err("over amount");
+    assert_eq!(error.code, "REFUND_AMOUNT_EXCEEDED");
     let full = harness
         .engine
         .refund("attempt-1", dec("100.0000"), "adjustment-2")
@@ -1541,10 +1547,10 @@ async fn refunds_move_the_attempt_to_partial_then_full() {
     assert_eq!(full.status, PaymentStatus::Refunded);
     let error = harness
         .engine
-        .refund("attempt-1", dec("100.0100"), "adjustment-3")
+        .refund("attempt-1", dec("1.0000"), "adjustment-5")
         .await
-        .expect_err("over amount");
-    assert_eq!(error.code, "REFUND_AMOUNT_EXCEEDED");
+        .expect_err("already refunded");
+    assert_eq!(error.code, "ATTEMPT_TERMINAL");
     let error = harness
         .engine
         .refund("attempt-1", dec("0"), "adjustment-4")

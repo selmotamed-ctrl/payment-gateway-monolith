@@ -1125,6 +1125,7 @@ const ReconciliationPage = dc(() => {
                                 data={sources.value}
                                 headers={sourceHeaders.value}
                                 loading={loading.value}
+                                serverMode={false}
                                 showNumber={true}
                                 xlsx={false}
                                 noElevation={false}
@@ -1421,6 +1422,7 @@ const ReconciliationPage = dc(() => {
                             title={t("Statement items")}
                             data={selectedRun.value.items}
                             headers={itemHeaders}
+                            serverMode={false}
                             showNumber={true}
                             xlsx={false}
                             noElevation={true}

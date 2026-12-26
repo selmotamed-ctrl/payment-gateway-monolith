@@ -91,6 +91,32 @@ export const sameValue = (a: any, b: any): boolean => {
     }
 };
 
+const objectFallbackIds = new WeakMap<object, number>();
+let nextObjectFallbackId = 1;
+
+/**
+ * Stable string cache/dedupe key for option values. Primitives match
+ * `String(value)` (preserving `123` vs `'123'` matching with `sameValue()`),
+ * Dates use their timestamp, and objects serialize to JSON (with a WeakMap
+ * identity fallback for non-serializable objects) so distinct object values
+ * never collapse to `"[object Object]"`.
+ */
+export const valueKey = (value: any): string => {
+    if (value === null || value === undefined) return "";
+    if (typeof value !== "object") return String(value);
+    if (value instanceof Date) return `date:${value.getTime()}`;
+    try {
+        return `obj:${JSON.stringify(value)}`;
+    } catch {
+        let id = objectFallbackIds.get(value);
+        if (id === undefined) {
+            id = nextObjectFallbackId++;
+            objectFallbackIds.set(value, id);
+        }
+        return `ref:${id}`;
+    }
+};
+
 export const normalizeSize = (size: any): "sm" | "md" | "lg" | undefined => {
     if (size === "x-small" || size === "small" || size === "compact") return "sm";
     if (size === "large" || size === "x-large") return "lg";

@@ -19,8 +19,12 @@
 
 #![forbid(unsafe_code)]
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::str::FromStr;
 
+use rust_decimal::prelude::ToPrimitive;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::error::OfficeError;
@@ -299,14 +303,26 @@ pub struct XlsxTemplateBinding {
     pub named_ranges: Vec<String>,
 }
 
+/// Zero-allocation formula-injection guard for text cells and headers.
+///
+/// Prefixes values starting with `=`, `+`, `-`, `@`, `\t`, or `\r`, as well as values whose
+/// first non-whitespace character is one of `=`, `+`, `-`, or `@`, with `'`.
+#[must_use]
+pub fn safe_text_cow(value: &str) -> Cow<'_, str> {
+    let starts_dangerous = value.starts_with(['=', '+', '-', '@', '\t', '\r']);
+    let trimmed_dangerous =
+        !starts_dangerous && value.trim_start().starts_with(['=', '+', '-', '@']);
+    if starts_dangerous || trimmed_dangerous {
+        Cow::Owned(format!("'{value}"))
+    } else {
+        Cow::Borrowed(value)
+    }
+}
+
 /// `safeText`: prefix a formula-looking string with an apostrophe.
 #[must_use]
 pub fn safe_text(value: &str) -> String {
-    if value.starts_with(['=', '+', '-', '@']) {
-        format!("'{value}")
-    } else {
-        value.to_owned()
-    }
+    safe_text_cow(value).into_owned()
 }
 
 /// Excel serial number of an ISO date/time (`1899-12-30` epoch, no leap-year bug beyond Excel's).
@@ -484,15 +500,34 @@ fn narrative_rows(
     rows
 }
 
-fn sum_column(rows: &[BTreeMap<String, CellInput>], column: &str) -> f64 {
+fn parse_decimal(raw: &str) -> Option<Decimal> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains(['e', 'E']) {
+        Decimal::from_scientific(trimmed).ok()
+    } else {
+        Decimal::from_str(trimmed).ok()
+    }
+}
+
+fn decimal_from_f64(number: f64) -> Option<Decimal> {
+    if !number.is_finite() {
+        return None;
+    }
+    parse_decimal(&number.to_string())
+}
+
+fn sum_column(rows: &[BTreeMap<String, CellInput>], column: &str) -> Decimal {
     rows.iter()
         .filter_map(|row| row.get(column))
         .filter_map(|value| match value {
-            CellInput::Number(number) => Some(*number),
-            CellInput::Text(text) => text.trim().parse::<f64>().ok(),
+            CellInput::Text(text) => parse_decimal(text),
+            CellInput::Number(number) => decimal_from_f64(*number),
             CellInput::Boolean(_) => None,
         })
-        .sum()
+        .fold(Decimal::ZERO, Decimal::saturating_add)
 }
 
 fn run_validations(
@@ -524,11 +559,18 @@ fn run_validations(
                     .cloned()
                     .unwrap_or_default();
                 let actual = sum_column(&rows, column);
-                if (actual - expected).abs() > 0.0001 {
+                let Some(expected_decimal) = decimal_from_f64(*expected) else {
+                    continue;
+                };
+                let tolerance = Decimal::new(1, 4);
+                let exceeds = actual
+                    .checked_sub(expected_decimal)
+                    .is_none_or(|diff| diff.abs() > tolerance);
+                if exceeds {
                     issues.push(TemplateIssue {
                         path: format!("/validations/{}", validation.id),
                         rule: "TOTAL_MATCH".to_owned(),
-                        message: format!("Column total {actual} does not match {expected}"),
+                        message: format!("Column total {actual} does not match {expected_decimal}"),
                         actual: None,
                     });
                 }
@@ -606,8 +648,9 @@ pub fn render_generated_workbook(
         for (index, column) in sheet.columns.iter().enumerate() {
             let column_index = u16::try_from(index)
                 .map_err(|_| OfficeError::XlsxRender("too many columns".to_owned()))?;
+            let header_text = safe_text_cow(column.header.as_str());
             worksheet
-                .write_string_with_format(0, column_index, column.header.as_str(), &header)
+                .write_string_with_format(0, column_index, header_text.as_ref(), &header)
                 .map_err(|error| OfficeError::XlsxRender(error.to_string()))?;
             worksheet
                 .set_column_width(column_index, f64::from(column.width.unwrap_or(18)))
@@ -646,7 +689,7 @@ pub fn render_generated_workbook(
                 else {
                     continue;
                 };
-                let sum = sum_column(&rows, &total.column);
+                let sum = sum_column(&rows, &total.column).to_f64().unwrap_or(0.0);
                 let column_index = u16::try_from(index)
                     .map_err(|_| OfficeError::XlsxRender("too many columns".to_owned()))?;
                 worksheet
@@ -677,8 +720,9 @@ pub fn render_generated_workbook(
         for (index, (title, value)) in narrative.iter().enumerate() {
             let row = u32::try_from(index + 1)
                 .map_err(|_| OfficeError::XlsxRender("too many rows".to_owned()))?;
+            let title_text = safe_text_cow(title.as_str());
             worksheet
-                .write_string(row, 0, title.as_str())
+                .write_string(row, 0, title_text.as_ref())
                 .map_err(|error| OfficeError::XlsxRender(error.to_string()))?;
             worksheet
                 .write_string(row, 1, value.as_str())
@@ -795,7 +839,7 @@ fn set_cell(xml: &str, row: u32, column: u32, value: Option<&CellInput>) -> Stri
             let replacement = new_cell
                 .clone()
                 .unwrap_or_else(|| format!("<c r=\"{reference}\"/>"));
-            if tag.ends_with("/>") {
+            if target[start..=tag_end].ends_with("/>") {
                 target.replace_range(start..=tag_end, &replacement);
             } else if let Some(close_at) = target[tag_end..]
                 .find("</c>")
@@ -994,7 +1038,7 @@ pub fn render_template_workbook(
             } else {
                 column_index.map_or(column, |index| column + u32::try_from(index).unwrap_or(0))
             };
-            let sum = sum_column(&rows, &total.column);
+            let sum = sum_column(&rows, &total.column).to_f64().unwrap_or(0.0);
             updates.push((row, column, Some(CellInput::Number(sum))));
         }
         let mut updated = xml.to_owned();
@@ -1005,11 +1049,34 @@ pub fn render_template_workbook(
         validate_sheet(schema_sheet, &rows, &mut issues);
     }
     for narrative_binding in &binding.narrative {
-        let Some((sheet_name, xml)) = template.analysis.sheets.iter().find_map(|sheet| {
-            template
-                .sheet_xml(&sheet.name)
-                .map(|xml| (sheet.name.clone(), xml))
-        }) else {
+        let named_range_parsed = narrative_binding
+            .named_range
+            .as_deref()
+            .and_then(|name| template.defined_names.get(name))
+            .and_then(|ranges| {
+                ranges
+                    .iter()
+                    .find_map(|range| crate::template::parse_xlsx_range(range))
+            });
+        let cell_parsed = narrative_binding
+            .cell
+            .as_deref()
+            .and_then(crate::template::parse_xlsx_range);
+        let qualified_sheet = named_range_parsed
+            .as_ref()
+            .or(cell_parsed.as_ref())
+            .map(|parsed| parsed.sheet_name.as_str());
+        let target_sheet_name = match qualified_sheet {
+            Some(name) if template.sheet_xml(name).is_some() => Some(name.to_owned()),
+            Some(_) => None,
+            None => template
+                .analysis
+                .sheets
+                .iter()
+                .find(|sheet| template.sheet_xml(&sheet.name).is_some())
+                .map(|sheet| sheet.name.clone()),
+        };
+        let Some(sheet_name) = target_sheet_name else {
             issues.push(TemplateIssue {
                 path: format!("/template/narrative/{}", narrative_binding.key),
                 rule: "template".to_owned(),
@@ -1024,6 +1091,19 @@ pub fn render_template_workbook(
             None,
             None,
         ) else {
+            issues.push(TemplateIssue {
+                path: format!("/template/narrative/{}", narrative_binding.key),
+                rule: "template".to_owned(),
+                message: "Narrative anchor is missing".to_owned(),
+                actual: None,
+            });
+            continue;
+        };
+        let Some(xml) = sheets
+            .get(&sheet_name)
+            .map(String::as_str)
+            .or_else(|| template.sheet_xml(&sheet_name))
+        else {
             issues.push(TemplateIssue {
                 path: format!("/template/narrative/{}", narrative_binding.key),
                 rule: "template".to_owned(),
@@ -1055,17 +1135,33 @@ pub fn render_regulatory_workbook(
     binding: Option<&XlsxTemplateBinding>,
 ) -> Result<(Vec<u8>, Vec<TemplateIssue>), OfficeError> {
     if let Some(template) = template {
-        if template
-            .entries
-            .keys()
-            .any(|name| name.contains("vbaProject.bin"))
-        {
+        if template.analysis.security.zip_bomb {
+            return Ok((
+                Vec::new(),
+                vec![TemplateIssue {
+                    path: "/".to_owned(),
+                    rule: "zip-bomb".to_owned(),
+                    message: "The uncompressed workbook is too large".to_owned(),
+                    actual: None,
+                }],
+            ));
+        }
+        let has_forbidden = !template.analysis.security.forbidden.is_empty()
+            || template.analysis.security.macros
+            || template.analysis.security.external_links
+            || template.analysis.security.ole_objects
+            || template
+                .entries
+                .keys()
+                .any(|name| crate::template::is_forbidden_entry(name));
+        if has_forbidden {
             return Ok((
                 Vec::new(),
                 vec![TemplateIssue {
                     path: "/".to_owned(),
                     rule: "security".to_owned(),
-                    message: "Macro-bearing workbooks are not allowed".to_owned(),
+                    message: "Macro-bearing or forbidden-entry workbooks are not allowed"
+                        .to_owned(),
                     actual: None,
                 }],
             ));
@@ -1211,5 +1307,210 @@ mod tests {
         assert!(updated.contains("<row r=\"2\"><c r=\"A2\"><v>5</v></c></row>"));
         let updated = set_cell(&updated, 1, 2, None);
         assert!(updated.contains("<c r=\"B1\"/>"));
+    }
+
+    #[test]
+    fn self_closing_cell_preserves_following_cells() {
+        let xml = "<worksheet><sheetData><row r=\"2\"><c r=\"A2\" s=\"2\"/><c r=\"B2\" s=\"3\"><v>10</v></c></row></sheetData></worksheet>";
+        let updated = set_cell(xml, 2, 1, Some(&CellInput::Text("ok".to_owned())));
+        assert!(
+            updated.contains(
+                "<c r=\"A2\" s=\"2\" t=\"inlineStr\"><is><t xml:space=\"preserve\">ok</t></is></c>"
+            ),
+            "{updated}"
+        );
+        assert!(
+            updated.contains("<c r=\"B2\" s=\"3\"><v>10</v></c>"),
+            "{updated}"
+        );
+
+        let solo = "<worksheet><sheetData><row r=\"3\"><c r=\"A3\" s=\"1\"/></row></sheetData></worksheet>";
+        let updated_solo = set_cell(solo, 3, 1, Some(&CellInput::Number(7.0)));
+        assert!(
+            updated_solo.contains("<c r=\"A3\" s=\"1\"><v>7</v></c>"),
+            "{updated_solo}"
+        );
+    }
+
+    #[test]
+    fn template_narratives_preserve_table_data_earlier_narratives_and_sheet_qualifiers() {
+        use std::io::{Cursor, Write};
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let files: [(&str, &str); 4] = [
+            (
+                "xl/workbook.xml",
+                "<workbook xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Payments\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"Summary\" sheetId=\"2\" r:id=\"rId2\"/></sheets><definedNames><definedName name=\"SummaryNote\">Summary!$B$2</definedName></definedNames></workbook>",
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                "<Relationships><Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Target=\"worksheets/sheet2.xml\"/></Relationships>",
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                "<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><v>header</v></c></row></sheetData></worksheet>",
+            ),
+            (
+                "xl/worksheets/sheet2.xml",
+                "<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><v>summary</v></c></row></sheetData></worksheet>",
+            ),
+        ];
+        for (name, content) in files {
+            writer.start_file(name, options).expect("entry");
+            writer.write_all(content.as_bytes()).expect("write");
+        }
+        let template =
+            WorkbookTemplate::parse(&writer.finish().expect("zip").into_inner()).expect("parse");
+        let mut tpl_schema = schema();
+        tpl_schema.mode = "TEMPLATE".to_owned();
+        tpl_schema.narrative_sections.clear();
+        tpl_schema.validations.clear();
+        let binding = XlsxTemplateBinding {
+            mode: "TEMPLATE".to_owned(),
+            sheets: vec![XlsxTemplateSheetBinding {
+                name: "Payments".to_owned(),
+                table_name: None,
+                range_name: None,
+                header_row: None,
+                data_start_row: Some(2),
+                prototype_row: None,
+                columns: vec![XlsxTemplateColumnBinding {
+                    key: "rail".to_owned(),
+                    header: None,
+                    named_range: None,
+                    column: Some("A".to_owned()),
+                    kind: None,
+                }],
+                totals: Vec::new(),
+            }],
+            narrative: vec![
+                XlsxTemplateNarrativeBinding {
+                    key: "n1".to_owned(),
+                    named_range: None,
+                    cell: Some("C2".to_owned()),
+                },
+                XlsxTemplateNarrativeBinding {
+                    key: "n2".to_owned(),
+                    named_range: None,
+                    cell: Some("D2".to_owned()),
+                },
+                XlsxTemplateNarrativeBinding {
+                    key: "n3".to_owned(),
+                    named_range: Some("SummaryNote".to_owned()),
+                    cell: None,
+                },
+            ],
+            named_ranges: Vec::new(),
+        };
+        let context = WorkbookRenderContext {
+            rows: BTreeMap::from([(
+                "aggregates.paymentRails".to_owned(),
+                vec![BTreeMap::from([(
+                    "rail".to_owned(),
+                    CellInput::Text("edfali".to_owned()),
+                )])],
+            )]),
+            narrative: BTreeMap::from([
+                ("n1".to_owned(), "first".to_owned()),
+                ("n2".to_owned(), "second".to_owned()),
+                ("n3".to_owned(), "on-summary".to_owned()),
+            ]),
+            validation_values: BTreeMap::new(),
+            validation_present: BTreeMap::new(),
+        };
+        let (bytes, issues) =
+            render_regulatory_workbook(&tpl_schema, &context, Some(&template), Some(&binding))
+                .expect("render");
+        assert!(issues.is_empty(), "{issues:?}");
+        let out = WorkbookTemplate::parse(&bytes).expect("reparse");
+        let payments_xml = out.sheet_xml("Payments").expect("payments xml");
+        assert!(payments_xml.contains("edfali"), "{payments_xml}");
+        assert!(payments_xml.contains("first"), "{payments_xml}");
+        assert!(payments_xml.contains("second"), "{payments_xml}");
+        assert!(!payments_xml.contains("on-summary"), "{payments_xml}");
+        let summary_xml = out.sheet_xml("Summary").expect("summary xml");
+        assert!(summary_xml.contains("on-summary"), "{summary_xml}");
+    }
+
+    #[test]
+    fn render_regulatory_workbook_rejects_case_insensitive_forbidden_and_zip_bomb() {
+        let mut tpl = WorkbookTemplate {
+            analysis: crate::template::XlsxTemplateAnalysis {
+                sheets: Vec::new(),
+                named_ranges: Vec::new(),
+                cell_count: 0,
+                formula_count: 0,
+                security: crate::template::TemplateSecurity {
+                    macros: false,
+                    external_links: false,
+                    ole_objects: false,
+                    zip_bomb: false,
+                    forbidden: Vec::new(),
+                },
+                issues: Vec::new(),
+            },
+            entries: BTreeMap::from([("xl/VBAPROJECT.BIN".to_owned(), b"x".to_vec())]),
+            sheet_parts: BTreeMap::new(),
+            defined_names: BTreeMap::new(),
+        };
+        let (bytes, issues) = render_regulatory_workbook(
+            &schema(),
+            &WorkbookRenderContext::default(),
+            Some(&tpl),
+            None,
+        )
+        .expect("render");
+        assert!(bytes.is_empty());
+        assert_eq!(issues[0].rule, "security");
+
+        tpl.entries.clear();
+        tpl.analysis.security.forbidden = vec!["xl/externalLinks/".to_owned()];
+        let (bytes, issues) = render_regulatory_workbook(
+            &schema(),
+            &WorkbookRenderContext::default(),
+            Some(&tpl),
+            None,
+        )
+        .expect("render");
+        assert!(bytes.is_empty());
+        assert_eq!(issues[0].rule, "security");
+
+        tpl.analysis.security.forbidden.clear();
+        tpl.analysis.security.zip_bomb = true;
+        let (bytes, issues) = render_regulatory_workbook(
+            &schema(),
+            &WorkbookRenderContext::default(),
+            Some(&tpl),
+            None,
+        )
+        .expect("render");
+        assert!(bytes.is_empty());
+        assert_eq!(issues[0].rule, "zip-bomb");
+    }
+
+    #[test]
+    fn sum_column_and_safe_text_are_exact_and_comprehensive() {
+        let rows: Vec<BTreeMap<String, CellInput>> = (0..10)
+            .flat_map(|_| {
+                [
+                    BTreeMap::from([("amount".to_owned(), CellInput::Text("0.1000".to_owned()))]),
+                    BTreeMap::from([("amount".to_owned(), CellInput::Text("0.2000".to_owned()))]),
+                ]
+            })
+            .collect();
+        assert_eq!(
+            sum_column(&rows, "amount"),
+            Decimal::from_str("3.0000").expect("decimal")
+        );
+        assert_eq!(safe_text("\t=1"), "'\t=1");
+        assert_eq!(safe_text("\r+1"), "'\r+1");
+        assert_eq!(safe_text("  =1"), "'  =1");
+        assert_eq!(safe_text("\n@SUM"), "'\n@SUM");
+        assert_eq!(safe_text("-1+1"), "'-1+1");
+        assert!(matches!(safe_text_cow("plain"), Cow::Borrowed("plain")));
+        assert!(matches!(safe_text_cow(""), Cow::Borrowed("")));
     }
 }

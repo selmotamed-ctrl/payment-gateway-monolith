@@ -403,6 +403,12 @@ pub fn build_secondary_target_check_command(config: &Config) -> Option<ToolComma
         Some(index) if index > 0 => &target[..index],
         _ => target.as_str(),
     };
+    if host.is_empty()
+        || host.starts_with('-')
+        || host.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
     Some(command(
         "ssh",
         vec![
@@ -410,6 +416,7 @@ pub fn build_secondary_target_check_command(config: &Config) -> Option<ToolComma
             "BatchMode=yes".to_owned(),
             "-o".to_owned(),
             "ConnectTimeout=10".to_owned(),
+            "--".to_owned(),
             host.to_owned(),
             "true".to_owned(),
         ],
@@ -1256,10 +1263,20 @@ mod tests {
                 "BatchMode=yes",
                 "-o",
                 "ConnectTimeout=10",
+                "--",
                 "vault@198.51.100.9",
                 "true"
             ])
         );
+        let injected = test_support::config(
+            directory.path(),
+            "wal-g",
+            &[(
+                "BACKUP_SECONDARY_SSH_TARGET",
+                "-oProxyCommand=id:/mnt/vault",
+            )],
+        );
+        assert!(build_secondary_target_check_command(&injected).is_none());
         assert!(build_secondary_target_check_command(&config()).is_none());
     }
 

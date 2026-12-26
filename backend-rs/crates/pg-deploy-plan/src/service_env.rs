@@ -158,14 +158,31 @@ pub fn render_service_env_map(
     let mut env = BTreeMap::new();
 
     for (k, v) in &config.extra {
+        let upper = k.to_ascii_uppercase();
+        let blocked_exact = matches!(
+            upper.as_str(),
+            "DATABASE_URL"
+                | "LEADER_ELECTION_DATABASE_URL"
+                | "AUDIT_DATABASE_URL"
+                | "LOG_DATABASE_URL"
+                | "REDIS_URL"
+                | "KMS_KEYS_JSON"
+                | "KMS_MASTER_KEY"
+        );
+        let blocked_suffix = upper.ends_with("_PASSWORD")
+            || upper.ends_with("_SECRET")
+            || upper.ends_with("_KEY")
+            || upper.ends_with("_TOKEN")
+            || upper.ends_with("_URL")
+            || upper.ends_with("_KEYRING")
+            || upper.ends_with("_PASSPHRASE");
         let valid = !k.is_empty()
             && !v.contains('\0')
             && !v.contains('\n')
-            && !k.ends_with("_PASSWORD")
-            && !k.ends_with("_SECRET")
-            && !k.ends_with("_KEY")
-            && !k.ends_with("_TOKEN")
-            && !k.contains("://")
+            && !v.contains('\r')
+            && !v.contains("://")
+            && !blocked_exact
+            && !blocked_suffix
             && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
         if valid {
             env.insert(k.clone(), v.clone());
@@ -1626,6 +1643,55 @@ mod tests {
         assert_eq!(
             env.get("CORE_INBOUND_BASE_URL").map(String::as_str),
             Some("http://10.0.0.10:4103/api/v1/inbound")
+        );
+    }
+
+    #[test]
+    fn config_extra_blocks_sensitive_names_and_urls_on_all_services() {
+        let mut cfg = PgctlConfig::new(pg_deploy_config::Environment::Staging);
+        cfg.hosts = vec![pg_deploy_config::Host {
+            name: "edge-1".to_owned(),
+            address: "10.0.0.10".to_owned(),
+            private_ip: "10.0.0.10".to_owned(),
+            roles: vec![Role::Core, Role::PgPrimary, Role::Checkout],
+            ..pg_deploy_config::Host::default()
+        }];
+        cfg.extra
+            .insert("DATABASE_URL".to_owned(), "postgres://u:p@db/pg".to_owned());
+        cfg.extra
+            .insert("REDIS_URL".to_owned(), "redis://:p@redis:6379/0".to_owned());
+        cfg.extra.insert(
+            "KMS_KEYS_JSON".to_owned(),
+            "{\"v1\":\"deadbeef\"}".to_owned(),
+        );
+        cfg.extra.insert(
+            "CUSTOM_ENDPOINT".to_owned(),
+            "https://user:pass@internal.example".to_owned(),
+        );
+        cfg.extra
+            .insert("CUSTOM_DB_KEYRING".to_owned(), "v1:00".to_owned());
+        cfg.extra
+            .insert("SAFE_FEATURE_FLAG".to_owned(), "true".to_owned());
+        let p = plan(&cfg);
+        let r = ResourcePlan::compute(&cfg, &BTreeMap::new());
+        let svc = p.service("pg-checkout-back").expect("checkout");
+        let env = render_service_env_map(
+            &cfg,
+            &p,
+            svc,
+            &r,
+            EnvTargetMode::RemoteSystemd,
+            "0.1.0",
+            "deadbeef",
+        );
+        assert!(!env.contains_key("DATABASE_URL"));
+        assert!(!env.contains_key("REDIS_URL"));
+        assert!(!env.contains_key("KMS_KEYS_JSON"));
+        assert!(!env.contains_key("CUSTOM_ENDPOINT"));
+        assert!(!env.contains_key("CUSTOM_DB_KEYRING"));
+        assert_eq!(
+            env.get("SAFE_FEATURE_FLAG").map(String::as_str),
+            Some("true")
         );
     }
 }

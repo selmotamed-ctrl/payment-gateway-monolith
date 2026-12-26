@@ -29,6 +29,9 @@ pub enum LeaderError {
 pub struct PgLeaderElection {
     pool: PgPool,
     backend_pid: i32,
+    /// Serializes advisory lock/unlock/verify round-trips so concurrent calls on the same session
+    /// cannot double-acquire a re-entrant PostgreSQL advisory lock.
+    lock_op: tokio::sync::Mutex<()>,
     held: Mutex<HashSet<String>>,
     lost_count: AtomicU32,
     last_probe_at: Mutex<Option<DateTime<Utc>>>,
@@ -73,6 +76,7 @@ impl PgLeaderElection {
         Ok(Self {
             pool,
             backend_pid,
+            lock_op: tokio::sync::Mutex::new(()),
             held: Mutex::new(HashSet::new()),
             lost_count: AtomicU32::new(0),
             last_probe_at: Mutex::new(None),
@@ -122,12 +126,13 @@ impl PgLeaderElection {
     pub async fn try_acquire(&self, worker: &str) -> Result<bool, LeaderError> {
         // One acquisition per process: PostgreSQL advisory locks are re-entrant inside a session,
         // so a second `pg_try_advisory_lock` would succeed and silently raise the unlock count.
-        // The in-process set and the server count stay in lockstep (release unlocks exactly once).
-        let already_held = { self.held.lock().contains(worker) };
-        if already_held {
+        // Hold `lock_op` across the check, SQL round-trip, and `held` update so concurrent tasks
+        // cannot race into a double-acquire.
+        let _op = self.lock_op.lock().await;
+        if self.held.lock().contains(worker) {
             // `PgAdvisoryLeaderElection.tryAcquire` probes ownership for a key it already leads:
             // returning `true` while the backend still holds the lock, `false` after losing it.
-            return self.verify(worker).await;
+            return self.verify_locked(worker).await;
         }
         let acquired: bool = sqlx::query_scalar(
             "SELECT pg_try_advisory_lock(hashtextextended('pgw:worker:' || $1, 0))",
@@ -143,6 +148,11 @@ impl PgLeaderElection {
 
     /// Re-prove ownership every tick: this backend PID still owns the advisory row.
     pub async fn verify(&self, worker: &str) -> Result<bool, LeaderError> {
+        let _op = self.lock_op.lock().await;
+        self.verify_locked(worker).await
+    }
+
+    async fn verify_locked(&self, worker: &str) -> Result<bool, LeaderError> {
         if !self.held.lock().contains(worker) {
             return Ok(false);
         }
@@ -173,6 +183,7 @@ impl PgLeaderElection {
     }
 
     pub async fn release(&self, worker: &str) -> Result<(), LeaderError> {
+        let _op = self.lock_op.lock().await;
         let _: bool = sqlx::query_scalar(
             "SELECT pg_advisory_unlock(hashtextextended('pgw:worker:' || $1, 0))",
         )

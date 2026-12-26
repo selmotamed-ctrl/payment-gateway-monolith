@@ -290,19 +290,22 @@ async fn read_json_body(request: &HttpRequest, payload: Payload) -> Result<Value
         return Ok(Value::Null);
     };
     if crate::http::is_json_content_type(content_type) {
-        let bytes = crate::http::read_payload(payload, REPORT_JSON_LIMIT).await?;
+        let bytes =
+            crate::http::read_payload(payload, crate::http::route_json_limit_for(request)).await?;
         if bytes.is_empty() {
             return Ok(Value::Object(Map::new()));
         }
-        return crate::http::parse_json_body(bytes.as_ref());
+        return crate::http::parse_json_body_for_path(request.path(), bytes.as_ref());
     }
     if crate::http::is_urlencoded_content_type(content_type) {
-        let bytes = crate::http::read_payload(payload, REPORT_JSON_LIMIT).await?;
+        let bytes = crate::http::read_payload(payload, pg_http::limits::URLENCODED_LIMIT).await?;
         let mut map = Map::new();
         for (key, value) in url::form_urlencoded::parse(bytes.as_ref()) {
             map.insert(key.into_owned(), Value::String(value.into_owned()));
         }
-        return Ok(Value::Object(map));
+        let value = Value::Object(map);
+        crate::security::pan::assert_no_pan_json(request.path(), &value)?;
+        return Ok(value);
     }
     Ok(Value::Null)
 }

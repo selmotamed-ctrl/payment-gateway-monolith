@@ -1,7 +1,7 @@
 // UAT Studio v3.2 run state, checks, confirmations, defects, environment diagnostics and exports.
 import fs from "node:fs";
 import path from "node:path";
-import { HttpError, json, readJsonBody } from "../http.ts";
+import { HttpError, json, readJsonBody, securityHeaders } from "../http.ts";
 import type { StoredSession, UatStore } from "../store.ts";
 import { STEP_BY_ID, STEPS, CHAPTERS } from "../../catalog/path.ts";
 import { COVERAGE_TABS } from "../../catalog/coverage.ts";
@@ -251,8 +251,10 @@ async function environmentDiagnostics(): Promise<Record<string, unknown>> {
 }
 
 function csvEscape(value: unknown): string {
-  const text = String(value ?? "");
-  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+  const raw = String(value ?? "");
+  // Neutralize spreadsheet formula prefixes (CWE-1236) while keeping plain text readable.
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
 }
 
 function renderExport(store: UatStore, sessionId: string, format: string): {
@@ -428,11 +430,10 @@ export async function handleV3StateRequest(
     const rendered = renderExport(store, session.id, format === "md" ? "markdown" : format);
     return new Response(rendered.body, {
       status: 200,
-      headers: {
+      headers: securityHeaders({
         "Content-Type": rendered.contentType,
         "Content-Disposition": `attachment; filename="${rendered.filename}"`,
-        "Cache-Control": "no-store",
-      },
+      }),
     });
   }
 

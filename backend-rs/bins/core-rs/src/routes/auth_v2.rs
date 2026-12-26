@@ -578,10 +578,13 @@ async fn bootstrap_family(
             pg_domain_auth::AuthError::auth_required(),
         ));
     };
-    let verified = state
-        .auth
-        .verify_session_claims(&token, now)
-        .map_err(|_| crate::auth::api_error(pg_domain_auth::AuthError::session_invalid()))?;
+    let verified = match crate::auth::verified_session_from_request(request) {
+        Some(verified) => verified,
+        None => state
+            .auth
+            .verify_session_claims(&token, now)
+            .map_err(|_| crate::auth::api_error(pg_domain_auth::AuthError::session_invalid()))?,
+    };
     let Some(user) = load_user_by_id(&state.pools.main, user_id).await? else {
         return Err(crate::auth::api_error(
             pg_domain_auth::AuthError::session_user_missing(),

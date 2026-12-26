@@ -344,7 +344,7 @@ pub fn validate_target_with(
         return Err(EgressError::UnresolvedUrlTemplate(parameter.to_owned()));
     }
 
-    let parsed = Url::parse(url).map_err(|_| EgressError::MalformedUrl)?;
+    let mut parsed = Url::parse(url).map_err(|_| EgressError::MalformedUrl)?;
     let secure = parsed.scheme() == "https";
     if !secure && !(policy.allow_insecure_http && parsed.scheme() == "http") {
         return Err(EgressError::InsecureScheme);
@@ -361,6 +361,12 @@ pub fn validate_target_with(
     if host.is_empty() {
         return Err(EgressError::MalformedUrl);
     }
+    if serialized_host.ends_with('.') {
+        parsed
+            .set_host(Some(&host))
+            .map_err(|_| EgressError::MalformedUrl)?;
+    }
+    let serialized_host = parsed.host_str().ok_or(EgressError::MalformedUrl)?;
     let port = parsed
         .port_or_known_default()
         .ok_or(EgressError::MalformedUrl)?;
@@ -456,13 +462,21 @@ fn assert_no_dot_segments(url: &str) -> Result<(), EgressError> {
         Some(offset) => after_scheme.saturating_add(offset),
         None => end,
     };
-    if url[path_start..end]
-        .split('/')
-        .any(|segment| segment == "." || segment == "..")
-    {
+    if url[path_start..end].split('/').any(is_dot_segment) {
         return Err(EgressError::InvalidUrlPath);
     }
     Ok(())
+}
+
+/// Match WHATWG single- and double-dot path segments (including percent-encoded `%2e` forms).
+fn is_dot_segment(segment: &str) -> bool {
+    matches!(segment.len(), 1..=6)
+        && (segment.eq_ignore_ascii_case(".")
+            || segment.eq_ignore_ascii_case("..")
+            || segment.eq_ignore_ascii_case("%2e")
+            || segment.eq_ignore_ascii_case(".%2e")
+            || segment.eq_ignore_ascii_case("%2e.")
+            || segment.eq_ignore_ascii_case("%2e%2e"))
 }
 
 /// The first unresolved `{{key}}` / `{key}` path placeholder.
@@ -609,6 +623,22 @@ mod tests {
             validate("https://gateway.example/./admin").expect_err("dot"),
             EgressError::InvalidUrlPath
         );
+        for encoded in [
+            "https://gateway.example/public/%2e%2e/admin",
+            "https://gateway.example/public/%2E%2e/admin",
+            "https://gateway.example/public/%2e%2E/admin",
+            "https://gateway.example/public/%2E%2E/admin",
+            "https://gateway.example/public/.%2e/admin",
+            "https://gateway.example/public/%2e./admin",
+            "https://gateway.example/public/%2e/admin",
+            "https://gateway.example/public/%2E/admin",
+        ] {
+            assert_eq!(
+                validate(encoded).expect_err(encoded),
+                EgressError::InvalidUrlPath,
+                "{encoded}"
+            );
+        }
         // The query is not a path and may contain dots.
         assert!(validate("https://gateway.example/a?next=../b").is_ok());
     }
@@ -656,12 +686,15 @@ mod tests {
     #[test]
     fn the_host_must_be_on_the_allowlist_case_insensitively() {
         let resolver = resolver();
-        assert!(validate_target(
+        let trailing_dot = validate_target(
             "https://GATEWAY.example./",
             &HostAllowlist::new(&["gateway.example"]),
-            &resolver
+            &resolver,
         )
-        .is_ok());
+        .expect("trailing root dot");
+        assert_eq!(trailing_dot.host, "gateway.example");
+        assert_eq!(trailing_dot.url.host_str(), Some("gateway.example"));
+        assert_eq!(trailing_dot.url.as_str(), "https://gateway.example/");
         let error = validate_target(
             "https://other.example/",
             &HostAllowlist::new(&["gateway.example"]),

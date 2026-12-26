@@ -349,7 +349,7 @@ pub fn regenerate_crl(paths: &PkiPaths, list: &RevocationList, now: i64) -> Resu
     // PostgreSQL (and any OpenSSL verifier with CRL_CHECK_ALL) requires a CRL for *every* CA in
     // the chain: without a root-issued CRL the intermediate fails with "unable to get certificate
     // CRL". The intermediate CRL stays first (the helpers below read the first block).
-    if let Some(root_crl) = root_crl_pem(paths, now)? {
+    if let Some(root_crl) = root_crl_pem(paths, list, now)? {
         if !pem.ends_with('\n') {
             pem.push('\n');
         }
@@ -368,7 +368,7 @@ pub const ROOT_CRL_DAYS: u16 = 1095;
 ///
 /// Returns `None` when the root key is offline; the previously published `root-crl.pem` is then
 /// reused while it is valid, so a deployment keeps working between key ceremonies.
-fn root_crl_pem(paths: &PkiPaths, now: i64) -> Result<Option<String>> {
+fn root_crl_pem(paths: &PkiPaths, list: &RevocationList, now: i64) -> Result<Option<String>> {
     let path = paths.dir().join(ROOT_CRL_FILE);
     if paths.root_key().is_file() {
         let root_pem = std::fs::read_to_string(paths.root_cert())
@@ -378,6 +378,32 @@ fn root_crl_pem(paths: &PkiPaths, now: i64) -> Result<Option<String>> {
         let key = KeyPair::from_pem(&root_key_pem).context("the root CA key cannot be loaded")?;
         let issuer = Issuer::from_ca_cert_pem(&root_pem, key)
             .context("the root CA certificate cannot sign the CRL")?;
+        let intermediate_serial = if paths.intermediate_cert().is_file() {
+            inventory::inspect_certificate_file(&paths.intermediate_cert(), "intermediate-ca")
+                .ok()
+                .map(|status| status.serial)
+        } else {
+            None
+        };
+        let mut revoked_certs = Vec::new();
+        for entry in &list.entries {
+            let matches_intermediate = intermediate_serial
+                .as_deref()
+                .is_some_and(|serial| entry.serial.eq_ignore_ascii_case(serial))
+                || entry.name.as_deref() == Some("intermediate-ca");
+            if !matches_intermediate {
+                continue;
+            }
+            let serial_bytes = hex_bytes(&entry.serial)?;
+            let (_, revocation_reason) = reason(&entry.reason)?;
+            let (year, month, day) = ymd_from_unix(entry.revoked_at_unix);
+            revoked_certs.push(RevokedCertParams {
+                serial_number: SerialNumber::from_slice(&serial_bytes),
+                revocation_time: rcgen::date_time_ymd(year, month, day),
+                reason_code: revocation_reason,
+                invalidity_date: None,
+            });
+        }
         let (this_year, this_month, this_day) = ymd_from_unix(now.saturating_sub(DAY_SECONDS));
         let (next_year, next_month, next_day) =
             ymd_from_unix(now.saturating_add(i64::from(ROOT_CRL_DAYS) * DAY_SECONDS));
@@ -386,7 +412,7 @@ fn root_crl_pem(paths: &PkiPaths, now: i64) -> Result<Option<String>> {
             next_update: rcgen::date_time_ymd(next_year, next_month, next_day),
             crl_number: SerialNumber::from(u64::try_from(now.max(1)).unwrap_or(1)),
             issuing_distribution_point: None,
-            revoked_certs: Vec::new(),
+            revoked_certs,
             key_identifier_method: KeyIdMethod::Sha256,
         };
         let pem = params
@@ -418,40 +444,96 @@ fn pem_crl_expired(data: &[u8], now: i64) -> bool {
         .is_none_or(|next_update| next_update.timestamp() < now)
 }
 
-/// Number of CRL blocks in a PEM bundle.
-fn crl_block_count(data: &[u8]) -> usize {
-    String::from_utf8_lossy(data)
-        .matches("-----BEGIN X509 CRL-----")
-        .count()
+/// Verify that `crl.pem` was signed by the given intermediate CA certificate (and, when
+/// `internal-ca.crt` exists, verify every subsequent root-issued CRL block as well).
+#[cfg(test)]
+pub fn verify_crl_signature(paths: &PkiPaths, issuer: &CertificateStatus, now: i64) -> Result<()> {
+    let root = if paths.root_cert().is_file() {
+        Some(inventory::inspect_certificate_file(
+            &paths.root_cert(),
+            "internal-ca",
+        )?)
+    } else {
+        None
+    };
+    verify_crl_bundle_signatures(paths, issuer, root.as_ref(), now)
 }
 
-/// Verify that `crl.pem` was signed by the given issuer certificate.
-pub fn verify_crl_signature(paths: &PkiPaths, issuer: &CertificateStatus, now: i64) -> Result<()> {
+/// Verify every CRL block in `crl.pem` against its issuer (block 0: intermediate CA;
+/// block 1+: root CA) and ensure every block has a non-expired `nextUpdate`.
+pub fn verify_crl_bundle_signatures(
+    paths: &PkiPaths,
+    intermediate: &CertificateStatus,
+    root: Option<&CertificateStatus>,
+    now: i64,
+) -> Result<()> {
     let path = paths.crl();
     let data = std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
-    let pem = x509_parser::pem::parse_x509_pem(&data)
-        .map_err(|error| anyhow::anyhow!("cannot parse {}: {error}", path.display()))?
-        .1;
-    let (_, crl) = x509_parser::parse_x509_crl(&pem.contents)
-        .map_err(|error| anyhow::anyhow!("invalid CRL {}: {error}", path.display()))?;
-    let (_, issuer_cert) = x509_parser::parse_x509_certificate(&issuer.der)
+    let (_, intermediate_cert) = x509_parser::parse_x509_certificate(&intermediate.der)
         .map_err(|error| anyhow::anyhow!("cannot parse the issuer certificate: {error}"))?;
-    crl.verify_signature(issuer_cert.public_key())
-        .map_err(|error| {
-            anyhow::anyhow!("CRL signature does not match the current intermediate CA: {error}")
-        })?;
-    if let Some(next_update) = crl.next_update() {
-        if next_update.timestamp() < now {
+    let root_cert = match root {
+        Some(status) => Some(
+            x509_parser::parse_x509_certificate(&status.der)
+                .map_err(|error| anyhow::anyhow!("cannot parse the root CA certificate: {error}"))?
+                .1,
+        ),
+        None => None,
+    };
+
+    let mut count = 0usize;
+    for entry in x509_parser::pem::Pem::iter_from_buffer(&data) {
+        let pem =
+            entry.map_err(|error| anyhow::anyhow!("cannot parse {}: {error}", path.display()))?;
+        let (_, crl) = x509_parser::parse_x509_crl(&pem.contents)
+            .map_err(|error| anyhow::anyhow!("invalid CRL in {}: {error}", path.display()))?;
+        if count == 0 {
+            crl.verify_signature(intermediate_cert.public_key())
+                .map_err(|error| {
+                    anyhow::anyhow!(
+                        "CRL signature does not match the current intermediate CA: {error}"
+                    )
+                })?;
+        } else {
+            let Some(root_cert) = root_cert.as_ref() else {
+                bail!(
+                    "{} contains a root CRL block but internal-ca.crt is unavailable to verify it",
+                    path.display()
+                );
+            };
+            crl.verify_signature(root_cert.public_key())
+                .map_err(|error| {
+                    anyhow::anyhow!("root CRL signature does not match internal-ca: {error}")
+                })?;
+        }
+        let Some(next_update) = crl.next_update() else {
             bail!(
-                "CRL expired on {}; signing a new one (pki revoke or a CA rotation) sets the next update {CRL_DAYS} days ahead",
+                "CRL block {count} in {} is missing nextUpdate",
+                path.display()
+            );
+        };
+        if next_update.timestamp() < now {
+            let label = if count == 0 { "CRL" } else { "root CRL" };
+            let days = if count == 0 { CRL_DAYS } else { ROOT_CRL_DAYS };
+            bail!(
+                "{label} expired on {}; signing a new one (pki revoke or a CA rotation) sets the next update {days} days ahead",
                 format_unix_rfc3339(next_update.timestamp())
             );
         }
+        count += 1;
+    }
+    if count == 0 {
+        bail!("{} contains no CRL PEM blocks", path.display());
+    }
+    if paths.root_key().is_file() && count < 2 {
+        bail!(
+            "{} is missing the root-issued CRL block (expected intermediate + root CRL)",
+            path.display()
+        );
     }
     Ok(())
 }
 
-/// Whether `crl.pem` is missing, unreadable, or past its `nextUpdate`.
+/// Whether `crl.pem` is missing, unreadable, incomplete, or has any block past its `nextUpdate`.
 ///
 /// `pki renew` uses this to repair the file without rewriting it on every no-op run: a CRL is a
 /// deployed artefact (`ssl_crl_file`), so an expired or absent one is a real breakage.
@@ -461,21 +543,39 @@ pub fn crl_is_expired(paths: &PkiPaths, now: i64) -> Result<bool> {
         return Ok(true);
     }
     let data = std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
-    // A bundle published before the root CRL existed is incomplete when the root key can sign one.
-    if paths.root_key().is_file() && crl_block_count(&data) < 2 {
+    let mut count = 0usize;
+    for entry in x509_parser::pem::Pem::iter_from_buffer(&data) {
+        let pem =
+            entry.map_err(|error| anyhow::anyhow!("cannot parse {}: {error}", path.display()))?;
+        let (_, crl) = x509_parser::parse_x509_crl(&pem.contents)
+            .map_err(|error| anyhow::anyhow!("invalid CRL {}: {error}", path.display()))?;
+        if crl
+            .next_update()
+            .is_none_or(|next_update| next_update.timestamp() < now)
+        {
+            return Ok(true);
+        }
+        count += 1;
+    }
+    if count == 0 {
         return Ok(true);
     }
-    let pem = x509_parser::pem::parse_x509_pem(&data)
-        .map_err(|error| anyhow::anyhow!("cannot parse {}: {error}", path.display()))?
-        .1;
-    let (_, crl) = x509_parser::parse_x509_crl(&pem.contents)
-        .map_err(|error| anyhow::anyhow!("invalid CRL {}: {error}", path.display()))?;
-    Ok(crl
-        .next_update()
-        .is_none_or(|next_update| next_update.timestamp() < now))
+    // A bundle published before the root CRL existed is incomplete when the root key can sign one.
+    Ok(paths.root_key().is_file() && count < 2)
 }
 
-/// Whether `crl.pem` exists and lists `serial` (used by `verify` and tests).
+fn crl_der_contains_serial(der: &[u8], path: &std::path::Path, wanted: &str) -> Result<bool> {
+    let (_, crl) = x509_parser::parse_x509_crl(der)
+        .map_err(|error| anyhow::anyhow!("invalid CRL {}: {error}", path.display()))?;
+    let found = crl.iter_revoked_certificates().any(|entry| {
+        let text = entry.serial().to_str_radix(16);
+        let width = wanted.len().max(text.len());
+        format!("{text:0>width$}").eq_ignore_ascii_case(wanted)
+    });
+    Ok(found)
+}
+
+/// Whether `crl.pem` exists and lists `serial` in the intermediate CRL (first block).
 pub fn crl_contains(paths: &PkiPaths, serial: &str) -> Result<bool> {
     let wanted = normalise_serial(serial)?;
     let path = paths.crl();
@@ -486,14 +586,28 @@ pub fn crl_contains(paths: &PkiPaths, serial: &str) -> Result<bool> {
     let pem = x509_parser::pem::parse_x509_pem(&data)
         .map_err(|error| anyhow::anyhow!("cannot parse {}: {error}", path.display()))?
         .1;
-    let (_, crl) = x509_parser::parse_x509_crl(&pem.contents)
-        .map_err(|error| anyhow::anyhow!("invalid CRL {}: {error}", path.display()))?;
-    let found = crl.iter_revoked_certificates().any(|entry| {
-        let text = entry.serial().to_str_radix(16);
-        let width = wanted.len().max(text.len());
-        format!("{text:0>width$}").eq_ignore_ascii_case(&wanted)
-    });
-    Ok(found)
+    crl_der_contains_serial(&pem.contents, &path, &wanted)
+}
+
+/// Whether the root-issued CRL block(s) in `crl.pem` list `serial`.
+pub fn root_crl_contains(paths: &PkiPaths, serial: &str) -> Result<bool> {
+    let wanted = normalise_serial(serial)?;
+    let path = paths.crl();
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let data = std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    for (idx, entry) in x509_parser::pem::Pem::iter_from_buffer(&data).enumerate() {
+        let pem =
+            entry.map_err(|error| anyhow::anyhow!("cannot parse {}: {error}", path.display()))?;
+        if idx == 0 {
+            continue;
+        }
+        if crl_der_contains_serial(&pem.contents, &path, &wanted)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -662,6 +776,7 @@ mod tests {
     #[test]
     fn revoked_intermediate_is_in_the_crl() {
         let (paths, now) = setup("ca");
+        let root = inspect_certificate_file(&paths.root_cert(), "internal-ca").expect("root");
         let intermediate =
             inspect_certificate_file(&paths.intermediate_cert(), "intermediate-ca").expect("ca");
         let outcome = revoke(
@@ -673,6 +788,12 @@ mod tests {
         .expect("revoke");
         assert!(outcome.added);
         assert!(crl_contains(&paths, &intermediate.serial).expect("crl"));
+        assert!(
+            root_crl_contains(&paths, &intermediate.serial).expect("root crl"),
+            "revoked intermediate CA must appear in the root-issued CRL block"
+        );
+        verify_crl_bundle_signatures(&paths, &intermediate, Some(&root), now)
+            .expect("both CRL blocks must verify");
         let _ = std::fs::remove_dir_all(paths.dir());
     }
 

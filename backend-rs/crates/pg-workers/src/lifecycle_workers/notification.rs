@@ -262,6 +262,23 @@ pub trait NotificationAddressVault: Send + Sync {
         let _ = (table, column, row_id);
         self.open(ciphertext)
     }
+
+    /// Seals a value bound to a specific row context (`VAULT_V2_BOUND_AAD_ENABLED`).
+    ///
+    /// The default ignores the row context and calls [`Self::seal`], matching [`Self::open_bound`]
+    /// for vaults without row-bound AAD. [`ProcessVault`] overrides it so fanned-out rows can
+    /// re-seal copied secrets to the destination row's id before insert.
+    fn seal_row_bound(
+        &self,
+        plaintext: &str,
+        key_id: &str,
+        table: &str,
+        column: &str,
+        row_id: &str,
+    ) -> Option<String> {
+        let _ = (table, column, row_id);
+        self.seal(plaintext, key_id).ok()
+    }
 }
 
 /// The production Vault, built from `KMS_KEYS_JSON` / `KMS_MASTER_KEY`.
@@ -384,6 +401,17 @@ impl NotificationAddressVault for ProcessVault {
         ciphertext: &str,
     ) -> Option<String> {
         self.decrypt_bound(ciphertext, table, column, row_id)
+    }
+
+    fn seal_row_bound(
+        &self,
+        plaintext: &str,
+        key_id: &str,
+        table: &str,
+        column: &str,
+        row_id: &str,
+    ) -> Option<String> {
+        ProcessVault::seal_bound(self, plaintext, key_id, table, column, row_id)
     }
 }
 
@@ -2377,6 +2405,24 @@ mod tests {
         );
         assert_eq!(
             trait_vault.open_bound("notifications", "address_ciphertext", &other, &sealed),
+            None
+        );
+        // Re-sealing through the trait binds to the destination row id.
+        let resealed = trait_vault
+            .seal_row_bound(
+                "payer@example.com",
+                "notification-address",
+                "notifications",
+                "address_ciphertext",
+                &other,
+            )
+            .expect("resealed");
+        assert_eq!(
+            trait_vault.open_bound("notifications", "address_ciphertext", &other, &resealed),
+            Some("payer@example.com".to_owned())
+        );
+        assert_eq!(
+            trait_vault.open_bound("notifications", "address_ciphertext", &id, &resealed),
             None
         );
     }

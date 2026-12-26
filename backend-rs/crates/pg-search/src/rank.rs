@@ -233,7 +233,12 @@ const FORBIDDEN_KEY_FRAGMENTS: &[&str] = &[
 /// `isForbiddenKey`.
 #[must_use]
 pub fn is_forbidden_key(key: &str) -> bool {
-    let normalized = key.to_lowercase();
+    let mut normalized = String::with_capacity(key.len());
+    for ch in key.chars() {
+        if ch.is_alphanumeric() {
+            normalized.extend(ch.to_lowercase());
+        }
+    }
     FORBIDDEN_RESULT_KEYS.contains(&normalized.as_str())
         || FORBIDDEN_KEY_FRAGMENTS
             .iter()
@@ -508,7 +513,18 @@ mod tests {
         assert!(!clean.meta.contains_key("emptyNote"));
         assert!(is_forbidden_key("nationalIdCiphertext"));
         assert!(is_forbidden_key("ibanCiphertext"));
+        assert!(is_forbidden_key("token_hash"));
+        assert!(is_forbidden_key("invitation-token-hash"));
+        assert!(is_forbidden_key("tax_id"));
+        assert!(is_forbidden_key("tax-number"));
+        assert!(is_forbidden_key("registration_no"));
+        assert!(is_forbidden_key("commercial-registry-number"));
+        assert!(is_forbidden_key("before_json"));
+        assert!(is_forbidden_key("after-json"));
+        assert!(is_forbidden_key("raw_payload"));
+        assert!(is_forbidden_key("match_list_name"));
         assert!(!is_forbidden_key("reference"));
+        assert!(!is_forbidden_key("provider_source"));
     }
 
     #[test]

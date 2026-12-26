@@ -12,13 +12,16 @@
 
 #![forbid(unsafe_code)]
 
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Context, Poll};
 
 use ntex::http::encoding::Decoder;
+use ntex::http::error::PayloadError;
 use ntex::http::header::ContentEncoding;
 use ntex::http::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE};
 use ntex::http::HeaderMap;
-use ntex::util::stream_recv;
+use ntex::util::{stream_recv, Bytes, Stream};
 use ntex::web;
 
 use crate::error::EdgeFailure;
@@ -151,8 +154,51 @@ impl BodyReadCounter {
     }
 }
 
+/// Streaming byte-count cap applied before decompression so crafted gzip/deflate/zstd streams
+/// of empty/no-op blocks cannot run indefinitely without triggering `413 PAYLOAD_TOO_LARGE`.
+struct CappedStream<S> {
+    inner: S,
+    remaining: u64,
+    overflowed: bool,
+}
+
+impl<S> CappedStream<S> {
+    fn new(inner: S, cap: u64) -> Self {
+        Self {
+            inner,
+            remaining: cap,
+            overflowed: false,
+        }
+    }
+}
+
+impl<S> Stream for CappedStream<S>
+where
+    S: Stream<Item = Result<Bytes, PayloadError>> + Unpin,
+{
+    type Item = Result<Bytes, PayloadError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.overflowed {
+            return Poll::Ready(None);
+        }
+        match Pin::new(&mut self.inner).poll_next(cx) {
+            Poll::Ready(Some(Ok(chunk))) => {
+                let len = chunk.len() as u64;
+                if len > self.remaining {
+                    self.overflowed = true;
+                    return Poll::Ready(Some(Err(PayloadError::Overflow)));
+                }
+                self.remaining -= len;
+                Poll::Ready(Some(Ok(chunk)))
+            }
+            other => other,
+        }
+    }
+}
+
 /// Read the payload, inflating it when a supported encoding is present, and enforce `limit` on the
-/// decoded size. The payload is consumed.
+/// decoded size (and `limit + 64 KiB` on the compressed input). The payload is consumed.
 pub async fn read_decoded(
     payload: web::types::Payload,
     headers: &HeaderMap,
@@ -160,11 +206,15 @@ pub async fn read_decoded(
     counter: Option<&BodyReadCounter>,
 ) -> Result<Vec<u8>, EdgeFailure> {
     let encoding = parse_content_encoding(headers).map_err(EncodingRejection::to_failure)?;
-    if encoding == BodyEncoding::Identity {
-        if let Some(length) = declared_length(headers) {
-            if length > limit {
-                return Err(EdgeFailure::payload_too_large());
-            }
+    let compressed_limit = limit.saturating_add(64 * 1024);
+    if let Some(length) = declared_length(headers) {
+        let cap = if encoding == BodyEncoding::Identity {
+            limit
+        } else {
+            compressed_limit
+        };
+        if length > cap {
+            return Err(EdgeFailure::payload_too_large());
         }
     }
     if let Some(counter) = counter {
@@ -176,7 +226,7 @@ pub async fn read_decoded(
             let mut payload = payload;
             while let Some(chunk) = payload.recv().await {
                 let chunk = chunk.map_err(|_| EdgeFailure::body_parser(400))?;
-                if output.len() as u64 + chunk.len() as u64 > limit {
+                if chunk.len() as u64 > limit.saturating_sub(output.len() as u64) {
                     return Err(EdgeFailure::payload_too_large());
                 }
                 output.extend_from_slice(&chunk);
@@ -185,7 +235,6 @@ pub async fn read_decoded(
         BodyEncoding::Brotli => {
             // The brotli decoder is a `Read` adapter, so collect the compressed body (bounded)
             // and decompress on the blocking pool with a capped output reader.
-            let compressed_limit = limit.saturating_add(64 * 1024);
             let compressed = read_compressed(payload, compressed_limit).await?;
             let output_limit = limit;
             output =
@@ -202,10 +251,15 @@ pub async fn read_decoded(
                     return Err(EdgeFailure::server_error())
                 }
             };
-            let mut decoder = Decoder::new(payload.into_inner(), encoding);
+            let capped = CappedStream::new(payload.into_inner(), compressed_limit);
+            let mut decoder = Decoder::new(capped, encoding);
             while let Some(chunk) = stream_recv(&mut decoder).await {
-                let chunk = chunk.map_err(|_| EdgeFailure::body_parser(400))?;
-                if output.len() as u64 + chunk.len() as u64 > limit {
+                let chunk = match chunk {
+                    Ok(chunk) => chunk,
+                    Err(PayloadError::Overflow) => return Err(EdgeFailure::payload_too_large()),
+                    Err(_) => return Err(EdgeFailure::body_parser(400)),
+                };
+                if chunk.len() as u64 > limit.saturating_sub(output.len() as u64) {
                     return Err(EdgeFailure::payload_too_large());
                 }
                 output.extend_from_slice(&chunk);
@@ -393,5 +447,43 @@ mod tests {
             declared_length(&headers(&[("content-length", "nope")])),
             None
         );
+    }
+
+    #[ntex::test]
+    async fn capped_stream_overflows_after_exceeding_compressed_budget() {
+        use std::collections::VecDeque;
+
+        struct QueueStream(VecDeque<Result<Bytes, PayloadError>>);
+
+        impl Stream for QueueStream {
+            type Item = Result<Bytes, PayloadError>;
+
+            fn poll_next(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<Option<Self::Item>> {
+                Poll::Ready(self.0.pop_front())
+            }
+        }
+
+        let stream = QueueStream(VecDeque::from([
+            Ok(Bytes::from_static(b"1234")),
+            Ok(Bytes::from_static(b"5678")),
+            Ok(Bytes::from_static(b"9")),
+        ]));
+        let mut capped = CappedStream::new(stream, 8);
+        assert_eq!(
+            stream_recv(&mut capped).await.expect("first").expect("ok"),
+            Bytes::from_static(b"1234")
+        );
+        assert_eq!(
+            stream_recv(&mut capped).await.expect("second").expect("ok"),
+            Bytes::from_static(b"5678")
+        );
+        assert!(matches!(
+            stream_recv(&mut capped).await,
+            Some(Err(PayloadError::Overflow))
+        ));
+        assert!(stream_recv(&mut capped).await.is_none());
     }
 }

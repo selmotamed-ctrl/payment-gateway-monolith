@@ -19,7 +19,9 @@ import { api } from "@/state/api";
 import { useOpenQuery } from "@/composables/useOpenQuery";
 import { urlsMap } from "@/constants/urlsMap";
 import { xlsxUIPipeline } from "@/utils/xlsx";
+import Decimal from "decimal.js";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
+import { formatMoney as formatDecimalMoney } from "@/utils/money";
 import { showSnackBar } from "@/utils/snackBar";
 import { useSafeguard } from "@/components/guide/useSafeguard";
 
@@ -116,9 +118,11 @@ const formatDateTime = (value: string | null | undefined): string => {
 
 const formatMoney = (value: string | null | undefined, currency = "LYD"): string => {
     if (value === null || value === undefined || value === "") return "—";
-    const number = Number(value);
-    if (!Number.isFinite(number)) return String(value);
-    return `${number.toFixed(4)} ${currency}`;
+    try {
+        return formatDecimalMoney(new Decimal(value), { currency, precision: 4 });
+    } catch {
+        return String(value);
+    }
 };
 
 const formatHours = (hours: number): string => (hours < 24 ? `${hours}h` : `${Math.round(hours / 24)}d`);

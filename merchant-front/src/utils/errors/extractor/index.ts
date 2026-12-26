@@ -33,8 +33,18 @@ export const extractApiError = (_error: any): ApiError | null => {
 
     const accumulateSubErrorsList = (error: ApiError) => {
         const errorsList = [] as string[];
-        for (const key in error?.errors) {
-            errorsList.push(...((error.errors as any)[key] || []));
+        if (Array.isArray(error?.errors)) {
+            for (const entry of error.errors) {
+                if (typeof entry === "string") errorsList.push(entry);
+            }
+        } else if (error?.errors && typeof error.errors === "object") {
+            const record = error.errors as unknown as Record<string, unknown>;
+            for (const key of Object.keys(record)) {
+                const entry = record[key];
+                if (Array.isArray(entry)) {
+                    errorsList.push(...entry);
+                }
+            }
         }
         return errorsList;
     };
@@ -48,27 +58,50 @@ export const extractApiError = (_error: any): ApiError | null => {
         };
     }
 
-    if (!_error?.response?.data || typeof _error?.response?.data != "object") {
+    const response = _error?.response;
+    if (!response) {
         return null;
     }
 
-    const errorData: ApiError = _error.response?.data;
+    const httpStatus = typeof response.status === "number" && Number.isFinite(response.status) ? response.status : undefined;
+    const responseData = response.data;
+    const normalized =
+        responseData && typeof responseData === "object" && !Array.isArray(responseData)
+            ? (Object.fromEntries(
+                  Object.entries(responseData).map(([key, value]) => [String(key).toLowerCase(), value]),
+              ) as Record<string, any>)
+            : null;
 
-    const normalized = Object.fromEntries(
-        Object.entries(errorData).map(([key, value]) => {
-            return [String(key).toLowerCase(), value];
-        }),
-    ) as any;
+    const rawBodyStatus = normalized?.status;
+    const errorStatus =
+        typeof rawBodyStatus === "number" && Number.isFinite(rawBodyStatus) ? rawBodyStatus : httpStatus;
 
-    const errorStatus: number | undefined = normalized?.status;
-    const errorMessage: string | undefined = normalized?.error ?? normalized?.message;
-    const errorCode: string | undefined = normalized?.code;
+    const bodyStringMessage =
+        typeof responseData === "string" && responseData.trim() && !responseData.trimStart().startsWith("<")
+            ? responseData.trim().slice(0, 300)
+            : undefined;
+    const errorMessage =
+        (typeof normalized?.error === "string" && normalized.error.trim() ? normalized.error : undefined) ??
+        (typeof normalized?.message === "string" && normalized.message.trim() ? normalized.message : undefined) ??
+        bodyStringMessage ??
+        (typeof response.statusText === "string" && response.statusText.trim() ? response.statusText.trim() : undefined) ??
+        (typeof _error?.message === "string" && _error.message.trim() ? _error.message.trim() : undefined) ??
+        "unexpected error occurred";
 
-    if (errorCode && errorStatus && errorMessage) {
+    const errorCode =
+        typeof normalized?.code === "string" && normalized.code.trim() ? normalized.code : "HTTP_ERROR";
+
+    const errorList = Array.isArray(normalized?.errors)
+        ? normalized.errors
+        : normalized?.errors && typeof normalized.errors === "object"
+          ? accumulateSubErrorsList(normalized as ApiError)
+          : [];
+
+    if (typeof errorStatus === "number") {
         return {
-            code: normalized.code,
+            code: errorCode,
             error: errorMessage,
-            errors: normalized.errors ?? [],
+            errors: errorList,
             status: errorStatus,
         };
     }

@@ -26,6 +26,50 @@ export type XlsxHeader = {
 );
 
 
+const FORMULA_TRIGGER_RE = /^[=+\-@\t\r]/;
+const TRIMMED_FORMULA_TRIGGER_RE = /^\s+[=+\-@]/;
+const PLAIN_NUMBER_RE = /^[+-]?\d+(?:\.\d+)?$/;
+
+/**
+ * Neutralize spreadsheet formula-injection strings (matching `pg-office::safe_text_cow`).
+ * Plain numeric strings (e.g. `"-12.5000"`) remain untouched so financial exports stay readable.
+ */
+export function neutralizeFormulaCell(value: unknown): unknown {
+    if (typeof value !== "string" || value.length === 0) return value;
+    if (PLAIN_NUMBER_RE.test(value.trim())) return value;
+    if (FORMULA_TRIGGER_RE.test(value) || TRIMMED_FORMULA_TRIGGER_RE.test(value)) {
+        return `'${value}`;
+    }
+    return value;
+}
+
+function sanitizeXlsxRow(row: unknown): unknown {
+    if (!row || typeof row !== "object") return row;
+    if (Array.isArray(row)) {
+        let copy: unknown[] | null = null;
+        for (let i = 0; i < row.length; i += 1) {
+            const value = row[i];
+            const next = neutralizeFormulaCell(value);
+            if (next !== value) {
+                copy ??= row.slice();
+                copy[i] = next;
+            }
+        }
+        return copy ?? row;
+    }
+    let copy: Record<string, unknown> | null = null;
+    for (const key in row) {
+        if (!Object.prototype.hasOwnProperty.call(row, key)) continue;
+        const value = (row as Record<string, unknown>)[key];
+        const next = neutralizeFormulaCell(value);
+        if (next !== value) {
+            copy ??= { ...(row as Record<string, unknown>) };
+            copy[key] = next;
+        }
+    }
+    return copy ?? row;
+}
+
 const ensureXlsxTitle = (title: string): string => {
     const trimmed = title.trim() || "export";
     return trimmed.toLowerCase().endsWith(".xlsx") ? trimmed : `${trimmed}.xlsx`;
@@ -46,10 +90,11 @@ function writeXlsxSheet(
         },
     });
 
+    const headerByKey = new Map(headers?.map((h) => [h.key || h.text, h]) ?? []);
     worksheet.columns = headers?.map((h) => {
         return {
             key: h.key || h.text,
-            header: h.text,
+            header: String(neutralizeFormulaCell(h.text)),
         } satisfies Partial<ExcelJS.Column>;
     });
 
@@ -72,7 +117,8 @@ function writeXlsxSheet(
             vertical: "middle",
         };
 
-        const header = headers.find((h) => h.text == col.header)!;
+        const header = col.key ? headerByKey.get(col.key) : undefined;
+        if (!header) return;
         if (header.type == "boolean") {
             (worksheet as any).dataValidations.add(
                 `${col.letter}2:${col.letter}9999`,
@@ -102,8 +148,8 @@ function writeXlsxSheet(
         }
     });
 
-    if (data) {
-        worksheet.addRows(data);
+    if (data?.length) {
+        worksheet.addRows(data.map(sanitizeXlsxRow));
     }
 
     worksheet.eachColumnKey((col) => {

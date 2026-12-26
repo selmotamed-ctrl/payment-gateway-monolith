@@ -68,16 +68,20 @@ impl SshVaultStore {
                     .to_owned(),
             ));
         };
-        if split == 0 {
+        let host = &target[..split];
+        if host.is_empty()
+            || host.starts_with('-')
+            || host.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
             return Err(StoreError::Other(
-                "BACKUP_SECONDARY_SSH_TARGET has no host".to_owned(),
+                "BACKUP_SECONDARY_SSH_TARGET has an invalid host".to_owned(),
             ));
         }
         Ok(Self {
             runner,
             mode: Mode::Ssh,
             remote: target.to_owned(),
-            host: target[..split].to_owned(),
+            host: host.to_owned(),
             base_path: target[split + 1..].trim_end_matches('/').to_owned(),
             allow_delete,
             timeout_ms,
@@ -120,6 +124,7 @@ impl SshVaultStore {
                 "BatchMode=yes".to_owned(),
                 "-o".to_owned(),
                 "ConnectTimeout=10".to_owned(),
+                "--".to_owned(),
                 self.host.clone(),
                 script.to_owned(),
             ],
@@ -776,6 +781,10 @@ mod tests {
         assert_eq!(calls[0].command, "ssh");
         assert!(calls[0]
             .args
+            .windows(2)
+            .any(|w| w == ["--", "vault@198.51.100.9"]));
+        assert!(calls[0]
+            .args
             .last()
             .expect("script")
             .starts_with("mkdir -p"));
@@ -861,5 +870,21 @@ mod tests {
         let health = store.health().await;
         assert!(!health.healthy);
         assert!(health.detail.contains("no such remote"));
+    }
+
+    #[test]
+    fn ssh_target_rejects_option_injection_and_whitespace() {
+        let runner = Arc::new(RecordingRunner::ok());
+        for bad in [
+            "-oProxyCommand=id:/mnt/offsite",
+            "vault@host name:/mnt/offsite",
+            "vault@host\n:/mnt/offsite",
+            ":/mnt/offsite",
+        ] {
+            assert!(
+                SshVaultStore::new(bad, runner.clone(), false, 1_000).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
     }
 }

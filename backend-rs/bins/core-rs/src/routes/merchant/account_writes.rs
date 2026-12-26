@@ -108,7 +108,7 @@ use super::{
 use crate::http::{error_response, is_json_content_type, is_urlencoded_content_type};
 use crate::routes::merchant::tenant::begin_merchant_tx;
 use crate::state::AppState;
-use pg_http::limits::{json_limit_for, MAX_JSON_BODY_BYTES_DEFAULT, URLENCODED_LIMIT};
+use pg_http::limits::{MAX_JSON_BODY_BYTES_DEFAULT, URLENCODED_LIMIT};
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy, ScopeRule};
 
 const ORIGIN_TOKENS_CREATE: &str = "core-back/api/internal/merchant.ts:3150";
@@ -327,7 +327,8 @@ async fn read_json_body(
         return Ok(None);
     };
     if is_json_content_type(content_type) {
-        let bytes = crate::http::read_payload(payload, json_limit_for(request.path())).await?;
+        let bytes =
+            crate::http::read_payload(payload, crate::http::route_json_limit_for(request)).await?;
         if bytes.is_empty() {
             return Ok(Some(Value::Object(Map::new())));
         }
@@ -335,7 +336,7 @@ async fn read_json_body(
         if !matches!(first, Some(b'{') | Some(b'[')) {
             return Err(ApiError::malformed_json());
         }
-        return crate::http::parse_json_body(&bytes).map(Some);
+        return crate::http::parse_json_body_for_path(request.path(), &bytes).map(Some);
     }
     if is_urlencoded_content_type(content_type) {
         let bytes = crate::http::read_payload(payload, URLENCODED_LIMIT).await?;
@@ -343,7 +344,9 @@ async fn read_json_body(
         for (key, value) in url::form_urlencoded::parse(&bytes) {
             map.insert(key.into_owned(), Value::String(value.into_owned()));
         }
-        return Ok(Some(Value::Object(map)));
+        let value = Value::Object(map);
+        crate::security::pan::assert_no_pan_json(request.path(), &value)?;
+        return Ok(Some(value));
     }
     Ok(None)
 }

@@ -18,6 +18,7 @@ use pg_deploy_plan::{is_provisioner_managed, plan};
 
 use crate::cli::{Cli, DeployArgs, DeployStrategy};
 use crate::commands::{Report, EXIT_FAILURE};
+use crate::ssh::transport::shell_quote;
 use crate::ssh::{HostLock, KnownHosts, RemoteRunner, SshTarget};
 use crate::util;
 
@@ -342,7 +343,9 @@ fn remote_hosts(config: &PgctlConfig) -> Vec<pg_deploy_config::Host> {
 }
 
 fn remote_finish_script(args: &DeployArgs, id: &str) -> String {
-    let remote = args.remote_dir.display();
+    let remote = args.remote_dir.display().to_string();
+    let remote_q = shell_quote(&remote);
+    let unit_q = shell_quote(&args.stack_unit);
     let mut restart = vec![args.stack_unit.clone()];
     if args.with_portals {
         restart.extend(PORTALS.iter().map(|(_, _, unit)| (*unit).to_owned()));
@@ -352,41 +355,43 @@ fn remote_finish_script(args: &DeployArgs, id: &str) -> String {
     }
     let restart_list = restart
         .iter()
-        .map(|unit| format!("'{unit}'"))
+        .map(|unit| shell_quote(unit))
         .collect::<Vec<_>>()
         .join(" ");
     let restart_block = if args.no_restart {
         format!(
-            "systemctl is-active --quiet {unit} || true\nsystemctl show --property=ActiveState,NRestarts --value {unit} || true\n",
-            unit = args.stack_unit
+            "systemctl is-active --quiet {unit_q} || true\nsystemctl show --property=ActiveState,NRestarts --value {unit_q} || true\n"
         )
     } else {
         format!(
-            "systemctl stop {unit} || true\nsystemctl start {unit}\nsystemctl is-active --quiet {unit}\nfor unit in {restart_list}; do if systemctl list-unit-files --no-legend \"$unit.service\" | grep -q .; then systemctl is-active --quiet \"$unit\" || systemctl restart \"$unit\"; systemctl is-active --quiet \"$unit\"; fi; done\nsystemctl show --property=ActiveState,NRestarts --value {unit}\n",
-            unit = args.stack_unit,
-            restart_list = restart_list,
+            "systemctl stop {unit_q} || true\nsystemctl start {unit_q}\nsystemctl is-active --quiet {unit_q}\nfor unit in {restart_list}; do if systemctl list-unit-files --no-legend \"$unit.service\" | grep -q .; then systemctl is-active --quiet \"$unit\" || systemctl restart \"$unit\"; systemctl is-active --quiet \"$unit\"; fi; done\nsystemctl show --property=ActiveState,NRestarts --value {unit_q}\n"
         )
     };
+    let release_prefix_q = shell_quote(&format!(
+        "{{\"release\":{},\"installed_at_unix\":",
+        serde_json::to_string(id).unwrap_or_else(|_| "\"unknown\"".to_owned())
+    ));
     format!(
         "set -euo pipefail\n\
-cd {remote}\n\
+cd {remote_q}\n\
 install -d -m 0750 .local/pgctl-local\n\
-printf '%s\\n' '{{\"release\":\"{id}\",\"installed_at_unix\":'\"$(date +%s)\"'}}' > .local/pgctl-local/release.json\n\
+printf '%s%s}}\\n' {release_prefix_q} \"$(date +%s)\" > .local/pgctl-local/release.json\n\
 {restart_block}",
-        remote = remote,
-        id = id,
-        restart_block = restart_block,
     )
 }
 
 fn remote_script(args: &DeployArgs, id: &str, archive_remote: &str) -> String {
-    let remote = args.remote_dir.display();
+    let remote = args.remote_dir.display().to_string();
+    let remote_q = shell_quote(&remote);
+    let archive_q = shell_quote(archive_remote);
+    let unit_q = shell_quote(&args.stack_unit);
     let portal_copy = if args.with_portals {
         PORTALS
             .iter()
             .map(|(name, directory, _)| {
+                let dst_q = shell_quote(&format!("{remote}/{directory}/dist/"));
                 format!(
-                    "  if [ -d .incoming/portals/{name}/dist ]; then rsync -a --delete --chown=pgdeploy:pgdeploy .incoming/portals/{name}/dist/ {remote}/{directory}/dist/; fi\n"
+                    "  if [ -d .incoming/portals/{name}/dist ]; then rsync -a --delete --chown=pgdeploy:pgdeploy .incoming/portals/{name}/dist/ {dst_q}; fi\n"
                 )
             })
             .collect::<String>()
@@ -394,40 +399,34 @@ fn remote_script(args: &DeployArgs, id: &str, archive_remote: &str) -> String {
         String::new()
     };
     let uat_copy = if args.with_uat {
+        let dst_q = shell_quote(&format!("{remote}/uat-studio/"));
         format!(
-            "  if [ -d .incoming/uat ]; then rsync -a --delete --chown=pgdeploy:pgdeploy .incoming/uat/ {remote}/uat-studio/; fi\n"
+            "  if [ -d .incoming/uat ]; then rsync -a --delete --chown=pgdeploy:pgdeploy .incoming/uat/ {dst_q}; fi\n"
         )
     } else {
         String::new()
     };
     let portal_dirs = PORTALS
         .iter()
-        .map(|(_, directory, _)| format!("{remote}/{directory}"))
+        .map(|(_, directory, _)| shell_quote(&format!("{remote}/{directory}")))
         .collect::<Vec<_>>()
         .join(" ");
-    let uat_dir = format!("{remote}/uat-studio");
+    let uat_dir_q = shell_quote(&format!("{remote}/uat-studio"));
     let unpack = format!(
         "set -euo pipefail\n\
-cd {remote}\n\
+cd {remote_q}\n\
 rm -rf .incoming\n\
 install -d -m 0750 .incoming\n\
-tar --zstd -xf {archive_remote} -C .incoming\n\
+tar --zstd -xf {archive_q} -C .incoming\n\
 # stop the supervised stack before replacing binaries that are currently mapped\n\
-systemctl stop {unit} || true\n\
-trap 'systemctl start {unit} || true' ERR\n\
-install -d -m 0755 backend-rs/target/release backend-rs/target/share {portal_dirs} {uat_dir}\n\
+systemctl stop {unit_q} || true\n\
+trap 'systemctl start {unit_q} || true' ERR\n\
+install -d -m 0755 backend-rs/target/release backend-rs/target/share {portal_dirs} {uat_dir_q}\n\
 rsync -a --delete --chown=pgdeploy:pgdeploy .incoming/bin/ backend-rs/target/release/\n\
 chmod 0755 backend-rs/target/release/*\n\
 rsync -a --delete --chown=pgdeploy:pgdeploy .incoming/share/db/ backend-rs/target/share/db/\n\
 {portal_copy}{uat_copy}\
 rm -rf .incoming\n",
-        remote = remote,
-        archive_remote = archive_remote,
-        unit = args.stack_unit,
-        portal_copy = portal_copy,
-        uat_copy = uat_copy,
-        portal_dirs = portal_dirs,
-        uat_dir = uat_dir,
     );
     format!("{unpack}{}", remote_finish_script(args, id))
 }
@@ -477,42 +476,61 @@ fn deploy_one(
         })
         .map_err(|error| Report::failure(error.to_string()))?;
 
-    let remote_archive = format!("/tmp/pg-release-{id}-{}.tar.zst", std::process::id());
-    if strategy == DeployStrategy::LocalBuild {
+    let output = if strategy == DeployStrategy::LocalBuild {
+        let remote_archive = format!("/tmp/pg-release-{id}-{}.tar.zst", std::process::id());
         runner
             .upload_file_streamed(archive, &remote_archive, 0o600, 1024 * 1024)
             .map_err(|error| Report::failure(format!("upload {}: {error}", archive.display())))?;
+        let script = remote_script(args, id, &remote_archive);
+        let output = runner
+            .run_privileged_checked(&script, Duration::from_secs(1800))
+            .map_err(|error| Report::failure(format!("install {}: {error}", host.name)))?;
+        let _ = runner.run_privileged_checked(
+            &format!("rm -f -- {}", shell_quote(&remote_archive)),
+            Duration::from_secs(60),
+        );
+        output
     } else {
-        // `remote-build`: upload the source archive cleanly with streaming chunks and compile on the host.
+        // `remote-build`: upload the source archive cleanly with streaming chunks, compile on
+        // the host, copy binaries + share/db, and run the finish/restart step without referencing
+        // any local-build release tarball.
         let source = archive;
         let source_remote = format!("/tmp/pg-source-{id}.tar.zst");
+        let source_q = shell_quote(&source_remote);
+        let remote_str = args.remote_dir.display().to_string();
+        let remote_q = shell_quote(&remote_str);
+        let unit_q = shell_quote(&args.stack_unit);
         runner
             .upload_file_streamed(source, &source_remote, 0o600, 1024 * 1024)
             .map_err(|error| Report::failure(format!("upload source: {error}")))?;
         let build = format!(
-            "set -euo pipefail\nrm -rf /opt/pg/build-src\ninstall -d -m 0750 /opt/pg/build-src\ntar --zstd -xf {source_remote} -C /opt/pg/build-src\ncd /opt/pg/build-src/backend-rs\ncargo build --release --workspace\n"
+            "set -euo pipefail\nrm -rf /opt/pg/build-src\ninstall -d -m 0750 /opt/pg/build-src\ntar --zstd -xf {source_q} -C /opt/pg/build-src\ncd /opt/pg/build-src/backend-rs\ncargo build --release --workspace\n"
         );
         runner
             .run_privileged_checked(&build, Duration::from_secs(3600))
             .map_err(|error| Report::failure(format!("remote cargo build: {error}")))?;
+        let binaries_q = BINARIES
+            .iter()
+            .map(|bin| shell_quote(bin))
+            .collect::<Vec<_>>()
+            .join(" ");
         let copy = format!(
-            "set -euo pipefail\ninstall -d -m 0755 {remote}/backend-rs/target/release\nfor b in {binaries}; do install -m 0755 /opt/pg/build-src/backend-rs/target/release/$b {remote}/backend-rs/target/release/$b; done\n",
-            remote = args.remote_dir.display(),
-            binaries = BINARIES.join(" ")
+            "set -euo pipefail\n\
+systemctl stop {unit_q} || true\n\
+trap 'systemctl start {unit_q} || true' ERR\n\
+install -d -m 0755 {remote_q}/backend-rs/target/release {remote_q}/backend-rs/target/share/db\n\
+for b in {binaries_q}; do install -m 0755 /opt/pg/build-src/backend-rs/target/release/\"$b\" {remote_q}/backend-rs/target/release/\"$b\"; done\n\
+rsync -a --delete --chown=pgdeploy:pgdeploy /opt/pg/build-src/backend-rs/db/ {remote_q}/backend-rs/target/share/db/\n"
         );
         runner
             .run_privileged_checked(&copy, Duration::from_secs(300))
             .map_err(|error| Report::failure(format!("install remote binaries: {error}")))?;
-        let _ = runner
-            .run_privileged_checked(&format!("rm -f {source_remote}"), Duration::from_secs(60));
-    }
-
-    let script = remote_script(args, id, &remote_archive);
-    let output = runner
-        .run_privileged_checked(&script, Duration::from_secs(1800))
-        .map_err(|error| Report::failure(format!("install {}: {error}", host.name)))?;
-    let _ =
-        runner.run_privileged_checked(&format!("rm -f {remote_archive}"), Duration::from_secs(60));
+        let _ =
+            runner.run_privileged_checked(&format!("rm -f -- {source_q}"), Duration::from_secs(60));
+        runner
+            .run_privileged_checked(&remote_finish_script(args, id), Duration::from_secs(1800))
+            .map_err(|error| Report::failure(format!("finish {}: {error}", host.name)))?
+    };
     let _ = runner.close();
     drop(lock);
     Ok(format!(

@@ -105,10 +105,23 @@ export const overlayZIndex = (id: string | null | undefined): number => {
     return 1000;
 };
 
+const isModalKind = (kind: PgOverlayKind): boolean =>
+    kind === "dialog" || kind === "drawer" || kind === "palette";
+
 export const isTopOverlay = (id: string | null | undefined): boolean => {
     if (!id) return true;
     let last: string | null = null;
     for (const key of registry.keys()) last = key;
+    return last === id;
+};
+
+/** True when no later modal surface (dialog, drawer, palette) sits above `id`. */
+export const isTopModalOverlay = (id: string | null | undefined): boolean => {
+    if (!id) return true;
+    let last: string | null = null;
+    for (const [key, entry] of registry) {
+        if (isModalKind(entry.kind)) last = key;
+    }
     return last === id;
 };
 

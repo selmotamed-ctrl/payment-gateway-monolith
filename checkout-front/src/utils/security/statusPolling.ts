@@ -1,5 +1,14 @@
 /** Polling fallback for the payment status stream, with capped exponential backoff. */
-export const TERMINAL_STATUSES = ["SUCCEEDED", "FAILED", "EXPIRED", "CANCELLED", "BLOCKED"] as const;
+export const TERMINAL_STATUSES = [
+    "SUCCEEDED",
+    "FAILED",
+    "EXPIRED",
+    "CANCELLED",
+    "BLOCKED",
+    "PARTIALLY_REFUNDED",
+    "REFUNDED",
+    "DISPUTED",
+] as const;
 
 export const isTerminalStatus = (status: unknown): boolean =>
     typeof status === "string" && (TERMINAL_STATUSES as readonly string[]).includes(status);

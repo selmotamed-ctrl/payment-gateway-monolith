@@ -689,6 +689,28 @@ describe("PgDateRangeInput", () => {
         expect(input.value).toBe("2026-11-01 → 2026-11-05");
         unmount();
     });
+
+    it("shifts the pair by one month when navigating from the right calendar", async () => {
+        const { el, unmount } = mount(RangeHarness, {
+            initial: { start: "2026-11-01", end: "2026-11-05" },
+        });
+        (el.querySelector("[data-pg-date-range]") as HTMLElement).click();
+        await nextFrame();
+        const label = () => el.querySelector('[data-pg-date-month="0"] .pg-cal__label')?.textContent ?? "";
+        const initialLeft = label();
+        const rightNext = el.querySelector('[data-pg-date-month="1"] [data-pg-cal-nav="next"]') as HTMLButtonElement;
+        const rightPrev = el.querySelector('[data-pg-date-month="1"] [data-pg-cal-nav="prev"]') as HTMLButtonElement;
+
+        rightNext.click();
+        await nextFrame();
+        expect(label()).not.toBe(initialLeft);
+        expect(label()).toContain("December");
+
+        rightPrev.click();
+        await nextFrame();
+        expect(label()).toBe(initialLeft);
+        unmount();
+    });
 });
 
 describe("TableFilters", () => {

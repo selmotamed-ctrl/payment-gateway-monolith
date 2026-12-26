@@ -60,7 +60,7 @@ mod tests {
         assert_eq!(line.normalised_currency(None).as_deref(), Some("LYD"));
         assert_eq!(line.occurred_on.expect("date").to_string(), "2026-11-01");
         assert_eq!(line.row_type, StatementRowType::Settlement);
-        assert_eq!(line.dedupe_key(), "PAY-1");
+        assert_eq!(line.dedupe_key(), "SETTLEMENT:our:PAY-1");
 
         // A quoted thousands separator is kept by the CSV reader but is not a plain decimal,
         // exactly like the TS `MONEY_PATTERN` (the parser must strip it first).

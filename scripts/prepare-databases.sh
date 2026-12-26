@@ -70,15 +70,13 @@ SQL
 
 for database in "${DATABASE}" "${TEST_DATABASE}" "${SANDBOX_DATABASE}"; do
   echo "Creating the database ${database} ..."
-  exists="$(psql_admin -tAc "SELECT 1 FROM pg_database WHERE datname = '${database}'")"
-  if [[ "${exists}" != "1" ]]; then
-    psql_admin -v ON_ERROR_STOP=1 \
-      -v database="${database}" \
-      -v owner="${APP_USER}" <<'SQL'
+  psql_admin -v ON_ERROR_STOP=1 \
+    -v database="${database}" \
+    -v owner="${APP_USER}" <<'SQL'
 SELECT format('CREATE DATABASE %I OWNER %I', :'database', :'owner')
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'database')
 \gexec
 SQL
-  fi
 done
 
 # v38: stamp each database with its execution plane before the migration
@@ -130,15 +128,15 @@ done
 
 echo
 echo "Databases are ready."
-echo "  DATABASE_URL=postgresql://${APP_USER}:${APP_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${DATABASE}"
-echo "  POSTGRES_TEST_DATABASE_URL=postgresql://${APP_USER}:${APP_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${TEST_DATABASE}"
-echo "  SANDBOX_DATABASE_URL=postgresql://${APP_USER}:${APP_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${SANDBOX_DATABASE}"
+echo "  DATABASE_URL=postgresql://${APP_USER}:<password>@${POSTGRES_HOST}:${POSTGRES_PORT}/${DATABASE}"
+echo "  POSTGRES_TEST_DATABASE_URL=postgresql://${APP_USER}:<password>@${POSTGRES_HOST}:${POSTGRES_PORT}/${TEST_DATABASE}"
+echo "  SANDBOX_DATABASE_URL=postgresql://${APP_USER}:<password>@${POSTGRES_HOST}:${POSTGRES_PORT}/${SANDBOX_DATABASE}"
 echo
 echo "Next:"
 echo "  cd backend-rs"
-echo "  export DATABASE_URL=postgresql://${APP_USER}:${APP_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${DATABASE}"
-echo "  export POSTGRES_TEST_DATABASE_URL=postgresql://${APP_USER}:${APP_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${TEST_DATABASE}"
-echo "  export SANDBOX_DATABASE_URL=postgresql://${APP_USER}:${APP_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${SANDBOX_DATABASE}"
+echo "  export DATABASE_URL=postgresql://${APP_USER}:<password>@${POSTGRES_HOST}:${POSTGRES_PORT}/${DATABASE}"
+echo "  export POSTGRES_TEST_DATABASE_URL=postgresql://${APP_USER}:<password>@${POSTGRES_HOST}:${POSTGRES_PORT}/${TEST_DATABASE}"
+echo "  export SANDBOX_DATABASE_URL=postgresql://${APP_USER}:<password>@${POSTGRES_HOST}:${POSTGRES_PORT}/${SANDBOX_DATABASE}"
 echo "  cargo run -p pgctl -- pki dev --dir ../.local/certs"
 echo "  cargo run -p core-rs -- seed base"
 echo "  cargo run -p pgctl -- --config ../pgctl.toml local up --profile full"

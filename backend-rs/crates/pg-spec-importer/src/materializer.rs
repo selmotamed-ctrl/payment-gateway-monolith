@@ -887,13 +887,12 @@ fn environment_template(environment: &EnvironmentSpec) -> NewEnvironmentTemplate
 }
 
 /// Builds the pure plan. Public so tests (and reviewers) can assert it without a database.
-#[must_use]
 pub fn plan_materialization(
     spec: &IntegrationSpec,
     mode: ImportMode,
     credentials_values: &BTreeMap<String, String>,
     sealer: &dyn SecretSealer,
-) -> MaterializePlan {
+) -> Result<MaterializePlan, ImportError> {
     let snapshot = snapshot_json(spec);
     let content_hash = sha256_hex(snapshot.as_bytes());
     let change_note = format!(
@@ -912,7 +911,9 @@ pub fn plan_materialization(
         }
         let value = supplied.cloned().unwrap_or_default();
         let sealed = if credential.is_secret {
-            sealer.seal(&value, "credential-set").unwrap_or_default()
+            sealer.seal(&value, "credential-set").map_err(|error| {
+                ImportError::Store(StoreError::new(format!("CREDENTIAL_SEAL_FAILED: {error}")))
+            })?
         } else {
             value
         };
@@ -925,7 +926,7 @@ pub fn plan_materialization(
         });
     }
 
-    MaterializePlan {
+    Ok(MaterializePlan {
         snapshot,
         content_hash,
         change_note,
@@ -1061,7 +1062,7 @@ pub fn plan_materialization(
             scope: Value::Object(spec.rail_route.scope.clone()),
         },
         credential_entries,
-    }
+    })
 }
 
 /// Imports a verified spec as a DRAFT gateway version.
@@ -1088,7 +1089,7 @@ pub async fn materialize_spec(
     };
 
     // ---- 2. Bind the secrets with the Vault ---------------------------------
-    let plan = plan_materialization(&spec, input.mode, &input.credentials_values, sealer);
+    let plan = plan_materialization(&spec, input.mode, &input.credentials_values, sealer)?;
     let execution_plane = input.execution_plane.trim().to_ascii_uppercase();
     if execution_plane != "LIVE" && execution_plane != "SANDBOX" {
         return Err(ImportError::EnvironmentMismatch {

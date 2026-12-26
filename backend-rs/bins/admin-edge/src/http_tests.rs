@@ -872,6 +872,89 @@ async fn sandbox_merchant_selector_prefers_header_then_query_then_body() {
     );
 }
 
+#[ntex::test]
+async fn sandbox_repeated_prefix_is_not_collapsed() {
+    let harness = Harness::new(&[]).await;
+    let auth = format!("Bearer {}", staff());
+    let headers = [
+        ("authorization", auth.as_str()),
+        ("content-type", "application/json"),
+    ];
+    let response = harness
+        .call_headers(
+            "POST",
+            "/api/v1/admin/sandbox/sandbox/reset",
+            &headers,
+            Some(b"{}".to_vec()),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let core = harness.core.requests();
+    assert_eq!(core[0].path, "/internal/sandbox/admin/sandbox/reset");
+
+    let response = harness
+        .call_headers(
+            "POST",
+            "/api/v1/admin/sandbox/sandbox/mirror/approvals/bulk-reject",
+            &headers,
+            Some(b"{}".to_vec()),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let core = harness.core.requests();
+    assert_eq!(
+        core[0].path,
+        "/internal/sandbox/admin/sandbox/mirror/approvals/bulk-reject"
+    );
+}
+
+#[ntex::test]
+async fn sandbox_pinned_merchant_cannot_be_overridden_by_query_or_header() {
+    let harness = Harness::new(&[]).await;
+    let auth = format!("Bearer {}", staff());
+    let pinned = "0192f6a0-1111-7111-8111-111111111111";
+    let injected = "0192f6a0-2222-7222-8222-222222222222";
+    let uri = format!("/api/v1/admin/sandbox/merchants/{pinned}/seed?merchantId={injected}");
+    let headers = [
+        ("authorization", auth.as_str()),
+        ("content-type", "application/json"),
+    ];
+    let response = harness
+        .call_headers("POST", &uri, &headers, Some(b"{}".to_vec()))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let core = harness.core.requests();
+    assert_eq!(
+        core[0].query,
+        vec![("merchantId".to_owned(), pinned.to_owned())]
+    );
+    assert_eq!(core[0].headers.get("x-sandbox-merchant-id"), Some(pinned));
+
+    let bad_header = [
+        ("authorization", auth.as_str()),
+        ("content-type", "application/json"),
+        ("x-sandbox-merchant-id", injected),
+    ];
+    let mismatch = harness
+        .call_headers("POST", &uri, &bad_header, Some(b"{}".to_vec()))
+        .await;
+    assert_eq!(mismatch.status(), StatusCode::BAD_REQUEST);
+    let non_uuid = [
+        ("authorization", auth.as_str()),
+        ("content-type", "application/json"),
+        ("x-sandbox-merchant-id", "not-a-uuid"),
+    ];
+    let invalid = harness
+        .call_headers(
+            "POST",
+            "/api/v1/admin/sandbox/merchants",
+            &non_uuid,
+            Some(b"{}".to_vec()),
+        )
+        .await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+}
+
 /// The TS mirror branch sends only `x-execution-plane`/`x-sandbox-proxy`; the merchant selector
 /// belongs to the control (non-mirror) branch only.
 #[ntex::test]

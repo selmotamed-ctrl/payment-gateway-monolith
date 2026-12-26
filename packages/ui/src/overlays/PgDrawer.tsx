@@ -7,7 +7,7 @@ import { dc } from "../lib/dc";
 import { lockBodyScroll, useClickOutside, useEscape, useFocusTrap } from "../lib/dom";
 import { useLocale } from "../lib/locale";
 import { PgIcon } from "../actions/PgIcon";
-import { closeOverlay, isTopOverlay, openOverlay, overlayZIndex } from "../lib/overlayStack";
+import { closeOverlay, isTopModalOverlay, isTopOverlay, openOverlay, overlayZIndex } from "../lib/overlayStack";
 
 const SIZES = new Set(["sm", "md", "lg", "xl"]);
 
@@ -78,14 +78,14 @@ export const PgDrawer = dc(
             { immediate: true },
         );
 
-        useFocusTrap(root, visible);
+        useFocusTrap(root, visible, () => isTopModalOverlay(overlayId));
         useEscape(
             (event) => {
                 if (props.persistent) return;
                 event?.stopPropagation?.();
                 close();
             },
-            visible,
+            () => visible.value && !props.persistent && isTopOverlay(overlayId),
         );
         useClickOutside(
             [root],

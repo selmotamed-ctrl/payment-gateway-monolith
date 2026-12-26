@@ -51,7 +51,7 @@ const INPUT_ATTRS = [
     "role",
 ];
 
-const TYPE_WHITELIST = ["text", "password", "email", "search", "url", "tel", "number"];
+const TYPE_WHITELIST = ["text", "password", "email", "search", "url", "tel", "number", "date"];
 
 const errorMessagesOf = (messages: unknown): string => {
     if (Array.isArray(messages)) return messages.find((entry) => typeof entry === "string" && entry) ?? "";
@@ -222,8 +222,8 @@ export const PgTextField = dc(
                         error={props.error}
                         errorMessages={props.errorMessages}
                         placeholder={props.placeholder}
-                        min={props.min}
-                        max={props.max}
+                        min={props.min ?? attrs.min}
+                        max={props.max ?? attrs.max}
                         clearable={props.clearable}
                         disabled={props.disabled}
                         readonly={props.readonly}

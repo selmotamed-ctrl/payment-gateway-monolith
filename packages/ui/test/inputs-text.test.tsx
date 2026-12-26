@@ -294,6 +294,17 @@ describe("PgTextField", () => {
         unmount();
     });
 
+    it("delegates type='date' to PgDateInput instead of falling back to text", () => {
+        const { el, unmount } = mountChild(PgTextField, {
+            type: "date",
+            modelValue: "2026-11-01",
+            label: "Start date",
+            min: "2026-01-01",
+        });
+        expect(el.querySelector("[data-pg-date]")).toBeTruthy();
+        unmount();
+    });
+
     it("shows explicit and rule errors and applies the error ring", async () => {
         const { el, unmount } = mountChild(PgTextField, {
             modelValue: "",

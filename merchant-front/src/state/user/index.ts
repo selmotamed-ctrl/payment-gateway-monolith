@@ -5,6 +5,7 @@ import { getBaseUrl } from "@/constants/baseUrl";
 import { urlsMap } from "@/constants/urlsMap";
 import { revokeServerSession, sessionHeaders } from "@/utils/security/sessionToken";
 import { mapHasAllAuthorities, mapHasAuthority, type MerchantRole } from "@/utils/authorities";
+import { clearOptionsCache } from "@/tables/referenceOptions";
 
 export type MerchantUserInfo = {
     id: string;
@@ -30,6 +31,7 @@ export type UserState = {
 export const userStorageKey = "PAYMENT_GATEWAY:MERCHANT:USER";
 
 export const setUserState = (userData: UserState | null) => {
+    clearOptionsCache();
     user.value = userData;
 
     if (userData) {
@@ -43,6 +45,7 @@ export const loggingOut = ref(false);
 
 export const logout = async () => {
     loggingOut.value = true;
+    clearOptionsCache();
     // Server-side revoke (GAP-019): best effort, the local session is cleared regardless.
     await revokeServerSession(fetch, `${getBaseUrl()}/${urlsMap.authLogout}`, user.value?.token);
     setUserState(null);

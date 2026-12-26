@@ -177,13 +177,7 @@ pub fn validate_webhook_target(
             "The URL contains whitespace or control characters",
         ));
     }
-    let mut policy =
-        EgressPolicy::webhook(HostAllowlist::new(&[]).with_allow_any(), allow_insecure);
-    if let Some(port) = webhook_url_port(url) {
-        if port != 443 && !(allow_insecure && port == 80) {
-            policy = policy.with_port(port);
-        }
-    }
+    let policy = EgressPolicy::webhook(HostAllowlist::new(&[]).with_allow_any(), allow_insecure);
     validate_target_with(url, &policy, &SystemResolver).map_err(|error| WebhookEgressRefusal {
         message: error.to_string(),
         retryable: error.retryable(),
@@ -1122,6 +1116,17 @@ mod tests {
             "",
         ] {
             let refusal = validate_webhook_target(url, false).expect_err(url);
+            assert!(!refusal.retryable, "{url}");
+        }
+
+        for url in [
+            "https://example.com:22/hook",
+            "https://example.com:25/hook",
+            "https://example.com:5432/hook",
+            "https://example.com:6379/hook",
+        ] {
+            let refusal = validate_webhook_target(url, false).expect_err(url);
+            assert_eq!(refusal.code, "PORT_NOT_ALLOWED", "{url}");
             assert!(!refusal.retryable, "{url}");
         }
     }

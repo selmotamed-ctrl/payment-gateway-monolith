@@ -73,7 +73,7 @@ export const RailFieldForm = dc(
                         >
                             <PgTextField
                                 {...shared}
-                                type={field.sensitivity === "PAN" ? "password" : "text"}
+                                type={field.sensitivity === "PAN" || field.sensitivity === "SENSITIVE" ? "password" : "text"}
                                 autocomplete="off"
                                 onUpdate:modelValue={(raw: string) =>
                                     props.onChange(field.key, normalizeFieldValue(field, raw))

@@ -145,6 +145,51 @@ describe("PgCheckbox (2026 tactile squircle)", () => {
         expect(next).toBe("yes");
         unmount();
     });
+
+    it("routes direct native input clicks through array and custom true/false models", async () => {
+        let rolesNext: any;
+        const RolesHost = dc(() => {
+            const roles = ref<string[]>(["viewer"]);
+            return () => (
+                <PgCheckbox
+                    modelValue={roles.value}
+                    value="admin"
+                    label="Admin"
+                    onUpdate:modelValue={(value: any) => {
+                        rolesNext = value;
+                        roles.value = value;
+                    }}
+                />
+            );
+        });
+        const rolesMount = mount(RolesHost, {});
+        (rolesMount.el.querySelector("input[type='checkbox']") as HTMLInputElement).click();
+        await nextFrame();
+        expect(rolesNext).toEqual(["viewer", "admin"]);
+        rolesMount.unmount();
+
+        let flagNext: any;
+        const FlagHost = dc(() => {
+            const flag = ref<string>("N");
+            return () => (
+                <PgCheckbox
+                    modelValue={flag.value}
+                    trueValue="Y"
+                    falseValue="N"
+                    label="Flag"
+                    onUpdate:modelValue={(value: any) => {
+                        flagNext = value;
+                        flag.value = value;
+                    }}
+                />
+            );
+        });
+        const flagMount = mount(FlagHost, {});
+        (flagMount.el.querySelector("input[type='checkbox']") as HTMLInputElement).click();
+        await nextFrame();
+        expect(flagNext).toBe("Y");
+        flagMount.unmount();
+    });
 });
 
 describe("PgChoice selection card", () => {

@@ -1402,6 +1402,33 @@ impl FlowStore for PgFlowStore {
         Ok(claimed)
     }
 
+    async fn refunded_amount(
+        &self,
+        attempt_id: &str,
+        exclude_adjustment_id: Option<&str>,
+    ) -> Result<Decimal, StoreError> {
+        let id = uid(attempt_id)?;
+        let exclude = exclude_adjustment_id.and_then(|value| Uuid::parse_str(value).ok());
+        let total: Decimal = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(a.amount), 0)
+               FROM adjustments a
+               LEFT JOIN disputes d ON d.id = a.dispute_id
+              WHERE COALESCE(a.source_attempt_id, d.attempt_id) = $1::uuid
+                AND a.type IN ('REFUND', 'CHARGEBACK')
+                AND a.state::text IN ('EXECUTED', 'EXECUTING')
+                AND ($2::uuid IS NULL OR a.id <> $2::uuid)
+                AND (a.type = 'REFUND'
+                     OR a.dispute_id IS NULL OR d.status IS NULL
+                     OR d.status::text NOT IN ('WON', 'WITHDRAWN'))",
+        )
+        .bind(id)
+        .bind(exclude)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(backend)?;
+        Ok(total)
+    }
+
     async fn cancel_attempt(&self, attempt_id: &str) -> Result<CancelOutcome, StoreError> {
         let mut tx = self.pool.begin().await.map_err(backend)?;
         let outcome = self.cancel_attempt_on(&mut tx, attempt_id).await?;

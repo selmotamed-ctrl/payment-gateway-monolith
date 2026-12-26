@@ -233,12 +233,20 @@ describe("v3 state routes — runs, steps, confirmations, defects, checks and ex
       severity: "LOW",
     });
 
+    await call(instance, session, "POST", `/api/v3/runs/${runId}/defects`, {
+      stepId: "act07-s02",
+      title: "=HYPERLINK(\"https://example.invalid\")",
+      severity: "LOW",
+    });
+
     const jsonExport = await call(instance, session, "GET", "/api/v3/signoff/export?format=json");
     expect(jsonExport.status).toBe(200);
     expect(jsonExport.headers.get("content-disposition")).toContain("uat-go-live-signoff-local.json");
+    expect(jsonExport.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(jsonExport.headers.get("x-frame-options")).toBe("DENY");
     expect(jsonExport.json.run.id).toBe(runId);
     expect(jsonExport.json.summary.steps).toBe(86);
-    expect(jsonExport.json.defects).toHaveLength(1);
+    expect(jsonExport.json.defects).toHaveLength(2);
 
     const mdExport = await call(instance, session, "GET", "/api/v3/signoff/export?format=markdown");
     expect(mdExport.status).toBe(200);
@@ -247,11 +255,14 @@ describe("v3 state routes — runs, steps, confirmations, defects, checks and ex
 
     const csvExport = await call(instance, session, "GET", "/api/v3/signoff/export?format=csv");
     expect(csvExport.status).toBe(200);
+    expect(csvExport.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(csvExport.headers.get("content-security-policy")).toContain("default-src 'self'");
     expect(csvExport.text.split("\n")[0]).toBe(
       "record_type,run_id,mode,step_id,item_id,status,title_or_summary,timestamp",
     );
     expect(csvExport.text).toContain("step_state");
     expect(csvExport.text).toContain("defect");
+    expect(csvExport.text).toContain("\"'=HYPERLINK(\"\"https://example.invalid\"\")\"");
 
     const bad = await call(instance, session, "GET", "/api/v3/signoff/export?format=pdf");
     expect(bad.status).toBe(400);

@@ -761,6 +761,85 @@ pub fn get_scenario(db: &Db, code: &str) -> ApiResult<Scenario> {
     get_scenario_in_plane(db, code, db.plane())
 }
 
+pub const MAX_FAILURE_WEIGHT: f64 = 1_000_000.0;
+pub const MAX_LATENCY_MS: f64 = 60_000.0;
+pub const MAX_AUTO_APPROVE_AFTER_SEC: f64 = 86_400.0;
+pub const MAX_WEBHOOK_DELAY_SECONDS: f64 = 3_600.0;
+
+#[inline]
+fn clamp_finite(value: f64, min: f64, max: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback
+    }
+}
+
+fn normalize_scenario_bounds(scenario: &mut Scenario) {
+    scenario.overall_failure_chance_percent =
+        clamp_finite(scenario.overall_failure_chance_percent, 0.0, 100.0, 0.0);
+    scenario.phase_breakdown.initiate_fail_weight = clamp_finite(
+        scenario.phase_breakdown.initiate_fail_weight,
+        0.0,
+        MAX_FAILURE_WEIGHT,
+        0.0,
+    );
+    scenario.phase_breakdown.submit_fail_weight = clamp_finite(
+        scenario.phase_breakdown.submit_fail_weight,
+        0.0,
+        MAX_FAILURE_WEIGHT,
+        0.0,
+    );
+    scenario.phase_breakdown.verify_fail_weight = clamp_finite(
+        scenario.phase_breakdown.verify_fail_weight,
+        0.0,
+        MAX_FAILURE_WEIGHT,
+        0.0,
+    );
+    scenario.phase_breakdown.webhook_fail_weight = clamp_finite(
+        scenario.phase_breakdown.webhook_fail_weight,
+        0.0,
+        MAX_FAILURE_WEIGHT,
+        0.0,
+    );
+    scenario.phase_breakdown.refund_fail_weight = clamp_finite(
+        scenario.phase_breakdown.refund_fail_weight,
+        0.0,
+        MAX_FAILURE_WEIGHT,
+        0.0,
+    );
+    for (mode, weight) in scenario.failure_mode_weights.entries() {
+        scenario
+            .failure_mode_weights
+            .set(mode, clamp_finite(weight, 0.0, MAX_FAILURE_WEIGHT, 0.0));
+    }
+    scenario.latency_ms.min = clamp_finite(scenario.latency_ms.min, 0.0, MAX_LATENCY_MS, 0.0);
+    scenario.latency_ms.max = clamp_finite(
+        scenario.latency_ms.max,
+        scenario.latency_ms.min,
+        MAX_LATENCY_MS,
+        scenario.latency_ms.min,
+    );
+    scenario.auto_approve_async_after_sec = scenario
+        .auto_approve_async_after_sec
+        .filter(|seconds| seconds.is_finite())
+        .map(|seconds| seconds.clamp(0.0, MAX_AUTO_APPROVE_AFTER_SEC));
+    scenario.webhook_behavior.delay_seconds = clamp_finite(
+        scenario.webhook_behavior.delay_seconds,
+        0.0,
+        MAX_WEBHOOK_DELAY_SECONDS,
+        0.0,
+    );
+    scenario.webhook_behavior.duplicate_count =
+        clamp_finite(scenario.webhook_behavior.duplicate_count, 1.0, 5.0, 1.0);
+    scenario.webhook_behavior.corrupt_signature_chance_percent = clamp_finite(
+        scenario.webhook_behavior.corrupt_signature_chance_percent,
+        0.0,
+        100.0,
+        0.0,
+    );
+}
+
 pub fn save_scenario_in_plane(db: &Db, plane: &str, scenario: &Scenario) -> ApiResult<Scenario> {
     ensure_default_scenarios_in_plane(db, plane)?;
     let canonical = canonical_rail_code(&scenario.rail_code);
@@ -770,8 +849,7 @@ pub fn save_scenario_in_plane(db: &Db, plane: &str, scenario: &Scenario) -> ApiR
     let mut normalized = scenario.clone();
     normalized.rail_code.clone_from(&canonical);
     normalized.gateway_code = gateway;
-    normalized.overall_failure_chance_percent =
-        normalized.overall_failure_chance_percent.clamp(0.0, 100.0);
+    normalize_scenario_bounds(&mut normalized);
     let config = serde_json::to_string(&normalized)?;
     db.execute(
         "INSERT INTO fake_rail_scenarios
@@ -840,8 +918,12 @@ impl Prng {
 
     #[must_use]
     pub fn int(&mut self, min: i64, max: i64) -> i64 {
-        let span = (max - min + 1) as f64;
-        (self.next_f64() * span).floor() as i64 + min
+        if max <= min {
+            return min;
+        }
+        let span = (i128::from(max) - i128::from(min) + 1) as f64;
+        let offset = (self.next_f64() * span).floor().min(i64::MAX as f64);
+        min.saturating_add(offset as i64)
     }
 
     #[must_use]
@@ -1140,8 +1222,8 @@ pub fn evaluate(
 
 #[must_use]
 pub fn latency_for(config: &Scenario, seed: &str) -> u64 {
-    let min = config.latency_ms.min.max(0.0);
-    let max = config.latency_ms.max.max(min);
+    let min = clamp_finite(config.latency_ms.min, 0.0, MAX_LATENCY_MS, 0.0);
+    let max = clamp_finite(config.latency_ms.max, min, MAX_LATENCY_MS, min);
     if max == 0.0 {
         return 0;
     }
@@ -1162,53 +1244,97 @@ pub fn merge_scenario(base: &Scenario, patch: &Value) -> Scenario {
         .get("overallFailureChancePercent")
         .and_then(Value::as_f64)
     {
-        merged.overall_failure_chance_percent = value.clamp(0.0, 100.0);
+        merged.overall_failure_chance_percent =
+            clamp_finite(value, 0.0, 100.0, merged.overall_failure_chance_percent);
     }
     if let Some(breakdown) = patch.get("phaseBreakdown").and_then(Value::as_object) {
         if let Some(value) = breakdown.get("initiateFailWeight").and_then(Value::as_f64) {
-            merged.phase_breakdown.initiate_fail_weight = value.max(0.0);
+            merged.phase_breakdown.initiate_fail_weight = clamp_finite(
+                value,
+                0.0,
+                MAX_FAILURE_WEIGHT,
+                merged.phase_breakdown.initiate_fail_weight,
+            );
         }
         if let Some(value) = breakdown.get("submitFailWeight").and_then(Value::as_f64) {
-            merged.phase_breakdown.submit_fail_weight = value.max(0.0);
+            merged.phase_breakdown.submit_fail_weight = clamp_finite(
+                value,
+                0.0,
+                MAX_FAILURE_WEIGHT,
+                merged.phase_breakdown.submit_fail_weight,
+            );
         }
         if let Some(value) = breakdown.get("verifyFailWeight").and_then(Value::as_f64) {
-            merged.phase_breakdown.verify_fail_weight = value.max(0.0);
+            merged.phase_breakdown.verify_fail_weight = clamp_finite(
+                value,
+                0.0,
+                MAX_FAILURE_WEIGHT,
+                merged.phase_breakdown.verify_fail_weight,
+            );
         }
         if let Some(value) = breakdown.get("webhookFailWeight").and_then(Value::as_f64) {
-            merged.phase_breakdown.webhook_fail_weight = value.max(0.0);
+            merged.phase_breakdown.webhook_fail_weight = clamp_finite(
+                value,
+                0.0,
+                MAX_FAILURE_WEIGHT,
+                merged.phase_breakdown.webhook_fail_weight,
+            );
         }
         if let Some(value) = breakdown.get("refundFailWeight").and_then(Value::as_f64) {
-            merged.phase_breakdown.refund_fail_weight = value.max(0.0);
+            merged.phase_breakdown.refund_fail_weight = clamp_finite(
+                value,
+                0.0,
+                MAX_FAILURE_WEIGHT,
+                merged.phase_breakdown.refund_fail_weight,
+            );
         }
     }
     if let Some(weights) = patch.get("failureModeWeights").and_then(Value::as_object) {
+        let current_entries = merged.failure_mode_weights.entries();
         for mode in ALL_FAILURE_MODES {
             if let Some(value) = weights.get(mode.as_str()).and_then(Value::as_f64) {
-                merged.failure_mode_weights.set(mode, value.max(0.0));
+                let fallback = current_entries
+                    .iter()
+                    .find(|(entry_mode, _)| *entry_mode == mode)
+                    .map_or(0.0, |(_, weight)| *weight);
+                merged
+                    .failure_mode_weights
+                    .set(mode, clamp_finite(value, 0.0, MAX_FAILURE_WEIGHT, fallback));
             }
         }
     }
     if let Some(latency) = patch.get("latencyMs").and_then(Value::as_object) {
         if let Some(value) = latency.get("min").and_then(Value::as_f64) {
-            merged.latency_ms.min = value.max(0.0);
+            merged.latency_ms.min = clamp_finite(value, 0.0, MAX_LATENCY_MS, merged.latency_ms.min);
         }
         if let Some(value) = latency.get("max").and_then(Value::as_f64) {
-            merged.latency_ms.max = value.max(0.0);
+            merged.latency_ms.max = clamp_finite(value, 0.0, MAX_LATENCY_MS, merged.latency_ms.max);
+        }
+        if merged.latency_ms.max < merged.latency_ms.min {
+            merged.latency_ms.max = merged.latency_ms.min;
         }
     }
     if let Some(value) = patch.get("autoApproveAsyncAfterSec") {
         merged.auto_approve_async_after_sec = if value.is_null() {
             None
+        } else if let Some(seconds) = value.as_f64().filter(|seconds| seconds.is_finite()) {
+            Some(seconds.clamp(0.0, MAX_AUTO_APPROVE_AFTER_SEC))
         } else {
-            value.as_f64().map(|seconds| seconds.max(0.0))
+            merged.auto_approve_async_after_sec
         };
     }
     if let Some(behavior) = patch.get("webhookBehavior").and_then(Value::as_object) {
         if let Some(value) = behavior.get("delaySeconds").and_then(Value::as_f64) {
-            merged.webhook_behavior.delay_seconds = value.max(0.0);
+            merged.webhook_behavior.delay_seconds = clamp_finite(
+                value,
+                0.0,
+                MAX_WEBHOOK_DELAY_SECONDS,
+                merged.webhook_behavior.delay_seconds,
+            );
         }
         if let Some(value) = behavior.get("duplicateCount").and_then(Value::as_f64) {
-            merged.webhook_behavior.duplicate_count = value.clamp(1.0, 5.0);
+            merged.webhook_behavior.duplicate_count =
+                clamp_finite(value, 1.0, 5.0, merged.webhook_behavior.duplicate_count);
         }
         if let Some(value) = behavior
             .get("outOfOrderPendingAfterPaid")
@@ -1220,7 +1346,12 @@ pub fn merge_scenario(base: &Scenario, patch: &Value) -> Scenario {
             .get("corruptSignatureChancePercent")
             .and_then(Value::as_f64)
         {
-            merged.webhook_behavior.corrupt_signature_chance_percent = value.clamp(0.0, 100.0);
+            merged.webhook_behavior.corrupt_signature_chance_percent = clamp_finite(
+                value,
+                0.0,
+                100.0,
+                merged.webhook_behavior.corrupt_signature_chance_percent,
+            );
         }
     }
     if let Some(value) = patch.get("bypassMagicTriggers").and_then(Value::as_bool) {
@@ -1482,5 +1613,44 @@ mod tests {
             None,
         )
         .is_none());
+    }
+
+    #[test]
+    fn merge_and_save_clamp_unbounded_and_non_finite_values() {
+        let base = default_scenario(&RAIL_DESCRIPTORS[0]);
+        let mut merged = merge_scenario(
+            &base,
+            &json!({
+                "webhookBehavior": { "delaySeconds": 1e13, "duplicateCount": 99.0 },
+                "autoApproveAsyncAfterSec": 1e16,
+                "latencyMs": { "min": 1e19, "max": 1e19 },
+            }),
+        );
+        assert_eq!(
+            merged.webhook_behavior.delay_seconds,
+            MAX_WEBHOOK_DELAY_SECONDS
+        );
+        assert_eq!(merged.webhook_behavior.duplicate_count, 5.0);
+        assert_eq!(
+            merged.auto_approve_async_after_sec,
+            Some(MAX_AUTO_APPROVE_AFTER_SEC)
+        );
+        assert_eq!(merged.latency_ms.min, MAX_LATENCY_MS);
+        assert_eq!(merged.latency_ms.max, MAX_LATENCY_MS);
+
+        merged.webhook_behavior.delay_seconds = f64::NAN;
+        merged.auto_approve_async_after_sec = Some(f64::INFINITY);
+        merged.latency_ms.min = f64::NAN;
+        merged.latency_ms.max = f64::NEG_INFINITY;
+        let db = Db::memory().expect("db");
+        let saved = save_scenario(&db, &merged).expect("save");
+        assert_eq!(saved.webhook_behavior.delay_seconds, 0.0);
+        assert!(saved.auto_approve_async_after_sec.is_none());
+        assert_eq!(saved.latency_ms.min, 0.0);
+        assert_eq!(saved.latency_ms.max, 0.0);
+
+        let mut prng = Prng::new("overflow-check");
+        assert_eq!(prng.int(10, 5), 10);
+        let _ = prng.int(i64::MIN, i64::MAX);
     }
 }

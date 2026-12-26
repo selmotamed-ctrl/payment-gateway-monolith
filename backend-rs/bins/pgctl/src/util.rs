@@ -73,6 +73,9 @@ pub fn sanitize_component(value: &str) -> String {
 
 /// Write a file atomically (temp file in the same directory, fsync, rename) with a mode.
 pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     if !parent.as_os_str().is_empty() {
         std::fs::create_dir_all(parent)?;
@@ -81,21 +84,32 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> 
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".to_owned());
-    let temp = parent.join(format!(".{name}.pgctl-tmp-{}", std::process::id()));
+    let nonce = COUNTER.fetch_add(1, Ordering::Relaxed) ^ rand::random::<u64>();
+    let temp = parent.join(format!(
+        ".{name}.pgctl-tmp-{}-{nonce:016x}",
+        std::process::id()
+    ));
     let result = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(mode);
+        }
+        let mut file = options.open(&temp)?;
         file.write_all(data)?;
         file.sync_all()?;
+        // `fchmod` after write ensures restrictive umasks cannot mask requested bits without
+        // reopening a path.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(mode))?;
+            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
         }
         #[cfg(not(unix))]
         let _ = mode;
+        drop(file);
         std::fs::rename(&temp, path)
     })();
     if result.is_err() {

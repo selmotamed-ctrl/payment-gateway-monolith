@@ -4100,6 +4100,7 @@ dependencies = [
 name = "pg-office"
 version = "0.1.0"
 dependencies = [
+ "rust_decimal",
  "rust_xlsxwriter",
  "serde",
  "thiserror 2.0.21",

@@ -55,7 +55,11 @@ pub async fn dispatch(
     let response = if let Some(error) = http::declared_body_error(&request) {
         http::error_response(&request, error)
     } else {
-        route(state.as_ref(), &request, &mut meta, payload).await
+        http::catch_panic(
+            &request,
+            route(state.as_ref(), &request, &mut meta, payload),
+        )
+        .await
     };
 
     http::finish(&meta, state.log_sink.as_deref(), response)
@@ -75,6 +79,10 @@ async fn route(
         return http::not_found_response(method, request.path());
     };
     meta.set_route_pattern(&route.policy.path);
+    if let Some(error) = http::declared_route_body_error(request, &route.policy.body) {
+        return http::error_response(request, error);
+    }
+    http::attach_route_body_rule(request, &route.policy.body);
 
     // The CN table applies to `/internal/*`; `/health` accepts any valid certificate.
     if pg_mtls::allowed_channel_cns(request.path()).is_some() {
@@ -87,6 +95,7 @@ async fn route(
         Ok(principal) => principal,
         Err(error) => return http::error_response(request, error),
     };
+    meta.set_actor(principal.as_ref());
 
     match route.handler {
         Handler::Health => routes::health::root(state, request).await,

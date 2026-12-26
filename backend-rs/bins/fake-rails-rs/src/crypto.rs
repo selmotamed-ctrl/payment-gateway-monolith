@@ -142,13 +142,91 @@ pub struct CanonicalizeOptions<'a> {
     pub excluded_fields: Option<&'a [String]>,
 }
 
+/// Largest integer JS represents exactly (`2^53`).
+const JS_MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_992.0;
+
+fn integral_i64(value: f64) -> Option<i64> {
+    if value.is_finite() && value.fract() == 0.0 && value.abs() < JS_MAX_SAFE_INTEGER {
+        Some(value as i64)
+    } else {
+        None
+    }
+}
+
+fn js_number_text(number: &serde_json::Number) -> String {
+    if let Some(value) = number.as_i64() {
+        return value.to_string();
+    }
+    if let Some(value) = number.as_u64() {
+        return value.to_string();
+    }
+    match number.as_f64() {
+        Some(value) => match integral_i64(value) {
+            Some(integer) => integer.to_string(),
+            None => format!("{value}"),
+        },
+        None => number.to_string(),
+    }
+}
+
+fn normalize_numbers(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(normalize_numbers).collect()),
+        Value::Object(map) => {
+            let mut output = Map::with_capacity(map.len());
+            for (key, entry) in map {
+                output.insert(key.clone(), normalize_numbers(entry));
+            }
+            Value::Object(output)
+        }
+        Value::Number(number) => match number.as_f64().and_then(integral_i64) {
+            Some(integer) => Value::from(integer),
+            None => value.clone(),
+        },
+        other => other.clone(),
+    }
+}
+
+fn reorder_array_indices(map: Map<String, Value>) -> Map<String, Value> {
+    fn is_index(key: &str) -> bool {
+        !key.is_empty()
+            && key.len() <= 10
+            && (key == "0" || !key.starts_with('0'))
+            && key.bytes().all(|byte| byte.is_ascii_digit())
+            && key.parse::<u64>().is_ok_and(|value| value <= 4_294_967_294)
+    }
+    let mut indices: Vec<(String, Value)> = Vec::new();
+    let mut strings: Vec<(String, Value)> = Vec::new();
+    for (key, value) in map {
+        if is_index(&key) {
+            indices.push((key, value));
+        } else {
+            strings.push((key, value));
+        }
+    }
+    indices.sort_by_key(|(key, _)| key.parse::<u64>().unwrap_or(u64::MAX));
+    let mut output = Map::with_capacity(indices.len() + strings.len());
+    for (key, value) in indices.into_iter().chain(strings) {
+        output.insert(key, value);
+    }
+    output
+}
+
 fn json_string(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         Value::Null => String::new(),
         Value::Bool(flag) => flag.to_string(),
-        Value::Number(number) => number.to_string(),
-        other => serde_json::to_string(other).unwrap_or_default(),
+        Value::Number(number) => js_number_text(number),
+        other => {
+            let normalized = normalize_numbers(other);
+            // JS enumerates canonical array indices first even in a nested object literal.
+            let ordered = match normalized {
+                Value::Object(map) => Value::Object(reorder_array_indices(map)),
+                other => other,
+            };
+            serde_json::to_string(&ordered).unwrap_or_default()
+        }
     }
 }
 
@@ -180,11 +258,12 @@ fn sort_keys(value: &Value) -> Value {
         Value::Object(object) => {
             let mut keys: Vec<&String> = object.keys().collect();
             keys.sort_by(|left, right| js_utf16_cmp(left, right));
-            let mut sorted = Map::new();
+            let mut sorted = Map::with_capacity(keys.len());
             for key in keys {
                 sorted.insert(key.clone(), sort_keys(&object[key]));
             }
-            Value::Object(sorted)
+            // JS enumerates canonical array indices numerically first after any object rebuild.
+            Value::Object(reorder_array_indices(sorted))
         }
         Value::Array(items) => Value::Array(items.iter().map(sort_keys).collect()),
         other => other.clone(),
@@ -242,23 +321,69 @@ fn expand_template(template: &str, payload: &Value) -> String {
     output
 }
 
-/// Canonical string for a signing recipe.
+/// Canonical string for a signing recipe (matches `pg-crypto::canonical`).
 #[must_use]
 pub fn canonicalize(
     mode: CanonicalizationMode,
     payload: &Value,
     options: &CanonicalizeOptions<'_>,
 ) -> String {
+    match mode {
+        CanonicalizationMode::TimestampDotRawBody => {
+            return format!(
+                "{}.{}",
+                options.timestamp.unwrap_or_default(),
+                options
+                    .raw_body
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| serde_json::to_string(payload).unwrap_or_default())
+            );
+        }
+        CanonicalizationMode::RawBody => {
+            return options
+                .raw_body
+                .map(str::to_owned)
+                .unwrap_or_else(|| match payload {
+                    Value::String(text) => text.clone(),
+                    other => serde_json::to_string(other).unwrap_or_default(),
+                });
+        }
+        _ => {}
+    }
+
     let mut filtered = Map::new();
     if let Value::Object(object) = payload {
-        let included = options.included_fields.unwrap_or(&[]);
-        let excluded = options.excluded_fields.unwrap_or(&[]);
+        let included: Option<std::collections::BTreeSet<String>> = options
+            .included_fields
+            .filter(|fields| !fields.is_empty())
+            .map(|fields| fields.iter().map(|field| field.to_lowercase()).collect());
+        let excluded_override: Option<std::collections::BTreeSet<String>> = match mode {
+            CanonicalizationMode::SortedValuesHash => options
+                .excluded_fields
+                .map(|fields| fields.iter().map(|field| field.to_lowercase()).collect()),
+            _ => options
+                .excluded_fields
+                .filter(|fields| !fields.is_empty())
+                .map(|fields| fields.iter().map(|field| field.to_lowercase()).collect()),
+        };
+        let default_exclude_hashed =
+            mode == CanonicalizationMode::SortedValuesHash && options.excluded_fields.is_none();
+
         for (key, value) in object {
-            if !included.is_empty() && !included.contains(key) {
+            let normalized = key.to_lowercase();
+            // Exclusion always wins over inclusion, matching `pg-crypto::canonical`.
+            if default_exclude_hashed && normalized == "hashed" {
                 continue;
             }
-            if excluded.contains(key) {
-                continue;
+            if let Some(excluded) = &excluded_override {
+                if excluded.contains(&normalized) {
+                    continue;
+                }
+            }
+            if let Some(included) = &included {
+                if !included.contains(&normalized) {
+                    continue;
+                }
             }
             filtered.insert(key.clone(), value.clone());
         }
@@ -281,24 +406,10 @@ pub fn canonicalize(
             expand_template(options.template.unwrap_or_default(), &filtered)
         }
         CanonicalizationMode::JsonCanonical => {
-            serde_json::to_string(&sort_keys(&filtered)).unwrap_or_default()
+            serde_json::to_string(&normalize_numbers(&sort_keys(&filtered))).unwrap_or_default()
         }
-        CanonicalizationMode::TimestampDotRawBody => format!(
-            "{}.{}",
-            options.timestamp.unwrap_or_default(),
-            options
-                .raw_body
-                .map(str::to_owned)
-                .unwrap_or_else(|| serde_json::to_string(payload).unwrap_or_default())
-        ),
-        CanonicalizationMode::RawBody => {
-            options
-                .raw_body
-                .map(str::to_owned)
-                .unwrap_or_else(|| match payload {
-                    Value::String(text) => text.clone(),
-                    other => serde_json::to_string(other).unwrap_or_default(),
-                })
+        CanonicalizationMode::TimestampDotRawBody | CanonicalizationMode::RawBody => {
+            unreachable!("handled before filtering")
         }
     }
 }
@@ -929,6 +1040,40 @@ mod tests {
                 &CanonicalizeOptions::default()
             ),
             r#"{"a":{"c":3,"d":2},"b":1}"#
+        );
+    }
+
+    #[test]
+    fn canonicalize_matches_pg_crypto_golden_rules() {
+        let included = vec!["Amount".to_owned(), "MerchantId".to_owned(), "B".to_owned()];
+        let excluded = vec!["b".to_owned()];
+        assert_eq!(
+            canonicalize(
+                CanonicalizationMode::SortedKeyValueAmp,
+                &json!({"amount": 10.0, "merchantId": "M1", "B": "drop", "extra": "x"}),
+                &CanonicalizeOptions {
+                    included_fields: Some(&included),
+                    excluded_fields: Some(&excluded),
+                    ..CanonicalizeOptions::default()
+                },
+            ),
+            "amount=10&merchantId=M1"
+        );
+        assert_eq!(
+            canonicalize(
+                CanonicalizationMode::SortedValuesHash,
+                &json!({"a": "1", "hashed": "secret", "b": 2.0}),
+                &CanonicalizeOptions::default(),
+            ),
+            "12"
+        );
+        assert_eq!(
+            canonicalize(
+                CanonicalizationMode::JsonCanonical,
+                &json!({"0": "zero", "2": "two", "10": "ten", "b": 1.0}),
+                &CanonicalizeOptions::default(),
+            ),
+            r#"{"0":"zero","2":"two","10":"ten","b":1}"#
         );
     }
 }

@@ -1726,9 +1726,9 @@ async fn wallet_balance(
         "SELECT COALESCE(SUM(-s.current_balance), 0)::text AS balance \
            FROM gl_account_shards s \
           INNER JOIN gl_accounts a ON a.id = s.gl_account_id \
-          WHERE a.account_type = 'MERCHANT_WALLET' AND a.owner_id = $1::uuid AND a.currency = $2::text",
+          WHERE a.account_type = 'MERCHANT_WALLET' AND a.owner_id = $1::text AND a.currency = $2::text",
     )
-    .bind(merchant_id)
+    .bind(merchant_id.to_string())
     .bind(currency)
     .fetch_one(&mut *conn)
     .await
@@ -2245,6 +2245,9 @@ fn push_scope_predicate(
         VelocityScopeType::EndClientIp => {
             if let Some(ip) = scope.client_ip.as_deref() {
                 builder.push(" AND client_ip = ").push_bind(ip);
+            } else {
+                // Fail closed so a missing client fact never drops the tenant/subject scope.
+                builder.push(" AND FALSE");
             }
         }
         VelocityScopeType::EndClientPhone => {
@@ -2252,6 +2255,9 @@ fn push_scope_predicate(
                 builder
                     .push(" AND customer_fields_masked #>> '{phone}' = ")
                     .push_bind(phone);
+            } else {
+                // Fail closed so a missing client fact never drops the tenant/subject scope.
+                builder.push(" AND FALSE");
             }
         }
         VelocityScopeType::EndClientCard => {
@@ -2259,6 +2265,9 @@ fn push_scope_predicate(
                 builder
                     .push(" AND customer_fields_masked #>> '{card_alias}' = ")
                     .push_bind(alias);
+            } else {
+                // Fail closed so a missing client fact never drops the tenant/subject scope.
+                builder.push(" AND FALSE");
             }
         }
     }
@@ -4049,6 +4058,37 @@ mod tests {
         assert!(sql.contains("status IN ("), "{sql}");
         assert!(sql.contains("'SUCCEEDED'::\"AttemptStatus\""), "{sql}");
         assert!(!sql.contains("status::text"), "{sql}");
+    }
+
+    #[test]
+    fn scope_predicate_fails_closed_when_end_client_fact_is_missing() {
+        let scope = VelocityScope {
+            merchant_id: Uuid::from_u128(1),
+            application_id: Uuid::from_u128(2),
+            link_id: Uuid::from_u128(3),
+            rail_code: "edfali".to_owned(),
+            client_ip: None,
+            client_phone: None,
+            card_alias: None,
+            currency: "LYD".to_owned(),
+        };
+        let rail_id = Uuid::from_u128(4);
+        for scope_type in [
+            VelocityScopeType::EndClientIp,
+            VelocityScopeType::EndClientPhone,
+            VelocityScopeType::EndClientCard,
+        ] {
+            let mut builder =
+                QueryBuilder::<Postgres>::new("SELECT 1 FROM payment_attempts WHERE 1 = 1");
+            push_scope_predicate(&mut builder, scope_type, &scope, rail_id);
+            let query = builder.build();
+            let sql = query.sql();
+            let sql_str = sql.as_ref();
+            assert!(
+                sql_str.contains(" AND FALSE"),
+                "expected AND FALSE for {scope_type:?}, got: {sql_str}"
+            );
+        }
     }
 
     fn sample_pinned_route() -> PinnedRoute {

@@ -186,9 +186,9 @@ impl EdgeConfig {
             .unwrap_or_else(|| "0.0.0.0".to_owned());
 
         let core_url = https_url(env, "CORE_BACK_URL", &mut issues);
-        let core_urls = https_url(env, "CORE_BACK_URLS", &mut issues);
+        let core_urls = env.get_non_empty("CORE_BACK_URLS");
         let sandbox_url = https_url(env, "SANDBOX_CORE_BACK_URL", &mut issues);
-        let sandbox_urls = https_url(env, "SANDBOX_CORE_BACK_URLS", &mut issues);
+        let sandbox_urls = env.get_non_empty("SANDBOX_CORE_BACK_URLS");
 
         let pools = match core_url.as_deref() {
             Some(fallback) => match CorePoolConfig::from_values(
@@ -583,6 +583,56 @@ mod tests {
                 .expect("sandbox"),
             ["https://sandbox.internal:4005".to_owned()].as_slice()
         );
+    }
+
+    #[test]
+    fn multi_node_core_and_sandbox_urls_with_ports_are_accepted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cert = dir.path().join("cert.pem");
+        std::fs::write(&cert, b"test").expect("write");
+        let env = Env::default()
+            .with_value("CORE_BACK_URL", "https://core-a.internal:4000")
+            .with_value(
+                "CORE_BACK_URLS",
+                "https://core-a.internal:4000, https://core-b.internal:4000",
+            )
+            .with_value(
+                "SANDBOX_CORE_BACK_URLS",
+                "https://sandbox-a.internal:4005,https://sandbox-b.internal:4005",
+            )
+            .with_value("MTLS_CLIENT_CERT_PATH", cert.to_string_lossy().to_string())
+            .with_value("MTLS_CLIENT_KEY_PATH", cert.to_string_lossy().to_string())
+            .with_value("MTLS_CA_CERT_PATH", cert.to_string_lossy().to_string());
+        let config = EdgeConfig::from_env(&env).expect("valid");
+        assert_eq!(
+            config.pools.urls(pg_upstream::Plane::Live).expect("live"),
+            [
+                "https://core-a.internal:4000".to_owned(),
+                "https://core-b.internal:4000".to_owned(),
+            ]
+            .as_slice()
+        );
+        assert_eq!(
+            config
+                .pools
+                .urls(pg_upstream::Plane::Sandbox)
+                .expect("sandbox"),
+            [
+                "https://sandbox-a.internal:4005".to_owned(),
+                "https://sandbox-b.internal:4005".to_owned(),
+            ]
+            .as_slice()
+        );
+
+        let insecure = env.with_value(
+            "CORE_BACK_URLS",
+            "https://core-a.internal:4000,http://core-b.internal:4000",
+        );
+        let error = EdgeConfig::from_env(&insecure).expect_err("insecure entry rejected");
+        assert!(error
+            .issues
+            .iter()
+            .any(|issue| issue.path == "CORE_BACK_URLS"));
     }
 
     #[test]

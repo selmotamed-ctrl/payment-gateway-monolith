@@ -1,4 +1,6 @@
+import Decimal from "decimal.js";
 import type { StatusTone } from "@pg/ui";
+import { formatMoney as formatDecimalMoney } from "@/utils/money";
 
 export const COLUMN_HELP = {
     merchant: "Legal and trade identity of the merchant. The DB ID is the stable reference used by every audit row.",
@@ -115,9 +117,11 @@ export const formatDateTime = (value: string | null | undefined): string => {
 
 export const formatMoney = (value: string | number | null | undefined, currency = "LYD"): string => {
     if (value === null || value === undefined || value === "") return "—";
-    const number = Number(value);
-    if (!Number.isFinite(number)) return String(value);
-    return `${number.toFixed(4)} ${currency}`;
+    try {
+        return formatDecimalMoney(new Decimal(value), { currency, precision: 4 });
+    } catch {
+        return String(value);
+    }
 };
 
 export const MERCHANT_HELP_SECTIONS = [

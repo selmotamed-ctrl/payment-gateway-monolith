@@ -7,7 +7,7 @@ import { dc } from "../lib/dc";
 import { useLocale } from "../lib/locale";
 import { lockBodyScroll, useClickOutside, useEscape, useFocusTrap } from "../lib/dom";
 import { PgIcon } from "../actions/PgIcon";
-import { closeOverlay, openOverlay, subscribeOverlayOpen } from "../lib/overlayStack";
+import { closeOverlay, isTopModalOverlay, isTopOverlay, openOverlay, subscribeOverlayOpen } from "../lib/overlayStack";
 
 const ITEM_SELECTOR = '[role="option"], [role="menuitem"], [data-pg-command-item]';
 
@@ -148,13 +148,13 @@ export const PgCommandPalette = dc(
             if (detail.kind === "palette" || detail.kind === "drawer") close();
         });
 
-        useFocusTrap(root, visible);
+        useFocusTrap(root, visible, () => isTopModalOverlay(overlayId));
         useEscape(
             (event) => {
                 event?.stopPropagation?.();
                 close();
             },
-            visible,
+            () => visible.value && isTopOverlay(overlayId),
         );
         useClickOutside([root], close, visible);
         onBeforeUnmount(() => {

@@ -60,15 +60,20 @@ export const extractApiError = (_error: any): ApiError | null => {
         }),
     ) as any;
 
-    const errorStatus: number | undefined = normalized?.status ?? _error?.response?.status;
-    const errorMessage: string | undefined = normalized?.error ?? normalized?.message;
-    const errorCode: string | undefined = normalized?.code;
+    const errorStatus: number | undefined = typeof normalized?.status === "number" ? normalized.status : _error?.response?.status;
+    const errorMessage: string | undefined =
+        typeof normalized?.error === "string"
+            ? normalized.error
+            : typeof normalized?.message === "string"
+              ? normalized.message
+              : undefined;
+    const errorCode: string | undefined = typeof normalized?.code === "string" ? normalized.code : undefined;
 
-    if (errorCode && errorMessage) {
+    if (errorMessage) {
         return {
-            code: errorCode,
+            code: errorCode || (errorStatus ? `HTTP_${errorStatus}` : "UNKNOWN"),
             error: errorMessage,
-            errors: normalized.errors ?? [],
+            errors: Array.isArray(normalized.errors) ? normalized.errors : [],
             status: errorStatus ?? 500,
         };
     }

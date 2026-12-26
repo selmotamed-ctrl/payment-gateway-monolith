@@ -175,13 +175,129 @@ fn redact_json_in_place(value: &mut Value) {
     }
 }
 
+/// Fallback scrubber for truncated or otherwise unparseable JSON-like payloads.
+/// Scans `"key": <value>` occurrences and replaces the value with `"[REDACTED]"` whenever
+/// [`is_sensitive_field`] matches `key`. Every slice boundary is on an ASCII byte or a char
+/// boundary derived from `char::len_utf8`.
+fn scrub_json_like_fields(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0usize;
+    let mut changed = false;
+    while i < bytes.len() {
+        if bytes[i] != b'"' {
+            let ch = raw[i..].chars().next().unwrap_or(' ');
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        let key_start = i + 1;
+        let mut j = key_start;
+        while j < bytes.len() {
+            if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                j += 1 + raw[j + 1..].chars().next().map_or(0, char::len_utf8);
+                continue;
+            }
+            if bytes[j] == b'"' {
+                break;
+            }
+            j += 1;
+        }
+        if j >= bytes.len() {
+            out.push_str(&raw[i..]);
+            break;
+        }
+        let key = &raw[key_start..j];
+        let after_quote = j + 1;
+        let mut k = after_quote;
+        while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+            k += 1;
+        }
+        if k < bytes.len() && bytes[k] == b':' && is_sensitive_field(key) {
+            let mut v = k + 1;
+            while v < bytes.len() && bytes[v].is_ascii_whitespace() {
+                v += 1;
+            }
+            if v < bytes.len() {
+                let v_end = if bytes[v] == b'"' {
+                    let mut p = v + 1;
+                    while p < bytes.len() {
+                        if bytes[p] == b'\\' && p + 1 < bytes.len() {
+                            p += 1 + raw[p + 1..].chars().next().map_or(0, char::len_utf8);
+                            continue;
+                        }
+                        if bytes[p] == b'"' {
+                            p += 1;
+                            break;
+                        }
+                        p += 1;
+                    }
+                    p
+                } else if bytes[v] == b'{' || bytes[v] == b'[' {
+                    let mut depth = 0usize;
+                    let mut in_str = false;
+                    let mut p = v;
+                    while p < bytes.len() {
+                        if in_str {
+                            if bytes[p] == b'\\' && p + 1 < bytes.len() {
+                                p += 1 + raw[p + 1..].chars().next().map_or(0, char::len_utf8);
+                                continue;
+                            }
+                            if bytes[p] == b'"' {
+                                in_str = false;
+                            }
+                        } else {
+                            match bytes[p] {
+                                b'"' => in_str = true,
+                                b'{' | b'[' => depth += 1,
+                                b'}' | b']' => {
+                                    depth = depth.saturating_sub(1);
+                                    if depth == 0 {
+                                        p += 1;
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        p += 1;
+                    }
+                    p
+                } else {
+                    let mut p = v;
+                    while p < bytes.len() && !matches!(bytes[p], b',' | b'}' | b']' | b'\r' | b'\n')
+                    {
+                        p += 1;
+                    }
+                    p
+                };
+                out.push_str(&raw[i..v]);
+                out.push('"');
+                out.push_str(REDACTED);
+                out.push('"');
+                i = v_end;
+                changed = true;
+                continue;
+            }
+        }
+        out.push_str(&raw[i..after_quote]);
+        i = after_quote;
+    }
+    if changed {
+        out
+    } else {
+        raw.to_owned()
+    }
+}
+
 /// Field-aware redaction of a raw request/response body before it is stored or displayed.
 ///
 /// JSON bodies are parsed and every credential-bearing field (`otp`, `pin`, `pan`,
 /// `card_number`, `cvv`, tokens, secrets, passwords, cookies, authorization values) is replaced
 /// recursively, including nested objects (for example `transAmount`, `payment`, `headers`).
-/// `application/x-www-form-urlencoded` bodies are redacted key by key. Unparseable bodies are
-/// returned unchanged so request evidence for non-credential payloads is preserved.
+/// Truncated/unparseable JSON-like payloads fall back to [`scrub_json_like_fields`].
+/// `application/x-www-form-urlencoded` bodies are redacted key by key. Unparseable non-credential
+/// bodies are returned unchanged so request evidence is preserved.
 #[must_use]
 pub fn redact_body(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -191,6 +307,14 @@ pub fn redact_body(raw: &str) -> String {
     if let Ok(mut parsed) = serde_json::from_str::<Value>(trimmed) {
         redact_json_in_place(&mut parsed);
         return parsed.to_string();
+    }
+    // Truncated JSON payloads may contain '=' (base64 tokens, query strings) without newlines;
+    // scrub JSON key/value pairs before trying form-encoded splitting.
+    if (trimmed.starts_with('{') || trimmed.starts_with('['))
+        && raw.contains(':')
+        && raw.contains('"')
+    {
+        return scrub_json_like_fields(raw);
     }
     // Form-encoded or `key=value&...` payloads.
     if raw.contains('=') && !raw.contains('\n') {
@@ -212,7 +336,28 @@ pub fn redact_body(raw: &str) -> String {
             return pairs.join("&");
         }
     }
+    if raw.contains(':') && raw.contains('"') {
+        return scrub_json_like_fields(raw);
+    }
     raw.to_owned()
+}
+
+/// Redacts `raw` before truncating it to at most `max_chars` Unicode scalar values so a
+/// truncated JSON payload never bypasses [`redact_body`].
+#[must_use]
+pub fn redact_and_truncate(raw: &str, max_chars: usize) -> String {
+    let redacted = redact_body(raw);
+    if redacted.len() <= max_chars {
+        return redacted;
+    }
+    match redacted.char_indices().nth(max_chars) {
+        Some((end, _)) => {
+            let mut truncated = redacted;
+            truncated.truncate(end);
+            truncated
+        }
+        None => redacted,
+    }
 }
 
 /// Redacts the stored header/body JSON fields of one step-event row (used by the read path).
@@ -348,5 +493,21 @@ mod tests {
         let mut untouched = serde_json::json!({"id": "event"});
         redact_step_event(&mut untouched);
         assert_eq!(untouched, serde_json::json!({"id": "event"}));
+    }
+
+    #[test]
+    fn truncated_json_body_still_redacts_secrets() {
+        let truncated = r#"{"token":"tok-secret-123==","otp":998877,"reference":"R1","pad":"abc"#;
+        let redacted = redact_body(truncated);
+        assert!(!redacted.contains("tok-secret-123"), "{redacted}");
+        assert!(!redacted.contains("998877"), "{redacted}");
+        assert!(redacted.contains(REDACTED), "{redacted}");
+        assert!(redacted.contains("R1"), "{redacted}");
+
+        let long_json = format!(r#"{{"token":"secret-xyz","pad":"{}"}}"#, "a".repeat(5000));
+        let clipped = redact_and_truncate(&long_json, 4000);
+        assert!(!clipped.contains("secret-xyz"), "{clipped}");
+        assert!(clipped.contains(REDACTED), "{clipped}");
+        assert!(clipped.chars().count() <= 4000);
     }
 }

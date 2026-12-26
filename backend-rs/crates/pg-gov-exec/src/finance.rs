@@ -275,14 +275,25 @@ pub async fn assert_finance_checker(
             "System automation can never act as a checker",
         ));
     }
+    let checker_uuid = Uuid::parse_str(checker_user_id).map_err(|_| {
+        GovExecError::new(
+            400,
+            "APPROVAL_CHECKER_MISSING",
+            "A checker is required before execution",
+        )
+    })?;
     let row = sqlx::query(
         "SELECT email, status::text AS status, role::text AS role FROM users WHERE id = $1::uuid",
     )
-    .bind(Uuid::parse_str(checker_user_id).unwrap_or_else(|_| Uuid::nil()))
+    .bind(checker_uuid)
     .fetch_optional(&mut *connection)
     .await?;
     let Some(row) = row else {
-        return Ok(());
+        return Err(GovExecError::new(
+            403,
+            "FINANCE_CHECKER_REQUIRED",
+            "A chargeback may only be authorised by a finance checker",
+        ));
     };
     let email: String = row.get("email");
     if email == crate::common::SYSTEM_AUTOMATION_EMAIL {
@@ -2406,20 +2417,16 @@ struct AmlHoldAmounts {
     escrowed: bool,
 }
 
-/// `amlActionOf`: an unknown action defaults to RELEASE.
-fn aml_action(payload: &Value) -> pg_domain_gov::AmlCaseAction {
-    let action = payload
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or("RELEASE")
-        .trim()
-        .to_ascii_uppercase();
-    match action.as_str() {
-        "HOLD" => pg_domain_gov::AmlCaseAction::Hold,
-        "REJECT" => pg_domain_gov::AmlCaseAction::Reject,
-        "ESCALATE" => pg_domain_gov::AmlCaseAction::Escalate,
-        _ => pg_domain_gov::AmlCaseAction::Release,
-    }
+/// Parse an AML case action strictly; missing, non-string, empty, or unknown values fail closed
+/// so a malformed approval payload can never silently release held funds.
+fn aml_action(payload: &Value) -> Result<pg_domain_gov::AmlCaseAction, GovExecError> {
+    let raw = payload.get("action").and_then(Value::as_str);
+    pg_domain_gov::AmlCaseAction::parse_wire(raw).ok_or_else(|| {
+        GovExecError::conflict(
+            "AML_CASE_ACTION_INVALID",
+            "The AML case approval must specify a valid action (HOLD, RELEASE, REJECT, or ESCALATE)",
+        )
+    })
 }
 
 /// `slaHoursForSeverity`.
@@ -2613,7 +2620,7 @@ async fn execute_aml_case(
     let row = sqlx::query(
         "SELECT id, subject_type::text AS subject_type, subject_id, severity::text AS severity,
                 status::text AS status, hold_journal_entry_id
-           FROM aml_cases WHERE id = $1::uuid",
+           FROM aml_cases WHERE id = $1::uuid FOR UPDATE",
     )
     .bind(aml_case_id)
     .fetch_optional(&mut *connection)
@@ -2648,7 +2655,7 @@ async fn execute_aml_case(
         .as_ref()
         .map(|attempt| attempt.settlement_target == "MERCHANT_DIRECT")
         .unwrap_or(false);
-    let action = aml_action(&input.approval.payload_diff_json);
+    let action = aml_action(&input.approval.payload_diff_json)?;
     let target_status = action.target_status().as_str();
     if action.resolves_the_case() {
         let claimed = sqlx::query(
@@ -2748,19 +2755,41 @@ async fn execute_aml_case(
         }
     }
 
-    sqlx::query(
-        "UPDATE aml_cases
-            SET status = $2::\"AmlCaseStatus\", assigned_reviewer_id = $3::uuid,
-                reviewer_notes = COALESCE($4, reviewer_notes), updated_at = $5
-          WHERE id = $1::uuid",
-    )
-    .bind(aml_case.id)
-    .bind(target_status)
-    .bind(input.checker_uuid()?)
-    .bind(input.notes)
-    .bind(input.now.naive_utc())
-    .execute(&mut *connection)
-    .await?;
+    if action.resolves_the_case() {
+        sqlx::query(
+            "UPDATE aml_cases
+                SET status = $2::\"AmlCaseStatus\", assigned_reviewer_id = $3::uuid,
+                    reviewer_notes = COALESCE($4, reviewer_notes), updated_at = $5
+              WHERE id = $1::uuid AND status = $2::\"AmlCaseStatus\"",
+        )
+        .bind(aml_case.id)
+        .bind(target_status)
+        .bind(input.checker_uuid()?)
+        .bind(input.notes)
+        .bind(input.now.naive_utc())
+        .execute(&mut *connection)
+        .await?;
+    } else {
+        let updated = sqlx::query(
+            "UPDATE aml_cases
+                SET status = $2::\"AmlCaseStatus\", assigned_reviewer_id = $3::uuid,
+                    reviewer_notes = COALESCE($4, reviewer_notes), updated_at = $5
+              WHERE id = $1::uuid
+                AND status NOT IN ('RELEASED'::\"AmlCaseStatus\", 'REJECTED_VOID'::\"AmlCaseStatus\")",
+        )
+        .bind(aml_case.id)
+        .bind(target_status)
+        .bind(input.checker_uuid()?)
+        .bind(input.notes)
+        .bind(input.now.naive_utc())
+        .execute(&mut *connection)
+        .await?
+        .rows_affected();
+        if updated == 0 {
+            return Ok(GovExecResult::executed_idempotent(aml_case.id.to_string())
+                .with_reason("AML_CASE_ALREADY_RESOLVED"));
+        }
+    }
 
     let attempt_finalized = match (action, attempt.as_ref()) {
         (pg_domain_gov::AmlCaseAction::Release, Some(attempt)) => {
@@ -4089,18 +4118,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn aml_action_defaults_to_release() {
+    fn aml_action_fails_closed_on_missing_or_unknown() {
         assert_eq!(
-            aml_action(&json!({})),
-            pg_domain_gov::AmlCaseAction::Release
+            aml_action(&json!({})).expect_err("missing").code,
+            "AML_CASE_ACTION_INVALID"
         );
         assert_eq!(
-            aml_action(&json!({ "action": "reject" })),
+            aml_action(&json!({ "action": 42 }))
+                .expect_err("non-string")
+                .code,
+            "AML_CASE_ACTION_INVALID"
+        );
+        assert_eq!(
+            aml_action(&json!({ "action": "reject" })).expect("reject"),
             pg_domain_gov::AmlCaseAction::Reject
         );
         assert_eq!(
-            aml_action(&json!({ "action": "nonsense" })),
+            aml_action(&json!({ "action": "RELEASE" })).expect("release"),
             pg_domain_gov::AmlCaseAction::Release
+        );
+        assert_eq!(
+            aml_action(&json!({ "action": "HOLD" })).expect("hold"),
+            pg_domain_gov::AmlCaseAction::Hold
+        );
+        assert_eq!(
+            aml_action(&json!({ "action": "ESCALATE" })).expect("escalate"),
+            pg_domain_gov::AmlCaseAction::Escalate
+        );
+        assert_eq!(
+            aml_action(&json!({ "action": "nonsense" }))
+                .expect_err("unknown")
+                .code,
+            "AML_CASE_ACTION_INVALID"
         );
     }
 

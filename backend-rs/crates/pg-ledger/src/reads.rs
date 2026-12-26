@@ -459,6 +459,7 @@ struct SnapshotRow {
     cp_balance: Decimal,
     cp_seq: i64,
     found: i64,
+    total_found: i64,
     delta: Decimal,
 }
 
@@ -478,7 +479,8 @@ fn snapshot_sql(with_hint: bool) -> String {
                ON c.gl_account_id = sh.gl_account_id AND c.shard_id = sh.shard_id \
             WHERE sh.gl_account_id = $1::uuid AND sh.shard_id = $2::smallint\
          ), d AS (\
-           SELECT COUNT(jl.shard_seq)::bigint AS found, \
+           SELECT COUNT(DISTINCT jl.shard_seq)::bigint AS found, \
+                  COUNT(jl.shard_seq)::bigint AS total_found, \
                   COALESCE(SUM(CASE WHEN jl.direction = 'DEBIT' THEN jl.amount ELSE -jl.amount END), 0) AS delta \
              FROM s \
              LEFT JOIN journal_lines jl \
@@ -487,7 +489,9 @@ fn snapshot_sql(with_hint: bool) -> String {
               {hint}\
          ) \
          SELECT s.balance, s.line_seq, s.cp_balance, s.cp_seq, \
-                (CASE WHEN s.line_seq > s.cp_seq THEN d.found ELSE 0 END)::bigint AS found, d.delta \
+                (CASE WHEN s.line_seq > s.cp_seq THEN d.found ELSE 0 END)::bigint AS found, \
+                (CASE WHEN s.line_seq > s.cp_seq THEN d.total_found ELSE 0 END)::bigint AS total_found, \
+                d.delta \
            FROM s, d"
     )
 }
@@ -555,6 +559,7 @@ fn judge_snapshot(
         snapshot.cp_balance,
         snapshot.cp_seq,
         snapshot.found,
+        snapshot.total_found,
         snapshot.delta,
     )
 }
@@ -568,11 +573,12 @@ fn judge_values(
     checkpoint_balance: Decimal,
     previous_seq: i64,
     found: i64,
+    total_found: i64,
     delta: Decimal,
 ) -> ShardVerification {
     let expected = line_seq.saturating_sub(previous_seq);
     let drift = balance - (checkpoint_balance + delta);
-    let status = if found != expected {
+    let status = if found != expected || total_found != found {
         ShardVerifyStatus::Gap
     } else if !drift.is_zero() {
         ShardVerifyStatus::Parity
@@ -626,8 +632,41 @@ mod tests {
             dec(checkpoint_balance),
             previous_seq,
             found,
+            found,
             dec(delta),
         )
+    }
+
+    #[test]
+    fn duplicate_sequences_are_reported_as_gap() {
+        // {1, 2, 2, 4}: 3 distinct of 4 expected -> GAP.
+        let dup_with_gap = judge_values(
+            uuid::Uuid::nil(),
+            0,
+            dec("100.0000"),
+            4,
+            dec("0"),
+            0,
+            3,
+            4,
+            dec("100.0000"),
+        );
+        assert_eq!(dup_with_gap.status, ShardVerifyStatus::Gap);
+        // {1, 2, 2, 3, 4}: 4 distinct of 4 expected, but 5 total rows -> GAP.
+        let extra_dup = judge_values(
+            uuid::Uuid::nil(),
+            0,
+            dec("100.0000"),
+            4,
+            dec("0"),
+            0,
+            4,
+            5,
+            dec("100.0000"),
+        );
+        assert_eq!(extra_dup.status, ShardVerifyStatus::Gap);
+        assert!(snapshot_sql(true).contains("COUNT(DISTINCT jl.shard_seq)"));
+        assert!(snapshot_sql(false).contains("COUNT(DISTINCT jl.shard_seq)"));
     }
 
     #[test]

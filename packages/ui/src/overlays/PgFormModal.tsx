@@ -39,14 +39,23 @@ const validateForm = (form: HTMLFormElement | null): boolean => {
         valid = true;
     }
 
-    const ariaControls = [...form.querySelectorAll<HTMLElement>("[aria-required='true'], [aria-invalid='true']")];
+    const ariaControls = form.querySelectorAll<HTMLElement>("[aria-required='true'], [aria-invalid='true']");
     for (const control of ariaControls) {
         if (control.getAttribute("aria-invalid") === "true") valid = false;
         if (control.getAttribute("aria-required") !== "true") continue;
-        const input = control as HTMLInputElement;
-        if (input.disabled || input.type === "hidden") continue;
-        if (input.type === "checkbox" || input.type === "radio") {
-            if (!input.checked) valid = false;
+        if (control.getAttribute("role") === "radiogroup") {
+            if (control.getAttribute("aria-disabled") === "true") continue;
+            if (!control.querySelector("input[type='radio']:checked, [role='radio'][aria-checked='true']")) {
+                valid = false;
+            }
+            continue;
+        }
+        const tag = control.tagName;
+        if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") continue;
+        const input = control as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+        if (input.disabled || (tag === "INPUT" && (input as HTMLInputElement).type === "hidden")) continue;
+        if (tag === "INPUT" && ((input as HTMLInputElement).type === "checkbox" || (input as HTMLInputElement).type === "radio")) {
+            if (!(input as HTMLInputElement).checked) valid = false;
         } else if (!String(input.value ?? "").trim()) {
             valid = false;
         }
@@ -306,6 +315,7 @@ export const PgConfirmDialog = dc<Record<string, any>, { show(options?: any): Pr
         const loading = ref(false);
         let resolver: ((value: boolean) => void) | null = null;
         let confirmHandler: (() => void | Promise<void>) | null = null;
+        let generation = 0;
 
         const busy = computed(() => Boolean(props.loading || loading.value));
         const effectiveTone = computed<PgConfirmTone>(() => tone.value ?? normalizeTone(props.tone || props.type, "danger"));
@@ -331,10 +341,15 @@ export const PgConfirmDialog = dc<Record<string, any>, { show(options?: any): Pr
                     visible.value = true;
                     return;
                 }
+                generation += 1;
+                confirmHandler = null;
                 visible.value = false;
                 typed.value = "";
-                resolver?.(false);
+                errorText.value = "";
+                loading.value = false;
+                const resolve = resolver;
                 resolver = null;
+                resolve?.(false);
             },
         );
 
@@ -346,8 +361,10 @@ export const PgConfirmDialog = dc<Record<string, any>, { show(options?: any): Pr
         );
 
         const settle = (result: boolean, event?: "confirm" | "cancel") => {
+            generation += 1;
             const resolve = resolver;
             resolver = null;
+            confirmHandler = null;
             visible.value = false;
             typed.value = "";
             errorText.value = "";
@@ -365,6 +382,7 @@ export const PgConfirmDialog = dc<Record<string, any>, { show(options?: any): Pr
 
         const confirm = async () => {
             if (confirmDisabled.value) return;
+            const token = generation;
             errorText.value = "";
             const handler = confirmHandler;
             if (handler) {
@@ -372,20 +390,25 @@ export const PgConfirmDialog = dc<Record<string, any>, { show(options?: any): Pr
                 try {
                     await handler();
                 } catch (error) {
+                    if (token !== generation) return;
                     errorText.value = error instanceof Error ? error.message : String(error);
                     loading.value = false;
                     return;
                 }
+                if (token !== generation) return;
                 loading.value = false;
             }
+            if (token !== generation) return;
             settle(true, "confirm");
         };
 
         expose?.({
             show(options: any = {}) {
+                generation += 1;
                 if (resolver) {
-                    resolver(false);
+                    const resolve = resolver;
                     resolver = null;
+                    resolve(false);
                 }
                 title.value = options.title ?? props.title ?? "";
                 message.value = options.message ?? props.message ?? "";
@@ -407,9 +430,12 @@ export const PgConfirmDialog = dc<Record<string, any>, { show(options?: any): Pr
 
         // A caller unmounting the service must not leave a pending `await` alive.
         onBeforeUnmount(() => {
+            generation += 1;
+            confirmHandler = null;
             if (resolver) {
-                resolver(false);
+                const resolve = resolver;
                 resolver = null;
+                resolve(false);
             }
         });
 

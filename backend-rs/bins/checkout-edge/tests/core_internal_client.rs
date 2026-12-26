@@ -336,7 +336,7 @@ async fn put_is_retried_when_the_connection_never_established() {
 }
 
 #[ntex::test]
-async fn a_request_with_an_idempotency_key_may_be_replayed() {
+async fn a_request_with_an_idempotency_key_is_not_replayed_after_send_without_opt_in() {
     let core = MockTransport::new(|call| {
         if call.node == "https://first.test" {
             MockReply::json(503, json!({ "code": "UNAVAILABLE" }))
@@ -356,9 +356,9 @@ async fn a_request_with_an_idempotency_key_may_be_replayed() {
             "idempotency-key".to_owned(),
             "idem-key-0001".to_owned(),
         )]);
-    let response = client.call(call).await.expect("idempotent");
-    assert_eq!(response.status, 200);
-    assert_eq!(core.count(), 2);
+    let response = client.call(call).await.expect("single attempt");
+    assert_eq!(response.status, 503);
+    assert_eq!(core.count(), 1);
 }
 
 #[ntex::test]

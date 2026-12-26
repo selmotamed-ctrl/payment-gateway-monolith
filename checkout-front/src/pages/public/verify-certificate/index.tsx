@@ -44,7 +44,7 @@ const VerifyCertificatePage = dc(() => {
             const response = await api.get(`/v1/verify/certificate/${encodeURIComponent(publicId)}`);
             certificate.value = (response.data?.data ?? response.data) as CertificateResult;
         } catch (caught) {
-            error.value = extractApiError(caught)?.error ?? t("The certificate could not be verified");
+            error.value = extractApiError(caught)?.error || t("The certificate could not be verified");
         } finally {
             loading.value = false;
         }

@@ -29,7 +29,7 @@ pub fn run_auto_approval_tick(state: &AppState, now_ms: i64) -> crate::error::Ap
         let auto_approval_configured = scenarios.values().any(|scenario| {
             scenario
                 .auto_approve_async_after_sec
-                .is_some_and(|delay| delay > 0.0)
+                .is_some_and(|delay| delay.is_finite() && delay > 0.0)
         });
         if !auto_approval_configured {
             // No rail in this plane is configured for auto-approval: do not scan transactions.
@@ -61,7 +61,7 @@ pub fn run_auto_approval_tick(state: &AppState, now_ms: i64) -> crate::error::Ap
             };
             let Some(delay_seconds) = scenario
                 .auto_approve_async_after_sec
-                .filter(|delay| *delay > 0.0)
+                .filter(|delay| delay.is_finite() && *delay > 0.0)
             else {
                 continue;
             };
@@ -71,7 +71,9 @@ pub fn run_auto_approval_tick(state: &AppState, now_ms: i64) -> crate::error::Ap
             let Ok(created) = chrono::DateTime::parse_from_rfc3339(created_at) else {
                 continue;
             };
-            if now_ms < created.timestamp_millis() + (delay_seconds * 1000.0) as i64 {
+            let delay_ms = (delay_seconds.clamp(0.0, crate::chaos::MAX_AUTO_APPROVE_AFTER_SEC)
+                * 1000.0) as i64;
+            if now_ms < created.timestamp_millis().saturating_add(delay_ms) {
                 continue;
             }
             let Some(transaction) = transaction_from_row(&row) else {
