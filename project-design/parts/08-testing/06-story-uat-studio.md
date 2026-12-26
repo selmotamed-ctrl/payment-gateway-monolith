@@ -3,8 +3,8 @@ id: testing.uat-studio
 title: Standalone Part Wall UAT Studio
 status: implemented
 confidence: high
-last_verified: 2026-12-25
-verified_against: uat-studio-v3-2-wp-05-act03-s02
+last_verified: 2026-12-26
+verified_against: uat-studio-v3-2-wp-08-content-rewrite
 code:
   - uat-studio/package.json
   - uat-studio/README.md
@@ -324,7 +324,13 @@ The Chapter 2 entry at `/chapters/2/act03-s02` follows the Chapter 1 Edfali rece
 
 The two system checks are `v3-four-way-match` and `case-a-healthy-scenario`. Four tester confirmations cover facts visible in the product. Both `v3-four-way-match` and `v3-payment-settled-balanced` require exact bank reference equality, Edfali and LYD. The local run verified one new simulated 25.000 LYD payment, a missing reference case, the healthy scenario, all five Admin tabs and four dialogs. The test left the payment available for subsequent steps. The deployed environment still serves WP-04P Phase 2. See `uat-studio/BUILD_TRACKER.md` for the local evidence and review checkpoint.
 
+### 8.8 WP-08 source-verified rewrite of Chapters 6–15 walkthroughs (2026-12-26)
+
+All 53 template-stubbed steps across Chapters 6–15 (`act08-s01` through `act18-s05`, skipping the already-detailed `act09-s02`, `act13-s01`, and `act14-s01`, plus removing the raw details fold from `act13-s01.md`) were rewritten against verified frontend/backend source (`admin-front`, `merchant-front`, `checkout-front`, `fake-rails-front`, `companion-app`, and `backend-rs`). Machine-readable coverage manifest strings now live exclusively in `engineeringReference.lines` (`chapter6.ts`–`chapter15.ts`), walkthrough prose uses exact human-facing UI controls, checklists, error codes, and honest boundaries, and generic HTTP-200 checks were upgraded to registered subject-specific verifiers (expanding total system checks to 101 and confirmations to 266). Local gates passed: `bun test` 138/138 (15,433 expect calls), `tsc --noEmit` exit 0, `bun run build`, `bun web/headless-check.ts` 22/22 across all 86 desktop + 390 px pages (0 console/page/HTTP errors), and root UAT contracts 18/18.
+
 ## 7. Change history
+
+- 2026-12-26 (WP-08): Rewrote all 53 template-stubbed walkthroughs across Chapters 6–15 (plus `act13-s01` polish) with source-verified UI controls, workflows, checklists, and subject-specific Check Now verifiers (101 system checks, 266 confirmations; 138/138 unit tests, 22/22 headless Chromium pass across 86 pages).
 
 - 2026-12-25: Added the first WP-05 Markdown page, tightened bank receipt verification, and extended the content, state, verifier and Chromium checks. Owner review precedes `act03-s03`.
 

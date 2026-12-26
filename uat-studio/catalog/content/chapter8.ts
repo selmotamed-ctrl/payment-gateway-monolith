@@ -7,8 +7,8 @@ export const CHAPTER8_CONTENT: Record<string, StepContent> = {
     termIds: ["commission-profile", "velocity-rule", "commission", "gateway-fee"],
     optionalDataLab: [],
     behindTheScenes: [
-      "Commission profiles resolve from merchant/application override down to rail/currency and then platform default.",
-      "All fee rates and amounts use exact Decimal / NUMERIC(18,4) arithmetic.",
+      "Commission profiles resolve from APPLICATION -> MERCHANT -> GLOBAL default using exact Decimal NUMERIC(18,4) math.",
+      "There is no in-place update or delete endpoint: creating a new profile or velocity rule applies immediately (audited), while expiring a profile or deactivating a rule always returns HTTP 202 PENDING_REVIEW for four-eyes approval.",
     ],
     checks: [{
       id: "area-a17-portals", kind: "system", verifierId: "area-a17-portals",
@@ -17,16 +17,18 @@ export const CHAPTER8_CONTENT: Record<string, StepContent> = {
       expected: "All four portals return HTTP 200.",
     }],
     confirmations: [
-      { id: "hierarchy-seen", label: "I reviewed the commission profile hierarchy and velocity rules on /finance/pricing." },
+      { id: "commission-cards", label: "I inspected Commission profiles, History diffs, and the New commission profile / Expire profile modals without mutating Live." },
+      { id: "velocity-cards", label: "I inspected Velocity rules and confirmed Deactivate rule routes through maker-checker approval." },
     ],
     failureHints: [
-      { symptom: "Edit controls are hidden.", fix: "Pricing changes require finance write authority and maker-checker governance." },
+      { symptom: "New commission profile or Expire profile buttons are hidden.", fix: "Pricing mutations require commission:write or velocity:write authority; read-only accounts can still view cards and History." },
+      { symptom: "Expire profile returns HTTP 409.", fix: "The profile is already expired (COMMISSION_PROFILE_ALREADY_EXPIRED) or already has an open checker request (COMMISSION_PROFILE_PENDING_CHECKER)." },
     ],
     engineeringReference: {
-      title: "Pricing & Limits",
+      title: "Pricing & Limits (Commission Profiles & Velocity Rules)",
       lines: [
-        "admin-front /finance/pricing — Pricing & Limits",
-        "All amounts use NUMERIC(18,4) / Decimal.",
+        "admin-front /finance/pricing — Pricing & Limits (Commission profiles & Velocity rules tabs).",
+        "Backend: routes/admin_writes/catalog.rs (direct audited create 201; expire/deactivate 202 PENDING_REVIEW).",
       ],
     },
   },
@@ -36,26 +38,35 @@ export const CHAPTER8_CONTENT: Record<string, StepContent> = {
     termIds: ["double-entry-ledger", "journal-entry", "debit-credit"],
     optionalDataLab: [],
     behindTheScenes: [
-      "Journal entries are append-only; adjustments post reversing entries instead of mutating historical rows.",
-      "Every entry enforces exact debit = credit equality inside the posting transaction.",
+      "Every journal entry verifies exact Σ Debits = Σ Credits inside the posting transaction and renders T-account indentation in JournalEntryDrawer.",
+      "PostgreSQL append-only triggers (pgw_journal_entries_append_only, pgw_journal_lines_append_only, NO TRUNCATE) and revoked privileges on pgw_app block UPDATE, DELETE, and TRUNCATE on historical ledger rows.",
     ],
-    checks: [{
-      id: "v3-admin-dashboard", kind: "system", verifierId: "v3-admin-dashboard",
-      label: "Verify Live dashboard and zero invariant drift",
-      description: "Confirms the Live ledger invariant check reports ok with 0.0000 drift.",
-      expected: "Invariant check reports ok true and drift 0.0000.",
-    }],
+    checks: [
+      {
+        id: "v3-admin-dashboard", kind: "system", verifierId: "v3-admin-dashboard",
+        label: "Verify Live dashboard and zero invariant drift",
+        description: "Confirms the Live ledger invariant check reports ok with 0.0000 drift.",
+        expected: "Invariant check reports ok true and drift 0.0000.",
+      },
+      {
+        id: "area-a06-journal-entry", kind: "system", verifierId: "area-a06-journal-entry",
+        label: "Verify Journal Entries endpoint responds cleanly",
+        description: "Confirms balanced double-entry journal rows are readable from Admin.",
+        expected: "Journal Entries API responds HTTP 200 with balanced entries.",
+      },
+    ],
     confirmations: [
-      { id: "drawer-checked", label: "I opened a journal entry in JournalEntryDrawer and verified debits equal credits." },
+      { id: "journal-health", label: "I confirmed Journal health reports 0 Unbalanced entries (Passed) on /finance/journal-entries." },
+      { id: "t-account-drawer", label: "I opened a journal entry via Inspect T-account, verified Σ Debits = Σ Credits, and drilled into a GL account." },
     ],
     failureHints: [
-      { symptom: "No journal entries match the search.", fix: "Confirm you are searching in the right plane (Live vs Sandbox mirror)." },
+      { symptom: "My Sandbox practice payment does not appear on /finance/journal-entries.", fix: "Live /finance/journal-entries shows Live ledger rows; open Sandbox Live Mirror (/sandbox/mirror/finance/journal-entries) for Sandbox payments." },
     ],
     engineeringReference: {
-      title: "Journal Entries",
+      title: "Journal Entries & Append-Only Triggers",
       lines: [
-        "admin-front /finance/journal-entries — Journal Entries",
-        "admin-front JournalEntryDrawer",
+        "admin-front /finance/journal-entries — Journal Entries; drawer: admin-front JournalEntryDrawer.",
+        "DB immutability: migration 20261105090000_append_only_ledger_guards (ERRCODE 55000 + REVOKE on pgw_app).",
       ],
     },
   },
@@ -65,8 +76,9 @@ export const CHAPTER8_CONTENT: Record<string, StepContent> = {
     termIds: ["invariant-drift", "double-entry-ledger", "operator-case"],
     optionalDataLab: [],
     behindTheScenes: [
-      "16-way sharding spreads hot GL account contention while LedgerInvariantWorker continuously proves global balance.",
-      "ShardRepairModal is high-privilege and never needed on a healthy ledger.",
+      "Hot GL accounts spread writes across 16-way (up to 256-way) shards while LedgerInvariantWorker and LedgerCheckpointWorker continuously verify balance and sequence parity.",
+      "ShardRepairModal fetches a preview plan first: intact sequences use Recompute from journal, while damaged sequences require Request approval (GL_SHARD_REPAIR four-eyes).",
+      "core-rs ledger repair-default-partition runs dry-run by default and moves stranded default-partition rows only with --apply under pgw_ledger_maintenance.",
     ],
     checks: [{
       id: "v3-admin-dashboard", kind: "system", verifierId: "v3-admin-dashboard",
@@ -75,27 +87,32 @@ export const CHAPTER8_CONTENT: Record<string, StepContent> = {
       expected: "Invariant check reports ok true and drift 0.0000.",
     }],
     confirmations: [
-      { id: "invariant-ok", label: "I checked /finance/invariant, opened GlAccountDrawer, and cancelled ShardRepairModal safely." },
+      { id: "invariant-balanced", label: "I verified /finance/invariant shows Drift 0.0000 and Treasury Cover / Ledger breakdowns." },
+      { id: "shards-inspected", label: "I opened Inspect shards & lines in the GL account drawer and cancelled Set shard count / Run checkpoint rollup safely." },
+      { id: "workers-and-runner", label: "I reviewed the 5 ledger workers, core-rs ledger dry-run CLI, and vr-ledger-shard-repair status on /signoff." },
     ],
     failureHints: [
-      { symptom: "vr-ledger-shard-repair reports preflight failure.", fix: "The packaged shard-repair binary may not be installed on this test server; record it honestly." },
+      { symptom: "Repair button does not appear on any shard row.", fix: "Expected on a healthy ledger: the Repair button only renders on shards whose Status is not OK." },
+      { symptom: "vr-ledger-shard-repair reports preflight failure on /signoff.", fix: "The packaged shard-repair integration binary is optional on test hosts; record the honest preflight status rather than faking DB corruption." },
     ],
     engineeringReference: {
-      title: "Ledger invariant, shards & repair",
+      title: "Ledger Audit & Invariant, Shards, Workers & CLI",
       lines: [
-        "admin-front /finance/invariant — Ledger Audit & Invariant",
-        "Crates/CLI: core-rs ledger, pg-domain-ledger, pg-ledger",
-        "Workers: LedgerInvariantWorker, LedgerCheckpointWorker, LedgerShardScalerWorker, JournalPartitionWorker, CommissionNettingWorker",
+        "admin-front /finance/invariant — Ledger Audit & Invariant; admin-front GlAccountDrawer; admin-front ShardRepairModal.",
+        "CLI & crates: core-rs ledger (repair-default-partition, rebuild-daily-balances), pg-domain-ledger, pg-ledger.",
+        "Workers: LedgerInvariantWorker, LedgerCheckpointWorker, LedgerShardScalerWorker, JournalPartitionWorker, CommissionNettingWorker.",
+        "Case types: LEDGER_INVARIANT, LEDGER_SHARD, LEDGER_PARTITION, COMMISSION_RECEIVABLE_AGED, LINK_SLOT_DRIFT, OUTBOX_PARKED, REFUND_INQUIRY; runner: vr-ledger-shard-repair.",
       ],
     },
   },
   "act10-s04": {
     shape: "Investigation",
-    estimatedMinutes: 10,
+    estimatedMinutes: 15,
     termIds: ["clearing", "settlement", "commission"],
     optionalDataLab: [],
     behindTheScenes: [
-      "Liquidity and Profitability are read-only ledger projections; neither screen mutates balances.",
+      "Liquidity projects current point-in-time GL balances (TREASURY, GATEWAY_CLEARING, MERCHANT_WALLET, holds/reserves) plus 90-day settlement ageing and route daily-cap utilization.",
+      "Profitability separates Period P&L (succeeded attempts and executed refund/chargeback adjustments in the selected period) from Current ledger position (all-time GL balances).",
     ],
     checks: [{
       id: "v3-admin-dashboard", kind: "system", verifierId: "v3-admin-dashboard",
@@ -104,16 +121,18 @@ export const CHAPTER8_CONTENT: Record<string, StepContent> = {
       expected: "Overview KPIs respond cleanly with drift 0.0000.",
     }],
     confirmations: [
-      { id: "dashboards-checked", label: "I inspected both /finance/liquidity and /finance/profitability." },
+      { id: "liquidity-checked", label: "I inspected /finance/liquidity (Treasury Cover, Cash-Out Queue, Holds And Reserves, Clearing by gateway, Settlement ageing, Route daily-cap utilisation)." },
+      { id: "profitability-checked", label: "I switched across all 4 period windows on /finance/profitability and compared Period P&L against Current ledger position." },
     ],
     failureHints: [
-      { symptom: "A metric card shows zero unexpectedly.", fix: "Check the active currency and date range filter at the top of the page." },
+      { symptom: "Period P&L shows zero under Today.", fix: "Switch to Last 30 days or Last 90 days; Period P&L only counts activity inside the selected window." },
+      { symptom: "Liquidity displays a red Treasury cover is below 1 alert.", fix: "Investigate Clearing by gateway and Cash-Out Queue before approving further payouts." },
     ],
     engineeringReference: {
-      title: "Liquidity & Profitability",
+      title: "Treasury Liquidity & Platform Profitability",
       lines: [
-        "admin-front /finance/liquidity — Liquidity",
-        "admin-front /finance/profitability — Profitability",
+        "admin-front /finance/liquidity — Liquidity (TREASURY, GATEWAY_CLEARING, MERCHANT_WALLET, clearing ageing, route caps).",
+        "admin-front /finance/profitability — Profitability (Period P&L vs Current ledger position).",
       ],
     },
   },
@@ -123,7 +142,8 @@ export const CHAPTER8_CONTENT: Record<string, StepContent> = {
     termIds: ["reconciliation", "statement", "statement-schedule"],
     optionalDataLab: [],
     behindTheScenes: [
-      "StatementScheduleWorker grace is fixed at 120 minutes; overdue statements open STATEMENT_MISSING exceptions.",
+      "Statement uploads are fingerprinted so re-uploading the same file is idempotent and never creates a duplicate reconciliation run.",
+      "StatementScheduleWorker evaluates statement_sources.schedule_cron every 5 minutes with a fixed 120-minute grace window before opening STATEMENT_MISSING; ConsistencyAuditWorker audits payment_links.active_locked_count hourly (repair off by default).",
     ],
     checks: [{
       id: "area-a17-portals", kind: "system", verifierId: "area-a17-portals",
@@ -132,45 +152,49 @@ export const CHAPTER8_CONTENT: Record<string, StepContent> = {
       expected: "All four portals return HTTP 200.",
     }],
     confirmations: [
-      { id: "recon-reviewed", label: "I reviewed /reconciliation, the RECON_* codes, and the 120-minute grace boundary." },
+      { id: "recon-tabs", label: "I inspected Reconciliation Runs, Statement Sources, and Upload & Preview on /reconciliation." },
+      { id: "recon-workers", label: "I confirmed StatementScheduleWorker (120-minute fixed grace) and ConsistencyAuditWorker are Enabled under Workers & Ops Health." },
     ],
     failureHints: [
-      { symptom: "No statements listed yet.", fix: "Fresh environments start without uploaded bank statements; inspect schedules and exception definitions." },
+      { symptom: "Reconciliation Runs table is empty on a fresh server.", fix: "No bank statement has been uploaded yet; inspect Statement Sources and Upload & Preview, or rehearse with a Fake Rails CSV in Sandbox mirror." },
+      { symptom: "No Resolve button appears inside the Reconciliation Run drawer.", fix: "Expected: discrepancies are resolved via their linked Operator Case so every finance variance stays audited." },
     ],
     engineeringReference: {
-      title: "Statement reconciliation",
+      title: "Statement Reconciliation & Schedules",
       lines: [
-        "admin-front /reconciliation — Reconciliation",
-        "Workers: StatementScheduleWorker, ConsistencyAuditWorker",
+        "admin-front /reconciliation — Reconciliation; workers: StatementScheduleWorker, ConsistencyAuditWorker.",
+        "Case types: RECON_AMOUNT_MISMATCH, RECON_MISSING_AT_GATEWAY, RECON_MISSING_LOCALLY, RECON_DUPLICATE, RECON_UNMATCHED_STATEMENT, RECON_ITEM_EXCEPTION, RECON_OVERFLOW, STATEMENT_MISSING, STATEMENT_SCHEDULE_INVALID.",
+        "Honest boundary: StatementScheduleWorker grace is fixed at 120 minutes.",
       ],
     },
   },
   "act16-s06": {
     shape: "Investigation",
-    estimatedMinutes: 10,
+    estimatedMinutes: 15,
     termIds: ["reconciliation", "statement"],
     optionalDataLab: [],
     behindTheScenes: [
-      "pg-domain-recon parses CSV, MT940, and ISO 20022 camt.053 statements.",
-      "XLSX statement ingestion is honestly refused with XLSX_PARSER_UNAVAILABLE.",
+      "pg-domain-recon parses CSV, JSON, MT940 (:20:, :60F:, :61:, :86:) and ISO 20022 camt.053 (<Ntry>) using exact rust_decimal math.",
+      "XLSX statement ingestion is intentionally unimplemented and fails closed with HTTP 400 XLSX_PARSER_UNAVAILABLE (while XLSX export works via the shared pipeline).",
     ],
     checks: [{
       id: "area-a17-portals", kind: "system", verifierId: "area-a17-portals",
       label: "Verify Admin portal responds HTTP 200",
-      description: "Confirms Admin is reachable to inspect statement format support.",
+      description: "Confirms Admin is reachable for statement format preview checks.",
       expected: "All four portals return HTTP 200.",
     }],
     confirmations: [
-      { id: "formats-checked", label: "I confirmed MT940 and camt.053 support and recorded the XLSX ingestion boundary." },
+      { id: "formats-dropdown", label: "I confirmed Create statement source offers CSV, JSON, MT940, and CAMT053 (and omits XLSX)." },
+      { id: "preview-and-xlsx", label: "I previewed sample MT940 and camt.053 files on Upload & Preview and recorded the XLSX_PARSER_UNAVAILABLE boundary." },
     ],
     failureHints: [
-      { symptom: "XLSX upload returns XLSX_PARSER_UNAVAILABLE.", fix: "Expected honest boundary: convert the statement to CSV, MT940, or camt.053." },
+      { symptom: "Uploading an .xlsx statement returns HTTP 400 XLSX_PARSER_UNAVAILABLE.", fix: "Expected honest boundary: convert bank statements to CSV, MT940, or ISO 20022 camt.053 XML before upload." },
     ],
     engineeringReference: {
-      title: "Statement formats",
+      title: "MT940 & ISO 20022 camt.053 Reconciliation",
       lines: [
-        "pg-domain-recon — EVO-STATEMENT-FORMATS",
-        "Boundary: XLSX_PARSER_UNAVAILABLE for statement ingestion",
+        "Crate & tag: pg-domain-recon, EVO-STATEMENT-FORMATS (mt940.rs, camt053.rs).",
+        "Honest boundary: XLSX_PARSER_UNAVAILABLE for statement ingestion.",
       ],
     },
   },

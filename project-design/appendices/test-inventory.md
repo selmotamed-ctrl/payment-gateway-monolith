@@ -446,7 +446,7 @@
 | `backend-rs/bins/backup-daemon-rs/src/wal_archive.rs` | 671 | 2 |
 | `backend-rs/bins/backup-daemon-rs/src/wal_names.rs` | 284 | 5 |
 | `backend-rs/bins/backup-daemon-rs/src/wal_streamer.rs` | 569 | 3 |
-| `backend-rs/bins/backup-daemon-rs/tests/artifacts_test.rs` | 348 | 15 |
+| `backend-rs/bins/backup-daemon-rs/tests/artifacts_test.rs` | 350 | 15 |
 | `backend-rs/bins/backup-daemon-rs/tests/catalog_test.rs` | 513 | 14 |
 | `backend-rs/bins/backup-daemon-rs/tests/command_runner_test.rs` | 95 | 4 |
 | `backend-rs/bins/backup-daemon-rs/tests/common/mod.rs` | 818 | 0 |
