@@ -2,7 +2,7 @@ import type { HomeContent } from "./types.ts";
 
 export interface HomeWallCard { id: string; name: string; redTag: string; description: string; }
 
-// Transcribed verbatim from design/uat-redesign/build/screens/01-home.md.
+// Transcribed verbatim from design/16-uat-redesign/build/screens/01-home.md.
 export const HOME_CONTENT: HomeContent = {
   "eyebrow": "THE PART WALL",
   "h1": "Grow the Machine — The Part Wall",

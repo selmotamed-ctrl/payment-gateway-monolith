@@ -1,0 +1,719 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Safety Interlock Bench — Payment Gateway UAT Concept 3</title>
+<style>
+  :root {
+    --canvas: #edf2f5;
+    --panel: #ffffff;
+    --grid-line: #d6e0e8;
+    --ink: #0f2942;
+    --muted: #465d73;
+    --bus: #1c3f60;
+    --latch: #8a5200;
+    --latch-bg: #fff4dd;
+    --closed: #0f6b43;
+    --closed-bg: #e3f5ec;
+    --trip: #9e1c1c;
+    --trip-bg: #fde8e8;
+    --off: #4a5a68;
+    --off-bg: #e4eaf0;
+    --accent: #005b8f;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background-color: var(--canvas);
+    background-image: linear-gradient(var(--grid-line) 1px, transparent 1px), linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+    background-size: 32px 32px;
+    color: var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    line-height: 1.4;
+    overflow-x: clip;
+  }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+  a { color: var(--accent); text-underline-offset: 2px; }
+  button { font: inherit; color: inherit; cursor: pointer; background: var(--panel); border: 1.5px solid var(--bus); padding-block: 0.22rem; padding-inline: 0.54rem; }
+  :focus-visible { outline: 2.5px solid #0052cc; outline-offset: 2px; }
+  main:focus { outline: none; }
+
+  .top-rail {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.9rem;
+    flex-wrap: wrap;
+    background: var(--ink);
+    color: #f4f7fa;
+    padding-block: 0.45rem;
+    padding-inline: 1.4rem;
+    font-size: 0.81rem;
+  }
+  .top-rail a { color: #d6eaf8; text-decoration: none; font-weight: 600; padding-block: 0.14rem; padding-inline: 0.42rem; border: 1px solid transparent; }
+  .top-rail a[aria-current="page"] { border-color: #d6eaf8; background: rgba(255,255,255,0.12); color: #ffffff; }
+  .fixture-pill { background: #f5b942; color: #1a1200; font-weight: 800; font-size: 0.69rem; letter-spacing: 0.04em; padding-block: 0.1rem; padding-inline: 0.42rem; margin-inline-start: 0.45rem; }
+  .switch-bank { display: flex; gap: 0.2rem; align-items: center; }
+  .switch-bank button { background: transparent; color: #d6eaf8; border-color: #4f7291; font-size: 0.72rem; padding-block: 0.14rem; padding-inline: 0.4rem; }
+  .switch-bank button[aria-pressed="true"] { background: #f4f7fa; color: var(--ink); border-color: #f4f7fa; font-weight: 700; }
+
+  main.bench {
+    max-width: 1400px;
+    margin-inline: auto;
+    padding-block: 0.68rem 5rem;
+    padding-inline: 1.4rem;
+  }
+  .bench-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 1rem;
+    margin-block-end: 0.5rem;
+    border-block-end: 2px solid var(--bus);
+    padding-block-end: 0.4rem;
+  }
+  .bench-head h1 { margin: 0; font-size: 1.42rem; letter-spacing: -0.015em; }
+  .bench-kicker { font-size: 0.76rem; color: var(--muted); margin: 0 0 0.12rem; }
+  .bench-purpose { font-size: 0.87rem; margin: 0.18rem 0 0; max-width: 82ch; }
+  .jump-next {
+    background: var(--accent);
+    color: #ffffff;
+    text-decoration: none;
+    font-weight: 700;
+    font-size: 0.82rem;
+    padding-block: 0.36rem;
+    padding-inline: 0.8rem;
+    white-space: nowrap;
+    border: 1.5px solid var(--ink);
+  }
+  .jump-next:hover { background: var(--ink); }
+
+  .schematic-wrap {
+    background: var(--panel);
+    border-block: 2px solid var(--bus);
+    padding-block: 0.42rem;
+    padding-inline: 0.7rem;
+    margin-block-end: 0.68rem;
+  }
+  .schematic-wrap svg { width: 100%; height: auto; display: block; }
+  .svg-node { cursor: pointer; }
+  .svg-node:focus-visible rect { stroke: #0052cc; stroke-width: 3; }
+
+  .console-split {
+    display: grid;
+    grid-template-columns: 1.08fr 1.06fr;
+    gap: 1.2rem;
+    align-items: start;
+  }
+  .console-col { background: rgba(255,255,255,0.92); border-block-start: 3px solid var(--bus); padding-block: 0.55rem; padding-inline: 0.8rem; }
+  .console-col h2 { margin: 0 0 0.35rem; font-size: 0.84rem; text-transform: uppercase; letter-spacing: 0.04em; display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
+  .console-col h2 > span:last-child { font-weight: 400; text-transform: none; color: var(--muted); font-size: 0.74rem; }
+  ol.ops { margin: 0; padding-inline-start: 1.3rem; font-size: 0.83rem; }
+  ol.ops li { margin-block-end: 0.22rem; }
+  .tool-bar { display: flex; gap: 0.75rem; flex-wrap: wrap; font-size: 0.77rem; margin-block-start: 0.38rem; }
+  .guess-row { margin-block-start: 0.42rem; font-size: 0.79rem; background: var(--off-bg); padding-block: 0.28rem; padding-inline: 0.5rem; border-inline-start: 3px solid var(--accent); }
+  .guess-row button { font-size: 0.71rem; margin-inline-start: 0.3rem; padding-block: 0.06rem; padding-inline: 0.38rem; }
+  .guess-row button[aria-pressed="true"] { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+  table.meter { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
+  table.meter th, table.meter td { text-align: start; padding-block: 0.26rem; padding-inline: 0.35rem; border-block-end: 1px solid var(--grid-line); vertical-align: top; }
+  table.meter th { font-size: 0.69rem; text-transform: uppercase; color: var(--muted); letter-spacing: 0.04em; }
+  .lamp-pass { color: var(--closed); background: var(--closed-bg); font-weight: 700; }
+  .lamp-fail { color: var(--trip); background: var(--trip-bg); font-weight: 700; }
+  .lamp-wait { color: var(--latch); background: var(--latch-bg); font-weight: 700; }
+  .lamp-off { color: var(--off); background: var(--off-bg); font-weight: 700; }
+  .fault-bar { margin-block-start: 0.42rem; background: var(--trip-bg); border-inline-start: 3px solid var(--trip); padding-block: 0.32rem; padding-inline: 0.52rem; font-size: 0.78rem; }
+
+  .node-readout {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    flex-wrap: wrap;
+    background: var(--panel);
+    border-inline-start: 4px solid var(--accent);
+    padding-block: 0.46rem;
+    padding-inline: 0.8rem;
+    font-size: 0.82rem;
+  }
+
+  .tray {
+    position: fixed;
+    inset-block-end: 0;
+    inset-inline: 0;
+    background: var(--ink);
+    color: #edf2f5;
+    border-block-start: 3px solid var(--accent);
+    z-index: 35;
+  }
+  .tray-tabs {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding-block: 0.34rem;
+    padding-inline: 1.4rem;
+    flex-wrap: wrap;
+  }
+  .tray-tabs button { background: #1c3f60; color: #e2edf5; border-color: #486e90; font-size: 0.76rem; padding-block: 0.16rem; padding-inline: 0.55rem; }
+  .tray-tabs button[aria-expanded="true"] { background: #f4f7fa; color: var(--ink); font-weight: 700; border-color: #f4f7fa; }
+  .tray-body {
+    max-height: 250px;
+    overflow-y: auto;
+    background: #102438;
+    border-block-start: 1px solid #355875;
+    padding-block: 0.65rem;
+    padding-inline: 1.4rem;
+    font-size: 0.83rem;
+  }
+  .tray-body[hidden] { display: none; }
+  .tray-body pre { margin: 0.25rem 0 0; padding: 0.5rem; background: #0a1826; color: #e6f0f8; font-size: 0.75rem; white-space: pre-wrap; word-break: break-word; direction: ltr; text-align: left; }
+
+  button.chip {
+    background: var(--off-bg);
+    border: 1px solid var(--accent);
+    color: var(--accent);
+    font-size: 0.92em;
+    font-weight: 600;
+    padding-block: 0;
+    padding-inline: 0.26rem;
+  }
+
+  @media (max-width: 900px) {
+    .console-split { grid-template-columns: 1fr; }
+    .bench-head { flex-direction: column; align-items: start; }
+  }
+</style>
+</head>
+<body>
+<header class="top-rail">
+  <div>
+    <strong>UAT Guide: Safety Interlock Bench</strong>
+    <span class="fixture-pill">PREVIEW FIXTURE — NOT LIVE</span>
+  </div>
+  <nav aria-label="Bench views" style="display:flex;gap:0.55rem;">
+    <a href="#home" id="lnk-home">Bus Map (16)</a>
+    <a href="#case-a" id="lnk-a">Circuit A: Silent Bank</a>
+    <a href="#case-b" id="lnk-b">Circuit B: AML Cutoff</a>
+  </nav>
+  <div class="switch-bank" role="group" aria-label="Static UI state preview">
+    <span style="color:#c2d6e8;font-size:0.73rem;margin-inline-end:0.15rem;">Preview:</span>
+    <button type="button" data-s="before" aria-pressed="true">Before</button>
+    <button type="button" data-s="pass" aria-pressed="false">Pass</button>
+    <button type="button" data-s="fail" aria-pressed="false">Fail</button>
+    <button type="button" data-s="blocked" aria-pressed="false">Blocked</button>
+  </div>
+</header>
+
+<main id="bench" class="bench" tabindex="-1"></main>
+
+<aside class="tray" aria-label="Bottom diagnostic instrument tray">
+  <div class="tray-tabs">
+    <span class="mono" style="font-size:0.73rem;color:#c2d6e8;margin-inline-end:0.35rem;">DETAILS TRAY:</span>
+    <button type="button" id="tab-f1" aria-expanded="false">Fold 1: How It Works</button>
+    <button type="button" id="tab-f2" aria-expanded="false">Fold 2: Rust Proof</button>
+    <button type="button" id="tab-gl" aria-expanded="false">Glossary Readout</button>
+    <button type="button" id="tab-min" style="margin-inline-start:auto;display:none;">Close tray</button>
+    <span id="tray-hint" style="margin-inline-start:auto;font-size:0.73rem;color:#c2d6e8;">Engineering proof stays closed until opened</span>
+  </div>
+  <div class="tray-body" id="tray-body" hidden></div>
+</aside>
+
+<script>
+const GLOSSARY = {
+  "lyd-precision": {
+    "id": "lyd-precision",
+    "term": "LYD precision",
+    "plain_def": "Prices show 3 decimals (1.000 LYD = 1,000 dirhams). The database stores 4 decimals internally so fee rounding stays exact.",
+    "tech_note": "PostgreSQL stores NUMERIC(18,4) with exact rust_decimal math (HALF_UP default); surface UI displays 3-decimal LYD consistently and flags 4-decimal storage only in engineering proofs.",
+    "rust_ref": "backend-rs/db/schema-snapshot.sql:2805; crates/pg-domain-ledger/src/rounding.rs:28"
+  },
+  "unknown-state": {
+    "id": "unknown-state",
+    "term": "UNKNOWN",
+    "plain_def": "The bank did not answer in time, so money might or might not have moved. The gateway stops instead of guessing or charging twice.",
+    "tech_note": "Non-terminal PaymentStatus::Unknown keeps the link slot reserved, blocks blind retries, triggers poll worker escalation after SLA, and opens an ATTEMPT_UNKNOWN operator case.",
+    "rust_ref": "backend-rs/crates/pg-domain-flow/src/status.rs:21; crates/pg-workers/src/poll.rs:8"
+  },
+  "idempotency": {
+    "id": "idempotency",
+    "term": "idempotency",
+    "plain_def": "Sending the exact same request twice with one unique key produces the same single result, never a second charge or ledger entry.",
+    "tech_note": "confirm_inner hashes the client idempotency key and guards conditional claims; duplicate confirms on SUCCEEDED return the committed status without re-posting ledger lines.",
+    "rust_ref": "backend-rs/bins/core-rs/src/routes/checkout/confirm_writes.rs:1147,1322"
+  },
+  "maker-checker": {
+    "id": "maker-checker",
+    "term": "maker-checker",
+    "plain_def": "One person proposes a risky change and a different authorized person approves it. Nobody can approve their own request.",
+    "tech_note": "Server-side ensure_maker_checker enforces maker != checker across 33 ApprovalSubjectType variants with domain-specific checker roles and M-of-N Evolution v2 policies.",
+    "rust_ref": "backend-rs/crates/pg-domain-gov/src/subject.rs:119-162"
+  },
+  "fake-rails": {
+    "id": "fake-rails",
+    "term": "Fake Rails",
+    "plain_def": "A safe practice bank running beside the gateway that mimics 20 local payment networks, including silence, late approvals, and declines.",
+    "tech_note": "fake-rails-rs backs 20 emulated provider contracts on port 4104 (Nginx 8447), supporting presets healthy, clean, flaky, timeout_on_confirm, outage and magic OTP 408408.",
+    "rust_ref": "backend-rs/bins/fake-rails-rs/src/chaos.rs:905,1232"
+  },
+  "sandbox-vs-live": {
+    "id": "sandbox-vs-live",
+    "term": "Sandbox vs. Live",
+    "plain_def": "Two separate copies of the gateway: Sandbox uses pretend money for tests; Live handles real traffic. Neither can touch the other's records.",
+    "tech_note": "Separate core-rs processes (ports 4005 vs 4000), PostgreSQL databases, and KMS contexts; confirm_inner rejects cross-plane links with 409 ENVIRONMENT_PLANE_MISMATCH.",
+    "rust_ref": "backend-rs/bins/core-rs/src/routes/checkout/confirm_writes.rs:1336-1346"
+  },
+  "double-entry-ledger": {
+    "id": "double-entry-ledger",
+    "term": "double-entry ledger",
+    "plain_def": "An uneditable money book where every entry adds to one side and subtracts the exact same total from another, so books always balance.",
+    "tech_note": "Append-only journal requires at least one debit and credit with exact Decimal sum(debits) == sum(credits) > 0; corrections post compensating entries rather than edits.",
+    "rust_ref": "backend-rs/crates/pg-domain-ledger/src/template.rs:202,243"
+  },
+  "operator-case": {
+    "id": "operator-case",
+    "term": "operator case",
+    "plain_def": "An internal work ticket the gateway opens automatically when something needs a human look, like a silent bank or failed backup.",
+    "tech_note": "67 canonical case type definitions in operator_cases.rs (62 emitted by pg-workers/src/cases.rs), keyed for deduplication and auto-cleared once source health recovers.",
+    "rust_ref": "backend-rs/bins/core-rs/src/routes/admin_operations/operator_cases.rs:120"
+  },
+  "status-inquiry": {
+    "id": "status-inquiry",
+    "term": "status inquiry",
+    "plain_def": "A read-only check asking the bank what actually happened to a stuck payment, instead of sending the charge a second time.",
+    "tech_note": "POST /internal/admin/attempts/:id/inquire requires attempt:inquire authority and settles late approvals through the same finalize and ledger transaction.",
+    "rust_ref": "backend-rs/bins/core-rs/src/routes/admin_operations/attempts.rs:110,927"
+  },
+  "data-lab": {
+    "id": "data-lab",
+    "term": "Data Lab",
+    "plain_def": "The separate test-server helper app used to prepare or reset Sandbox data safely. This guide links to it without firing changes for you.",
+    "tech_note": "27 legacy Data Lab actions in uat-studio/server/dataControl.ts; currently unconfigured in pg-uat-studio.service (missing repo/binaries, env tokens, and cli-seed-sandbox-providers alias).",
+    "rust_ref": "backend-rs/bins/pgctl/src/service_uat.rs:58-126; uat-studio/server/dataControl.ts:142"
+  },
+  "aml-confidential": {
+    "id": "aml-confidential",
+    "term": "confidential AML zone",
+    "plain_def": "A locked area for anti-money-laundering investigations. Regular support staff are blocked so private inquiries stay secret.",
+    "tech_note": "admin_aml and support routes enforce COMPLIANCE/MLRO roles or aml:read/aml:write/* authorities; unauthorized callers receive HTTP 403 AML_CONFIDENTIAL_ROLE_REQUIRED.",
+    "rust_ref": "backend-rs/bins/core-rs/src/routes/admin_aml.rs:345-360"
+  },
+  "anti-tipping-off": {
+    "id": "anti-tipping-off",
+    "term": "anti-tipping-off guard",
+    "plain_def": "A safety filter that stops emails or alerts from hinting to a customer or merchant that an AML review exists.",
+    "tech_note": "assert_no_tipping_off blocks external templates containing AML placeholders (TIPPING_OFF_TEMPLATE_REJECTED) and blocks external sends on AML-classified cases (TIPPING_OFF_AML_CASE_CONFIDENTIAL).",
+    "rust_ref": "backend-rs/crates/pg-domain-comms/src/tipping_off.rs:156-181"
+  },
+  "gateway-core": {
+    "id": "gateway-core",
+    "term": "gateway core",
+    "plain_def": "The central decision service that owns rules, money books, and database access. Web portals never talk to the database directly.",
+    "tech_note": "core-rs serves 672 mTLS-authenticated routes over PostgreSQL 18 (ports 4000 Live, 4005 Sandbox) behind admin-edge, merchant-edge, and checkout-edge BFFs.",
+    "rust_ref": "backend-rs/bins/core-rs/routes-policy.json"
+  },
+  "challenge-response": {
+    "id": "challenge-response",
+    "term": "read-only proof check",
+    "plain_def": "Comparing what should be true against what the live gateway actually reports right now, using read-only lookups instead of checkboxes.",
+    "tech_note": "Modeled on aviation Challenge-and-Response verification: passive GET reads check database, audit, or API state without mutating system records.",
+    "rust_ref": "design/16-uat-redesign/Payment UAT Narrative Redesign.md"
+  },
+  "slot-hold": {
+    "id": "slot-hold",
+    "term": "slot hold",
+    "plain_def": "Keeping a payment link locked to one stuck attempt until we know the bank's answer, so nobody pays the same link twice.",
+    "tech_note": "Non-terminal attempts including UNKNOWN retain the payment_links slot reservation, blocking concurrent payment starts until resolved to a terminal state.",
+    "rust_ref": "backend-rs/crates/pg-workers/src/poll.rs:8"
+  },
+  "outbox-relay": {
+    "id": "outbox-relay",
+    "term": "notification queue",
+    "plain_def": "A saved waiting list of alerts written alongside a payment, so a slow email or webhook never loses or duplicates a completed sale.",
+    "tech_note": "Transactional outbox rows commit atomically with ledger writes and are drained at-least-once by background workers; receivers deduplicate by event ID.",
+    "rust_ref": "backend-rs/bins/core-rs/src/worker_runtime.rs:281"
+  }
+};
+
+const SYSTEM_INDEX = {
+  "schema_version": "2.0.0",
+  "verified_against": "backend-rs/ @ HEAD 135f1570 (deployed checkpoint v0.1.0-e16019f1)",
+  "migration_parity_status": "excluded_by_R8",
+  "retained_rust_contract_tests": 6,
+  "reclassified_uat_checks": 63,
+  "totals": {
+    "domains": 16,
+    "capabilities": 60,
+    "mounted_core_routes": 672,
+    "db_migration_dirs": 83,
+    "db_migration_entries": 84,
+    "crates": 31,
+    "binaries": 10,
+    "roles": 10,
+    "admin_authorities": 58,
+    "merchant_authorities": 17,
+    "api_token_scopes_v1": 3,
+    "api_token_scopes_v2": 7,
+    "approval_subject_types": 33,
+    "payment_states": 14,
+    "emulated_provider_families": 20,
+    "worker_disable_aliases": 29,
+    "worker_extra_sandbox_refund_recovery": 1,
+    "operator_case_types_api": 67,
+    "operator_case_types_worker_emitted": 62
+  },
+  "domains": [
+    {"id":"SYS-01","name":"Boot, Topology & Plane Fence","layer":"boundary","plain_summary":"Starts the gateway cleanly, enforces encrypted internal calls, and blocks Sandbox from touching Live.","external_or_risk":"Cross-plane leak or unencrypted core access","rust_anchor":"bins/core-rs/src/{config,state,main}.rs; crates/pg-mtls","capability_count":3,"day1_entry":true,"target_stop":"#home"},
+    {"id":"SYS-02","name":"Identity, Sessions & Access Keys","layer":"boundary","plain_summary":"Verifies staff and merchant sign-ins, MFA, token rotation, 10 roles, 58 admin keys, and Ed25519 JWKS.","external_or_risk":"Forged session, stale token reuse, or wrong role","rust_anchor":"crates/pg-domain-auth; routes/auth_v2.rs; routes/admin_system/{users,roles}.rs","capability_count":5,"day1_entry":false,"target_stop":"#case-b"},
+    {"id":"SYS-03","name":"Settings & Outbound Messages","layer":"governance","plain_summary":"Stores typed platform settings, sealed secrets, EN/AR templates, SMTP/SMS dispatch, and tipping-off blocks.","external_or_risk":"Leaked secret or forbidden AML hint in email","rust_anchor":"routes/admin_system/settings.rs; crates/pg-domain-comms","capability_count":3,"day1_entry":false,"target_stop":"#case-b"},
+    {"id":"SYS-04","name":"Merchant Onboarding & KYB","layer":"commerce","plain_summary":"Runs public signup, join reviews, 5-step KYB files, malware quarantine, and sanctions screening.","external_or_risk":"Infected upload or unvetted business going live","rust_anchor":"routes/merchant/onboarding_writes.rs; routes/admin_operations/onboarding.rs; kyb_scan.rs","capability_count":4,"day1_entry":false,"target_stop":"#home"},
+    {"id":"SYS-05","name":"Merchant Workspace & Webhooks","layer":"commerce","plain_summary":"Manages wallets, apps, payment links, QR/POS screens, live SSE feeds, and signed outbound webhooks.","external_or_risk":"Unsigned webhook or missing merchant event","rust_anchor":"routes/merchant/{account,commerce,wallets,pos_stream}.rs; pg-egress","capability_count":4,"day1_entry":false,"target_stop":"#home"},
+    {"id":"SYS-06","name":"Catalog, Routes, Pricing & Limits","layer":"commerce","plain_summary":"Configures gateways, versions (mock run-suite limit), AI spec import, write-only credentials, breakers, fees, and velocity caps.","external_or_risk":"Exposed API key or broken route still receiving traffic","rust_anchor":"routes/admin_gateways/**; pg-spec-importer; pg-provider-policy","capability_count":6,"day1_entry":false,"target_stop":"#home"},
+    {"id":"SYS-07","name":"Checkout & Payment Execution","layer":"money","plain_summary":"Serves hosted pay pages (9 modes, 5 renderers), 22-stage guard checks, 14 states, and dynamic rail adapters.","external_or_risk":"Invalid amount/PAN accepted or illegal state jump","rust_anchor":"routes/checkout/**; crates/pg-guard; pg-flow-engine; pg-domain-flow","capability_count":5,"day1_entry":false,"target_stop":"#case-a"},
+    {"id":"SYS-08","name":"Async Timeouts, UNKNOWN & Recovery","layer":"money","plain_summary":"Holds silent bank calls as UNKNOWN, opens 67 API / 62 worker case types, polls late answers, and deduplicates callbacks.","external_or_risk":"Double-charging a silent payment or dropping a late approval","rust_anchor":"confirm_writes.rs; inbound_writes.rs; crates/pg-workers/src/{poll,cases,inbox}.rs","capability_count":4,"day1_entry":false,"target_stop":"#case-a"},
+    {"id":"SYS-09","name":"Double-Entry Ledger & Reconciliation","layer":"money","plain_summary":"Posts zero-sum NUMERIC(18,4) entries across sharded accounts and matches CSV/MT940/camt.053 (XLSX unavailable).","external_or_risk":"Unbalanced books or silent settlement drift","rust_anchor":"crates/pg-domain-ledger; pg-ledger; pg-domain-recon","capability_count":4,"day1_entry":false,"target_stop":"#case-a"},
+    {"id":"SYS-10","name":"Refunds, Disputes & Payouts","layer":"money","plain_summary":"Guards partial/over-refunds, dispute evidence/chargebacks (Sandbox UI WON-only limit), and SLA-tracked cash-outs.","external_or_risk":"Over-refund or payout sent during open hold","rust_anchor":"routes/admin_operations/{finance,disputes}.rs; routes/sandbox/writes.rs","capability_count":3,"day1_entry":false,"target_stop":"#home"},
+    {"id":"SYS-11","name":"Governance, Maker-Checker & Audit","layer":"governance","plain_summary":"Enforces maker != checker across 33 subject types, emergency auto-lifts, and append-only hash-chained audit logs.","external_or_risk":"Self-approved sensitive change or tampered history","rust_anchor":"crates/pg-domain-gov; pg-gov-exec; pg-crypto/src/audit_anchor.rs","capability_count":3,"day1_entry":false,"target_stop":"#home"},
+    {"id":"SYS-12","name":"Confidential AML & CBL Reporting","layer":"governance","plain_summary":"Isolates AML cases (403 denial), holds suspicious funds, blocks PROVISIONAL CBL filing, and coordinates incidents.","external_or_risk":"Insider leak, tipping off a subject, or unconfirmed filing","rust_anchor":"routes/admin_aml/**; crates/pg-compliance; pg-office; incidents.rs","capability_count":3,"day1_entry":false,"target_stop":"#case-b"},
+    {"id":"SYS-13","name":"Report Engine & Exports","layer":"ops","plain_summary":"Runs dynamic specs with canonical hashes, tenant isolation, XLSX export, and client PDF (SERVER_PDF returns 501).","external_or_risk":"Cross-merchant data leak or missing PDF renderer","rust_anchor":"crates/pg-report-engine; routes/admin_report_engine/**; routes/merchant/report_*.rs","capability_count":3,"day1_entry":false,"target_stop":"#home"},
+    {"id":"SYS-14","name":"Vault, Backups, Workers & Evolution","layer":"ops","plain_summary":"Runs encrypted object storage/legal holds, PG backups (summarize_wal), 29+1 workers, config flags, and pgctl/pg-bench/Data Lab.","external_or_risk":"Deleted evidence, failing delta backup, or broken lab bridge","rust_anchor":"pg-objstore; backup-daemon-rs; wal-fetch; worker_runtime.rs; pg-config; pgctl; pg-bench","capability_count":5,"day1_entry":false,"target_stop":"#home"},
+    {"id":"SYS-15","name":"Sandbox & Fake Rails Emulator","layer":"ops","plain_summary":"Provides isolated Sandbox controls and 20 simulated Libyan/card networks with chaos presets, accounts, and clearing.","external_or_risk":"Real funds touched or simulator pretending healthy","rust_anchor":"routes/sandbox/**; bins/fake-rails-rs/**; seed/data/emulator/providers.json","capability_count":3,"day1_entry":false,"target_stop":"#case-a"},
+    {"id":"SYS-16","name":"Guide, Academy & Offline App","layer":"ops","plain_summary":"Delivers staff/merchant guides, graded labs and certificates, and the offline Android companion bundle without exam leaks.","external_or_risk":"Stale training facts or leaked exam answers","rust_anchor":"crates/pg-domain-academy; routes/admin_academy/**; companion-app/","capability_count":2,"day1_entry":false,"target_stop":"#home"}
+  ]
+};
+
+const bench = document.getElementById("bench");
+const B = { route: "home", s: "before", tray: null, glossId: "unknown-state", selDom: "SYS-01", pick: null };
+
+function chip(id, txt) {
+  return `<button type="button" class="chip" data-chip="${id}">${txt || GLOSSARY[id].term}</button>`;
+}
+
+const CIRCUITS = {
+  "case-a": {
+    kicker: "Payment Gateway UAT · Circuit A: Silent Bank (moves merchant funds across 20 banks)",
+    title: "Circuit A: Hold Before Re-Charging",
+    purpose: `This circuit stops a silent 25.000 ${chip("lyd-precision","LYD")} ${chip("sandbox-vs-live","Sandbox")} payment from charging twice. Relays hold ${chip("unknown-state")} until a ${chip("status-inquiry")} proves truth.`,
+    nextHref: "#case-b",
+    nextLbl: "Next: Circuit B (AML Cutoff) →",
+    relays: {
+      before: [
+        { name: "1. Timeout Guard", state: "IDLE", cls: "off" },
+        { name: "2. Operator Case", state: "IDLE", cls: "off" },
+        { name: "3. Ledger Entry", state: "0.000 AT START", cls: "off" },
+        { name: "4. Idempotency Key", state: "IDLE", cls: "off" }
+      ],
+      pass: [
+        { name: "1. Timeout Guard", state: "UNKNOWN -> OK", cls: "closed" },
+        { name: "2. Operator Case", state: "OPEN -> CLEAR", cls: "closed" },
+        { name: "3. Ledger Entry", state: "24+1=25 LYD", cls: "closed" },
+        { name: "4. Idempotency Key", state: "1X ONLY", cls: "closed" }
+      ],
+      fail: [
+        { name: "1. Timeout Guard", state: "FAILED EARLY!", cls: "trip" },
+        { name: "2. Operator Case", state: "NONE FOUND!", cls: "trip" },
+        { name: "3. Ledger Entry", state: "50.000 (2X)!", cls: "trip" },
+        { name: "4. Idempotency Key", state: "2ND CHARGE!", cls: "trip" }
+      ],
+      blocked: [
+        { name: "1. Timeout Guard", state: "NO RAIL", cls: "latch" },
+        { name: "2. Operator Case", state: "NOT RUN", cls: "latch" },
+        { name: "3. Ledger Entry", state: "NO SEED DB", cls: "latch" },
+        { name: "4. Idempotency Key", state: "NOT RUN", cls: "latch" }
+      ]
+    },
+    steps: [
+      `Seed a 25.000 LYD link in ${chip("data-lab")} (:5299).`,
+      `Set edfali (bank rail) to timeout_on_confirm in ${chip("fake-rails")} (:8447).`,
+      `Pay in Sandbox Checkout (:8083) with OTP 408408; copy idempotency key (DevTools).`,
+      `Check Admin Cases (:8080): ${chip("slot-hold")} active, zero charge.`,
+      `Approve late in Fake Rails; click Inquire in Admin Cases (:8080).`,
+      `Replay confirm with same ${chip("idempotency")} key (Fold 2); reset edfali healthy.`
+    ],
+    links: [
+      ["Data Lab (:5299)", "http://127.0.0.1:5299/#data-lab"],
+      ["Fake Rails (:8447)", "http://127.0.0.1:8447/scenarios"],
+      ["Sandbox Checkout (:8083)", "http://127.0.0.1:8083"],
+      ["Admin Cases (:8080)", "http://127.0.0.1:8080/operator-cases"],
+      ["Admin Ledger (:8080)", "http://127.0.0.1:8080/finance/ledger"]
+    ],
+    guessQ: "Before testing: during silence, is it safe to open a new link and pay again?",
+    guessAns: {
+      yes: "No — the bank may have approved the first charge; retrying risks a double debit.",
+      no: "Yes — wait for status inquiry before starting another payment."
+    },
+    checks: [
+      ["1. Timeout Guard", "During timeout · Admin attempt/ledger: UNKNOWN, locked, 0.000 LYD", { before: "Waiting", pass: "UNKNOWN; 0 rows", fail: "FAILED; charged", blocked: "No rail reply" }],
+      ["2. Operator Case", "During timeout · Admin Cases: 1 priority-1 ATTEMPT_UNKNOWN", { before: "Waiting", pass: "1 open P1 case", fail: "0 cases", blocked: "Not run" }],
+      ["3. Ledger Entry", "After Inquire · Admin Ledger: 24.000 merchant + 1.000 fee = 25.000 LYD", { before: "Waiting", pass: "1 balanced entry", fail: "50.000 (2x)", blocked: "Not run" }],
+      ["4. Idempotency Key", "After replay · Confirm API (Fold 2): SUCCEEDED; 1 charge total", { before: "Waiting", pass: "Same reply; 1x", fail: "2nd charge", blocked: "Not run" }]
+    ],
+    fault: `Do not resend payments; reset edfali healthy if aborting. Check <a href="http://127.0.0.1:8447/ready" target="_blank" rel="noopener noreferrer">Fake Rails /ready ↗</a> returns JSON status (not HTML), Admin Cases lists your attempt, and Data Lab shows the seeded link.`,
+    fold1: "An unanswered bank call creates a financial hazard: money might already be moving. Instead of releasing the circuit as FAILED, the engine latches the payment in UNKNOWN, holds the payment link slot closed against new payers, writes zero lines to the double-entry ledger, and opens an ATTEMPT_UNKNOWN operator case. When late approval arrives, inquiry settles exactly 24.000 merchant + 1.000 fee = 25.000 LYD (4-decimal NUMERIC(18,4) stored internally). The idempotency key guarantees replayed confirms return SUCCEEDED once.",
+    fold2: "POST /internal/checkout/pay/:linkKey/logs/:attemptId/confirm  (confirm_writes.rs:91,1282)\nPOST /internal/admin/attempts/:id/inquire  [attempt:inquire]  (attempts.rs:110,927)\nPOST /checkout-helper/:reference/simulate-action  (fake-rails-rs/src/portal.rs:2169)\n\nRust refs: chaos.rs:905,1232 (OTP 408408) · poll.rs:8,46,667 (24h P1) · template.rs:202,243\nDelta: UNKNOWN -> SUCCEEDED · sum(debit) == sum(credit) == 25.0000 · case cleared\nLog: poll worker: stale UNKNOWN attempt escalated to an operator"
+  },
+  "case-b": {
+    kicker: "Payment Gateway UAT · Circuit B: AML Cutoff (protects merchant funds & regulated records)",
+    title: "Circuit B: Break Every Unauthorized AML Path",
+    purpose: `Four switches isolate the ${chip("aml-confidential")}. Regular staff hit a neutral block while the ${chip("anti-tipping-off")} interrupts leaking emails.`,
+    nextHref: "#home",
+    nextLbl: "Return to Bus Map (16)",
+    relays: {
+      before: [
+        { name: "1. Role Gate", state: "IDLE", cls: "off" },
+        { name: "2. Template Cutoff", state: "IDLE", cls: "off" },
+        { name: "3. Mail Cutoff", state: "IDLE", cls: "off" },
+        { name: "4. MLRO / Compliance", state: "IDLE", cls: "off" }
+      ],
+      pass: [
+        { name: "1. Role Gate", state: "403 BLOCKED", cls: "closed" },
+        { name: "2. Template Cutoff", state: "REJECTED", cls: "closed" },
+        { name: "3. Mail Cutoff", state: "STOPPED", cls: "closed" },
+        { name: "4. MLRO / Compliance", state: "200 OK", cls: "closed" }
+      ],
+      fail: [
+        { name: "1. Role Gate", state: "LEAKED 200!", cls: "trip" },
+        { name: "2. Template Cutoff", state: "SAVED!", cls: "trip" },
+        { name: "3. Mail Cutoff", state: "SENT MAIL!", cls: "trip" },
+        { name: "4. MLRO / Compliance", state: "LOCKED OUT!", cls: "trip" }
+      ],
+      blocked: [
+        { name: "1. Role Gate", state: "NO ROLE ACCT", cls: "latch" },
+        { name: "2. Template Cutoff", state: "NOT RUN", cls: "latch" },
+        { name: "3. Mail Cutoff", state: "NO SANDBOX", cls: "latch" },
+        { name: "4. MLRO / Compliance", state: "NO MLRO ACCT", cls: "latch" }
+      ]
+    },
+    steps: [
+      `Sign into Admin (:8080) as FINANCE without aml:read authority.`,
+      `Open Admin AML Cases; note 403 refusal (Fold 2 endpoint).`,
+      `As COMPLIANCE/MLRO, save an external template with AML var (Fold 2).`,
+      `Using a Live AML ${chip("operator-case")} ID, trigger merchant notice (Fold 2).`,
+      `Verify Mail Sink (test inbox :1080) receives zero AML alerts.`,
+      `As COMPLIANCE or MLRO, read that same case in Admin AML Cases.`
+    ],
+    links: [
+      ["Admin AML Cases (:8080)", "http://127.0.0.1:8080/aml"],
+      ["Email Templates (:8080)", "http://127.0.0.1:8080/settings/communications"],
+      ["Mail Sink (:1080)", "http://127.0.0.1:1080"],
+      ["Admin Roles (:8080)", "http://127.0.0.1:8080/roles"]
+    ],
+    guessQ: "Before testing: should a FINANCE user without aml:read learn whether a case exists?",
+    guessAns: {
+      yes: "No — hinting at case existence risks tipping off the subject under review.",
+      no: "Yes — neutral 403 hides case existence while blocking unauthorized access."
+    },
+    checks: [
+      ["1. Role Gate", "API (Fold 2): 403 AML_CONFIDENTIAL_ROLE_REQUIRED", { before: "Waiting", pass: "403 neutral", fail: "200 leaked", blocked: "No role acct" }],
+      ["2. Template Cutoff", "Template save: TIPPING_OFF_TEMPLATE_REJECTED", { before: "Waiting", pass: "Rejected", fail: "Draft saved", blocked: "Not run" }],
+      ["3. Mail Cutoff", "Mail Sink (:1080): TIPPING_OFF_AML_CASE_CONFIDENTIAL (0 sent)", { before: "Waiting", pass: "Stopped", fail: "Mail sent", blocked: "Not run" }],
+      ["4. MLRO / Compliance", "Admin AML Cases: 200 OK for MLRO or COMPLIANCE", { before: "Waiting", pass: "200 OK", fail: "Denied", blocked: "No MLRO acct" }]
+    ],
+    fault: `Escalate any 200 leak, accepted template, or sent mail as a security bug. Inspect <a href="http://127.0.0.1:8080/roles" target="_blank" rel="noopener noreferrer">Admin Roles ↗</a>, pause mail in <a href="http://127.0.0.1:8080/settings/communications" target="_blank" rel="noopener noreferrer">Settings ↗</a>, or verify Mail Sink (:1080) runs.`,
+    fold1: "Cutoff switches protect regulated reviews from insider browsing and tipping off. Switch 1 enforces COMPLIANCE, MLRO, or explicit aml authorities before reading any row. Switches 2 and 3 run assert_no_tipping_off so external templates cannot include AML variables and AML-classified cases (ATTEMPT_HELD, AML_SLA_BREACH) never emit merchant or customer notices. Honest limit: Admin AML has no Sandbox mirror page yet, so live checks require Live test accounts.",
+    fold2: "GET /internal/admin/aml/cases  [COMPLIANCE/MLRO or aml:read|aml:write|*]  (admin_aml.rs:134,345-360)\nassert_no_tipping_off  (pg-domain-comms/src/tipping_off.rs:156-181; notification.rs:1185)\n\nRefs: admin_aml/tests.rs:674 · admin_operations/support.rs:234 · tipping_off.rs:18-20\nDelta: zero rows leaked · zero external messages queued · denial audit written"
+  }
+};
+
+function statusColors(cls) {
+  if (cls === "closed") return { fill: "#e3f5ec", stroke: "#0f6b43", text: "#0f6b43" };
+  if (cls === "trip") return { fill: "#fde8e8", stroke: "#9e1c1c", text: "#9e1c1c" };
+  if (cls === "latch") return { fill: "#fff4dd", stroke: "#8a5200", text: "#8a5200" };
+  return { fill: "#e4eaf0", stroke: "#4a5a68", text: "#0f2942" };
+}
+
+function renderBusSvgHome() {
+  const layers = [
+    { key: "boundary", label: "BUS 1 · BOUNDARY", y: 38 },
+    { key: "commerce", label: "BUS 2 · COMMERCE", y: 112 },
+    { key: "money", label: "BUS 3 · MONEY", y: 186 },
+    { key: "governance", label: "BUS 4 · GOVERNANCE", y: 260 },
+    { key: "ops", label: "BUS 5 · OPS & LAB", y: 334 }
+  ];
+  const wrapName = (name) => {
+    if (name.length <= 24) return [name, ""];
+    const cut = name.lastIndexOf(" ", 24);
+    const splitAt = cut > 8 ? cut : 24;
+    return [name.slice(0, splitAt), name.slice(splitAt).trim()];
+  };
+  let out = `<svg viewBox="0 0 1200 392" role="img" aria-label="Whole-system electrical bus schematic with 16 capability domains">`;
+  out += `<line x1="175" y1="22" x2="175" y2="365" stroke="#1c3f60" stroke-width="4"/>`;
+  for (const ly of layers) {
+    const doms = SYSTEM_INDEX.domains.filter(d => d.layer === ly.key);
+    out += `<text x="12" y="${ly.y + 4}" font-size="11" font-weight="700" fill="#0f2942" font-family="ui-monospace, monospace">${ly.label}</text>`;
+    out += `<line x1="175" y1="${ly.y}" x2="1182" y2="${ly.y}" stroke="#7b93a8" stroke-width="2.5"/>`;
+    doms.forEach((d, idx) => {
+      const x = 198 + idx * 246;
+      const isSel = d.id === B.selDom;
+      const isHot = d.target_stop !== "#home";
+      const fill = isSel ? "#0f2942" : (isHot ? "#e3f5ec" : "#f6f9fb");
+      const stroke = isSel ? "#0052cc" : (isHot ? "#0f6b43" : "#4a5a68");
+      const txt = isSel ? "#ffffff" : "#0f2942";
+      const sub = isSel ? "#d6eaf8" : "#465d73";
+      const [ln1, ln2] = wrapName(d.name);
+      out += `<g class="svg-node" role="button" tabindex="0" data-node="${d.id}" aria-label="${d.id} ${d.name}">`;
+      out += `<rect x="${x}" y="${ly.y - 29}" width="228" height="58" fill="${fill}" stroke="${stroke}" stroke-width="${isSel ? 3 : 1.5}"/>`;
+      out += `<circle cx="${x + 13}" cy="${ly.y}" r="4.5" fill="${isHot ? '#0f6b43' : '#7b93a8'}"/>`;
+      out += `<text x="${x + 25}" y="${ly.y - 12}" font-size="9.5" font-weight="700" fill="${sub}" font-family="ui-monospace, monospace">${d.id} · ${d.capability_count} caps</text>`;
+      out += `<text x="${x + 25}" y="${ly.y + 4}" font-size="11" font-weight="700" fill="${txt}" font-family="system-ui, sans-serif">${ln1}</text>`;
+      if (ln2) out += `<text x="${x + 25}" y="${ly.y + 18}" font-size="11" font-weight="700" fill="${txt}" font-family="system-ui, sans-serif">${ln2}</text>`;
+      out += `</g>`;
+    });
+  }
+  out += `</svg>`;
+  return out;
+}
+
+function renderCircuitSvg(relays) {
+  let out = `<svg viewBox="0 0 1120 126" role="img" aria-label="Series safety interlock schematic matching the 4 checks below">`;
+  out += `<line x1="28" y1="62" x2="1092" y2="62" stroke="#1c3f60" stroke-width="4"/>`;
+  out += `<circle cx="28" cy="62" r="9" fill="#0f2942"/><text x="28" y="34" text-anchor="middle" font-size="10" font-weight="700" fill="#465d73" font-family="ui-monospace, monospace">START</text>`;
+  out += `<polygon points="1084,52 1106,62 1084,72" fill="#0f2942"/><text x="1084" y="34" text-anchor="middle" font-size="10" font-weight="700" fill="#465d73" font-family="ui-monospace, monospace">PROVEN</text>`;
+  relays.forEach((r, i) => {
+    const x = 104 + i * 242;
+    const col = statusColors(r.cls);
+    const closedLine = r.cls === "closed"
+      ? `<line x1="${x+20}" y1="20" x2="${x+184}" y2="20" stroke="${col.stroke}" stroke-width="3"/>`
+      : `<line x1="${x+20}" y1="20" x2="${x+122}" y2="7" stroke="${col.stroke}" stroke-width="3"/>`;
+    out += `<rect x="${x}" y="28" width="204" height="70" fill="${col.fill}" stroke="${col.stroke}" stroke-width="2.5"/>`;
+    out += closedLine;
+    out += `<text x="${x + 102}" y="56" text-anchor="middle" font-size="12" font-weight="700" fill="#0f2942" font-family="system-ui, sans-serif">${r.name}</text>`;
+    out += `<text x="${x + 102}" y="80" text-anchor="middle" font-size="12.5" font-weight="800" fill="${col.text}" font-family="ui-monospace, monospace">${r.state}</text>`;
+  });
+  out += `</svg>`;
+  return out;
+}
+
+function renderHome() {
+  const dom = SYSTEM_INDEX.domains.find(d => d.id === B.selDom) || SYSTEM_INDEX.domains[0];
+  return `
+    <div class="bench-head">
+      <div>
+        <p class="bench-kicker mono">PAYMENT GATEWAY UAT GUIDE · 16 DOMAINS · 60 CAPABILITIES · 672 ROUTES · MIGRATION PARITY REMOVED</p>
+        <h1>Five runtime buses guarding money and secrets.</h1>
+        <p class="bench-purpose">Our Payment Gateway protects merchants and buyers across 20 banks by refusing unsafe transitions. Start Day 1 with Circuit A, or click any bus node below.</p>
+      </div>
+      <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+        <a class="jump-next" href="#case-a">Start Circuit A: Silent Bank →</a>
+        <a class="jump-next" style="background:#0f2942;" href="#case-b">Circuit B: AML Cutoff →</a>
+      </div>
+    </div>
+    <div class="schematic-wrap">${renderBusSvgHome()}</div>
+    <div class="node-readout" aria-live="polite">
+      <div>
+        <strong class="mono">${dom.id}</strong> — <strong>${dom.name}</strong> (${dom.capability_count} caps): ${dom.plain_summary}
+        <span class="mono" style="color:var(--muted);margin-inline-start:0.35rem;">[${dom.rust_anchor}]</span>
+      </div>
+      <div>
+        ${dom.target_stop !== "#home"
+          ? `<a class="jump-next" style="padding-block:0.22rem;" href="${dom.target_stop}">Open ${dom.target_stop === "#case-a" ? "Circuit A" : "Circuit B"} →</a>`
+          : `<span class="mono" style="color:var(--muted);">Cataloged (6 Rust contract tests &amp; 63 checks kept)</span>`}
+      </div>
+    </div>
+  `;
+}
+
+function renderCircuit(key) {
+  const c = CIRCUITS[key];
+  const relays = c.relays[B.s];
+  const cls = B.s === "pass" ? "lamp-pass" : (B.s === "fail" ? "lamp-fail" : (B.s === "blocked" ? "lamp-wait" : "lamp-off"));
+  return `
+    <div class="bench-head">
+      <div>
+        <p class="bench-kicker mono">${c.kicker}</p>
+        <h1>${c.title}</h1>
+        <p class="bench-purpose">${c.purpose}</p>
+      </div>
+      <a class="jump-next" href="${c.nextHref}" id="bench-next">${c.nextLbl}</a>
+    </div>
+
+    <div class="schematic-wrap">${renderCircuitSvg(relays)}</div>
+
+    <section class="console-split">
+      <div class="console-col">
+        <h2><span>Manual Checklist</span><span>Zero auto-actions</span></h2>
+        <ol class="ops">${c.steps.map(s => `<li>${s}</li>`).join("")}</ol>
+        <div class="tool-bar">
+          ${c.links.map(([l,h]) => `<a href="${h}" target="_blank" rel="noopener noreferrer">${l} ↗</a>`).join("")}
+        </div>
+        <div class="guess-row">
+          ${c.guessQ}
+          <button type="button" data-pick="yes" aria-pressed="${B.pick === "yes"}">Yes</button>
+          <button type="button" data-pick="no" aria-pressed="${B.pick === "no"}">No</button>
+          ${B.pick ? `<div style="margin-top:0.22rem;"><strong>${c.guessAns[B.pick]}</strong></div>` : ""}
+        </div>
+      </div>
+      <div class="console-col">
+        <h2><span>Interlock Meter · ${chip("challenge-response","read-only")}</span><span>Preview: ${B.s}</span></h2>
+        <table class="meter">
+          <thead><tr><th>Interlock</th><th>Where &amp; Expected</th><th>Observed</th></tr></thead>
+          <tbody>
+            ${c.checks.map(([nm, exp, o]) => `<tr><td><strong>${nm}</strong></td><td>${exp}</td><td class="mono ${cls}">${o[B.s]}</td></tr>`).join("")}
+          </tbody>
+        </table>
+        <div class="fault-bar"><strong>If blocked or failed:</strong> ${c.fault}</div>
+      </div>
+    </section>
+  `;
+}
+
+function renderTray() {
+  const body = document.getElementById("tray-body");
+  const minBtn = document.getElementById("tab-min");
+  const hint = document.getElementById("tray-hint");
+  ["tab-f1","tab-f2","tab-gl"].forEach(id => document.getElementById(id).setAttribute("aria-expanded", "false"));
+  if (!B.tray) {
+    body.hidden = true; minBtn.style.display = "none"; hint.style.display = "inline";
+    return;
+  }
+  body.hidden = false; minBtn.style.display = "inline-block"; hint.style.display = "none";
+  const key = B.route === "home" ? "case-a" : B.route;
+  const c = CIRCUITS[key];
+  if (B.tray === "f1") {
+    document.getElementById("tab-f1").setAttribute("aria-expanded", "true");
+    body.innerHTML = `<strong>Fold 1 — How It Works (${key === "case-a" ? "Silent Bank" : "AML Cutoff"})</strong><p style="margin:0.3rem 0 0;max-width:95ch;">${c.fold1}</p>`;
+  } else if (B.tray === "f2") {
+    document.getElementById("tab-f2").setAttribute("aria-expanded", "true");
+    body.innerHTML = `<strong>Fold 2 — Exact Rust Proof (${key === "case-a" ? "Silent Bank" : "AML Cutoff"})</strong><pre class="mono">${c.fold2}</pre>`;
+  } else {
+    document.getElementById("tab-gl").setAttribute("aria-expanded", "true");
+    const e = GLOSSARY[B.glossId] || GLOSSARY["unknown-state"];
+    body.innerHTML = `<strong>${e.term}</strong> — ${e.plain_def}<div style="color:#c2d6e8;font-size:0.76rem;margin-top:0.28rem;">${e.tech_note} <span class="mono" style="direction:ltr;display:inline-block;">[${e.rust_ref}]</span></div>`;
+  }
+}
+
+function draw() {
+  const h = (location.hash || "#home").slice(1);
+  B.route = (h === "case-a" || h === "case-b") ? h : "home";
+  document.getElementById("lnk-home").setAttribute("aria-current", B.route === "home" ? "page" : "false");
+  document.getElementById("lnk-a").setAttribute("aria-current", B.route === "case-a" ? "page" : "false");
+  document.getElementById("lnk-b").setAttribute("aria-current", B.route === "case-b" ? "page" : "false");
+  bench.innerHTML = B.route === "home" ? renderHome() : renderCircuit(B.route);
+
+  bench.querySelectorAll("[data-node]").forEach(el => {
+    const pick = () => { B.selDom = el.dataset.node; draw(); };
+    el.addEventListener("click", pick);
+    el.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick(); } });
+  });
+  bench.querySelectorAll("[data-chip]").forEach(el => el.addEventListener("click", () => {
+    B.glossId = el.dataset.chip; B.tray = "gl"; renderTray();
+  }));
+  bench.querySelectorAll("[data-pick]").forEach(el => el.addEventListener("click", () => { B.pick = el.dataset.pick; draw(); }));
+  renderTray();
+}
+
+document.querySelectorAll(".switch-bank button").forEach(btn => btn.addEventListener("click", () => {
+  B.s = btn.dataset.s;
+  document.querySelectorAll(".switch-bank button").forEach(x => x.setAttribute("aria-pressed", String(x === btn)));
+  draw();
+}));
+document.getElementById("tab-f1").addEventListener("click", () => { B.tray = B.tray === "f1" ? null : "f1"; renderTray(); });
+document.getElementById("tab-f2").addEventListener("click", () => { B.tray = B.tray === "f2" ? null : "f2"; renderTray(); });
+document.getElementById("tab-gl").addEventListener("click", () => { B.tray = B.tray === "gl" ? null : "gl"; renderTray(); });
+document.getElementById("tab-min").addEventListener("click", () => { B.tray = null; renderTray(); });
+window.addEventListener("hashchange", () => { B.pick = null; draw(); bench.focus(); });
+draw();
+</script>
+</body>
+</html>

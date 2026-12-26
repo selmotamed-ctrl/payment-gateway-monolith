@@ -3,7 +3,7 @@
 - **Audit date:** 2026-12-24 UTC
 - **Repository:** `/home/salem/payment-gateway-monolith`
 - **Baseline:** `86205220` (HEAD, 4 commits after `edb5bbaf`; do not revert to `135f1570`)
-- **Scope:** WP-00 of `design/uat-redesign/UAT_STUDIO_V3_2_PLAN.md`: frontend/backend surface inventory, labels/metrics/counts, current UAT assumptions, Data Lab diagnosis/accounting, first-day sign-ins, plane ownership, case production (including idempotent replay), and §4 worked-example verification.
+- **Scope:** WP-00 of `design/16-uat-redesign/UAT_STUDIO_V3_2_PLAN.md`: frontend/backend surface inventory, labels/metrics/counts, current UAT assumptions, Data Lab diagnosis/accounting, first-day sign-ins, plane ownership, case production (including idempotent replay), and §4 worked-example verification.
 - **Machine-readable companion:** `uat-studio/catalog/ui-surface-manifest.json` (schemaVersion 1, generated from source at HEAD).
 - **Evidence rules:** Source facts are from current HEAD. Prior live facts from round-3 are used only where the current code at HEAD preserves them and are labelled as prior-live; the test server (`pg4-mohaned`, `192.168.1.166:2222` / Tailscale `100.108.14.92`) was **offline** during this audit window (Tailscale last seen 15m, SSH timeout), so no new live mutation or runtime call was made in WP-00. No secrets/tokens/passwords were read into this file.
 
@@ -52,7 +52,7 @@ The HEAD `uat-studio/` is the L5 "Part Wall" app (42 routes, 40 verifiers, 3 Dat
 8. **Failures are hidden in conditional notes.** Important limitations (Create link 403, initiate status quirk, Admin `/attempts/:id/inquire` 404 for Sandbox attempts, Admin Chaos tab fewer presets than Fake Rails portal, `SERVER_PDF` 501, `XLSX_PARSER_UNAVAILABLE`, CBL provisional refusal, LYD 3 vs 4 decimals) are scattered in "if not"/obstacle text rather than taught as first-class boundaries where the feature is introduced.
 9. **Data Lab's old mental model.** L5 reduced Data Lab to 3 actions (`prepare-case-a`, `reset-case-a`, `find-case-b`), all defined in `server/datalab/catalog.ts`. The current UI never exposes the 23-action setup/reset separation, the 9 read-only runner gates, dry-run preview semantics that actually validate prerequisites, or a confirmation/audit contract for the remaining actions. It assumes the tester only needs Case A/B preparation.
 
-The prior round-3 newcomer study (`design/uat-redesign/round-3/truth/_newcomer.md`, commit `135f1570`) lists the failure modes that must not return in v3: dead `localhost:5101–5104` links, no deep links/URL state, shared polluted progress, unexplained `DEV-*`/parity badges, unclickable Docs & Academy IDs, checklist actions with one-click destructive buttons, and unverifiable `CONDITIONAL GO` sign-off at 10%.
+The prior round-3 newcomer study (`design/16-uat-redesign/round-3/truth/_newcomer.md`, commit `135f1570`) lists the failure modes that must not return in v3: dead `localhost:5101–5104` links, no deep links/URL state, shared polluted progress, unexplained `DEV-*`/parity badges, unclickable Docs & Academy IDs, checklist actions with one-click destructive buttons, and unverifiable `CONDITIONAL GO` sign-off at 10%.
 
 ---
 
@@ -60,7 +60,7 @@ The prior round-3 newcomer study (`design/uat-redesign/round-3/truth/_newcomer.m
 
 ### 3.1 Root causes (proven at `135f1570`, and what changed by HEAD)
 
-The round-3 truth pack (`design/uat-redesign/round-3/truth/_datalab.md`) proved **0/27** old Data Lab actions worked unmodified from the UI: all dry-runs were hard-coded green, and live attempts failed on missing repo/binaries, missing credentials, wrong routes/bodies, wrong presets/rails, invalid SQL, and missing scripts.
+The round-3 truth pack (`design/16-uat-redesign/round-3/truth/_datalab.md`) proved **0/27** old Data Lab actions worked unmodified from the UI: all dry-runs were hard-coded green, and live attempts failed on missing repo/binaries, missing credentials, wrong routes/bodies, wrong presets/rails, invalid SQL, and missing scripts.
 
 Root causes:
 - **RC-ENV:** the deploy bundle shipped only `uat-studio/{package.json,server,catalog,dist}` + mail sink; UAT unit had `ProtectSystem=strict`, `ProtectHome=true`, no `cargo`, no repo, no `backend-rs`, no `scripts/prepare-databases.sh`.
@@ -288,5 +288,5 @@ Reserved watchdog `monitor_check_failed` P2 (not one of 14) after 3 check failur
 - Frontend: `admin-front/src/{router/index.ts,layouts/*,pages/**,components/**}`; `merchant-front/src/**`; `checkout-front/src/**`; `fake-rails-front/src/**`; `companion-app/src/**`; `packages/ui/src/lib/money.ts`.
 - Backend: `backend-rs/Cargo.toml`; `backend-rs/bins/{core-rs,admin-edge,merchant-edge,checkout-edge,fake-rails-rs,backup-daemon-rs,object-storage-daemon-rs,wal-fetch,pgctl,pg-bench}`; `backend-rs/crates/**` (worker runtime, flow engine, guard, ledger, compliance, deploy config/plan, domain auth/gov/flow); `backend-rs/db/schema-snapshot.sql`; `backend-rs/db/migrations/`; `routes-policy.json`; `tests/golden-vectors/`.
 - Deploy/runtime: `deploy/deploy.env.example`; `pg-deploy-config/src/{ports.rs,storage_model.rs,uat.rs}`; `pg-deploy-plan/src/{systemd.rs,service_env.rs,fake_rails.rs,nginx.rs}`; `pgctl/src/{service_uat.rs,orchestrate.rs,cli.rs}`; current `uat-studio/server/{credentials.ts,product-client.ts,session.ts,redact.ts,datalab/*,verifiers/*}`.
-- Current UAT content at HEAD (`uat-studio/catalog/l5/*`), prior live truth pack at `135f1570`/`edb5bbaf` (`design/uat-redesign/round-3/truth/{_datalab.md,_system-map.md,_testenv.md,audit.md,case-a.md,_newcomer.md}`), Phase-5 fresh-reader evidence (`design/uat-redesign/phase5-evidence/reader-c.md`), and WP-00 audit reports in `/tmp/opencode/audit/{frontend.md,backend.md,datalab-cases.md}`.
+- Current UAT content at HEAD (`uat-studio/catalog/l5/*`), prior live truth pack at `135f1570`/`edb5bbaf` (`design/16-uat-redesign/round-3/truth/{_datalab.md,_system-map.md,_testenv.md,audit.md,case-a.md,_newcomer.md}`), Phase-5 fresh-reader evidence (`design/16-uat-redesign/phase5-evidence/reader-c.md`), and WP-00 audit reports in `/tmp/opencode/audit/{frontend.md,backend.md,datalab-cases.md}`.
 - Machine-readable inventory: `uat-studio/catalog/ui-surface-manifest.json`.

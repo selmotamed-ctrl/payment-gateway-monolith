@@ -1,6 +1,6 @@
 import type { ScreenMeta } from "./types.ts";
 
-// Canonical screen metadata transcribed from design/uat-redesign/build/data/steps.md.
+// Canonical screen metadata transcribed from design/16-uat-redesign/build/data/steps.md.
 export const STEPS_METADATA: ScreenMeta[] = [
   {
     "id": "home",

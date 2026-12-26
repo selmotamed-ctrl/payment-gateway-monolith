@@ -1,0 +1,306 @@
+
+##### gate-01-build.sh #####
+== G1 build/typecheck/tests ==
+MISSING: uat-studio/catalog/stations.ts
+MISSING: uat-studio/catalog/glossary.ts
+MISSING: uat-studio/server/proofs.ts
+MISSING: uat-studio/server/coverage.ts
+MISSING: uat-studio/server/exports.ts
+MISSING: uat-studio/server/test_bench/actions.ts
+MISSING: uat-studio/web/src/views/TestBenchView.ts
+MISSING: uat-studio/web/src/router.ts
+GATE 1 FAIL: new Atlas implementation files are missing
+RESULT gate-01-build.sh FAIL
+
+##### gate-02-static-no-parity.sh #####
+== G2 static no-parity scan ==
+FAIL: parity artifact still exists: backend-rs/PARITY.md
+FAIL: parity artifact still exists: backend-rs/tests/parity
+FAIL: parity artifact still exists: backend-rs/tests/parity-fixtures
+FAIL: parity artifact still exists: uat-studio/server/parityRunner.ts
+FAIL: parity artifact still exists: companion-app/tests/crypto-parity.test.ts
+FAIL: parity artifact still exists: companion-app/tests/transform-parity.test.ts
+FAIL: parity artifact still exists: backend-rs/crates/pg-deploy-plan/tests/planner_parity.rs
+FAIL: parity artifact still exists: backend-rs/crates/pg-guard/tests/resolver_parity.rs
+FAIL: parity artifact still exists: backend-rs/crates/pg-report-engine/tests/spec_hash_parity.rs
+FAIL: parity artifact still exists: backend-rs/crates/pg-spec-importer/tests/schema_parity.rs
+FAIL: parity artifact still exists: backend-rs/crates/pg-spec-importer/tests/transcript_parity.rs
+FAIL: parity artifact still exists: backend-rs/bins/core-rs/tests/inventory_parity.rs
+FAIL: parity artifact still exists: backend-rs/crates/pg-upstream/src/shadow.rs
+./merchant-front/src/lib/reportEngineSdk/render/reportHtmlRenderer.ts:233:  const noDataLabel = lookup("report.no_data") ?? engineLabel(locale, "noData");
+./merchant-front/src/lib/reportEngineSdk/render/reportHtmlRenderer.ts:350:              <tbody>${body || `<tr><td class="report-empty-cell" colspan="${Math.max(1, columns.length)}">${escapeHtml(noDataLabel)}</td></tr>`}</tbody>
+./merchant-front/src/lib/reportEngineSdk/render/reportHtmlRenderer.ts:370:              <div class="report-chart-empty">${escapeHtml(noDataLabel)}</div>
+./uat-studio/web/src/styles.css:1629:.verdict-btn.active[data-verdict="RUST_501_EXPECTED"] { background: var(--rust501-soft); color: var(--rust501); border-color: var(--rust501); }
+./uat-studio/web/src/views/DashboardView.ts:72:        if (v === "PASSED" || v === "RUST_501_EXPECTED" || v === "SKIPPED") actDone += 1;
+./uat-studio/web/src/views/DashboardView.ts:75:          step.rustParity.status === "RUST_501_DEFERRED" ||
+./uat-studio/web/src/views/DashboardView.ts:76:          step.rustParity.deviationIds?.includes("RUST-501-SERVER-PDF")
+./uat-studio/web/src/views/DashboardView.ts:80:        if (step.rustParity.status === "KNOWN_DEVIATION") hasDev = true;
+./uat-studio/web/src/views/CoverageView.ts:8:import { rustParityBadge, t, type Locale } from "../i18n.ts";
+./uat-studio/web/src/views/CoverageView.ts:39:  if (verdicts.every((v) => v === "RUST_501_EXPECTED")) {
+./uat-studio/web/src/views/CoverageView.ts:42:  if (verdicts.every((v) => v === "PASSED" || v === "RUST_501_EXPECTED" || v === "SKIPPED")) {
+./uat-studio/web/src/views/CoverageView.ts:45:  const passed = verdicts.filter((v) => v === "PASSED" || v === "RUST_501_EXPECTED").length;
+./uat-studio/web/src/views/CoverageView.ts:87:    { id: "parity", label: t(locale, "tabRustParity"), count: catalog.rustDeviations.length },
+./uat-studio/web/src/views/CoverageView.ts:241:                    const rp = rustParityBadge(tr.rustParity);
+./uat-studio/web/src/views/CoverageView.ts:429:                    <td><span class="pill ${d.category === "RUST_501" ? "pill-rust" : "pill-warn"} mono">${esc(d.category)}</span></td>
+./uat-studio/web/src/views/ExportView.ts:10:import { rustParityBadge, t, verdictLabel, verdictPillClass, type Locale } from "../i18n.ts";
+./uat-studio/web/src/views/ExportView.ts:31:    case "EXPECTED_RUST_501":
+./uat-studio/web/src/views/ExportView.ts:33:    case "KNOWN_DEVIATION":
+./uat-studio/web/src/views/ExportView.ts:154:                ["EXPECTED_RUST_501", `501 Boundary (${comparison.summary.expectedRust501})`],
+./uat-studio/web/src/views/ExportView.ts:155:                ["KNOWN_DEVIATION", `Deviations (${comparison.summary.knownDeviations})`],
+./uat-studio/web/src/views/ExportView.ts:184:                          const rp = rustParityBadge(row.rustParityStatus);
+./uat-studio/web/src/views/StoryView.ts:15:  rustParityBadge,
+./uat-studio/web/src/views/StoryView.ts:59:  { value: "RUST_501_EXPECTED", label: "501 Expected" },
+./uat-studio/web/src/views/StoryView.ts:146:        return v === "PASSED" || v === "RUST_501_EXPECTED" || v === "SKIPPED";
+./uat-studio/web/src/views/StoryView.ts:167:                      const rp = rustParityBadge(s.rustParity.status);
+./uat-studio/web/src/views/StoryView.ts:178:                                s.rustParity.status !== "EXACT"
+./uat-studio/web/src/views/StoryView.ts:179:                                  ? `<span class="pill ${rp.cls}" style="padding: 0 5px; font-size: 9.5px;">${esc(s.rustParity.status === "RUST_501_DEFERRED" ? "501" : s.rustParity.status === "KNOWN_DEVIATION" ? "DEV" : "CLI")}</span>`
+./uat-studio/web/src/views/StoryView.ts:198:  const parityBadge = rustParityBadge(step.rustParity.status);
+./uat-studio/web/src/views/StoryView.ts:367:            step.rustParity.note
+./uat-studio/web/src/views/StoryView.ts:370:              <strong>Platform Note (${esc(step.rustParity.status)}):</strong> ${rt(step.rustParity.note)}
+./uat-studio/web/src/views/StoryView.ts:372:                step.rustParity.deviationIds && step.rustParity.deviationIds.length > 0
+./uat-studio/web/src/views/StoryView.ts:373:                  ? `<span style="margin-inline-start: 8px;">${step.rustParity.deviationIds
+./uat-studio/web/src/views/DataLabView.ts:10:export interface DataLabViewParams {
+./uat-studio/web/src/views/DataLabView.ts:49:export function renderDataLabView(params: DataLabViewParams): string {
+./uat-studio/web/src/api.ts:4:  DataLabAction,
+./uat-studio/web/src/api.ts:10:  RustParityStatus,
+./uat-studio/web/src/api.ts:24:  DataLabAction,
+./uat-studio/web/src/api.ts:30:  RustParityStatus,
+./uat-studio/web/src/api.ts:84:  dataActions: DataLabAction[];
+./uat-studio/web/src/api.ts:214:  | "EXPECTED_RUST_501"
+./uat-studio/web/src/api.ts:215:  | "KNOWN_DEVIATION"
+./uat-studio/web/src/api.ts:225:  rustParityStatus: RustParityStatus;
+./uat-studio/web/src/api.ts:464:        case "RUST_501_EXPECTED":
+./uat-studio/web/src/api.ts:660:    case "EXPECTED_RUST_501":
+./uat-studio/web/src/api.ts:661:      return "EXPECTED_RUST_501";
+./uat-studio/web/src/api.ts:662:    case "KNOWN_DEVIATION_DIFF":
+./uat-studio/web/src/api.ts:663:    case "KNOWN_DEVIATION":
+./uat-studio/web/src/api.ts:664:      return "KNOWN_DEVIATION";
+./uat-studio/web/src/api.ts:678:    dataActions: (raw.dataActions ?? []) as DataLabAction[],
+./uat-studio/web/src/api.ts:960:    rustParityStatus: (r.expectedRustParity ?? r.rustParityStatus ?? "EXACT") as RustParityStatus,
+./uat-studio/web/src/api.ts:964:    note: r.rustParityNote ? String(r.rustParityNote) : undefined,
+./uat-studio/web/src/i18n.ts:1:import type { PortalId, RustParityStatus, StepVerdict } from "./api.ts";
+./uat-studio/web/src/i18n.ts:10:  navDataLab: "Data Lab",
+./uat-studio/web/src/i18n.ts:89:  tabRustParity: "Deviations & 501 Boundaries",
+./uat-studio/web/src/i18n.ts:106:  navDataLab: "مختبر البيانات",
+./uat-studio/web/src/i18n.ts:181:  tabRustParity: "الانحرافات وحدود 501",
+./uat-studio/web/src/i18n.ts:207:    case "RUST_501_EXPECTED":
+./uat-studio/web/src/i18n.ts:226:    case "RUST_501_EXPECTED":
+./uat-studio/web/src/i18n.ts:243:    case "RUST_501_EXPECTED":
+./uat-studio/web/src/i18n.ts:250:export function rustParityBadge(status: RustParityStatus): { label: string; cls: string } {
+FAIL: active TS parity tokens remain
+FAIL: old UAT catalog files remain:
+uat-studio/catalog/act-07-integration.ts
+uat-studio/catalog/act-16-evolution.ts
+uat-studio/catalog/acts-05-06.ts
+uat-studio/catalog/acts-12-15.ts
+uat-studio/catalog/acts-01-04.ts
+uat-studio/catalog/acts-17-18.ts
+uat-studio/catalog/acts-08-11.ts
+uat-studio/catalog/types.ts
+FAIL: old UAT file still present: uat-studio/server/parityRunner.ts
+FAIL: old UAT file still present: uat-studio/server/dataControl.ts
+FAIL: old UAT file still present: uat-studio/web/src/views/DataLabView.ts
+FAIL: old UAT file still present: uat-studio/web/src/views/StoryView.ts
+uat-studio/web/src/styles.css:30:  --rust501: #a855f7;
+uat-studio/web/src/styles.css:31:  --rust501-soft: rgba(168, 85, 247, 0.16);
+uat-studio/web/src/styles.css:74:  --rust501: #7e22ce;
+uat-studio/web/src/styles.css:75:  --rust501-soft: rgba(126, 34, 206, 0.11);
+uat-studio/web/src/styles.css:464:  background: var(--rust501-soft);
+uat-studio/web/src/styles.css:465:  color: var(--rust501);
+uat-studio/web/src/styles.css:466:  border-color: color-mix(in srgb, var(--rust501) 35%, transparent);
+uat-studio/web/src/styles.css:526:  background: var(--rust501-soft);
+uat-studio/web/src/styles.css:527:  color: var(--rust501);
+uat-studio/web/src/styles.css:528:  border-color: color-mix(in srgb, var(--rust501) 32%, transparent);
+uat-studio/web/src/styles.css:549:.dot-rust { background: var(--rust501); }
+uat-studio/web/src/styles.css:1083:  background: var(--rust501-soft);
+uat-studio/web/src/styles.css:1084:  border: 1px solid color-mix(in srgb, var(--rust501) 36%, transparent);
+uat-studio/web/src/styles.css:1085:  border-inline-start: 4px solid var(--rust501);
+uat-studio/web/src/styles.css:1629:.verdict-btn.active[data-verdict="RUST_501_EXPECTED"] { background: var(--rust501-soft); color: var(--rust501); border-color: var(--rust501); }
+uat-studio/web/src/views/DashboardView.ts:72:        if (v === "PASSED" || v === "RUST_501_EXPECTED" || v === "SKIPPED") actDone += 1;
+uat-studio/web/src/views/DashboardView.ts:75:          step.rustParity.status === "RUST_501_DEFERRED" ||
+uat-studio/web/src/views/DashboardView.ts:76:          step.rustParity.deviationIds?.includes("RUST-501-SERVER-PDF")
+uat-studio/web/src/views/DashboardView.ts:80:        if (step.rustParity.status === "KNOWN_DEVIATION") hasDev = true;
+uat-studio/web/src/views/DashboardView.ts:274:            <span class="pill pill-rust">501 Boundary: ${stats.rust501}</span>
+uat-studio/web/src/views/CoverageView.ts:8:import { rustParityBadge, t, type Locale } from "../i18n.ts";
+uat-studio/web/src/views/CoverageView.ts:39:  if (verdicts.every((v) => v === "RUST_501_EXPECTED")) {
+uat-studio/web/src/views/CoverageView.ts:40:    return `<span class="pill pill-rust">RUST 501</span>`;
+uat-studio/web/src/views/CoverageView.ts:42:  if (verdicts.every((v) => v === "PASSED" || v === "RUST_501_EXPECTED" || v === "SKIPPED")) {
+uat-studio/web/src/views/CoverageView.ts:45:  const passed = verdicts.filter((v) => v === "PASSED" || v === "RUST_501_EXPECTED").length;
+uat-studio/web/src/views/CoverageView.ts:87:    { id: "parity", label: t(locale, "tabRustParity"), count: catalog.rustDeviations.length },
+uat-studio/web/src/views/CoverageView.ts:241:                    const rp = rustParityBadge(tr.rustParity);
+uat-studio/web/src/views/CoverageView.ts:399:    const rows = catalog.rustDeviations.filter((d) => {
+uat-studio/web/src/views/CoverageView.ts:429:                    <td><span class="pill ${d.category === "RUST_501" ? "pill-rust" : "pill-warn"} mono">${esc(d.category)}</span></td>
+uat-studio/web/src/views/CoverageView.ts:450:            <p class="section-sub">Inspect every background worker, portal route, AI/report transcript, safeguard card, known bug, Evolution v2 feature, and accepted Rust deviation mapped to live story steps.</p>
+uat-studio/web/src/views/ExportView.ts:10:import { rustParityBadge, t, verdictLabel, verdictPillClass, type Locale } from "../i18n.ts";
+uat-studio/web/src/views/ExportView.ts:31:    case "EXPECTED_RUST_501":
+uat-studio/web/src/views/ExportView.ts:33:    case "KNOWN_DEVIATION":
+uat-studio/web/src/views/ExportView.ts:34:      return `<span class="pill pill-warn">Known Deviation</span>`;
+uat-studio/web/src/views/ExportView.ts:130:              <div class="kpi-value" style="color: var(--rust501);">${comparison.summary.expectedRust501}</div>
+uat-studio/web/src/views/ExportView.ts:134:              <div class="kpi-value" style="color: var(--warn);">${comparison.summary.knownDeviations}</div>
+uat-studio/web/src/views/ExportView.ts:135:              <div class="kpi-label">Known Deviations</div>
+uat-studio/web/src/views/ExportView.ts:154:                ["EXPECTED_RUST_501", `501 Boundary (${comparison.summary.expectedRust501})`],
+uat-studio/web/src/views/ExportView.ts:155:                ["KNOWN_DEVIATION", `Deviations (${comparison.summary.knownDeviations})`],
+uat-studio/web/src/views/ExportView.ts:184:                          const rp = rustParityBadge(row.rustParityStatus);
+FAIL: parity wording/old Data Lab remains in uat-studio
+FAIL: route policy origin violations: [('ts-key', 'GET', '/health'), ('ts-key', 'GET', '/internal/admin/health'), ('ts-key', 'GET', '/internal/merchant/health'), ('ts-key', 'GET', '/internal/checkout/health'), ('ts-key', 'GET', '/internal/admin/auth/me'), ('ts-key', 'GET', '/internal/merchant/wallets'), ('ts-key', 'GET', '/internal/merchant/wallets/:id'), ('ts-key', 'GET', '/internal/merchant/wallets/:id/balance'), ('ts-key', 'GET', '/internal/merchant/wallets/:id/statements'), ('ts-key', 'GET', '/internal/merchant/wallets/:id/statements/:month/export')]
+GATE 2 FAIL: parity leftovers found
+RESULT gate-02-static-no-parity.sh FAIL
+
+##### gate-03-live-datalab.sh #####
+FAIL: GET /api/test-bench/actions returned 404 {"error":"No API route matches GET /api/test-bench/actions","code":"NOT_FOUND"}
+CURRENT BASELINE: Test Bench API is not implemented; no mutations were attempted.
+RESULT gate-03-live-datalab.sh FAIL
+
+##### gate-04-live-stations.sh #####
+== G4 live browser stations against test server ==
+GATE 4 FAIL: S-01-TRUST: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-01-TRUST
+GATE 4 FAIL: S-02-SIGN-IN: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-02-SIGN-IN
+GATE 4 FAIL: S-03-ACCESS: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-03-ACCESS
+GATE 4 FAIL: S-04-SETTINGS: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-04-SETTINGS
+GATE 4 FAIL: S-05-ONBOARD: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-05-ONBOARD
+GATE 4 FAIL: S-06-WORKSPACE: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-06-WORKSPACE
+GATE 4 FAIL: S-07-PROVIDER: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-07-PROVIDER
+GATE 4 FAIL: S-08-LINK-CHECKOUT: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-08-LINK-CHECKOUT
+GATE 4 FAIL: S-09-UNKNOWN: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-09-UNKNOWN
+GATE 4 FAIL: S-10-REFUND-DISPUTE: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-10-REFUND-DISPUTE
+GATE 4 FAIL: S-11-RECONCILE: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-11-RECONCILE
+GATE 4 FAIL: S-12-LEDGER: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-12-LEDGER
+GATE 4 FAIL: S-13-PRICING: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-13-PRICING
+GATE 4 FAIL: S-14-CASHOUT: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-14-CASHOUT
+GATE 4 FAIL: S-15-GOVERNANCE: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-15-GOVERNANCE
+GATE 4 FAIL: S-16-AML: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-16-AML
+GATE 4 FAIL: S-17-REPORTS: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-17-REPORTS
+GATE 4 FAIL: S-18-SANDBOX: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-18-SANDBOX
+GATE 4 FAIL: S-19-TESTBENCH: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-19-TESTBENCH
+GATE 4 FAIL: S-20-EVOLUTION: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-20-EVOLUTION
+GATE 4 FAIL: S-21-BACKUP: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-21-BACKUP
+GATE 4 FAIL: S-22-VAULT: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-22-VAULT
+GATE 4 FAIL: S-23-MONITOR: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-23-MONITOR
+GATE 4 FAIL: S-24-GUIDE-ACADEMY: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-24-GUIDE-ACADEMY
+GATE 4 FAIL: S-25-SIGNOFF: station root [data-station-id] not found at http://127.0.0.1:5299/s/S-25-SIGNOFF
+GATE 4 FAIL: coverage matrix has 0 rows, expected 47
+GATE 4 FAIL: Test Bench has 0 action rows, expected 52
+GATE 4 FAIL: Test Bench missing action rows: cli-dev-users, cli-db-seed, cli-seed-sandbox-providers, cli-seed-case-showcase, cli-seed-synthetic-compact, cli-verify-transcripts, cli-verify-route-inventory, cli-verify-golden, cli-verify-codegen, cli-verify-companion
+GATE 4 FAIL: Test Bench rows lack Preview control
+GATE 4 FAIL: Test Bench rows lack Run control
+GATE 4 FAIL: settings missing handoff button data-handoff-portal="admin-maker"
+GATE 4 FAIL: settings missing handoff button data-handoff-portal="admin-checker"
+GATE 4 FAIL: settings missing handoff button data-handoff-portal="admin-security"
+GATE 4 FAIL: settings missing handoff button data-handoff-portal="merchant"
+GATE 4 FAIL: settings missing handoff button data-handoff-portal="fake_rails"
+GATE 4 FAIL: settings missing Test connections button
+GATE 4 FAIL: settings missing reset-progress button
+GATE 4 FAIL: ?lang=ar did not set html dir=rtl
+GATE 4 FAIL: ?lang=ar did not render Arabic chrome
+GATE 4 FAIL: ?lang=ar station direct link did not render
+GATE 4 FAIL: reset-progress failed: HTTP 404 {"error":"No API route matches POST /api/runs/run-test-server/reset-progress","code":"NOT_FOUND"}
+GATE 4 FAIL: reset-progress did not clear covered proofs: undefined
+GATE 4 FAIL: browser console/page errors: Refused to apply style from 'http://127.0.0.1:5299/s/app.css' because its MIME type ('text/plain') is not a supported stylesheet MIME type, and strict MIME checking is enabled. | Failed to load resource: the server responded with a status of 404 (Not Found) | Refused to apply style from 'http://127.0.0.1:5299/s/app.css' because its MIME type ('text/plain') is not a supported stylesheet MIME type, and strict MIME checking is enabled. | Failed to load resource: the server responded with a status of 404 (Not Found) | Refused to apply style from 'http://127.0.0.1:5299/s/app.css' because its MIME type ('text/plain') is not a supported stylesheet MIME type, and strict MIME checking is enabled.
+GATE 4 FAIL
+RESULT gate-04-live-stations.sh FAIL
+
+##### gate-05-cold-reader.sh #####
+== G5 cold-reader evidence ==
+FAIL: design/16-uat-redesign/1214/reviews/cold-reader/manifest.json missing; no independent cold-reader evidence exists
+RESULT gate-05-cold-reader.sh FAIL
+
+##### gate-06-anti-cheat.sh #####
+== G6 anti-cheat / manual-result / mock / skip scan ==
+uat-studio/server/db.ts:649:  public upsertStepResult(
+uat-studio/server/db.ts:720:  public setCheckResult(
+uat-studio/server/db.ts:748:  public bulkSetChecks(
+uat-studio/server/index.ts:446:          const stepResult = store.upsertStepResult(runId, stepId, body);
+uat-studio/server/index.ts:451:        // POST /api/runs/:id/steps/:stepId/checks/bulk
+uat-studio/server/index.ts:484:          const checkResults = store.bulkSetChecks(runId, stepId, targetIds, body.checked);
+uat-studio/server/index.ts:489:        // PUT /api/runs/:id/steps/:stepId/checks/:checkId
+uat-studio/server/index.ts:517:          const checkResult = store.setCheckResult(runId, stepId, checkId, body.checked);
+uat-studio/web/src/styles.css:1624:.verdict-btn.active[data-verdict="NOT_STARTED"] { background: var(--muted-pill); color: var(--text); border-color: var(--text-muted); }
+uat-studio/web/src/styles.css:1625:.verdict-btn.active[data-verdict="IN_PROGRESS"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+uat-studio/web/src/styles.css:1626:.verdict-btn.active[data-verdict="PASSED"] { background: var(--pass-soft); color: var(--pass); border-color: var(--pass); }
+uat-studio/web/src/styles.css:1627:.verdict-btn.active[data-verdict="FAILED"] { background: var(--fail-soft); color: var(--fail); border-color: var(--fail); }
+uat-studio/web/src/styles.css:1628:.verdict-btn.active[data-verdict="BLOCKED"] { background: var(--warn-soft); color: var(--warn); border-color: var(--warn); }
+uat-studio/web/src/styles.css:1629:.verdict-btn.active[data-verdict="RUST_501_EXPECTED"] { background: var(--rust501-soft); color: var(--rust501); border-color: var(--rust501); }
+uat-studio/web/src/styles.css:1630:.verdict-btn.active[data-verdict="SKIPPED"] { background: var(--muted-pill); color: var(--text-muted); border-color: var(--border-strong); }
+uat-studio/web/src/views/StoryView.ts:449:              <button class="btn btn-xs btn-pass" data-action="bulk-check" data-step-id="${esc(step.id)}" data-checked="true">${esc(t(locale, "checkAll"))}</button>
+uat-studio/web/src/views/StoryView.ts:450:              <button class="btn btn-xs" data-action="bulk-check" data-step-id="${esc(step.id)}" data-checked="false">${esc(t(locale, "uncheckAll"))}</button>
+uat-studio/web/src/views/StoryView.ts:712:                data-action="set-verdict"
+uat-studio/web/src/views/StoryView.ts:714:                data-verdict="${opt.value}"
+uat-studio/web/src/main.ts:1191:    case "bulk-check": {
+uat-studio/web/src/main.ts:1210:    case "set-verdict": {
+uat-studio/web/src/main.ts:1212:      const verdict = target.getAttribute("data-verdict") as StepVerdict;
+FAIL: manual verdict/check code remains in uat-studio
+FAIL: UAT server lacks 410 MANUAL_VERDICT_REMOVED rejection
+uat-studio/server/dataControl.ts:395:  const proc = Bun.spawn(argv, {
+FAIL: UAT server spawns subprocesses or shells out
+uat-studio/server/dataControl.ts:123:    cmd: ["cargo", "run", "-p", "core-rs", "--", "seed", "base"],
+uat-studio/server/dataControl.ts:130:    cmd: ["cargo", "run", "-p", "core-rs", "--", "admin", "create"],
+uat-studio/server/dataControl.ts:137:    cmd: ["cargo", "run", "-p", "core-rs", "--", "admin", "dev-users"],
+uat-studio/server/dataControl.ts:144:    cmd: ["cargo", "run", "-p", "core-rs", "--", "seed", "fake-rails"],
+uat-studio/server/dataControl.ts:156:    cmd: ["cargo", "run", "-p", "core-rs", "--", "seed", "synthetic"],
+uat-studio/server/dataControl.ts:165:    cmd: ["cargo", "run", "-p", "core-rs", "--", "cases", "backfill"],
+uat-studio/server/dataControl.ts:172:    cmd: ["cargo", "run", "-p", "core-rs", "--", "cases", "backfill"],
+uat-studio/server/dataControl.ts:179:    cmd: ["cargo", "run", "-p", "core-rs", "--", "comms", "bootstrap"],
+uat-studio/server/dataControl.ts:186:    cmd: ["cargo", "run", "-p", "pgctl", "--", "pki", "dev"],
+uat-studio/server/dataControl.ts:193:    cmd: ["cargo", "run", "-p", "core-rs", "--", "migrate", "deploy"],
+uat-studio/server/dataControl.ts:208:    cmd: ["cargo", "test", "-p", "core-rs", "--test", "evolution_e2e"],
+uat-studio/server/dataControl.ts:215:    cmd: ["cargo", "run", "-p", "pgctl", "--", "sandbox", "sync"],
+uat-studio/server/dataControl.ts:223:    cmd: ["cargo", "test", "-p", "core-rs", "--test", "report_transcripts"],
+uat-studio/server/dataControl.ts:237:    cmd: ["cargo", "run", "-p", "core-rs", "--", "schema", "codegen", "--check"],
+uat-studio/server/dataControl.ts:249:    cmd: ["cargo", "run", "-p", "core-rs", "--", "routes", "check"],
+uat-studio/server/dataControl.ts:277:    cmd: ["cargo", "run", "-p", "core-rs", "--", "schema", "check-sql-objects", "--strict"],
+uat-studio/server/dataControl.ts:284:    cmd: ["cargo", "run", "-p", "core-rs", "--", "audit", "legacy-evidence"],
+uat-studio/server/dataControl.ts:291:    cmd: ["cargo", "run", "-p", "core-rs", "--", "audit", "currency-mismatch"],
+uat-studio/server/dataControl.ts:304:    matchSubstrings: ["cargo test --workspace", "cargo clippy"],
+uat-studio/server/dataControl.ts:305:    cmd: ["cargo", "test", "--workspace"],
+FAIL: repo/toolchain command referenced in UAT server/catalog
+uat-studio/server/index.ts:18:import { executeDataAction } from "./dataControl.ts";
+uat-studio/web/src/views/DataLabView.ts:10:export interface DataLabViewParams {
+uat-studio/web/src/views/DataLabView.ts:49:export function renderDataLabView(params: DataLabViewParams): string {
+uat-studio/web/src/main.ts:42:import { renderDataLabView } from "./views/DataLabView.ts";
+uat-studio/web/src/main.ts:844:      viewHtml = renderDataLabView({
+FAIL: legacy Data Lab/mock helper remains
+uat-studio/server/dataControl.ts:366:  const dbUrl = sanitizeParam(params.databaseUrl);
+uat-studio/server/dataControl.ts:464:  const bearerRaw = sanitizeParam(params.bearerToken);
+uat-studio/server/dataControl.ts:492:        authHint: "Paste a Merchant Portal JWT into the bearerToken parameter.",
+uat-studio/server/dataControl.ts:503:        authHint: "Paste a Merchant Portal JWT into the bearerToken parameter.",
+uat-studio/server/dataControl.ts:514:        authHint: "Paste a Merchant Portal JWT into the bearerToken parameter.",
+uat-studio/server/dataControl.ts:524:        authHint: "Paste a Merchant Portal JWT into the bearerToken parameter.",
+uat-studio/server/dataControl.ts:534:      authHint: "Paste a Merchant Portal JWT into the bearerToken parameter.",
+uat-studio/server/dataControl.ts:551:      authHint: "Paste an Admin Portal JWT (with SANDBOX_MANAGE authority) into bearerToken.",
+uat-studio/server/dataControl.ts:565:      authHint: "Paste an Admin Portal JWT into bearerToken and specify merchantId.",
+uat-studio/server/dataControl.ts:579:      authHint: "Paste an Admin Portal JWT into bearerToken and specify merchantId & walletId.",
+uat-studio/server/dataControl.ts:593:      authHint: "Paste an Admin Portal JWT into bearerToken and specify merchantId.",
+uat-studio/server/dataControl.ts:603:      authHint: "Paste an Admin Portal JWT into bearerToken.",
+uat-studio/server/dataControl.ts:617:    authHint: "Paste an Admin Portal JWT into bearerToken and specify merchantId.",
+uat-studio/server/dataControl.ts:629:    params.fakeRailsToken || params.controlToken || process.env.FAKE_RAILS_CONTROL_TOKEN,
+uat-studio/server/dataControl.ts:632:  const bearerRaw = sanitizeParam(params.bearerToken);
+uat-studio/server/dataControl.ts:633:  const bearerToken = bearerRaw ? stripBearerPrefix(bearerRaw) : "";
+uat-studio/server/dataControl.ts:634:  const useAdminProxy = sanitizeParam(params.useAdminProxy) === "true" && bearerToken.length > 0;
+uat-studio/server/dataControl.ts:643:    headers.authorization = `Bearer ${bearerToken}`;
+uat-studio/server/dataControl.ts:647:      headers["x-fake-rails-control-token"] = controlToken;
+uat-studio/server/dataControl.ts:648:      redactedHeaders.push("x-fake-rails-control-token: ***");
+FAIL: secret parameter name exposed outside rejection list
+RESULT gate-06-anti-cheat.sh FAIL
+
+##### gate-07-rust-coverage.sh #####
+== G7 Rust re-coverage & workspace gates ==
+MISSING rewritten Rust-owned test: backend-rs/bins/core-rs/tests/route_inventory.rs
+MISSING rewritten Rust-owned test: backend-rs/crates/pg-deploy-plan/tests/planner_projection.rs
+MISSING rewritten Rust-owned test: backend-rs/crates/pg-guard/tests/resolver_behavior.rs
+MISSING rewritten Rust-owned test: backend-rs/crates/pg-report-engine/tests/spec_hash_golden.rs
+MISSING rewritten Rust-owned test: backend-rs/crates/pg-spec-importer/tests/schema_validation.rs
+MISSING rewritten Rust-owned test: backend-rs/crates/pg-spec-importer/tests/transcript_golden.rs
+MISSING rewritten Rust-owned test: companion-app/tests/crypto-behavior.test.ts
+MISSING rewritten Rust-owned test: companion-app/tests/transform-behavior.test.ts
+OLD parity file still exists: backend-rs/PARITY.md
+OLD parity file still exists: backend-rs/tests/parity
+OLD parity file still exists: backend-rs/tests/parity-fixtures
+OLD parity file still exists: backend-rs/crates/pg-upstream/src/shadow.rs
+OLD parity file still exists: backend-rs/crates/pg-deploy-plan/tests/planner_parity.rs
+OLD parity file still exists: backend-rs/crates/pg-guard/tests/resolver_parity.rs
+OLD parity file still exists: backend-rs/crates/pg-report-engine/tests/spec_hash_parity.rs
+OLD parity file still exists: backend-rs/bins/core-rs/tests/inventory_parity.rs
+OLD parity file still exists: companion-app/tests/crypto-parity.test.ts
+OLD parity file still exists: companion-app/tests/transform-parity.test.ts
+GATE 7 FAIL: parity removal/rewritten cargo test files are not in place yet
+RESULT gate-07-rust-coverage.sh FAIL

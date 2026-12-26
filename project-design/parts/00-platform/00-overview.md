@@ -291,7 +291,7 @@ The finalization run recorded in `TRACKER.md` executed `cargo nextest run --work
 - `design/90-archive/delivery-logs/opencode_technical_delivery_design.md` §28 as-built PostgreSQL 18 storage/backups/horizontal delivery record.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` §1 flexible topology and §6 ordered deployment pipeline.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` executive summary and topology.
-- `design/15-system-finalization/00_full_system_finalization_plan.md`, `06-rust-ntex-port.md` and `design/uat-redesign/build/plan.md` (the historical Rust port plan documents were removed in the 2026-12-23 R8 cleanup).
+- `design/15-system-finalization/00_full_system_finalization_plan.md`, `06-rust-ntex-port.md` and `design/16-uat-redesign/build/plan.md` (the historical Rust port plan documents were removed in the 2026-12-23 R8 cleanup).
 
 ### Code paths
 

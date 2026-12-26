@@ -21,7 +21,7 @@ import {
 } from "../../uat-studio/catalog/l5/index";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..");
-const BUILD_DIR = join(REPO_ROOT, "design/uat-redesign/build");
+const BUILD_DIR = join(REPO_ROOT, "design/16-uat-redesign/build");
 const CATALOG_DIR = join(REPO_ROOT, "uat-studio/catalog/l5");
 const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), "utf8");
 
@@ -261,7 +261,7 @@ describe("UAT L5 Part Wall contracts (WP-16)", () => {
             verifiers: 40,
         });
 
-        const stepsMd = read("design/uat-redesign/build/data/steps.md");
+        const stepsMd = read("design/16-uat-redesign/build/data/steps.md");
         const expectedScreens: Array<{
             id: string;
             path: string;
@@ -381,7 +381,7 @@ describe("UAT L5 Part Wall contracts (WP-16)", () => {
         expect(healthyExpected).toContain("SUBMIT weight 40");
         expect(healthyExpected).toContain("timeout-hang weight 14");
 
-        const verifiersMd = read("design/uat-redesign/build/data/verifiers.md");
+        const verifiersMd = read("design/16-uat-redesign/build/data/verifiers.md");
         const expectedFromDoc: Record<string, string[]> = {};
         let expectedMode = false;
         for (const line of verifiersMd.split(/\r?\n/)) {
@@ -423,7 +423,7 @@ describe("UAT L5 Part Wall contracts (WP-16)", () => {
             expect(words, `${term.term} short meaning word count 5–12 (got ${words})`).toBeLessThanOrEqual(12);
         }
 
-        const termsMd = read("design/uat-redesign/build/data/terms.md");
+        const termsMd = read("design/16-uat-redesign/build/data/terms.md");
         const rows: Array<{ term: string; short: string; full: string; ref: string }> = [];
         for (const line of termsMd.split(/\r?\n/)) {
             if (!line.startsWith("|")) continue;
@@ -582,15 +582,15 @@ describe("UAT L5 Part Wall contracts (WP-16)", () => {
             expect(obstacleTotal, `${label} authored obstacle total`).toBe(expectedObstacleTotal);
         };
 
-        checkSection("CASE_A_ACTIONS", read("design/uat-redesign/build/screens/03-case-a-walk.md"), /^## Action \d+ ·/, CASE_A_ACTIONS, 7);
-        checkSection("CASE_B_ACTIONS", read("design/uat-redesign/build/screens/05-case-b-walk.md"), /^## Step B\d+ ·/, CASE_B_ACTIONS, 7);
-        checkSection("A13_ACTIONS", read("design/uat-redesign/build/screens/06-a13.md"), /^\*\*Action \d+ ·/, A13_ACTIONS, 8);
+        checkSection("CASE_A_ACTIONS", read("design/16-uat-redesign/build/screens/03-case-a-walk.md"), /^## Action \d+ ·/, CASE_A_ACTIONS, 7);
+        checkSection("CASE_B_ACTIONS", read("design/16-uat-redesign/build/screens/05-case-b-walk.md"), /^## Step B\d+ ·/, CASE_B_ACTIONS, 7);
+        checkSection("A13_ACTIONS", read("design/16-uat-redesign/build/screens/06-a13.md"), /^\*\*Action \d+ ·/, A13_ACTIONS, 8);
         expect(AREAS.every((area) => area.firstAction.obstacles.length === 0)).toBe(true);
     });
 
     test("recipes R1–R8 match data/recipes.md title and six facts", () => {
         expect(RECIPES.map((r) => r.id)).toEqual(["R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8"]);
-        const recipesText = read("design/uat-redesign/build/data/recipes.md");
+        const recipesText = read("design/16-uat-redesign/build/data/recipes.md");
         const blocks = splitByHeading(recipesText, /^## R\d+ —/);
         expect(blocks).toHaveLength(8);
         for (let i = 0; i < RECIPES.length; i += 1) {

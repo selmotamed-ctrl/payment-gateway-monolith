@@ -14,7 +14,7 @@ One entry per WP, with real gate output. Baseline: `86205220` (do not revert `ed
   - `uat-studio/catalog/ui-surface-manifest.json` — machine-readable inventory: all frontend routes/sources/labels, curated key-page metrics/labels, dialogs/renderers/simulators, 10 bin packages + `fake-rails-load` target, 30 `pgctl` + 11 `core-rs` top-level commands, 31 crates, 29 workers + 5 loops + 14 PlatformMonitor checks, 20 providers, 9 collection modes, 9 Evolution v2 tags, 7 honest boundaries, 67 operator-case definitions, 33 approval subjects, 14 attempt states, 672 core route items, 83 migrations, 55 golden-vector files, 26 historical transcript/CBL entries, 23 Data Lab actions, 9 verification runners, worked-example corrections and discrepancy register.
   - `uat-studio/AUDIT.md` — answers every WP-00 question: current UAT knowledge assumptions, Data Lab root causes and complete 27→23+9 accounting with per-action feasibility, first-day sign-ins, plane ownership, case production incl. idempotent replay and hard states, verified §4 corrections, decisions/blockers, evidence index.
   - `uat-studio/test/l5-no-parity.test.ts` — updated the legacy catalog-entry assertion so the new manifest asset is allowed in `catalog/` while L5 remains until WP-10 (all legacy tests stay green).
-  - `design/uat-redesign/UAT_STUDIO_V3_2_PLAN.md` — plan file committed with WP-00 (was untracked).
+  - `design/16-uat-redesign/UAT_STUDIO_V3_2_PLAN.md` — plan file committed with WP-00 (was untracked).
 - **Gate (plan: `AUDIT.md` answers all of these):** satisfied in `AUDIT.md` §1–§7 (audit of current UAT assumptions, Data Lab root cause/action list, first-day sign-ins, plane ownership, case production incl. idempotent replay, §4 value verification/corrections).
 - **Real validation output:**
   ```text
@@ -514,7 +514,7 @@ One entry per WP, with real gate output. Baseline: `86205220` (do not revert `ed
   - `cd uat-studio && bunx --bun tsc --noEmit` — exit 0
   - `cd uat-studio && bun run build` — built v3.2 shell cleanly
   - `cd uat-studio && bun web/headless-check.ts` — **22 checks passed, 0 failed** in 1m42s (`86 authored Markdown pages render desktop + 390px`, `713 of 713 surface items mapped`, `Authored steps: 86/86 · Steps verified: 0/86 · System checks passed: 0/96 · Confirmations checked: 0/213 · Open defects: 0`, Arabic RTL ok, 0 console/page/HTTP errors).
-  - `cd tests && bunx vitest run unit/guide-academy-contracts.test.ts unit/uat-redesign-contracts.test.ts` — 17 passed, 1 pre-existing doc drift (`area-a12-fake-rails.expected` in historical `design/uat-redesign/build/data/verifiers.md:265` vs `uat-studio/catalog/l5/verifiers.ts:147`).
+  - `cd tests && bunx vitest run unit/guide-academy-contracts.test.ts unit/uat-redesign-contracts.test.ts` — 17 passed, 1 pre-existing doc drift (`area-a12-fake-rails.expected` in historical `design/16-uat-redesign/build/data/verifiers.md:265` vs `uat-studio/catalog/l5/verifiers.ts:147`).
 - **Pending / not claimed as done:** Live-stack interactive execution of the newly authored Chapters 6–15 checks/verifiers (including `v3-aml-screenings`), git commit, and deployment. (Local services `:8080`, `:8083`, `:8085`, `:5299` schemaVersion 3, TLS `:8447`, and basic-auth `:8448` are all reachable.)
 
 ---

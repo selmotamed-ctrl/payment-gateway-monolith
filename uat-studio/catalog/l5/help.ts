@@ -1,6 +1,6 @@
 import type { HelpContent } from "./types.ts";
 
-// Transcribed verbatim from design/uat-redesign/build/screens/10-reset-help-notes.md.
+// Transcribed verbatim from design/16-uat-redesign/build/screens/10-reset-help-notes.md.
 export const HELP_CONTENT: HelpContent = {
   "h1": "How to read this wall",
   "sections": [

@@ -1,7 +1,7 @@
 //! DB-backed WP-03 tests for `core-rs admin seed-uat`.
 //!
 //! These three strict tests run against the migrated scratch `uat_test` database provided by
-//! `design/uat-redesign/build/gates/test-env.sh`. When PostgreSQL is unreachable:
+//! `design/16-uat-redesign/build/gates/test-env.sh`. When PostgreSQL is unreachable:
 //! - `REQUIRE_DB_TESTS=1` panics with the exact required message;
 //! - only when `REQUIRE_DB_TESTS` is unset does a test print `SKIP:` and return.
 

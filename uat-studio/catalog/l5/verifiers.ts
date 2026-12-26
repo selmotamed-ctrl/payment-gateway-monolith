@@ -1,6 +1,6 @@
 import type { VerifierSpec } from "./types.ts";
 
-// Transcribed verbatim from design/uat-redesign/build/data/verifiers.md (the authored source of truth).
+// Transcribed verbatim from design/16-uat-redesign/build/data/verifiers.md (the authored source of truth).
 export const VERIFIER_SPECS: Record<string, VerifierSpec> = {
   "a13-backup-overview": {
     checkId: "a13-backup-overview",

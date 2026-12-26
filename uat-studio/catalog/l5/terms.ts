@@ -1,6 +1,6 @@
 import type { Term } from "./types.ts";
 
-// Transcribed verbatim from design/uat-redesign/build/data/terms.md (199 rows).
+// Transcribed verbatim from design/16-uat-redesign/build/data/terms.md (199 rows).
 export const TERMS: Term[] = [
   {
     "term": "Payment gateway",
@@ -1176,24 +1176,24 @@ export const TERMS: Term[] = [
     "term": "Bare rail",
     "short": "Plain shop-to-bank line before parts are added",
     "full": "The Part Wall's starting picture: shop to payment gateway to bank with no pressure lamps, vault, detectors or offices added yet.",
-    "ref": "design/uat-redesign/build/screens/01-home.md; design/uat-redesign/build/screens/10-reset-help-notes.md"
+    "ref": "design/16-uat-redesign/build/screens/01-home.md; design/16-uat-redesign/build/screens/10-reset-help-notes.md"
   },
   {
     "term": "Red room",
     "short": "Confidential AML workspace behind a badge-checked door",
     "full": "Wall metaphor for the restricted anti-money-laundering workspace reachable only by compliance and MLRO roles with the named authorities.",
-    "ref": "design/uat-redesign/build/screens/04-case-b-prep.md; design/uat-redesign/build/screens/06-a13.md"
+    "ref": "design/16-uat-redesign/build/screens/04-case-b-prep.md; design/16-uat-redesign/build/screens/06-a13.md"
   },
   {
     "term": "One-way mirror",
     "short": "Shop sees its payment; compliance sees the case",
     "full": "Wall metaphor for strict data scoping: the owning merchant sees only its own ordinary payment row, never the confidential case or reviewer fields.",
-    "ref": "design/uat-redesign/build/screens/05-case-b-walk.md; backend-rs/crates/pg-domain-comms/src/tipping_off.rs"
+    "ref": "design/16-uat-redesign/build/screens/05-case-b-walk.md; backend-rs/crates/pg-domain-comms/src/tipping_off.rs"
   },
   {
     "term": "Time machine",
     "short": "Backup and restore machinery under the floor",
     "full": "Wall metaphor for the backup daemon's encrypted full, delta and WAL copies plus the restore drill that proves the books, audit and vault return together.",
-    "ref": "design/uat-redesign/build/screens/06-a13.md; backend-rs/bins/backup-daemon-rs/src/main.rs"
+    "ref": "design/16-uat-redesign/build/screens/06-a13.md; backend-rs/bins/backup-daemon-rs/src/main.rs"
   }
 ];

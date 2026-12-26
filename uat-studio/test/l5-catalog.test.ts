@@ -42,7 +42,7 @@ import {
 } from "../web/src/verify.ts";
 
 const repoRoot = resolve(import.meta.dir, "../..");
-const buildDir = resolve(repoRoot, "design/uat-redesign/build");
+const buildDir = resolve(repoRoot, "design/16-uat-redesign/build");
 
 function normCopy(input: string): string {
   return String(input)

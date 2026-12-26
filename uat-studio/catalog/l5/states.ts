@@ -1,6 +1,6 @@
 import type { StatesContent } from "./types.ts";
 
-// Transcribed verbatim from design/uat-redesign/build/screens/09-states.md.
+// Transcribed verbatim from design/16-uat-redesign/build/screens/09-states.md.
 export const STATES_CONTENT: StatesContent = {
   "h1": "If something goes wrong",
   "lead": "Read the exact label the server or product app showed, find it below, and follow the one fix. If a failure names a money defect, record the ids and stop — do not retry money steps.",

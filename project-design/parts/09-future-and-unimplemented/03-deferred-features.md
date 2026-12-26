@@ -32,7 +32,7 @@ design_sources:
   - design/13-sandbox/fake_rails_engine_and_sandbox_execution_plane_redesign_plan.md
   - design/13-sandbox/fake_rails_and_sandbox_implementation_closure.md
   - design/13-sandbox/testing_live_emulator_and_synthetic_seed_plan.md
-  - design/uat-redesign/build/plan.md
+  - design/16-uat-redesign/build/plan.md
 tests:
   - tests/e2e/admin/table-and-padding-geometry.spec.ts
   - tests/e2e/admin/ui-polish.spec.ts

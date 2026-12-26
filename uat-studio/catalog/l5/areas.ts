@@ -1,6 +1,6 @@
 import type { AreaPage } from "./types.ts";
 
-// Transcribed verbatim from design/uat-redesign/build/data/areas.md.
+// Transcribed verbatim from design/16-uat-redesign/build/data/areas.md.
 export const AREAS: AreaPage[] = [
   {
     "id": "A01",

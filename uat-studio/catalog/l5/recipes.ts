@@ -1,6 +1,6 @@
 import type { Recipe } from "./types.ts";
 
-// Transcribed verbatim from design/uat-redesign/build/data/recipes.md.
+// Transcribed verbatim from design/16-uat-redesign/build/data/recipes.md.
 export const RECIPES: Recipe[] = [
   {
     "id": "R1",
