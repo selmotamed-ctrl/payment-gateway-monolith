@@ -1,3 +1,4 @@
+import { chapterCopy, lessonFor, stepTitle } from "../lesson.ts";
 // Story Walkthrough reader: collapsible outline, authored step content, checks, confirmations, defects.
 import {
   CHAPTERS,
@@ -7,7 +8,6 @@ import {
   previousStepId,
 } from "../../../../catalog/path.ts";
 import { coverageForStep } from "../../../../catalog/coverage.ts";
-import { getStepContent } from "../../../../catalog/content/index.ts";
 import { TERM_BY_ID } from "../../../../catalog/terms.ts";
 import { getVerifierSpec } from "../../../../catalog/verifiers.ts";
 import type {
@@ -261,7 +261,7 @@ function renderOutline(current: StepMeta): HTMLElement {
         "summary",
         null,
         h("span", { class: "v3-outline-num" }, String(chapter.number)),
-        h("span", null, chapter.title),
+        h("span", null, chapterCopy(chapter).title),
       ),
     );
     const list = h("ol", { class: "v3-outline-steps" });
@@ -281,7 +281,7 @@ function renderOutline(current: StepMeta): HTMLElement {
               ...(active ? { "aria-current": "page" } : {}),
             },
             step.id,
-            h("span", null, step.title),
+            h("span", null, stepTitle(step)),
           ),
         ),
       );
@@ -342,7 +342,7 @@ function checkWidget(
           type: "text",
           class: "v3-input",
           value: storedParams.get(key) ?? storedParams.get(sharedKey) ?? "",
-          placeholder: required ? "required" : "optional",
+          placeholder: t(required ? "requiredLabel" : "optionalLabel"),
           "data-param": name,
           "data-param-run": runId,
           onInput: (event: Event) => {
@@ -507,7 +507,7 @@ function renderDefectSection(ctx: ViewContext, step: StepMeta): HTMLElement {
   const titleInput = h("input", {
     type: "text",
     class: "v3-input",
-    placeholder: "Short defect title",
+    placeholder: t("shortDefectTitle"),
     value: defectDraft.title,
     onInput: (event: Event) => {
       defectDraft.title = (event.target as HTMLInputElement).value;
@@ -556,7 +556,7 @@ function renderDefectSection(ctx: ViewContext, step: StepMeta): HTMLElement {
       onClick: async () => {
         const title = defectDraft.title.trim();
         if (!title) {
-          ctx.toast("A defect title is required.");
+          ctx.toast(t("needDefectTitle"));
           return;
         }
         await createDefect(runId, {
@@ -593,9 +593,9 @@ function renderDefectSection(ctx: ViewContext, step: StepMeta): HTMLElement {
   return section;
 }
 
-function renderMarkdownProse(markdown: string, ctx: ViewContext): HTMLElement {
+function renderMarkdownProse(markdown: string, ctx: ViewContext, lang: string): HTMLElement {
   const card = h("section", { class: "v3-card v3-md-prose" });
-  const body = h("div", { class: "v3-prose v3-md-body" });
+  const body = h("div", { class: "v3-prose v3-md-body", lang, dir: lang === "ar" ? "rtl" : "ltr" });
   body.innerHTML = renderMarkdownToHtml(markdown);
   for (const button of body.querySelectorAll<HTMLButtonElement>("[data-copy-code]")) {
     button.textContent = t("copy");
@@ -649,7 +649,7 @@ function renderOptionalDataLabCard(content: StepContent): HTMLElement {
   return quick;
 }
 
-function renderContentCompleted(ctx: ViewContext, step: StepMeta, content: StepContent): HTMLElement {
+function renderContentCompleted(ctx: ViewContext, step: StepMeta, content: StepContent, lang: string): HTMLElement {
   const wrap = h("div", { class: "v3-step-content" });
 
   const introducedTermIds = [
@@ -692,7 +692,7 @@ function renderContentCompleted(ctx: ViewContext, step: StepMeta, content: StepC
     const layout = h("div", {
       class: hasOptionalDataLab ? "v3-md-layout" : "v3-md-layout is-single",
     });
-    layout.appendChild(renderMarkdownProse(content.markdown, ctx));
+    layout.appendChild(renderMarkdownProse(content.markdown, ctx, lang));
     if (hasOptionalDataLab) layout.appendChild(renderOptionalDataLabCard(content));
     wrap.appendChild(layout);
   } else {
@@ -756,7 +756,7 @@ function renderContentCompleted(ctx: ViewContext, step: StepMeta, content: StepC
   const checkSection = h("section", { class: "v3-card v3-checks-section" });
   checkSection.appendChild(h("h2", null, t("checks")));
   if (content.checks.length === 0) {
-    checkSection.appendChild(h("p", { class: "v3-muted" }, "No automated checks are attached to this step."));
+    checkSection.appendChild(h("p", { class: "v3-muted" }, t("emptyChecks")));
   }
   content.checks.forEach((check, index) => {
     checkSection.appendChild(checkWidget(ctx, step, check, index));
@@ -801,7 +801,7 @@ function renderContentCompleted(ctx: ViewContext, step: StepMeta, content: StepC
     hints.appendChild(h("h2", null, t("failureHints")));
     const table = h("table", { class: "v3-table" });
     const thead = h("thead");
-    thead.appendChild(h("tr", null, h("th", { scope: "col" }, "Symptom"), h("th", { scope: "col" }, "What to do")));
+    thead.appendChild(h("tr", null, h("th", { scope: "col" }, t("hintSymptom")), h("th", { scope: "col" }, t("hintAction"))));
     table.appendChild(thead);
     const tbody = h("tbody");
     for (const hint of content.failureHints) {
@@ -864,7 +864,7 @@ export function renderWalkthrough(
   const article = h("article", { class: "v3-article" });
   const stateRow = ctx.state.stepStates.find((row) => row.stepId === step.id);
   const status: StepStatus = stateRow?.status ?? "not_started";
-  const content = getStepContent(step.id);
+  const { content, lang } = lessonFor(step.id);
   const chapter = CHAPTERS.find((entry) => entry.number === step.chapterNumber);
 
   const header = h("header", { class: "v3-card v3-step-header" });
@@ -874,17 +874,17 @@ export function renderWalkthrough(
       { class: "v3-step-breadcrumb" },
       h("a", { href: "/" }, t("navHome")),
       " / ",
-      h("span", null, `${t("chapterLabel")} ${step.chapterNumber} — ${chapter?.title ?? ""}`),
+      h("span", null, `${t("chapterLabel")} ${step.chapterNumber} — ${chapter ? chapterCopy(chapter).title : ""}`),
       " / ",
       h("span", null, step.id),
     ),
   );
-  header.appendChild(h("h1", null, step.title));
+  header.appendChild(h("h1", null, stepTitle(step)));
   const meta = h(
     "div",
     { class: "v3-step-meta" },
     h("span", { class: `v3-status-chip status-${status}`, "data-uat-v3-step-status": "true" }, t(STATUS_LABEL[status])),
-    content ? h("span", { class: "v3-chip" }, `${t("shapeLabel")}: ${content.shape}`) : null,
+    content ? h("span", { class: "v3-chip" }, `${t("shapeLabel")}: ${t(content.shape)}`) : null,
     content?.estimatedMinutes ? h("span", { class: "v3-chip" }, t("minutesLabel").replace("{minutes}", String(content.estimatedMinutes))) : null,
     h("span", { class: "v3-chip v3-mono" }, step.id),
   );
@@ -927,7 +927,7 @@ export function renderWalkthrough(
   article.appendChild(header);
 
   if (content) {
-    article.appendChild(renderContentCompleted(ctx, step, content));
+    article.appendChild(renderContentCompleted(ctx, step, content, lang));
   } else {
     const placeholder = h("section", { class: "v3-card" });
     placeholder.appendChild(h("p", { class: "v3-callout tone-info" }, t("notAuthored")));

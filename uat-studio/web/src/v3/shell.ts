@@ -72,14 +72,14 @@ export function renderShell(route: Route, state: V3State): ShellParts {
     h("div", { class: "v3-topbar-inner" }, brand, nav, h("div", { class: "v3-topbar-right" }, runChip, localeButton)),
   );
 
-  const skip = h("a", { class: "v3-skip-link", href: "#view-main" }, "Skip to content");
-  const main = h("main", { id: "view-main", class: "v3-main", dir: "ltr", tabindex: "-1" });
+  const skip = h("a", { class: "v3-skip-link", href: "#view-main" }, t("skipContent"));
+  const main = h("main", { id: "view-main", class: "v3-main", dir: getLocale() === "ar" ? "rtl" : "ltr", tabindex: "-1" });
 
   const footer = h(
     "footer",
     { class: "v3-footer" },
-    h("span", null, "UAT Studio v3.2 — chaptered gate for the Payment Gateway Monolith"),
-    h("span", { class: "v3-footer-meta" }, `15 chapters · 86 steps · ${state.runs.length} run${state.runs.length === 1 ? "" : "s"}`),
+    h("span", null, t("studioFooter")),
+    h("span", { class: "v3-footer-meta" }, getLocale() === "ar" ? `15 فصلاً · 86 خطوة · عدد الجولات: ${state.runs.length}` : `15 chapters · 86 steps · ${state.runs.length} run${state.runs.length === 1 ? "" : "s"}`),
   );
 
   return { header: h("div", null, skip, header), main, footer };

@@ -1,4 +1,5 @@
 // Glossary & Environment: searchable terms, setup recipes, run reset and live diagnostics.
+import { stepTitle } from "../lesson.ts";
 import { STEP_BY_ID } from "../../../../catalog/path.ts";
 import { RECIPES } from "../../../../catalog/recipes.ts";
 import { TERMS } from "../../../../catalog/terms.ts";
@@ -51,7 +52,7 @@ function renderTerms(highlightId: string | null): HTMLElement {
               "p",
               { class: "v3-small v3-muted" },
               `${t("introducedInLabel")}: `,
-              h("a", { href: step.path }, `${step.id} — ${step.title}`),
+              h("a", { href: step.path }, `${step.id} — ${stepTitle(step)}`),
             )
           : null,
       );

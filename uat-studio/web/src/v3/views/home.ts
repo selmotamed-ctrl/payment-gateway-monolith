@@ -1,3 +1,4 @@
+import { chapterCopy, stepTitle } from "../lesson.ts";
 // Journey Home: run selector, health strip, orientation, 15-chapter progress rail, Go-Live banner.
 import { CHAPTERS, STEPS } from "../../../../catalog/path.ts";
 import { COVERAGE_ITEMS_BY_CATEGORY } from "../../../../catalog/coverage.ts";
@@ -49,14 +50,14 @@ function healthStrip(env: EnvironmentDiagnostics | null): HTMLElement {
     const state = probe ? (probe.ok ? "ok" : "bad") : "none";
     const statusText = probe
       ? `${probe.detail}${probe.status !== null ? ` · HTTP ${probe.status}` : ""}`
-      : "No direct browser probe";
+      : t("noDirectProbe");
     strip.appendChild(
       h(
         "div",
         { class: `v3-health-tile is-${state}`, title: statusText },
         h("span", { class: `v3-dot v3-dot-${state === "ok" ? "ok" : state === "bad" ? "bad" : "idle"}`, "aria-hidden": "true" }),
         h("span", { class: "v3-health-name" }, binary.label),
-        h("span", { class: "v3-health-detail" }, probe ? probe.detail : state === "none" ? "indirect" : "down"),
+        h("span", { class: "v3-health-detail" }, probe ? probe.detail : state === "none" ? t("probeIndirect") : t("probeDown")),
       ),
     );
   }
@@ -70,7 +71,7 @@ export function renderHome(ctx: ViewContext): HTMLElement {
   // Hero + Go-Live Gate banner (honest: manual passed alone is never enough)
   const gate = computeGateSummary(state);
   const goLiveReady = gate.ready;
-  const gateCounts = `${t("authoredSteps")}: ${gate.authoredSteps}/${gate.totalSteps} · Steps verified: ${gate.verifiedSteps}/${gate.totalSteps} · System checks passed: ${gate.passedSystemChecks}/${gate.totalSystemChecks} · Confirmations checked: ${gate.checkedConfirmations}/${gate.totalConfirmations} · Open defects: ${gate.openDefects}`;
+  const gateCounts = `${t("authoredSteps")}: ${gate.authoredSteps}/${gate.totalSteps} · ${t("gateVerified")}: ${gate.verifiedSteps}/${gate.totalSteps} · ${t("gateChecks")}: ${gate.passedSystemChecks}/${gate.totalSystemChecks} · ${t("gateConfirmed")}: ${gate.checkedConfirmations}/${gate.totalConfirmations} · ${t("gateOpen")}: ${gate.openDefects}`;
   const authored = STEPS.filter((step) => getStepContent(step.id) !== null);
   const resumeTarget =
     authored.find((step) => state.stepStates.find((row) => row.stepId === step.id)?.status !== "passed") ??
@@ -84,13 +85,13 @@ export function renderHome(ctx: ViewContext): HTMLElement {
       h(
         "div",
         { class: "v3-hero-copy" },
-        h("p", { class: "v3-eyebrow" }, "UAT Studio v3.2 · Payment Gateway Monolith"),
+        h("p", { class: "v3-eyebrow" }, t("studioTitle")),
         h("h1", null, t("homeHeroTitle")),
         h("p", { class: "v3-lead" }, t("homeHeroIntro")),
         h(
           "div",
           { class: "v3-hero-actions" },
-          h("a", { class: "v3-btn v3-btn-primary", href: resumeTarget.path }, `${t("resume")}: ${resumeTarget.title}`),
+          h("a", { class: "v3-btn v3-btn-primary", href: resumeTarget.path }, `${t("resume")}: ${stepTitle(resumeTarget)}`),
           h("a", { class: "v3-btn", href: "/coverage" }, t("navCoverage")),
           h("a", { class: "v3-btn", href: "/glossary" }, t("navGlossary")),
         ),
@@ -102,14 +103,14 @@ export function renderHome(ctx: ViewContext): HTMLElement {
         h(
           "strong",
           { class: "v3-gate-state", "data-uat-v3-gate-state": goLiveReady ? "ready" : "blocked" },
-          goLiveReady ? "Ready for sign-off" : `Blocked — ${gateCounts}`,
+          goLiveReady ? t("gateReady") : `${t("gateBlocked")} — ${gateCounts}`,
         ),
         h(
           "span",
           { class: "v3-gate-detail", "data-uat-v3-gate-counts": "true" },
           goLiveReady
             ? t("goLiveDetail")
-            : `${gateCounts} (manual passed steps: ${gate.passedSteps}/${gate.totalSteps})`,
+            : `${gateCounts} (${t("manualPassed")}: ${gate.passedSteps}/${gate.totalSteps})`,
         ),
         h("div", { class: "v3-progress-track", "aria-hidden": "true" },
           h("span", { class: "v3-progress-fill", style: `width:${Math.round((gate.verifiedSteps / gate.totalSteps) * 100)}%` }),
@@ -241,8 +242,8 @@ export function renderHome(ctx: ViewContext): HTMLElement {
         ? h(
             "p",
             { class: "v3-muted v3-small" },
-            `Deployment environment: ${String(ctx.env.environment.deploymentEnv ?? "unknown")} · testing server: ${
-              ctx.env.environment.testingServer ? "yes" : "no"
+            `${t("envDeployment")}: ${String(ctx.env.environment.deploymentEnv ?? t("envUnknown"))} · ${t("envTesting")}: ${
+              ctx.env.environment.testingServer ? t("envYes") : t("envNo")
             }`,
           )
         : h("p", { class: "v3-muted" }, t("loading")),
@@ -261,22 +262,22 @@ export function renderHome(ctx: ViewContext): HTMLElement {
         h(
           "p",
           null,
-          "A payment gateway sits between a shop and the outside payment provider. A customer opens a payment link, chooses a payment method, and the gateway checks the request, asks the provider to confirm it, records the result in double-entry books, and keeps evidence of every decision.",
+          t("orientationText1"),
         ),
         h(
           "p",
           null,
-          "Everything you do here runs on the Sandbox plane: practice merchants, test links and a built-in pretend bank called Fake Rails. Fake Rails speaks the real provider protocols, so one real payment can be traced across checkout, the merchant portal, the pretend bank and the ledger without moving real money.",
+          t("orientationText2"),
         ),
         h(
           "p",
           null,
-          "Each chapter answers a question raised by the previous one. You can follow the by-hand route with the live product portals, or use an optional Data Lab shortcut for setup and reset only. System checks are read-only; automated suites and verification gates live under Runners & Sign-Off.",
+          t("orientationText3"),
         ),
         h(
           "p",
           { class: "v3-muted" },
-          "New words are explained the first time they appear. The glossary keeps every term, and the coverage matrix maps every page, binary, CLI group, crate, worker, provider and failure path to at least one step.",
+          t("orientationText4"),
         ),
       ),
     ),
@@ -303,8 +304,8 @@ export function renderHome(ctx: ViewContext): HTMLElement {
           h("span", { class: "v3-chapter-num" }, String(chapter.number).padStart(2, "0")),
           h("span", { class: `v3-status-chip status-${done ? "passed" : counts.passed > 0 ? "in_progress" : "not_started"}` }, `${counts.passed}/${counts.total} ${t("progressLabel")}`),
         ),
-        h("h3", null, chapter.title),
-        h("p", { class: "v3-chapter-question" }, chapter.question),
+        h("h3", null, chapterCopy(chapter).title),
+        h("p", { class: "v3-chapter-question" }, chapterCopy(chapter).question),
         h("div", { class: "v3-progress-track", "aria-hidden": "true" },
           h("span", { class: "v3-progress-fill", style: `width:${pct}%` }),
         ),
@@ -319,7 +320,7 @@ export function renderHome(ctx: ViewContext): HTMLElement {
               "a",
               { href: step.path, class: `v3-step-link status-${status}` },
               h("span", { class: "v3-step-dot", "aria-hidden": "true" }),
-              step.title,
+              stepTitle(step),
             );
           }),
         ),

@@ -551,3 +551,9 @@ One entry per WP, with real gate output. Baseline: `86205220` (do not revert `ed
   - `cd uat-studio && bun web/headless-check.ts` — **22 checks passed, 0 failed** (all 86 Markdown pages desktop + 390 px, `0` console/page/HTTP errors, `86/86` authored, `101` system checks, `266` confirmations, Arabic RTL ok)
   - `bun test tests/unit/guide-academy-contracts.test.ts tests/unit/uat-redesign-contracts.test.ts` — **18 pass / 0 fail / 3,593 expect() calls**
   - 86-page content audit — `raw(excl act03-s04)=0 cov=0 short(<380W)=0 brokenTable=0`
+
+## 2026-12-26 — Arabic walkthroughs
+
+All 86 journey steps have Arabic Markdown and localized supporting text. Some longer sections are condensed. The Arabic catalog suite passed 4 tests with 2,044 assertions, including one troubleshooting entry per source case. The browser gate checks each Arabic step at 1280 and 390 px. No live workflow or deployment was run for this translation pass.
+
+Local verification passed the Studio build, TypeScript, 142 tests and 28 Chromium checks, including all 86 Arabic pages at both widths with zero console, page or HTTP errors. The Arabic registry covers 101 checks, 266 confirmations, 23 Data Lab shortcuts and 215 troubleshooting cases.

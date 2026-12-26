@@ -1,3 +1,4 @@
+import { stepTitle } from "../lesson.ts";
 // Live Coverage Matrix: 12 searchable tabs over every mapped surface item.
 import {
   COVERAGE_ITEMS_BY_CATEGORY,
@@ -48,7 +49,7 @@ function itemList(category: CoverageCategory, query: string): HTMLElement {
       steps.appendChild(
         h(
           "a",
-          { class: "v3-step-pill", href: step?.path ?? `/`, title: step?.title ?? stepId },
+          { class: "v3-step-pill", href: step?.path ?? `/`, title: step ? stepTitle(step) : stepId },
           stepId,
         ),
       );

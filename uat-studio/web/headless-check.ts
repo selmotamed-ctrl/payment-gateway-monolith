@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { arabicLessons } from "../catalog/content/ar/index.ts";
 import { STEPS } from "../catalog/path.ts";
 import { authoredStepIds, getStepContent } from "../catalog/content/index.ts";
 import { createUatServer } from "../server/index.ts";
@@ -356,7 +357,35 @@ async function main(): Promise<void> {
     navHome: document.querySelector(".v3-nav-link")?.textContent ?? "",
     mainDir: document.querySelector("main")?.getAttribute("dir") ?? "",
   }));
-  check("arabic-rtl", arabic.lang === "ar" && arabic.dir === "rtl" && /[\u0600-\u06FF]/.test(arabic.navHome) && arabic.mainDir === "ltr", JSON.stringify(arabic));
+  check("arabic-rtl", arabic.lang === "ar" && arabic.dir === "rtl" && /[\u0600-\u06FF]/.test(arabic.navHome) && arabic.mainDir === "rtl", JSON.stringify(arabic));
+  await goto("/chapters/1/act01-s01", ".v3-walkthrough-view");
+  check("arabic-lesson", await page.locator('.v3-md-body[lang="ar"][dir="rtl"]').count() === 1 &&
+    (await page.locator(".v3-article").innerText()).includes("البوابات الأربع تستجيب"), "Arabic prose and checks");
+  await goto("/chapters/1/act01-s02", ".v3-walkthrough-view");
+  check("arabic-login", await page.locator('.v3-md-body[lang="ar"][dir="rtl"]').innerText().then(body => body.includes("ثلاث بوابات")), "Arabic sign-in lesson");
+  await goto("/chapters/1/act03-s01", ".v3-walkthrough-view");
+  check("arabic-sandbox", (await page.locator('.v3-md-body[lang="ar"][dir="rtl"]').innerText()).includes("المرحلة التاسعة"), "Arabic Sandbox walkthrough");
+  await goto("/chapters/1/act07-s02", ".v3-walkthrough-view");
+  check("arabic-sale", (await page.locator('.v3-md-body[lang="ar"][dir="rtl"]').innerText()).includes("ادفعلي"), "Arabic Edfali checkout");
+  const translated = STEPS;
+  check("arabic-coverage", STEPS.every(step => arabicLessons[step.id]), "Every walkthrough has Arabic copy");
+  const arabicFailures: string[] = [];
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    for (const step of translated) {
+      await page.goto(origin + step.path, { waitUntil: "domcontentloaded" });
+      await page.waitForSelector(".v3-md-body", { timeout: 8000 });
+      const valid = await page.evaluate(() => {
+        const body = document.querySelector('.v3-md-body[lang="ar"][dir="rtl"]');
+        return body && /[ء-ي]/.test(body.textContent ?? "") &&
+          document.documentElement.scrollWidth <= window.innerWidth;
+      });
+      if (!valid) arabicFailures.push(step.id + " at " + width);
+    }
+  }
+  check("arabic-pages", arabicFailures.length === 0,
+    arabicFailures.join(", ") || translated.length + " Arabic lessons at desktop and mobile widths");
+  await page.setViewportSize({ width: 1280, height: 900 });
   await page.click("[data-uat-v3-locale-toggle]");
   await page.waitForFunction(() => document.documentElement.lang === "en" && document.documentElement.dir === "ltr", { timeout: 5000 });
 

@@ -933,6 +933,7 @@
 | `uat-studio/test/l5-store-migration.test.ts` | 58 | 1 |
 | `uat-studio/test/l5-verifiers.test.ts` | 1559 | 22 |
 | `uat-studio/test/markdown.test.ts` | 204 | 5 |
+| `uat-studio/test/v3-arabic.test.ts` | 73 | 4 |
 | `uat-studio/test/v3-catalog.test.ts` | 133 | 4 |
 | `uat-studio/test/v3-datalab-runners.test.ts` | 142 | 5 |
 | `uat-studio/test/v3-environment-mtls.test.ts` | 254 | 1 |
@@ -1068,5 +1069,5 @@
 | `tests/unit/ui-locale-default.test.ts` | 25 | 2 |
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
-- Total files: **1063**
-- Total literal test declarations: **7251**
+- Total files: **1064**
+- Total literal test declarations: **7255**

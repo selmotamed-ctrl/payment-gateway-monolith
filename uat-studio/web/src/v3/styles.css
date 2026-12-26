@@ -438,3 +438,4 @@ select.v3-input { min-width: 140px; }
   .v3-main { max-width: none; padding: 0; }
   .v3-card { break-inside: avoid; }
 }
+.v3-article :is(code, pre, .v3-mono) { direction: ltr; unicode-bidi: isolate; }

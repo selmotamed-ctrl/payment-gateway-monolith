@@ -1,3 +1,4 @@
+import { stepTitle } from "../lesson.ts";
 // Verification Runners & Go-Live Sign-Off: runners panel, run comparator, defects and exports.
 import { STEP_BY_ID, STEPS } from "../../../../catalog/path.ts";
 import { computeGateSummary, type GateSummary } from "../../../../catalog/gate.ts";
@@ -396,7 +397,7 @@ function renderComparator(ctx: ViewContext): HTMLElement {
           "tr",
           { class: ls === rs ? "" : "is-different" },
           h("td", null, String(step.chapterNumber)),
-          h("td", null, h("a", { href: step.path }, step.title)),
+          h("td", null, h("a", { href: step.path }, stepTitle(step))),
           h("td", null, h("span", { class: `v3-status-chip status-${ls}` }, ls)),
           h("td", null, h("span", { class: `v3-status-chip status-${rs}` }, rs)),
         ),
@@ -415,7 +416,7 @@ async function copyPrompt(ctx: ViewContext, defect: DefectRow): Promise<void> {
   const prompt = [
     "# Bug report — UAT Studio v3.2",
     `Run: ${activeRun?.name ?? "unknown"} (${activeRun?.mode ?? "LOCAL"}) [${activeRun?.id ?? "n/a"}]`,
-    `Step: ${defect.stepId ?? "n/a"}${step ? ` — ${step.title}` : ""}`,
+    `Step: ${defect.stepId ?? "n/a"}${step ? ` — ${stepTitle(step)}` : ""}`,
     `Severity: ${defect.severity}; Status: ${defect.status}`,
     `Title: ${defect.title}`,
     `Reproduction: ${defect.reproNotes || "—"}`,
@@ -500,7 +501,7 @@ function renderDefects(ctx: ViewContext): HTMLElement {
   }) as HTMLSelectElement;
   stepSelect.appendChild(h("option", { value: "" }, "—"));
   for (const step of STEPS) {
-    stepSelect.appendChild(h("option", { value: step.id, ...(draft.stepId === step.id ? { selected: true } : {}) }, `${step.id} — ${step.title}`));
+    stepSelect.appendChild(h("option", { value: step.id, ...(draft.stepId === step.id ? { selected: true } : {}) }, `${step.id} — ${stepTitle(step)}`));
   }
   const severitySelect = h("select", {
     class: "v3-input",
