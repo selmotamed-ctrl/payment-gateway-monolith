@@ -3345,6 +3345,7 @@ struct ScreeningSubject {
     date_of_birth: Option<String>,
     nationality: Option<String>,
     identifier: Option<String>,
+    additional_identifiers: Vec<String>,
     aliases: Vec<String>,
 }
 
@@ -3374,6 +3375,7 @@ fn build_screening_subject(
     date_of_birth: Option<&str>,
     nationality: Option<&str>,
     identifier: Option<&str>,
+    additional_identifiers: &[Option<&str>],
     aliases: &[Option<&str>],
 ) -> ScreeningSubject {
     let names = compact_names(names);
@@ -3389,6 +3391,25 @@ fn build_screening_subject(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
+    let mut seen_ids = std::collections::BTreeSet::new();
+    if let Some(primary) = identifier.as_deref() {
+        let key = normalize_identifier(primary);
+        if !key.is_empty() {
+            seen_ids.insert(key);
+        }
+    }
+    let mut extra_identifiers = Vec::new();
+    for raw in additional_identifiers.iter().flatten() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = normalize_identifier(trimmed);
+        if key.is_empty() || !seen_ids.insert(key) {
+            continue;
+        }
+        extra_identifiers.push(trimmed.to_owned());
+    }
     ScreeningSubject {
         subject_type,
         subject_id,
@@ -3396,6 +3417,7 @@ fn build_screening_subject(
         date_of_birth: date_of_birth.map(str::to_owned),
         nationality: nationality.map(str::to_owned),
         identifier,
+        additional_identifiers: extra_identifiers,
         aliases,
     }
 }
@@ -3408,13 +3430,26 @@ fn screening_input_hash(subject: &ScreeningSubject) -> String {
         .map(|name| normalize_arabic_name(name))
         .collect();
     names.sort();
-    let canonical = json!({
+    let mut canonical = json!({
         "subjectType": subject.subject_type,
         "names": names,
         "dateOfBirth": subject.date_of_birth,
         "nationality": subject.nationality,
         "identifier": subject.identifier.as_deref().map(normalize_identifier),
     });
+    if !subject.additional_identifiers.is_empty() {
+        let mut extra: Vec<String> = subject
+            .additional_identifiers
+            .iter()
+            .map(|value| normalize_identifier(value))
+            .filter(|value| !value.is_empty())
+            .collect();
+        extra.sort();
+        extra.dedup();
+        if !extra.is_empty() {
+            canonical["additionalIdentifiers"] = json!(extra);
+        }
+    }
     pg_crypto::sha256_hex(canonical.to_string().as_bytes())
 }
 
@@ -3533,7 +3568,13 @@ fn screen_local(
 ) -> ScreeningResult {
     let mut subject_names: Vec<&str> = subject.names.iter().map(String::as_str).collect();
     subject_names.extend(subject.aliases.iter().map(String::as_str));
-    let subject_identifier = subject.identifier.as_deref().map(normalize_identifier);
+    let subject_identifiers: Vec<String> = subject
+        .identifier
+        .iter()
+        .chain(subject.additional_identifiers.iter())
+        .map(|value| normalize_identifier(value))
+        .filter(|value| !value.is_empty())
+        .collect();
     let mut matches = Vec::new();
     for entry in entries {
         let mut best = 0_u32;
@@ -3547,16 +3588,15 @@ fn screen_local(
                 }
             }
         }
-        if let Some(identifier) = &subject_identifier {
-            if entry
+        if let Some(hit_identifier) = subject_identifiers.iter().find(|identifier| {
+            entry
                 .identifiers
                 .iter()
-                .any(|entry_identifier| &normalize_identifier(entry_identifier) == identifier)
-            {
-                best = 100;
-                if best_name.is_empty() {
-                    best_name.clone_from(identifier);
-                }
+                .any(|entry_identifier| &normalize_identifier(entry_identifier) == *identifier)
+        }) {
+            best = 100;
+            if best_name.is_empty() {
+                best_name.clone_from(hit_identifier);
             }
         }
         if best >= POTENTIAL_SCORE_THRESHOLD {
@@ -3704,6 +3744,17 @@ fn merchant_screening_subjects(
     merchant_id: Uuid,
     decrypted: &std::collections::BTreeMap<Uuid, Option<String>>,
 ) -> Vec<ScreeningSubject> {
+    let mut merchant_ids = Vec::new();
+    for value in [
+        merchant.registration_no.as_deref(),
+        merchant.tax_id.as_deref(),
+    ] {
+        if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+            merchant_ids.push(value);
+        }
+    }
+    let primary_id = merchant_ids.first().copied();
+    let additional_ids: Vec<Option<&str>> = merchant_ids.into_iter().skip(1).map(Some).collect();
     let mut subjects = vec![build_screening_subject(
         "MERCHANT",
         merchant_id,
@@ -3713,14 +3764,9 @@ fn merchant_screening_subjects(
         ],
         None,
         None,
-        merchant
-            .registration_no
-            .as_deref()
-            .or(merchant.tax_id.as_deref()),
-        &[
-            merchant.tax_id.as_deref(),
-            merchant.registration_no.as_deref(),
-        ],
+        primary_id,
+        &additional_ids,
+        &[],
     )];
     for owner in owners {
         if !owner.active {
@@ -3742,6 +3788,7 @@ fn merchant_screening_subjects(
             Some(&date_of_birth),
             Some(&owner.nationality),
             identifier,
+            &[],
             &[],
         ));
     }
@@ -4916,6 +4963,7 @@ mod tests {
             None,
             None,
             &[],
+            &[],
         );
         let entries = vec![WatchlistEntry {
             entry_ref: "OFAC-1".to_owned(),
@@ -4938,6 +4986,7 @@ mod tests {
             None,
             Some("p-123"),
             &[],
+            &[],
         );
         let entries = vec![WatchlistEntry {
             entry_ref: "OFAC-2".to_owned(),
@@ -4949,6 +4998,44 @@ mod tests {
         }];
         let result = screen_local(&entries, "v1", &subject);
         assert_eq!(result.result, "CONFIRMED_MATCH");
+        // Secondary tax ID must still match when registration number is also present.
+        let tax_subject = build_screening_subject(
+            "MERCHANT",
+            Uuid::nil(),
+            &[Some("Benign Corp")],
+            None,
+            None,
+            Some("REG-CLEAN"),
+            &[Some("tax-9988")],
+            &[],
+        );
+        assert!(tax_subject.aliases.is_empty());
+        let tax_entries = vec![WatchlistEntry {
+            entry_ref: "OFAC-TAX".to_owned(),
+            list_type: "SANCTIONS".to_owned(),
+            list_name: "OFAC SDN".to_owned(),
+            names: vec!["Unrelated Name".to_owned()],
+            identifiers: vec!["TAX-9988".to_owned()],
+            attributes: json!({}),
+        }];
+        let tax_result = screen_local(&tax_entries, "v1", &tax_subject);
+        assert_eq!(tax_result.result, "CONFIRMED_MATCH");
+        assert_eq!(tax_result.highest_score, Some(100));
+        // Secondary identifier must NOT fuzzy-match against watchlist names.
+        let name_collision = build_screening_subject(
+            "MERCHANT",
+            Uuid::nil(),
+            &[Some("Benign Corp")],
+            None,
+            None,
+            Some("REG-CLEAN"),
+            &[Some("Unrelated Name")],
+            &[],
+        );
+        assert_eq!(
+            screen_local(&tax_entries, "v1", &name_collision).result,
+            "CLEAR"
+        );
         // No entry, no match.
         let result = screen_local(&[], "v1", &subject);
         assert_eq!(result.result, "CLEAR");
@@ -4965,6 +5052,7 @@ mod tests {
             Some("RU"),
             Some(" P123 "),
             &[],
+            &[],
         );
         let right = build_screening_subject(
             "MERCHANT",
@@ -4973,6 +5061,7 @@ mod tests {
             Some("1980-01-01"),
             Some("RU"),
             Some("P123"),
+            &[],
             &[],
         );
         assert_eq!(screening_input_hash(&left), screening_input_hash(&right));

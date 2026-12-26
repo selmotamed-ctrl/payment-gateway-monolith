@@ -88,7 +88,7 @@ endpoint is not transaction-pooled.
 | prune interval / batch | 60 s / 5000 | relay prune cadence and page size |
 | `WORKER_LEDGER_CHECKPOINT_ENABLED` | true | checkpoint worker registration |
 | `WORKER_LEDGER_CHECKPOINT_INTERVAL_MS` | 30000 | checkpoint interval |
-| `WORKER_LEDGER_CHECKPOINT_BATCH_SIZE` | 50 | checkpoint candidates per tick |
+| `WORKER_LEDGER_CHECKPOINT_BATCH_SIZE` | 500 | checkpoint candidates per tick |
 | `LEDGER_CHECKPOINT_MIN_LINES` | 5000 | candidate threshold |
 | `LEDGER_CHECKPOINT_MAX_AGE_MS` | 900000 | candidate max age (`checkpoint_stale` uses 2× as its grace) |
 | retry failed (internal) | 10 min | how soon a failed shard is re-tried |

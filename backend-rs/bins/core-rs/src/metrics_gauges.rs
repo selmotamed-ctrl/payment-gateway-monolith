@@ -218,25 +218,44 @@ impl FoundationGauges {
             Err(error) => warn!(%error, "metrics: route breaker query failed"),
         }
 
-        // Incremental parity against the shard checkpoint: only rows after `checkpoint_seq` are
-        // scanned on the 15 s gauge tick, while the full-history proof remains in the restore
-        // drill (`backup-daemon-rs/src/drill.rs`). A non-OK checkpoint status still flags the
-        // shard immediately.
+        // Incremental parity against the shard checkpoint: idle shards (`line_seq == checkpoint_seq`)
+        // are checked directly against their checkpoint without touching `journal_lines`; only
+        // shards with new lines (`line_seq > checkpoint_seq`) scan the tail after `checkpoint_seq`.
+        // The full-history proof remains in the restore drill (`backup-daemon-rs/src/drill.rs`).
         match sqlx::query(
-            "SELECT COUNT(*)::bigint AS count FROM gl_account_shards s \
-             LEFT JOIN gl_shard_checkpoints c \
-               ON c.gl_account_id = s.gl_account_id AND c.shard_id = s.shard_id \
-             CROSS JOIN LATERAL ( \
-                SELECT COALESCE(SUM(CASE WHEN l.direction = 'DEBIT' THEN l.amount ELSE -l.amount END), 0) AS delta, \
-                       COUNT(*)::bigint AS sequenced \
-                FROM journal_lines l \
-                WHERE l.gl_account_id = s.gl_account_id \
-                  AND l.shard_id = s.shard_id \
-                  AND l.shard_seq > COALESCE(c.checkpoint_seq, 0) \
-             ) j \
-             WHERE COALESCE(c.status, 'OK') <> 'OK' \
-                OR s.current_balance <> COALESCE(c.checkpoint_balance, 0) + j.delta \
-                OR j.sequenced <> GREATEST(s.line_seq - COALESCE(c.checkpoint_seq, 0), 0)",
+            "WITH shards AS ( \
+                SELECT s.gl_account_id, s.shard_id, s.current_balance, s.line_seq, \
+                       COALESCE(c.checkpoint_balance, 0) AS cp_balance, \
+                       COALESCE(c.checkpoint_seq, 0) AS cp_seq, \
+                       COALESCE(c.status, 'OK') AS cp_status \
+                FROM gl_account_shards s \
+                LEFT JOIN gl_shard_checkpoints c \
+                  ON c.gl_account_id = s.gl_account_id AND c.shard_id = s.shard_id \
+             ), \
+             idle_mismatch AS ( \
+                SELECT COUNT(*)::bigint AS count \
+                FROM shards s \
+                WHERE s.cp_status <> 'OK' \
+                   OR (s.line_seq <= s.cp_seq \
+                       AND (s.line_seq < s.cp_seq OR s.current_balance <> s.cp_balance)) \
+             ), \
+             dirty_mismatch AS ( \
+                SELECT COUNT(*)::bigint AS count \
+                FROM shards s \
+                CROSS JOIN LATERAL ( \
+                    SELECT COALESCE(SUM(CASE WHEN l.direction = 'DEBIT' THEN l.amount ELSE -l.amount END), 0) AS delta, \
+                           COUNT(*)::bigint AS sequenced \
+                    FROM journal_lines l \
+                    WHERE l.gl_account_id = s.gl_account_id \
+                      AND l.shard_id = s.shard_id \
+                      AND l.shard_seq > s.cp_seq \
+                ) j \
+                WHERE s.cp_status = 'OK' \
+                  AND s.line_seq > s.cp_seq \
+                  AND (s.current_balance <> s.cp_balance + j.delta \
+                       OR j.sequenced <> s.line_seq - s.cp_seq) \
+             ) \
+             SELECT (SELECT count FROM idle_mismatch) + (SELECT count FROM dirty_mismatch) AS count",
         )
         .fetch_one(pool)
         .await

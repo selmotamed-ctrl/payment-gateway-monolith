@@ -598,7 +598,7 @@ impl Default for CheckpointConfig {
     fn default() -> Self {
         Self {
             interval_ms: 30_000,
-            batch_size: 50,
+            batch_size: 500,
             min_lines: DEFAULT_MIN_LINES,
             max_age_ms: DEFAULT_MAX_AGE_MS,
             retry_failed_ms: DEFAULT_RETRY_FAILED_MS,

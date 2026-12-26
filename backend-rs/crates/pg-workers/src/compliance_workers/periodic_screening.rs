@@ -196,6 +196,7 @@ pub struct ScreeningSubjectSpec {
     pub date_of_birth: Option<NaiveDate>,
     pub nationality: Option<String>,
     pub identifier: Option<String>,
+    pub additional_identifiers: Vec<String>,
     pub aliases: Vec<String>,
 }
 
@@ -291,6 +292,22 @@ pub fn merchant_screening_subjects(
     merchant: &ScreeningMerchant,
     owners: &[ScreeningOwner],
 ) -> Vec<ScreeningSubjectSpec> {
+    let mut merchant_identifiers = Vec::new();
+    for value in [
+        merchant.registration_no.as_deref(),
+        merchant.tax_id.as_deref(),
+    ] {
+        if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+            if !merchant_identifiers
+                .iter()
+                .any(|existing: &String| existing == value)
+            {
+                merchant_identifiers.push(value.to_owned());
+            }
+        }
+    }
+    let primary_identifier = merchant_identifiers.first().cloned();
+    let additional_identifiers = merchant_identifiers.into_iter().skip(1).collect();
     let mut subjects = vec![ScreeningSubjectSpec {
         subject_type: ScreeningSubjectKind::Merchant,
         subject_id: merchant.id,
@@ -300,11 +317,9 @@ pub fn merchant_screening_subjects(
         ]),
         date_of_birth: None,
         nationality: None,
-        identifier: merchant
-            .registration_no
-            .clone()
-            .or_else(|| merchant.tax_id.clone()),
-        aliases: compact_names(&[merchant.tax_id.clone(), merchant.registration_no.clone()]),
+        identifier: primary_identifier,
+        additional_identifiers,
+        aliases: Vec::new(),
     }];
     for owner in owners {
         if !owner.active {
@@ -317,6 +332,7 @@ pub fn merchant_screening_subjects(
             date_of_birth: Some(owner.date_of_birth),
             nationality: Some(owner.nationality.clone()),
             identifier: None,
+            additional_identifiers: Vec::new(),
             aliases: Vec::new(),
         });
     }
@@ -1434,7 +1450,8 @@ mod tests {
         assert_eq!(subjects.len(), 2);
         assert_eq!(subjects[0].subject_type, ScreeningSubjectKind::Merchant);
         assert_eq!(subjects[0].identifier.as_deref(), Some("REG-1"));
-        assert_eq!(subjects[0].aliases, vec!["TAX-1", "REG-1"]);
+        assert_eq!(subjects[0].additional_identifiers, vec!["TAX-1"]);
+        assert!(subjects[0].aliases.is_empty());
         assert_eq!(
             subjects[1].subject_type,
             ScreeningSubjectKind::BeneficialOwner

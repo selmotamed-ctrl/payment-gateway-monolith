@@ -199,7 +199,7 @@
 | `backend-rs/crates/pg-flow-engine/src/selector.rs` | 957 | 10 |
 | `backend-rs/crates/pg-flow-engine/src/step.rs` | 1862 | 3 |
 | `backend-rs/crates/pg-flow-engine/src/transform.rs` | 1763 | 9 |
-| `backend-rs/crates/pg-flow-engine/tests/adapters_db.rs` | 850 | 13 |
+| `backend-rs/crates/pg-flow-engine/tests/adapters_db.rs` | 931 | 13 |
 | `backend-rs/crates/pg-flow-engine/tests/adapters_egress.rs` | 269 | 5 |
 | `backend-rs/crates/pg-flow-engine/tests/adapters_support/mod.rs` | 496 | 0 |
 | `backend-rs/crates/pg-flow-engine/tests/egress_policy.rs` | 676 | 11 |
@@ -230,7 +230,7 @@
 | `backend-rs/crates/pg-guard/src/merchant_screening.rs` | 820 | 5 |
 | `backend-rs/crates/pg-guard/src/money.rs` | 185 | 4 |
 | `backend-rs/crates/pg-guard/src/pipeline.rs` | 4104 | 15 |
-| `backend-rs/crates/pg-guard/src/screening.rs` | 1735 | 18 |
+| `backend-rs/crates/pg-guard/src/screening.rs` | 1783 | 18 |
 | `backend-rs/crates/pg-guard/src/velocity.rs` | 512 | 7 |
 | `backend-rs/crates/pg-guard/tests/golden_screening.rs` | 102 | 2 |
 | `backend-rs/crates/pg-guard/tests/resolver_contract.rs` | 537 | 1 |
@@ -362,7 +362,7 @@
 | `backend-rs/crates/pg-workers/src/compliance_workers/kyb_scan.rs` | 1245 | 5 |
 | `backend-rs/crates/pg-workers/src/compliance_workers/mod.rs` | 416 | 5 |
 | `backend-rs/crates/pg-workers/src/compliance_workers/notify.rs` | 369 | 3 |
-| `backend-rs/crates/pg-workers/src/compliance_workers/periodic_screening.rs` | 1464 | 7 |
+| `backend-rs/crates/pg-workers/src/compliance_workers/periodic_screening.rs` | 1481 | 7 |
 | `backend-rs/crates/pg-workers/src/compliance_workers/regulatory_payloads.rs` | 512 | 3 |
 | `backend-rs/crates/pg-workers/src/compliance_workers/regulatory_report.rs` | 883 | 6 |
 | `backend-rs/crates/pg-workers/src/cron.rs` | 700 | 15 |
@@ -501,7 +501,7 @@
 | `backend-rs/bins/core-rs/src/http.rs` | 822 | 14 |
 | `backend-rs/bins/core-rs/src/logging.rs` | 547 | 6 |
 | `backend-rs/bins/core-rs/src/main.rs` | 996 | 6 |
-| `backend-rs/bins/core-rs/src/metrics_gauges.rs` | 299 | 1 |
+| `backend-rs/bins/core-rs/src/metrics_gauges.rs` | 318 | 1 |
 | `backend-rs/bins/core-rs/src/migrate/auditlog.rs` | 1392 | 11 |
 | `backend-rs/bins/core-rs/src/migrate/checksum.rs` | 184 | 5 |
 | `backend-rs/bins/core-rs/src/migrate/deploy.rs` | 1036 | 3 |
@@ -590,11 +590,11 @@
 | `backend-rs/bins/core-rs/src/routes/fake_rails_control.rs` | 888 | 4 |
 | `backend-rs/bins/core-rs/src/routes/merchant/account.rs` | 2461 | 6 |
 | `backend-rs/bins/core-rs/src/routes/merchant/account_writes.rs` | 5027 | 17 |
-| `backend-rs/bins/core-rs/src/routes/merchant/auth_writes.rs` | 6582 | 24 |
+| `backend-rs/bins/core-rs/src/routes/merchant/auth_writes.rs` | 6631 | 25 |
 | `backend-rs/bins/core-rs/src/routes/merchant/commerce.rs` | 2041 | 5 |
 | `backend-rs/bins/core-rs/src/routes/merchant/commerce_writes.rs` | 5504 | 17 |
 | `backend-rs/bins/core-rs/src/routes/merchant/object_storage.rs` | 459 | 2 |
-| `backend-rs/bins/core-rs/src/routes/merchant/onboarding_writes.rs` | 5146 | 20 |
+| `backend-rs/bins/core-rs/src/routes/merchant/onboarding_writes.rs` | 5235 | 20 |
 | `backend-rs/bins/core-rs/src/routes/merchant/pos_stream.rs` | 946 | 13 |
 | `backend-rs/bins/core-rs/src/routes/merchant/report_catalog.rs` | 1989 | 8 |
 | `backend-rs/bins/core-rs/src/routes/merchant/report_engine.rs` | 1300 | 4 |
@@ -1068,4 +1068,4 @@
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
 - Total files: **1062**
-- Total literal test declarations: **7190**
+- Total literal test declarations: **7191**

@@ -800,11 +800,24 @@ async fn finalize_no_key_update_with_ledger_entry_does_not_block_for_key_share()
     .fetch_optional(&pool)
     .await
     .expect("find attempt and unused journal entry");
-    let Some((attempt_id, entry_id)) = pair else {
-        eprintln!(
-            "SKIP two-session lock check: database lacks an unlinked payment_attempt + unused journal_entry"
-        );
-        return;
+    let (attempt_id, entry_id, created_fixture) = match pair {
+        Some((attempt_id, entry_id)) => (attempt_id, entry_id, None),
+        None => {
+            let mut setup_tx = pool.begin().await.expect("setup tx");
+            let fixture = seed(&mut setup_tx).await;
+            let entry_id = Uuid::now_v7();
+            sqlx::query(
+                "INSERT INTO journal_entries (id, updated_at, ref_type, ref_id, description) \
+                 VALUES ($1, now(), 'ADJUSTMENT', $2, 'two-session lock test')",
+            )
+            .bind(entry_id)
+            .bind(format!("lock-test-{entry_id}"))
+            .execute(&mut *setup_tx)
+            .await
+            .expect("insert journal entry");
+            setup_tx.commit().await.expect("commit setup fixture");
+            (fixture.attempt_id, entry_id, Some(fixture))
+        }
     };
 
     let store = PgFlowStore::new(pool.clone());
@@ -840,6 +853,74 @@ async fn finalize_no_key_update_with_ledger_entry_does_not_block_for_key_share()
 
     tx2.rollback().await.expect("rollback tx2");
     tx1.rollback().await.expect("rollback tx1");
+
+    if let Some(fixture) = created_fixture {
+        // Remove the committed mutable fixture rows in reverse dependency order; the empty
+        // `journal_entries` row is append-only and leaves ledger balance parity unchanged.
+        for (sql, id) in [
+            (
+                "DELETE FROM payment_attempts WHERE id = $1",
+                fixture.attempt_id,
+            ),
+            (
+                "DELETE FROM status_rules WHERE gateway_version_id = $1",
+                fixture.gateway_version_id,
+            ),
+            (
+                "DELETE FROM step_outputs WHERE step_id = $1",
+                fixture.step_id,
+            ),
+            (
+                "DELETE FROM step_parameters WHERE step_id = $1",
+                fixture.step_id,
+            ),
+            ("DELETE FROM flow_steps WHERE id = $1", fixture.step_id),
+            ("DELETE FROM flows WHERE id = $1", fixture.flow_id),
+            (
+                "DELETE FROM attempt_groups WHERE id = $1",
+                fixture.attempt_group_id,
+            ),
+            ("DELETE FROM payment_links WHERE id = $1", fixture.link_id),
+            ("DELETE FROM rail_routes WHERE id = $1", fixture.route_id),
+            (
+                "DELETE FROM commission_profiles WHERE id = $1",
+                fixture.commission_profile_id,
+            ),
+            (
+                "DELETE FROM gateway_versions WHERE id = $1",
+                fixture.gateway_version_id,
+            ),
+            (
+                "DELETE FROM credential_sets WHERE id = $1",
+                fixture.credential_set_id,
+            ),
+            ("DELETE FROM gateways WHERE id = $1", fixture.gateway_id),
+            ("DELETE FROM rails WHERE id = $1", fixture.rail_id),
+            (
+                "DELETE FROM applications WHERE id = $1",
+                fixture.application_id,
+            ),
+            ("DELETE FROM wallets WHERE id = $1", fixture.wallet_id),
+            ("DELETE FROM merchants WHERE id = $1", fixture.merchant_id),
+            ("DELETE FROM users WHERE id = $1", fixture.user_id),
+        ] {
+            let _ = sqlx::query(sql).bind(id).execute(&pool).await;
+        }
+        let _ = sqlx::query("DELETE FROM gl_accounts WHERE id = ANY($1::uuid[])")
+            .bind(
+                [
+                    fixture.wallet_gl_id,
+                    fixture.treasury_id,
+                    fixture.income_id,
+                    fixture.provider_fee_id,
+                    fixture.gateway_clearing_id,
+                    fixture.suspense_id,
+                ]
+                .as_slice(),
+            )
+            .execute(&pool)
+            .await;
+    }
 }
 
 /// The in-memory attempt used by the provider test keeps the fixture's ids.

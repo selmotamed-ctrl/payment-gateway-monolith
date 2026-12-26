@@ -1674,14 +1674,14 @@ pub(crate) async fn record_mfa_failure(
 /* ---------------------------------------------------------------- password */
 
 static DUMMY_PASSWORD_HASH: OnceLock<String> = OnceLock::new();
-static BCRYPT_SEMAPHORE: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+static BCRYPT_SEMAPHORE: OnceLock<std::sync::Arc<tokio::sync::Semaphore>> = OnceLock::new();
 
-fn bcrypt_semaphore() -> &'static tokio::sync::Semaphore {
+fn bcrypt_semaphore() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
     BCRYPT_SEMAPHORE.get_or_init(|| {
         let permits = std::thread::available_parallelism()
             .map(|n| (n.get() / 2).clamp(2, 8))
             .unwrap_or(4);
-        tokio::sync::Semaphore::new(permits)
+        std::sync::Arc::new(tokio::sync::Semaphore::new(permits))
     })
 }
 
@@ -1690,13 +1690,16 @@ where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
-    let _permit = bcrypt_semaphore()
-        .acquire()
+    let permit = std::sync::Arc::clone(bcrypt_semaphore())
+        .acquire_owned()
         .await
         .map_err(|_| ApiError::server_error())?;
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| ApiError::server_error())
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .map_err(|_| ApiError::server_error())
 }
 
 fn dummy_password_hash() -> &'static str {
@@ -5645,6 +5648,52 @@ mod tests {
         assert!(!verify_password_or_dummy("whatever", None).await);
         assert!(!verify_password_or_dummy("whatever", Some("")).await);
         assert!(verify_password_or_dummy("correct horse battery", Some(&hash)).await);
+    }
+
+    #[tokio::test]
+    async fn cancelled_bcrypt_wait_keeps_semaphore_permit_until_blocking_work_finishes() {
+        let permits_before = bcrypt_semaphore().available_permits();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+
+        let task = tokio::spawn(async move {
+            let _ = run_bcrypt_blocking(move || {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+            })
+            .await;
+            let _ = done_tx.send(());
+        });
+
+        started_rx.await.expect("blocking task started");
+        assert_eq!(
+            bcrypt_semaphore().available_permits(),
+            permits_before - 1,
+            "permit must be held while blocking work runs"
+        );
+
+        // Cancel the waiting task while the blocking closure is still active.
+        task.abort();
+        let _ = task.await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            bcrypt_semaphore().available_permits(),
+            permits_before - 1,
+            "permit must stay held until the blocking closure actually exits"
+        );
+
+        release_tx.send(()).expect("release blocking closure");
+        // Wait briefly for the blocking thread to exit and drop its owned permit.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while bcrypt_semaphore().available_permits() != permits_before {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "owned permit was not released after blocking closure exited"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        drop(done_rx);
     }
 
     #[test]

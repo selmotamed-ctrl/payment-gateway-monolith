@@ -856,7 +856,7 @@ impl WorkerSettings {
         };
         let ledger_checkpoint = CheckpointConfig {
             interval_ms: millis(env, "WORKER_LEDGER_CHECKPOINT_INTERVAL_MS", 30_000)?,
-            batch_size: count(env, "WORKER_LEDGER_CHECKPOINT_BATCH_SIZE", 50)?.clamp(1, 1_000),
+            batch_size: count(env, "WORKER_LEDGER_CHECKPOINT_BATCH_SIZE", 500)?.clamp(1, 5_000),
             min_lines: count(env, "LEDGER_CHECKPOINT_MIN_LINES", 5_000)?.max(1),
             max_age_ms: i64::try_from(millis(env, "LEDGER_CHECKPOINT_MAX_AGE_MS", 900_000)?)
                 .unwrap_or(900_000),
@@ -2454,7 +2454,7 @@ mod tests {
         assert!(settings.ledger_invariant.verify_shards);
         assert_eq!(settings.ledger_invariant.shard_verify_batch, 32);
         assert_eq!(settings.ledger_checkpoint.interval_ms, 30_000);
-        assert_eq!(settings.ledger_checkpoint.batch_size, 50);
+        assert_eq!(settings.ledger_checkpoint.batch_size, 500);
         assert_eq!(settings.ledger_checkpoint.min_lines, 5_000);
         assert!(settings
             .ledger_checkpoint

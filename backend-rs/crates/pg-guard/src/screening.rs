@@ -1189,6 +1189,7 @@ pub struct ScreeningSubjectSpec {
     pub date_of_birth: Option<String>,
     pub nationality: Option<String>,
     pub identifier: Option<String>,
+    pub additional_identifiers: Vec<Option<String>>,
     pub aliases: Vec<Option<String>>,
 }
 
@@ -1200,6 +1201,17 @@ pub fn merchant_screening_subjects(
     owners: &[BeneficialOwnerFacts],
     decrypted_owner_identifiers: &BTreeMap<uuid::Uuid, String>,
 ) -> Vec<ScreeningSubjectSpec> {
+    let mut merchant_identifiers = Vec::new();
+    for value in [
+        merchant.registration_no.as_deref(),
+        merchant.tax_id.as_deref(),
+    ] {
+        if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+            merchant_identifiers.push(value.to_owned());
+        }
+    }
+    let primary_identifier = merchant_identifiers.first().cloned();
+    let additional_identifiers = merchant_identifiers.into_iter().skip(1).map(Some).collect();
     let mut subjects = vec![ScreeningSubjectSpec {
         subject_type: ScreeningSubjectType::Merchant,
         subject_id: merchant.id,
@@ -1209,11 +1221,9 @@ pub fn merchant_screening_subjects(
         ],
         date_of_birth: None,
         nationality: None,
-        identifier: merchant
-            .registration_no
-            .clone()
-            .or_else(|| merchant.tax_id.clone()),
-        aliases: vec![merchant.tax_id.clone(), merchant.registration_no.clone()],
+        identifier: primary_identifier,
+        additional_identifiers,
+        aliases: Vec::new(),
     }];
     for owner in owners {
         if !owner.active {
@@ -1231,6 +1241,7 @@ pub fn merchant_screening_subjects(
                 .get(&owner.id)
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty()),
+            additional_identifiers: Vec::new(),
             aliases: Vec::new(),
         });
     }
@@ -1605,6 +1616,43 @@ mod tests {
             Some("REG-1"),
             "registration number wins over the tax id"
         );
+        assert_eq!(
+            subjects[0].additional_identifiers,
+            vec![Some("TAX-1".to_owned())],
+            "tax id must be screened as an additional identifier, not a name alias"
+        );
+        assert!(subjects[0].aliases.is_empty());
+
+        let watchlist = PublishedWatchlist {
+            version: "v-tax".to_owned(),
+            entries: vec![WatchlistEntry {
+                entry_ref: "WL-TAX-ONLY".to_owned(),
+                list_type: ScreeningListType::Sanctions,
+                list_name: "Sanctions".to_owned(),
+                names: vec!["Totally Different Entity".to_owned()],
+                identifiers: vec!["TAX-1".to_owned()],
+                attributes: None,
+            }],
+        };
+        let mut provider = InternalWatchlistProvider::default();
+        provider.set_compiled_watchlist(Arc::new(CompiledWatchlist::compile(watchlist)));
+        let built = build_screening_subject(&ScreeningSubjectInput {
+            subject_type: Some(subjects[0].subject_type),
+            subject_id: subjects[0].subject_id.to_string(),
+            names: subjects[0].names.clone(),
+            date_of_birth: subjects[0].date_of_birth.clone(),
+            nationality: subjects[0].nationality.clone(),
+            identifier: subjects[0].identifier.clone(),
+            additional_identifiers: subjects[0].additional_identifiers.clone(),
+            aliases: subjects[0].aliases.clone(),
+        });
+        let result = provider.lookup(&built);
+        assert_eq!(
+            result.result,
+            ScreeningResultCode::ConfirmedMatch,
+            "sanctioned tax id must match even when registration number is also present"
+        );
+        assert_eq!(result.highest_score, Some(100));
         assert_eq!(
             subjects[1].subject_type,
             ScreeningSubjectType::BeneficialOwner
