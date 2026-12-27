@@ -342,6 +342,8 @@ pub struct AuthContextSnapshot {
     pub is_checker: bool,
     pub sessions_invalid_before_ms: Option<i64>,
     pub merchant_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merchant_trade_name: Option<String>,
     pub updated_at_ms: i64,
     /// Last authenticated activity observed by the authoritative (Live) core; used by the
     /// Sandbox snapshot bridge to enforce the same idle timeout without guessing from `updated_at`.
@@ -1331,11 +1333,21 @@ impl AuthService {
         Ok(user.mfa_required)
     }
 
-    /// Snapshot of the authoritative Live auth context for a user row + merchant status.
+    // Fetch the public shop name with the existing status check, without copying contact data.
+    async fn merchant_identity(&self, id: Uuid) -> Result<Option<(String, String)>, DbError> {
+        Ok(
+            sqlx::query_as("SELECT status::text, trade_name FROM merchants WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Snapshot of the authoritative Live auth context for a user and their shop.
     fn context_snapshot(
         &self,
         user: &UserRow,
-        merchant_status: Option<String>,
+        merchant: Option<(String, String)>,
         now: DateTime<Utc>,
     ) -> AuthContextSnapshot {
         let authorities = parse_authorities(&user.authorities_map);
@@ -1353,7 +1365,8 @@ impl AuthService {
             sessions_invalid_before_ms: user
                 .sessions_invalid_before
                 .map(|at| at.timestamp_millis()),
-            merchant_status,
+            merchant_status: merchant.as_ref().map(|(status, _)| status.clone()),
+            merchant_trade_name: merchant.map(|(_, name)| name),
             updated_at_ms: now.timestamp_millis(),
             last_activity_at_ms: user.last_activity_at.map(|at| at.timestamp_millis()),
         }
@@ -1372,14 +1385,11 @@ impl AuthService {
             let _ = self.revocations.clear_context(user_id).await;
             return;
         };
-        let merchant_status = match user.merchant_id {
-            Some(merchant_id) => pg_db::merchant_status(&self.pool, merchant_id)
-                .await
-                .ok()
-                .flatten(),
+        let merchant = match user.merchant_id {
+            Some(merchant_id) => self.merchant_identity(merchant_id).await.ok().flatten(),
             None => None,
         };
-        let snapshot = self.context_snapshot(&user, merchant_status, now);
+        let snapshot = self.context_snapshot(&user, merchant, now);
         if let Err(error) = self.revocations.put_context(user_id, &snapshot).await {
             let _ = self.revocations.clear_context(user_id).await;
             tracing::warn!(
@@ -1422,7 +1432,7 @@ impl AuthService {
         &self,
         verified: &VerifiedSession,
         now: DateTime<Utc>,
-    ) -> Result<(UserRow, Option<String>), ApiError> {
+    ) -> Result<(UserRow, Option<(String, String)>), ApiError> {
         let claims: &SessionClaims = &verified.claims;
         let user_id = claims
             .sub
@@ -1444,7 +1454,7 @@ impl AuthService {
                 )));
             }
         }
-        let merchant_status = self.merchant_status_for_user(&user).await?;
+        let merchant = self.merchant_identity_for_user(&user).await?;
         let issued_at = claims
             .issued_at_millis()
             .and_then(|millis| i64::try_from(millis).ok())
@@ -1463,10 +1473,13 @@ impl AuthService {
             SessionLifecyclePolicy::for_channel(channel),
         )
         .map_err(api_error)?;
-        Ok((user, merchant_status))
+        Ok((user, merchant))
     }
 
-    async fn merchant_status_for_user(&self, user: &UserRow) -> Result<Option<String>, ApiError> {
+    async fn merchant_identity_for_user(
+        &self,
+        user: &UserRow,
+    ) -> Result<Option<(String, String)>, ApiError> {
         let is_merchant_role = user.role.starts_with("MERCHANT_");
         if !is_merchant_role {
             return Ok(None);
@@ -1475,15 +1488,17 @@ impl AuthService {
             // A merchant-channel/role session must always name an active merchant envelope.
             return Err(api_error(AuthError::merchant_not_active("MISSING")));
         };
-        let status = pg_db::merchant_status(&self.pool, merchant_id)
+        let merchant = self
+            .merchant_identity(merchant_id)
             .await
             .map_err(db_error)?;
-        if status.as_deref() != Some("ACTIVE") {
+        let status = merchant.as_ref().map(|(status, _)| status.as_str());
+        if status != Some("ACTIVE") {
             return Err(api_error(AuthError::merchant_not_active(
-                status.as_deref().unwrap_or("MISSING"),
+                status.unwrap_or("MISSING"),
             )));
         }
-        Ok(status)
+        Ok(merchant)
     }
 
     /// `authenticate(request)`: choose the token family and resolve the principal.
@@ -1768,6 +1783,7 @@ impl AuthService {
             is_maker: context.is_maker,
             is_checker: context.is_checker,
             merchant_status: context.merchant_status.clone(),
+            merchant_trade_name: context.merchant_trade_name.clone(),
         };
         let user = sandbox_mirror::sync_authoritative(&self.pool, &mirror, now)
             .await
@@ -1894,6 +1910,7 @@ impl AuthService {
                 is_maker: context.is_maker,
                 is_checker: context.is_checker,
                 merchant_status: context.merchant_status.clone(),
+                merchant_trade_name: context.merchant_trade_name.clone(),
             };
             let user = sandbox_mirror::sync_authoritative(&self.pool, &mirror, now)
                 .await
@@ -1966,7 +1983,7 @@ impl AuthService {
                 )));
             }
         }
-        let _merchant_status = self.merchant_status_for_user(&user).await?;
+        let _merchant_status = self.merchant_identity_for_user(&user).await?;
         let issued_at = claims
             .issued_at_millis()
             .and_then(|millis| i64::try_from(millis).ok())
@@ -2064,7 +2081,7 @@ impl AuthService {
                 "The session has been revoked",
             )));
         }
-        let (user, merchant_status) = self.load_live_user(&verified, now).await?;
+        let (user, merchant) = self.load_live_user(&verified, now).await?;
         self.after_authenticated_async(user.id, now, false);
         let authorities = parse_authorities(&user.authorities_map);
         if authorities.is_empty() {
@@ -2072,7 +2089,7 @@ impl AuthService {
         }
         let claims = &verified.claims;
         let channel = verified.channel.or_else(|| claims.channel());
-        let context = self.context_snapshot(&user, merchant_status, now);
+        let context = self.context_snapshot(&user, merchant, now);
         let issued_at_ms = claims.issued_at_millis().unwrap_or(0);
         Ok(IntrospectionResponse {
             active: true,
@@ -3241,6 +3258,7 @@ mod tests {
             is_checker: false,
             sessions_invalid_before_ms: None,
             merchant_status: None,
+            merchant_trade_name: None,
             updated_at_ms: now.timestamp_millis(),
             last_activity_at_ms: None,
         };

@@ -119,6 +119,7 @@ pub(crate) struct AuthoritativeMirror {
     pub is_maker: bool,
     pub is_checker: bool,
     pub merchant_status: Option<String>,
+    pub merchant_trade_name: Option<String>,
 }
 
 /// Upsert the mirror row from authoritative Live state, preserving no stale local synthesis:
@@ -141,20 +142,31 @@ pub(crate) async fn sync_authoritative(
         // active and preserve an inactive status fail-closed otherwise.
         let status = if status == "ACTIVE" { "ACTIVE" } else { status };
         let short = &merchant_id.simple().to_string()[..8];
-        let name = format!("Sandbox Merchant {short}");
+        let fallback = format!("Sandbox Merchant {short}");
+        let name = mirror
+            .merchant_trade_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&fallback);
         sqlx::query(
             "INSERT INTO merchants (id, updated_at, legal_name, trade_name, onboarding_channel,
                                     country, status, kyb_status, contact_email)
              VALUES ($1, $2, $3, $3, 'SANDBOX', 'LY',
                      $4::\"MerchantStatus\", 'VERIFIED'::\"KybStatus\", $5)
              ON CONFLICT (id) DO UPDATE
-                SET status = EXCLUDED.status, updated_at = EXCLUDED.updated_at",
+                SET status = EXCLUDED.status, updated_at = EXCLUDED.updated_at,
+                    trade_name = CASE WHEN merchants.trade_name = $6 THEN EXCLUDED.trade_name
+                                      ELSE merchants.trade_name END,
+                    legal_name = CASE WHEN merchants.legal_name = $6 THEN EXCLUDED.legal_name
+                                      ELSE merchants.legal_name END",
         )
         .bind(merchant_id)
         .bind(now.naive_utc())
         .bind(name)
         .bind(status)
         .bind(format!("sandbox+{merchant_id}@sandbox.local"))
+        .bind(&fallback)
         .execute(&mut *tx)
         .await?;
     }
@@ -640,5 +652,53 @@ mod tests {
             .expect("merchant envelope");
         assert_eq!(status, "ACTIVE");
         cleanup(&pool, user, Some(merchant)).await;
+    }
+
+    #[tokio::test]
+    async fn sandbox_portfolio_mirrors_trade_name_and_repairs_only_placeholders() {
+        let Some(pool) = pool_or_skip().await else {
+            return;
+        };
+        let merchant = Uuid::new_v4();
+        let mirror = AuthoritativeMirror {
+            user_id: Uuid::new_v4(),
+            role: "MERCHANT_ADMIN".into(),
+            status: "ACTIVE".into(),
+            merchant_id: Some(merchant),
+            merchant_status: Some("ACTIVE".into()),
+            merchant_trade_name: Some("متجر الاختبار".into()),
+            authorities: vec!["merchant:read".into()],
+            app_scope_ids: vec![],
+            is_maker: true,
+            is_checker: false,
+            mfa_required: true,
+        };
+        let fallback = format!("Sandbox Merchant {}", &merchant.to_string()[..8]);
+        for (previous, expected) in [
+            (None, "متجر الاختبار"),
+            (Some(fallback.as_str()), "متجر الاختبار"),
+            (Some("Custom"), "Custom"),
+        ] {
+            if let Some(name) = previous {
+                sqlx::query("UPDATE merchants SET trade_name = $2, legal_name = $2 WHERE id = $1")
+                    .bind(merchant)
+                    .bind(name)
+                    .execute(&pool)
+                    .await
+                    .expect("set prior name");
+            }
+            sync_authoritative(&pool, &mirror, Utc::now())
+                .await
+                .expect("sync")
+                .expect("user");
+            let names: (String, String) =
+                sqlx::query_as("SELECT trade_name, legal_name FROM merchants WHERE id = $1")
+                    .bind(merchant)
+                    .fetch_one(&pool)
+                    .await
+                    .expect("shop");
+            assert_eq!(names, (expected.to_owned(), expected.to_owned()));
+        }
+        cleanup(&pool, mirror.user_id, Some(merchant)).await;
     }
 }

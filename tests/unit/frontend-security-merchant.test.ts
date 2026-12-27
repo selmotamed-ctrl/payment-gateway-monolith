@@ -10,7 +10,7 @@ import {
   isAllowedIdentityRedirect,
   parseIdentityHosts,
 } from "../../merchant-front/src/utils/security/identityRedirect";
-import { buildCheckoutUrl, resolveCheckoutBase } from "../../merchant-front/src/utils/security/checkoutUrl";
+import { resolveCheckoutBase } from "../../merchant-front/src/utils/security/checkoutUrl";
 import { createSseParser, openSseStream } from "../../merchant-front/src/utils/security/sseFetch";
 import { isSafeRedirectUrl, resolveCheckoutOrigin } from "../../fake-rails-front/src/utils/security";
 
@@ -129,9 +129,21 @@ describe("Google sign-in redirect handling", () => {
 
 describe("checkout link base URL", () => {
   test("uses the configured base, normalising trailing slashes", () => {
-    expect(buildCheckoutUrl("lnk_1", "https://pay.example.ly/", "https://merchant.example.ly")).toBe(
-      "https://pay.example.ly/pay/lnk_1",
+    expect(resolveCheckoutBase("https://pay.example.ly/", "https://merchant.example.ly")).toBe(
+      "https://pay.example.ly",
     );
+  });
+  test("prefers the deployed checkout base, including a custom port and path", () => {
+    const base = resolveCheckoutBase("https://pay.example.ly:8443/shop///", "http://localhost:8085", "http://localhost:5103");
+    expect(base).toBe("https://pay.example.ly:8443/shop");
+    expect(resolveCheckoutBase("javascript:bad", "http://localhost:8085", "https://pay.example.ly/")).toBe("https://pay.example.ly");
+  });
+  test.each([
+    ["http://localhost:8085", "http://localhost:8083"],
+    ["http://127.0.0.1:8082", "http://127.0.0.1:8083"],
+    ["http://[::1]:5102", "http://[::1]:5103"],
+  ])("handles a local portal without runtime configuration at %s", (merchant, checkout) => {
+    expect(resolveCheckoutBase(undefined, merchant)).toBe(checkout);
   });
   test("falls back to the current origin when unset or unsafe", () => {
     for (const v of [undefined, "", "javascript:alert(1)", "not a url", "https://u:p@pay.example.ly"])

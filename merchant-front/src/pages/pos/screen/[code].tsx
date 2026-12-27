@@ -242,7 +242,7 @@ const PosScreenPage = dc(() => {
     const qrUrl = computed(() => {
         const key = state.value?.linkKey;
         return key
-            ? buildCheckoutUrl(key, import.meta.env.VITE_CHECKOUT_BASE_URL, location.origin)
+            ? buildCheckoutUrl(key)
             : "";
     });
 

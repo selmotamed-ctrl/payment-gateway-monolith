@@ -116,6 +116,28 @@ describe("PgTable", () => {
         unmount();
     });
 
+    it("rebinds cells and actions when a row is replaced with the same ID", async () => {
+        const items = ref(payments.slice(0, 2));
+        const inspect = vi.fn();
+        const columns: TableHeader<Payment>[] = [
+            { key: "amount", label: "Amount", value: row => row.amount },
+            { key: "actions", label: "Actions", Value: ({ row }) => (
+                <button class="inspect" onClick={() => inspect(row.amount)}>{row.status}</button>
+            ) },
+        ];
+        const Root = dc(() => () => <PgTable headers={columns} items={items.value} />);
+        const { el, unmount } = mount(Root);
+        const unchanged = el.querySelectorAll("tbody tr")[1];
+        items.value = [{ ...payments[0]!, amount: "321", status: "UPDATED" }, items.value[1]!];
+        await wait(20);
+        expect(firstRowText(el)).toContain("321");
+        expect(firstRowText(el)).toContain("UPDATED");
+        (el.querySelector(".inspect") as HTMLButtonElement).click();
+        expect(inspect).toHaveBeenCalledWith("321");
+        expect(el.querySelectorAll("tbody tr")[1]).toBe(unchanged);
+        unmount();
+    });
+
     it("does not fire rowClick when the click starts inside a control", () => {
         const onRowClick = vi.fn();
         const headersWithButton: TableHeader<Payment>[] = [
@@ -400,7 +422,7 @@ describe("PgApiTable", () => {
         unmount();
     });
 
-    it("accepts a { data, meta: { total } } envelope and keeps rows during a background refetch", async () => {
+    it("keeps rows during a background refetch and updates matching IDs from a data/meta envelope", async () => {
         const { calls, fetcher } = deferredFetcher();
         const Root = dc(
             () => () => (
@@ -439,13 +461,14 @@ describe("PgApiTable", () => {
         expect(el.textContent).toContain("ONE-1");
 
         calls[1]!.resolve({
-            data: [{ id: "two", reference: "TWO-2", amount: "20", status: "SUCCEEDED" }],
+            data: [{ id: "one", reference: "TWO-2", amount: "20", status: "SUCCEEDED" }],
             meta: { total: 42 },
         });
         await wait(30);
 
         expect(el.querySelector(".pg-table-refetch")).toBeNull();
         expect(el.textContent).toContain("TWO-2");
+        expect(el.textContent).not.toContain("ONE-1");
         unmount();
     });
 

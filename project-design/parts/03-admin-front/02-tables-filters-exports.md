@@ -3,8 +3,8 @@ id: admin-ui.tables
 title: Tables Filters and Exports
 status: partial
 confidence: high
-last_verified: 2026-12-17
-verified_against: provider-identity-and-plane-policy-2026-12-17
+last_verified: 2026-12-27
+verified_against: shared-table-refresh-2026-12-27
 code:
   - packages/ui/src/data/table/**
   - packages/ui/src/data/PgSummaryExportCard.tsx
@@ -21,6 +21,8 @@ design_sources:
   - design/06-ui/portal_ui_implementation_plan.md
   - design/15-system-finalization/00_full_system_finalization_plan.md
 tests:
+  - packages/ui/test/table.test.tsx
+  - tests/e2e/admin/sandbox-merchants.spec.ts
   - packages/ui/test/governanceAudit.test.ts
   - packages/ui/test/table-page-swap.test.tsx
   - tests/e2e/admin/table-and-padding-geometry.spec.ts
@@ -135,6 +137,8 @@ Server-mode flow:
 5. Debounce fetches by 300 ms after search/filter/sort changes.
 
 `ApiTable` delegates paging to the parent's `onRefresh` and uses the parent's extractors; it may filter the fetched page locally unless `localSearch={false}`.
+
+When a refresh returns new row objects with the same IDs, `PgTable` rebinds the affected cells and row actions to the new objects. Stable IDs still identify rows for selection. Unchanged row objects and the table toolbar remain mounted. This applies to both `PgApiTable` fetch modes and to parent-supplied data. The Sandbox Merchants browser test exercises the table and page refresh controls with an active search and ID filter.
 
 ### 3.6 XLSX pipeline
 

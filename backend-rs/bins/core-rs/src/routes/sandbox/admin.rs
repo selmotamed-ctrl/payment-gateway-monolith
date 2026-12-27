@@ -352,9 +352,12 @@ pub fn merchants<'a>(
     })
 }
 
-async fn load_merchants(state: &AppState, request: &HttpRequest) -> Result<Value, ApiError> {
+fn merchant_list_query(
+    request: &HttpRequest,
+) -> Result<pg_db::list_query::BuiltListQuery, ApiError> {
     let spec = ListSpec::default()
-        .with_search(&["tradeName", "legalName", "displayName"])
+        .with_search(&["merchantId", "tradeName", "legalName", "displayName"])
+        .with_contains("merchantId", &["merchantId"])
         .with_in("status", "status")
         .with_date(DateFilter::new("createdAt", "createdAt"))
         .with_sortable("tradeName", "tradeName")
@@ -364,12 +367,30 @@ async fn load_merchants(state: &AppState, request: &HttpRequest) -> Result<Value
         .with_default_sort("createdAt", SortDirection::Desc);
     let columns = ColumnMap::new()
         .with("id", "m.id", ColumnKind::Uuid)
+        .with("merchantId", "m.id::text", ColumnKind::Text)
         .with("tradeName", "m.trade_name", ColumnKind::Text)
         .with("legalName", "m.legal_name", ColumnKind::Text)
         .with("displayName", "m.display_name", ColumnKind::Text)
         .with("status", "m.status::text", ColumnKind::Text)
         .with("createdAt", "m.created_at", ColumnKind::Timestamp);
-    let built = build_list(request, &spec, &columns)?;
+    build_list(request, &spec, &columns)
+}
+
+#[test]
+fn sandbox_portfolio_search_and_merchant_filter_are_bound_before_pagination() {
+    let request = ntex::web::test::TestRequest::default()
+        .uri("/internal/sandbox/admin/merchants?search=abc&merchantId=123&status=ACTIVE")
+        .to_http_request();
+    let query = merchant_list_query(&request).expect("merchant filters");
+    let sql = query.count_sql("merchants m");
+    assert!(sql.contains("m.id::text ILIKE $1::text OR m.trade_name ILIKE $1::text"));
+    assert!(sql.contains("m.id::text ILIKE $2::text"));
+    assert!(sql.contains("m.status::text"));
+    assert_eq!(query.binds.len(), 3);
+}
+
+async fn load_merchants(state: &AppState, request: &HttpRequest) -> Result<Value, ApiError> {
+    let built = merchant_list_query(request)?;
     let pool = &state.pools.main;
     let sql = built.select_sql(
         "merchants m",

@@ -168,7 +168,7 @@ export const V3_VERIFIER_SPECS: Record<string, VerifierSpec> = {
     params: ["merchantId"],
     requiredParams: [],
     expected: [
-      "Sandbox overview reports plane SANDBOX, reference.ready true and fakeRails.ok true; a Sandbox merchant overview reports at least 1 wallet, at least 1 LYD wallet, at least 1 application and at least 3 payment links. An optional merchantId checks that specific merchant; otherwise the verifier auto-resolves dev-merchant's Sandbox merchant (same merchant ID, usually named Sandbox Merchant <first 8 chars>) when present, else the lab merchant Sandbox Merchant 0192f6a0 (0192f6a0-1111-7111-8111-111111111111), and reports the verified merchant ID and name in its evidence.",
+      "Sandbox overview reports plane SANDBOX, reference.ready true and fakeRails.ok true; a Sandbox merchant overview reports at least 1 wallet, at least 1 LYD wallet, at least 1 application and at least 3 payment links. An optional merchantId checks that specific merchant; otherwise the verifier auto-resolves dev-merchant's Sandbox merchant (same merchant ID, copied Live trade name) when present, else the lab merchant Sandbox Merchant 0192f6a0 (0192f6a0-1111-7111-8111-111111111111), and reports the verified merchant ID and name in its evidence.",
     ],
     failedReason:
       "The Sandbox demo workspace is not seeded for the dev-merchant Sandbox merchant, the lab merchant, or the requested merchantId (missing wallet/application/links), or the Sandbox overview did not report plane SANDBOX with ready reference and Fake Rails health.",

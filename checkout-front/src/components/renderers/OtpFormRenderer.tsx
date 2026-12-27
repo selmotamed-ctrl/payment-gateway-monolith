@@ -123,6 +123,9 @@ export const OtpFormRenderer = dc(
                 >
                     <PgTextField
                         aria-label={t("One Time Password")}
+                        inputmode="numeric"
+                        autocomplete="one-time-code"
+                        dir="ltr"
                         modelValue={otp.value}
                         error={!!fieldError.value}
                         onUpdate:modelValue={(v: string) => {

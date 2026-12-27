@@ -1936,7 +1936,7 @@ The finalization run executed the full workspace suite against PostgreSQL 18 + R
 
 <a id="platformsandbox"></a>
 
-> **Part ID:** `platform.sandbox` · **Status:** `implemented` · **Last verified:** 2026-12-20 · **Verified against:** `testing-live-emulator-synthetic-seed-2026-12-20`
+> **Part ID:** `platform.sandbox` · **Status:** `implemented` · **Last verified:** 2026-12-27 · **Verified against:** `sandbox-merchant-search-and-name-2026-12-27`
 
 # Parallel Sandbox Execution Plane
 
@@ -2040,6 +2040,8 @@ The same check runs for configured read replicas. The old mTLS-only postures and
 On the Sandbox plane a Live-minted session is resolved authoritatively through Live mTLS introspection/shared Redis snapshots and mirrored/refreshed into the sandbox database on first use or change (`core-rs/src/auth/sandbox_mirror.rs`). It runs only on the Sandbox core after signature/audience/expiry/revocation checks and fails closed in production/staging without an authority:
 
 - **First use / refresh:** creates or updates the user row from authoritative Live context (`sandbox+<id>@sandbox.local`, `ACTIVE`, real role/authorities, maker/checker flags, MFA requirement, merchant envelope for merchant sessions) only from a token issued after the row's `updated_at`; only while `ACTIVE`; and only when fields differ. Inserts use `ON CONFLICT DO NOTHING`.
+- **Merchant name (2026-12-27)** Live introspection and shared auth snapshots include the merchant trade name with its status. Sandbox copies it when creating the merchant envelope. Existing generated names matching `Sandbox Merchant <first 8 UUID characters>` are repaired on the next authoritative merchant sync. Custom names are preserved. Older snapshots and claims-only development sessions can still use the generated fallback. User email stays synthetic.
+
 - **Revocation/status:** Live logout/revocation reaches Sandbox through the shared plane-neutral revocation store (fail-closed); Live suspension/closure/password reset invalidates sessions/families, and the mirror refresh copies the authoritative status.
 - **Never mirrored:** unknown roles, malformed ids or empty authorities.
 
@@ -2655,7 +2657,7 @@ Verified 2026-12-02: 653 routes, 59 migrations, 5,301 tests passed / 3 skipped /
 
 <a id="coreapi"></a>
 
-> **Part ID:** `core.api` · **Status:** `implemented` · **Last verified:** 2026-12-18 · **Verified against:** `fake-rails-sandbox-audit-closure-2026-12-17`
+> **Part ID:** `core.api` · **Status:** `implemented` · **Last verified:** 2026-12-27 · **Verified against:** `sandbox-merchant-search-and-name-2026-12-27`
 
 # Core API Surface
 
@@ -2848,6 +2850,10 @@ The Evolution Phase adds route families that are part of the surface, not side t
 - Sandbox mirror requests (`admin`/`merchant`) resolve through normal route tables/schemas/mappers/authorities and forward on the Sandbox plane; the reconciliation summary/export aliases map to the core routes. `GET /internal/sandbox/merchant/fake-rails/accounts/summary` is a server-side aggregate. Per-route `sandbox:*` authorities separate reads/writes/secrets/global reset; the Sandbox admin vault-maintenance/backup routes are refused (403) and Sandbox reset cleans its plane's storage.
 - Seed commands: `seed base` seeds reference data only (no blueprints/credential sets); `seed sandbox-providers` (alias `seed fake-rails`) runs only against a SANDBOX database and provisions all 20 emulator families with independent vault-sealed credentials. Route inventory is **672** (admin 456, merchant 126, sandbox 67, checkout 20, internal 3; 352 GET, 248 POST, 30 PATCH, 28 PUT, 14 DELETE).
 
+### Sandbox merchant portfolio
+
+`GET /internal/sandbox/admin/merchants` searches the UUID text alongside trade, legal and display names. The `merchantId` filter matches all or part of the UUID, case-insensitively. Search, ID, status and creation dates are combined before counting and paging.
+
 ## 4. Contracts and invariants
 
 1. **Internal routes require the channel certificate.** There is no bearer-only path from a non-edge caller.
@@ -2995,6 +3001,10 @@ Verified 2026-12-02: schema 48; 5,301 tests passed / 3 skipped / 0 failed. 2026-
 - 2026-12-10: Audited and exported the 10 `/internal/admin/roles/**` and `/internal/admin/authorities/:key/holders` routes (`routes-policy.json` 663 routes), added `roleId` list filtering on `GET /internal/admin/users`, added `hasAuthority` filtering and full archive/delete diff metadata on access roles, and added `ACCESS_ROLE` / RBAC user context to approvals.
 - 2026-12-17 (audit remediation): 672 routes (added `/internal/admin/provider-policy`, `/internal/auth/introspect` and per-plane/sandbox/provider-identity additions), schema 52, provider policy/gateway classification API validation and filters, inbound correlation/credential-binding validation, 20-family Sandbox seed, semantic sandbox sync, fail-closed session/API-token boundaries and Sandbox vault-maintenance 403.
 - 2026-12-23 (UAT redesign / R8): AML `ref_type::text` and case-ref search fix, checkout `?format=json` return and initial-OTP behaviour, WP-17 attempt projection/group-success/link filter, and `route_contract.rs` replacement for the removed migration-comparison route-inventory test.
+
+## 2026-12-27 Payment link options
+
+GET `/internal/merchant/options/link-rails` requires an in-scope applicationId and returns unblocked rail codes and bilingual names filtered by merchant, wallet currency and application whitelist. Link creation rejects codes outside an explicit application list. Omitting expiresAt leaves expiry null.
 
 ---
 
@@ -8110,6 +8120,10 @@ Key suites:
 - 2026-12-02: rewritten for `merchant-edge` (Rust/ntex): 125-route table, strict Rust schemas/contract, shared `pg-upstream` client, external v2 tokens, POS cancel/stream, webhook/report/Evolution/sandbox routes, real Rust tests and current gaps.
 - 2026-12-17 (audit remediation): plane-aware mirror handlers (Forward/TokenCreate/BulkUsers/AttachmentContent/PosStream/SignedDownload) routed through normal validation/limits to the Sandbox pool; native Sandbox Studio token/user writes reuse edge policy instead of raw proxying; HS256/EdDSA token-shape check via shared `pg-edge`; cookie/CSRF exact exemptions; session-bound CSRF tokens; shared Redis limiters with bounded local fallback.
 
+## 2026-12-27 Payment link options
+
+Merchant options accept `link-rails` with an `applicationId` query. The sandbox proxy forwards the same lookup to sandbox core.
+
 ---
 
 <a id="edgecheckout"></a>
@@ -8363,7 +8377,7 @@ The suites use a deterministic fake core and need no PostgreSQL/Redis; `scripts/
 
 <a id="admin-uisystem"></a>
 
-> **Part ID:** `admin-ui.system` · **Status:** `implemented` · **Last verified:** 2026-12-18 · **Verified against:** `fake-rails-sandbox-audit-closure-2026-12-17`
+> **Part ID:** `admin-ui.system` · **Status:** `implemented` · **Last verified:** 2026-12-27 · **Verified against:** `autocomplete-modal-validation-2026-12-27`
 
 # Admin UI System
 
@@ -8404,7 +8418,7 @@ It does not own page business logic, route authority decisions, table data contr
 | Layout and page | `PgProvider`, `PgApp`, `PgPage` (`ScreenContainer`), `PgSection`, `PgCard`, `PgPageHeader`, `PgRow`/`PgCol`, `PgStack`, utilities (`d-flex`, `ga-*`, `mt/mb/pa/px/py`, `text-caption`). |
 | Actions and status | `PgButton` (primary/danger filled; tonal/outlined quiet), `PgIcon`, `PgMenu`, `PgTooltip`, `PgStatusBadge`, `PgAlert`, `PgToast`/`showToast`, `PgEmptyState`, `PgStateView`, `PgSpinner`, `PgSegmentedTabs`, `PgThemeMenu`, `PgThemeLanguageControls`. |
 | Inputs | `PgTextField`, `PgTextarea`, `PgSearchInput`, `PgAutocomplete`, `PgApiAutocomplete`, `PgDateInput`, `PgDateRangeInput`, `PgCheckbox`, `PgChoice`, `PgSwitch`, `PgRadioGroup`, `PgFileUpload`, `PgOtpInput`, `PgCodeEditor`, `PgField`, `PgFieldsSection`. |
-| Overlays | `PgDialog` (strict header/body/footer, `bare` mode), `PgDrawer`, `PgFormModal`, `PgConfirmDialog`, `PgDetailsDialog`, `PgCommandPalette`. |
+| Overlays | Required `PgAutocomplete` fields in `PgFormModal` validate selected values independently of search text. `PgDialog` (strict header/body/footer, `bare` mode), `PgDrawer`, `PgFormModal`, `PgConfirmDialog`, `PgDetailsDialog`, `PgCommandPalette`. |
 | Data and display | `PgTable`, `PgApiTable`, `PgTableFilters`, `PgTableRowActions`, `PgTableHeader`, `PgTableFooter`, `PgMetricStrip`, `PgMoneyText`, `PgMonoRef`, `PgDescriptionList`, `PgFormChecklist`, `PgSummaryExportCard`, `PgExpansionPanel`, JSON diff/viewer set, `EChart`. |
 | Provider identity | `PgProviderBadge`, `PgProviderSummaryCard`, `PgExecutionPlaneBanner`, backed by `packages/ui/src/lib/providerIdentity.ts` (provider source/environment/plane normalisation, EN/AR glossary, `providerClassOptions`, tones, display names). Unknown/unclassified values render explicitly; nothing is inferred from names/URLs/legacy env. |
 
@@ -8589,11 +8603,21 @@ Package tests plus campaign frontend verification (2026-12-17): `ui:audit` 0 (46
 - 2026-11-09 — System/light/dark theme modes across the four portals.
 - 2026-12-17 (audit remediation) — Provider identity/policy wiring in admin (policy state, explicit immutable classification, plane-filtered legal classes, real credential verification, lossless wizard saves, filters/fixes), shared `@pg/ui` `TableFilters` option-title translation; EN/AR catalogues, provider identity and sandbox UI tests updated. Residuals: no live official-provider browser E2E; admin/merchant portal sessions remain browser-storage JWTs with opt-in cookie mode checking the static `x-pg-csrf: 1` marker; edge limiters remain per-process; Fake Rails portal session pruning/row-level merchant filtering remain open.
 
+## 2026-12-27 Payment link options
+
+PgTextField supports the native `type="datetime-local"` picker. For dependent PgApiAutocomplete fields, change `sourceKey` with the parent selection to cancel pending searches and clear cached options. Reset the bound selection in the parent.
+
+## 2026-12-27 Checkout locale preservation
+
+PgProvider supports preserveOnLocaleChange for consumers with reactive labels and stateful payment interactions. Admin and merchant retain the default remount. Checkout theme aliases are scoped under .pg-checkout.
+
+Checkout-only tokens include the branded summary gradient, text colors, soft canvas lighting, elevation and control radii. They are scoped under .pg-checkout so the admin and merchant themes remain unchanged.
+
 ---
 
 <a id="admin-uiroutes"></a>
 
-> **Part ID:** `admin-ui.routes` · **Status:** `implemented` · **Last verified:** 2026-12-17 · **Verified against:** `fake-rails-sandbox-audit-closure-2026-12-17`
+> **Part ID:** `admin-ui.routes` · **Status:** `implemented` · **Last verified:** 2026-12-27 · **Verified against:** `sandbox-merchant-search-and-name-2026-12-27`
 
 # Admin Route and Page Catalog
 
@@ -8688,6 +8712,8 @@ Authority strings use OR semantics. "none" means the router guard treats the rou
 ### 3.3 Sandbox routes (4 + 35 mirror aliases; provider-identity additions in 2026-12-17)
 
 The "Sandbox & Fake Rails" section has `/sandbox/overview`, `/sandbox/merchants`, `/sandbox/merchants/:id` and `/sandbox/fake-rails`, gated by the dedicated `sandbox.read`/`sandbox.write` projections (and `sandbox.secrets` for Fake Rails accounts/secrets); the backend enforces `sandbox:read`, `sandbox:write`, `sandbox:secrets` and `sandbox:global_reset` per route. They show plane/Fake Rails health, portfolio summaries, reset/seed and Fake Rails accounts, clearing, chaos and transactions.
+
+On `/sandbox/merchants`, the default search matches merchant names and full or partial merchant IDs. The **Merchant ID** text filter combines with search, status and creation dates. The merchant cell shows the full copyable ID.
 
 The "Sandbox Live Mirror" section maps the same Live components under `/sandbox/mirror/*` using normal route-table resolution on the edge: dashboard, merchants (+detail), wallets (+detail), applications, transactions, approvals, audit logs, operator cases (+detail), disputes, adjustments, cash-outs, reconciliation, pricing/profitability/liquidity, journal entries, invariant, credential sets, gateways (+detail/wizard), rails, routes, report catalog/studio/chrome/migration/merchant reports, platform settings, jobs/outbox and object storage; the 2026-12-17 menu/section additions include gateway detail/wizard mirror entries and report migration routes (the generated mirror route count is pinned by `tests/unit/sandbox-provider-ui.test.ts`; 34 previously listed aliases are expanded by the new detail entries). The API interceptor rewrites to `/api/v1/admin/sandbox/...`, the amber banner is always shown, and "Exit sandbox" returns to the Live page. Mirror page routes are reachable by signed-in staff because the sandbox data is isolated, while API calls reuse normal Live route guards, schemas and authority checks on the Sandbox core; the shared transactions page renders the provider badge on the Sandbox plane for mirror rows.
 
@@ -8807,7 +8833,7 @@ Playwright needs a running preview stack with mocked APIs; the unit checks are p
 
 <a id="admin-uitables"></a>
 
-> **Part ID:** `admin-ui.tables` · **Status:** `partial` · **Last verified:** 2026-12-17 · **Verified against:** `provider-identity-and-plane-policy-2026-12-17`
+> **Part ID:** `admin-ui.tables` · **Status:** `partial` · **Last verified:** 2026-12-27 · **Verified against:** `shared-table-refresh-2026-12-27`
 
 # Tables Filters and Exports
 
@@ -8908,6 +8934,8 @@ Server-mode flow:
 5. Debounce fetches by 300 ms after search/filter/sort changes.
 
 `ApiTable` delegates paging to the parent's `onRefresh` and uses the parent's extractors; it may filter the fetched page locally unless `localSearch={false}`.
+
+When a refresh returns new row objects with the same IDs, `PgTable` rebinds the affected cells and row actions to the new objects. Stable IDs still identify rows for selection. Unchanged row objects and the table toolbar remain mounted. This applies to both `PgApiTable` fetch modes and to parent-supplied data. The Sandbox Merchants browser test exercises the table and page refresh controls with an active search and ID filter.
 
 ### 3.6 XLSX pipeline
 
@@ -9776,7 +9804,7 @@ Actions: Catalog Refresh/Open Studio/Headers & Footers, row copy/download/open, 
 
 <a id="merchant-uiportal"></a>
 
-> **Part ID:** `merchant-ui.portal` · **Status:** `partial` · **Last verified:** 2026-12-17 · **Verified against:** `fake-rails-sandbox-audit-closure-2026-12-17`
+> **Part ID:** `merchant-ui.portal` · **Status:** `partial` · **Last verified:** 2026-12-27 · **Verified against:** `merchant-session-token-management-2026-12-27`
 
 # Merchant Portal
 
@@ -9834,6 +9862,7 @@ Rules:
 - Sections: Overview (dashboard, onboarding, both guides), Money (wallets, cash-outs, statements), Commerce (links, applications, POS, payments, disputes), Sandbox Studio, Sandbox Live Mirror and Developer (tokens, webhooks, events, reports/branding/migration/studio, credentials, team).
 - Active navigation uses `meta.parentName` or the longest matching path; guide search is `Ctrl+K`; `?` opens the merchant help drawer; skip link, route progress and operator card with maker/checker dots.
 - Auth pages use `layouts/auth.tsx` with the same theme menu. The POS screen is a focused full-height surface under the portal layout.
+- Live and Sandbox payment links and POS QR codes share a checkout base resolved once per page load. The resolver prefers `runtime-config.js` → `checkoutBaseUrl`, then `VITE_CHECKOUT_BASE_URL`. Bases must be HTTP(S) without embedded credentials. Unconfigured loopback portals on 8085/8082 use 8083 and Vite 5102 uses 5103. Other unconfigured hosts retain same-origin routing.
 - `merchant-front/index.html` loads `/runtime-config.js` before the bundle. `isSandboxEnabled()` (fail-closed) hides the Sandbox Studio/Live Mirror and refuses `/portal/sandbox/*` when the deployment has no Sandbox core; the deployed flag is `sandboxEnabled: true`. The router also validates the stored session once with an authenticated Live endpoint (`/v1/merchant/onboarding/join-request`) before a protected page mounts, so a token left over from a previous deployment redirects to Login once instead of producing a 401 storm. `api/sandbox.ts` carries the same defensive Sandbox guard.
 
 ### 3.4 Onboarding
@@ -9860,7 +9889,9 @@ On reload the page maps the server `merchantProfile` (masked payout identifiers)
 
 ### 3.7 Payment links
 
-`Links` (`/portal/links`) lists amount, currency, use count, expiry, state and attempts; creates a link with title, description, amount, currency, max uses, expiry, redirect URL and rail whitelist; shows a QR code; opens the attempts inspector; cancels through `POST v1/merchant/links/:id/cancel`. The amount is server-side; a single-use link can lock its slot while an attempt is in progress. A second payer on a reserved link gets the bilingual **Payment in progress** message (`PAYMENT_LINK_SLOT_UNAVAILABLE`).
+Live and sandbox create dialogs show the assigned wallet currency beside Amount. A blank local date and time leaves the link without time expiry. The API multi-select inherits the application’s allowed rails when empty and resets on application change. See `tests/e2e/merchant/create-link.spec.ts`.
+
+`Links` (`/portal/links`) lists amount, currency, use count, expiry, state and attempts; creates a link with title, description, amount, wallet currency, max uses, optional expiry and rail selection; shows a QR code; opens the attempts inspector; cancels through `POST v1/merchant/links/:id/cancel`. The amount is server-side; a single-use link can lock its slot while an attempt is in progress. A second payer on a reserved link gets the bilingual **Payment in progress** message (`PAYMENT_LINK_SLOT_UNAVAILABLE`).
 
 ### 3.8 POS terminals and screens
 
@@ -9879,6 +9910,12 @@ On reload the page maps the server `merchantProfile` (masked payout identifiers)
 `Cashouts` (`/portal/cashouts`) lists state, wallet, amount, currency and request time; requests a cash-out with wallet, amount, currency and bank details; validates the decimal amount (`^\d{1,14}(\.\d{1,4})?$`, greater than zero) and uses one idempotency key per intent plus a confirm dialog; shows processing states.
 
 ### 3.11 Developer tokens (v1 and v2)
+
+Token creation requires a trimmed name of 2–120 characters and at least one selected scope. Each token is bound to one application. If the application ID is omitted, core chooses the oldest application within the issuer’s scope (breaking ties by ID) and rejects issuance if none exists. Requests that require an application ID must use the bound application.
+
+Sandbox Overview displays a newly seeded test token once in a persistent, copyable dialog. Closing it clears the result. Repeat seeds with an active token explain why the secret is unavailable and link to `SandboxMirrorTokens` without rotating credentials.
+
+Core includes effective `token:manage` in the merchant session’s `userInfo.authoritiesMap` for token creation, IP changes and revocation. A `MERCHANT_ADMIN` inherits it from `merchant:write`. An operator with only `merchant:write` does not. Explicit grants remain effective.
 
 `DeveloperTokens` (`/portal/developers/tokens`) lists token name, status, version, prefix/public id, IP-whitelist state and revocation; creates a token with name, application, scopes, optional IP CIDRs and **token version**:
 
@@ -10295,7 +10332,7 @@ Partial: no scheduling/email delivery; migration prompts are merchant-host gener
 
 <a id="checkout-uiflow"></a>
 
-> **Part ID:** `checkout-ui.flow` · **Status:** `partial` · **Last verified:** 2026-12-17 · **Verified against:** `fake-rails-sandbox-audit-closure-2026-12-17`
+> **Part ID:** `checkout-ui.flow` · **Status:** `partial` · **Last verified:** 2026-12-27 · **Verified against:** `checkout-redesign-browser-2026-12-27`
 
 # Checkout Payer Flow
 
@@ -10314,7 +10351,7 @@ It does not own `checkout-edge`, the core attempt engine, gateway protocols or t
 ## 2. Design intent
 
 1. **The server owns the amount.** The SPA never sends `amount` or `currency` on initiate/confirm.
-2. **The payer sees one focused column.** Centered on desktop, top-aligned on small screens.
+2. **The payer sees one active task.** Summary and task sit side by side at 960px and above. Narrow screens stack them.
 3. **Rail selection is catalog-driven.** Visible rails, names, collection modes and fields come from the link summary.
 4. **The rail's client action determines the next screen.** OTP form, redirect, embedded widget, QR/code, or push/transfer.
 5. **The payer does not judge success.** Redirects and widget callbacks are hints; the authoritative status arrives through SSE and core verification.
@@ -10330,7 +10367,7 @@ It does not own `checkout-edge`, the core attempt engine, gateway protocols or t
 - `/pay/status` (`PayStatus`) is the hosted-return landing, declared **before** the dynamic segment. It reads `attempt_token`/`reference`, calls `GET v1/return/:token` (cooldown-guarded) and polls up to 15 times at 6 s until a settled status.
 - `/verify/certificate/:publicId` (`VerifyCertificate`) is public Academy certificate verification.
 - `/` (`Home`) redirects to `NotFound`; `/:pathMatch(.*)*` renders the token-styled 404 with **Go Back**.
-- `layouts/checkout.tsx` is a single `<main class="pg-checkout">`. The page adds a max-width 560 px column with merchant name, help button, theme menu (System/Light/Dark), language toggle, summary card, phase content and footer. Theme/locale are persisted and applied before mount; the payer surface follows the OS theme and tracks OS changes in System mode.
+- `layouts/checkout.tsx` provides the main landmark. The payer view spans up to 1040px desktop or 600px stacked. The header keeps help, theme, environment and language controls. Checkout opts into `PgProvider.preserveOnLocaleChange` so switching English and Arabic updates the document direction and keeps drafts and embedded controls mounted.
 
 ### 3.2 Phase machine
 
@@ -10351,11 +10388,13 @@ A load error shows "This Payment Link Is No Longer Available" and "Cannot proces
 
 `GET v1/pay/:linkKey` returns `PayLinkSummary`: link key, merchant trade name, optional logo/description, amount/currency, `feeBearerMode`, `baseAmount`, `feeAmount`, `totalAmount`, `merchantAmount`, optional `splitPercent`, `visibleRails`, optional `expiresAt`, `status`, `redirectUrl`, `allowlistedRedirectHosts` and optional `supportConfig`.
 
-The breakdown always shows base amount and amount charged, and inserts a service-fee row only when the fee bearer is not `MERCHANT_ABSORBS`; for `SPLIT` the row label includes the split percentage. `visibleRails` is computed by the backend (merchant status, application/rail whitelist, route health/limits, credentials, amount/currency); the SPA does not recompute it.
+Use the selected rail’s fee.totalCharged and fee.payerSurcharge. The summary default quotes only the first rail. If quotes vary, show the base amount until selection and print method prices in the list. Resumed logs supply the attempt amount and currency. Missing totals disable new payments. Merchant-absorbed fees need no duplicate breakdown.
 
 ### 3.4 Rail selection and fields
 
-`RailCards` shows each visible rail's localized name and collection-mode pill, selects the first rail after load, and resets form values/errors when the payer switches rails.
+The payer summary uses a branded blue and teal surface, theme-aware background and method icons. Before selection, PgSearchInput filters the visible list locally by English or Arabic name, code and localized collection mode. Matching ignores case, punctuation, Arabic marks and numeral variants. Escape clears the filter. Arrow navigation follows the filtered order. Choosing a method clears the query and shows the existing task.
+
+`RailCards` requires explicit selection. The list collapses to the active method with its form immediately below. Switching a populated draft requires confirmation. `RailFieldForm` maps descriptors to stable per-field components. `payerGuidance.ts` reveals the first field without opening a keyboard and focuses invalid controls or new task regions. Browser coverage includes caret, focus, selection, language changes and interrupted attempts.
 
 `RailFieldForm` renders every field from `rail.fields` using `PgAutocomplete` for selects and `PgTextField` otherwise; PAN-sensitive fields are password inputs; labels/placeholders fall back between Arabic and English; inputs use `autocomplete="off"`.
 
@@ -10376,7 +10415,7 @@ The page validates with `schema.safeParse(normalized)` and maps the first issue 
 
 On load, `resumeAttempt()` reads the saved attempt id, calls the logs endpoint, restores the action/reference/status and reopens the stream for a non-terminal attempt. Only a 404 clears the saved id; a network blip or 5xx keeps it and shows an error. A persisted redirect action is not re-executed on reload (`resumedAction`).
 
-`resetAttemptState()` clears the stream epoch, timers, countdown, action, attempt, reference, resend counters and errors, optionally cancels the active attempt, and returns to `FORM`; watch on the link key resets before loading a new link.
+`resetAttemptState()` clears local task state on link changes or safe retries. Switching methods is unavailable with an active attempt. A lost initiation response with a saved intent but no attempt ID blocks resubmission in that session and directs the customer to help. Cross-tab protection depends on core. A network failure during resume retains the ID and offers a status read.
 
 A client-supplied `amount` or `currency` is outside the contract and is rejected by the edge/core.
 
@@ -10400,7 +10439,7 @@ A client-supplied `amount` or `currency` is outside the contract and is rejected
 
 - `confirmOtp` posts `{ otp, idempotencyKey }` to `POST .../confirm`, applies the snapshot and moves to `CONFIRMING` for `VERIFYING`/`UNKNOWN`. It uses one confirm key per distinct OTP intent, reused on retry.
 - `resendOtp` posts to `POST .../resend`, applies the server's remaining attempts/cooldown and shows a notice; it does not reset the attempt.
-- `cancelAttempt` posts to `POST .../cancel`, closes the stream, clears the initiate key/attempt and moves to `ERROR`.
+- `cancelAttempt` posts to the existing cancel endpoint and applies the returned status. A concurrent success renders the receipt. An incomplete response triggers a status refresh.
 - `sendClientEvent` posts `{ event, payload }` to `POST .../client-event`. Events are canonicalized through an alias map (`ready`/`widget_ready` → `widgetEvent`, `closed` → `widgetEvent`, `complete` → `completeCallback`, `error`/`cancel` → `errorCallback`, `return` → `returnHint`, and the `fake-rails:cancel` aliases) and are hints only.
 
 ### 3.8 SSE status stream
@@ -10409,12 +10448,14 @@ The page consumes `/v1/pay/:linkKey/logs/:attemptId/status` with `EventSource`, 
 
 ### 3.9 Receipt and return
 
+The successful payer view offers a PDF download. Hosted return offers the same action when session storage still associates the returned attempt ID with a payment link. No new payment metadata is stored. The download rechecks the link-scoped logs for the same successful attempt and formats the charged amount and currency. Failure or refund prevents generation. The local PDF uses a high-resolution rendered page to preserve Arabic shaping. Its text is rasterized. Merchant, amount, public reference and receipt generation time appear on the document. Sandbox downloads include a test notice. No payment form fields or provider secrets are exported.
+
 On `SUCCEEDED` the phase becomes `RECEIPT`, the stream closes and the page shows "Payment Receipt", a success badge, the total amount and the reference. A "Return To Merchant" button appears only when `summary.redirectUrl` exists **and** `isAllowedRedirect(redirectUrl, allowlistedRedirectHosts)` passes; matching is exact host or subdomain and the allowlist must be non-empty. There is no automatic redirect; the payer may remain on the receipt.
 
 ### 3.10 Error and unavailable states
 
 - Load error: "This Payment Link Is No Longer Available" / "Cannot process this payment".
-- Terminal attempt status moves to `ERROR` with the badge and "Try Another Method" back to `FORM`.
+- Non-success terminal attempts move to `ERROR`. Only cancelled and failed attempts offer a new payment from that screen.
 - `UNKNOWN`/`VERIFYING`/`AUTHORIZING` moves to `CONFIRMING` with "do not pay again" guidance.
 - `PAYMENT_LINK_SLOT_UNAVAILABLE` maps to the bilingual **Payment in progress** message.
 - Raw server text is never shown; errors use the shared code → translated message map.
@@ -10477,6 +10518,8 @@ Implemented (2026-12-17 additions): explicit provider badge and server-gated umb
 Partial: `SUMMARY` is unused as a visible state; embedded providers not on the allow-list need server `allowed_origins` data; no payer receipt download/email; a late success after `ERROR` needs a reload; `/` is still a redirect to 404.
 
 ## 8. Verification and tests
+
+Set CHECKOUT_CAPTURES to a private local directory when running the checkout Playwright suite to capture the 32 synthetic review images in English and Arabic, at 360 and 1280px. These are review outputs, not approved visual baselines. Physical keyboards, assistive technologies and moderated usability remain manual verification items.
 
 - `tests/e2e/checkout/pay.spec.ts` renders the payer surface, checks no horizontal overflow and asserts `#app` has no transform; it also verifies Sandbox pay-summary provider badges/test-mode notice and the help drawer provider identity.
 - `tests/e2e/checkout/a11y.spec.ts` covers accessibility basics.
@@ -12472,7 +12515,7 @@ Covered: base ruleset on every host, SSH allowlist restriction and the empty-all
 
 <a id="deploypipeline"></a>
 
-> **Part ID:** `deploy.pipeline` · **Status:** `implemented` · **Last verified:** 2026-12-20 · **Verified against:** `testing-live-emulator-synthetic-seed-2026-12-20`
+> **Part ID:** `deploy.pipeline` · **Status:** `implemented` · **Last verified:** 2026-12-27 · **Verified against:** `merchant-checkout-runtime-2026-12-27`
 
 # Deployment Pipeline
 
@@ -12697,6 +12740,7 @@ whole release on a slow link, while every adopted file is still hash-verified.
 ### 3.3b UAT Studio deployment and shared checkout base URL
 
 - **UAT credentials and unit (`service_uat::deploy`).** `pg-uat-studio.service` runs as `pguat` with `WorkingDirectory=/opt/pg-uat/current/uat-studio`, `StateDirectory=pg-uat`, inline non-secret `Environment=` values (`UAT_HOST=127.0.0.1`, `PORT`/`UAT_PORT`, `UAT_DB_PATH=/var/lib/pg-uat/uat-studio.sqlite`, API/portal/Fake Rails URLs, `UAT_LAB_MERCHANT_ID`, `UAT_ALLOWED_HOSTS`, optional `UAT_PUBLIC_ORIGIN`, the four identity emails) and four `LoadCredential=` entries: `UAT_DATA_LAB_PASSWORD`, `UAT_OPERATOR_PASSWORD`, `UAT_VERIFIER_PASSWORD` and `UAT_CASE_B_OWNER_PASSWORD` from root-owned `0400` files `uat_data_lab_password`, `uat_operator_password`, `uat_verifier_password`, `uat_case_b_owner_password` in `/etc/pg/credentials/pg-uat-studio/`. There is no UAT `config.env` or `EnvironmentFile`. A non-empty `UAT_STUDIO_TRACKS`/`[uat_studio].tracks` is rejected by validation (`UAT_STUDIO_TRACKS is not supported by the UAT v2 server`); there are no `/api/runs` or track API calls. The four passwords resolve per key from an explicit `UAT_*_PASSWORD` reference, else `DEV_PASSWORD` in non-production; a present explicit reference missing from the store is an error naming only key/ref. Stage 13d runs `core-rs admin seed-uat` (own marker; passwords and any required attestation values only on stdin; no argv/disk secrets) on every deploy after Stage 13c and before Stage 13e packages/uploads UAT. WP-02 extends the UAT unit with runner `LoadCredential`s (`UAT_SANDBOX_DATABASE_URL`, `UAT_LIVE_READONLY_DATABASE_URL`, `UAT_LIVE_SHADOW_ADMIN_URL` uploaded `0400`; Sandbox core KMS/Fake Rails/attestation/object-storage credential paths), non-secret `UAT_RUNNER_*`/`UAT_CORE_BIN`/`UAT_PGCTL_BIN`/`UAT_LIVE_SHADOW_*` env, and root-owned lab roles (`pgw_uat_lab`, `pgw_uat_live_ro`, `pgw_uat_shadow`) provisioned over the local PostgreSQL socket with `INHERIT FALSE, SET FALSE` owner membership for the sync revision and role-admin options for scratch migrations. `package_bundle` now includes read-only golden/transcript/companion/`tools/live` assets and optional release `core-rs`, `pgctl`, `pg-bench` binaries; the memory cap is 1024M. `admin_bootstrap.dev_merchant_unscoped` (`DEV_MERCHANT_UNSCOPED`) is passed to non-production `admin dev-users`.
+- The release renderer and portal packaging both populate the merchant runtime field `checkoutBaseUrl` from the same plan and resolver used by the Checkout edge. It contains the public frontend URL, including any configured port and path prefix.
 - **Shared checkout front base URL.** `CHECKOUT_PUBLIC_BASE_URL` is an optional override mapped to `services.edges.checkout.public_base_url`. `service_env::checkout_front_base_url(config, plan)` (shared with `commands_local`) derives `CHECKOUT_FRONT_BASE_URL` in this order: explicit override (trimmed, trailing `/` stripped) → `checkout.public_host` when `checkout.ssl=true` or environment is staging/production (standard port omitted, non-standard appended) → planned checkout edge listener with its public port. Local development (`deploy/deploy.local.env`: `DEPLOY_ENV=development`, `CHECKOUT_DOMAIN=checkout.pg.lan`, `CHECKOUT_SSL=false`, `CHECKOUT_HTTP_PORT=8083`) therefore renders `http://127.0.0.1:8083` (never `checkout.pg.lan` or `:5103`). The checkout edge's built-in fallback when unset is `http://localhost:5103`.
 - **Fake Rails `/ready` proxy.** The generated Fake Rails Nginx vhost proxies `location = /ready` to `http://pg_fake_rails_backend/ready` (alongside `/health`) so the public readiness URL returns the Fake Rails JSON (`status`, `ready`, `storeMode`, `schemaVersion`, `latestSchemaVersion`) rather than the tester SPA HTML (`pg-deploy-plan::nginx.rs`, unit test `fake_rails_vhost_proxies_ready_and_health`).
 
@@ -15830,7 +15874,7 @@ The harness is verified by `pgctl` unit tests with a scripted transport. These c
 
 <a id="testinguat-studio"></a>
 
-> **Part ID:** `testing.uat-studio` · **Status:** `implemented` · **Last verified:** 2026-12-27 · **Verified against:** `uat-studio-v3-2-manual-progress`
+> **Part ID:** `testing.uat-studio` · **Status:** `implemented` · **Last verified:** 2026-12-27 · **Verified against:** `sandbox-merchant-search-and-name-2026-12-27`
 
 # Standalone Part Wall UAT Studio
 
@@ -15841,6 +15885,12 @@ The harness is verified by `pgctl` unit tests with a scripted transport. These c
 It is a non-production walkthrough and evidence tool. It is not a payment service, replaces no automated suite, and performs no behaviour under test: every check outside the three Data Lab actions is read-only, the four verifiers/data-lab identities never write payment state, and the tutorial body stays unchanged English while the application chrome switches between English and Arabic with right-to-left layout.
 
 The former 18-act story, run/track management, migration-parity comparison, pasted-log/pasted-token surfaces and old UAT views were deleted in the 2026-12-23 redesign (R8 boundary). No parity UI, parity docs, parity runner or old run/verdict tables remain.
+
+## Sandbox merchant identification (2026-12-27)
+
+In `act03-s01`, the practice shop uses the Live trade name **Development Test Merchant** after authoritative registration. Admin search accepts its name or merchant ID. The fixed Data Lab shop remains separate. This supersedes earlier instructions to look for a generated name.
+
+In `act07-s02`, verify that Copy checkout URL already uses the configured Checkout origin before opening the payer tab. Report origin mismatches instead of editing the URL.
 
 ## 2. Architecture
 
@@ -16823,6 +16873,7 @@ The historical backlog identified schema counts, attempt lifecycle, engine phase
 | D-27 | Per-plane object-vault KEK/prefix and backup/reset policy isolation | `partial` | `pg-objstore::plane` resolves LIVE/SANDBOX roots `<root>/live|sandbox` and `/v1/planes/{PLANE}` API; `pgos2` plane-bound AAD + per-plane HKDF KEKs with distinct `OBJECT_STORAGE_LIVE_KEK_KEYRING`/`OBJECT_STORAGE_SANDBOX_KEK_KEYRING` (production fails closed without explicit per-plane keyring); deploy issues distinct `object-storage-live-client`/`object-storage-sandbox-client` leaves mapped one-to-one and delivers only matching plane credentials to each core (operator/backup `object-storage-client` remains cross-plane privileged material); daemon multi-plane client ACL, plane-scoped trash/list/purge/fsck with GC claim recovery; migration 81 (schema 52; migration 82 = schema 53 tolerance) adds `execution_plane` columns/immutable fence triggers with fail-safe populated access-log backfill; core/workers/routes/GC filtered per plane; Sandbox admin vault-maintenance/backup 403 and post-commit cleanup on Sandbox reset; per-plane backup blobs/prefixes/v2 manifests/escrow separate keyrings/`restore-objects` CLI/per-plane drills; `pg-objstore` 35+1, daemon 18, backup manifest/drill tests pass | Pre-schema-52 on-disk vault layout requires documented manual rebuild/copy; live two-host vault/backup drill not recorded; `pgos1` old-layout backup repositories require previous release |
 | D-28 | Guide/Academy/Companion/UAT and merchant-guide provider content | `implemented` | Guide 15 books/148 articles (148 Arabic overlays)/173 terms/33 screens including `b06-18`, Academy 12 modules/58 lessons/116 checks/242 questions/18 labs/104 tasks/8 exams/13 drills/7 pages, Companion bundle 72 tests, merchant guide/developer API and UAT Studio were updated and regenerated (2026-12-23: The Part Wall L5 — 42 routes, 18 wall actions, 18 areas, 3 Data Lab actions, 40 read-only verifiers, 76 tests / 6 files; the old 18-act/parity UAT was removed in the R8 cleanup); checkout/help drawer provider/test-mode copy covered by Playwright; provider docs include Arabic overview/getting-started/authentication/errors for all 20 with Arabic portal chrome/glossary/learning content; clarity/content gates pass | None; future content changes follow the Guide/Academy workflow |
 | D-29 | Deploy and local-launcher Sandbox provider seeding | `partial` | `core-rs seed base` seeds reference data without blueprints; `seed sandbox-providers` seeds all 20 Sandbox families with independent plane-bound control-API/Vault credentials; Stage 13a runs it after Nginx on Sandbox; Stage 13b runs `seed testing-live-providers` on Live only with explicit `SEED_TESTING_LIVE_EMULATORS=true`/`--with-testing-live-emulator` on an attested non-production testing server; Stage 13c runs `seed synthetic` after provider bootstrap; `pgctl up` and both launchers create/migrate the dedicated Fake Rails PostgreSQL store, configure KMS/attestation/provider creds and persistent 0600 webhook RSA key; force-fresh dumps/drops the dedicated Fake Rails PostgreSQL database plus Live/Sandbox/audit/log and vault; strict verify checks `/ready`/control auth/DB flags/seed presence (20 Live emulated gateways/routes/LIVE credentials when enabled, zero otherwise)/per-plane credential material; semantic `sandbox sync` excludes immutable gateways; deploy renders Sandbox Live introspection and fail-closed per-plane KEK/cert credentials; deploy crates (123/289/7/553) and targeted tests pass; wiring pinned by `sandbox-provider-seed-wiring`/`ci-content-playwright-gates` tests | External PostgreSQL policy convergence runs `core-rs migrate plane-policy` through the owner connection (fail-closed without it); edge Redis shared limiters and cookie CSRF are implemented. Multi-host fresh/update deploy of the full stage and live official-sandbox external certification are `BLOCKED_EXTERNAL`/unrecorded; launchers' seed wiring tests are string/command assertions rather than full stack boots. |
+| D-30 | Public checkout redesign | `partial` | [Live and sandbox plan](../../../design/06-ui/public_checkout_redesign_plan.md) implemented in the payer surface. Physical device evaluation, field interviews, full provider verification and performance targets remain open. |
 
 ## 4. Detail on the material gaps
 
@@ -16869,6 +16920,7 @@ Truthful residuals: external official-provider sandbox and attested testing-serv
 | D-16/D-17/D-19 | `backend-rs/crates/**/tests`, `tests/**`, edge suites |
 | D-21 | `packages/ui/src`, `admin-front`, `merchant-front`, `checkout-front`, `fake-rails-front` |
 | D-22 | `backend-rs/crates/pg-deploy-config/src/**`, `backend-rs/bins/pgctl/src/**`, `deploy/deploy.env.example`, `.github/workflows/fresh.yml` |
+| D-30 | `checkout-front/src/**`, `packages/ui/src/**`, `tests/e2e/checkout/**` |
 
 ## 6. Operational usage
 
@@ -16896,7 +16948,7 @@ D-02, D-04, D-05, D-06, D-08, D-13, D-14, D-20, D-22.
 
 ### Partial / implemented-unverified
 
-D-07, D-11, D-12, D-15, D-18, D-19, D-23, D-24, D-25, D-27, D-28, D-29.
+D-07, D-11, D-12, D-15, D-18, D-19, D-23, D-24, D-25, D-27, D-28, D-29, D-30.
 
 ### Blocked external
 

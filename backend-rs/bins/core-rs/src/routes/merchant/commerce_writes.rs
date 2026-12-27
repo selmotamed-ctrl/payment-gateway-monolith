@@ -2534,6 +2534,10 @@ async fn insert_link(
             .with_details(json!({ "allowedHosts": allowed_hosts })));
         }
     }
+    validate_link_rails(
+        context.rail_whitelist.as_ref(),
+        body.allowed_rails.as_deref(),
+    )?;
     let key = new_link_key(plane);
     let infinite_use = body.infinite_use.unwrap_or(false);
     let use_count = if infinite_use {
@@ -2621,6 +2625,26 @@ async fn insert_link(
     )
     .await?;
     Ok((link, visible))
+}
+
+fn validate_link_rails(
+    application: Option<&Value>,
+    selected: Option<&[String]>,
+) -> Result<(), ApiError> {
+    if let (Some(allowed), Some(codes)) = (application.and_then(Value::as_array), selected) {
+        if codes.iter().any(|code| {
+            !allowed
+                .iter()
+                .any(|entry| entry.as_str() == Some(code.as_str()))
+        }) {
+            return Err(ApiError::new(
+                400,
+                "INVALID_BODY",
+                "Allowed rails must be a subset of the application rail whitelist",
+            ));
+        }
+    }
+    Ok(())
 }
 
 async fn load_link_context(
@@ -5153,6 +5177,17 @@ mod tests {
     }
 
     #[test]
+    fn link_rails_can_only_narrow_application_permissions() {
+        let allowed = json!(["A", "B"]);
+        let selected = vec!["B".to_owned()];
+        assert!(validate_link_rails(Some(&allowed), None).is_ok());
+        assert!(validate_link_rails(None, Some(&selected)).is_ok());
+        assert!(validate_link_rails(Some(&allowed), Some(&selected)).is_ok());
+        assert!(validate_link_rails(Some(&json!([])), Some(&selected)).is_err());
+        assert!(validate_link_rails(Some(&allowed), Some(&["A".into(), "C".into()])).is_err());
+    }
+
+    #[test]
     fn link_body_validates_the_strict_schema() {
         let valid = json!({
             "title": "Invoice 42",
@@ -5164,6 +5199,7 @@ mod tests {
             "maxUses": 3
         });
         let body = parse_link_body(&valid).expect("valid link");
+        assert!(body.expires_at.is_none());
         assert_eq!(body.amount, dec("25"));
         assert_eq!(body.fee_bearer.as_deref(), Some("PAYER"));
         assert_eq!(body.max_uses, Some(3));

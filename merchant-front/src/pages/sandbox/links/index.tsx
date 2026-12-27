@@ -1,8 +1,9 @@
+import { useLinkOptions, type LinkApplication } from "@/features/links/useLinkOptions";
 import { dc } from "@/utils/dc";
 import { computed, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useRoute, useRouter } from "vue-router";
-import {PgAlert, PgButton, PgAutocomplete, PgCheckbox, PgTextField, PgTextarea} from "@pg/ui";
+import {PgAlert, PgButton, PgApiAutocomplete, PgAutocomplete, PgCheckbox, PgTextField, PgTextarea} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {SummaryExportCard} from "@pg/ui";
@@ -31,7 +32,7 @@ const SandboxLinksPage = dc(() => {
     const route = useRoute();
     const router = useRouter();
     const summary = ref<Record<string, unknown> | null>(null);
-    const applications = ref<Array<{ id: string; name: string; assignedWalletId: string }>>([]);
+    const applications = ref<LinkApplication[]>([]);
     const refresh = ref<(() => void) | null>(null);
     const loading = ref(true);
     const error = ref<string | null>(null);
@@ -39,7 +40,8 @@ const SandboxLinksPage = dc(() => {
     const creating = ref(false);
     const formError = ref("");
     const exportLoading = ref(false);
-    const form = ref({ applicationId: String(route.query.applicationId ?? ""), title: "Sandbox test link", description: "Created from Sandbox Studio", amount: "125.0000", currency: "LYD", feeBearer: "MERCHANT_ABSORBS", maxUses: "1", infiniteUse: false, expiresAt: "", redirectUrl: "", allowedRails: "" });
+    const form = ref({ applicationId: String(route.query.applicationId ?? ""), title: "Sandbox test link", description: "Created from Sandbox Studio", amount: "125.0000", feeBearer: "MERCHANT_ABSORBS", maxUses: "1", infiniteUse: false, expiresAt: "", redirectUrl: "", allowedRails: [] as string[] });
+    const { currency, fetchRails, linkOptions } = useLinkOptions(form, applications, true);
 
     const loadSummary = async () => {
         loading.value = true;
@@ -47,7 +49,7 @@ const SandboxLinksPage = dc(() => {
         try {
             const [data, apps] = await Promise.all([
                 sandboxGet<SandboxSummaryResponse>("/studio/links/summary"),
-                sandboxGet<{ applications: Array<{ id: string; name: string; assignedWalletId: string }> }>("/studio/applications", { page: 1, pageSize: 200 }),
+                sandboxGet<{ applications: LinkApplication[] }>("/studio/applications", { page: 1, pageSize: 200 }),
             ]);
             summary.value = data.summary;
             applications.value = apps.applications ?? [];
@@ -74,8 +76,6 @@ const SandboxLinksPage = dc(() => {
         ];
     });
 
-    const checkoutUrl = (key: string) => buildCheckoutUrl(key, import.meta.env.VITE_CHECKOUT_BASE_URL, location.origin);
-
     const create = async () => {
         if (!form.value.applicationId || !form.value.title.trim() || !form.value.amount.trim()) {
             formError.value = t("Application, title and amount are required");
@@ -85,16 +85,13 @@ const SandboxLinksPage = dc(() => {
         formError.value = "";
         try {
             await sandboxPost("/links", {
-                applicationId: form.value.applicationId,
+                ...linkOptions(),
                 title: form.value.title.trim(),
                 description: form.value.description || undefined,
                 amount: form.value.amount,
-                currency: form.value.currency.toUpperCase(),
                 feeBearer: form.value.feeBearer,
                 ...(form.value.infiniteUse ? { infiniteUse: true } : { maxUses: Number(form.value.maxUses) || 1 }),
-                ...(form.value.expiresAt ? { expiresAt: (() => { const date = new Date(form.value.expiresAt); return Number.isNaN(date.getTime()) ? form.value.expiresAt : date.toISOString(); })() } : {}),
                 ...(form.value.redirectUrl.trim() ? { redirectUrl: form.value.redirectUrl.trim() } : {}),
-                ...(form.value.allowedRails.trim() ? { allowedRails: form.value.allowedRails.split(",").map((entry) => entry.trim()).filter(Boolean) } : {}),
             });
             createOpen.value = false;
             showSnackBar({ type: "success", message: t("Payment link created") });
@@ -133,10 +130,10 @@ const SandboxLinksPage = dc(() => {
             label: "Actions",
             Value: ({ row }) => (
                 <TableRowActions
-                    primaryAction={{ label: t("Open checkout"), icon: "mdi-open-in-new", onClick: () => { window.open(checkoutUrl(row.key), "_blank", "noopener"); } }}
+                    primaryAction={{ label: t("Open checkout"), icon: "mdi-open-in-new", onClick: () => { window.open(buildCheckoutUrl(row.key), "_blank", "noopener"); } }}
                     items={[
                         { key: "detail", label: t("Inspect link"), icon: "mdi-text-search", onClick: () => void router.push(`/portal/sandbox/links/${row.id}`) },
-                        { key: "copy", label: t("Copy checkout URL"), icon: "mdi-content-copy", onClick: () => { copyToClipboard(checkoutUrl(row.key)); showSnackBar({ type: "success", message: t("Copied") }); } },
+                        { key: "copy", label: t("Copy checkout URL"), icon: "mdi-content-copy", onClick: () => { copyToClipboard(buildCheckoutUrl(row.key)); showSnackBar({ type: "success", message: t("Copied") }); } },
                         { key: "cancel", label: t("Cancel link"), icon: "mdi-close-circle-outline", danger: true, hidden: row.state === "COMPLETED" || row.state === "CANCELLED", onClick: () => void cancel(row) },
                     ]}
                 />
@@ -160,7 +157,7 @@ const SandboxLinksPage = dc(() => {
 
     return () => (
         <ScreenContainer>
-            <PageHeader title={t("Sandbox Checkout Links")} subtitle={t("sbx_ links open the Sandbox checkout with the test assistant.")} badge="SANDBOX" badgeTone="warning"><div class="d-flex flex-wrap ga-2"><PgButton variant="tonal" prependIcon="mdi-refresh" onClick={() => { refresh.value?.(); void loadSummary(); }}>{t("Refresh")}</PgButton><PgButton variant="tonal" prependIcon="mdi-download" loading={exportLoading.value} onClick={() => void exportSummary()}>{t("Export summary")}</PgButton><PgButton color="primary" prependIcon="mdi-plus" onClick={() => { formError.value = ""; createOpen.value = true; }}>{t("Create link")}</PgButton></div></PageHeader>
+            <PageHeader title={t("Sandbox Checkout Links")} subtitle={t("sbx_ links open the Sandbox checkout with the test assistant.")} badge="SANDBOX" badgeTone="warning"><div class="d-flex flex-wrap ga-2"><PgButton variant="tonal" prependIcon="mdi-refresh" onClick={() => { refresh.value?.(); void loadSummary(); }}>{t("Refresh")}</PgButton><PgButton variant="tonal" prependIcon="mdi-download" loading={exportLoading.value} onClick={() => void exportSummary()}>{t("Export summary")}</PgButton><PgButton color="primary" prependIcon="mdi-plus" onClick={() => { formError.value = ""; form.value.expiresAt = ""; form.value.allowedRails = []; createOpen.value = true; }}>{t("Create link")}</PgButton></div></PageHeader>
             <SandboxBanner />
             {error.value ? <PgAlert tone="danger" class="mb-4">{error.value}</PgAlert> : null}
             <StateView loading={loading.value && !summary.value} minHeight="180px">
@@ -171,20 +168,25 @@ const SandboxLinksPage = dc(() => {
             </StateView>
             <FormModal modelValue={createOpen.value} onUpdate:modelValue={(v: any) => (createOpen.value = v)} title={t("Create sandbox payment link")} size="md" loading={creating.value} errorMessage={formError.value} submitLabel={t("Create")} onSubmit={() => void create()}>
                 <SectionFields title={t("Link details")}>
-                    <div style={{ gridColumn: "1 / -1", display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-                        <span class="text-caption text-medium-emphasis">{t("Allowed rails narrow the provider routes shown at checkout.")}</span>
-                    </div>
                     <FormField label={t("Application")} required><PgAutocomplete items={applications.value.map((app) => ({ title: app.name, value: app.id }))} modelValue={form.value.applicationId} onUpdate:modelValue={(v: string) => (form.value.applicationId = v)} hideDetails /></FormField>
                     <FormField label={t("Title")} required><PgTextField modelValue={form.value.title} onUpdate:modelValue={(v: string) => (form.value.title = v)} hideDetails /></FormField>
                     <FormField label={t("Description")}><PgTextarea modelValue={form.value.description} onUpdate:modelValue={(v: string) => (form.value.description = v)} rows={2} hideDetails /></FormField>
-                    <FormField label={t("Amount")} required><PgTextField type="number" modelValue={form.value.amount} onUpdate:modelValue={(v: string) => (form.value.amount = v)} hideDetails /></FormField>
-                    <FormField label={t("Currency")} required><PgTextField modelValue={form.value.currency} onUpdate:modelValue={(v: string) => (form.value.currency = v.toUpperCase())} hideDetails /></FormField>
+                    <FormField label={t("Amount")} required><PgTextField suffix={currency.value} inputmode="decimal" modelValue={form.value.amount} onUpdate:modelValue={(v: string) => (form.value.amount = v)} hideDetails /></FormField>
                     <FormField label={t("Fee bearer")}><PgAutocomplete items={["MERCHANT_ABSORBS", "PAYER_SURCHARGE", "SPLIT"].map((value) => ({ title: value.replaceAll("_", " "), value }))} modelValue={form.value.feeBearer} onUpdate:modelValue={(v: string) => (form.value.feeBearer = v)} hideDetails /></FormField>
                     <FormField label={t("Max uses")}><PgTextField type="number" modelValue={form.value.maxUses} onUpdate:modelValue={(v: string) => (form.value.maxUses = v)} disabled={form.value.infiniteUse} hideDetails /></FormField>
                     <FormField label={t("Infinite use")}><PgCheckbox modelValue={form.value.infiniteUse} onUpdate:modelValue={(value: boolean) => (form.value.infiniteUse = value)} hideDetails /></FormField>
-                    <FormField label={t("Expires at")}><PgTextField type="datetime-local" modelValue={form.value.expiresAt} onUpdate:modelValue={(v: string) => (form.value.expiresAt = v)} hideDetails /></FormField>
+                    <FormField label={t("Expires at (optional)")} hint={t("Use local time. Leave blank for no expiration.")}>
+                        <PgTextField type="datetime-local" clearable hideDetails
+                            modelValue={form.value.expiresAt}
+                            onUpdate:modelValue={(v: string) => (form.value.expiresAt = v)} />
+                    </FormField>
                     <FormField label={t("Redirect URL (optional)")}><PgTextField modelValue={form.value.redirectUrl} onUpdate:modelValue={(v: string) => (form.value.redirectUrl = v)} hideDetails /></FormField>
-                    <FormField label={t("Allowed rails")}><PgTextField modelValue={form.value.allowedRails} onUpdate:modelValue={(v: string) => (form.value.allowedRails = v)} placeholder={t("Comma separated, empty means all rails.")} hideDetails /></FormField>
+                    <FormField label={t("Allowed Rails")} hint={t("Leave blank to use all rails allowed by the application.")}>
+                        <PgApiAutocomplete multiple clearable hideDetails itemTitle="title" itemValue="value"
+                            sourceKey={form.value.applicationId} disabled={!form.value.applicationId}
+                            fetcher={fetchRails} modelValue={form.value.allowedRails}
+                            onUpdate:modelValue={(v: string[]) => (form.value.allowedRails = v ?? [])} />
+                    </FormField>
                 </SectionFields>
             </FormModal>
         </ScreenContainer>

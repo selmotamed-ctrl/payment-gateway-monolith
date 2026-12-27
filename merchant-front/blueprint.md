@@ -6,7 +6,7 @@ Generated from: `merchant-ui.portal`, `merchant-ui.guide`.
 
 ## Merchant Portal
 
-> Status: `partial` · Last verified: 2026-12-17
+> Status: `partial` · Last verified: 2026-12-27
 
 ## 1. Purpose and scope
 
@@ -62,6 +62,7 @@ Rules:
 - Sections: Overview (dashboard, onboarding, both guides), Money (wallets, cash-outs, statements), Commerce (links, applications, POS, payments, disputes), Sandbox Studio, Sandbox Live Mirror and Developer (tokens, webhooks, events, reports/branding/migration/studio, credentials, team).
 - Active navigation uses `meta.parentName` or the longest matching path; guide search is `Ctrl+K`; `?` opens the merchant help drawer; skip link, route progress and operator card with maker/checker dots.
 - Auth pages use `layouts/auth.tsx` with the same theme menu. The POS screen is a focused full-height surface under the portal layout.
+- Live and Sandbox payment links and POS QR codes share a checkout base resolved once per page load. The resolver prefers `runtime-config.js` → `checkoutBaseUrl`, then `VITE_CHECKOUT_BASE_URL`. Bases must be HTTP(S) without embedded credentials. Unconfigured loopback portals on 8085/8082 use 8083 and Vite 5102 uses 5103. Other unconfigured hosts retain same-origin routing.
 - `merchant-front/index.html` loads `/runtime-config.js` before the bundle. `isSandboxEnabled()` (fail-closed) hides the Sandbox Studio/Live Mirror and refuses `/portal/sandbox/*` when the deployment has no Sandbox core; the deployed flag is `sandboxEnabled: true`. The router also validates the stored session once with an authenticated Live endpoint (`/v1/merchant/onboarding/join-request`) before a protected page mounts, so a token left over from a previous deployment redirects to Login once instead of producing a 401 storm. `api/sandbox.ts` carries the same defensive Sandbox guard.
 
 ### 3.4 Onboarding
@@ -88,7 +89,9 @@ On reload the page maps the server `merchantProfile` (masked payout identifiers)
 
 ### 3.7 Payment links
 
-`Links` (`/portal/links`) lists amount, currency, use count, expiry, state and attempts; creates a link with title, description, amount, currency, max uses, expiry, redirect URL and rail whitelist; shows a QR code; opens the attempts inspector; cancels through `POST v1/merchant/links/:id/cancel`. The amount is server-side; a single-use link can lock its slot while an attempt is in progress. A second payer on a reserved link gets the bilingual **Payment in progress** message (`PAYMENT_LINK_SLOT_UNAVAILABLE`).
+Live and sandbox create dialogs show the assigned wallet currency beside Amount. A blank local date and time leaves the link without time expiry. The API multi-select inherits the application’s allowed rails when empty and resets on application change. See `tests/e2e/merchant/create-link.spec.ts`.
+
+`Links` (`/portal/links`) lists amount, currency, use count, expiry, state and attempts; creates a link with title, description, amount, wallet currency, max uses, optional expiry and rail selection; shows a QR code; opens the attempts inspector; cancels through `POST v1/merchant/links/:id/cancel`. The amount is server-side; a single-use link can lock its slot while an attempt is in progress. A second payer on a reserved link gets the bilingual **Payment in progress** message (`PAYMENT_LINK_SLOT_UNAVAILABLE`).
 
 ### 3.8 POS terminals and screens
 
@@ -107,6 +110,12 @@ On reload the page maps the server `merchantProfile` (masked payout identifiers)
 `Cashouts` (`/portal/cashouts`) lists state, wallet, amount, currency and request time; requests a cash-out with wallet, amount, currency and bank details; validates the decimal amount (`^\d{1,14}(\.\d{1,4})?$`, greater than zero) and uses one idempotency key per intent plus a confirm dialog; shows processing states.
 
 ### 3.11 Developer tokens (v1 and v2)
+
+Token creation requires a trimmed name of 2–120 characters and at least one selected scope. Each token is bound to one application. If the application ID is omitted, core chooses the oldest application within the issuer’s scope (breaking ties by ID) and rejects issuance if none exists. Requests that require an application ID must use the bound application.
+
+Sandbox Overview displays a newly seeded test token once in a persistent, copyable dialog. Closing it clears the result. Repeat seeds with an active token explain why the secret is unavailable and link to `SandboxMirrorTokens` without rotating credentials.
+
+Core includes effective `token:manage` in the merchant session’s `userInfo.authoritiesMap` for token creation, IP changes and revocation. A `MERCHANT_ADMIN` inherits it from `merchant:write`. An operator with only `merchant:write` does not. Explicit grants remain effective.
 
 `DeveloperTokens` (`/portal/developers/tokens`) lists token name, status, version, prefix/public id, IP-whitelist state and revocation; creates a token with name, application, scopes, optional IP CIDRs and **token version**:
 

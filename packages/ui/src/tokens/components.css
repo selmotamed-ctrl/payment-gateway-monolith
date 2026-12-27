@@ -3460,3 +3460,35 @@ html[dir="rtl"] .pg-col-actions { box-shadow: 8px 0 12px -8px rgba(15, 23, 42, 0
 .pg-chip--closable { padding-inline-end: 4px; }
 .pg-btn-toggle__item--active { background: var(--pg-bg-surface); box-shadow: var(--pg-shadow-xs); }
 .pg-theme-language--compact { gap: 4px; }
+
+/* Hosted checkout only. Preserve the platform's dark palette. */
+.pg-checkout {
+  --pg-checkout-action: #115eca;
+  --pg-checkout-hero: linear-gradient(125deg, #112f63 0%, #134c79 56%, #096366 100%);
+  --pg-checkout-hero-text: #fff;
+  --pg-checkout-hero-soft: #d5f6fa;
+  --pg-checkout-radius: 24px;
+  --pg-checkout-control-radius: 14px;
+  --pg-checkout-glow: radial-gradient(ellipse at 8% 0%, #ddedf9, transparent 55%),
+      radial-gradient(ellipse at 92% 14%, #d9f5ee, transparent 54%);
+  --pg-checkout-elevation: 0 18px 48px -24px rgb(8 48 78 / 28%), 0 3px 9px rgb(8 48 78 / 4%);
+  --pg-checkout-focus: #0b57d0;
+  --pg-checkout-tint: #eff6ff;
+  --pg-checkout-surface: #fff;
+  --pg-checkout-canvas: #f6f8fa;
+  --pg-checkout-ink: #0f172a;
+  --pg-checkout-secondary: #475569;
+  --pg-checkout-success: #137333;
+}
+
+:is([data-theme="dark"], .v-theme--dark) .pg-checkout {
+  --pg-checkout-focus: #a6c8ff;
+  --pg-checkout-tint: var(--pg-bg-surface-active);
+  --pg-checkout-surface: var(--pg-bg-surface);
+  --pg-checkout-canvas: var(--pg-bg-canvas);
+  --pg-checkout-ink: var(--pg-ink-primary);
+  --pg-checkout-secondary: var(--pg-ink-secondary);
+  --pg-checkout-success: #87dfaa;
+  --pg-checkout-glow: radial-gradient(ellipse at 20% 0%, #122e4c, transparent 65%),
+      radial-gradient(ellipse at 95% 0%, #083839, transparent 60%);
+}

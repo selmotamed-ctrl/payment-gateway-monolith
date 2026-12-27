@@ -221,7 +221,7 @@ export const CHAPTER1_CONTENT: Record<string, StepContent> = {
         "kind": "system",
         "verifierId": "v3-sandbox-demo-workspace",
         "label": "Sandbox demo workspace is seeded",
-        "description": "Checks Sandbox overview plane/reference/Fake Rails readiness and resolves the seeded demo merchant: optional merchantId, else dev-merchant's Sandbox merchant (same merchant ID, usually named Sandbox Merchant <first 8 chars>) when present, else lab merchant Sandbox Merchant 0192f6a0. Reports the verified merchant ID and name.",
+        "description": "Checks Sandbox overview plane/reference/Fake Rails readiness and resolves the seeded demo merchant: optional merchantId, else dev-merchant's Sandbox merchant (same merchant ID, copied Live trade name) when present, else lab merchant Sandbox Merchant 0192f6a0. Reports the verified merchant ID and name.",
         "expected": "Plane SANDBOX with reference.ready and fakeRails.ok true; the verified merchant has at least 1 LYD wallet, 1 application and 3 payment links, and evidence names its merchant ID and name."
       },
       {
@@ -254,11 +254,11 @@ export const CHAPTER1_CONTENT: Record<string, StepContent> = {
     "failureHints": [
       {
         "symptom": "`v3-sandbox-demo-workspace` fails with `links=0` or `wallets=0` for every merchant it reports.",
-        "fix": "Seed the demo workspace by hand: Merchant portal **Sandbox Studio (Testing & Training) → Sandbox Overview & Seeder** (page **Sandbox Overview**, `/portal/sandbox/overview`) → **Seed demo workspace** for the practice merchant (its Sandbox row usually shows `Sandbox Merchant <first 8 characters>`), or Admin **Sandbox Merchants** row **Actions** → **Seed demo workspace** (dialog checklist) for an existing row. Data Lab `dl-sbx-seed-demo` targets the separate lab merchant **Sandbox Merchant 0192f6a0**. Either path satisfies the check because it auto-resolves the seeded merchant and reports the verified ID and name; leave the optional `merchantId` field blank unless you want to check one specific merchant. Then press **Check Now** again."
+        "fix": "Seed the demo workspace by hand: Merchant portal **Sandbox Studio (Testing & Training) → Sandbox Overview & Seeder** (page **Sandbox Overview**, `/portal/sandbox/overview`) → **Seed demo workspace** for the practice merchant (search by Live trade name or merchant ID), or Admin **Sandbox Merchants** row **Actions** → **Seed demo workspace** (dialog checklist) for an existing row. Data Lab `dl-sbx-seed-demo` targets the separate lab merchant **Sandbox Merchant 0192f6a0**. Either path satisfies the check because it auto-resolves the seeded merchant and reports the verified ID and name; leave the optional `merchantId` field blank unless you want to check one specific merchant. Then press **Check Now** again."
       },
       {
         "symptom": "**Sandbox Merchants** (`/sandbox/merchants`) is empty on a fresh server and there is no Create merchant button.",
-        "fix": "Expected on a fresh deployment: `payment_gateway_sandbox.merchants` starts with 0 rows and Admin only lists merchants that already entered the Sandbox plane. Sign in to the Merchant portal as `dev-merchant@payment-gateway.local`, open **Sandbox Studio (Testing & Training) → Sandbox Overview & Seeder** (page heading **Sandbox Overview**, `/portal/sandbox/overview`) and press **Seed demo workspace**; this lazily creates the practice merchant's Sandbox row (same merchant ID, usually displayed as `Sandbox Merchant <first 8 characters>`). Alternatively use Data Lab `dl-sbx-seed-demo` to create the fixed lab merchant **Sandbox Merchant 0192f6a0**. Never edit database rows to add a merchant."
+        "fix": "Expected on a fresh deployment: `payment_gateway_sandbox.merchants` starts with 0 rows and Admin only lists merchants that already entered the Sandbox plane. Sign in to the Merchant portal as `dev-merchant@payment-gateway.local`, open **Sandbox Studio (Testing & Training) → Sandbox Overview & Seeder** (page heading **Sandbox Overview**, `/portal/sandbox/overview`) and press **Seed demo workspace**; this lazily creates the practice merchant's Sandbox row (same merchant ID, copied Live trade name). Alternatively use Data Lab `dl-sbx-seed-demo` to create the fixed lab merchant **Sandbox Merchant 0192f6a0**. Never edit database rows to add a merchant."
       },
       {
         "symptom": "**Sandbox Merchants** still lists a merchant with 0 wallets after Reset sandbox or Reset all sandbox data.",

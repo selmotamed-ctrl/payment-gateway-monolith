@@ -53,6 +53,21 @@ export const PgApiAutocomplete = dc(
         let debounceTimer: ReturnType<typeof setTimeout> | undefined;
         let sequence = 0;
 
+        watch(() => props.sourceKey, () => {
+            controller?.abort();
+            resolveController?.abort();
+            clearTimeout(debounceTimer);
+            sequence++;
+            loading.value = false;
+            error.value = "";
+            hasMore.value = false;
+            page.value = 1;
+            loaded.value = false;
+            currentQuery.value = "";
+            options.value = [];
+            cache.value = {};
+        });
+
         const cacheItems = (items: any[]) => {
             if (!Array.isArray(items) || !items.length) return;
             const next = { ...cache.value };
@@ -367,6 +382,7 @@ export const PgApiAutocomplete = dc(
             endpoint: { type: String, default: "" },
             /** Legacy spelling kept for the existing forms. */
             url: { type: String, default: "" },
+            sourceKey: { type: [String, Number], default: undefined },
             fetcher: {
                 type: Function as unknown as () => (
                     query: string,

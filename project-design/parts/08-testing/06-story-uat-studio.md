@@ -4,7 +4,7 @@ title: Standalone Part Wall UAT Studio
 status: implemented
 confidence: high
 last_verified: 2026-12-27
-verified_against: uat-studio-v3-2-manual-progress
+verified_against: sandbox-merchant-search-and-name-2026-12-27
 code:
   - uat-studio/package.json
   - uat-studio/README.md
@@ -96,6 +96,12 @@ gaps:
 It is a non-production walkthrough and evidence tool. It is not a payment service, replaces no automated suite, and performs no behaviour under test: every check outside the three Data Lab actions is read-only, the four verifiers/data-lab identities never write payment state, and the tutorial body stays unchanged English while the application chrome switches between English and Arabic with right-to-left layout.
 
 The former 18-act story, run/track management, migration-parity comparison, pasted-log/pasted-token surfaces and old UAT views were deleted in the 2026-12-23 redesign (R8 boundary). No parity UI, parity docs, parity runner or old run/verdict tables remain.
+
+## Sandbox merchant identification (2026-12-27)
+
+In `act03-s01`, the practice shop uses the Live trade name **Development Test Merchant** after authoritative registration. Admin search accepts its name or merchant ID. The fixed Data Lab shop remains separate. This supersedes earlier instructions to look for a generated name.
+
+In `act07-s02`, verify that Copy checkout URL already uses the configured Checkout origin before opening the payer tab. Report origin mismatches instead of editing the URL.
 
 ## 2. Architecture
 

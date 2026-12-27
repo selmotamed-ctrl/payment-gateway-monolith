@@ -35,6 +35,7 @@ export type RailHelpGuide = {
 };
 
 export type RailDescriptor = {
+    fee?: { totalCharged: string; payerSurcharge: string };
     code: string;
     displayNameAr: string;
     displayNameEn: string;
@@ -257,6 +258,8 @@ export type ClientAction =
     | PushOrTransferClientAction;
 
 export type AttemptSnapshot = {
+    amount?: string;
+    currency?: string;
     attemptId: string;
     reference: string;
     status: AttemptStatus;

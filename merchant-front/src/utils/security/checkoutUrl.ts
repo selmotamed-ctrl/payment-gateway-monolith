@@ -1,22 +1,32 @@
-/**
- * Builds the public pay-link URL from a configured checkout base URL
- * (`VITE_CHECKOUT_BASE_URL`, e.g. https://pay.example.ly). Falls back to the previous
- * behaviour (the current origin) when it is unset or not an http(s) origin.
- */
-export const resolveCheckoutBase = (configured: unknown, fallbackOrigin: string): string => {
-    const raw = typeof configured === "string" ? configured.trim() : "";
-    if (raw) {
+/** Deployment config takes precedence over the optional standalone Vite setting. */
+export const resolveCheckoutBase = (runtime: unknown, merchantOrigin: string, vite?: unknown): string => {
+    for (const candidate of [runtime, vite]) {
+        if (typeof candidate !== "string" || !candidate.trim()) continue;
         try {
-            const parsed = new URL(raw);
-            if ((parsed.protocol === "https:" || parsed.protocol === "http:") && !parsed.username && !parsed.password) {
-                return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+            const url = new URL(candidate.trim());
+            if (["https:", "http:"].includes(url.protocol) && !url.username && !url.password) {
+                return url.origin + url.pathname.replace(/\/+$/, "");
             }
         } catch {
-            /* fall through to fallback */
+            // Try the next source when a standalone build has incomplete configuration.
         }
     }
-    return fallbackOrigin.replace(/\/+$/, "");
+
+    // Older local deployments and Vite previews may lack runtime-config.js.
+    const origin = new URL(merchantOrigin);
+    if (["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname)) {
+        if (origin.port === "8085" || origin.port === "8082") origin.port = "8083";
+        else if (origin.port === "5102") origin.port = "5103";
+    }
+    return origin.origin;
 };
 
-export const buildCheckoutUrl = (linkKey: string, configured: unknown, fallbackOrigin: string): string =>
-    `${resolveCheckoutBase(configured, fallbackOrigin)}/pay/${encodeURIComponent(linkKey)}`;
+// index.html loads the immutable runtime config before the application bundle.
+const checkoutBase = typeof window === "undefined" ? "" : resolveCheckoutBase(
+    window.__PG_RUNTIME_CONFIG__?.checkoutBaseUrl,
+    window.location.origin,
+    import.meta.env.VITE_CHECKOUT_BASE_URL,
+);
+
+export const buildCheckoutUrl = (linkKey: string): string =>
+    `${checkoutBase}/pay/${encodeURIComponent(linkKey)}`;

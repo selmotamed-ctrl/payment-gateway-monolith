@@ -108,14 +108,22 @@ const DeveloperTokensPage = dc(() => {
 
     void load();
 
+    const createValidationError = computed(() => {
+        const length = Array.from(form.value.name.trim()).length;
+        if (length < 2 || length > 120) return t("Enter a token name with 2 to 120 characters.");
+        if (!form.value.scopes.length) return t("Select at least one scope.");
+        return "";
+    });
+
     const createToken = async () => {
+        if (actionLoading.value) return;
         formError.value = "";
         if (!canManageTokens.value) {
             formError.value = t("You do not have permission to manage API tokens.");
             return;
         }
-        if (form.value.name.trim().length < 2 || form.value.scopes.length === 0) {
-            formError.value = t("Name and at least one scope are required.");
+        if (createValidationError.value) {
+            formError.value = createValidationError.value;
             return;
         }
         const cidrs = form.value.ipAllowlist
@@ -354,17 +362,21 @@ const DeveloperTokensPage = dc(() => {
                 loading={actionLoading.value}
                 errorMessage={formError.value}
                 submitLabel={t("Create Token")}
+                onInvalid={() => { formError.value = createValidationError.value; }}
                 onSubmit={() => void createToken()}
             >
                 <SectionFields title={t("Details")}>
                     <FormField label={t("Token Name")} required>
                         <PgTextField
                             modelValue={form.value.name}
-                            onUpdate:modelValue={(v: string) => (form.value.name = v)}
+                            onUpdate:modelValue={(v: string) => { form.value.name = v; formError.value = ""; }}
                             hideDetails
                         />
                     </FormField>
-                    <FormField label={t("Application (optional)")}>
+                    <FormField
+                        label={t("Application (optional)")}
+                        hint={t("Each token works with one application. Leave this blank to use the oldest application you can access. If a request requires an application ID, use that application’s ID.")}
+                    >
                         <PgAutocomplete
                             items={applications.value.map((app) => ({ title: app.name, value: app.id }))}
                             modelValue={form.value.applicationId || null}
@@ -387,7 +399,7 @@ const DeveloperTokensPage = dc(() => {
                     <FormField label={t("Scopes")} required>
                         <PgAutocomplete
                             modelValue={form.value.scopes}
-                            onUpdate:modelValue={(v: string[]) => (form.value.scopes = v)}
+                            onUpdate:modelValue={(v: string[]) => { form.value.scopes = v ?? []; formError.value = ""; }}
                             items={AVAILABLE_SCOPES}
                             multiple
                             chips

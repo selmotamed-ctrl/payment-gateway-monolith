@@ -1,8 +1,9 @@
+import { useLinkOptions, type LinkApplication } from "@/features/links/useLinkOptions";
 import { buildCheckoutUrl } from "@/utils/security/checkoutUrl";
 import { dc } from "@/utils/dc";
 import { ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
-import {PgAutocomplete, PgButton, PgTextField, PgStack} from "@pg/ui";
+import {PgApiAutocomplete, PgAutocomplete, PgButton, PgTextField, PgStack} from "@pg/ui";
 import QRCode from "qrcode";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
@@ -62,7 +63,7 @@ const FEE_BEARERS = ["PAYER_SURCHARGE", "MERCHANT_ABSORBS", "SPLIT"] as const;
 const LinksPage = dc(() => {
     const { t } = useLocale();
     const rows = ref<PaymentLink[]>([]);
-    const applications = ref<Array<{ id: string; name: string }>>([]);
+    const applications = ref<LinkApplication[]>([]);
     const loading = ref(true);
     const error = ref<string | null>(null);
     const search = ref<string | null>(null);
@@ -73,12 +74,12 @@ const LinksPage = dc(() => {
         description: "",
         applicationId: "",
         amount: "",
-        currency: "LYD",
         feeBearer: "PAYER_SURCHARGE",
         maxUses: 1,
         expiresAt: "",
-        allowedRails: "",
+        allowedRails: [] as string[],
     });
+    const { currency, fetchRails, linkOptions } = useLinkOptions(form, applications, false);
     const actionLoading = ref(false);
     const formError = ref("");
 
@@ -98,13 +99,13 @@ const LinksPage = dc(() => {
                 api.get(urlsMap.linksList, {
                     params: { search: search.value || undefined },
                 }),
-                api.get(urlsMap.applicationsList).catch(() => null),
+                api.get(urlsMap.applicationsList, { params: { pageSize: 200 } }).catch(() => null),
             ]);
             const payload = response.data?.data ?? response.data ?? {};
             rows.value = payload.links ?? payload.rows ?? payload.items ?? [];
             const appsPayload = appsResponse?.data?.data ?? appsResponse?.data ?? {};
             const appsList = appsPayload.applications ?? appsPayload.rows ?? appsPayload.items ?? [];
-            applications.value = appsList.map((a: any) => ({ id: a.id, name: a.name }));
+            applications.value = appsList;
         } catch (e) {
             error.value = extractApiErrorMessage(e);
             rows.value = [];
@@ -121,27 +122,20 @@ const LinksPage = dc(() => {
 
     const checkoutUrl = (link: PaymentLink) => {
         const key = linkKeyOf(link);
-        return key ? buildCheckoutUrl(key, import.meta.env.VITE_CHECKOUT_BASE_URL, location.origin) : "";
+        return key ? buildCheckoutUrl(key) : "";
     };
 
     const createLink = async () => {
         actionLoading.value = true;
         formError.value = "";
         try {
-            const allowedRails = form.value.allowedRails
-                .split(",")
-                .map((entry) => entry.trim())
-                .filter((entry) => !!entry);
             await api.post(urlsMap.linksList, {
                 title: form.value.title.trim(),
                 ...(form.value.description.trim() ? { description: form.value.description.trim() } : {}),
-                ...(form.value.applicationId ? { applicationId: form.value.applicationId } : {}),
+                ...linkOptions(),
                 amount: form.value.amount.trim(),
-                currency: form.value.currency.toUpperCase(),
                 feeBearer: form.value.feeBearer,
                 maxUses: Number(form.value.maxUses) || 1,
-                ...(form.value.expiresAt.trim() ? { expiresAt: (() => { const raw = form.value.expiresAt.trim(); const date = new Date(raw); return raw.length <= 16 && !Number.isNaN(date.getTime()) ? date.toISOString() : raw; })() } : {}),
-                ...(allowedRails.length ? { allowedRails } : {}),
             });
             createOpen.value = false;
             showSnackBar({ type: "success", message: t("Created") });
@@ -331,11 +325,10 @@ const LinksPage = dc(() => {
                                     description: "",
                                     applicationId: applications.value[0]?.id ?? "",
                                     amount: "",
-                                    currency: "LYD",
                                     feeBearer: "PAYER_SURCHARGE",
                                     maxUses: 1,
                                     expiresAt: "",
-                                    allowedRails: "",
+                                    allowedRails: [] as string[],
                                 };
                                 formError.value = "";
                                 createOpen.value = true;
@@ -387,26 +380,18 @@ const LinksPage = dc(() => {
                             hideDetails
                         />
                     </FormField>
-                    <FormField label={t("Application")}>
+                    <FormField label={t("Application")} required>
                         <PgAutocomplete
                             items={applications.value.map((app) => ({ title: app.name, value: app.id }))}
                             modelValue={form.value.applicationId || null}
                             onUpdate:modelValue={(v: string | null) => (form.value.applicationId = v ?? "")}
-                            clearable
                             hideDetails
                         />
                     </FormField>
                     <FormField label={t("Amount")} required style={{ minWidth: "170px" }}>
                         <PgTextField
-                            modelValue={form.value.amount}
+                            suffix={currency.value} inputmode="decimal" modelValue={form.value.amount}
                             onUpdate:modelValue={(v: string) => (form.value.amount = v)}
-                            hideDetails
-                        />
-                    </FormField>
-                    <FormField label={t("Currency")} required style={{ minWidth: "130px" }}>
-                        <PgTextField
-                            modelValue={form.value.currency}
-                            onUpdate:modelValue={(v: string) => (form.value.currency = v.toUpperCase())}
                             hideDetails
                         />
                     </FormField>
@@ -426,21 +411,18 @@ const LinksPage = dc(() => {
                             hideDetails
                         />
                     </FormField>
-                    <FormField label={t("Expiry")} style={{ minWidth: "200px" }}>
-                        <PgTextField
+                    <FormField label={t("Expires at (optional)")} hint={t("Use local time. Leave blank for no expiration.")}>
+                        <PgTextField type="datetime-local" clearable hideDetails
                             modelValue={form.value.expiresAt}
-                            onUpdate:modelValue={(v: string) => (form.value.expiresAt = v)}
-                            hideDetails
-                        />
+                            onUpdate:modelValue={(v: string) => (form.value.expiresAt = v)} />
                     </FormField>
                 </SectionFields>
                 <SectionFields title={t("Settings")}>
-                    <FormField label={t("Allowed Rails")} hint={t("Comma separated, empty means all rails.")}>
-                        <PgTextField
-                            modelValue={form.value.allowedRails}
-                            onUpdate:modelValue={(v: string) => (form.value.allowedRails = v)}
-                            hideDetails
-                        />
+                    <FormField label={t("Allowed Rails")} hint={t("Leave blank to use all rails allowed by the application.")}>
+                        <PgApiAutocomplete multiple clearable hideDetails itemTitle="title" itemValue="value"
+                            sourceKey={form.value.applicationId} disabled={!form.value.applicationId}
+                            fetcher={fetchRails} modelValue={form.value.allowedRails}
+                            onUpdate:modelValue={(v: string[]) => (form.value.allowedRails = v ?? [])} />
                     </FormField>
                 </SectionFields>
             </FormModal>

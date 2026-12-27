@@ -56,6 +56,8 @@ impl PortalKind {
 struct RuntimeConfigPayload {
     environment: String,
     api_base: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checkout_base_url: Option<String>,
     base_currency: String,
     gateway_timezone: String,
     is_test_server: bool,
@@ -71,7 +73,11 @@ struct RuntimeConfigPayload {
 
 /// Render `window.__PG_RUNTIME_CONFIG__` JavaScript for `portal`.
 #[must_use]
-pub fn render_runtime_config_js(config: &PgctlConfig, portal: PortalKind) -> String {
+pub fn render_runtime_config_js(
+    config: &PgctlConfig,
+    plan: &crate::Plan,
+    portal: PortalKind,
+) -> String {
     let edges = &config.services.edges;
     let checklists = edges
         .admin
@@ -93,6 +99,8 @@ pub fn render_runtime_config_js(config: &PgctlConfig, portal: PortalKind) -> Str
     let payload = RuntimeConfigPayload {
         environment: config.deployment.environment.as_str().to_owned(),
         api_base,
+        checkout_base_url: (portal == PortalKind::Merchant)
+            .then(|| crate::service_env::checkout_front_base_url(config, plan)),
         base_currency: config.services.core.base_currency.clone(),
         gateway_timezone: config.services.core.gateway_timezone.clone(),
         is_test_server: config.is_testing_server(),
@@ -118,7 +126,7 @@ mod tests {
     fn renders_admin_runtime_flags_respecting_production_guard() {
         let mut cfg = PgctlConfig::new(Environment::Production);
         cfg.uat_studio.enabled = true;
-        let js = render_runtime_config_js(&cfg, PortalKind::Admin);
+        let js = render_runtime_config_js(&cfg, &crate::plan(&cfg), PortalKind::Admin);
         assert!(js.contains("window.__PG_RUNTIME_CONFIG__"));
         assert!(js.contains("\"showChecklists\": false"));
         // Fake Rails and Sandbox are mandatory in every environment.
@@ -130,7 +138,7 @@ mod tests {
         let mut dev = PgctlConfig::new(Environment::Development);
         dev.deployment.testing_server = true;
         dev.uat_studio.enabled = true;
-        let dev_js = render_runtime_config_js(&dev, PortalKind::Admin);
+        let dev_js = render_runtime_config_js(&dev, &crate::plan(&dev), PortalKind::Admin);
         assert!(dev_js.contains("\"showChecklists\": true"));
         assert!(dev_js.contains("\"fakeRailsEnabled\": true"));
         assert!(dev_js.contains("\"isTestServer\": true"));
@@ -138,10 +146,27 @@ mod tests {
     }
 
     #[test]
+    fn merchant_runtime_uses_the_planned_checkout_listener_and_public_override() {
+        let parsed = pg_deploy_config::parse_env_source(
+            "DEPLOY_ENV=development\nCHECKOUT_DOMAIN=checkout.pg.lan\nCHECKOUT_SSL=false\nCHECKOUT_HTTP_PORT=8083\n",
+        );
+        let mut cfg = pg_deploy_config::import_env_detailed(&parsed).config;
+        let render = |config: &PgctlConfig| {
+            render_runtime_config_js(config, &crate::plan(config), PortalKind::Merchant)
+        };
+        assert!(render(&cfg).contains(r#""checkoutBaseUrl": "http://127.0.0.1:8083""#));
+        cfg.services.edges.checkout.public_base_url =
+            Some("https://pay.example.test:8443/store/".into());
+        assert!(
+            render(&cfg).contains(r#""checkoutBaseUrl": "https://pay.example.test:8443/store""#)
+        );
+    }
+
+    #[test]
     fn renders_the_academy_certificate_verify_url_from_the_checkout_public_host() {
         let mut cfg = PgctlConfig::new(Environment::Test);
         cfg.services.edges.checkout.public_host = Some("checkout.example.test".to_owned());
-        let js = render_runtime_config_js(&cfg, PortalKind::Admin);
+        let js = render_runtime_config_js(&cfg, &crate::plan(&cfg), PortalKind::Admin);
         assert!(
             js.contains(
                 "\"academyCertificateVerifyUrl\": \"https://checkout.example.test/verify/certificate\""

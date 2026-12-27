@@ -36,7 +36,7 @@ export const QrOrCodeRenderer = dc(
             try {
                 qrDataUrl.value = await QRCode.toDataURL(qrValue.value, {
                     width: 260,
-                    margin: 2,
+                    margin: 4,
                     errorCorrectionLevel: "M",
                 });
             } catch (e) {
@@ -74,13 +74,14 @@ export const QrOrCodeRenderer = dc(
                 {qrDataUrl.value ? (
                     <div
                         style={{
+                            maxWidth: "100%",
                             padding: "12px",
                             backgroundColor: "var(--pg-bg-surface)",
                             borderRadius: "var(--pg-radius-md)",
                             border: "1px solid var(--pg-border-subtle)",
                         }}
                     >
-                        <img src={qrDataUrl.value} alt="qr" width={"240px"} height={"240px"} />
+                        <img src={qrDataUrl.value} alt={t("QR Code")} width={240} height={240} style={{ maxWidth: "100%", height: "auto" }} />
                     </div>
                 ) : (
                     !qrError.value && <PgSpinner indeterminate size={40} color="primary" />

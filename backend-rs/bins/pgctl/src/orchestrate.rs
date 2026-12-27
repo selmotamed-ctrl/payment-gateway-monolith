@@ -2740,7 +2740,11 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     let rt_cfg = loaded
                         .state_root
                         .join(format!("portal-{short}-runtime-config.js"));
-                    let js = pg_deploy_plan::portal::render_runtime_config_js(&loaded.config, kind);
+                    let js = pg_deploy_plan::portal::render_runtime_config_js(
+                        &loaded.config,
+                        &plan_data,
+                        kind,
+                    );
                     let rt_opt = util::write_atomic(&rt_cfg, js.as_bytes(), 0o644)
                         .ok()
                         .map(|()| rt_cfg);

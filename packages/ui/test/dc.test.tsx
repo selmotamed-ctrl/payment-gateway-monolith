@@ -112,3 +112,21 @@ describe("dc rerender branch", () => {
         unmount();
     });
 });
+
+it("preserves an opted-in provider subtree while switching languages", async () => {
+    const locale = ref("en");
+    const Root = dc(() => () => (
+        <PgProvider config={{ i18n: { locale, t: (key: string) => key } }} preserveOnLocaleChange>
+            <span class="locale-probe">{locale.value}</span>
+        </PgProvider>
+    ));
+    const { el, unmount } = mount(Root, {});
+    const node = el.querySelector(".locale-probe");
+    locale.value = "ar";
+    await nextFrame();
+    expect(el.querySelector(".locale-probe")).toBe(node);
+    expect(node?.textContent).toBe("ar");
+    locale.value = "en";
+    await nextFrame();
+    unmount();
+});

@@ -3,8 +3,8 @@ id: admin-ui.system
 title: Admin UI System
 status: implemented
 confidence: high
-last_verified: 2026-12-18
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-27
+verified_against: autocomplete-modal-validation-2026-12-27
 code:
   - packages/ui/src/**
   - packages/ui/src/tokens/**
@@ -61,6 +61,7 @@ design_sources:
   - design/06-ui/pg_ui_complete_component_blueprint_and_revision_plan.md
   - design/06-ui/role_and_authority_management_redesign_plan.md
 tests:
+  - packages/ui/test/overlays.test.tsx
   - packages/ui/test/core.test.ts
   - packages/ui/test/governanceAudit.test.ts
   - packages/ui/test/inputs-advanced.test.tsx
@@ -126,7 +127,7 @@ It does not own page business logic, route authority decisions, table data contr
 | Layout and page | `PgProvider`, `PgApp`, `PgPage` (`ScreenContainer`), `PgSection`, `PgCard`, `PgPageHeader`, `PgRow`/`PgCol`, `PgStack`, utilities (`d-flex`, `ga-*`, `mt/mb/pa/px/py`, `text-caption`). |
 | Actions and status | `PgButton` (primary/danger filled; tonal/outlined quiet), `PgIcon`, `PgMenu`, `PgTooltip`, `PgStatusBadge`, `PgAlert`, `PgToast`/`showToast`, `PgEmptyState`, `PgStateView`, `PgSpinner`, `PgSegmentedTabs`, `PgThemeMenu`, `PgThemeLanguageControls`. |
 | Inputs | `PgTextField`, `PgTextarea`, `PgSearchInput`, `PgAutocomplete`, `PgApiAutocomplete`, `PgDateInput`, `PgDateRangeInput`, `PgCheckbox`, `PgChoice`, `PgSwitch`, `PgRadioGroup`, `PgFileUpload`, `PgOtpInput`, `PgCodeEditor`, `PgField`, `PgFieldsSection`. |
-| Overlays | `PgDialog` (strict header/body/footer, `bare` mode), `PgDrawer`, `PgFormModal`, `PgConfirmDialog`, `PgDetailsDialog`, `PgCommandPalette`. |
+| Overlays | Required `PgAutocomplete` fields in `PgFormModal` validate selected values independently of search text. `PgDialog` (strict header/body/footer, `bare` mode), `PgDrawer`, `PgFormModal`, `PgConfirmDialog`, `PgDetailsDialog`, `PgCommandPalette`. |
 | Data and display | `PgTable`, `PgApiTable`, `PgTableFilters`, `PgTableRowActions`, `PgTableHeader`, `PgTableFooter`, `PgMetricStrip`, `PgMoneyText`, `PgMonoRef`, `PgDescriptionList`, `PgFormChecklist`, `PgSummaryExportCard`, `PgExpansionPanel`, JSON diff/viewer set, `EChart`. |
 | Provider identity | `PgProviderBadge`, `PgProviderSummaryCard`, `PgExecutionPlaneBanner`, backed by `packages/ui/src/lib/providerIdentity.ts` (provider source/environment/plane normalisation, EN/AR glossary, `providerClassOptions`, tones, display names). Unknown/unclassified values render explicitly; nothing is inferred from names/URLs/legacy env. |
 
@@ -310,3 +311,13 @@ Package tests plus campaign frontend verification (2026-12-17): `ui:audit` 0 (46
 - 2026-11-26 — vael-ui Vapor intermediate migration (superseded 2026-11-27).
 - 2026-11-09 — System/light/dark theme modes across the four portals.
 - 2026-12-17 (audit remediation) — Provider identity/policy wiring in admin (policy state, explicit immutable classification, plane-filtered legal classes, real credential verification, lossless wizard saves, filters/fixes), shared `@pg/ui` `TableFilters` option-title translation; EN/AR catalogues, provider identity and sandbox UI tests updated. Residuals: no live official-provider browser E2E; admin/merchant portal sessions remain browser-storage JWTs with opt-in cookie mode checking the static `x-pg-csrf: 1` marker; edge limiters remain per-process; Fake Rails portal session pruning/row-level merchant filtering remain open.
+
+## 2026-12-27 Payment link options
+
+PgTextField supports the native `type="datetime-local"` picker. For dependent PgApiAutocomplete fields, change `sourceKey` with the parent selection to cancel pending searches and clear cached options. Reset the bound selection in the parent.
+
+## 2026-12-27 Checkout locale preservation
+
+PgProvider supports preserveOnLocaleChange for consumers with reactive labels and stateful payment interactions. Admin and merchant retain the default remount. Checkout theme aliases are scoped under .pg-checkout.
+
+Checkout-only tokens include the branded summary gradient, text colors, soft canvas lighting, elevation and control radii. They are scoped under .pg-checkout so the admin and merchant themes remain unchanged.

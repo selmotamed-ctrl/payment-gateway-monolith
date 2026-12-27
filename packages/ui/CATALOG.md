@@ -155,3 +155,11 @@ bun run ui:icons:check    # generated icon registry is current
 (`v-slots={flag ? { headerActions: () => ... } : undefined}`) drops the default slot and renders an empty card.
 Put the condition inside the slot value instead: `v-slots={{ headerActions: () => (flag ? <X /> : null) }}`.
 The UI-20 governance rule rejects the broken form.
+
+## 2026-12-27 Payment link options
+
+PgTextField supports the native `type="datetime-local"` picker. For dependent PgApiAutocomplete fields, change `sourceKey` with the parent selection to cancel pending searches and clear cached options. Reset the bound selection in the parent.
+
+### PgProvider locale changes
+
+Use `<PgProvider preserveOnLocaleChange>` for hosts such as checkout that must preserve an in-progress form or embedded provider. Bind all labels reactively. The default remains a keyed locale remount for portals with cached navigation labels.

@@ -66,7 +66,8 @@ export const clearIdempotencyKey = (intent: string, scope: string, storage: Stor
     }
 };
 
-const attemptKey = (scope: string) => `PG:CHECKOUT:ATTEMPT:${scope}`;
+const attemptPrefix = "PG:CHECKOUT:ATTEMPT:";
+const attemptKey = (scope: string) => attemptPrefix + scope;
 
 export const saveAttemptId = (scope: string, attemptId: string, storage: StorageLike | null = defaultStorage()) => {
     try {
@@ -91,3 +92,14 @@ export const clearAttemptId = (scope: string, storage: StorageLike | null = defa
         /* ignore */
     }
 };
+
+/** Hosted returns have an attempt ID but no link key. Use only this tab's existing association. */
+export function linkForSavedAttempt(id: string): string | null {
+    try {
+        for (let i = 0; i < sessionStorage.length; i++) {
+            const key = sessionStorage.key(i);
+            if (key?.startsWith(attemptPrefix) && sessionStorage.getItem(key) === id) return key.slice(attemptPrefix.length);
+        }
+    } catch { /* storage unavailable */ }
+    return null;
+}

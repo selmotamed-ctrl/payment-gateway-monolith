@@ -16,7 +16,7 @@ import { PgToaster } from "../feedback/PgToast";
  * mounts the one toast stack.
  */
 export const PgProvider = dc(
-    (props: { config?: PgUiConfig; initialTheme?: "system" | "light" | "dark"; initialLocale?: "en" | "ar" }, _expose, { slots }) => {
+    (props: { preserveOnLocaleChange?: boolean; config?: PgUiConfig; initialTheme?: "system" | "light" | "dark"; initialLocale?: "en" | "ar" }, _expose, { slots }) => {
         providePgUiConfig(props.config ?? {});
         registerLocaleHost(props.config?.i18n);
         initTheme();
@@ -60,7 +60,7 @@ export const PgProvider = dc(
                  * and pages rendered in the previous language. A keyed fragment
                  * disposes the subtree once and rebuilds it fully translated.
                  */}
-                {createKeyedFragment(() => String(current.value), () => slots.default?.())}
+                {createKeyedFragment(() => props.preserveOnLocaleChange ? "stable" : String(current.value), () => slots.default?.())}
             </ConfigProvider>
         );
     },
@@ -68,6 +68,7 @@ export const PgProvider = dc(
         props: {
             config: { type: Object as () => PgUiConfig, default: () => ({}) },
             initialTheme: { type: String, default: "" },
+            preserveOnLocaleChange: { type: Boolean, default: false },
             initialLocale: { type: String, default: "" },
         },
         slots: ["default"],

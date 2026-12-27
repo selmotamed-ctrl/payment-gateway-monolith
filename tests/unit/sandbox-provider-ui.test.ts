@@ -249,3 +249,12 @@ describe("merchant and admin mirror/provider surfaces", () => {
         expect(help).toContain("This is a test payment. No real money will be charged.");
     });
 });
+
+test("demo seed keeps the one-time token out of notifications and links repeat seeds to sandbox tokens", () => {
+    const page = read("merchant-front/src/pages/sandbox/overview/index.tsx");
+    expect(page).toContain("persistent={!!seedResult.value?.testToken}");
+    expect(page).toContain("<MonoRef value={seedResult.value.testToken}");
+    expect(page).toContain("seedResult.value = null");
+    expect(page).toContain('router.push({ name: "SandboxMirrorTokens" })');
+    expect(page).not.toMatch(/showSnackBar.*testToken/);
+});

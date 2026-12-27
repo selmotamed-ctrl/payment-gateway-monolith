@@ -395,6 +395,20 @@ fn option_item(
     Value::Object(map)
 }
 
+fn link_rail_application(request: &HttpRequest, scope: Option<&[Uuid]>) -> Result<Uuid, ApiError> {
+    let id = query_scalar(request, "applicationId")
+        .and_then(|value| Uuid::parse_str(&value).ok())
+        .ok_or_else(|| {
+            ApiError::new(
+                400,
+                "APPLICATION_REQUIRED",
+                "Select an application for link rails",
+            )
+        })?;
+    assert_application_in_scope(scope, Some(id))?;
+    Ok(id)
+}
+
 /// `GET /internal/merchant/options/:kind` — the autocomplete option lists of the portal.
 pub fn options_kind<'a>(
     state: &'a AppState,
@@ -519,6 +533,31 @@ pub fn options_kind<'a>(
                             )
                         })
                         .collect())
+                }
+                "link-rails" => {
+                    let application_id = link_rail_application(request, scope.as_deref())?;
+                    // Unlike the payments filter, new links need options before the first payment.
+                    let rows = sqlx::query(
+                        "SELECT r.code, r.name_en, r.name_ar FROM applications a
+                         JOIN wallets w ON w.id = a.assigned_wallet_id AND w.merchant_id = a.merchant_id
+                         JOIN rails r ON r.currency = w.currency AND NOT r.blocked
+                         WHERE a.merchant_id = $1 AND a.id = $2
+                           AND (a.rail_whitelist IS NULL OR a.rail_whitelist @> jsonb_build_array(r.code))
+                           AND (r.code ILIKE $3 OR r.name_en ILIKE $3 OR r.name_ar ILIKE $3)
+                         ORDER BY r.display_order, r.code LIMIT $4",
+                    )
+                    .bind(merchant_id)
+                    .bind(application_id)
+                    .bind(format!("%{search}%"))
+                    .bind(i64::from(limit))
+                    .fetch_all(&state.pools.main)
+                    .await
+                    .map_err(database_error)?;
+                    Ok(rows.into_iter().map(|row| {
+                        let code: String = row.get("code");
+                        json!({"value": code, "title": row.get::<String,_>("name_en"),
+                               "nameAr": row.get::<String,_>("name_ar")})
+                    }).collect())
                 }
                 "rails" => {
                     // Drive from the 13-row `rails` table and probe the merchant's attempts with
@@ -1977,6 +2016,33 @@ pub fn external_payment<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_rails_require_an_in_scope_application() {
+        let request = ntex::web::test::TestRequest::get()
+            .uri("/internal/merchant/options/link-rails")
+            .to_http_request();
+        assert_eq!(
+            link_rail_application(&request, None).unwrap_err().status,
+            400
+        );
+        let id = Uuid::new_v4();
+        let request = ntex::web::test::TestRequest::get()
+            .uri(&format!(
+                "/internal/merchant/options/link-rails?applicationId={id}"
+            ))
+            .to_http_request();
+        assert_eq!(
+            link_rail_application(&request, Some(&[Uuid::new_v4()]))
+                .unwrap_err()
+                .status,
+            403
+        );
+        assert_eq!(
+            link_rail_application(&request, Some(&[id])).expect("allowed"),
+            id
+        );
+    }
 
     #[test]
     fn option_items_omit_an_absent_subtitle() {

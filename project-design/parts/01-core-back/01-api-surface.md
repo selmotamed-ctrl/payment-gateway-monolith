@@ -3,8 +3,8 @@ id: core.api
 title: Core API Surface
 status: implemented
 confidence: high
-last_verified: 2026-12-18
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-27
+verified_against: sandbox-merchant-search-and-name-2026-12-27
 code:
   - backend-rs/bins/core-rs/src/routes/**
   - backend-rs/bins/core-rs/routes-policy.json
@@ -246,6 +246,10 @@ The Evolution Phase adds route families that are part of the surface, not side t
 - Sandbox mirror requests (`admin`/`merchant`) resolve through normal route tables/schemas/mappers/authorities and forward on the Sandbox plane; the reconciliation summary/export aliases map to the core routes. `GET /internal/sandbox/merchant/fake-rails/accounts/summary` is a server-side aggregate. Per-route `sandbox:*` authorities separate reads/writes/secrets/global reset; the Sandbox admin vault-maintenance/backup routes are refused (403) and Sandbox reset cleans its plane's storage.
 - Seed commands: `seed base` seeds reference data only (no blueprints/credential sets); `seed sandbox-providers` (alias `seed fake-rails`) runs only against a SANDBOX database and provisions all 20 emulator families with independent vault-sealed credentials. Route inventory is **672** (admin 456, merchant 126, sandbox 67, checkout 20, internal 3; 352 GET, 248 POST, 30 PATCH, 28 PUT, 14 DELETE).
 
+### Sandbox merchant portfolio
+
+`GET /internal/sandbox/admin/merchants` searches the UUID text alongside trade, legal and display names. The `merchantId` filter matches all or part of the UUID, case-insensitively. Search, ID, status and creation dates are combined before counting and paging.
+
 ## 4. Contracts and invariants
 
 1. **Internal routes require the channel certificate.** There is no bearer-only path from a non-edge caller.
@@ -393,3 +397,7 @@ Verified 2026-12-02: schema 48; 5,301 tests passed / 3 skipped / 0 failed. 2026-
 - 2026-12-10: Audited and exported the 10 `/internal/admin/roles/**` and `/internal/admin/authorities/:key/holders` routes (`routes-policy.json` 663 routes), added `roleId` list filtering on `GET /internal/admin/users`, added `hasAuthority` filtering and full archive/delete diff metadata on access roles, and added `ACCESS_ROLE` / RBAC user context to approvals.
 - 2026-12-17 (audit remediation): 672 routes (added `/internal/admin/provider-policy`, `/internal/auth/introspect` and per-plane/sandbox/provider-identity additions), schema 52, provider policy/gateway classification API validation and filters, inbound correlation/credential-binding validation, 20-family Sandbox seed, semantic sandbox sync, fail-closed session/API-token boundaries and Sandbox vault-maintenance 403.
 - 2026-12-23 (UAT redesign / R8): AML `ref_type::text` and case-ref search fix, checkout `?format=json` return and initial-OTP behaviour, WP-17 attempt projection/group-success/link filter, and `route_contract.rs` replacement for the removed migration-comparison route-inventory test.
+
+## 2026-12-27 Payment link options
+
+GET `/internal/merchant/options/link-rails` requires an in-scope applicationId and returns unblocked rail codes and bilingual names filtered by merchant, wallet currency and application whitelist. Link creation rejects codes outside an explicit application list. Omitting expiresAt leaves expiry null.

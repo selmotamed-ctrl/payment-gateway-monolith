@@ -29,6 +29,7 @@ design_sources:
   - design/03-deployment/deployment_env_backup_and_restore_drill_plan.md
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md
   - design/06-ui/dark_first_portal_comfort_plan.md
+  - design/06-ui/public_checkout_redesign_plan.md
   - design/13-sandbox/fake_rails_engine_and_sandbox_execution_plane_redesign_plan.md
   - design/13-sandbox/fake_rails_and_sandbox_implementation_closure.md
   - design/13-sandbox/testing_live_emulator_and_synthetic_seed_plan.md
@@ -109,6 +110,7 @@ The historical backlog identified schema counts, attempt lifecycle, engine phase
 | D-27 | Per-plane object-vault KEK/prefix and backup/reset policy isolation | `partial` | `pg-objstore::plane` resolves LIVE/SANDBOX roots `<root>/live|sandbox` and `/v1/planes/{PLANE}` API; `pgos2` plane-bound AAD + per-plane HKDF KEKs with distinct `OBJECT_STORAGE_LIVE_KEK_KEYRING`/`OBJECT_STORAGE_SANDBOX_KEK_KEYRING` (production fails closed without explicit per-plane keyring); deploy issues distinct `object-storage-live-client`/`object-storage-sandbox-client` leaves mapped one-to-one and delivers only matching plane credentials to each core (operator/backup `object-storage-client` remains cross-plane privileged material); daemon multi-plane client ACL, plane-scoped trash/list/purge/fsck with GC claim recovery; migration 81 (schema 52; migration 82 = schema 53 tolerance) adds `execution_plane` columns/immutable fence triggers with fail-safe populated access-log backfill; core/workers/routes/GC filtered per plane; Sandbox admin vault-maintenance/backup 403 and post-commit cleanup on Sandbox reset; per-plane backup blobs/prefixes/v2 manifests/escrow separate keyrings/`restore-objects` CLI/per-plane drills; `pg-objstore` 35+1, daemon 18, backup manifest/drill tests pass | Pre-schema-52 on-disk vault layout requires documented manual rebuild/copy; live two-host vault/backup drill not recorded; `pgos1` old-layout backup repositories require previous release |
 | D-28 | Guide/Academy/Companion/UAT and merchant-guide provider content | `implemented` | Guide 15 books/148 articles (148 Arabic overlays)/173 terms/33 screens including `b06-18`, Academy 12 modules/58 lessons/116 checks/242 questions/18 labs/104 tasks/8 exams/13 drills/7 pages, Companion bundle 72 tests, merchant guide/developer API and UAT Studio were updated and regenerated (2026-12-23: The Part Wall L5 — 42 routes, 18 wall actions, 18 areas, 3 Data Lab actions, 40 read-only verifiers, 76 tests / 6 files; the old 18-act/parity UAT was removed in the R8 cleanup); checkout/help drawer provider/test-mode copy covered by Playwright; provider docs include Arabic overview/getting-started/authentication/errors for all 20 with Arabic portal chrome/glossary/learning content; clarity/content gates pass | None; future content changes follow the Guide/Academy workflow |
 | D-29 | Deploy and local-launcher Sandbox provider seeding | `partial` | `core-rs seed base` seeds reference data without blueprints; `seed sandbox-providers` seeds all 20 Sandbox families with independent plane-bound control-API/Vault credentials; Stage 13a runs it after Nginx on Sandbox; Stage 13b runs `seed testing-live-providers` on Live only with explicit `SEED_TESTING_LIVE_EMULATORS=true`/`--with-testing-live-emulator` on an attested non-production testing server; Stage 13c runs `seed synthetic` after provider bootstrap; `pgctl up` and both launchers create/migrate the dedicated Fake Rails PostgreSQL store, configure KMS/attestation/provider creds and persistent 0600 webhook RSA key; force-fresh dumps/drops the dedicated Fake Rails PostgreSQL database plus Live/Sandbox/audit/log and vault; strict verify checks `/ready`/control auth/DB flags/seed presence (20 Live emulated gateways/routes/LIVE credentials when enabled, zero otherwise)/per-plane credential material; semantic `sandbox sync` excludes immutable gateways; deploy renders Sandbox Live introspection and fail-closed per-plane KEK/cert credentials; deploy crates (123/289/7/553) and targeted tests pass; wiring pinned by `sandbox-provider-seed-wiring`/`ci-content-playwright-gates` tests | External PostgreSQL policy convergence runs `core-rs migrate plane-policy` through the owner connection (fail-closed without it); edge Redis shared limiters and cookie CSRF are implemented. Multi-host fresh/update deploy of the full stage and live official-sandbox external certification are `BLOCKED_EXTERNAL`/unrecorded; launchers' seed wiring tests are string/command assertions rather than full stack boots. |
+| D-30 | Public checkout redesign | `partial` | [Live and sandbox plan](../../../design/06-ui/public_checkout_redesign_plan.md) implemented in the payer surface. Physical device evaluation, field interviews, full provider verification and performance targets remain open. |
 
 ## 4. Detail on the material gaps
 
@@ -155,6 +157,7 @@ Truthful residuals: external official-provider sandbox and attested testing-serv
 | D-16/D-17/D-19 | `backend-rs/crates/**/tests`, `tests/**`, edge suites |
 | D-21 | `packages/ui/src`, `admin-front`, `merchant-front`, `checkout-front`, `fake-rails-front` |
 | D-22 | `backend-rs/crates/pg-deploy-config/src/**`, `backend-rs/bins/pgctl/src/**`, `deploy/deploy.env.example`, `.github/workflows/fresh.yml` |
+| D-30 | `checkout-front/src/**`, `packages/ui/src/**`, `tests/e2e/checkout/**` |
 
 ## 6. Operational usage
 
@@ -182,7 +185,7 @@ D-02, D-04, D-05, D-06, D-08, D-13, D-14, D-20, D-22.
 
 ### Partial / implemented-unverified
 
-D-07, D-11, D-12, D-15, D-18, D-19, D-23, D-24, D-25, D-27, D-28, D-29.
+D-07, D-11, D-12, D-15, D-18, D-19, D-23, D-24, D-25, D-27, D-28, D-29, D-30.
 
 ### Blocked external
 

@@ -1,10 +1,12 @@
+import { linkForSavedAttempt } from "@/utils/security/idempotency";
+import { useReceipt } from "@/utils/useReceipt";
 import { dc } from "@/utils/dc";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useRoute } from "vue-router";
-import {PgAlert, PgButton, PgSpinner} from "@pg/ui";
+import { PgAlert, PgButton, PgSpinner } from "@pg/ui";
 import CheckoutLayout from "@/layouts/checkout";
-import {MonoRef, StatusBadge, SurfaceCard} from "@pg/ui";
+import { MonoRef, StatusBadge } from "@pg/ui";
 import { api } from "@/state/api";
 import { extractApiError } from "@/utils/errors/extractor";
 import { errorKeyForCode } from "@/utils/security/errorMessages";
@@ -17,16 +19,7 @@ type ReturnedStatus = {
 };
 
 /** Refunded/disputed attempts are settled for the hosted-return leg too. */
-const SETTLED_STATUSES = new Set([
-    "SUCCEEDED",
-    "FAILED",
-    "EXPIRED",
-    "CANCELLED",
-    "BLOCKED",
-    "REFUNDED",
-    "PARTIALLY_REFUNDED",
-    "DISPUTED",
-]);
+const SETTLED_STATUSES = new Set(["SUCCEEDED", "FAILED", "EXPIRED", "CANCELLED", "BLOCKED", "REFUNDED", "PARTIALLY_REFUNDED", "DISPUTED"]);
 
 const POLL_INTERVAL_MS = 6_000;
 const MAX_POLLS = 15;
@@ -40,6 +33,7 @@ const MAX_POLLS = 15;
 const PayStatusPage = dc(() => {
     const { t } = useLocale();
     const route = useRoute();
+    const receipt = useReceipt();
 
     const loading = ref(true);
     const error = ref<string | null>(null);
@@ -50,10 +44,9 @@ const PayStatusPage = dc(() => {
     let requestEpoch = 0;
     let requestController: AbortController | null = null;
 
-    const attemptToken = computed(() =>
-        String(route.query.attempt_token ?? route.query.attemptToken ?? route.query.reference ?? ""),
-    );
+    const attemptToken = computed(() => String(route.query.attempt_token ?? route.query.attemptToken ?? route.query.reference ?? ""));
     const reference = computed(() => snapshot.value?.reference ?? String(route.query.reference ?? ""));
+    const receiptLink = computed(() => (snapshot.value?.status === "SUCCEEDED" ? linkForSavedAttempt(snapshot.value.attemptId) : null));
     const settled = computed(() => Boolean(snapshot.value && SETTLED_STATUSES.has(snapshot.value.status)));
 
     const cancelTimer = () => {
@@ -107,9 +100,7 @@ const PayStatusPage = dc(() => {
             }
             const extracted = extractApiError(e);
             error.value =
-                extracted?.status === 404
-                    ? t("This Payment Link Is No Longer Available")
-                    : t(errorKeyForCode(extracted?.code, extracted?.status));
+                extracted?.status === 404 ? t("This Payment Link Is No Longer Available") : t(errorKeyForCode(extracted?.code, extracted?.status));
         } finally {
             if (requestController === controller) {
                 requestController = null;
@@ -147,7 +138,7 @@ const PayStatusPage = dc(() => {
 
     return () => (
         <CheckoutLayout title={t("Returning from the payment provider")}>
-            <SurfaceCard style={{ width: "100%", maxWidth: "560px" }}>
+            <section class="payer-task payer-return" aria-live="polite">
                 <div style={{ display: "flex", flexDirection: "column", gap: "16px", alignItems: "center", minWidth: 0 }}>
                     {loading.value ? (
                         <PgSpinner indeterminate size={42} color="primary" />
@@ -163,20 +154,32 @@ const PayStatusPage = dc(() => {
                     ) : snapshot.value ? (
                         <>
                             <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" }}>
-                                <span style={{ fontSize: "18px", fontWeight: 600, textAlign: "center" }}>
-                                    {outcomeTitle.value}
-                                </span>
+                                <span style={{ fontSize: "18px", fontWeight: 600, textAlign: "center" }}>{outcomeTitle.value}</span>
+                                {snapshot.value.status === "SUCCEEDED" && (
+                                    <span class="payer-success" aria-hidden="true">
+                                        ✓
+                                    </span>
+                                )}
                                 <StatusBadge status={snapshot.value.status} />
+                                {!settled.value && <p>{t("Please do not pay again while we check the result.")}</p>}
                             </div>
                             {reference.value && (
                                 <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "6px" }}>
-                                    <span style={{ fontSize: "12px", color: "var(--pg-ink-muted)" }}>
-                                        {t("Payment Reference")}
-                                    </span>
+                                    <span style={{ fontSize: "12px", color: "var(--pg-ink-muted)" }}>{t("Payment Reference")}</span>
                                     <div style={{ maxWidth: "100%", overflowX: "auto" }}>
                                         <MonoRef value={reference.value} />
                                     </div>
                                 </div>
+                            )}
+                            {receiptLink.value && (
+                                <PgButton
+                                    color="primary"
+                                    block
+                                    loading={receipt.downloading.value}
+                                    onClick={() => void receipt.download(receiptLink.value!, snapshot.value!.attemptId)}
+                                >
+                                    {t("Download receipt (PDF)")}
+                                </PgButton>
                             )}
                             {settled.value && (
                                 <span
@@ -196,7 +199,7 @@ const PayStatusPage = dc(() => {
                         </>
                     ) : null}
                 </div>
-            </SurfaceCard>
+            </section>
         </CheckoutLayout>
     );
 });

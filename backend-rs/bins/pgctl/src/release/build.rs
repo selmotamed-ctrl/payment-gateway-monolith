@@ -265,7 +265,7 @@ fn render_configuration(
     ] {
         let sub = portals_dir.join(portal.as_str());
         std::fs::create_dir_all(&sub).map_err(|error| ReleaseError::io(sub.display(), error))?;
-        let js = pg_deploy_plan::portal::render_runtime_config_js(config, portal);
+        let js = pg_deploy_plan::portal::render_runtime_config_js(config, &desired, portal);
         util::write_atomic(&sub.join("runtime-config.js"), js.as_bytes(), 0o644)
             .map_err(|error| ReleaseError::io("runtime-config.js", error))?;
     }

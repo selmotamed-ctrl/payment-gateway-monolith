@@ -32,7 +32,7 @@ Use the shape the task needs: a trace can use a comparison table, a failure dril
 
 - **Allow Fake Rails** reads **No** on the Sandbox overview. It is a Live testing-server policy flag; Fake Rails readiness is shown separately under **Provider readiness**.
 - **Live sync revision** starts at `0` and increments by 1 only when `pgctl sandbox sync` copies reference data from Live. Seeding and resetting do not change it. There is no second counter to match on that page; just record the number and compare it with **Last synced from Live** (`Never` before the first sync).
-- **Sandbox Merchants** displays `Sandbox Merchant <first 8 characters>` for the practice shop; `Development Test Merchant` is its Live name. The fixed Data Lab lab merchant is **Sandbox Merchant 0192f6a0**.
+- **Sandbox Merchants** shows the copied trade name **Development Test Merchant** for the practice shop. Search by name or merchant ID. The fixed Data Lab lab merchant is **Sandbox Merchant 0192f6a0**.
 
 ## Source verification rule
 

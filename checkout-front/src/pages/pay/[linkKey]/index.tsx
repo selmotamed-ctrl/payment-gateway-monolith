@@ -1,11 +1,22 @@
+import { useReceipt } from "@/utils/useReceipt";
+import brandMark from "@/assets/images/logo.svg";
 import { dc } from "@/utils/dc";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useRoute } from "vue-router";
-import {PgAlert, PgButton, PgIcon, PgProviderBadge, PgSpinner} from "@pg/ui";
-import {ThemedText} from "@pg/ui";
-import {StateView} from "@pg/ui";
-import { paySummaryProviderInput, paySummaryTestModeNotice, resolveCheckoutPlane, resolveSandboxInspectorVisibility, resolveTestMode, railProviderInput, resolveRailSandboxInspectorVisibility, TEST_MODE_NOTICE_KEY } from "@/utils/sandboxCapability";
+import { PgAlert, PgButton, PgIcon, PgProviderBadge, PgSpinner } from "@pg/ui";
+import { ThemedText } from "@pg/ui";
+import { StateView } from "@pg/ui";
+import {
+    paySummaryProviderInput,
+    paySummaryTestModeNotice,
+    resolveCheckoutPlane,
+    resolveSandboxInspectorVisibility,
+    resolveTestMode,
+    railProviderInput,
+    resolveRailSandboxInspectorVisibility,
+    TEST_MODE_NOTICE_KEY,
+} from "@/utils/sandboxCapability";
 import CheckoutLayout from "@/layouts/checkout";
 import { RailCards } from "@/components/rail-cards";
 import { RailFieldForm } from "@/components/rail-fields";
@@ -17,7 +28,7 @@ import { PushOrTransferRenderer } from "@/components/renderers/PushOrTransferRen
 import { PerRailInstructionsBanner } from "@/components/help/PerRailInstructionsBanner";
 import { CheckoutHelpDrawer } from "@/components/help/CheckoutHelpDrawer";
 import { SandboxCheckoutInspector } from "@/features/sandbox/SandboxCheckoutInspector";
-import {PgThemeMenu as ThemeMenu} from "@pg/ui";
+import { PgThemeMenu as ThemeMenu } from "@pg/ui";
 import type {
     AttemptSnapshot,
     AttemptStatus,
@@ -37,14 +48,17 @@ import {
     generateIdempotencyKey,
     getOrCreateIdempotencyKey,
     loadAttemptId,
+    intentStorageKey,
     saveAttemptId,
 } from "@/utils/security/idempotency";
 import { isTerminalStatus, startStatusPolling } from "@/utils/security/statusPolling";
 import { showSnackBar } from "@/utils/snackBar";
 import { buildRailFormSchema, normalizeFormValues } from "@/utils/zReady";
-import { adaptedLocale } from "@/plugins/localization";
+import { formatAmount } from "@/utils/money";
+import { usePayerGuidance } from "@/utils/payerGuidance";
+import { adaptedLocale, setLocale } from "@/plugins/localization";
 
-import {DescriptionList, MoneyDisplay, MonoRef, StatusBadge, SurfaceCard, type DescriptionItem} from "@pg/ui";
+import { DescriptionList, MonoRef, StatusBadge, SurfaceCard, type DescriptionItem } from "@pg/ui";
 type Phase = "SUMMARY" | "FORM" | "ACTION" | "CONFIRMING" | "RECEIPT" | "ERROR";
 
 /**
@@ -94,13 +108,7 @@ const stripMonetaryFields = (value: unknown, depth = 0): unknown => {
     return output;
 };
 
-const CANCEL_EVENTS: ReadonlySet<string> = new Set([
-    "cancel",
-    "cancelled",
-    "cancelcallback",
-    "fakerailscancel",
-    "fakerailscancelled",
-]);
+const CANCEL_EVENTS: ReadonlySet<string> = new Set(["cancel", "cancelled", "cancelcallback", "fakerailscancel", "fakerailscancelled"]);
 
 const actionExpiry = (action: ClientAction | null): string | null => {
     if (!action) {
@@ -112,6 +120,7 @@ const actionExpiry = (action: ClientAction | null): string | null => {
 const PayPage = dc(() => {
     const { t } = useLocale();
     const route = useRoute();
+    const receipt = useReceipt();
 
     const summary = ref<PayLinkSummary | null>(null);
     const loading = ref(true);
@@ -124,12 +133,44 @@ const PayPage = dc(() => {
     const formErrors = ref<Record<string, string>>({});
     const actionError = ref<string | null>(null);
     const submitting = ref(false);
+    const guide = usePayerGuidance();
+    const changing = ref(false);
+    const uncertain = ref(false);
+    const methods = computed(() => {
+        const rail = selectedRail.value;
+        return rail ? [rail] : (summary.value?.visibleRails ?? []);
+    });
+    const selectRail = (rail: RailDescriptor) => {
+        if (submitting.value || selectedRail.value || attempt.value || uncertain.value) return;
+        selectedRail.value = rail;
+        actionError.value = null;
+        void guide(".payer-entry input, .payer-entry [role=combobox], .payer-entry button");
+    };
+    const changeRail = () => {
+        if (submitting.value || attempt.value || uncertain.value) return;
+        if (!changing.value && Object.values(formValues.value).some(Boolean)) {
+            changing.value = true;
+            void guide(".payer-change button", true);
+            return;
+        }
+        changing.value = false;
+        selectedRail.value = null;
+        formValues.value = {};
+        formErrors.value = {};
+        actionError.value = null;
+        void guide(".pg-rail-choice [role=radio]", true);
+    };
 
     const attempt = ref<AttemptSnapshot | null>(null);
     const clientAction = ref<ClientAction | null>(null);
     const attemptStatus = ref<AttemptStatus>("CREATED");
     const reference = ref<string | null>(null);
     const helpOpen = ref(false);
+    watch(phase, (next, previous) => {
+        if (previous !== "SUMMARY" && !loading.value && !helpOpen.value) {
+            void guide(next === "FORM" ? ".pg-rail-choice [role=radio]" : ".payer-task", true);
+        }
+    });
 
     const resendAttemptsRemaining = ref<number | null>(null);
     const resendAvailableInSeconds = ref<number | null>(null);
@@ -196,7 +237,14 @@ const PayPage = dc(() => {
 
     const resumeAttempt = async (epoch: number, activeLinkKey: string, signal?: AbortSignal) => {
         const savedId = loadAttemptId(activeLinkKey);
+        uncertain.value = false;
         if (!savedId) {
+            // An interrupted initiate may have reached the provider without returning an ID.
+            try {
+                uncertain.value = Boolean(sessionStorage.getItem(intentStorageKey("initiate", activeLinkKey)));
+            } catch {
+                /* storage is optional */
+            }
             return;
         }
         try {
@@ -205,9 +253,8 @@ const PayPage = dc(() => {
                 return;
             }
             const snapshot = (response.data?.data ?? response.data) as AttemptSnapshot;
-            if (!snapshot?.attemptId) {
-                clearAttemptId(activeLinkKey);
-                clearIdempotencyKey("initiate", activeLinkKey);
+            if (snapshot?.attemptId !== savedId || !snapshot.status) {
+                uncertain.value = true;
                 return;
             }
             actionError.value = null;
@@ -230,6 +277,7 @@ const PayPage = dc(() => {
                 clearIdempotencyKey("initiate", activeLinkKey);
                 return;
             }
+            uncertain.value = true;
             actionError.value = safeError(e);
         }
     };
@@ -250,9 +298,9 @@ const PayPage = dc(() => {
             }
             const payload = response.data?.data ?? response.data ?? {};
             summary.value = payload.summary ?? payload;
-            const rails = summary.value?.visibleRails ?? [];
+
             // Never preselect a payment method: the payer must make that decision explicitly.
-            // `resumeAttempt()` restores the rail of an existing attempt when there is one.
+            // Resume the server action before offering a fresh choice.
             selectedRail.value = null;
             phase.value = "FORM";
             await resumeAttempt(epoch, activeLinkKey, controller.signal);
@@ -277,12 +325,31 @@ const PayPage = dc(() => {
 
     watch(linkKey, () => {
         resetAttemptState();
+        formValues.value = {};
+        changing.value = false;
         summary.value = null;
         selectedRail.value = null;
         void loadSummary();
     });
 
-    const currency = computed(() => summary.value?.currency ?? "LYD");
+    // The summary's top-level quote belongs to the FIRST method only.
+    // After a refresh, logs carry the amount actually charged for this attempt.
+    const currency = computed(() => attempt.value?.currency ?? summary.value?.currency ?? "");
+    const variableFees = computed(
+        () =>
+            !selectedRail.value &&
+            !attempt.value &&
+            summary.value?.visibleRails?.some((rail) => rail.fee && rail.fee.totalCharged !== summary.value?.totalAmount),
+    );
+    const quotedAmount = computed(() => {
+        const fee = selectedRail.value?.fee;
+        return attempt.value?.amount ?? (fee ? fee.totalCharged : summary.value?.totalAmount);
+    });
+    const total = computed(() => {
+        const amount = quotedAmount.value;
+        if (!currency.value || !amount || !/^\d+(?:\.\d+)?$/.test(amount)) return "";
+        return formatAmount(amount, currency.value);
+    });
 
     const breakdownItems = computed<DescriptionItem[]>(() => {
         const data = summary.value;
@@ -299,11 +366,8 @@ const PayPage = dc(() => {
         ];
         if (data.feeBearerMode !== "MERCHANT_ABSORBS") {
             items.push({
-                label:
-                    data.feeBearerMode === "SPLIT"
-                        ? `${t("Service Fee")} (${data.splitPercent ?? "0"}%)`
-                        : t("Service Fee"),
-                value: data.feeAmount,
+                label: data.feeBearerMode === "SPLIT" ? `${t("Service Fee")} (${data.splitPercent ?? "0"}%)` : t("Service Fee"),
+                value: selectedRail.value?.fee?.payerSurcharge ?? data.feeAmount,
                 money: true,
                 currency: currency.value,
             });
@@ -336,6 +400,7 @@ const PayPage = dc(() => {
             }
         }
         formErrors.value = errors;
+        void guide('.payer-entry [aria-invalid="true"]', true);
         return false;
     };
 
@@ -514,11 +579,14 @@ const PayPage = dc(() => {
     const applySnapshot = (snapshot: AttemptSnapshot) => {
         const previousAttemptId = attempt.value?.attemptId ?? null;
         const sameAttempt = previousAttemptId !== null && previousAttemptId === snapshot.attemptId;
+        if (sameAttempt && isTerminalStatus(attemptStatus.value) && !isTerminalStatus(snapshot.status)) return;
         const previous = sameAttempt ? attempt.value : null;
         // Status frames are sparse: keep the fields only the logs endpoint returns
         // (OTP attempts used, public outputs) for the same attempt.
         attempt.value = {
             ...snapshot,
+            amount: snapshot.amount ?? previous?.amount,
+            currency: snapshot.currency ?? previous?.currency,
             otpAttempts: snapshot.otpAttempts ?? previous?.otpAttempts,
             publicOutputs: snapshot.publicOutputs ?? previous?.publicOutputs,
         };
@@ -542,10 +610,16 @@ const PayPage = dc(() => {
             clearCountdown();
         }
         if (isTerminalStatus(snapshot.status)) {
+            confirmIntent = null;
             clearAttemptId(linkKey.value);
             clearIdempotencyKey("initiate", linkKey.value);
             clearCountdown();
             closeStream();
+            for (const field of selectedRail.value?.fields ?? []) {
+                if (field.sensitivity === "PAN" || field.sensitivity === "SENSITIVE" || field.inputType === "otp") {
+                    delete formValues.value[field.key];
+                }
+            }
             phase.value = snapshot.status === "SUCCEEDED" ? "RECEIPT" : "ERROR";
             return;
         }
@@ -586,15 +660,9 @@ const PayPage = dc(() => {
         countdownTimer = window.setInterval(tick, 1000);
     };
 
-    const resetAttemptState = (options: { cancelActive?: boolean } = {}) => {
+    const resetAttemptState = () => {
         attemptEpoch += 1;
         cancelling = false;
-        const active = attempt.value;
-        if (options.cancelActive && active && !isTerminalStatus(attemptStatus.value)) {
-            // A rail switch is a new intent; abandon the old attempt without
-            // letting its cancel failure block the payer.
-            void api.post(urlsMap.payCancel(linkKey.value, active.attemptId), {}).catch(() => undefined);
-        }
         closeStream();
         clearCountdown();
         confirmIntent = null;
@@ -611,14 +679,12 @@ const PayPage = dc(() => {
         resumedAction.value = false;
         updatesDegraded.value = false;
         lastEventId = null;
-        clearAttemptId(linkKey.value);
-        clearIdempotencyKey("initiate", linkKey.value);
         phase.value = "FORM";
     };
 
     const initiate = async () => {
         const rail = selectedRail.value;
-        if (!rail || submitting.value) {
+        if (!rail || !total.value || submitting.value || uncertain.value || attempt.value || changing.value) {
             return;
         }
         if (!validate()) {
@@ -638,6 +704,11 @@ const PayPage = dc(() => {
                 return;
             }
             const payload = (response.data?.data ?? response.data ?? {}) as InitiateResponse;
+            if (!payload.attemptId) {
+                uncertain.value = true;
+                void guide(".payer-task", true);
+                return;
+            }
             saveAttemptId(activeLinkKey, payload.attemptId);
             reference.value = payload.reference ?? null;
             attemptStatus.value = payload.status ?? "CREATED";
@@ -656,15 +727,19 @@ const PayPage = dc(() => {
                 startCountdown(payload.clientAction.expires_at);
             }
             phase.value = "ACTION";
-            openStream(payload.attemptId);
+            applySnapshot(attempt.value);
+            if (!isTerminalStatus(attemptStatus.value)) openStream(payload.attemptId);
         } catch (e) {
             if (epoch !== attemptEpoch || linkKey.value !== activeLinkKey) {
                 return;
             }
             const status = extractApiError(e)?.status ?? 0;
             // A definitive client error means this intent is dead: the next click is a new intent.
-            if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+            if (status >= 400 && status < 500 && status !== 408 && status !== 409 && status !== 429) {
                 clearIdempotencyKey("initiate", activeLinkKey);
+            } else {
+                uncertain.value = true;
+                void guide(".payer-task", true);
             }
             actionError.value = safeError(e);
         } finally {
@@ -676,7 +751,7 @@ const PayPage = dc(() => {
 
     const confirmOtp = async (otp: string) => {
         const current = attempt.value;
-        if (!current || submitting.value || isTerminalStatus(attemptStatus.value)) {
+        if (!current || cancelling || submitting.value || isTerminalStatus(attemptStatus.value)) {
             return;
         }
         const activeLinkKey = linkKey.value;
@@ -694,10 +769,10 @@ const PayPage = dc(() => {
                 idempotencyKey,
             });
             if (
-                epoch !== attemptEpoch
-                || linkKey.value !== activeLinkKey
-                || attempt.value?.attemptId !== activeAttemptId
-                || isTerminalStatus(attemptStatus.value)
+                epoch !== attemptEpoch ||
+                linkKey.value !== activeLinkKey ||
+                attempt.value?.attemptId !== activeAttemptId ||
+                isTerminalStatus(attemptStatus.value)
             ) {
                 return;
             }
@@ -709,10 +784,10 @@ const PayPage = dc(() => {
             }
         } catch (e) {
             if (
-                epoch !== attemptEpoch
-                || linkKey.value !== activeLinkKey
-                || attempt.value?.attemptId !== activeAttemptId
-                || isTerminalStatus(attemptStatus.value)
+                epoch !== attemptEpoch ||
+                linkKey.value !== activeLinkKey ||
+                attempt.value?.attemptId !== activeAttemptId ||
+                isTerminalStatus(attemptStatus.value)
             ) {
                 return;
             }
@@ -765,7 +840,7 @@ const PayPage = dc(() => {
 
     const cancelAttempt = async (options: { byPayer?: boolean } = {}) => {
         const current = attempt.value;
-        if (!current || cancelling || isTerminalStatus(attemptStatus.value)) {
+        if (!current || submitting.value || cancelling || isTerminalStatus(attemptStatus.value)) {
             return;
         }
         const activeLinkKey = linkKey.value;
@@ -773,33 +848,31 @@ const PayPage = dc(() => {
         const epoch = attemptEpoch;
         cancelling = true;
         try {
-            await api.post(urlsMap.payCancel(activeLinkKey, activeAttemptId), {});
+            const response = await api.post(urlsMap.payCancel(activeLinkKey, activeAttemptId), {});
             if (
-                epoch !== attemptEpoch
-                || linkKey.value !== activeLinkKey
-                || attempt.value?.attemptId !== activeAttemptId
-                || isTerminalStatus(attemptStatus.value)
+                epoch !== attemptEpoch ||
+                linkKey.value !== activeLinkKey ||
+                attempt.value?.attemptId !== activeAttemptId ||
+                isTerminalStatus(attemptStatus.value)
             ) {
                 return;
             }
             actionError.value = null;
-            closeStream();
-            clearCountdown();
-            // A cancelled attempt is terminal: the next click is a new intent.
-            clearIdempotencyKey("initiate", activeLinkKey);
-            clearAttemptId(activeLinkKey);
-            attempt.value = null;
-            clientAction.value = null;
-            attemptStatus.value = "CANCELLED";
-            cancelledByPayer.value = options.byPayer !== false;
-            resetResendState();
-            phase.value = "ERROR";
+            // A gateway can finish a payment while cancellation is in flight.
+            const result = response.data?.data ?? response.data;
+            if (result?.attemptId !== activeAttemptId || !result.status) {
+                phase.value = "CONFIRMING";
+                refreshAttempt();
+                return;
+            }
+            cancelledByPayer.value = result.status === "CANCELLED" && options.byPayer !== false;
+            applySnapshot({ ...current, status: result.status });
         } catch (e) {
             if (
-                epoch !== attemptEpoch
-                || linkKey.value !== activeLinkKey
-                || attempt.value?.attemptId !== activeAttemptId
-                || isTerminalStatus(attemptStatus.value)
+                epoch !== attemptEpoch ||
+                linkKey.value !== activeLinkKey ||
+                attempt.value?.attemptId !== activeAttemptId ||
+                isTerminalStatus(attemptStatus.value)
             ) {
                 return;
             }
@@ -851,7 +924,11 @@ const PayPage = dc(() => {
         const activeLinkKey = linkKey.value;
         const activeAttemptId = current.attemptId;
         const epoch = attemptEpoch;
-        const normalize = (value: string) => value.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+        const normalize = (value: string) =>
+            value
+                .trim()
+                .toLowerCase()
+                .replace(/[^a-z0-9]/g, "");
         const normalized = normalize(event);
         const aliasKey = Object.keys(CLIENT_EVENT_ALIASES).find((key) => normalize(key) === normalized);
         const canonical = aliasKey ? CLIENT_EVENT_ALIASES[aliasKey] : event;
@@ -868,20 +945,20 @@ const PayPage = dc(() => {
             clearIdempotencyKey("client-event", idempotencyScope);
         } catch (e) {
             if (
-                epoch === attemptEpoch
-                && linkKey.value === activeLinkKey
-                && attempt.value?.attemptId === activeAttemptId
-                && !isTerminalStatus(attemptStatus.value)
+                epoch === attemptEpoch &&
+                linkKey.value === activeLinkKey &&
+                attempt.value?.attemptId === activeAttemptId &&
+                !isTerminalStatus(attemptStatus.value)
             ) {
                 actionError.value = safeError(e);
             }
         }
         if (
-            cancelRequested
-            && epoch === attemptEpoch
-            && linkKey.value === activeLinkKey
-            && attempt.value?.attemptId === activeAttemptId
-            && !isTerminalStatus(attemptStatus.value)
+            cancelRequested &&
+            epoch === attemptEpoch &&
+            linkKey.value === activeLinkKey &&
+            attempt.value?.attemptId === activeAttemptId &&
+            !isTerminalStatus(attemptStatus.value)
         ) {
             // The provider's lightbox was closed/cancelled: reflect it on the
             // attempt instead of leaving it AWAITING_CUSTOMER until expiry.
@@ -894,14 +971,10 @@ const PayPage = dc(() => {
         showSnackBar({ type: "success", message: t(key) });
     };
 
-    const sandboxEnabled = computed(() =>
-        resolveRailSandboxInspectorVisibility(selectedRail.value, summary.value, linkKey.value),
-    );
+    const sandboxEnabled = computed(() => resolveRailSandboxInspectorVisibility(selectedRail.value, summary.value, linkKey.value));
     const executionPlane = computed(() => resolveCheckoutPlane(summary.value, linkKey.value));
     const testMode = computed(() => resolveTestMode(summary.value, linkKey.value));
-    const providerInput = computed(
-        () => railProviderInput(selectedRail.value, summary.value) ?? paySummaryProviderInput(summary.value),
-    );
+    const providerInput = computed(() => railProviderInput(selectedRail.value, summary.value) ?? paySummaryProviderInput(summary.value));
     const selectedGatewayCode = computed(() => {
         const rail = selectedRail.value as (RailDescriptor & { routes?: Array<Record<string, any>>; provider?: Record<string, any> }) | null;
         const route = rail?.routes?.[0];
@@ -914,13 +987,11 @@ const PayPage = dc(() => {
             null
         );
     });
-    const serverTestModeNotice = computed(() =>
-        testMode.value ? (paySummaryTestModeNotice(summary.value) ?? TEST_MODE_NOTICE_KEY) : "",
-    );
+    const serverTestModeNotice = computed(() => (testMode.value ? (paySummaryTestModeNotice(summary.value) ?? TEST_MODE_NOTICE_KEY) : ""));
 
     const autoFillSandboxAccount = (account: SandboxAccountItem) => {
         const rail = selectedRail.value;
-        if (!rail) return;
+        if (!rail || submitting.value || uncertain.value || phase.value !== "FORM") return;
         const next: Record<string, string> = { ...formValues.value };
         for (const field of rail.fields ?? []) {
             const key = field.key.toLowerCase();
@@ -929,16 +1000,16 @@ const PayPage = dc(() => {
                 next[field.key] = "";
             } else if (inputType === "select") {
                 const options = field.options ?? [];
-                next[field.key] = options.includes(account.identifier) ? account.identifier : options[0] ?? "";
+                next[field.key] = options.includes(account.identifier) ? account.identifier : (options[0] ?? "");
             } else if (/(cvv|cvc|pin|secret|password)/.test(key) || field.sensitivity === "SENSITIVE") {
                 next[field.key] = account.secretPin;
             } else if (key.includes("expir")) {
                 next[field.key] = account.expiry ?? "";
             } else if (
-                field.sensitivity === "PAN"
-                || inputType === "phone"
-                || inputType === "wallet_id"
-                || /(card|pan|account|phone|mobile|wallet|msisdn|subscriber|identifier|voucher|serial)/.test(key)
+                field.sensitivity === "PAN" ||
+                inputType === "phone" ||
+                inputType === "wallet_id" ||
+                /(card|pan|account|phone|mobile|wallet|msisdn|subscriber|identifier|voucher|serial)/.test(key)
             ) {
                 next[field.key] = account.identifier;
             }
@@ -987,10 +1058,7 @@ const PayPage = dc(() => {
             body.append("file", file);
             // The core endpoint is part of the proof-upload contract; it is only
             // called when the rail advertises `proof_upload_allowed`.
-            await api.post(
-                `v1/pay/${encodeURIComponent(activeLinkKey)}/logs/${encodeURIComponent(activeAttemptId)}/proof`,
-                body,
-            );
+            await api.post(`v1/pay/${encodeURIComponent(activeLinkKey)}/logs/${encodeURIComponent(activeAttemptId)}/proof`, body);
             if (epoch === attemptEpoch && linkKey.value === activeLinkKey && attempt.value?.attemptId === activeAttemptId) {
                 showNotice("Proof uploaded");
             }
@@ -1093,7 +1161,7 @@ const PayPage = dc(() => {
                     <EmbeddedWidgetRenderer
                         action={action}
                         error={actionError.value}
-                        amount={summary.value?.totalAmount ?? null}
+                        amount={quotedAmount.value ?? null}
                         currency={currency.value}
                         reference={reference.value}
                         language={currentLocale.value}
@@ -1144,54 +1212,16 @@ const PayPage = dc(() => {
 
     return () => (
         <CheckoutLayout>
-            <div
-                style={{
-                    width: "100%",
-                    maxWidth: "560px",
-                    minWidth: 0,
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "16px",
-                }}
-            >
-                <div
-                    style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        gap: "8px",
-                        flexWrap: "wrap",
-                        minWidth: 0,
-                    }}
-                >
-                    <span
-                        style={{
-                            fontSize: "15px",
-                            fontWeight: 600,
-                            color: "var(--pg-ink-primary)",
-                            minWidth: 0,
-                            overflowWrap: "anywhere",
-                        }}
-                    >
-                        {summary.value?.merchantTradeName ?? ""}
+            <div class="payer">
+                <header class="payer-header">
+                    <span class="payer-brand">
+                        <img alt="" width={32} height={32} src={brandMark} />
+                        {t("Payment Gateway")}
                     </span>
-                    {providerInput.value && (
-                        <PgProviderBadge
-                            provider={providerInput.value}
-                            showEnvironment={true}
-                            showPlane={true}
-                            size="sm"
-                        />
-                    )}
+                    {providerInput.value && <PgProviderBadge provider={providerInput.value} showEnvironment={true} showPlane={true} size="sm" />}
                     <div style={{ display: "flex", alignItems: "center", gap: "2px", flexShrink: 0 }}>
                         <ThemeMenu />
-                        <PgButton
-                            icon
-                            variant="text"
-                            size="small"
-                            aria-label={t("Help & Support")}
-                            onClick={() => (helpOpen.value = true)}
-                        >
+                        <PgButton icon variant="text" size="small" aria-label={t("Help & Support")} onClick={() => (helpOpen.value = true)}>
                             <PgIcon icon="mdi-help-circle-outline" size={18} />
                         </PgButton>
                         <PgButton
@@ -1199,24 +1229,20 @@ const PayPage = dc(() => {
                             size="small"
                             onClick={() => {
                                 const next = adaptedLocale.current.value === "ar" ? "en" : "ar";
-                                localStorage.setItem("locale-name", next);
-                                location.reload();
+                                setLocale(next);
                             }}
                         >
                             {adaptedLocale.current.value === "ar" ? "English" : "العربية"}
                         </PgButton>
                     </div>
-                </div>
+                </header>
 
                 {loading.value ? (
                     <StateView loading={true} minHeight="320px" />
                 ) : loadError.value ? (
                     <SurfaceCard>
                         <div style={{ display: "flex", flexDirection: "column", gap: "14px", alignItems: "center" }}>
-                            <ThemedText
-                                type="defaultSemiBold"
-                                style={{ fontSize: "17px", color: "var(--pg-ink-primary)" }}
-                            >
+                            <ThemedText type="defaultSemiBold" style={{ fontSize: "17px", color: "var(--pg-ink-primary)" }}>
                                 {loadErrorTitle.value}
                             </ThemedText>
                             <PgAlert tone="danger" density="compact">
@@ -1230,303 +1256,327 @@ const PayPage = dc(() => {
                 ) : (
                     <>
                         {testMode.value && (
-                            <PgAlert
-                                tone="warning"
-                                density="compact"
-                                title={t(serverTestModeNotice.value || TEST_MODE_NOTICE_KEY)}
-                            >
+                            <PgAlert tone="warning" density="compact" title={t(serverTestModeNotice.value || TEST_MODE_NOTICE_KEY)}>
                                 {t("This is a test payment. No real money will be charged.")}
                             </PgAlert>
                         )}
-                        <SurfaceCard title={t("Payment Summary")}>
-                            <div style={{ display: "flex", flexDirection: "column", gap: "12px", minWidth: 0 }}>
-                                {(summary.value?.description ||
-                                    (summary.value?.title && summary.value.title !== t("Payment Link"))) && (
-                                    <span
-                                        style={{
-                                            fontSize: "13px",
-                                            color: "var(--pg-ink-secondary)",
-                                            overflowWrap: "anywhere",
-                                        }}
-                                    >
-                                        {summary.value.description ?? summary.value.title}
-                                    </span>
-                                )}
-                                <div
-                                    style={{
-                                        display: "flex",
-                                        justifyContent: "space-between",
-                                        alignItems: "flex-end",
-                                        gap: "12px",
-                                        flexWrap: "wrap",
-                                    }}
-                                >
-                                    <span
-                                        style={{
-                                            fontSize: "13px",
-                                            fontWeight: 500,
-                                            color: "var(--pg-ink-secondary)",
-                                        }}
-                                    >
-                                        {t("Amount Charged")}
-                                    </span>
-                                    <MoneyDisplay
-                                        amount={summary.value?.totalAmount ?? "0"}
-                                        currency={currency.value}
-                                        size="xl"
-                                    />
-                                </div>
-                                <div style={{ height: "1px", backgroundColor: "var(--pg-border-subtle)" }} />
-                                <span style={{ fontSize: "11px", fontWeight: 600, color: "var(--pg-ink-muted)" }}>
-                                    {t("Amount Breakdown")}
-                                </span>
-                                <DescriptionList
-                                    ariaLabel={t("Amount Breakdown")}
-                                    items={breakdownItems.value}
-                                />
-                                {summary.value?.expiresAt && (
-                                    <span style={{ fontSize: "12px", color: "var(--pg-ink-muted)" }}>
-                                        {t("Expires At")}: {summary.value.expiresAt}
-                                    </span>
-                                )}
-                            </div>
-                        </SurfaceCard>
-
-                        {updatesDegraded.value && (phase.value === "ACTION" || phase.value === "CONFIRMING") && (
-                            <PgAlert tone="info" density="compact">
-                                {t("Live updates paused. Checking the payment status periodically.")}
-                            </PgAlert>
-                        )}
-
-                        {phase.value === "FORM" && (
-                            <SurfaceCard>
-                                <div style={{ display: "flex", flexDirection: "column", gap: "14px", minWidth: 0 }}>
-                                    <RailCards
-                                        rails={summary.value?.visibleRails ?? []}
-                                        selectedCode={selectedRail.value?.code ?? null}
-                                        onSelect={(rail) => {
-                                            if (selectedRail.value?.code === rail.code) {
-                                                return;
-                                            }
-                                            // A different rail is a different payment
-                                            // intent; abandon the old attempt and start clean.
-                                            resetAttemptState({ cancelActive: true });
-                                            selectedRail.value = rail;
-                                            formValues.value = {};
-                                            formErrors.value = {};
-                                        }}
-                                    />
-
-                                    {selectedRail.value && (
-                                        <RailFieldForm
-                                            fields={selectedRail.value.fields ?? []}
-                                            values={formValues.value}
-                                            errors={formErrors.value}
-                                            onChange={(key, value) => {
-                                                if (formValues.value[key] !== value) {
-                                                    clearIdempotencyKey("initiate", linkKey.value);
-                                                }
-                                                formValues.value = { ...formValues.value, [key]: value };
-                                                if (formErrors.value[key]) {
-                                                    const next = { ...formErrors.value };
-                                                    delete next[key];
-                                                    formErrors.value = next;
-                                                }
-                                            }}
+                        <div class="payer-grid">
+                            <aside class="payer-summary" aria-label={t("Payment Summary")}>
+                                <div class="payer-shop">
+                                    {summary.value?.merchantLogoUrl && (
+                                        <img
+                                            width="44"
+                                            height="44"
+                                            alt=""
+                                            referrerpolicy="no-referrer"
+                                            src={summary.value.merchantLogoUrl}
+                                            onError={(event: Event) => ((event.target as HTMLImageElement).hidden = true)}
                                         />
                                     )}
-
-                                    {actionError.value && (
-                                        <PgAlert tone="danger" density="compact">
-                                            {actionError.value}
-                                        </PgAlert>
-                                    )}
-
-                                    <PgButton
-                                        color="primary"
-                                        size="large"
-                                        block
-                                        loading={submitting.value}
-                                        disabled={!selectedRail.value}
-                                        onClick={() => void initiate()}
-                                    >
-                                        {t("Pay Now")}
-                                    </PgButton>
-
-                                    {/* Instructions are reference material: keep them below the
-                                        decision so the total, methods and action own the fold. */}
-                                    <PerRailInstructionsBanner
-                                        rail={selectedRail.value}
-                                        locale={currentLocale.value}
-                                        onOpenHelp={() => (helpOpen.value = true)}
-                                    />
+                                    <h1 dir="auto">{summary.value?.merchantTradeName}</h1>
                                 </div>
-                            </SurfaceCard>
-                        )}
-
-                        {phase.value === "ACTION" && (
-                            <SurfaceCard>
-                                <div style={{ display: "flex", flexDirection: "column", gap: "16px", minWidth: 0 }}>
-                                    {remainingSeconds.value != null && (
-                                        <ThemedText style={{ fontSize: "12px", color: "var(--pg-ink-muted)" }}>
-                                            {t("Expires At")}: {Math.floor(remainingSeconds.value / 60)}:
-                                            {String(remainingSeconds.value % 60).padStart(2, "0")}
-                                        </ThemedText>
-                                    )}
-                                    {renderReference()}
-                                    {renderAction()}
+                                {summary.value?.title && summary.value?.title !== summary.value?.description && (
+                                    <strong dir="auto">{summary.value.title}</strong>
+                                )}
+                                {summary.value?.description && <p dir="auto">{summary.value.description}</p>}
+                                <div class="payer-total">
+                                    <span>
+                                        {t(phase.value === "RECEIPT" ? "Amount paid" : variableFees.value ? "Amount before fees" : "Total payable")}
+                                    </span>
+                                    <bdi dir="ltr">
+                                        {variableFees.value ? formatAmount(summary.value?.baseAmount, currency.value) : total.value || "—"}
+                                    </bdi>
+                                    {variableFees.value && <small>{t("Choose a method to see the final total.")}</small>}
                                 </div>
-                            </SurfaceCard>
-                        )}
-
-                        {phase.value === "CONFIRMING" && (
-                            <SurfaceCard>
-                                <div
-                                    style={{
-                                        display: "flex",
-                                        flexDirection: "column",
-                                        gap: "16px",
-                                        alignItems: "center",
-                                        minWidth: 0,
-                                    }}
-                                >
-                                    <PgSpinner indeterminate size={48} color="primary" width={4} />
-                                    <ThemedText type="defaultSemiBold" style={{ fontSize: "17px" }}>
-                                        {complianceHold.value
-                                            ? t("Under compliance review")
-                                            : t("Confirming your payment")}
-                                    </ThemedText>
-                                    <ThemedText style={{ fontSize: "13px", color: "var(--pg-ink-muted)", textAlign: "center" }}>
-                                        {complianceHold.value
-                                            ? t("Your payment was captured and is being reviewed by our compliance team.")
-                                            : t("Waiting for provider confirmation")}
-                                    </ThemedText>
-                                    {actionError.value && (
-                                        <PgAlert tone="danger" density="compact">
-                                            {actionError.value}
-                                        </PgAlert>
+                                {total.value &&
+                                    !variableFees.value &&
+                                    !resumedAction.value &&
+                                    summary.value?.feeBearerMode !== "MERCHANT_ABSORBS" && (
+                                        <DescriptionList ariaLabel={t("Amount Breakdown")} items={breakdownItems.value} />
                                     )}
-                                    <div
-                                        style={{
-                                            display: "flex",
-                                            flexDirection: "column",
-                                            alignItems: "center",
-                                            gap: "6px",
-                                        }}
-                                    >
-                                        <span style={{ fontSize: "12px", color: "var(--pg-ink-muted)" }}>
-                                            {t("Payment Status")}
-                                        </span>
-                                        <StatusBadge status={attemptStatus.value} />
-                                    </div>
-                                    {renderReference()}
-                                    <PgButton variant="tonal" onClick={() => void cancelAttempt()}>
-                                        {t("Cancel")}
-                                    </PgButton>
-                                </div>
-                            </SurfaceCard>
-                        )}
+                                {summary.value?.expiresAt && phase.value === "FORM" && (
+                                    <small>
+                                        {t("Expires At")} ·{" "}
+                                        <bdi>
+                                            {new Date(summary.value.expiresAt).toLocaleString(currentLocale.value, {
+                                                dateStyle: "medium",
+                                                timeStyle: "short",
+                                            })}
+                                        </bdi>
+                                    </small>
+                                )}
+                            </aside>
+                            <section class="payer-task" tabindex={-1} aria-label={t("Payment Status")}>
+                                <span class="payer-announcement" role="status">
+                                    {phase.value === "RECEIPT"
+                                        ? t("Payment Complete")
+                                        : phase.value === "ACTION" && clientAction.value?.kind === "SHOW_OTP_FORM"
+                                          ? t("Enter Verification Code")
+                                          : phase.value === "ERROR"
+                                            ? t("Cannot process this payment")
+                                            : ""}
+                                </span>
+                                {updatesDegraded.value && (phase.value === "ACTION" || phase.value === "CONFIRMING") && (
+                                    <PgAlert tone="info" density="compact">
+                                        {t("Live updates paused. Checking the payment status periodically.")}
+                                    </PgAlert>
+                                )}
 
-                        {phase.value === "RECEIPT" && (
-                            <SurfaceCard>
-                                <div
-                                    style={{
-                                        display: "flex",
-                                        flexDirection: "column",
-                                        gap: "14px",
-                                        alignItems: "center",
-                                        minWidth: 0,
-                                    }}
-                                >
-                                    <ThemedText type="defaultSemiBold" style={{ fontSize: "19px" }}>
-                                        {t("Payment Receipt")}
-                                    </ThemedText>
-                                    <StatusBadge status="SUCCEEDED" label={t("Payment Complete")} />
-                                    <MoneyDisplay
-                                        amount={summary.value?.totalAmount ?? "0"}
-                                        currency={currency.value}
-                                        size="xl"
-                                    />
-                                    {renderReference()}
-                                    {summary.value?.redirectUrl && isAllowedRedirect(summary.value.redirectUrl, summary.value.allowlistedRedirectHosts) && (
-                                        <PgButton
-                                            color="primary"
-                                            onClick={() => window.location.assign(summary.value!.redirectUrl!)}
-                                        >
-                                            {t("Return To Merchant")}
-                                        </PgButton>
-                                    )}
-                                </div>
-                            </SurfaceCard>
-                        )}
-
-                        {phase.value === "ERROR" && (
-                            <SurfaceCard>
-                                <div
-                                    style={{
-                                        display: "flex",
-                                        flexDirection: "column",
-                                        gap: "14px",
-                                        alignItems: "center",
-                                        minWidth: 0,
-                                    }}
-                                >
-                                    <ThemedText type="defaultSemiBold" style={{ fontSize: "18px" }}>
-                                        {cancelledByPayer.value || attemptStatus.value === "CANCELLED"
-                                            ? t("Payment Cancelled")
-                                            : attemptStatus.value === "EXPIRED"
-                                                ? t("Payment Expired")
-                                                : attemptStatus.value === "REFUNDED"
-                                                    ? t("Payment Refunded")
-                                                    : attemptStatus.value === "PARTIALLY_REFUNDED"
-                                                        ? t("Payment Partially Refunded")
-                                                        : attemptStatus.value === "DISPUTED"
-                                                            ? t("Payment Disputed")
-                                                            : t("Payment Failed")}
-                                    </ThemedText>
-                                    {actionError.value ? (
-                                        <PgAlert tone="danger" density="compact">
-                                            {actionError.value}
+                                {phase.value === "FORM" &&
+                                    (uncertain.value ? (
+                                        <div class="payer-stack" role="status">
+                                            <PgAlert tone="warning">
+                                                {t("Payment status is uncertain. Do not pay again. Contact support to check the result.")}
+                                            </PgAlert>
+                                            {loadAttemptId(linkKey.value) && (
+                                                <PgButton onClick={() => void loadSummary()}>{t("Check status now")}</PgButton>
+                                            )}
+                                            <PgButton variant="tonal" onClick={() => (helpOpen.value = true)}>
+                                                {t("Help & Support")}
+                                            </PgButton>
+                                        </div>
+                                    ) : !total.value || !methods.value.length ? (
+                                        <PgAlert tone="warning">
+                                            {t(!total.value ? "The total is unavailable." : "No payment methods are available.")}
                                         </PgAlert>
                                     ) : (
-                                        <ThemedText style={{ fontSize: "13px", color: "var(--pg-ink-muted)", textAlign: "center" }}>
-                                            {cancelledByPayer.value || attemptStatus.value === "CANCELLED"
-                                                ? t("You cancelled this payment. You can try another method.")
-                                                : attemptStatus.value === "EXPIRED"
-                                                    ? t("Payment Attempt Expired")
-                                                    : attemptStatus.value === "REFUNDED"
-                                                        ? t("This payment has been refunded.")
-                                                        : attemptStatus.value === "PARTIALLY_REFUNDED"
-                                                            ? t("This payment has been partially refunded.")
-                                                            : attemptStatus.value === "DISPUTED"
-                                                                ? t("This payment is under dispute.")
-                                                                : t("Cannot process this payment")}
-                                        </ThemedText>
-                                    )}
+                                        <div class="payer-stack">
+                                            <RailCards rails={methods.value} selectedCode={selectedRail.value?.code ?? null} onSelect={selectRail} />
+                                            {selectedRail.value &&
+                                                (summary.value?.visibleRails.length ?? 0) > 1 &&
+                                                (changing.value ? (
+                                                    <div class="payer-change">
+                                                        <p>{t("Changing method clears the details you entered.")}</p>
+                                                        <PgButton
+                                                            variant="text"
+                                                            onClick={() => {
+                                                                changing.value = false;
+                                                                void guide(".payer-entry input, .payer-entry button", true);
+                                                            }}
+                                                        >
+                                                            {t("Keep method")}
+                                                        </PgButton>
+                                                        <PgButton variant="tonal" onClick={changeRail}>
+                                                            {t("Change payment method")}
+                                                        </PgButton>
+                                                    </div>
+                                                ) : (
+                                                    <PgButton variant="text" disabled={submitting.value} onClick={changeRail}>
+                                                        {t("Change payment method")}
+                                                    </PgButton>
+                                                ))}
+                                            {selectedRail.value && (
+                                                <div class="payer-entry" inert={submitting.value || changing.value}>
+                                                    <RailFieldForm
+                                                        fields={selectedRail.value.fields ?? []}
+                                                        values={formValues.value}
+                                                        errors={formErrors.value}
+                                                        onChange={(key, value) => {
+                                                            if (formValues.value[key] !== value) {
+                                                                clearIdempotencyKey("initiate", linkKey.value);
+                                                            }
+                                                            formValues.value[key] = value;
+                                                            if (formErrors.value[key]) {
+                                                                const next = { ...formErrors.value };
+                                                                delete next[key];
+                                                                formErrors.value = next;
+                                                            }
+                                                        }}
+                                                    />
+
+                                                    {actionError.value && (
+                                                        <PgAlert tone="danger" density="compact">
+                                                            {actionError.value}
+                                                        </PgAlert>
+                                                    )}
+
+                                                    <PgButton
+                                                        color="primary"
+                                                        size="large"
+                                                        block
+                                                        loading={submitting.value}
+                                                        disabled={submitting.value || changing.value}
+                                                        onClick={() => void initiate()}
+                                                    >
+                                                        {t("Pay Now")} · <bdi dir="ltr">{total.value}</bdi>
+                                                    </PgButton>
+
+                                                    {/* Instructions are reference material: keep them below the
+                                        decision so the total, methods and action own the fold. */}
+                                                    <PerRailInstructionsBanner
+                                                        rail={selectedRail.value}
+                                                        locale={currentLocale.value}
+                                                        onOpenHelp={() => (helpOpen.value = true)}
+                                                    />
+                                                </div>
+                                            )}
+                                        </div>
+                                    ))}
+
+                                {phase.value === "ACTION" && (
+                                    <div style={{ display: "flex", flexDirection: "column", gap: "16px", minWidth: 0 }}>
+                                        {remainingSeconds.value != null && (
+                                            <ThemedText style={{ fontSize: "12px", color: "var(--pg-ink-muted)" }}>
+                                                {t("Expires At")}: {Math.floor(remainingSeconds.value / 60)}:
+                                                {String(remainingSeconds.value % 60).padStart(2, "0")}
+                                            </ThemedText>
+                                        )}
+                                        {renderAction()}
+                                        {renderReference()}
+                                    </div>
+                                )}
+
+                                {phase.value === "CONFIRMING" && (
                                     <div
                                         style={{
                                             display: "flex",
                                             flexDirection: "column",
+                                            gap: "16px",
                                             alignItems: "center",
-                                            gap: "6px",
+                                            minWidth: 0,
                                         }}
                                     >
-                                        <span style={{ fontSize: "12px", color: "var(--pg-ink-muted)" }}>
-                                            {t("Payment Status")}
-                                        </span>
-                                        <StatusBadge status={attemptStatus.value} />
+                                        <div role="status">{t("Please do not pay again while we check the result.")}</div>
+                                        <PgSpinner indeterminate size={48} color="primary" width={4} />
+                                        <ThemedText type="defaultSemiBold" style={{ fontSize: "17px" }}>
+                                            {complianceHold.value ? t("Under compliance review") : t("Confirming your payment")}
+                                        </ThemedText>
+                                        <ThemedText style={{ fontSize: "13px", color: "var(--pg-ink-muted)", textAlign: "center" }}>
+                                            {complianceHold.value
+                                                ? t("Your payment was captured and is being reviewed by our compliance team.")
+                                                : t("Waiting for provider confirmation")}
+                                        </ThemedText>
+                                        {actionError.value && (
+                                            <PgAlert tone="danger" density="compact">
+                                                {actionError.value}
+                                            </PgAlert>
+                                        )}
+                                        <div
+                                            style={{
+                                                display: "flex",
+                                                flexDirection: "column",
+                                                alignItems: "center",
+                                                gap: "6px",
+                                            }}
+                                        >
+                                            <span style={{ fontSize: "12px", color: "var(--pg-ink-muted)" }}>{t("Payment Status")}</span>
+                                            <StatusBadge status={attemptStatus.value} />
+                                        </div>
+                                        {renderReference()}
+                                        <PgButton variant="tonal" onClick={refreshAttempt}>
+                                            {t("Check status now")}
+                                        </PgButton>
                                     </div>
-                                    <PgButton variant="tonal" onClick={() => resetAttemptState()}>
-                                        {t("Try Another Method")}
-                                    </PgButton>
-                                </div>
-                            </SurfaceCard>
-                        )}
+                                )}
 
+                                {phase.value === "RECEIPT" && (
+                                    <div
+                                        style={{
+                                            display: "flex",
+                                            flexDirection: "column",
+                                            gap: "14px",
+                                            alignItems: "center",
+                                            minWidth: 0,
+                                        }}
+                                    >
+                                        <ThemedText type="defaultSemiBold" style={{ fontSize: "19px" }}>
+                                            {t("Payment Receipt")}
+                                        </ThemedText>
+                                        <span class="payer-success" aria-hidden="true">
+                                            ✓
+                                        </span>
+                                        <StatusBadge status="SUCCEEDED" label={t("Payment Complete")} />
+                                        {total.value && (
+                                            <bdi class="payer-paid" dir="ltr">
+                                                {total.value}
+                                            </bdi>
+                                        )}
+                                        {renderReference()}
+                                        {attempt.value?.attemptId && (
+                                            <PgButton
+                                                color="primary"
+                                                block
+                                                loading={receipt.downloading.value}
+                                                onClick={() => void receipt.download(linkKey.value, attempt.value!.attemptId, summary.value)}
+                                            >
+                                                {t("Download receipt (PDF)")}
+                                            </PgButton>
+                                        )}
+                                        {summary.value?.redirectUrl &&
+                                            isAllowedRedirect(summary.value.redirectUrl, summary.value.allowlistedRedirectHosts) && (
+                                                <PgButton color="primary" onClick={() => window.location.assign(summary.value!.redirectUrl!)}>
+                                                    {t("Return To Merchant")}
+                                                </PgButton>
+                                            )}
+                                    </div>
+                                )}
+
+                                {phase.value === "ERROR" && (
+                                    <div
+                                        style={{
+                                            display: "flex",
+                                            flexDirection: "column",
+                                            gap: "14px",
+                                            alignItems: "center",
+                                            minWidth: 0,
+                                        }}
+                                    >
+                                        <ThemedText type="defaultSemiBold" style={{ fontSize: "18px" }}>
+                                            {cancelledByPayer.value || attemptStatus.value === "CANCELLED"
+                                                ? t("Payment Cancelled")
+                                                : attemptStatus.value === "EXPIRED"
+                                                  ? t("Payment Expired")
+                                                  : attemptStatus.value === "REFUNDED"
+                                                    ? t("Payment Refunded")
+                                                    : attemptStatus.value === "PARTIALLY_REFUNDED"
+                                                      ? t("Payment Partially Refunded")
+                                                      : attemptStatus.value === "DISPUTED"
+                                                        ? t("Payment Disputed")
+                                                        : t("Payment Failed")}
+                                        </ThemedText>
+                                        {actionError.value ? (
+                                            <PgAlert tone="danger" density="compact">
+                                                {actionError.value}
+                                            </PgAlert>
+                                        ) : (
+                                            <ThemedText style={{ fontSize: "13px", color: "var(--pg-ink-muted)", textAlign: "center" }}>
+                                                {cancelledByPayer.value || attemptStatus.value === "CANCELLED"
+                                                    ? t("You cancelled this payment. You can try another method.")
+                                                    : attemptStatus.value === "EXPIRED"
+                                                      ? t("Payment Attempt Expired")
+                                                      : attemptStatus.value === "REFUNDED"
+                                                        ? t("This payment has been refunded.")
+                                                        : attemptStatus.value === "PARTIALLY_REFUNDED"
+                                                          ? t("This payment has been partially refunded.")
+                                                          : attemptStatus.value === "DISPUTED"
+                                                            ? t("This payment is under dispute.")
+                                                            : t("Cannot process this payment")}
+                                            </ThemedText>
+                                        )}
+                                        <div
+                                            style={{
+                                                display: "flex",
+                                                flexDirection: "column",
+                                                alignItems: "center",
+                                                gap: "6px",
+                                            }}
+                                        >
+                                            <span style={{ fontSize: "12px", color: "var(--pg-ink-muted)" }}>{t("Payment Status")}</span>
+                                            <StatusBadge status={attemptStatus.value} />
+                                        </div>
+                                        {["CANCELLED", "FAILED"].includes(attemptStatus.value) && (
+                                            <PgButton variant="tonal" onClick={() => resetAttemptState()}>
+                                                {t("Try Another Method")}
+                                            </PgButton>
+                                        )}
+                                    </div>
+                                )}
+                            </section>
+                        </div>
                         {sandboxEnabled.value && (
                             <SandboxCheckoutInspector
                                 linkKey={linkKey.value}
-                                linkAmount={summary.value?.totalAmount ?? "0.0000"}
+                                linkAmount={quotedAmount.value ?? "0.0000"}
                                 selectedRailCode={selectedRail.value?.code ?? null}
                                 attemptId={attempt.value?.attemptId ?? null}
                                 phase={phase.value}
@@ -1544,7 +1594,7 @@ const PayPage = dc(() => {
                     </>
                 )}
 
-                <div style={{ textAlign: "center", fontSize: "11px", color: "var(--pg-ink-faint)" }}>
+                <div class="payer-footer">
                     {t("Powered By")} · {t("Payment Gateway")}
                 </div>
             </div>

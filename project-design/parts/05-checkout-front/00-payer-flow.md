@@ -3,9 +3,12 @@ id: checkout-ui.flow
 title: Checkout Payer Flow
 status: partial
 confidence: high
-last_verified: 2026-12-17
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-27
+verified_against: checkout-redesign-browser-2026-12-27
 code:
+  - checkout-front/src/App.tsx
+  - checkout-front/src/styles/globals/app.scss
+  - packages/ui/src/provider/PgProvider.tsx
   - checkout-front/src/router/index.ts
   - checkout-front/src/layouts/checkout.tsx
   - checkout-front/src/pages/pay/[linkKey]/index.tsx
@@ -30,6 +33,7 @@ code:
   - backend-rs/bins/checkout-edge/src/service.rs
   - backend-rs/bins/core-rs/src/routes/checkout/**
 design_sources:
+  - design/06-ui/public_checkout_redesign_plan.md
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md
   - design/07-guides-and-academy/complete_zero_to_hero_guides_and_academy_specification.md
   - design/15-system-finalization/00_full_system_finalization_plan.md
@@ -72,7 +76,7 @@ It does not own `checkout-edge`, the core attempt engine, gateway protocols or t
 ## 2. Design intent
 
 1. **The server owns the amount.** The SPA never sends `amount` or `currency` on initiate/confirm.
-2. **The payer sees one focused column.** Centered on desktop, top-aligned on small screens.
+2. **The payer sees one active task.** Summary and task sit side by side at 960px and above. Narrow screens stack them.
 3. **Rail selection is catalog-driven.** Visible rails, names, collection modes and fields come from the link summary.
 4. **The rail's client action determines the next screen.** OTP form, redirect, embedded widget, QR/code, or push/transfer.
 5. **The payer does not judge success.** Redirects and widget callbacks are hints; the authoritative status arrives through SSE and core verification.
@@ -88,7 +92,7 @@ It does not own `checkout-edge`, the core attempt engine, gateway protocols or t
 - `/pay/status` (`PayStatus`) is the hosted-return landing, declared **before** the dynamic segment. It reads `attempt_token`/`reference`, calls `GET v1/return/:token` (cooldown-guarded) and polls up to 15 times at 6 s until a settled status.
 - `/verify/certificate/:publicId` (`VerifyCertificate`) is public Academy certificate verification.
 - `/` (`Home`) redirects to `NotFound`; `/:pathMatch(.*)*` renders the token-styled 404 with **Go Back**.
-- `layouts/checkout.tsx` is a single `<main class="pg-checkout">`. The page adds a max-width 560 px column with merchant name, help button, theme menu (System/Light/Dark), language toggle, summary card, phase content and footer. Theme/locale are persisted and applied before mount; the payer surface follows the OS theme and tracks OS changes in System mode.
+- `layouts/checkout.tsx` provides the main landmark. The payer view spans up to 1040px desktop or 600px stacked. The header keeps help, theme, environment and language controls. Checkout opts into `PgProvider.preserveOnLocaleChange` so switching English and Arabic updates the document direction and keeps drafts and embedded controls mounted.
 
 ### 3.2 Phase machine
 
@@ -109,11 +113,13 @@ A load error shows "This Payment Link Is No Longer Available" and "Cannot proces
 
 `GET v1/pay/:linkKey` returns `PayLinkSummary`: link key, merchant trade name, optional logo/description, amount/currency, `feeBearerMode`, `baseAmount`, `feeAmount`, `totalAmount`, `merchantAmount`, optional `splitPercent`, `visibleRails`, optional `expiresAt`, `status`, `redirectUrl`, `allowlistedRedirectHosts` and optional `supportConfig`.
 
-The breakdown always shows base amount and amount charged, and inserts a service-fee row only when the fee bearer is not `MERCHANT_ABSORBS`; for `SPLIT` the row label includes the split percentage. `visibleRails` is computed by the backend (merchant status, application/rail whitelist, route health/limits, credentials, amount/currency); the SPA does not recompute it.
+Use the selected rail’s fee.totalCharged and fee.payerSurcharge. The summary default quotes only the first rail. If quotes vary, show the base amount until selection and print method prices in the list. Resumed logs supply the attempt amount and currency. Missing totals disable new payments. Merchant-absorbed fees need no duplicate breakdown.
 
 ### 3.4 Rail selection and fields
 
-`RailCards` shows each visible rail's localized name and collection-mode pill, selects the first rail after load, and resets form values/errors when the payer switches rails.
+The payer summary uses a branded blue and teal surface, theme-aware background and method icons. Before selection, PgSearchInput filters the visible list locally by English or Arabic name, code and localized collection mode. Matching ignores case, punctuation, Arabic marks and numeral variants. Escape clears the filter. Arrow navigation follows the filtered order. Choosing a method clears the query and shows the existing task.
+
+`RailCards` requires explicit selection. The list collapses to the active method with its form immediately below. Switching a populated draft requires confirmation. `RailFieldForm` maps descriptors to stable per-field components. `payerGuidance.ts` reveals the first field without opening a keyboard and focuses invalid controls or new task regions. Browser coverage includes caret, focus, selection, language changes and interrupted attempts.
 
 `RailFieldForm` renders every field from `rail.fields` using `PgAutocomplete` for selects and `PgTextField` otherwise; PAN-sensitive fields are password inputs; labels/placeholders fall back between Arabic and English; inputs use `autocomplete="off"`.
 
@@ -134,7 +140,7 @@ The page validates with `schema.safeParse(normalized)` and maps the first issue 
 
 On load, `resumeAttempt()` reads the saved attempt id, calls the logs endpoint, restores the action/reference/status and reopens the stream for a non-terminal attempt. Only a 404 clears the saved id; a network blip or 5xx keeps it and shows an error. A persisted redirect action is not re-executed on reload (`resumedAction`).
 
-`resetAttemptState()` clears the stream epoch, timers, countdown, action, attempt, reference, resend counters and errors, optionally cancels the active attempt, and returns to `FORM`; watch on the link key resets before loading a new link.
+`resetAttemptState()` clears local task state on link changes or safe retries. Switching methods is unavailable with an active attempt. A lost initiation response with a saved intent but no attempt ID blocks resubmission in that session and directs the customer to help. Cross-tab protection depends on core. A network failure during resume retains the ID and offers a status read.
 
 A client-supplied `amount` or `currency` is outside the contract and is rejected by the edge/core.
 
@@ -158,7 +164,7 @@ A client-supplied `amount` or `currency` is outside the contract and is rejected
 
 - `confirmOtp` posts `{ otp, idempotencyKey }` to `POST .../confirm`, applies the snapshot and moves to `CONFIRMING` for `VERIFYING`/`UNKNOWN`. It uses one confirm key per distinct OTP intent, reused on retry.
 - `resendOtp` posts to `POST .../resend`, applies the server's remaining attempts/cooldown and shows a notice; it does not reset the attempt.
-- `cancelAttempt` posts to `POST .../cancel`, closes the stream, clears the initiate key/attempt and moves to `ERROR`.
+- `cancelAttempt` posts to the existing cancel endpoint and applies the returned status. A concurrent success renders the receipt. An incomplete response triggers a status refresh.
 - `sendClientEvent` posts `{ event, payload }` to `POST .../client-event`. Events are canonicalized through an alias map (`ready`/`widget_ready` → `widgetEvent`, `closed` → `widgetEvent`, `complete` → `completeCallback`, `error`/`cancel` → `errorCallback`, `return` → `returnHint`, and the `fake-rails:cancel` aliases) and are hints only.
 
 ### 3.8 SSE status stream
@@ -167,12 +173,14 @@ The page consumes `/v1/pay/:linkKey/logs/:attemptId/status` with `EventSource`, 
 
 ### 3.9 Receipt and return
 
+The successful payer view offers a PDF download. Hosted return offers the same action when session storage still associates the returned attempt ID with a payment link. No new payment metadata is stored. The download rechecks the link-scoped logs for the same successful attempt and formats the charged amount and currency. Failure or refund prevents generation. The local PDF uses a high-resolution rendered page to preserve Arabic shaping. Its text is rasterized. Merchant, amount, public reference and receipt generation time appear on the document. Sandbox downloads include a test notice. No payment form fields or provider secrets are exported.
+
 On `SUCCEEDED` the phase becomes `RECEIPT`, the stream closes and the page shows "Payment Receipt", a success badge, the total amount and the reference. A "Return To Merchant" button appears only when `summary.redirectUrl` exists **and** `isAllowedRedirect(redirectUrl, allowlistedRedirectHosts)` passes; matching is exact host or subdomain and the allowlist must be non-empty. There is no automatic redirect; the payer may remain on the receipt.
 
 ### 3.10 Error and unavailable states
 
 - Load error: "This Payment Link Is No Longer Available" / "Cannot process this payment".
-- Terminal attempt status moves to `ERROR` with the badge and "Try Another Method" back to `FORM`.
+- Non-success terminal attempts move to `ERROR`. Only cancelled and failed attempts offer a new payment from that screen.
 - `UNKNOWN`/`VERIFYING`/`AUTHORIZING` moves to `CONFIRMING` with "do not pay again" guidance.
 - `PAYMENT_LINK_SLOT_UNAVAILABLE` maps to the bilingual **Payment in progress** message.
 - Raw server text is never shown; errors use the shared code → translated message map.
@@ -235,6 +243,8 @@ Implemented (2026-12-17 additions): explicit provider badge and server-gated umb
 Partial: `SUMMARY` is unused as a visible state; embedded providers not on the allow-list need server `allowed_origins` data; no payer receipt download/email; a late success after `ERROR` needs a reload; `/` is still a redirect to 404.
 
 ## 8. Verification and tests
+
+Set CHECKOUT_CAPTURES to a private local directory when running the checkout Playwright suite to capture the 32 synthetic review images in English and Arabic, at 360 and 1280px. These are review outputs, not approved visual baselines. Physical keyboards, assistive technologies and moderated usability remain manual verification items.
 
 - `tests/e2e/checkout/pay.spec.ts` renders the payer surface, checks no horizontal overflow and asserts `#app` has no transform; it also verifies Sandbox pay-summary provider badges/test-mode notice and the help drawer provider identity.
 - `tests/e2e/checkout/a11y.spec.ts` covers accessibility basics.

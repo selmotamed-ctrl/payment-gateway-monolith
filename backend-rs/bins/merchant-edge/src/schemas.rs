@@ -435,15 +435,17 @@ pub fn options_params_schema() -> Schema {
             "wallets",
             "users",
             "rails",
+            "link-rails",
             "gateways",
         ])),
     )])
 }
 
-/// `?search&limit` of the portal option lists.
+/// Portal option lists. Core requires applicationId for link-rails.
 #[must_use]
 pub fn options_query_schema() -> Schema {
     Schema::object(vec![
+        ("applicationId", Field::optional(identifier())),
         ("search", Field::optional(Schema::string().max(200))),
         ("limit", Field::optional(page_size())),
     ])
@@ -1681,6 +1683,17 @@ mod tests {
         assert_eq!(validated["page"], json!(23397));
         assert_eq!(validated["pageSize"], json!(25));
         assert_eq!(validated["currency"], json!("LYD"));
+    }
+
+    #[test]
+    fn link_rails_options_forward_the_selected_application() {
+        validate_to_error(&options_params_schema(), &json!({"kind":"link-rails"}))
+            .expect("rail options");
+        let query = json!({"applicationId":"0192f6a0-1111-7111-8111-111111111111","search":"card"});
+        assert_eq!(
+            validate_to_error(&options_query_schema(), &query).expect("query"),
+            query
+        );
     }
 
     #[test]

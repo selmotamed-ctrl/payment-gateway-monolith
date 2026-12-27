@@ -3,8 +3,8 @@ id: admin-ui.routes
 title: Admin Route and Page Catalog
 status: implemented
 confidence: high
-last_verified: 2026-12-17
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-27
+verified_against: sandbox-merchant-search-and-name-2026-12-27
 code:
   - admin-front/src/router/index.ts
   - admin-front/src/layouts/sections.tsx
@@ -38,6 +38,7 @@ design_sources:
   - design/15-system-finalization/00_full_system_finalization_plan.md
   - design/06-ui/role_and_authority_management_redesign_plan.md
 tests:
+  - tests/e2e/admin/sandbox-merchants.spec.ts
   - tests/unit/guide-content.test.ts
   - tests/unit/guide-screen-resolution.test.ts
   - tests/unit/frontend-security-admin.test.ts
@@ -155,6 +156,8 @@ Authority strings use OR semantics. "none" means the router guard treats the rou
 ### 3.3 Sandbox routes (4 + 35 mirror aliases; provider-identity additions in 2026-12-17)
 
 The "Sandbox & Fake Rails" section has `/sandbox/overview`, `/sandbox/merchants`, `/sandbox/merchants/:id` and `/sandbox/fake-rails`, gated by the dedicated `sandbox.read`/`sandbox.write` projections (and `sandbox.secrets` for Fake Rails accounts/secrets); the backend enforces `sandbox:read`, `sandbox:write`, `sandbox:secrets` and `sandbox:global_reset` per route. They show plane/Fake Rails health, portfolio summaries, reset/seed and Fake Rails accounts, clearing, chaos and transactions.
+
+On `/sandbox/merchants`, the default search matches merchant names and full or partial merchant IDs. The **Merchant ID** text filter combines with search, status and creation dates. The merchant cell shows the full copyable ID.
 
 The "Sandbox Live Mirror" section maps the same Live components under `/sandbox/mirror/*` using normal route-table resolution on the edge: dashboard, merchants (+detail), wallets (+detail), applications, transactions, approvals, audit logs, operator cases (+detail), disputes, adjustments, cash-outs, reconciliation, pricing/profitability/liquidity, journal entries, invariant, credential sets, gateways (+detail/wizard), rails, routes, report catalog/studio/chrome/migration/merchant reports, platform settings, jobs/outbox and object storage; the 2026-12-17 menu/section additions include gateway detail/wizard mirror entries and report migration routes (the generated mirror route count is pinned by `tests/unit/sandbox-provider-ui.test.ts`; 34 previously listed aliases are expanded by the new detail entries). The API interceptor rewrites to `/api/v1/admin/sandbox/...`, the amber banner is always shown, and "Exit sandbox" returns to the Live page. Mirror page routes are reachable by signed-in staff because the sandbox data is isolated, while API calls reuse normal Live route guards, schemas and authority checks on the Sandbox core; the shared transactions page renders the provider badge on the Sandbox plane for mirror rows.
 

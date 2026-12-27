@@ -6,7 +6,7 @@ Generated from: `admin-ui.system`, `admin-ui.routes`, `admin-ui.tables`, `admin-
 
 ## Admin UI System
 
-> Status: `implemented` · Last verified: 2026-12-18
+> Status: `implemented` · Last verified: 2026-12-27
 
 ## 1. Purpose and scope
 
@@ -45,7 +45,7 @@ It does not own page business logic, route authority decisions, table data contr
 | Layout and page | `PgProvider`, `PgApp`, `PgPage` (`ScreenContainer`), `PgSection`, `PgCard`, `PgPageHeader`, `PgRow`/`PgCol`, `PgStack`, utilities (`d-flex`, `ga-*`, `mt/mb/pa/px/py`, `text-caption`). |
 | Actions and status | `PgButton` (primary/danger filled; tonal/outlined quiet), `PgIcon`, `PgMenu`, `PgTooltip`, `PgStatusBadge`, `PgAlert`, `PgToast`/`showToast`, `PgEmptyState`, `PgStateView`, `PgSpinner`, `PgSegmentedTabs`, `PgThemeMenu`, `PgThemeLanguageControls`. |
 | Inputs | `PgTextField`, `PgTextarea`, `PgSearchInput`, `PgAutocomplete`, `PgApiAutocomplete`, `PgDateInput`, `PgDateRangeInput`, `PgCheckbox`, `PgChoice`, `PgSwitch`, `PgRadioGroup`, `PgFileUpload`, `PgOtpInput`, `PgCodeEditor`, `PgField`, `PgFieldsSection`. |
-| Overlays | `PgDialog` (strict header/body/footer, `bare` mode), `PgDrawer`, `PgFormModal`, `PgConfirmDialog`, `PgDetailsDialog`, `PgCommandPalette`. |
+| Overlays | Required `PgAutocomplete` fields in `PgFormModal` validate selected values independently of search text. `PgDialog` (strict header/body/footer, `bare` mode), `PgDrawer`, `PgFormModal`, `PgConfirmDialog`, `PgDetailsDialog`, `PgCommandPalette`. |
 | Data and display | `PgTable`, `PgApiTable`, `PgTableFilters`, `PgTableRowActions`, `PgTableHeader`, `PgTableFooter`, `PgMetricStrip`, `PgMoneyText`, `PgMonoRef`, `PgDescriptionList`, `PgFormChecklist`, `PgSummaryExportCard`, `PgExpansionPanel`, JSON diff/viewer set, `EChart`. |
 | Provider identity | `PgProviderBadge`, `PgProviderSummaryCard`, `PgExecutionPlaneBanner`, backed by `packages/ui/src/lib/providerIdentity.ts` (provider source/environment/plane normalisation, EN/AR glossary, `providerClassOptions`, tones, display names). Unknown/unclassified values render explicitly; nothing is inferred from names/URLs/legacy env. |
 
@@ -230,9 +230,19 @@ Package tests plus campaign frontend verification (2026-12-17): `ui:audit` 0 (46
 - 2026-11-09 — System/light/dark theme modes across the four portals.
 - 2026-12-17 (audit remediation) — Provider identity/policy wiring in admin (policy state, explicit immutable classification, plane-filtered legal classes, real credential verification, lossless wizard saves, filters/fixes), shared `@pg/ui` `TableFilters` option-title translation; EN/AR catalogues, provider identity and sandbox UI tests updated. Residuals: no live official-provider browser E2E; admin/merchant portal sessions remain browser-storage JWTs with opt-in cookie mode checking the static `x-pg-csrf: 1` marker; edge limiters remain per-process; Fake Rails portal session pruning/row-level merchant filtering remain open.
 
+## 2026-12-27 Payment link options
+
+PgTextField supports the native `type="datetime-local"` picker. For dependent PgApiAutocomplete fields, change `sourceKey` with the parent selection to cancel pending searches and clear cached options. Reset the bound selection in the parent.
+
+## 2026-12-27 Checkout locale preservation
+
+PgProvider supports preserveOnLocaleChange for consumers with reactive labels and stateful payment interactions. Admin and merchant retain the default remount. Checkout theme aliases are scoped under .pg-checkout.
+
+Checkout-only tokens include the branded summary gradient, text colors, soft canvas lighting, elevation and control radii. They are scoped under .pg-checkout so the admin and merchant themes remain unchanged.
+
 ## Admin Route and Page Catalog
 
-> Status: `implemented` · Last verified: 2026-12-17
+> Status: `implemented` · Last verified: 2026-12-27
 
 ## 1. Purpose and scope
 
@@ -325,6 +335,8 @@ Authority strings use OR semantics. "none" means the router guard treats the rou
 ### 3.3 Sandbox routes (4 + 35 mirror aliases; provider-identity additions in 2026-12-17)
 
 The "Sandbox & Fake Rails" section has `/sandbox/overview`, `/sandbox/merchants`, `/sandbox/merchants/:id` and `/sandbox/fake-rails`, gated by the dedicated `sandbox.read`/`sandbox.write` projections (and `sandbox.secrets` for Fake Rails accounts/secrets); the backend enforces `sandbox:read`, `sandbox:write`, `sandbox:secrets` and `sandbox:global_reset` per route. They show plane/Fake Rails health, portfolio summaries, reset/seed and Fake Rails accounts, clearing, chaos and transactions.
+
+On `/sandbox/merchants`, the default search matches merchant names and full or partial merchant IDs. The **Merchant ID** text filter combines with search, status and creation dates. The merchant cell shows the full copyable ID.
 
 The "Sandbox Live Mirror" section maps the same Live components under `/sandbox/mirror/*` using normal route-table resolution on the edge: dashboard, merchants (+detail), wallets (+detail), applications, transactions, approvals, audit logs, operator cases (+detail), disputes, adjustments, cash-outs, reconciliation, pricing/profitability/liquidity, journal entries, invariant, credential sets, gateways (+detail/wizard), rails, routes, report catalog/studio/chrome/migration/merchant reports, platform settings, jobs/outbox and object storage; the 2026-12-17 menu/section additions include gateway detail/wizard mirror entries and report migration routes (the generated mirror route count is pinned by `tests/unit/sandbox-provider-ui.test.ts`; 34 previously listed aliases are expanded by the new detail entries). The API interceptor rewrites to `/api/v1/admin/sandbox/...`, the amber banner is always shown, and "Exit sandbox" returns to the Live page. Mirror page routes are reachable by signed-in staff because the sandbox data is isolated, while API calls reuse normal Live route guards, schemas and authority checks on the Sandbox core; the shared transactions page renders the provider badge on the Sandbox plane for mirror rows.
 
@@ -442,7 +454,7 @@ Playwright needs a running preview stack with mocked APIs; the unit checks are p
 
 ## Tables Filters and Exports
 
-> Status: `partial` · Last verified: 2026-12-17
+> Status: `partial` · Last verified: 2026-12-27
 
 ## 1. Purpose and scope
 
@@ -541,6 +553,8 @@ Server-mode flow:
 5. Debounce fetches by 300 ms after search/filter/sort changes.
 
 `ApiTable` delegates paging to the parent's `onRefresh` and uses the parent's extractors; it may filter the fetched page locally unless `localSearch={false}`.
+
+When a refresh returns new row objects with the same IDs, `PgTable` rebinds the affected cells and row actions to the new objects. Stable IDs still identify rows for selection. Unchanged row objects and the table toolbar remain mounted. This applies to both `PgApiTable` fetch modes and to parent-supplied data. The Sandbox Merchants browser test exercises the table and page refresh controls with an active search and ID filter.
 
 ### 3.6 XLSX pipeline
 

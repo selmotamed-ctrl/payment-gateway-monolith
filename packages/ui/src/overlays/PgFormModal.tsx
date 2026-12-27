@@ -54,7 +54,10 @@ const validateForm = (form: HTMLFormElement | null): boolean => {
         if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") continue;
         const input = control as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
         if (input.disabled || (tag === "INPUT" && (input as HTMLInputElement).type === "hidden")) continue;
-        if (tag === "INPUT" && ((input as HTMLInputElement).type === "checkbox" || (input as HTMLInputElement).type === "radio")) {
+        // Autocomplete text is a search query. Multiple selections live in chips.
+        if (control.hasAttribute("data-pg-selected")) {
+            if (control.dataset.pgSelected !== "true") valid = false;
+        } else if (tag === "INPUT" && ((input as HTMLInputElement).type === "checkbox" || (input as HTMLInputElement).type === "radio")) {
             if (!(input as HTMLInputElement).checked) valid = false;
         } else if (!String(input.value ?? "").trim()) {
             valid = false;

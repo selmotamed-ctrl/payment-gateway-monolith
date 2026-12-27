@@ -1390,6 +1390,8 @@ export const appCatalogue: Record<string, [string, string]> = {
     "Approval request ID": ["Approval request ID", "معرّف طلب الموافقة"],
     "Schedule ID": ["Schedule ID", "معرّف الجدول"],
     "Document ID": ["Document ID", "معرّف المستند"],
+    "Full or partial merchant ID": ["Full or partial merchant ID", "معرّف التاجر كاملًا أو جزء منه"],
+    "Search sandbox merchants by name or by all or part of a merchant ID.": ["Search sandbox merchants by name or by all or part of a merchant ID.", "ابحث عن تجار بيئة الاختبار بالاسم أو بمعرّف التاجر كاملًا أو جزء منه."],
     "Merchant ID": ["Merchant ID", "معرّف التاجر"],
     "Join request ID": ["Join request ID", "معرّف طلب الانضمام"],
     "SLA due": ["SLA due", "استحقاق اتفاقية مستوى الخدمة"],

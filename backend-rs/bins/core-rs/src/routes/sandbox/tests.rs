@@ -785,6 +785,21 @@ async fn the_admin_portfolio_list_and_summary_have_the_typescript_shape() {
     assert_eq!(list.body["total"].as_i64(), Some(1));
     assert_eq!(list.body["page"].as_i64(), Some(1));
     assert_eq!(list.body["pageSize"].as_i64(), Some(1));
+    let id = fixture.merchant_id.to_string();
+    for query in [
+        format!("search={id}"),
+        format!("search={}", id[24..].to_uppercase()),
+        format!("merchantId={}&status=ACTIVE", &id[24..]),
+    ] {
+        let path = format!("/internal/sandbox/admin/merchants?{query}");
+        let result = call(&state, &path, Some(&staff), &[]).await;
+        assert_eq!(result.status, 200, "{query}");
+        assert_eq!(result.body["total"], 1, "{query}");
+        assert_eq!(result.body["merchants"][0]["id"], id, "{query}");
+    }
+    let path = format!("/internal/sandbox/admin/merchants?merchantId={id}&status=CLOSED");
+    let excluded = call(&state, &path, Some(&staff), &[]).await;
+    assert_eq!(excluded.body["total"], 0);
     let row = &list.body["merchants"][0];
     assert_eq!(
         row["id"].as_str(),

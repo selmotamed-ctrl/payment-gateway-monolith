@@ -10,6 +10,7 @@ import { PgDetailsDialog } from "../src/overlays/PgDetailsDialog";
 import { PgCommandPalette } from "../src/overlays/PgCommandPalette";
 import { PgMenu } from "../src/overlays/PgMenu";
 import { PgTooltip } from "../src/overlays/PgTooltip";
+import { PgAutocomplete } from "../src/inputs/PgAutocomplete";
 import { PgTextField } from "../src/inputs/PgTextField";
 import { PgRadioGroup } from "../src/inputs/PgToggle";
 import { resetOverlayStack } from "../src/lib/overlayStack";
@@ -484,6 +485,31 @@ describe("PgConfirmDialog", () => {
 });
 
 describe("PgFormModal", () => {
+    it("validates selected autocomplete chips independently of the search text", async () => {
+        const onSubmit = vi.fn();
+        const scopes = ref<string[]>([]);
+        const Host = dc(() => () => (
+            <PgFormModal modelValue={true} title="Create token" onSubmit={onSubmit}>
+                <PgAutocomplete required multiple chips items={["link:read"]} modelValue={scopes.value} />
+            </PgFormModal>
+        ));
+        const { el, unmount } = mount(Host as any, {});
+        await nextTick();
+        const input = el.querySelector<HTMLInputElement>('[role="combobox"]')!;
+        const submit = el.querySelector<HTMLButtonElement>(".pg-dialog__footer .pg-btn--primary")!;
+        input.value = "link";
+        submit.click();
+        await wait(20);
+        expect(onSubmit).not.toHaveBeenCalled();
+        input.value = "";
+        scopes.value = ["link:read"];
+        await nextTick();
+        submit.click();
+        await wait(20);
+        expect(onSubmit).toHaveBeenCalledTimes(1);
+        unmount();
+    });
+
     it("validates the internal form before emitting submit", async () => {
         const onSubmit = vi.fn();
         const Host = dc(() => () => (

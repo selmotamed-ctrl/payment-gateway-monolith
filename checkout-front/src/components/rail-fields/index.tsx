@@ -1,10 +1,9 @@
 import { dc } from "@/utils/dc";
 import { computed } from "vue";
 import { useLocale } from "@/utils/vael-compat";
-import {PgTextField, PgAutocomplete} from "@pg/ui";
-import {ThemedView} from "@pg/ui";
-import {ThemedText} from "@pg/ui";
-import {FormField} from "@pg/ui";
+import { PgTextField, PgAutocomplete } from "@pg/ui";
+import { ThemedView } from "@pg/ui";
+import { FormField } from "@pg/ui";
 import { normalizeFieldValue } from "@/utils/zReady";
 import type { RailFieldDescriptor } from "@/components/renderers/types";
 
@@ -15,8 +14,10 @@ export type RailFieldFormProps = {
     onChange: (key: string, value: string) => void;
 };
 
-export const RailFieldForm = dc(
-    (props: RailFieldFormProps) => {
+// Keep the list effect dependent only on descriptors. Value/error reads belong
+// inside each field so Vapor never rebuilds the mapped children during editing.
+const RailField = dc(
+    (props: RailFieldFormProps & { field: RailFieldDescriptor }) => {
         const { t, current } = useLocale();
 
         const labelFor = (field: RailFieldDescriptor) => {
@@ -31,56 +32,53 @@ export const RailFieldForm = dc(
             return current.value === "ar" ? arabic || english : english || arabic;
         };
 
+        return () => {
+            const field = props.field;
+
+            if (field.inputType === "select") {
+                return (
+                    <FormField data-field={field.key} label={labelFor(field)} error={props.errors[field.key]} required={field.required}>
+                        <PgAutocomplete
+                            items={(field.options ?? []).map((option) => ({ title: option, value: option }))}
+                            aria-label={labelFor(field)}
+                            placeholder={placeholderFor(field) ?? undefined}
+                            modelValue={props.values[field.key] ?? ""}
+                            error={!!props.errors[field.key]}
+                            required={field.required}
+                            onUpdate:modelValue={(raw: string) => props.onChange(field.key, normalizeFieldValue(field, raw))}
+                        />
+                    </FormField>
+                );
+            }
+            return (
+                <FormField data-field={field.key} label={labelFor(field)} error={props.errors[field.key]} required={field.required}>
+                    <PgTextField
+                        aria-label={labelFor(field)}
+                        placeholder={placeholderFor(field) ?? undefined}
+                        modelValue={props.values[field.key] ?? ""}
+                        error={!!props.errors[field.key]}
+                        required={field.required}
+                        type={field.sensitivity === "PAN" || field.sensitivity === "SENSITIVE" ? "password" : "text"}
+                        inputmode={field.inputType === "phone" ? "tel" : ["numeric", "otp"].includes(field.inputType) ? "numeric" : undefined}
+                        dir={field.inputType === "text" ? "auto" : "ltr"}
+                        autocomplete={field.inputType === "phone" ? "tel" : "off"}
+                        onUpdate:modelValue={(raw: string) => props.onChange(field.key, normalizeFieldValue(field, raw))}
+                    />
+                </FormField>
+            );
+        };
+    },
+    { props: ["field", "values", "errors", "onChange"] },
+);
+
+export const RailFieldForm = dc(
+    (props: RailFieldFormProps) => {
         const visibleFields = computed(() => props.fields ?? []);
 
         return () => (
             <ThemedView style={{ gap: "14px", width: "100%" }}>
                 {visibleFields.value.map((field) => {
-                    const value = props.values[field.key] ?? "";
-                    const error = props.errors[field.key];
-                    const label = labelFor(field);
-                    const shared = {
-                        "aria-label": label,
-                        placeholder: placeholderFor(field) ?? undefined,
-                        modelValue: value,
-                        error: !!error,
-                        required: field.required,
-                    };
-                    if (field.inputType === "select") {
-                        return (
-                            <FormField
-                                key={field.key}
-                                label={label}
-                                error={error}
-                                required={field.required}
-                            >
-                                <PgAutocomplete
-                                    items={(field.options ?? []).map((option) => ({ title: option, value: option }))}
-                                    {...shared}
-                                    onUpdate:modelValue={(raw: string) =>
-                                        props.onChange(field.key, normalizeFieldValue(field, raw))
-                                    }
-                                />
-                            </FormField>
-                        );
-                    }
-                    return (
-                        <FormField
-                            key={field.key}
-                            label={label}
-                            error={error}
-                            required={field.required}
-                        >
-                            <PgTextField
-                                {...shared}
-                                type={field.sensitivity === "PAN" || field.sensitivity === "SENSITIVE" ? "password" : "text"}
-                                autocomplete="off"
-                                onUpdate:modelValue={(raw: string) =>
-                                    props.onChange(field.key, normalizeFieldValue(field, raw))
-                                }
-                            />
-                        </FormField>
-                    );
+                    return <RailField key={field.key} field={field} values={props.values} errors={props.errors} onChange={props.onChange} />;
                 })}
             </ThemedView>
         );

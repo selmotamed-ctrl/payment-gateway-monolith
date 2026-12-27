@@ -190,6 +190,11 @@ describe("PgFormField", () => {
 });
 
 describe("PgTextField", () => {
+    it("preserves the native local date and time picker", () => {
+        const { el, unmount } = mountChild(PgTextField, { type: "datetime-local", modelValue: "2030-01-01T12:30" });
+        expect(el.querySelector<HTMLInputElement>('input[type="datetime-local"]')?.value).toBe("2030-01-01T12:30");
+        unmount();
+    });
     it("owns the focus ring on the outer box while the inner input has zero chrome", async () => {
         const { el, unmount } = mountChild(PgTextField, { label: "Name", modelValue: "Salem" });
         const input = el.querySelector("input")!;

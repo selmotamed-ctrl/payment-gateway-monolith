@@ -49,7 +49,7 @@ const SandboxLinkDetailPage = dc(() => {
     };
     void load();
     watch(() => route.params.id, () => void load());
-    const checkoutUrl = () => detail.value ? buildCheckoutUrl(detail.value.link.key, import.meta.env.VITE_CHECKOUT_BASE_URL, location.origin) : "";
+    const checkoutUrl = () => detail.value ? buildCheckoutUrl(detail.value.link.key) : "";
     const attemptHeaders: TableHeader<Detail["attempts"][number]>[] = [
         { key: "reference", label: "Reference", Value: ({ row }) => <MonoRef value={row.reference} truncate={18} /> },
         { key: "status", label: "Status", Value: ({ row }) => <StatusBadge status={row.status} /> },

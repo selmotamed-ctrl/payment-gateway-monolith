@@ -77,7 +77,7 @@
 | `backend-rs/crates/pg-deploy-plan/src/object_storage.rs` | 2646 | 24 |
 | `backend-rs/crates/pg-deploy-plan/src/observability.rs` | 3031 | 27 |
 | `backend-rs/crates/pg-deploy-plan/src/plan.rs` | 1589 | 18 |
-| `backend-rs/crates/pg-deploy-plan/src/portal.rs` | 153 | 2 |
+| `backend-rs/crates/pg-deploy-plan/src/portal.rs` | 178 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/resources.rs` | 519 | 2 |
 | `backend-rs/crates/pg-deploy-plan/src/route.rs` | 341 | 4 |
 | `backend-rs/crates/pg-deploy-plan/src/service_env.rs` | 1698 | 14 |
@@ -490,8 +490,8 @@
 | `backend-rs/bins/checkout-edge/tests/security_regressions.rs` | 365 | 4 |
 | `backend-rs/bins/checkout-edge/tests/transport_edge_cases.rs` | 394 | 0 |
 | `backend-rs/bins/core-rs/src/app.rs` | 130 | 1 |
-| `backend-rs/bins/core-rs/src/auth/sandbox_mirror.rs` | 645 | 4 |
-| `backend-rs/bins/core-rs/src/auth.rs` | 4338 | 29 |
+| `backend-rs/bins/core-rs/src/auth/sandbox_mirror.rs` | 705 | 5 |
+| `backend-rs/bins/core-rs/src/auth.rs` | 4356 | 29 |
 | `backend-rs/bins/core-rs/src/cli/admin.rs` | 1610 | 11 |
 | `backend-rs/bins/core-rs/src/cli/cases.rs` | 333 | 2 |
 | `backend-rs/bins/core-rs/src/cli/comms.rs` | 788 | 6 |
@@ -590,9 +590,9 @@
 | `backend-rs/bins/core-rs/src/routes/fake_rails_control.rs` | 888 | 4 |
 | `backend-rs/bins/core-rs/src/routes/merchant/account.rs` | 2461 | 6 |
 | `backend-rs/bins/core-rs/src/routes/merchant/account_writes.rs` | 5030 | 17 |
-| `backend-rs/bins/core-rs/src/routes/merchant/auth_writes.rs` | 6633 | 25 |
-| `backend-rs/bins/core-rs/src/routes/merchant/commerce.rs` | 2041 | 5 |
-| `backend-rs/bins/core-rs/src/routes/merchant/commerce_writes.rs` | 5506 | 17 |
+| `backend-rs/bins/core-rs/src/routes/merchant/auth_writes.rs` | 6660 | 26 |
+| `backend-rs/bins/core-rs/src/routes/merchant/commerce.rs` | 2107 | 6 |
+| `backend-rs/bins/core-rs/src/routes/merchant/commerce_writes.rs` | 5542 | 18 |
 | `backend-rs/bins/core-rs/src/routes/merchant/object_storage.rs` | 459 | 2 |
 | `backend-rs/bins/core-rs/src/routes/merchant/onboarding_writes.rs` | 5235 | 20 |
 | `backend-rs/bins/core-rs/src/routes/merchant/pos_stream.rs` | 946 | 13 |
@@ -608,10 +608,11 @@
 | `backend-rs/bins/core-rs/src/routes/report_host/assets.rs` | 1777 | 13 |
 | `backend-rs/bins/core-rs/src/routes/report_host/verify.rs` | 991 | 6 |
 | `backend-rs/bins/core-rs/src/routes/report_host.rs` | 1389 | 5 |
+| `backend-rs/bins/core-rs/src/routes/sandbox/admin.rs` | 989 | 1 |
 | `backend-rs/bins/core-rs/src/routes/sandbox/control.rs` | 374 | 8 |
 | `backend-rs/bins/core-rs/src/routes/sandbox/fields.rs` | 492 | 2 |
 | `backend-rs/bins/core-rs/src/routes/sandbox/support.rs` | 1018 | 7 |
-| `backend-rs/bins/core-rs/src/routes/sandbox/tests.rs` | 1781 | 17 |
+| `backend-rs/bins/core-rs/src/routes/sandbox/tests.rs` | 1796 | 17 |
 | `backend-rs/bins/core-rs/src/routes/sandbox/writes.rs` | 10082 | 22 |
 | `backend-rs/bins/core-rs/src/routes/search/providers.rs` | 2594 | 4 |
 | `backend-rs/bins/core-rs/src/routes/search/tests.rs` | 535 | 8 |
@@ -733,7 +734,7 @@
 | `backend-rs/bins/merchant-edge/src/main.rs` | 257 | 5 |
 | `backend-rs/bins/merchant-edge/src/multipart.rs` | 391 | 6 |
 | `backend-rs/bins/merchant-edge/src/routes.rs` | 2152 | 11 |
-| `backend-rs/bins/merchant-edge/src/schemas.rs` | 1709 | 11 |
+| `backend-rs/bins/merchant-edge/src/schemas.rs` | 1722 | 12 |
 | `backend-rs/bins/merchant-edge/src/server.rs` | 495 | 4 |
 | `backend-rs/bins/merchant-edge/src/upstream.rs` | 906 | 6 |
 | `backend-rs/bins/merchant-edge/src/validate.rs` | 1390 | 14 |
@@ -782,7 +783,7 @@
 | `backend-rs/bins/pgctl/src/lab/report.rs` | 625 | 4 |
 | `backend-rs/bins/pgctl/src/lab/run.rs` | 948 | 4 |
 | `backend-rs/bins/pgctl/src/lab/secrets.rs` | 450 | 5 |
-| `backend-rs/bins/pgctl/src/orchestrate.rs` | 6776 | 16 |
+| `backend-rs/bins/pgctl/src/orchestrate.rs` | 6780 | 16 |
 | `backend-rs/bins/pgctl/src/pki/catalog.rs` | 1122 | 10 |
 | `backend-rs/bins/pgctl/src/pki/commands.rs` | 1822 | 13 |
 | `backend-rs/bins/pgctl/src/pki/inventory.rs` | 676 | 4 |
@@ -903,6 +904,7 @@
 | `checkout-front/src/utils/arabic.ts` | 92 | 1 |
 | `checkout-front/src/utils/redirect.ts` | 84 | 1 |
 | `checkout-front/src/utils/security/embedPolicy.ts` | 217 | 4 |
+| `checkout-front/src/utils/useReceipt.ts` | 55 | 1 |
 | `checkout-front/src/utils/zReady.ts` | 140 | 5 |
 | `fake-rails-front/src/utils/markdown.ts` | 274 | 7 |
 | `fake-rails-front/src/utils/security.ts` | 101 | 1 |
@@ -976,6 +978,7 @@
 | `tests/e2e/admin/reconciliation-source.spec.ts` | 239 | 2 |
 | `tests/e2e/admin/report-a4-layout.spec.ts` | 282 | 1 |
 | `tests/e2e/admin/report-studio-render.spec.ts` | 135 | 3 |
+| `tests/e2e/admin/sandbox-merchants.spec.ts` | 57 | 1 |
 | `tests/e2e/admin/shell.spec.ts` | 272 | 18 |
 | `tests/e2e/admin/table-and-padding-geometry.spec.ts` | 236 | 3 |
 | `tests/e2e/admin/table-row-context-menu.spec.ts` | 217 | 8 |
@@ -986,7 +989,7 @@
 | `tests/e2e/checkout/a11y.spec.ts` | 13 | 1 |
 | `tests/e2e/checkout/certificate-verify.spec.ts` | 52 | 3 |
 | `tests/e2e/checkout/pay.spec.ts` | 136 | 6 |
-| `tests/e2e/checkout/payer-resilience.spec.ts` | 182 | 4 |
+| `tests/e2e/checkout/payer-resilience.spec.ts` | 439 | 13 |
 | `tests/e2e/exhaustive/exhaustive-admin-surface.spec.ts` | 117 | 1 |
 | `tests/e2e/exhaustive/exhaustive-checkout-surface.spec.ts` | 73 | 1 |
 | `tests/e2e/exhaustive/exhaustive-fake-rails-portal.spec.ts` | 1416 | 40 |
@@ -995,12 +998,15 @@
 | `tests/e2e/exhaustive/full-platform-lifecycle-journeys.spec.ts` | 74 | 4 |
 | `tests/e2e/merchant/a11y.spec.ts` | 28 | 1 |
 | `tests/e2e/merchant/auth.spec.ts` | 86 | 4 |
+| `tests/e2e/merchant/checkout-origin.spec.ts` | 42 | 1 |
+| `tests/e2e/merchant/create-link.spec.ts` | 74 | 1 |
 | `tests/e2e/merchant/landing.spec.ts` | 124 | 6 |
 | `tests/e2e/merchant/onboarding-bank-details.spec.ts` | 181 | 1 |
 | `tests/e2e/merchant/pos-live.spec.ts` | 85 | 1 |
 | `tests/e2e/merchant/shell.spec.ts` | 184 | 12 |
 | `tests/e2e/merchant/table-row-context-menu.spec.ts` | 124 | 3 |
 | `tests/e2e/merchant/tokens-events.spec.ts` | 230 | 3 |
+| `tests/e2e/merchant/tokens.spec.ts` | 53 | 1 |
 | `tests/e2e/uat-studio/part-wall.spec.ts` | 670 | 33 |
 | `tests/e2e-live/live.spec.ts` | 153 | 6 |
 | `tests/e2e-live/round4-live.spec.ts` | 279 | 5 |
@@ -1037,7 +1043,7 @@
 | `tests/unit/frontend-contracts.test.ts` | 140 | 6 |
 | `tests/unit/frontend-security-admin.test.ts` | 188 | 21 |
 | `tests/unit/frontend-security-checkout.test.ts` | 335 | 42 |
-| `tests/unit/frontend-security-merchant.test.ts` | 167 | 17 |
+| `tests/unit/frontend-security-merchant.test.ts` | 179 | 18 |
 | `tests/unit/global-search.test.ts` | 208 | 10 |
 | `tests/unit/guide-academy-contracts.test.ts` | 250 | 7 |
 | `tests/unit/guide-content.test.ts` | 187 | 10 |
@@ -1061,7 +1067,7 @@
 | `tests/unit/report-preview-print-reset.test.ts` | 25 | 2 |
 | `tests/unit/report-ui-styles.test.ts` | 41 | 2 |
 | `tests/unit/sandbox-provider-seed-wiring.test.ts` | 66 | 3 |
-| `tests/unit/sandbox-provider-ui.test.ts` | 252 | 14 |
+| `tests/unit/sandbox-provider-ui.test.ts` | 261 | 15 |
 | `tests/unit/session-vault-contracts.test.ts` | 166 | 6 |
 | `tests/unit/system-finalization.test.ts` | 96 | 5 |
 | `tests/unit/uat-redesign-contracts.test.ts` | 623 | 18 |
@@ -1070,5 +1076,5 @@
 | `tests/unit/ui-locale-default.test.ts` | 25 | 2 |
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
-- Total files: **1065**
-- Total literal test declarations: **7258**
+- Total files: **1071**
+- Total literal test declarations: **7281**

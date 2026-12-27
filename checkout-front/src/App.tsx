@@ -12,7 +12,7 @@ const App = dc(() => {
     const router = useRouter();
     const config = createUiConfig(router);
     return () => (
-        <PgProvider config={config}>
+        <PgProvider config={config} preserveOnLocaleChange>
             <PgApp style={{ width: "100%" }}>
                 <PrintProvider ref={(instance) => { printProvider.value = instance as any; }} />
                 <PgConfirmDialog ref={(instance) => { confirmDialogInstance.value = instance as any; }} />

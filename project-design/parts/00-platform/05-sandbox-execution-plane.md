@@ -3,8 +3,8 @@ id: platform.sandbox
 title: Parallel Sandbox Execution Plane
 status: implemented
 confidence: high
-last_verified: 2026-12-20
-verified_against: testing-live-emulator-synthetic-seed-2026-12-20
+last_verified: 2026-12-27
+verified_against: sandbox-merchant-search-and-name-2026-12-27
 code:
   - backend-rs/crates/pg-provider-policy/src/lib.rs
   - backend-rs/db/migrations/20261217090000_provider_identity_and_plane_policy
@@ -198,6 +198,8 @@ The same check runs for configured read replicas. The old mTLS-only postures and
 On the Sandbox plane a Live-minted session is resolved authoritatively through Live mTLS introspection/shared Redis snapshots and mirrored/refreshed into the sandbox database on first use or change (`core-rs/src/auth/sandbox_mirror.rs`). It runs only on the Sandbox core after signature/audience/expiry/revocation checks and fails closed in production/staging without an authority:
 
 - **First use / refresh:** creates or updates the user row from authoritative Live context (`sandbox+<id>@sandbox.local`, `ACTIVE`, real role/authorities, maker/checker flags, MFA requirement, merchant envelope for merchant sessions) only from a token issued after the row's `updated_at`; only while `ACTIVE`; and only when fields differ. Inserts use `ON CONFLICT DO NOTHING`.
+- **Merchant name (2026-12-27)** Live introspection and shared auth snapshots include the merchant trade name with its status. Sandbox copies it when creating the merchant envelope. Existing generated names matching `Sandbox Merchant <first 8 UUID characters>` are repaired on the next authoritative merchant sync. Custom names are preserved. Older snapshots and claims-only development sessions can still use the generated fallback. User email stays synthetic.
+
 - **Revocation/status:** Live logout/revocation reaches Sandbox through the shared plane-neutral revocation store (fail-closed); Live suspension/closure/password reset invalidates sessions/families, and the mirror refresh copies the authoritative status.
 - **Never mirrored:** unknown roles, malformed ids or empty authorities.
 

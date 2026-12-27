@@ -784,3 +784,41 @@ Completed Arabic lessons for all 86 UAT Studio steps across 15 chapters. The cat
 ## 2026-12-27 — UAT step status and chapter progress
 
 Made Pending the default step status and preserved compatibility with saved not_started values. Added English and Arabic step and chapter labels to the outline and a passed-chapter count and progress bar on Home. Added coverage for SQLite persistence across server restarts, run isolation, status changes through the browser and reopening a passed chapter. The Go-Live gate still requires independent verification.
+
+## 2026-12-27 Merchant token management
+
+Project effective `token:manage` into merchant sessions using the core authorization check. Added regression coverage for admin, operator, read-only and explicit grants.
+
+Sandbox demo seeding now displays the new secret in a copyable dialog and links repeat seeds to sandbox token management. Added bilingual messages and UI regression coverage.
+
+## 2026-12-27 Merchant token form validation
+
+Validate required autocomplete selections independently of search text. Show token name and scope validation messages and explain the default application in English and Arabic. Cover multi-select validation and both application choices in Chromium.
+
+## 2026-12-27 Sandbox merchant identification
+
+Added partial UUID search and a Merchant ID filter on the Admin sandbox portfolio. Live introspection and shared snapshots now supply the trade name on Sandbox merchant registration and repair generated names on subsequent sync. Updated the practice shop instructions and added PostgreSQL and browser regression tests.
+
+## 2026-12-27 Shared table refresh
+
+Fixed stale cells and action handlers when a response replaces a row with the same ID. Added shared table and API refresh tests plus a Sandbox Merchants browser regression covering application counts after refresh.
+
+## 2026-12-27 Merchant checkout URL routing
+
+Use the deployment plan’s Checkout frontend base in merchant runtime config, live and sandbox payment links, and POS QR codes. Added deployment, URL resolver and browser tests. Updated the standalone Vite example and UAT checkout instructions.
+
+## 2026-12-27 Payment link options
+
+Updated both merchant link dialogs to derive wallet currency, accept optional local expiry and search application rails. Added core subset enforcement, edge validation, UI and browser coverage and updated the sandbox walkthrough.
+
+## 2026-12-27 Public checkout redesign plan
+
+Registered D-30 for live and sandbox checkout. Inspection of PayPage.load and RailCards contradicts the first-method default described in payer flow §3.4. Corrected that description. The focus-loss cause remains unverified. No runtime change.
+
+## 2026-12-27 Public checkout D-30 implementation
+
+Shared the responsive merchant summary and guided task area across live and sandbox. Isolated field updates, preserved payment drafts through language changes, rendered method-specific totals and the actual resumed charge, and guarded lost responses and cancellation races. Added browser journey and visual capture coverage. Physical device, accessibility and external provider verification remain open.
+
+## 2026-12-27 Checkout presentation, method search and PDF receipts
+
+Refined the existing live and sandbox flow with a branded summary, updated method styling, instant bilingual search and client-side receipt downloads after status verification. Added browser checks for filtering, keyboard selection, PDF structure, hosted returns, sandbox labeling and refund refusal.

@@ -8,6 +8,10 @@ When QUICK CHANGE is active, every response starts with `Mode: QUICK CHANGE`. Th
 
 Full details: `.opencode/quick-mode.md`. Commands: `/quick`, `/full`.
 
+## Local development preference
+
+In `/home/salem/payment-gateway-monolith`, the user requests a fast local redeploy after each completed, verified fix unless they say otherwise. Confirm that `deploy/deploy.local.env` targets this machine and development, then run `./deploy/deploy.sh deploy/deploy.local.env --fast --yes` and verify the deployed fix. All deployment safety checks below still apply. This preference is limited to this checkout and local development.
+
 ## Start here
 
 1. Read `project-design/INDEX.md`.

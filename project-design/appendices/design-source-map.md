@@ -38,6 +38,7 @@ Every historical design file must map to a canonical part or be explicitly marke
 | `design/90-archive/superseded-ui/portal_ui_abstraction_and_modern_fintech_redesign.md` | SUPERSEDED by v2 (`design/06-ui/..._2.md`); UI design source; correct route counts and actual primitives | `parts/03-admin-front/00-ui-system.md` |
 | `design/06-ui/portal_ui_abstraction_and_modern_fintech_redesign_2.md` | UI v2 design source | `parts/03-admin-front/00-ui-system.md`, `02-tables-filters-exports.md` |
 | `design/06-ui/dark_first_portal_comfort_plan.md` | FUTURE: dark-first comfort redesign for Admin, Merchant, Checkout and Fake Rails; visual studies in `design/06-ui/comfort/` | `parts/09-future-and-unimplemented/03-deferred-features.md` D-21 |
+| `design/06-ui/public_checkout_redesign_plan.md` | Partial public checkout redesign | `parts/05-checkout-front/00-payer-flow.md` and D-30 |
 | `design/06-ui/pg_companion_offline_android_app.md` | Active design for the offline PG Companion Android app | `parts/10-companion/00-offline-companion.md` |
 | `design/06-ui/portal_ui_implementation_plan.md` | As-built UI execution record | `parts/03-admin-front/**`, `TRACKER.md` |
 | `design/06-ui/pg_ui_complete_component_blueprint_and_revision_plan.md` | ACTIVE: complete `@pg/ui` component blueprint and revision plan; implemented with the 2026 Vapor primitives and the 2026-11-27 interaction polish | `parts/03-admin-front/00-ui-system.md` §19, `packages/ui/CATALOG.md`, `parts/08-testing/01-suite-catalog.md`, `TRACKER.md` |

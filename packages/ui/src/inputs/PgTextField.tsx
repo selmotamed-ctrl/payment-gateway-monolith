@@ -51,7 +51,7 @@ const INPUT_ATTRS = [
     "role",
 ];
 
-const TYPE_WHITELIST = ["text", "password", "email", "search", "url", "tel", "number", "date"];
+const TYPE_WHITELIST = ["text", "password", "email", "search", "url", "tel", "number", "date", "datetime-local"];
 
 const errorMessagesOf = (messages: unknown): string => {
     if (Array.isArray(messages)) return messages.find((entry) => typeof entry === "string" && entry) ?? "";

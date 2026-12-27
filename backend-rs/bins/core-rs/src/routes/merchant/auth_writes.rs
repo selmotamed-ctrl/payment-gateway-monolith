@@ -2941,6 +2941,15 @@ pub(crate) fn build_merchant_session_for_family(
     }))
 }
 
+fn merchant_session_authorities(role: &str, authorities: &[String]) -> Map<String, Value> {
+    let mut map = pg_domain_auth::build_ui_authorities_map(authorities);
+    let principal = pg_domain_auth::MerchantPrincipal::session(role, authorities.to_vec());
+    if pg_domain_auth::has_authority(&principal, &["token:manage"]) {
+        map.insert("token:manage".to_owned(), Value::Bool(true));
+    }
+    map
+}
+
 /// `buildMerchantUserInfo`, including the portal authority projection.
 fn merchant_user_info(user: &AuthUser, authorities: &[String], app_scope_ids: &[String]) -> Value {
     let identifier = if !user.email.is_empty() {
@@ -2963,7 +2972,7 @@ fn merchant_user_info(user: &AuthUser, authorities: &[String], app_scope_ids: &[
         "isMaker": user.is_maker,
         "isChecker": user.is_checker,
         "appScopeIds": app_scope_ids,
-        "authoritiesMap": pg_domain_auth::build_ui_authorities_map(authorities),
+        "authoritiesMap": merchant_session_authorities(&user.role, authorities),
     })
 }
 
@@ -5773,6 +5782,24 @@ mod tests {
         // The resolver still offers SMS; the merchant auth route refuses before this point
         // while email delivery is unconfigured (`AUTH_MAINTENANCE_EMAIL_NOT_CONFIGURED`).
         assert_eq!(merchant.channels, vec!["SMS"]);
+    }
+
+    #[test]
+    fn merchant_session_projects_effective_token_management() {
+        for (role, grant, expected) in [
+            ("MERCHANT_ADMIN", "merchant:write", true),
+            ("MERCHANT_ADMIN", "merchant:read", false),
+            ("MERCHANT_OPERATOR", "merchant:write", false),
+            ("MERCHANT_OPERATOR", "token:manage", true),
+        ] {
+            let map = merchant_session_authorities(role, &[grant.to_owned()]);
+            assert_eq!(map.get(grant), Some(&Value::Bool(true)));
+            assert_eq!(
+                map.get("token:manage"),
+                expected.then_some(&Value::Bool(true)),
+                "{role} with {grant}"
+            );
+        }
     }
 
     #[test]

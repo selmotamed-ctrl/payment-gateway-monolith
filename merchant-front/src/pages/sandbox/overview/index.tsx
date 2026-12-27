@@ -2,7 +2,7 @@ import { dc } from "@/utils/dc";
 import { computed, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useRouter } from "vue-router";
-import {PgAlert, PgButton, PgProviderBadge} from "@pg/ui";
+import {PgAlert, PgButton, PgDialog, PgProviderBadge} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {SurfaceCard} from "@pg/ui";
@@ -47,12 +47,12 @@ const SandboxOverviewPage = dc(() => {
     };
     void load();
 
+    const seedResult = ref<{ testToken: string | null } | null>(null);
+
     const seed = async () => {
         busy.value = "seed";
         try {
-            const result = await sandboxPost<{ checkoutUrl: string; testToken: string | null }>("/seed-demo");
-            showSnackBar({ type: "success", message: t("Sandbox demo workspace is ready") });
-            if (result.testToken) showSnackBar({ type: "success", message: `${t("Test token (shown once)")}: ${result.testToken}` });
+            seedResult.value = await sandboxPost<{ testToken: string | null }>("/seed-demo");
             await load();
         } catch (e) {
             showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
@@ -226,6 +226,29 @@ const SandboxOverviewPage = dc(() => {
                     {(overview.value?.recentPayments ?? []).length === 0 ? <EmptyState title={t("No sandbox payments yet")} description={t("Seed the demo workspace or create a checkout link to start testing.")} /> : null}
                 </div>
             </StateView>
+            <PgDialog
+                modelValue={seedResult.value !== null}
+                title={t("Sandbox demo workspace is ready")}
+                persistent={!!seedResult.value?.testToken}
+                onUpdate:modelValue={(open: boolean) => { if (!open) seedResult.value = null; }}
+            >
+                {seedResult.value?.testToken ? (
+                    <div class="d-flex flex-column ga-3">
+                        <strong>{t("Test token (shown once)")}</strong>
+                        <MonoRef value={seedResult.value.testToken} />
+                        <p>{t("This secret is shown once. Store it securely.")}</p>
+                    </div>
+                ) : (
+                    <div class="d-flex flex-column ga-3">
+                        <p>{t("An active sandbox token already exists. Its secret cannot be shown again. Create a new sandbox token if you need one.")}</p>
+                        <PgButton onClick={() => {
+                            seedResult.value = null;
+                            void router.push({ name: "SandboxMirrorTokens" });
+                        }}>{t("Manage sandbox tokens")}</PgButton>
+                    </div>
+                )}
+                <PgButton variant="tonal" onClick={() => { seedResult.value = null; }}>{t("Close")}</PgButton>
+            </PgDialog>
         </ScreenContainer>
     );
 });

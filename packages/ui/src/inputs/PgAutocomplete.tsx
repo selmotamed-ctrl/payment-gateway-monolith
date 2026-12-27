@@ -536,6 +536,7 @@ export const PgAutocomplete = dc(
               role="combobox"
               autocomplete="off"
               aria-autocomplete="list"
+              data-pg-selected={selectedValues.value.length > 0 ? "true" : "false"}
               aria-expanded={open.value ? "true" : "false"}
               aria-controls={listboxId}
               aria-activedescendant={activeDescendant.value}

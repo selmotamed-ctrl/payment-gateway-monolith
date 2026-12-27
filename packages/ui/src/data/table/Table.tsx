@@ -1,4 +1,4 @@
-import { createFor, createIf } from "@vue/runtime-vapor";
+import { createFor, createIf, createKeyedFragment, type Block } from "@vue/runtime-vapor";
 import { computed, ref, watch } from "vue";
 
 import { PgTextField } from "../../inputs/PgTextField";
@@ -534,7 +534,8 @@ export const Table = defineComponent(
             </tr>
         );
 
-        type BodyEntry = { skeleton: number } | { row: T; index: number };
+        type RowEntry = { row: T; index: number };
+        type BodyEntry = { skeleton: number } | RowEntry;
         const isSkeletonEntry = (entry: BodyEntry): entry is { skeleton: number } => "skeleton" in entry;
         const bodyEntries = (): BodyEntry[] => {
             const rows = displayRows();
@@ -548,9 +549,18 @@ export const Table = defineComponent(
             isSkeletonEntry(entry)
                 ? `skeleton-${entry.skeleton}`
                 : `${rowKeyOf(entry.row, entry.index)}::${headerSignature.value}`;
-        const renderEntry = (entryRef: any) => {
-            const entry = (entryRef && "value" in entryRef ? entryRef.value : entryRef) as BodyEntry;
-            return isSkeletonEntry(entry) ? renderSkeletonRow(entry.skeleton) : renderRow(entry.row, entry.index);
+        // Vapor reuses the list block for a stable ID. Rebind cells and action
+        // closures when a fetch replaces its row, leaving unchanged rows mounted.
+        const renderEntry = (entryRef: { value: BodyEntry }) => {
+            if (isSkeletonEntry(entryRef.value)) return renderSkeletonRow(entryRef.value.skeleton);
+            const current = () => entryRef.value as RowEntry;
+            return createKeyedFragment(
+                () => current().row,
+                () => {
+                    const { row, index } = current();
+                    return renderRow(row, index) as unknown as Block;
+                },
+            );
         };
 
         const renderHeaderCell = (headerRef: any) => {

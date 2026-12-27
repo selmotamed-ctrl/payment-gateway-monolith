@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import { noHorizontalOverflow } from "../fixtures";
 
@@ -164,6 +165,7 @@ test("the Arabic payer surface has no corrupted strings", async ({ page }) => {
     await page.goto("/pay/test-key");
 
     await expect(page.getByText("اختر طريقة الدفع")).toBeVisible();
+    await page.getByRole("radio").first().click();
     await expect(page.getByRole("button", { name: "ادفع الآن" })).toBeVisible();
 
     const body = await page.locator("body").innerText();
@@ -179,3 +181,258 @@ test("the payer surface keeps no horizontal overflow on a phone", async ({ page 
     await expect(page.getByText("Choose Payment Method")).toBeVisible();
     expect(await noHorizontalOverflow(page)).toBe(true);
 });
+
+for (const locale of ["en", "ar"] as const) {
+    test(`continuous typing retains the original input and caret in ${locale}`, async ({ page }) => {
+        await page.setViewportSize({ width: 360, height: 640 });
+        await useLocale(page, locale);
+        await page.goto("/pay/test-key");
+        await page.getByRole("radio").first().click();
+        const field = page.getByRole("textbox").first();
+        await field.click();
+        const node = await field.elementHandle();
+        for (const digit of "0912345678") {
+            await page.keyboard.type(digit);
+            await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+            expect(await node!.evaluate(el => el.isConnected && el === document.activeElement)).toBe(true);
+        }
+        await field.evaluate((el: HTMLInputElement) => el.setSelectionRange(3, 5));
+        await page.keyboard.type("56");
+        await expect(field).toHaveValue("0915645678");
+        expect(await field.evaluate((el: HTMLInputElement) => el.selectionStart)).toBe(5);
+    });
+}
+
+test("a lost initiation response keeps payment locked across reloads", async ({ page }) => {
+    await useLocale(page, "en");
+    await page.route("**/test-key/initiate", route => route.abort("failed"));
+    await page.goto("/pay/test-key");
+    await page.getByRole("radio").click();
+    await page.getByRole("textbox").fill("0912345678");
+    await page.getByRole("button", { name: /Pay Now/ }).click();
+    await expect(page.getByText(/Payment status is uncertain/)).toBeVisible();
+    await page.reload();
+    await expect(page.getByText(/Payment status is uncertain/)).toBeVisible();
+    await expect(page.getByRole("radio")).toHaveCount(0);
+});
+
+test("last method reveals the field and protects the draft across language and method changes", async ({ page }) => {
+    await useLocale(page, "en");
+    await page.setViewportSize({ width: 320, height: 568 });
+    const visibleRails = Array.from({ length: 10 }, (_, i) => ({
+        ...summary.summary.visibleRails[0], code: "method" + i, displayNameEn: "Wallet " + i,
+    }));
+    await page.route("**/api/v1/pay/test-key", route => route.fulfill(json(200, { summary: { ...summary.summary, visibleRails } })));
+    await page.goto("/pay/test-key");
+    await page.getByRole("radio").last().click();
+    const input = page.getByRole("textbox");
+    await expect(input).toBeInViewport({ ratio: 1 });
+    await expect(input).not.toBeFocused();
+    await input.fill("0912345678");
+    await page.getByRole("button", { name: "العربية" }).click();
+    await expect(input).toHaveValue("0912345678");
+    await expect(input).toHaveAccessibleName("رقم الهاتف");
+    await page.getByRole("button", { name: "English" }).click();
+    const change = page.getByRole("button", { name: "Change payment method" });
+    await change.click();
+    await page.getByRole("button", { name: "Keep method" }).click();
+    await expect(input).toHaveValue("0912345678");
+    await change.click();
+    await change.click();
+    await page.getByRole("radio").first().click();
+    await expect(input).toHaveValue("");
+    expect(await noHorizontalOverflow(page)).toBe(true);
+});
+
+test("invalid submission guides focus to the first invalid control", async ({ page }) => {
+    await useLocale(page, "en");
+    await page.goto("/pay/test-key");
+    await page.getByRole("radio").click();
+    await page.getByRole("button", { name: /Pay Now/ }).click();
+    await expect(page.getByRole("textbox")).toBeFocused();
+    expect(initiateCount).toBe(0);
+});
+
+test("selected method uses its own charge and payer share, and resumed logs override estimates", async ({ page }) => {
+    await useLocale(page, "en");
+    const visibleRails = ["10.1000", "10.5000"].map((totalCharged, i) => ({
+        ...summary.summary.visibleRails[0], code: "rail" + i,
+        fee: { totalCharged, payerSurcharge: i ? "0.5000" : "0.1000" },
+    }));
+    await page.route("**/api/v1/pay/test-key", route => route.fulfill(json(200, { summary: {
+        ...summary.summary, visibleRails, feeBearerMode: "SPLIT", splitPercent: "50", totalAmount: "10.1000",
+    } })));
+    await page.goto("/pay/test-key");
+    await expect(page.getByText("Amount before fees")).toBeVisible();
+    await page.getByRole("radio").last().click();
+    await expect(page.locator(".payer-total")).toContainText("10.500 LYD");
+    await expect(page.locator(".payer-summary")).toContainText("0.500");
+    await expect(page.getByRole("button", { name: /Pay Now/ })).toContainText("10.500 LYD");
+    await page.evaluate(() => sessionStorage.setItem("PG:CHECKOUT:ATTEMPT:test-key", "saved"));
+    await page.route("**/logs/saved", route => route.fulfill(json(200, {
+        attemptId: "saved", status: "SUCCEEDED", amount: "10.3500", currency: "LYD", reference: "REF-1",
+    })));
+    await page.reload();
+    await expect(page.locator(".payer-paid")).toHaveText("10.350 LYD");
+});
+
+// Set CHECKOUT_CAPTURES to an output directory to collect the 32 review images.
+for (const locale of ["en", "ar"] as const) {
+    for (const width of [360, 1280]) {
+        test(`payer journey review · ${locale} · ${width}`, async ({ page }) => {
+            test.setTimeout(30000);
+            await page.setViewportSize({ width, height: 800 });
+            await page.emulateMedia({ reducedMotion: "reduce" });
+            await useLocale(page, locale);
+            const capture = async (state: string) => {
+                await page.evaluate(() => document.fonts.ready.then(() => true));
+                expect(await noHorizontalOverflow(page)).toBe(true);
+                if (process.env.CHECKOUT_CAPTURES) {
+                    await page.screenshot({
+                        path: `${process.env.CHECKOUT_CAPTURES}/${locale}-${width}-${state}.png`,
+                        fullPage: true, animations: "disabled",
+                    });
+                }
+            };
+            const expires_at = new Date(Date.now() + 600000).toISOString();
+            const otp = { kind: "SHOW_OTP_FORM", otp_length: 6, max_attempts: 3, expires_at, resend_cooldown_seconds: 0 };
+            const qr = { kind: "SHOW_QR_OR_CODE", qr_payload: "fixture", pay_code: "123456", expires_at,
+                instructions_ar: "امسح الرمز باستخدام تطبيق المصرف.", instructions_en: "Scan with your banking app." };
+            let clientAction: typeof otp | typeof qr = otp;
+            const snapshot = () => ({ attemptId: "review", status: "AWAITING_CUSTOMER", reference: "REF-482", clientAction });
+            await page.route("**/api/v1/pay/test-key/initiate", route => route.fulfill(json(200, snapshot())));
+            await page.route("**/api/v1/pay/test-key/logs/review", route => route.fulfill(json(200, snapshot())));
+            await page.goto("/pay/test-key");
+            const method = page.getByRole("radio").first();
+            await expect(method).toBeVisible();
+            await capture("initial");
+            await method.click();
+            const pay = page.locator(".payer-entry > button").first();
+            await expect(pay).toBeVisible();
+            await capture("details");
+            await pay.click();
+            await expect(page.locator('[aria-invalid="true"]').first()).toBeVisible();
+            await capture("validation");
+            await page.getByRole("textbox").fill("0912345678");
+            await pay.click();
+            const code = page.locator('[autocomplete="one-time-code"]');
+            await expect(code).toBeVisible();
+            await capture("otp");
+            await code.fill("١٢٣٤٥٦");
+            await expect(code).toHaveValue("123456");
+            clientAction = qr;
+            await page.reload();
+            await expect(page.locator(".payer-task img")).toBeVisible();
+            await capture("qr");
+            await page.route("**/api/v1/pay/test-key/logs/review", route => route.abort());
+            await page.reload();
+            await expect(page.locator(".payer-task .pg-alert")).toBeVisible();
+            await capture("interrupted");
+            await page.route("**/api/v1/pay/test-key/logs/review", route => route.fulfill(json(200, {
+                ...snapshot(), status: "SUCCEEDED", amount: "10.0000", clientAction: null,
+            })));
+            await page.reload();
+            await expect(page.locator(".payer-success")).toBeVisible();
+            await capture("receipt");
+            await page.route("**/api/v1/pay/test-key", route => route.fulfill(json(200, { summary: {
+                ...summary.summary, env: "SANDBOX", executionPlane: "SANDBOX", testMode: true,
+                providerSource: "EMULATED_FAKE_RAILS", providerEnvironment: "EMULATOR",
+                sandboxInspector: { enabled: true, mode: "OPEN_IN_SANDBOX", unlocked: true, railAccounts: [] },
+            } })));
+            await page.reload();
+            await expect(method).toBeVisible();
+            await expect(page.locator(".payer .pg-alert").first()).toBeVisible();
+            await capture("sandbox");
+        });
+    }
+}
+
+test("a provider success racing a cancellation shows a receipt without offering another payment", async ({ page }) => {
+    await useLocale(page, "en");
+    const snapshot = {
+        attemptId: "push", reference: "REF-482", status: "AWAITING_CUSTOMER",
+        clientAction: {
+            kind: "SHOW_PUSH_OR_TRANSFER", cancel_supported: true, payment_reference: "REF-482",
+            wallet_hint: "Wallet", destination_account: "Demo", instructions_en: "Approve in the app",
+            instructions_ar: "وافق في التطبيق", proof_upload_allowed: false,
+            expires_at: new Date(Date.now() + 600000).toISOString(),
+        },
+    };
+    await page.route("**/test-key/initiate", route => route.fulfill(json(200, snapshot)));
+    await page.route("**/logs/push", route => route.fulfill(json(200, snapshot)));
+    await page.route("**/logs/push/cancel", route => route.fulfill(json(200, { attemptId: "push", status: "SUCCEEDED" })));
+    await page.goto("/pay/test-key");
+    await page.getByRole("radio").click();
+    await page.getByRole("textbox").fill("0912345678");
+    await page.getByRole("button", { name: /Pay Now/ }).click();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect(page.locator(".payer-success")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Try Another Method" })).toHaveCount(0);
+});
+
+test("method search matches either language and code, clears and navigates the filtered rows", async ({ page }) => {
+    await useLocale(page, "en");
+    const visibleRails = [
+        summary.summary.visibleRails[0],
+        { ...summary.summary.visibleRails[0], code: "LOCAL_2", displayNameEn: "Wallet 2", displayNameAr: "محفظة ٢" },
+        { ...summary.summary.visibleRails[0], code: "LOCAL_3", displayNameEn: "Wallet 3", displayNameAr: "محفظة ٣" },
+    ];
+    await page.route("**/api/v1/pay/test-key", route => route.fulfill(json(200, { summary: { ...summary.summary, visibleRails } })));
+    await page.goto("/pay/test-key");
+    const search = page.getByRole("searchbox");
+    await search.pressSequentially("ادفالي");
+    await expect(search).toBeFocused();
+    await expect(page.getByRole("radio")).toHaveCount(1);
+    await search.fill("local ٢");
+    await expect(page.getByRole("radio")).toHaveAccessibleName(/Wallet 2/);
+    await search.fill("unavailable");
+    await expect(page.getByText(/No matching methods/)).toBeVisible();
+    await search.press("Escape");
+    await expect(page.getByRole("radio")).toHaveCount(3);
+    await search.fill("wallet");
+    await page.getByRole("radio").first().press("ArrowDown");
+    await expect(page.getByRole("radio").last()).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("radio")).toHaveAccessibleName(/Wallet 3/);
+    await expect(search).toHaveCount(0);
+});
+
+for (const sandbox of [false, true]) {
+    test(`verified PDF receipt for ${sandbox ? "Arabic sandbox" : "English live"}`, async ({ page }) => {
+        await useLocale(page, sandbox ? "ar" : "en");
+        await page.addInitScript(() => sessionStorage.setItem("PG:CHECKOUT:ATTEMPT:test-key", "paid"));
+        await page.route("**/api/v1/pay/test-key", route => route.fulfill(json(200, { summary: {
+            ...summary.summary, testMode: sandbox, merchantTradeName: sandbox ? "مكتبة الزيتون" : "Olive Books",
+        } })));
+        const payment = { status: "SUCCEEDED", attemptId: "paid", amount: "11.2500", reference: "REF-482", currency: "LYD" };
+        await page.route("**/logs/paid", route => route.fulfill(json(200, payment)));
+        if (sandbox) {
+            await page.route("**/api/v1/return/**", route => route.fulfill(json(200, payment)));
+            await page.goto("/pay/status?attempt_token=fixture");
+        } else {
+            await page.goto("/pay/test-key");
+        }
+        const button = page.getByRole("button", { name: /PDF/ });
+        const pending = page.waitForEvent("download");
+        await button.click();
+        const download = await pending;
+        expect(download.suggestedFilename()).toBe(sandbox ? "test-payment-receipt.pdf" : "payment-receipt.pdf");
+        const path = await download.path();
+        const data = await readFile(path);
+        const source = data.toString("latin1");
+        expect(source.startsWith("%PDF-1.4")).toBe(true);
+        const offset = Number(source.match(/startxref\n(\d+)\n%%EOF/)?.[1]);
+        expect(source.slice(offset, offset + 4)).toBe("xref");
+        const start = data.indexOf(Buffer.from([255, 216, 255]));
+        const end = data.indexOf(Buffer.from([255, 217]), start);
+        expect(start).toBeGreaterThan(0);
+        expect(end).toBeGreaterThan(start);
+        if (process.env.CHECKOUT_CAPTURES) await download.saveAs(`${process.env.CHECKOUT_CAPTURES}/${download.suggestedFilename()}`);
+        await page.route("**/logs/paid", route => route.fulfill(json(200, { ...payment, status: "REFUNDED" })));
+        const unexpected: string[] = [];
+        page.on("download", event => unexpected.push(event.suggestedFilename()));
+        await button.click();
+        await expect(page.getByText(/Could not download|تعذّر تنزيل/).first()).toBeVisible();
+        expect(unexpected).toEqual([]);
+    });
+}

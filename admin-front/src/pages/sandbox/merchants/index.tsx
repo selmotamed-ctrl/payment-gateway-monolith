@@ -1,5 +1,5 @@
 import { dc } from "@/utils/dc";
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useRouter } from "vue-router";
 import {PgAlert, PgButton, PgTextField} from "@pg/ui";
@@ -76,6 +76,7 @@ const AdminSandboxMerchantsPage = dc(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const filterDefs = computed<TableFilter[]>(() => [
+        { key: "merchantId", label: t("Merchant ID"), type: "text", placeholder: t("Full or partial merchant ID") },
         { key: "status", label: t("Status"), type: "data-autocomplete", options: STATUSES.map((value) => ({ title: value, value })), multiple: true },
         { key: "created", label: t("Created"), type: "date", queryFrom: "from", queryTo: "to" },
     ]);
@@ -99,7 +100,12 @@ const AdminSandboxMerchantsPage = dc(() => {
         if (timer) clearTimeout(timer);
         timer = setTimeout(() => hook.value?.reset(), 300);
     };
-    const clearFilters = () => { filters.value = {}; hook.value?.reset(); };
+    onBeforeUnmount(() => clearTimeout(timer));
+    const clearFilters = () => {
+        clearTimeout(timer);
+        filters.value = {};
+        hook.value?.reset();
+    };
 
     const metrics = computed<MetricItem[]>(() => {
         const data = summary.value ?? {};
@@ -171,7 +177,7 @@ const AdminSandboxMerchantsPage = dc(() => {
     };
 
     const headers: TableHeader<AdminSandboxMerchantRow>[] = [
-        { key: "merchant", label: "Merchant", Value: ({ row }) => <div class="d-flex flex-column"><span class="font-weight-medium">{row.tradeName || row.legalName}</span><span class="text-caption text-medium-emphasis">{row.displayName ?? row.legalName}</span><MonoRef value={row.id} truncate={14} /></div> },
+        { key: "merchant", label: "Merchant", Value: ({ row }) => <div class="d-flex flex-column"><span class="font-weight-medium">{row.tradeName || row.legalName}</span><span class="text-caption text-medium-emphasis">{row.displayName ?? row.legalName}</span><MonoRef value={row.id} /></div> },
         { key: "status", label: "Status", Value: ({ row }) => <StatusBadge status={row.status} /> },
         { key: "wallets", label: "Wallets", value: (row) => String(row.wallets) },
         { key: "applications", label: "Applications", value: (row) => String(row.applications) },
@@ -242,7 +248,7 @@ const AdminSandboxMerchantsPage = dc(() => {
 
     return () => (
         <ScreenContainer>
-            <PageHeader title={t("Sandbox Merchants")} subtitle={t("The merchant portfolio in the isolated sandbox plane.")} badge="SANDBOX" badgeTone="warning"><div class="d-flex flex-wrap ga-2"><PgButton variant="tonal" prependIcon="mdi-refresh" onClick={() => { hook.value?.refreshAsIs(); void loadSummary(); }}>{t("Refresh")}</PgButton><PgButton variant="tonal" prependIcon="mdi-download" loading={exportLoading.value} onClick={() => void exportSummary()}>{t("Export summary")}</PgButton></div></PageHeader>
+            <PageHeader title={t("Sandbox Merchants")} subtitle={t("Search sandbox merchants by name or by all or part of a merchant ID.")} badge="SANDBOX" badgeTone="warning"><div class="d-flex flex-wrap ga-2"><PgButton variant="tonal" prependIcon="mdi-refresh" onClick={() => { hook.value?.refreshAsIs(); void loadSummary(); }}>{t("Refresh")}</PgButton><PgButton variant="tonal" prependIcon="mdi-download" loading={exportLoading.value} onClick={() => void exportSummary()}>{t("Export summary")}</PgButton></div></PageHeader>
             <SandboxBanner />
             {error.value ? <PgAlert tone="danger" class="mb-4">{error.value}</PgAlert> : null}
             <StateView loading={loading.value && !summary.value} minHeight="180px">
@@ -265,7 +271,7 @@ const AdminSandboxMerchantsPage = dc(() => {
                         onData={(_, nextTotal) => (total.value = nextTotal)}
                         setRefreshHook={(next) => (hook.value = next as typeof hook.value)}
                         onRefresh={(table, refresh) => {
-                            void refresh({ queryParams: { page: table.page, pageSize: pageSize.value, ...(search.value ? { search: search.value } : {}), ...buildFilterQuery(filterDefs.value, filters.value), ...(table.sortKey ? { sortKey: table.sortKey, sortDirection: table.sortDirection } : {}) } });
+                            void refresh({ queryParams: { page: table.page, pageSize: pageSize.value, ...(search.value?.trim() ? { search: search.value.trim() } : {}), ...buildFilterQuery(filterDefs.value, filters.value), ...(table.sortKey ? { sortKey: table.sortKey, sortDirection: table.sortDirection } : {}) } });
                         }}
                         TopSlot={() => <TableFilters filters={filterDefs.value} values={filters.value} total={total.value} onChange={onFilter} onClear={clearFilters} />}
                     />
