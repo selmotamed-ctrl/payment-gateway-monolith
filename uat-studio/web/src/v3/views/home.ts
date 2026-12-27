@@ -9,8 +9,8 @@ import {
   createRun,
   deleteRun,
   type EnvironmentDiagnostics,
-  type V3State,
 } from "../api.ts";
+import { runProgress, statusLabel } from "../progress.ts";
 import { h } from "../dom.ts";
 import { t } from "../i18n.ts";
 import type { ViewContext } from "../context.ts";
@@ -28,15 +28,6 @@ function probeForBinary(label: string): string | null {
     if (label.toLowerCase().includes(needle)) return probe;
   }
   return null;
-}
-
-function progressForSteps(state: V3State, stepIds: string[]) {
-  const statusById = new Map(state.stepStates.map((row) => [row.stepId, row.status]));
-  let passed = 0;
-  for (const stepId of stepIds) {
-    if (statusById.get(stepId) === "passed") passed += 1;
-  }
-  return { total: stepIds.length, passed };
 }
 
 function healthStrip(env: EnvironmentDiagnostics | null): HTMLElement {
@@ -70,6 +61,7 @@ export function renderHome(ctx: ViewContext): HTMLElement {
 
   // Hero + Go-Live Gate banner (honest: manual passed alone is never enough)
   const gate = computeGateSummary(state);
+  const progress = runProgress(state);
   const goLiveReady = gate.ready;
   const gateCounts = `${t("authoredSteps")}: ${gate.authoredSteps}/${gate.totalSteps} · ${t("gateVerified")}: ${gate.verifiedSteps}/${gate.totalSteps} · ${t("gateChecks")}: ${gate.passedSystemChecks}/${gate.totalSystemChecks} · ${t("gateConfirmed")}: ${gate.checkedConfirmations}/${gate.totalConfirmations} · ${t("gateOpen")}: ${gate.openDefects}`;
   const authored = STEPS.filter((step) => getStepContent(step.id) !== null);
@@ -123,7 +115,7 @@ export function renderHome(ctx: ViewContext): HTMLElement {
   const runRows = h("div", { class: "v3-run-list" });
   for (const run of state.runs) {
     const isActive = run.id === state.activeRunId;
-    const counts = progressForSteps(state, STEPS.map((step) => step.id));
+    const counts = { passed: gate.passedSteps, total: gate.totalSteps };
     runRows.appendChild(
       h(
         "div",
@@ -285,15 +277,17 @@ export function renderHome(ctx: ViewContext): HTMLElement {
 
   // 15-chapter progress rail
   const rail = h("div", { class: "v3-chapter-rail", "data-uat-v3-chapters": "true" });
+  let passedChapters = 0;
   for (const chapter of CHAPTERS) {
-    const counts = progressForSteps(state, chapter.stepIds);
+    const counts = progress.chapterProgress(chapter.stepIds);
     const pct = counts.total === 0 ? 0 : Math.round((counts.passed / counts.total) * 100);
     const firstUnpassed =
       chapter.stepIds.find(
         (stepId) => state.stepStates.find((row) => row.stepId === stepId)?.status !== "passed",
       ) ?? chapter.stepIds[0];
     const firstStep = STEPS.find((step) => step.id === firstUnpassed) ?? STEPS.find((step) => step.chapterNumber === chapter.number);
-    const done = counts.passed === counts.total;
+    const done = counts.status === "passed";
+    if (done) passedChapters++;
     rail.appendChild(
       h(
         "article",
@@ -302,7 +296,7 @@ export function renderHome(ctx: ViewContext): HTMLElement {
           "div",
           { class: "v3-chapter-head" },
           h("span", { class: "v3-chapter-num" }, String(chapter.number).padStart(2, "0")),
-          h("span", { class: `v3-status-chip status-${done ? "passed" : counts.passed > 0 ? "in_progress" : "not_started"}` }, `${counts.passed}/${counts.total} ${t("progressLabel")}`),
+          h("span", { class: `v3-status-chip status-${counts.status}` }, `${statusLabel(counts.status)} · ${counts.passed}/${counts.total}`),
         ),
         h("h3", null, chapterCopy(chapter).title),
         h("p", { class: "v3-chapter-question" }, chapterCopy(chapter).question),
@@ -315,7 +309,7 @@ export function renderHome(ctx: ViewContext): HTMLElement {
           chapter.stepIds.map((stepId) => {
             const step = STEPS.find((entry) => entry.id === stepId);
             if (!step) return null;
-            const status = state.stepStates.find((row) => row.stepId === stepId)?.status ?? "not_started";
+            const status = progress.stepStatus(stepId);
             return h(
               "a",
               { href: step.path, class: `v3-step-link status-${status}` },
@@ -338,7 +332,11 @@ export function renderHome(ctx: ViewContext): HTMLElement {
     h(
       "section",
       { class: "v3-section" },
-      h("h2", null, t("chapterProgress")),
+      h("h2", { "data-chapters-passed": passedChapters },
+        t("chaptersPassed"), " ", h("bdi", null, `${passedChapters}/${CHAPTERS.length}`)),
+      h("div", { class: "v3-progress-track", "aria-hidden": "true" },
+        h("span", { class: "v3-progress-fill", style: `width:${100 * passedChapters / CHAPTERS.length}%` }),
+      ),
       rail,
     ),
   );

@@ -76,7 +76,7 @@ export function computeGateSummary(input: GateStateInput): GateSummary {
     const content = getStepContent(step.id);
     const authored = content !== null;
     if (authored) authoredSteps += 1;
-    const status = statusByStep.get(step.id) ?? "not_started";
+    const status = statusByStep.get(step.id) ?? "pending";
     const passed = status === "passed";
     if (passed) passedSteps += 1;
 

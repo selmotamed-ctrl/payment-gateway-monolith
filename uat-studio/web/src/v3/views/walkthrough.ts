@@ -33,8 +33,14 @@ import { navigate } from "../router.ts";
 import { readSessionJson, runStorageKey, writeSessionJson } from "../storage.ts";
 import type { ViewContext } from "../context.ts";
 
+import { runProgress, statusLabel } from "../progress.ts";
+
+function statusChip(status: StepStatus) {
+  return h("span", { class: `v3-status-chip status-${status}` }, statusLabel(status));
+}
+
 const STATUS_LABEL: Record<StepStatus, string> = {
-  not_started: "statusNotStarted",
+  pending: "markPending",
   in_progress: "markInProgress",
   passed: "markPassed",
   failed: "markFailed",
@@ -250,7 +256,8 @@ function renderBlocks(blocks: StepBlock[], ctx: ViewContext): HTMLElement[] {
   return blocks.map((block) => renderBlock(block, ctx));
 }
 
-function renderOutline(current: StepMeta): HTMLElement {
+function renderOutline(current: StepMeta, ctx: ViewContext): HTMLElement {
+  const progress = runProgress(ctx.state);
   const aside = h("aside", { class: "v3-outline", "aria-label": t("outline") });
   aside.appendChild(h("h2", { class: "v3-outline-title" }, t("outline")));
   for (const chapter of CHAPTERS) {
@@ -261,7 +268,8 @@ function renderOutline(current: StepMeta): HTMLElement {
         "summary",
         null,
         h("span", { class: "v3-outline-num" }, String(chapter.number)),
-        h("span", null, chapterCopy(chapter).title),
+        h("span", null, chapterCopy(chapter).title,
+          statusChip(progress.chapterProgress(chapter.stepIds).status)),
       ),
     );
     const list = h("ol", { class: "v3-outline-steps" });
@@ -280,7 +288,7 @@ function renderOutline(current: StepMeta): HTMLElement {
               class: active ? "v3-outline-link is-current" : "v3-outline-link",
               ...(active ? { "aria-current": "page" } : {}),
             },
-            step.id,
+            h("span", null, step.id, statusChip(progress.stepStatus(step.id))),
             h("span", null, stepTitle(step)),
           ),
         ),
@@ -860,10 +868,10 @@ export function renderWalkthrough(
   }
 
   const layout = h("div", { class: "v3-walkthrough-layout" });
-  layout.appendChild(renderOutline(step));
+  layout.appendChild(renderOutline(step, ctx));
   const article = h("article", { class: "v3-article" });
   const stateRow = ctx.state.stepStates.find((row) => row.stepId === step.id);
-  const status: StepStatus = stateRow?.status ?? "not_started";
+  const status: StepStatus = stateRow?.status ?? "pending";
   const { content, lang } = lessonFor(step.id);
   const chapter = CHAPTERS.find((entry) => entry.number === step.chapterNumber);
 
@@ -883,7 +891,7 @@ export function renderWalkthrough(
   const meta = h(
     "div",
     { class: "v3-step-meta" },
-    h("span", { class: `v3-status-chip status-${status}`, "data-uat-v3-step-status": "true" }, t(STATUS_LABEL[status])),
+    h("span", { class: `v3-status-chip status-${status}`, "data-uat-v3-step-status": "true" }, statusLabel(status)),
     content ? h("span", { class: "v3-chip" }, `${t("shapeLabel")}: ${t(content.shape)}`) : null,
     content?.estimatedMinutes ? h("span", { class: "v3-chip" }, t("minutesLabel").replace("{minutes}", String(content.estimatedMinutes))) : null,
     h("span", { class: "v3-chip v3-mono" }, step.id),
@@ -892,7 +900,8 @@ export function renderWalkthrough(
 
   const statusControls = h("div", { class: "v3-status-controls" });
   statusControls.appendChild(h("span", { class: "v3-muted v3-small" }, `${t("statusLabel")}:`));
-  for (const nextStatus of ["in_progress", "passed", "failed", "blocked"] as const) {
+  const saveError = h("span", { role: "alert" });
+  for (const nextStatus of ["pending", "in_progress", "passed", "failed", "blocked"] as const) {
     if (!content && nextStatus === "passed") continue;
     statusControls.appendChild(
       h(
@@ -900,16 +909,28 @@ export function renderWalkthrough(
         {
           type: "button",
           class: `v3-btn v3-btn-small${status === nextStatus ? " v3-btn-primary" : ""}`,
+          "aria-pressed": String(status === nextStatus),
+          "data-step-status": nextStatus,
           onClick: async () => {
-            await setStepStatus(ctx.state.activeRunId, step.id, nextStatus);
-            await ctx.refreshState();
-            ctx.rerender();
+            const buttons = statusControls.querySelectorAll("button");
+            buttons.forEach(button => button.disabled = true);
+            saveError.textContent = "";
+            try {
+              await setStepStatus(ctx.state.activeRunId, step.id, nextStatus, stateRow?.notes);
+              await ctx.refreshState();
+              ctx.rerender();
+            } catch {
+              saveError.textContent = t("statusSaveError");
+            } finally {
+              buttons.forEach(button => button.disabled = false);
+            }
           },
         },
         t(STATUS_LABEL[nextStatus]),
       ),
     );
   }
+  statusControls.appendChild(saveError);
   header.appendChild(statusControls);
 
   const prevId = previousStepId(step.id);

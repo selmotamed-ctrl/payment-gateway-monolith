@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { createUatServer, type UatServerInstance } from "../server/index.ts";
 import { getStepContent } from "../catalog/content/index.ts";
@@ -17,11 +20,15 @@ afterEach(() => {
 async function boot(): Promise<{ instance: UatServerInstance; session: Session }> {
   const instance = createUatServer({ port: 0, dbPath: ":memory:" });
   servers.push(instance);
+  return { instance, session: await bootstrapSession(instance) };
+}
+
+async function bootstrapSession(instance: UatServerInstance): Promise<Session> {
   const res = await fetch(`${instance.url}/api/bootstrap`, { headers: { host: new URL(instance.url).host } });
   const setCookie = res.headers.get("set-cookie") ?? "";
   const cookie = setCookie.split(";")[0] ?? "";
   const body = (await res.json()) as { csrfToken: string };
-  return { instance, session: { cookie, csrf: body.csrfToken } };
+  return { cookie, csrf: body.csrfToken };
 }
 
 async function call(
@@ -74,6 +81,31 @@ describe("v3 state routes — runs, steps, confirmations, defects, checks and ex
     expect(envRes.json.chapters).toBe(15);
     expect(envRes.json.steps).toBe(86);
     expect(envRes.json.coverageTabs).toBe(12);
+  });
+
+  test("manual verdicts persist across server restarts for the original session and run", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "uat-verdicts-"));
+    const dbPath = join(dir, "uat.sqlite");
+    let instance = createUatServer({ port: 0, dbPath });
+    try {
+      const session = await bootstrapSession(instance);
+      const runId = (await call(instance, session, "GET", "/api/v3/state")).json.activeRunId;
+      const url = `/api/v3/runs/${runId}/steps/act01-s01/status`;
+      for (const status of ["not_started", "passed", "failed", "pending"]) {
+        const saved = await call(instance, session, "PUT", url, { status });
+        expect(saved.status).toBe(200);
+        instance.stop();
+        instance = createUatServer({ port: 0, dbPath });
+        const { json } = await call(instance, session, "GET", "/api/v3/state");
+        expect(json.activeRunId).toBe(runId);
+        expect(json.stepStates).toMatchObject([{
+          stepId: "act01-s01", status: status === "not_started" ? "pending" : status,
+        }]);
+      }
+    } finally {
+      instance.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("run lifecycle, step status, confirmation, defect and reset", async () => {

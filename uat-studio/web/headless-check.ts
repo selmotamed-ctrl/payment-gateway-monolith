@@ -138,7 +138,7 @@ async function main(): Promise<void> {
           (el.textContent ?? "").startsWith("Stage "),
         ).length,
         outlineChapters: document.querySelectorAll(".v3-outline-chapter").length,
-        statusControls: document.querySelectorAll(".v3-status-controls button").length,
+        statusControls: Array.from(document.querySelectorAll(".v3-status-controls button"), button => button.getAttribute("data-step-status")),
         keyTerms: document.querySelectorAll("[data-uat-v3-key-terms] .v3-term-chip").length,
         checks: document.querySelectorAll(".v3-check-card").length,
         tables: document.querySelectorAll(".v3-md-prose table.v3-md-table").length,
@@ -167,7 +167,7 @@ async function main(): Promise<void> {
         data.headings.includes(heading),
       ) &&
       data.outlineChapters === 15 &&
-      data.statusControls === 4 &&
+      data.statusControls.join(",") === "pending,in_progress,passed,failed,blocked" &&
       data.keyTerms > 0 &&
       data.tables >= 1 &&
       data.tableWraps === data.tables &&
@@ -388,6 +388,37 @@ async function main(): Promise<void> {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.click("[data-uat-v3-locale-toggle]");
   await page.waitForFunction(() => document.documentElement.lang === "en" && document.documentElement.dir === "ltr", { timeout: 5000 });
+
+  // Exercise the real status controls against this server's temporary database.
+  const chapterSteps = STEPS.filter(step => step.chapterNumber === 2);
+  const current = '.v3-outline-link[aria-current="page"]';
+  const chapterBadge = ".v3-outline-chapter[open] summary .v3-status-chip";
+  const mark = async (status: string) => {
+    await page.click(`[data-step-status="${status}"]`);
+    await page.waitForSelector(`${current} .status-${status}`, { timeout: 5000 });
+  };
+  await goto(chapterSteps[0]!.path, current);
+  check("default-pending", await page.locator(current + " .status-pending").count() === 1 &&
+    await page.locator(chapterBadge).innerText() === "Pending", "Untouched step and chapter");
+  for (const status of ["failed", "pending", "passed"]) {
+    await mark(status);
+    await page.reload();
+    await page.waitForSelector(current);
+    check("persist-" + status, await page.locator(current + " .status-" + status).count() === 1 &&
+      await page.locator(chapterBadge).innerText() === (status === "failed" ? "Failed" : "Pending"),
+      "Reloaded step and chapter verdicts");
+  }
+  for (const step of chapterSteps.slice(1)) {
+    await goto(step.path, current);
+    await mark("passed");
+  }
+  check("chapter-passed", await page.locator(chapterBadge).innerText() === "Passed", "All steps passed");
+  await goto("/", ".v3-home");
+  check("chapter-count", await page.locator("[data-chapters-passed]").innerText() === "Chapters passed 1/15", "One complete chapter");
+  await goto(chapterSteps[0]!.path, current);
+  await mark("pending");
+  await goto("/", ".v3-home");
+  check("chapter-reopened", await page.locator("[data-chapters-passed]").innerText() === "Chapters passed 0/15", "Reopened chapter");
 
   // Final error gates
   check("console-errors", consoleErrors.length === 0, `${consoleErrors.length} console error(s)${consoleErrors.length ? `: ${consoleErrors.slice(0, 3).join(" | ")}` : ""}`);

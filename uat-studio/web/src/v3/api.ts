@@ -1,4 +1,6 @@
 // v3.2 API client: session bootstrap, CSRF header, runs, Data Lab, runners, state, exports.
+import type { StepStatus } from "../../../catalog/types.ts";
+
 export interface RunRow {
   id: string;
   mode: "LOCAL" | "STAGING" | "PRE-PROD-RC";
@@ -11,7 +13,7 @@ export interface RunRow {
 export interface StepStateRow {
   runId: string;
   stepId: string;
-  status: "not_started" | "in_progress" | "passed" | "failed" | "blocked";
+  status: StepStatus;
   notes: string;
   updatedAt: string;
 }

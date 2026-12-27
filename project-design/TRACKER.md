@@ -780,3 +780,7 @@ Connected the existing Arabic sign-in manuscript and added the nine-stage Sandbo
 ## 2026-12-26 — Arabic walkthrough coverage
 
 Completed Arabic lessons for all 86 UAT Studio steps across 15 chapters. The catalog test now requires the exact journey IDs and checks Arabic guidance, original action and verifier IDs, troubleshooting counts, links, callouts and command bodies. The local Chromium check visits every Arabic lesson at desktop and mobile widths. This work covers content and rendering. It does not certify live payment behaviour.
+
+## 2026-12-27 — UAT step status and chapter progress
+
+Made Pending the default step status and preserved compatibility with saved not_started values. Added English and Arabic step and chapter labels to the outline and a passed-chapter count and progress bar on Home. Added coverage for SQLite persistence across server restarts, run isolation, status changes through the browser and reopening a passed chapter. The Go-Live gate still requires independent verification.

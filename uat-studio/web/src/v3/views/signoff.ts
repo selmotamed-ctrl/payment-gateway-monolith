@@ -390,8 +390,8 @@ function renderComparator(ctx: ViewContext): HTMLElement {
     const lStatus = new Map(left.stepStates.map((row) => [row.stepId, row.status]));
     const rStatus = new Map(right.stepStates.map((row) => [row.stepId, row.status]));
     for (const step of STEPS) {
-      const ls = lStatus.get(step.id) ?? "not_started";
-      const rs = rStatus.get(step.id) ?? "not_started";
+      const ls = lStatus.get(step.id) ?? "pending";
+      const rs = rStatus.get(step.id) ?? "pending";
       body.appendChild(
         h(
           "tr",

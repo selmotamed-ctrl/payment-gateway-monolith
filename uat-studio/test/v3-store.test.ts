@@ -211,3 +211,24 @@ function dbMeta(dbPath: string): string | null {
   db.close();
   return row?.value ?? null;
 }
+
+test("manual step verdicts survive database reopen and remain scoped to their run", () => {
+  const { dir, dbPath } = tempStorePath();
+  let store = new UatStore(dbPath);
+  try {
+    const session = store.createSession();
+    const run = store.ensureActiveV3Run(session.id, "LOCAL");
+    const other = store.createV3Run(session.id, { mode: "LOCAL", name: "Separate run" });
+    for (const status of ["passed", "failed", "pending"] as const) {
+      store.setV3StepStatus(session.id, run.id, "act01-s01", status);
+      store.close();
+      store = new UatStore(dbPath);
+      expect(store.getActiveV3Run(session.id)?.id).toBe(run.id);
+      expect(store.listV3StepStates(session.id, run.id)).toMatchObject([{ stepId: "act01-s01", status }]);
+      expect(store.listV3StepStates(session.id, other.id)).toEqual([]);
+    }
+  } finally {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

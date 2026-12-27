@@ -1,3 +1,4 @@
+import { isStepStatus } from "../catalog/types.ts";
 import { Database } from "bun:sqlite";
 import { randomBytes, randomUUID } from "node:crypto";
 import { redactString, redactValue } from "./redact.ts";
@@ -578,7 +579,7 @@ export class UatStore {
     notes?: string,
   ): V3StepStateRow {
     this.assertRunOwned(sessionId, runId);
-    if (!["not_started", "in_progress", "passed", "failed", "blocked"].includes(status)) {
+    if (!isStepStatus(status)) {
       throw new Error("Invalid step status.");
     }
     const now = new Date().toISOString();
@@ -607,7 +608,7 @@ export class UatStore {
     return rows.map((row) => ({
       runId: String(row.run_id),
       stepId: String(row.step_id),
-      status: String(row.status) as StepStatus,
+      status: row.status === "not_started" ? "pending" : String(row.status) as StepStatus,
       notes: String(row.notes ?? ""),
       updatedAt: String(row.updated_at),
     }));

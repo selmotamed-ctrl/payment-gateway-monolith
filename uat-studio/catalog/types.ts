@@ -11,7 +11,12 @@ export type StepShape =
   | "Command Runbook"
   | "Investigation";
 
-export type StepStatus = "not_started" | "in_progress" | "passed" | "failed" | "blocked";
+export const STEP_STATUSES = ["pending", "in_progress", "passed", "failed", "blocked"] as const;
+export type StepStatus = typeof STEP_STATUSES[number];
+
+export function isStepStatus(value: unknown): value is StepStatus {
+  return STEP_STATUSES.some(status => status === value);
+}
 
 export type VerificationStatus = "PASSED" | "FAILED" | "BLOCKED" | "NOT_VERIFIED";
 

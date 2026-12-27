@@ -21,14 +21,13 @@ import { createServerReadOnlyClients } from "../product-client.ts";
 import { getLastPreparedLinkKey } from "../datalab/actions.ts";
 import { redactString } from "../redact.ts";
 import { apiBase, portalBase, type ApiPlane, type PortalKind } from "../credentials.ts";
-import type { RunMode, StepStatus, DefectSeverity } from "../../catalog/types.ts";
+import { isStepStatus, type RunMode, type DefectSeverity } from "../../catalog/types.ts";
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 const RUN_MODES: RunMode[] = ["LOCAL", "STAGING", "PRE-PROD-RC"];
-const STEP_STATUSES: StepStatus[] = ["not_started", "in_progress", "passed", "failed", "blocked"];
 const DEFECT_SEVERITIES: DefectSeverity[] = ["LOW", "MEDIUM", "HIGH", "CRITICAL"];
 
 function runState(store: UatStore, sessionId: string, runId: string) {
@@ -372,7 +371,7 @@ function renderExport(store: UatStore, sessionId: string, format: string): {
   ];
   for (const step of STEPS) {
     const stateRow = state.stepStates.find((row) => row.stepId === step.id);
-    lines.push(`- ${step.id} — ${step.title}: **${stateRow?.status ?? "not_started"}**`);
+    lines.push(`- ${step.id} — ${step.title}: **${stateRow?.status ?? "pending"}**`);
   }
   lines.push("", "## Defects", "");
   if (state.defects.length === 0) lines.push("No defects logged.");
@@ -515,7 +514,8 @@ export async function handleV3StateRequest(
       for (const key of Object.keys(body)) {
         if (key !== "status" && key !== "notes") throw new HttpError(400, "INVALID_REQUEST", "Unknown body field.");
       }
-      if (typeof body.status !== "string" || !STEP_STATUSES.includes(body.status as StepStatus)) {
+      const status = body.status === "not_started" ? "pending" : body.status;
+      if (!isStepStatus(status)) {
         throw new HttpError(400, "INVALID_REQUEST", "status is invalid.");
       }
       if (body.notes !== undefined && typeof body.notes !== "string") {
@@ -524,7 +524,7 @@ export async function handleV3StateRequest(
       if (!content && body.status === "passed") {
         throw new HttpError(409, "STEP_NOT_AUTHORED", "A pending walkthrough cannot pass.");
       }
-      const row = store.setV3StepStatus(session.id, runId, stepId, body.status as StepStatus, body.notes as string | undefined);
+      const row = store.setV3StepStatus(session.id, runId, stepId, status, body.notes as string | undefined);
       return json(req, { stepState: row });
     }
 

@@ -15830,7 +15830,7 @@ The harness is verified by `pgctl` unit tests with a scripted transport. These c
 
 <a id="testinguat-studio"></a>
 
-> **Part ID:** `testing.uat-studio` · **Status:** `implemented` · **Last verified:** 2026-12-26 · **Verified against:** `uat-studio-v3-2-wp-08-content-rewrite`
+> **Part ID:** `testing.uat-studio` · **Status:** `implemented` · **Last verified:** 2026-12-27 · **Verified against:** `uat-studio-v3-2-manual-progress`
 
 # Standalone Part Wall UAT Studio
 
@@ -16106,6 +16106,14 @@ All 53 template-stubbed steps across Chapters 6–15 (`act08-s01` through `act18
 The served v3.2 application uses the stored locale for the orientation, all 15 chapter titles and questions, and all 86 step titles. The legacy L5 English-body rule above applies only to the Part Wall. The v3.2 reader resolves Arabic lessons by step ID in `web/src/v3/lesson.ts`. All 86 walkthroughs include hand-authored Arabic Markdown, checks, expected results, confirmations, troubleshooting and technical notes. Some longer passages are condensed. The reader keeps English execution metadata and resolves translated Data Lab labels, notes and guidance by step and action ID. Arabic prose reads right to left and code stays left to right.
 
 Run `bun test test/v3-arabic.test.ts` in `uat-studio` to compare the complete Arabic registry with the journey and verify check identities, troubleshooting counts, links, callouts and command bodies. The Chromium gate checks Arabic text, direction and horizontal overflow at 1280 and 390 pixels for every step.
+
+### Manual progress (2026-12-27)
+
+Each session owns its runs. A step starts Pending without requiring an initial database row. The status endpoint saves explicit choices, including Pending, in SQLite `uat_v3_step_state` keyed by run and step. The server interprets legacy `not_started` values as Pending. Reloading or restarting the server preserves progress for the same browser session and database.
+
+The English and Arabic outlines label each step and each chapter, including collapsed chapters. A failed step takes precedence over blocked, then in progress. A chapter passes only when all its steps pass. Remaining chapters are pending. Home shows passed chapters out of all chapters for the active run and passed steps within each chapter. Reopening a step updates both counts. Manual progress leaves the independent Go-Live checks, confirmations and defect rules intact.
+
+The state API test restarts the server on a temporary database. The store test checks isolation between runs. The Chromium gate exercises status buttons, reloads, outline labels and the home count when completing and reopening a chapter.
 
 ---
 

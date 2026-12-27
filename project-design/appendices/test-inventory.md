@@ -937,8 +937,9 @@
 | `uat-studio/test/v3-catalog.test.ts` | 133 | 4 |
 | `uat-studio/test/v3-datalab-runners.test.ts` | 142 | 5 |
 | `uat-studio/test/v3-environment-mtls.test.ts` | 254 | 1 |
-| `uat-studio/test/v3-state.test.ts` | 379 | 6 |
-| `uat-studio/test/v3-store.test.ts` | 214 | 4 |
+| `uat-studio/test/v3-progress.test.ts` | 20 | 1 |
+| `uat-studio/test/v3-state.test.ts` | 411 | 7 |
+| `uat-studio/test/v3-store.test.ts` | 235 | 5 |
 | `uat-studio/test/v3-verifiers.test.ts` | 721 | 16 |
 | `tests/e2e/admin/a11y.spec.ts` | 37 | 2 |
 | `tests/e2e/admin/academy-a11y.spec.ts` | 118 | 6 |
@@ -1069,5 +1070,5 @@
 | `tests/unit/ui-locale-default.test.ts` | 25 | 2 |
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
-- Total files: **1064**
-- Total literal test declarations: **7255**
+- Total files: **1065**
+- Total literal test declarations: **7258**
