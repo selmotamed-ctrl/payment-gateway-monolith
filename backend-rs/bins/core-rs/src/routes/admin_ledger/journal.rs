@@ -388,9 +388,12 @@ async fn journal_entry_detail_inner(
     let lines = sqlx::query(
         "SELECT jl.id, jl.created_at, jl.direction::text AS direction, jl.amount::text AS amount,
                 g.id AS gl_account_id, g.account_type::text AS account_type,
-                g.currency::text AS currency, g.owner_id
+                g.currency::text AS currency, g.owner_id, w.id AS wallet_id
          FROM journal_lines jl
          INNER JOIN gl_accounts g ON g.id = jl.gl_account_id
+         LEFT JOIN LATERAL (
+             SELECT id FROM wallets WHERE gl_account_id = g.id LIMIT 1
+         ) w ON TRUE
          WHERE jl.entry_id = $1::uuid
            AND jl.created_at >= $2 AND jl.created_at <= $3
          ORDER BY jl.created_at ASC, jl.id ASC",
@@ -418,6 +421,7 @@ async fn journal_entry_detail_inner(
                 "accountType": line.try_get::<String, _>("account_type").map_err(sqlx_error)?,
                 "currency": currency,
                 "ownerId": line.try_get::<Option<String>, _>("owner_id").map_err(sqlx_error)?,
+                "walletId": line.try_get::<Option<Uuid>, _>("wallet_id").map_err(sqlx_error)?,
             },
             "createdAt": iso_naive(line.try_get::<NaiveDateTime, _>("created_at").map_err(sqlx_error)?),
         }));
@@ -622,12 +626,25 @@ async fn gl_account_lines_inner(
     list_account_lines(state, account_id, request).await
 }
 
-async fn gl_account_snapshot(state: &AppState, id: Uuid) -> Result<Value, ApiError> {
+async fn gl_account_snapshot(
+    state: &AppState,
+    id: Uuid,
+    query: Option<&Map<String, Value>>,
+) -> Result<Value, ApiError> {
     let pool = &state.pools.main;
     let account = sqlx::query(
-        "SELECT id, account_type::text AS account_type, owner_id, currency::text AS currency,
-                gateway_id, shard_count, shard_scaled_at
-         FROM gl_accounts WHERE id = $1::uuid",
+        "SELECT ga.id, ga.account_type::text AS account_type, ga.owner_id,
+                ga.currency::text AS currency, ga.gateway_id, ga.shard_count,
+                ga.shard_scaled_at,
+                w.id AS wallet_id, w.status::text AS wallet_status,
+                m.id AS merchant_id, m.trade_name AS merchant_trade_name,
+                m.legal_name AS merchant_legal_name
+         FROM gl_accounts ga
+         LEFT JOIN LATERAL (
+             SELECT id, status FROM wallets WHERE gl_account_id = ga.id LIMIT 1
+         ) w ON TRUE
+         LEFT JOIN merchants m ON m.id::text = ga.owner_id
+         WHERE ga.id = $1::uuid",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -638,6 +655,42 @@ async fn gl_account_snapshot(state: &AppState, id: Uuid) -> Result<Value, ApiErr
     let balances = load_live_balances(pool, Some(&[id])).await?;
     let live = balances.first();
     let summary = load_checkpoint_summary(pool, id).await?;
+
+    let parse_positive = |key: &str| -> Option<i64> {
+        query
+            .and_then(|map| map.get(key))
+            .and_then(Value::as_str)
+            .and_then(|value| value.trim().parse::<i64>().ok())
+            .filter(|value| *value > 0)
+    };
+    let requested_page = parse_positive("page");
+    let requested_page_size = parse_positive("pageSize").map(|size| size.clamp(1, 200));
+    let (limit, offset) = match (requested_page, requested_page_size) {
+        (Some(page), Some(size)) => (Some(size), (page - 1).saturating_mul(size)),
+        (Some(page), None) => (Some(50), (page - 1).saturating_mul(50)),
+        (None, Some(size)) => (Some(size), 0),
+        (None, None) => (None, 0),
+    };
+
+    let summary_row = sqlx::query(
+        "SELECT count(*)::bigint AS shard_count,
+                COALESCE(sum(s.current_balance), 0)::text AS total_stored,
+                COALESCE(sum(COALESCE(c.checkpoint_balance, 0)), 0)::text AS checkpoint_stored,
+                COALESCE(sum(s.line_seq), 0)::text AS total_lines,
+                COALESCE(sum(GREATEST(s.line_seq - COALESCE(c.checkpoint_seq, 0), 0)), 0)::text AS pending_lines,
+                count(*) FILTER (WHERE COALESCE(c.status, 'OK') <> 'OK')::bigint AS unhealthy_shards,
+                count(*) FILTER (WHERE COALESCE(c.status, 'OK') = 'OK')::bigint AS ok_shards,
+                count(*) FILTER (WHERE COALESCE(c.status, 'OK') = 'GAP')::bigint AS gap_shards,
+                count(*) FILTER (WHERE COALESCE(c.status, 'OK') = 'PARITY')::bigint AS parity_shards
+         FROM gl_account_shards s
+         LEFT JOIN gl_shard_checkpoints c
+                ON c.gl_account_id = s.gl_account_id AND c.shard_id = s.shard_id
+         WHERE s.gl_account_id = $1::uuid",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .map_err(sqlx_error)?;
 
     let shards = sqlx::query(
         "SELECT s.shard_id, s.current_balance::text AS current_balance,
@@ -650,15 +703,45 @@ async fn gl_account_snapshot(state: &AppState, id: Uuid) -> Result<Value, ApiErr
          LEFT JOIN gl_shard_checkpoints c
                 ON c.gl_account_id = s.gl_account_id AND c.shard_id = s.shard_id
          WHERE s.gl_account_id = $1::uuid
-         ORDER BY s.shard_id ASC",
+         ORDER BY s.shard_id ASC
+         LIMIT $2 OFFSET $3",
     )
     .bind(id)
+    .bind(limit)
+    .bind(offset)
     .fetch_all(pool)
     .await
     .map_err(sqlx_error)?;
 
     let account_type: String = account.try_get("account_type").map_err(sqlx_error)?;
     let natural = live.map_or(Decimal::ZERO, |balance| balance.balance);
+    let live_stored = natural_balance(&account_type, natural);
+    let shard_count: i64 = summary_row.try_get("shard_count").map_err(sqlx_error)?;
+    let total_stored = money_dec(
+        &summary_row
+            .try_get::<String, _>("total_stored")
+            .map_err(sqlx_error)?,
+    );
+    let checkpoint_stored = money_dec(
+        &summary_row
+            .try_get::<String, _>("checkpoint_stored")
+            .map_err(sqlx_error)?,
+    );
+    let total_natural = natural_balance(&account_type, total_stored);
+    let checkpoint_natural = natural_balance(&account_type, checkpoint_stored);
+    let drift = live_stored - total_stored;
+    let total_lines: String = summary_row.try_get("total_lines").map_err(sqlx_error)?;
+    let pending_lines: String = summary_row.try_get("pending_lines").map_err(sqlx_error)?;
+    let unhealthy_shards: i64 = summary_row
+        .try_get("unhealthy_shards")
+        .map_err(sqlx_error)?;
+    let ok_shards: i64 = summary_row.try_get("ok_shards").map_err(sqlx_error)?;
+    let gap_shards: i64 = summary_row.try_get("gap_shards").map_err(sqlx_error)?;
+    let parity_shards: i64 = summary_row.try_get("parity_shards").map_err(sqlx_error)?;
+
+    let page_size = requested_page_size.unwrap_or(if shard_count > 0 { shard_count } else { 1 });
+    let page = requested_page.unwrap_or(1);
+
     let mut shards_json = Vec::with_capacity(shards.len());
     for shard in &shards {
         let line_seq: i64 = shard
@@ -693,6 +776,19 @@ async fn gl_account_snapshot(state: &AppState, id: Uuid) -> Result<Value, ApiErr
         shards_behind: 0,
         status: "OK".to_owned(),
     });
+    let wallet_ref = common_uuid_text(&account, "wallet_id").map(|wallet_id| {
+        json!({
+            "id": wallet_id,
+            "status": account.try_get::<Option<String>, _>("wallet_status").ok().flatten(),
+        })
+    });
+    let merchant_ref = common_uuid_text(&account, "merchant_id").map(|merchant_id| {
+        json!({
+            "id": merchant_id,
+            "tradeName": account.try_get::<Option<String>, _>("merchant_trade_name").ok().flatten(),
+            "legalName": account.try_get::<Option<String>, _>("merchant_legal_name").ok().flatten(),
+        })
+    });
     Ok(json!({
         "account": {
             "id": account.try_get::<Uuid, _>("id").map_err(sqlx_error)?,
@@ -705,7 +801,9 @@ async fn gl_account_snapshot(state: &AppState, id: Uuid) -> Result<Value, ApiErr
             "shardCount": account.try_get::<i16, _>("shard_count").map_err(sqlx_error)?,
             "shardScaledAt": account.try_get::<Option<DateTime<Utc>>, _>("shard_scaled_at").map_err(sqlx_error)?.map(iso_utc),
         },
-        "liveBalance": money4(natural_balance(&account_type, natural)),
+        "wallet": wallet_ref.unwrap_or(Value::Null),
+        "merchant": merchant_ref.unwrap_or(Value::Null),
+        "liveBalance": money4(live_stored),
         "naturalBalance": money4(natural),
         "balanceSource": "shards",
         "checkpoint": {
@@ -714,7 +812,40 @@ async fn gl_account_snapshot(state: &AppState, id: Uuid) -> Result<Value, ApiErr
             "shardsBehind": checkpoint.shards_behind,
         },
         "shards": shards_json,
+        "shardsTotal": shard_count,
+        "shardsPage": page,
+        "shardsPageSize": page_size,
+        "shardSummary": {
+            "shardCount": shard_count,
+            "totalStoredBalance": money4(total_stored),
+            "totalNaturalBalance": money4(total_natural),
+            "checkpointStoredBalance": money4(checkpoint_stored),
+            "checkpointNaturalBalance": money4(checkpoint_natural),
+            "drift": money4(drift),
+            "matchesLiveBalance": drift.is_zero(),
+            "totalLines": total_lines,
+            "pendingLines": pending_lines,
+            "okShards": ok_shards,
+            "unhealthyShards": unhealthy_shards,
+            "gapShards": gap_shards,
+            "parityShards": parity_shards,
+            "allShardsOk": shard_count > 0 && unhealthy_shards == 0,
+            "integrityStatus": if shard_count == 0 {
+                "NO_SHARDS"
+            } else if unhealthy_shards > 0 || !drift.is_zero() {
+                "ATTENTION"
+            } else {
+                "OK"
+            },
+        },
     }))
+}
+
+fn common_uuid_text(row: &sqlx::postgres::PgRow, column: &str) -> Option<String> {
+    row.try_get::<Option<Uuid>, _>(column)
+        .ok()
+        .flatten()
+        .map(|value| value.to_string())
 }
 
 async fn gl_account_inner(
@@ -723,7 +854,8 @@ async fn gl_account_inner(
     _principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
     let id = gl_account_id(request)?;
-    gl_account_snapshot(state, id).await
+    let query = query_map(request);
+    gl_account_snapshot(state, id, Some(&query)).await
 }
 
 /// The frozen half of the deep read (`ShardRepair.ts:113-160`): the shard head and every line of

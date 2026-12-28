@@ -162,9 +162,11 @@
 | `core-rs` | `admin` | `GET` | `/internal/admin/merchants/:id` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/applications` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/applications/:id` |
+| `core-rs` | `admin` | `GET` | `/internal/admin/applications/:id/summary` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/wallets` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/wallets/:id` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/payment-links` |
+| `core-rs` | `admin` | `GET` | `/internal/admin/payment-links/:id` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/pos-terminals` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/access-tokens` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/assets` |

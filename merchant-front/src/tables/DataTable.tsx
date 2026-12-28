@@ -65,7 +65,11 @@ export const DataTable = defineComponent(
         const skip = ref(0);
 
         const route = useRoute();
-        const server = computed(() => props.server ?? tableRegistry[String(route.name)] ?? null);
+        const server = computed(() => {
+            if (props.server) return props.server;
+            const name = String(route.name ?? "");
+            return tableRegistry[name] ?? tableRegistry[name.replace(/^SandboxMirror/, "")] ?? null;
+        });
         const isServer = computed(() => server.value !== null);
         const storageKey = computed(() => (server.value ? server.value.storageKey ?? `pg.table.${String(route.name)}` : ""));
         const serverRows = ref<T[]>([]);

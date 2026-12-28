@@ -11,7 +11,6 @@
   "Currency Name Must be a string",
   "Currency Numeric Code Must be a string",
   "English Entity Name is not valid, is must be only English Characters and spaces",
-  "Help & Support",
   "Invalid Identification Number, must be 4 to 12 Numbers",
   "Invalid Identification Number, must be 4 to 12 Numbers and Upper Case English characters",
   "Prefix must be a string",

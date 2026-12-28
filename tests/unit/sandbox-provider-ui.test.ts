@@ -191,7 +191,7 @@ describe("merchant and admin mirror/provider surfaces", () => {
         const aliases = read("admin-front/src/state/sandbox/index.ts");
         const mirrorRoutes = [...router.matchAll(/name:\s*"(SandboxMirror[A-Za-z]+)"/g)].map((match) => match[1]!);
         expect(mirrorRoutes.length).toBeGreaterThanOrEqual(20);
-        const detailRoutes = new Set(["SandboxMirrorInboundWebhookDetail", "SandboxMirrorApplicationDetail", "SandboxMirrorPaymentLinkDetail", "SandboxMirrorPaymentAttemptDetail", "SandboxMirrorJournalEntryDetail", "SandboxMirrorMerchantDetail", "SandboxMirrorWalletDetail", "SandboxMirrorGatewayDetail", "SandboxMirrorGatewayWizard", "SandboxMirrorOperatorCaseDetail", "SandboxMirrorReportsNeedsMigration", "SandboxMirrorReportsChromeNeedsMigration"]);
+        const detailRoutes = new Set(["SandboxMirrorInboundWebhookDetail", "SandboxMirrorApplicationDetail", "SandboxMirrorPaymentLinkDetail", "SandboxMirrorPaymentAttemptDetail", "SandboxMirrorJournalEntryDetail", "SandboxMirrorGlAccountDetail", "SandboxMirrorMerchantDetail", "SandboxMirrorWalletDetail", "SandboxMirrorGatewayDetail", "SandboxMirrorGatewayWizard", "SandboxMirrorOperatorCaseDetail", "SandboxMirrorDisputeDetail", "SandboxMirrorAdjustmentDetail", "SandboxMirrorCashoutDetail", "SandboxMirrorReportsNeedsMigration", "SandboxMirrorReportsChromeNeedsMigration"]);
         // Some detail/migration routes are reached from their parent screens; every other mirror route is in the menu.
         for (const route of mirrorRoutes) {
             if (detailRoutes.has(route)) continue;

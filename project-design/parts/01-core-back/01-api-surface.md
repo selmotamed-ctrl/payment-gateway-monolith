@@ -4,7 +4,7 @@ title: Core API Surface
 status: implemented
 confidence: high
 last_verified: 2026-12-28
-verified_against: checkout-otp-lifecycle-2026-12-28
+verified_against: admin-detail-pages-remediation-2026-12-28
 code:
   - backend-rs/bins/core-rs/src/routes/**
   - backend-rs/bins/core-rs/routes-policy.json
@@ -65,7 +65,7 @@ The link-scoped cancel endpoint accepts an optional `windowEvent` of `OPEN` or `
 
 This part maps the Rust core's internal HTTP surface: the channel namespaces, the route families, authentication and authority behaviour, the shared list/export/summary contract, the maker-checker subjects and execution, and the checkout/inbound paths. The generated `appendices/api-route-matrix.md` is the authoritative one-row-per-route inventory.
 
-At verification time `core-rs routes check` reports **672 mounted routes** (schema 54). The registry is declared once in `routes::mounted_routes()` (modules under `bins/core-rs/src/routes/**`) and exported to `bins/core-rs/routes-policy.json`; a route cannot exist without a policy, and a policy cannot name a route the binary does not mount. The 2026-12-17 audit campaign added `GET /internal/admin/provider-policy` and `POST /internal/auth/introspect` (plus per-plane/object-storage route scoping and route-policy entries for the new provider-identity enumeration), taking the inventory from 653 to 672.
+At verification time `core-rs routes check` reports **675 mounted routes** (schema 54). The registry is declared once in `routes::mounted_routes()` (modules under `bins/core-rs/src/routes/**`) and exported to `bins/core-rs/routes-policy.json`; a route cannot exist without a policy, and a policy cannot name a route the binary does not mount. The 2026-12-17 audit campaign added `GET /internal/admin/provider-policy` and `POST /internal/auth/introspect` (plus per-plane/object-storage route scoping and route-policy entries for the new provider-identity enumeration), taking the inventory from 653 to 672; the 2026-12-28 admin detail remediation added `GET /internal/admin/applications/:id/summary` and `GET /internal/admin/payment-links/:id` (672 → 675).
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
@@ -85,13 +85,13 @@ The design expects a stable error envelope, validation at the edge and in core, 
 
 | Channel | Prefix | Edge identity | Route count | Bearer behaviour |
 | :--- | :--- | :--- | ---: | :--- |
-| Admin | `/internal/admin` | `admin-back` | 456 | session after the auth routes; 434 routes declare explicit authorities |
+| Admin | `/internal/admin` | `admin-back` | 458 | session after the auth routes; 349 routes declare explicit authorities |
 | Merchant | `/internal/merchant` | `merchant-back` | 127 | session, except the public auth routes and the 14 `session_or_api_token` external routes |
 | Sandbox | `/internal/sandbox` | `merchant-back` or `admin-back` | 67 | session; the handler scopes the merchant from the principal |
 | Checkout | `/internal/checkout` | `checkout-back` | 20 | no bearer; link key/attempt token capability |
 | Internal | `/health`, `/internal/auth/jwks.json`, `/internal/auth/introspect` | any valid certificate / none | 3 | `/health` none; introspect/JWKS mTLS CN allow-list |
 
-Only 52 routes have `authn: none` (health, channel health, admin/merchant auth entry points, JWKS, introspection and certificate verification). 606 are session-only and 14 accept a session or an API token; API tokens are rejected on all session-only routes (`403 API_TOKEN_SCOPE_VIOLATION`). 106 routes require a merchant binding (`merchantScope: required`).
+Only 52 routes have `authn: none` (health, channel health, admin/merchant auth entry points, JWKS, introspection and certificate verification). 609 are session-only and 14 accept a session or an API token; API tokens are rejected on all session-only routes (`403 API_TOKEN_SCOPE_VIOLATION`). 107 routes require a merchant binding (`merchantScope: required`).
 
 The checkout edge maps `/api/v1/pay/* → /internal/checkout/pay/*`, `/api/v1/return/* → /internal/checkout/return/*` and `/api/v1/inbound/* → /internal/checkout/inbound/*`. The merchant edge maps `/api/v1/merchant/*` to the merchant channel and `/api/v1/external/*` to `/internal/merchant/external/*`; the admin edge maps `/api/v1/admin/*` to `/internal/admin/*`. Edge-specific behaviour belongs to `02-edge-services/**`.
 
@@ -249,7 +249,7 @@ The Evolution Phase adds route families that are part of the surface, not side t
 - Gateway/provider fields: `POST /internal/admin/gateways` accepts explicit `providerFamily` (defaults to `code`), `providerSource`, `providerEnvironment`, `provenance`, `contractVersion`, `contractHash`; omitted class defaults to the plane's legal pair (Sandbox emulated/emulator; Live official/production). Forbidden/illegal pairs return `400 PROVIDER_POLICY_VIOLATION` before insert and again at the DB trigger; classification is immutable (a change requires a new integration). `GET /internal/admin/gateways`, credentials, routes/route-health and attempts expose provider fields and accept equality filters. `PUT` env/auth and credential create reject a plane mismatch (`PROVIDER_ENVIRONMENT_MISMATCH`, `CREDENTIAL_ENV_MISMATCH`).
 - Checkout `GET /internal/checkout/pay/:linkKey` adds `executionPlane`, `provider` (selected route's source/environment or null), `testMode` and `sandboxInspectorEnabled`, with per-rail `providerSource`/`providerEnvironment`. Inbound processing validates the channel's `execution_plane`, correlates the reference within the channel gateway/version/route/provider snapshot, checks the attempt's pinned credential set belongs to the channel gateway/environment and evaluates IPv4/IPv6 allowlists.
 - Sandbox mirror requests (`admin`/`merchant`) resolve through normal route tables/schemas/mappers/authorities and forward on the Sandbox plane; the reconciliation summary/export aliases map to the core routes. `GET /internal/sandbox/merchant/fake-rails/accounts/summary` is a server-side aggregate. Per-route `sandbox:*` authorities separate reads/writes/secrets/global reset; the Sandbox admin vault-maintenance/backup routes are refused (403) and Sandbox reset cleans its plane's storage.
-- Seed commands: `seed base` seeds reference data only (no blueprints/credential sets); `seed sandbox-providers` (alias `seed fake-rails`) runs only against a SANDBOX database and provisions all 20 emulator families with independent vault-sealed credentials. Route inventory is **672** (admin 456, merchant 126, sandbox 67, checkout 20, internal 3; 352 GET, 248 POST, 30 PATCH, 28 PUT, 14 DELETE).
+- Seed commands: `seed base` seeds reference data only (no blueprints/credential sets); `seed sandbox-providers` (alias `seed fake-rails`) runs only against a SANDBOX database and provisions all 20 emulator families with independent vault-sealed credentials. Route inventory is **675** (admin 458, merchant 127, sandbox 67, checkout 20, internal 3; 355 GET, 248 POST, 30 PATCH, 28 PUT, 14 DELETE).
 
 ### Sandbox merchant portfolio
 
@@ -276,14 +276,14 @@ Checkout initiation serializes the saved attempt status in both execution planes
 
 | Channel | Routes |
 | :--- | ---: |
-| Admin | 456 |
-| Merchant | 126 |
+| Admin | 458 |
+| Merchant | 127 |
 | Sandbox | 67 |
 | Checkout | 20 |
 | Internal | 3 |
-| **Total** | **672** |
+| **Total** | **675** |
 
-Method distribution: 352 GET, 248 POST, 30 PATCH, 28 PUT, 14 DELETE.
+Method distribution: 355 GET, 248 POST, 30 PATCH, 28 PUT, 14 DELETE.
 
 ### 5.2 Edge mapping
 
@@ -332,7 +332,7 @@ A wrong channel certificate fails at the CN guard (`403 FORBIDDEN_SERVICE_IDENTI
 
 ### Implemented
 
-- 672 mounted routes with policy export/check and route-contract tests (schema 54, 83 migrations).
+- 675 mounted routes with policy export/check and route-contract tests (schema 54, 83 migrations).
 - Admin, merchant, sandbox and checkout namespaces with the documented auth model; provider-policy and introspection endpoints; plane-neutral fail-closed session revocation, refresh-family/idle timeout and API-token rejection on session routes.
 - Session + API token v1/v2, merchant/application scoping, MFA re-check, channel-pinned audiences.
 - Keyset-capable list contract with adoption on the F3 route set.
@@ -404,6 +404,7 @@ Verified 2026-12-02: schema 48; 5,301 tests passed / 3 skipped / 0 failed. 2026-
 - 2026-12-10: Audited and exported the 10 `/internal/admin/roles/**` and `/internal/admin/authorities/:key/holders` routes (`routes-policy.json` 663 routes), added `roleId` list filtering on `GET /internal/admin/users`, added `hasAuthority` filtering and full archive/delete diff metadata on access roles, and added `ACCESS_ROLE` / RBAC user context to approvals.
 - 2026-12-17 (audit remediation): 672 routes (added `/internal/admin/provider-policy`, `/internal/auth/introspect` and per-plane/sandbox/provider-identity additions), schema 52, provider policy/gateway classification API validation and filters, inbound correlation/credential-binding validation, 20-family Sandbox seed, semantic sandbox sync, fail-closed session/API-token boundaries and Sandbox vault-maintenance 403.
 - 2026-12-23 (UAT redesign / R8): AML `ref_type::text` and case-ref search fix, checkout `?format=json` return and initial-OTP behaviour, WP-17 attempt projection/group-success/link filter, and `route_contract.rs` replacement for the removed migration-comparison route-inventory test.
+- 2026-12-28 (admin detail remediation): 675 routes (admin 458; +2: `GET /internal/admin/applications/:id/summary`, `GET /internal/admin/payment-links/:id`), application `businessUseDescription`, enriched payment-link rows, paginated GL shard snapshot with account-wide `shardSummary` and wallet/merchant refs, journal line `glAccount.walletId`, adjustments `walletId` filter.
 
 ## 2026-12-27 Payment link options
 
@@ -412,3 +413,12 @@ GET `/internal/merchant/options/link-rails` requires an in-scope applicationId a
 ### Admin link lookup · 2026-12-28
 
 The merchant-read payment link list accepts an exact UUID `linkId`. Without that filter, a complete payment reference in `search` selects its link and adds `matchedAttempt` with the ID and reference of that exact payment on the matching row. Otherwise key substring search applies. Merchant, application, wallet, date and state constraints still scope the result and count. Attempt history uses the existing transactions list with `linkId`.
+
+### Admin detail-page APIs · 2026-12-28
+
+- `GET /internal/admin/applications/:id/summary` (authority `merchant:read`) returns the last-30-day payment volume, successful/counted payments and success rate, total attempts, active/total links, API tokens and POS terminals, pending approvals and wallet identity for the application. `GET /internal/admin/applications` and `:id` include `businessUseDescription` (also validated on PATCH).
+- `GET /internal/admin/payment-links/:id` returns `{ paymentLink }` with identity, title/description, state, environment, redirect URL, allowed rails, split ratio, expiry/updated timestamps and merchant/application/wallet ownership. List rows carry the same enriched fields plus `matchedAttempt`.
+- `GET /internal/admin/finance/gl-accounts/:id` accepts `page`/`pageSize` (shards are paginated independently of the ten-line preview/rollup queries) and returns `shardsTotal`, `shardsPage`, `shardsPageSize`, account-wide `shardSummary` (stored/natural totals, drift, pending lines, parity/gap/integrity counts) and `wallet`/`merchant` references. Existing accepted `limit`/page semantics remain compatible.
+- `GET /internal/admin/finance/journal-entries/:id` line `glAccount` objects include `walletId` for wallet drill-through.
+- `GET /internal/admin/adjustments` accepts the UUID filter `walletId` (invalid UUIDs return `400 INVALID_FILTER`); cash-out and dispute lists already accept server filters used by the detail related tables.
+- All amounts remain decimal strings (`NUMERIC(18,4)`); no migration was required by this remediation.

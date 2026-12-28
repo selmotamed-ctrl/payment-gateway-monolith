@@ -123,10 +123,11 @@ test("reverses an executed adjustment through the checklist and the approval que
     const calls = await mockApi(page);
     await page.goto(`/adjustments?open=${ADJUSTMENT_ID}`);
 
-    const drawer = page.getByRole("complementary").filter({ hasText: "Acme Store" }).first();
-    await expect(drawer).toBeVisible();
-    await expect(drawer.getByText("EXECUTED", { exact: true }).first()).toBeVisible();
-    await drawer.getByRole("button", { name: "Reverse adjustment" }).click();
+    await expect(page).toHaveURL(new RegExp(`/adjustments/${ADJUSTMENT_ID}$`));
+    await expect(page.getByRole("heading", { name: /MANUAL_CREDIT/ })).toBeVisible();
+    await expect(page.getByText("Acme Store").first()).toBeVisible();
+    await expect(page.getByText("Executed", { exact: true }).first()).toBeVisible();
+    await page.getByRole("button", { name: "Reverse adjustment" }).click();
 
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByText("Reverse executed adjustment")).toBeVisible();
@@ -151,5 +152,5 @@ test("reverses an executed adjustment through the checklist and the approval que
     });
     await expect(page.getByText(/Adjustment reversal proposed · apr-rev/)).toBeVisible();
     await expect(dialog).toBeHidden();
-    await expect(drawer).toBeHidden();
+    await expect(page).toHaveURL(new RegExp(`/adjustments/${ADJUSTMENT_ID}$`));
 });

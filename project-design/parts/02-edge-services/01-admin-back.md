@@ -35,7 +35,7 @@ gaps:
 
 `admin-edge` is the Rust/ntex private-LAN API edge for the back office. It terminates browser requests from `admin-front`, enforces the LAN boundary and coarse-grained authority hints, validates and translates the public admin vocabulary into the canonical `core-rs` contract, and forwards every operation over mTLS to `/internal/admin/*`.
 
-The JSON forwarding table has **450 rows** (10 auth + 440 protected JSON/raw/local routes), asserted by `routes.rs`; five additional multipart routes and `GET /health` are registered separately. Together they serve every route of the generated TypeScript inventory (420 rows) plus the post-retirement additions (auth refresh/change-password, approvals withdraw, adjustment reverse, wire logs, client export, roles/authorities, Track-E Evolution routes, provider-policy, sandbox mirror support, notification retry and the staff settlement-fetch route). There are **no `501 NOT_IMPLEMENTED_ROUTE` answers**; the Sandbox Studio is a catch-all `/api/v1/admin/sandbox/*` prefix.
+The JSON forwarding table has **452 rows** (10 auth + 442 protected JSON/raw/local routes), asserted by `routes.rs`; five additional multipart routes and `GET /health` are registered separately. Together they serve every route of the generated TypeScript inventory (420 rows) plus the post-retirement additions (auth refresh/change-password, approvals withdraw, adjustment reverse, wire logs, client export, roles/authorities, Track-E Evolution routes, provider-policy, sandbox mirror support, notification retry and the staff settlement-fetch route). There are **no `501 NOT_IMPLEMENTED_ROUTE` answers**; the Sandbox Studio is a catch-all `/api/v1/admin/sandbox/*` prefix.
 
 It owns no database connection, no `DATABASE_URL`, no `KMS_MASTER_KEY` and no business authority.
 
@@ -50,6 +50,8 @@ Scope boundaries:
 The historical design places the admin portal on a private LAN behind a non-forwarded reverse proxy on port 8443. The admin backend binds to loopback. Every request is forwarded to the core over TLS 1.3 using a client certificate with `CN=admin-back`; core rejects that certificate on the merchant or checkout channels.
 
 The design describes the edge as validating input with shared schemas, enforcing LAN rate limits and admin session/MFA headers, and leaving session verification, revocation, MFA and authority checks to core. It also requires maker-checker for sensitive actions, with the checker different from the maker, enforced by core.
+
+The admin-detail overlay adds `GET /applications/:id/summary` and `GET /payment-links/:id` forwards (applications prefix count 6, payment-links 3).
 
 The admin surface is intentionally broad: users, join requests and KYB, merchants, approvals, AML, gateway catalog and wizard, rails/routes, operations, reconciliation, finance, settings, audit logs, storage, reporting, sandbox and backup controls.
 
@@ -273,7 +275,7 @@ There is no live PostgreSQL/Redis requirement; a live mTLS check is part of the 
 ### Code paths
 
 - `backend-rs/bins/admin-edge/src/main.rs` — binary/CLI, listener and state.
-- `backend-rs/bins/admin-edge/src/routes.rs` — the 450-route table and guards.
+- `backend-rs/bins/admin-edge/src/routes.rs` — the 452-route table and guards.
 - `backend-rs/bins/admin-edge/src/schemas.rs`, `contract.rs` — strict schemas and translation.
 - `backend-rs/bins/admin-edge/src/dispatch.rs` — pipeline, forwarding, uploads, cookies.
 - `backend-rs/bins/admin-edge/src/auth.rs` — session shape and authority hints.
@@ -304,3 +306,7 @@ There is no live PostgreSQL/Redis requirement; a live mTLS check is part of the 
 - Route table now 450 rows (provider-policy added; prior doc count 433 was stale relative to the route assertions). Mirror `/mirror/*` resolves Forward/Raw/Local/Upload handlers through the normal route/schema/mapper/authority pipeline on `Plane::Sandbox`; raw body passthrough removed.
 - Session shape accepts HS256 and EdDSA (86-char signature) without verifying signatures; `/auth/refresh` captures the rotated token into the cookie in cookie mode; cookie-exempt paths match exactly to prevent suffix bypass; session-bound `x-pg-csrf` validation is wired.
 - Settlement-fetch is a valid admin-channel core route (`/internal/admin/checkout/...`, `finance:read`); the earlier channel-defect risk note is resolved. Edge limiters use shared Redis windows when configured. Verification: `admin-edge` 152 tests pass, clippy clean; round-3 remediation added cookie-CSRF/rate-limit coverage (see TRACKER).
+
+## 2026-12-28 — Admin detail-page forwards
+
+- Added forwarding rows for `GET /applications/:id/summary` and `GET /payment-links/:id`; updated `applications` prefix count 5 → 6 and `payment-links` 2 → 3. The JSON forwarding table is now **452 rows**. GL account detail query schema accepts `page`/`pageSize` and forwards them to core.

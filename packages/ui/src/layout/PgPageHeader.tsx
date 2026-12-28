@@ -89,6 +89,7 @@ export const PgPageHeader = dc(
                         )}
                     </div>
                     {props.subtitle && <p class="pg-page-subtitle">{props.subtitle}</p>}
+                    {slots.meta && <div class="pg-page-header__meta">{slots.meta()}</div>}
                 </div>
                 <div class="pg-page-header__actions">
                     {config.helpButton?.()}
@@ -125,7 +126,7 @@ export const PgPageHeader = dc(
                 default: undefined,
             },
         },
-        slots: ["default", "actions", "help", "title"],
+        slots: ["default", "actions", "help", "title", "meta"],
         inheritAttrs: true,
     },
 );

@@ -54,7 +54,7 @@ layout classes that existed before the migration.
 | :--- | :--- |
 | `PgPage` / `ScreenContainer` | Page canvas: max 1480 px, 28/36 px desktop and 20/16 px mobile padding, 28 px section rhythm. |
 | `PgSection` | Title/description/actions with an optional collapsible body. |
-| `PgPageHeader` / `PageHeader` | Breadcrumbs, title, badge, subtitle, action slot and an optional `help` slot. The admin portal injects its contextual-help button through `PgUiConfig.helpButton`. |
+| `PgPageHeader` / `PageHeader` | Breadcrumbs, title, badge, subtitle, action slot, an optional `meta` slot for copyable identifiers/plane badges and an optional `help` slot. The admin portal injects its contextual-help button through `PgUiConfig.helpButton`. |
 | `PgCard` / `SurfaceCard` | 18/24 header, 24 body, 14/24 footer; `noPadding` for tables. |
 | `PgStack`, `PgFormGrid`, `PgFormCol`, `PgCenter`, `PgDivider` | Stacks, 12-column form grid, centering, hairline divider. |
 | `PgApp`, `PgAppBar`, `PgAppBarTitle`, `PgMain`, `PgNavigationDrawer` | Vapor app shell. |
@@ -121,7 +121,7 @@ layout classes that existed before the migration.
 | `PgMonoRef` / `MonoRef` | Monospace reference with one-click copy. |
 | `PgDescriptionList`, `PgField`, `PgFieldsSection`, `PgSectionFields` | Key/value detail surfaces with copy and help tooltips. |
 | `PgMetaPill`, `PgStatusBadge`, `PgChip` | Pills and removable chips. |
-| `PgTable`, `PgApiTable`, `PgTableFilters`, `PgTableRowActions`, `PgTableHeader`, `PgTableFooter` | Shared 48 px data table, toolbar, filters, pagination, row context menu and XLSX hook. |
+| `PgTable`, `PgApiTable`, `PgTableFilters`, `PgTableRowActions`, `PgTableHeader`, `PgTableFooter` | Shared 48 px data table, toolbar, filters, pagination, row context menu and XLSX hook. `PgApiTable` supports both the legacy `url`/`onRefresh` contract and the self-contained `endpoint`/`fetcher` contract (server search, sort, filters, page-size selection and URL state); pass `searchable={false}` for an endpoint without server-side search. |
 | `PgFormChecklist`, `PgSummaryExportCard` | Maker-checker checklist and summary/export card. |
 | `PgProviderBadge` / `ProviderBadge` | Unified provider identity capsule: source (`Emulated · Fake Rails` / `Official provider` / `Internal adapter` / `Unclassified provider`), environment (`Emulator` / `Provider test API` / `Provider live API`) and optional execution plane with a semantic status dot. Distinct icon and muted fintech tone per source/environment (amber for emulated, blue for official sandbox, green for official live). `variant` supports `"segmented"` (default unified hairline-divided capsule), `"subtle"` (quiet customer-facing checkout capsule) and `"pills"` (legacy separate pills). Accepts a `provider` object or flat `providerSource` / `providerEnvironment` / `executionPlane` / `family` / display-name props. |
 | `PgProviderSummaryCard` / `ProviderSummaryCard` | Provider identity card with display name, badges, provenance, credential state and readiness. |

@@ -123,18 +123,22 @@ export type JournalReference =
  * Where the record behind a journal entry lives. Only references that are real entity ids with an
  * existing "open by id" page are linkable; the others stay a plain reference.
  */
-export const journalReferenceTarget = (reference: { route?: string | null; id?: string | null } | null | undefined): JournalReference => {
+export const journalReferenceTarget = (
+    reference: { route?: string | null; id?: string | null } | null | undefined,
+    options?: { sandboxMirror?: boolean },
+): JournalReference => {
     const id = String(reference?.id ?? "").trim();
     if (!id) return { kind: "plain" };
+    const mirror = (name: string) => (options?.sandboxMirror ? `SandboxMirror${name}` : name);
     switch (reference?.route) {
         case "attempt":
-            return { kind: "link", location: { name: "PaymentAttemptDetail", params: { id: id } } };
+            return { kind: "link", location: { name: mirror("PaymentAttemptDetail"), params: { id: id } } };
         case "adjustment":
-            return { kind: "link", location: { name: "Adjustments", query: { open: id } } };
+            return { kind: "link", location: { name: mirror("AdjustmentDetail"), params: { id: id } } };
         case "aml-case":
             return { kind: "link", location: { name: "AmlCases", query: { open: id } } };
         case "dispute":
-            return { kind: "link", location: { name: "Disputes", query: { open: id } } };
+            return { kind: "link", location: { name: mirror("DisputeDetail"), params: { id: id } } };
         default:
             return { kind: "plain" };
     }

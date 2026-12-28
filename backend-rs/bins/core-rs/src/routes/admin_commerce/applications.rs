@@ -39,6 +39,7 @@ const FROM: &str = "applications a \
 const COLUMNS: &[&str] = &[
     "a.id AS id",
     "a.name AS name",
+    "a.business_use_description AS business_use_description",
     "a.merchant_id AS merchant_id",
     "a.status::text AS status",
     "a.assigned_wallet_id AS assigned_wallet_id",
@@ -73,6 +74,7 @@ struct TokenStats {
 struct ApplicationRow {
     id: String,
     name: String,
+    business_use_description: Option<String>,
     merchant_id: String,
     status: String,
     assigned_wallet_id: String,
@@ -101,6 +103,7 @@ impl ApplicationRow {
         Ok(Self {
             id: common::uuid_text(row, "id")?,
             name: common::text(row, "name")?,
+            business_use_description: common::opt_text(row, "business_use_description")?,
             merchant_id: common::uuid_text(row, "merchant_id")?,
             status: common::text(row, "status")?,
             assigned_wallet_id: common::uuid_text(row, "assigned_wallet_id")?,
@@ -136,6 +139,12 @@ impl ApplicationRow {
         let mut out = Map::new();
         out.insert("id".to_owned(), Value::String(self.id.clone()));
         out.insert("name".to_owned(), Value::String(self.name.clone()));
+        out.insert(
+            "businessUseDescription".to_owned(),
+            self.business_use_description
+                .as_ref()
+                .map_or(Value::Null, |value| Value::String(value.clone())),
+        );
         out.insert(
             "merchantId".to_owned(),
             Value::String(self.merchant_id.clone()),
@@ -532,6 +541,126 @@ async fn load_pos_terminals(pool: &PgPool, application_id: Uuid) -> Result<Vec<V
     rows.iter()
         .map(|row| PosTerminalRow::from_row(row).map(|terminal| terminal.to_json()))
         .collect()
+}
+
+/// `GET /internal/admin/applications/:id/summary`: operator metrics for one application.
+///
+/// Payment volume and success rate cover the last 30 days in the assigned wallet currency and
+/// use the same "counted" definition as the admin dashboard (settled/refunded/disputed plus
+/// failed and unknown attempts; in-flight and cancelled attempts are excluded). Counts of active
+/// links, tokens and POS terminals describe the current state.
+pub async fn summary(pool: &PgPool, id: &str) -> Result<Value, ApiError> {
+    let application_id = Uuid::parse_str(id).map_err(|_| {
+        ApiError::new(400, "INVALID_BODY", "Invalid request data").with_details(
+            json!([{ "path": ["id"], "code": "invalid_string", "message": "must be a UUID" }]),
+        )
+    })?;
+    let account = sqlx::query(
+        "SELECT a.id, a.assigned_wallet_id, a.status::text AS status,
+                w.currency::text AS currency, w.status::text AS wallet_status
+         FROM applications a JOIN wallets w ON w.id = a.assigned_wallet_id
+         WHERE a.id = $1",
+    )
+    .bind(application_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(common::database_error)?
+    .ok_or_else(|| {
+        ApiError::new(
+            404,
+            "APPLICATION_NOT_FOUND",
+            "The application does not exist",
+        )
+    })?;
+    let application_key = common::uuid_text(&account, "id")?;
+    let wallet_id = common::uuid_text(&account, "assigned_wallet_id")?;
+    let currency = common::text(&account, "currency")?;
+    let wallet_status = common::text(&account, "wallet_status")?;
+    let now = chrono::Utc::now();
+    let since = now - chrono::Duration::days(30);
+    let since_naive = since.naive_utc();
+    let approval_variants = common::subject_variants("APPLICATION");
+
+    let stats = sqlx::query(
+        "SELECT
+            (SELECT count(*)::bigint FROM payment_attempts
+              WHERE application_id = $1
+                AND status::text IN ('SUCCEEDED','PARTIALLY_REFUNDED','REFUNDED','DISPUTED')
+                AND created_at >= $2) AS successful,
+            (SELECT count(*)::bigint FROM payment_attempts
+              WHERE application_id = $1
+                AND status::text IN ('SUCCEEDED','PARTIALLY_REFUNDED','REFUNDED','DISPUTED','FAILED','UNKNOWN')
+                AND created_at >= $2) AS counted,
+            (SELECT COALESCE(sum(total_charged_amount), 0)::text FROM payment_attempts
+              WHERE application_id = $1
+                AND status::text IN ('SUCCEEDED','PARTIALLY_REFUNDED','REFUNDED','DISPUTED')
+                AND created_at >= $2
+                AND currency::text = $3) AS volume,
+            (SELECT count(*)::bigint FROM payment_attempts WHERE application_id = $1) AS total_attempts,
+            (SELECT max(created_at) FROM payment_attempts WHERE application_id = $1) AS last_attempt_at,
+            (SELECT count(*)::bigint FROM payment_links
+              WHERE application_id = $1 AND state = 'PENDING'
+                AND (expires_at IS NULL OR expires_at > $4)) AS active_links,
+            (SELECT count(*)::bigint FROM payment_links WHERE application_id = $1) AS total_links,
+            (SELECT count(*)::bigint FROM access_tokens
+              WHERE application_id = $1 AND revoked_at IS NULL
+                AND (expires_at IS NULL OR expires_at > $4)) AS active_tokens,
+            (SELECT count(*)::bigint FROM access_tokens WHERE application_id = $1) AS total_tokens,
+            (SELECT count(*)::bigint FROM pos_terminals
+              WHERE application_id = $1 AND status = 'ACTIVE') AS active_pos,
+            (SELECT count(*)::bigint FROM pos_terminals WHERE application_id = $1) AS total_pos,
+            (SELECT count(*)::bigint FROM approval_requests
+              WHERE subject_type::text = ANY($5::text[])
+                AND subject_id = $6
+                AND state::text IN ('DRAFT','PENDING_REVIEW')) AS pending_approvals",
+    )
+    .bind(application_id)
+    .bind(since_naive)
+    .bind(&currency)
+    .bind(now.naive_utc())
+    .bind(&approval_variants)
+    .bind(&application_key)
+    .fetch_one(pool)
+    .await
+    .map_err(common::database_error)?;
+
+    let successful = common::i64_of(&stats, "successful")?;
+    let counted = common::i64_of(&stats, "counted")?;
+    let volume_text = common::text(&stats, "volume")?;
+    let volume =
+        rust_decimal::Decimal::from_str_exact(&volume_text).unwrap_or(rust_decimal::Decimal::ZERO);
+    let success_rate = if counted > 0 {
+        let rate = (rust_decimal::Decimal::from(successful) * rust_decimal::Decimal::from(100))
+            / rust_decimal::Decimal::from(counted);
+        Some(format!("{:.2}", rate.round_dp(2)))
+    } else {
+        None
+    };
+    Ok(json!({
+        "applicationId": application_key,
+        "period": "30d",
+        "from": since.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+        "to": now.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+        "currency": currency,
+        "paymentVolume": common::money4_opt(Some(volume)),
+        "successfulPayments": successful,
+        "countedPayments": counted,
+        "successRate": success_rate,
+        "totalPayments": common::i64_of(&stats, "total_attempts")?,
+        "lastAttemptAt": common::iso_value(common::opt_naive(&stats, "last_attempt_at")?),
+        "activePaymentLinks": common::i64_of(&stats, "active_links")?,
+        "totalPaymentLinks": common::i64_of(&stats, "total_links")?,
+        "activeApiTokens": common::i64_of(&stats, "active_tokens")?,
+        "totalApiTokens": common::i64_of(&stats, "total_tokens")?,
+        "activePosTerminals": common::i64_of(&stats, "active_pos")?,
+        "totalPosTerminals": common::i64_of(&stats, "total_pos")?,
+        "pendingApprovals": common::i64_of(&stats, "pending_approvals")?,
+        "wallet": {
+            "id": wallet_id,
+            "currency": common::text(&account, "currency")?,
+            "status": wallet_status,
+        }
+    }))
 }
 
 async fn load_pending_approvals(

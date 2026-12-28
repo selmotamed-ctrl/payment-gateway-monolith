@@ -96,7 +96,7 @@ test.describe("merchant shell", () => {
 
     await page.goto("/portal/sandbox/mirror/cashouts");
     await expect(page.locator(".pg-page")).toBeVisible();
-    expect(paths.some((path) => path.startsWith("/api/v1/merchant/sandbox/"))).toBe(true);
+    await expect.poll(() => paths.some((path) => path.startsWith("/api/v1/merchant/sandbox/"))).toBe(true);
     // The protected-layout mount validates the stored session once against Live; every
     // sandbox mirror data request must still stay on the sandbox path.
     expect(

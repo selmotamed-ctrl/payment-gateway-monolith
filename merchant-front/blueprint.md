@@ -249,6 +249,10 @@ The Playwright suites run against `bun run preview` with mocked APIs; the conten
 - The statement CSV export uses typed `try_get` decoding and the standard `500 DATABASE_ERROR`
   envelope instead of panicking on a decode/type failure; valid CSV bytes are unchanged.
 
+## 2026-12-28 — Sandbox mirror table registry fallback
+
+`merchant-front/src/tables/DataTable.tsx` resolves `SandboxMirror*` route names to the underlying Live `tableRegistry` entry (stripping the `SandboxMirror` prefix) when no explicit `server` config is passed. Without it the Sandbox mirror Cash-Outs page rendered an empty client table and never called the Sandbox API path. The shell regression now polls for the sandbox API request instead of racing the first paint.
+
 ## Merchant Guide and Developer API
 
 > Status: `partial` · Last verified: 2026-12-17

@@ -108,6 +108,13 @@ pub fn routes() -> Vec<MountedRoute> {
         ),
         route(
             "GET",
+            "/internal/admin/applications/:id/summary",
+            &["merchant:read"],
+            "core-back/api/internal/adminCommerce.ts:827",
+            handle_application_summary,
+        ),
+        route(
+            "GET",
             "/internal/admin/wallets",
             &["merchant:read"],
             "core-back/api/internal/adminCommerce.ts:278",
@@ -126,6 +133,13 @@ pub fn routes() -> Vec<MountedRoute> {
             &["merchant:read"],
             "core-back/api/internal/adminCommerce.ts:1242",
             handle_payment_links,
+        ),
+        route(
+            "GET",
+            "/internal/admin/payment-links/:id",
+            &["merchant:read"],
+            "core-back/api/internal/adminCommerce.ts:1242",
+            handle_payment_link_detail,
         ),
         route(
             "GET",
@@ -184,6 +198,13 @@ fn path_id(request: &HttpRequest) -> &str {
         .rsplit('/')
         .next()
         .unwrap_or_default()
+}
+
+/// The `:id` segment of a route that ends in a literal suffix (for example `/:id/summary`).
+fn path_id_before_suffix(request: &HttpRequest) -> &str {
+    let mut segments = request.path().trim_end_matches('/').rsplit('/');
+    segments.next();
+    segments.next().unwrap_or_default()
 }
 
 macro_rules! route_handler {
@@ -253,6 +274,14 @@ async fn application_detail(
     applications::detail(&state.pools.main, principal, path_id(request)).await
 }
 
+async fn application_summary(
+    state: &AppState,
+    request: &HttpRequest,
+    _principal: Option<&Principal>,
+) -> Result<Value, ApiError> {
+    applications::summary(&state.pools.main, path_id_before_suffix(request)).await
+}
+
 async fn wallet_detail(
     state: &AppState,
     request: &HttpRequest,
@@ -271,6 +300,19 @@ async fn payment_links(
         crate::routes::common::request_read_consistency(request),
         principal,
         request.query_string(),
+    )
+    .await
+}
+
+async fn payment_link_detail(
+    state: &AppState,
+    request: &HttpRequest,
+    _principal: Option<&Principal>,
+) -> Result<Value, ApiError> {
+    catalog::payment_link_detail(
+        &state.pools.main,
+        crate::routes::common::request_read_consistency(request),
+        path_id(request),
     )
     .await
 }
@@ -323,9 +365,11 @@ route_handler!(handle_merchants_list, merchants_list);
 route_handler!(handle_merchant_detail, merchant_detail);
 route_handler!(handle_applications_list, applications_list);
 route_handler!(handle_application_detail, application_detail);
+route_handler!(handle_application_summary, application_summary);
 route_handler!(handle_wallets_list, wallets_list);
 route_handler!(handle_wallet_detail, wallet_detail);
 route_handler!(handle_payment_links, payment_links);
+route_handler!(handle_payment_link_detail, payment_link_detail);
 route_handler!(handle_pos_terminals, pos_terminals);
 route_handler!(handle_access_tokens, access_tokens);
 route_handler!(handle_assets, assets);
@@ -360,7 +404,7 @@ mod tests {
     #[test]
     fn every_route_is_an_admin_staff_session_with_no_body() {
         let routes = routes();
-        assert_eq!(routes.len(), 16);
+        assert_eq!(routes.len(), 18);
         for route in routes.iter().filter(|route| route.policy.method == "GET") {
             assert_eq!(route.policy.channel, Channel::Admin);
             assert_eq!(route.policy.authn, Authn::Session);

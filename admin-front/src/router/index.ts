@@ -198,16 +198,34 @@ const router = createRouter({
                     meta: { sandboxMirror: true},
                 },
                 {
+                    path: "sandbox/mirror/disputes/:id",
+                    name: "SandboxMirrorDisputeDetail",
+                    component: () => import("@/pages/disputes/detail"),
+                    meta: { sandboxMirror: true, parentName: "Disputes" },
+                },
+                {
                     path: "sandbox/mirror/adjustments",
                     name: "SandboxMirrorAdjustments",
                     component: () => import("@/pages/adjustments/index"),
                     meta: { sandboxMirror: true},
                 },
                 {
+                    path: "sandbox/mirror/adjustments/:id",
+                    name: "SandboxMirrorAdjustmentDetail",
+                    component: () => import("@/pages/adjustments/detail"),
+                    meta: { sandboxMirror: true, parentName: "Adjustments" },
+                },
+                {
                     path: "sandbox/mirror/cashouts",
                     name: "SandboxMirrorCashOuts",
                     component: () => import("@/pages/cashouts/index"),
                     meta: { sandboxMirror: true},
+                },
+                {
+                    path: "sandbox/mirror/cashouts/:id",
+                    name: "SandboxMirrorCashoutDetail",
+                    component: () => import("@/pages/cashouts/detail"),
+                    meta: { sandboxMirror: true, parentName: "CashOuts" },
                 },
                 {
                     path: "sandbox/mirror/reconciliation",
@@ -238,6 +256,12 @@ const router = createRouter({
                     name: "SandboxMirrorJournalEntries",
                     component: () => import("@/pages/finance/journal-entries/index"),
                     meta: { sandboxMirror: true},
+                },
+                {
+                    path: "sandbox/mirror/finance/gl-accounts/:id",
+                    name: "SandboxMirrorGlAccountDetail",
+                    component: () => import("@/pages/finance/gl-accounts/[id]"),
+                    meta: { sandboxMirror: true, parentName: "Invariant" },
                 },
                 {
                     path: "sandbox/mirror/finance/invariant",
@@ -487,14 +511,32 @@ const router = createRouter({
                     component: () => import("@/pages/disputes/index"),
                 },
                 {
+                    path: "disputes/:id",
+                    name: "DisputeDetail",
+                    component: () => import("@/pages/disputes/detail"),
+                    meta: { parentName: "Disputes" },
+                },
+                {
                     path: "adjustments",
                     name: "Adjustments",
                     component: () => import("@/pages/adjustments/index"),
                 },
                 {
+                    path: "adjustments/:id",
+                    name: "AdjustmentDetail",
+                    component: () => import("@/pages/adjustments/detail"),
+                    meta: { parentName: "Adjustments" },
+                },
+                {
                     path: "cashouts",
                     name: "CashOuts",
                     component: () => import("@/pages/cashouts/index"),
+                },
+                {
+                    path: "cashouts/:id",
+                    name: "CashoutDetail",
+                    component: () => import("@/pages/cashouts/detail"),
+                    meta: { parentName: "CashOuts" },
                 },
                 {
                     path: "reconciliation",
@@ -520,6 +562,12 @@ const router = createRouter({
                     path: "finance/journal-entries",
                     name: "JournalEntries",
                     component: () => import("@/pages/finance/journal-entries/index"),
+                },
+                {
+                    path: "finance/gl-accounts/:id",
+                    name: "GlAccountDetail",
+                    component: () => import("@/pages/finance/gl-accounts/[id]"),
+                    meta: { parentName: "Invariant" },
                 },
                 {
                     path: "finance/invariant",
@@ -793,6 +841,15 @@ router.beforeEach(async (to, from) => {
     if (screen === "Transactions" && to.query.tab === "inbound") return { name: prefix + "InboundWebhooks" };
     if ((screen === "Transactions" || screen === "JournalEntries") && typeof to.query.open === "string" && to.query.open) {
         return { name: prefix + (screen === "Transactions" ? "PaymentAttemptDetail" : "JournalEntryDetail"), params: { id: to.query.open } };
+    }
+    if (screen === "CashOuts" && typeof to.query.open === "string" && to.query.open) {
+        return { name: prefix + "CashoutDetail", params: { id: to.query.open } };
+    }
+    if (screen === "Adjustments" && typeof to.query.open === "string" && to.query.open) {
+        return { name: prefix + "AdjustmentDetail", params: { id: to.query.open } };
+    }
+    if (screen === "Disputes" && typeof to.query.open === "string" && to.query.open) {
+        return { name: prefix + "DisputeDetail", params: { id: to.query.open } };
     }
     const authenticated = isAuthenticated();
 

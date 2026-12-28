@@ -12,6 +12,7 @@ import { reportsCatalogue } from "../../admin-front/src/constants/i18n/reports";
 import { settingsCatalogue } from "../../admin-front/src/constants/i18n/settings";
 import { rolesCatalogue } from "../../admin-front/src/constants/i18n/roles";
 import { gatewaysCatalogue } from "../../admin-front/src/constants/i18n/gateways";
+import { detailsCatalogue } from "../../admin-front/src/constants/i18n/details";
 import { appCatalogue as merchantApp } from "../../merchant-front/src/constants/i18nCatalogue";
 import { landingCatalogue } from "../../merchant-front/src/constants/landingCatalogue";
 import { merchantReportCatalogue } from "../../merchant-front/src/constants/reportCatalogue";
@@ -43,6 +44,7 @@ const fronts: Array<{ name: string; src: string; catalogues: Catalogue[] }> = [
       { name: "settings", entries: settingsCatalogue },
       { name: "roles", entries: rolesCatalogue },
       { name: "gateways", entries: gatewaysCatalogue },
+      { name: "details", entries: detailsCatalogue },
     ],
   },
   {

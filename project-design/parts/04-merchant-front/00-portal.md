@@ -4,7 +4,7 @@ title: Merchant Portal
 status: partial
 confidence: high
 last_verified: 2026-12-28
-verified_against: merchant-session-token-management-2026-12-27
+verified_against: admin-detail-pages-remediation-2026-12-28
 code:
   - merchant-front/src/utils/security/checkoutUrl.ts
   - backend-rs/bins/core-rs/src/routes/merchant/auth_writes.rs
@@ -307,3 +307,7 @@ The Playwright suites run against `bun run preview` with mocked APIs; the conten
 
 - The statement CSV export uses typed `try_get` decoding and the standard `500 DATABASE_ERROR`
   envelope instead of panicking on a decode/type failure; valid CSV bytes are unchanged.
+
+## 2026-12-28 — Sandbox mirror table registry fallback
+
+`merchant-front/src/tables/DataTable.tsx` resolves `SandboxMirror*` route names to the underlying Live `tableRegistry` entry (stripping the `SandboxMirror` prefix) when no explicit `server` config is passed. Without it the Sandbox mirror Cash-Outs page rendered an empty client table and never called the Sandbox API path. The shell regression now polls for the sandbox API request instead of racing the first paint.

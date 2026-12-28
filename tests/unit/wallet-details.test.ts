@@ -85,8 +85,9 @@ describe("statement lines table model", () => {
 });
 
 test("wallet sections have distinct URLs and preserve the old links bookmark", () => {
-  expect(WALLET_TABS).toEqual(["overview", "statement", "gl", "applications", "cashouts", "activity"]);
+  expect(WALLET_TABS).toEqual(["overview", "statement", "gl", "applications", "payment-links", "cashouts", "adjustments", "activity"]);
   expect(parseWalletTab("links")).toBe("applications");
+  expect(parseWalletTab("payment-links")).toBe("payment-links");
 });
 
 test("shard pages are disjoint and clamp after a snapshot shrinks", () => {

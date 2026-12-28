@@ -4,7 +4,7 @@ title: Admin Guide and Academy
 status: implemented
 confidence: high
 last_verified: 2026-12-28
-verified_against: admin-payment-investigations-2026-12-28
+verified_against: admin-detail-pages-remediation-2026-12-28
 code:
   - admin-front/scripts/extract-guide-content.ts
   - admin-front/scripts/extract-academy-content.ts
@@ -271,3 +271,7 @@ Every new or edited Guide article and Academy lesson follows this standard: read
 
 
 The 2026-12-28 guide revision covers payment reference and key lookup, independent provider diagnostics, application profiles, wallet tabs and routed journal entries. English and Arabic instructions are bundled into the offline companion. Payment link, attempt and webhook routes share the Transactions help screen.
+
+## 2026-12-28 — Detail routes in the Guide context map
+
+The context map now maps the new Live and Sandbox detail routes: `DisputeDetail`/`SandboxMirrorDisputeDetail`, `AdjustmentDetail`/`SandboxMirrorAdjustmentDetail`, `CashoutDetail`/`SandboxMirrorCashoutDetail` and `GlAccountDetail`/`SandboxMirrorGlAccountDetail` (in addition to the existing application/link/attempt/webhook/wallet/journal detail mappings). The guide corpus counts are unchanged (15 books, 148 articles, 173 terms); `content:guide` and Companion `content:sync` were rerun.

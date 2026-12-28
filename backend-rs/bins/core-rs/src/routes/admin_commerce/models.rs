@@ -16,7 +16,11 @@ use super::common::{self, MerchantRef};
 /// `paymentLinkSelect` + its application/merchant joins.
 pub const PAYMENT_LINK_FROM: &str = "payment_links l \
      JOIN applications a ON a.id = l.application_id \
-     JOIN merchants m ON m.id = a.merchant_id";
+     JOIN merchants m ON m.id = a.merchant_id \
+     LEFT JOIN LATERAL ( \
+         SELECT w.id, w.currency::text AS currency, w.status::text AS status \
+         FROM wallets w WHERE w.id = l.wallet_id LIMIT 1 \
+     ) wl ON TRUE";
 
 /// `paymentLinkSelect` columns (`adminCommerce.ts:1201`).
 pub const PAYMENT_LINK_COLUMNS: &[&str] = &[
@@ -39,6 +43,16 @@ pub const PAYMENT_LINK_COLUMNS: &[&str] = &[
     "l.redirect_url AS redirect_url",
     "l.expires_at AS expires_at",
     "l.created_at AS created_at",
+    "l.updated_at AS updated_at",
+    "l.title AS title",
+    "l.description AS description",
+    "l.env::text AS env",
+    "l.rail_whitelist AS rail_whitelist",
+    "l.split_ratio_json AS split_ratio_json",
+    "a.status::text AS application_status",
+    "wl.id AS wallet_id_ref",
+    "wl.currency AS wallet_currency",
+    "wl.status AS wallet_status",
 ];
 
 /// One payment link row.
@@ -61,6 +75,15 @@ pub struct PaymentLinkRow {
     pub redirect_url: Option<String>,
     pub expires_at: Option<NaiveDateTime>,
     pub created_at: NaiveDateTime,
+    pub updated_at: NaiveDateTime,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub env: String,
+    pub rail_whitelist: Option<Value>,
+    pub split_ratio_json: Option<Value>,
+    pub application_status: String,
+    pub wallet_currency: Option<String>,
+    pub wallet_status: Option<String>,
 }
 
 impl PaymentLinkRow {
@@ -83,6 +106,15 @@ impl PaymentLinkRow {
             redirect_url: common::opt_text(row, "redirect_url")?,
             expires_at: common::opt_naive(row, "expires_at")?,
             created_at: common::naive(row, "created_at")?,
+            updated_at: common::naive(row, "updated_at")?,
+            title: common::opt_text(row, "title")?,
+            description: common::opt_text(row, "description")?,
+            env: common::text(row, "env")?,
+            rail_whitelist: common::opt_json(row, "rail_whitelist")?,
+            split_ratio_json: common::opt_json(row, "split_ratio_json")?,
+            application_status: common::text(row, "application_status")?,
+            wallet_currency: common::opt_text(row, "wallet_currency")?,
+            wallet_status: common::opt_text(row, "wallet_status")?,
         })
     }
 
@@ -93,9 +125,24 @@ impl PaymentLinkRow {
             "id": self.id,
             "key": self.key,
             "applicationId": self.application_id,
-            "application": { "id": self.application_id, "name": self.application_name },
+            "application": {
+                "id": self.application_id,
+                "name": self.application_name,
+                "status": self.application_status
+            },
             "merchant": self.merchant.to_json(),
             "walletId": self.wallet_id,
+            "wallet": {
+                "id": self.wallet_id,
+                "currency": self.wallet_currency,
+                "status": self.wallet_status
+            },
+            "title": self.title,
+            "description": self.description,
+            "env": self.env,
+            "railWhitelist": self.rail_whitelist,
+            "splitRatio": self.split_ratio_json,
+            "updatedAt": common::iso_naive(self.updated_at),
             "amount": common::money4_zero(Some(self.amount)),
             "currency": self.currency,
             "feeBearer": self.fee_bearer,

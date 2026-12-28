@@ -94,11 +94,37 @@ test.beforeEach(async ({ page }) => {
         if (path.endsWith("/inbound-events/event-1")) {
             return route.fulfill(json(200, { id: "event-1", gateway: GATEWAY, channelId: "channel-1", env: "LIVE", verified: true, attemptId: ATTEMPT_ID, receivedAt: row.createdAt }));
         }
+        const link = {
+            ...detail.attempt.link,
+            title: null,
+            description: null,
+            application: { ...APPLICATION, status: "ACTIVE" },
+            merchant: MERCHANT,
+            walletId: "wallet-1",
+            wallet: { id: "wallet-1", currency: "LYD", status: "ACTIVE" },
+            amount: "25.0000",
+            currency: "LYD",
+            feeBearer: "MERCHANT_ABSORBS",
+            infiniteUse: false,
+            railWhitelist: null,
+            splitRatio: null,
+            env: "LIVE",
+            redirectUrl: null,
+            state: "COMPLETED",
+            useCount: 1,
+            confirmedCount: 1,
+            activeLockedCount: 0,
+            expiresAt: null,
+            createdAt: row.createdAt,
+            updatedAt: row.createdAt,
+        };
+        if (path.endsWith("/payment-links/link-1")) {
+            return route.fulfill(json(200, { paymentLink: link }));
+        }
         if (path.endsWith("/payment-links")) {
             const search = new URL(route.request().url()).searchParams.get("search");
             const matchedAttempt = search === row.reference ? { id: row.id, reference: row.reference } : undefined;
-            const link = { ...detail.attempt.link, matchedAttempt, application: APPLICATION, merchant: MERCHANT, walletId: "wallet-1", amount: "25.0000", currency: "LYD", feeBearer: "MERCHANT", state: "COMPLETED", useCount: 1, confirmedCount: 1, activeLockedCount: 0, createdAt: row.createdAt };
-            return route.fulfill(json(200, { paymentLinks: [link], total: 1 }));
+            return route.fulfill(json(200, { paymentLinks: [{ ...link, matchedAttempt }], total: 1 }));
         }
         if (path.endsWith("/transactions/summary")) {
             return route.fulfill(json(200, { total24h: 1, settled24h: 1, inFlight24h: 0, failed24h: 0, escalated24h: 0 }));
@@ -143,7 +169,7 @@ test("reference search and legacy webhook links use separate pages", async ({ pa
 
 test("a webhook opens its matched attempt and preserves browser history", async ({ page }) => {
     await page.goto("/inbound-webhooks/event-1");
-    await page.getByRole("button", { name: "Open attempt" }).click();
+    await page.getByRole("button", { name: "Open payment attempt" }).first().click();
     await expect(page).toHaveURL(new RegExp("/transactions/" + ATTEMPT_ID));
     await page.goBack();
     await expect(page.getByText("Signature verified")).toBeVisible();

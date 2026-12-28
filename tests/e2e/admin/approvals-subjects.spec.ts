@@ -474,7 +474,8 @@ test("approval subject deep links open the matching tab or editor", async ({ pag
     await page.keyboard.press("Escape");
 
     await page.goto("/cashouts?open=co-1");
-    const drawer = page.getByRole("complementary").filter({ hasText: "Acme Store" }).first();
-    await expect(drawer).toBeVisible();
-    await expect(drawer.getByText("500.0000 LYD")).toBeVisible();
+    await expect(page).toHaveURL(/\/cashouts\/co-1$/);
+    await expect(page.getByRole("heading", { name: "Acme Store" })).toBeVisible();
+    await expect(page.getByText(/500\.000/).first()).toBeVisible();
+    await expect(page.getByText("Pending", { exact: true }).first()).toBeVisible();
 });

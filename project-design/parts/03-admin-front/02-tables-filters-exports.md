@@ -4,7 +4,7 @@ title: Tables Filters and Exports
 status: partial
 confidence: high
 last_verified: 2026-12-28
-verified_against: admin-payment-investigations-2026-12-28
+verified_against: admin-detail-pages-remediation-2026-12-28
 code:
   - packages/ui/src/data/table/**
   - packages/ui/src/data/PgSummaryExportCard.tsx
@@ -126,6 +126,10 @@ It does not own column business meaning or the backend list endpoints. Merchant 
 
 Attempts, transactions, route-health, credential-set and token tables also expose provider source/environment fields and filters; the global transaction search can deep-link into the provider-aware Transactions and Disputes filters. The attempt page deep-links `/disputes?attemptId=…&merchantId=…`; the page starts on All, keeps that scope across Open/Resolved/All, and clears the route scope when filters are cleared.
 
+### 3.4a Detail-page table contract (2026-12-28)
+
+Detail pages and the Cash-Outs, Adjustments and Disputes lists use the modern self-contained `PgApiTable` contract (`endpoint` or `fetcher` + `params`, `defaultSort`, `defaultPageSize`, `pageSizeOptions`, `rowKey`, `exportFilename`, `emptyTitle`/`emptyDescription`) with URL-synchronized `page`, `pageSize`, `search`, `sortKey`, `sortDirection` and filter params. It aborts stale requests, keeps rows visible during refetch with a 3px progress bar, shows skeletons only on first load, exposes real loading/empty/error/retry/refresh states, and supports `searchable={false}` for endpoints without server search (application audit logs, inbound webhook lists). Related-record tables on detail pages pass fixed scope params (`applicationId`, `linkId`, `walletId`, `sourceAttemptId`, `attemptId`, `caseRef`, `search`) and hide scope filters that are already fixed. Filtered totals come from the server (`total`) and are shown in the filter/table toolbar. XLSX exports use the shared `useTableXlsx`/`xlsxUIPipeline` pipeline; audited list exports keep the server export endpoint with checklists.
+
 ### 3.5 Session persistence and server mode
 
 Only `DataTable` server mode persists state: `pg.table.<route.name>` (or `server.storageKey`), storing search, filter values, sort key and direction in `sessionStorage`. Restoration is best-effort; storage errors are swallowed. `ApiTable` and local `DataTable` mode do not persist.
@@ -246,3 +250,9 @@ The geometry Playwright suites require the preview stack; the package/unit check
 - 2026-11-03 — Initial canonical table/export part.
 
 - 2026-12-17: Provider identity columns and filters added to gateways, routes, credential sets, transactions, attempts and route-health table registries; Arabic filter/column labels added; filter toolbar collapses by default and expands on the Filters trigger; option titles are localized; credential-set filter list consolidated in `ledgerOps.credentialSetFilters`; legacy route `environment` filter removed in favour of explicit provider classification.
+
+## 2026-12-28 — Detail-page tables
+
+- Added `PgApiTable` `searchable?: boolean` (documented in `packages/ui/CATALOG.md`) and migrated `AccountLinesTable`, `GlAccountPanel` shards, all Application/Payment link/Attempt/Wallet/Journal related tables and the Cash-Outs/Adjustments/Disputes queues to the URL-synced modern contract.
+- Removed the inspect/process/evidence drawers from Cash-Outs, Adjustments and Disputes lists; row actions now navigate to standalone detail pages.
+- Related-record tables use server-scoped params and never slice/filter client-side. Application audit logs and inbound webhook tables disable search when the endpoint has no search contract.

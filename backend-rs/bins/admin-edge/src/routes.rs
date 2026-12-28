@@ -814,6 +814,7 @@ fn merchant_operations(routes: &mut Vec<Route>) {
     routes.push(get("/applications", G_MERCHANT_OPS).query(schemas::list_query()));
     routes.push(get("/applications/summary", G_MERCHANT_OPS).query(schemas::list_query()));
     routes.push(get("/applications/:id", G_MERCHANT_OPS).params(schemas::uuid_params()));
+    routes.push(get("/applications/:id/summary", G_MERCHANT_OPS).params(schemas::uuid_params()));
     routes.push(
         patch("/applications/:id", G_MERCHANT_OPS)
             .params(schemas::uuid_params())
@@ -829,6 +830,7 @@ fn merchant_operations(routes: &mut Vec<Route>) {
     routes.push(get("/access-tokens", G_MERCHANT_OPS).query(schemas::list_query()));
     routes.push(get("/access-tokens/summary", G_MERCHANT_OPS).query(schemas::list_query()));
     routes.push(get("/payment-links", G_MERCHANT_OPS).query(schemas::list_query()));
+    routes.push(get("/payment-links/:id", G_MERCHANT_OPS).params(schemas::uuid_params()));
     routes.push(
         post("/payment-links/:id/state", G_MERCHANT_OPS)
             .params(schemas::uuid_params())
@@ -2346,7 +2348,11 @@ fn finance(routes: &mut Vec<Route>) {
             .params(schemas::uuid_params())
             .query(schemas::list_query()),
     );
-    routes.push(get("/finance/gl-accounts/:id", G_FINANCE).params(schemas::uuid_params()));
+    routes.push(
+        get("/finance/gl-accounts/:id", G_FINANCE)
+            .params(schemas::uuid_params())
+            .query(schemas::list_query()),
+    );
     routes.push(
         get(
             "/finance/gl-accounts/:id/shards/:shardId/repair-plan",
@@ -2493,7 +2499,7 @@ mod tests {
         // (`uploads()`), so the JSON table is the auth routes + forwarding/raw/local routes + the
         // Evolution routes. `POST /auth/refresh` and the staff settlement-fetch route are
         // post-inventory additions.
-        assert_eq!(routes.len(), 450, "route count");
+        assert_eq!(routes.len(), 452, "route count");
         assert_eq!(
             routes
                 .iter()
@@ -2517,7 +2523,7 @@ mod tests {
             ("/academy", 9),
             ("/access-tokens", 2),
             ("/aml", 82), // 83 inventory, the evidence multipart upload is separate
-            ("/applications", 5),
+            ("/applications", 6),
             ("/approvals", 10),
             ("/assets", 5), // 6 inventory, the multipart upload is separate
             ("/audit", 1),
@@ -2540,7 +2546,7 @@ mod tests {
             ("/operator-cases", 12),
             ("/attempts", 2),
             ("/options", 1),
-            ("/payment-links", 2),
+            ("/payment-links", 3),
             ("/pos-terminals", 2),
             ("/rails", 8),
             ("/routes", 12),
@@ -2642,6 +2648,9 @@ mod tests {
             ("POST", "/gateways/:id/health/override/clear"),
             // Mass retry of failed notifications (2026-12-13).
             ("POST", "/system/notifications/retry-failed"),
+            // Admin detail page remediation (2026-12-28).
+            ("GET", "/applications/:id/summary"),
+            ("GET", "/payment-links/:id"),
             // Provider policy context (2026-12-17).
             ("GET", "/provider-policy"),
             // Access-role and authority governance (2026-12-10).

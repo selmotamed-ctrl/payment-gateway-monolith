@@ -3,8 +3,8 @@ id: admin-ui.system
 title: Admin UI System
 status: implemented
 confidence: high
-last_verified: 2026-12-27
-verified_against: autocomplete-modal-validation-2026-12-27
+last_verified: 2026-12-28
+verified_against: admin-detail-pages-remediation-2026-12-28
 code:
   - packages/ui/src/**
   - packages/ui/src/tokens/**
@@ -185,6 +185,10 @@ Current result (2026-12-17 verification): **0 violations across 4 frontends + `@
 
 `pg-provider-policy` defines the four concepts (deployment environment, PG execution plane, provider source, provider environment). The UI renders explicit `PgProviderBadge`/`PgProviderSummaryCard` groups and `PgExecutionPlaneBanner`; the Sandbox/merchant banners now use the shared `PgExecutionPlaneBanner` with router-driven exit. Provider class options are plane-aware (`SANDBOX`: emulated + official sandbox; `LIVE`: official live; attested testing server additionally emulated, and official sandbox with policy). The provider glossary keys have Arabic catalogue entries in admin, merchant and checkout portals (`tests/unit/sandbox-provider-ui.test.ts`). `admin-front/src/state/providerPolicy` reads the server policy context (`GET /internal/admin/provider-policy`) for policy-aware wizard/importer state; the classification selector is explicit, immutable on edit and filters incompatible plane classes before submit. `TableFilters` translates option titles through the active i18n catalogue so Arabic filter options render translated rather than raw keys.
 
+### 2.10a Detail-page primitives (2026-12-28)
+
+`PgApiTable` accepts `searchable={false}` to hide the search control for non-search endpoints. `PageHeader` exposes a `meta` slot rendered in the header identity row for mono references, environment/plane badges and timestamps. `@pg/ui` `GlAccountPanel` is a native shared component composed from `SurfaceCard`, `MetricStrip`, `DescriptionList`, `PgApiTable` and `PgStack`; `AccountLinesTable` keeps the modern fetcher contract. Detail pages use `PageHeader` + `MetricStrip` + `SegmentedTabs` + `SurfaceCard`/`DescriptionList` + `PgApiTable`, with modals owned by `FormModal`/`FormChecklist`. `packages/ui/CATALOG.md` documents the new props.
+
 ### 2.10 Admin portal audit remediation (2026-12-17)
 
 - Gateway create/wizard: explicit provider classification (source/environment/family), plane-filtered legal classes, immutable class on edit, lossless per-environment auth/crypto/flow/channel/step params/outputs/transforms/assert saves, real credential-check phase wiring (not an offline false-positive), phase-aware dry-run/simulator, and provider fields/filters on gateways, credential sets, routes and attempts.
@@ -321,3 +325,9 @@ PgTextField supports the native `type="datetime-local"` picker. For dependent Pg
 PgProvider supports preserveOnLocaleChange for consumers with reactive labels and stateful payment interactions. Admin and merchant retain the default remount. Checkout theme aliases are scoped under .pg-checkout.
 
 Checkout-only tokens include the branded summary gradient, text colors, soft canvas lighting, elevation and control radii. They are scoped under .pg-checkout so the admin and merchant themes remain unchanged.
+
+## 2026-12-28 — Detail-page primitives
+
+- `PgApiTable` gained the `searchable` prop; `PageHeader` gained the `meta` slot; `GlAccountPanel` was added as a native shared ledger component; `AccountLinesTable` moved to the modern URL-synced table contract.
+- New admin detail pages use only `@pg/ui` primitives (`PgPage`, `PageHeader`, `PgStack`, `SurfaceCard`, `DescriptionList`, `MetricStrip`, `SegmentedTabs`, `PgApiTable`, `PgTimeline`, `PgAlert`, `PgMenu`, `FormModal`, `FormChecklist`).
+- Mobile metric strip CSS: at ≤640 px tiles use 12/14 px padding, 19 px money text that can wrap onto the currency, zero currency indent and hidden overflow so large balances never clip or overlap at 390 px. Regression asserted in `packages/ui/test/data.test.tsx`.

@@ -141,6 +141,11 @@ fn adjustment_columns() -> ColumnMap {
             "COALESCE(pa.merchant_id, ga.owner_id::uuid)",
             ColumnKind::Uuid,
         )
+        .with(
+            "walletId",
+            "(SELECT w.id FROM wallets w WHERE w.gl_account_id = a.target_gl_account_id LIMIT 1)",
+            ColumnKind::Uuid,
+        )
         .with("reason", "a.reason", ColumnKind::Text)
         .with(
             "externalDisputeRef",
@@ -176,6 +181,7 @@ fn adjustment_spec() -> ListSpec {
         .with_equals("sourceAttemptId", "sourceAttemptId")
         .with_equals("disputeId", "disputeId")
         .with_equals("merchantId", "merchantRef")
+        .with_equals("walletId", "walletId")
         .with_range(RangeFilter::new("amount", "amount", RangeKind::Decimal))
         .with_date(DateFilter::new("createdAt", "createdAt"))
         .with_date(DateFilter::new("updatedAt", "updatedAt").with_keys("updatedFrom", "updatedTo"))
@@ -283,11 +289,25 @@ fn adjustment_row(row: &sqlx::postgres::PgRow, approval: Option<&Value>) -> Valu
     })
 }
 
+fn validate_wallet_filter(request: &HttpRequest) -> Result<(), ApiError> {
+    if let Some(value) = super::support::query_string(request, "walletId") {
+        if uuid::Uuid::parse_str(value.trim()).is_err() {
+            return Err(ApiError::new(
+                400,
+                "INVALID_FILTER",
+                "The 'walletId' filter is invalid",
+            ));
+        }
+    }
+    Ok(())
+}
+
 async fn adjustments_list(
     state: &AppState,
     request: &HttpRequest,
     _principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
+    validate_wallet_filter(request)?;
     let built = build_list(request, &adjustment_spec(), &adjustment_columns())?;
     let rows = fetch_list(
         &state.pools.main,
@@ -326,6 +346,7 @@ async fn adjustments_export(
     request: &HttpRequest,
     _principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
+    validate_wallet_filter(request)?;
     let built = build_list(request, &adjustment_spec(), &adjustment_columns())?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {ADJUSTMENT_PROJECTION} FROM {ADJUSTMENT_FROM} {} ORDER BY {} LIMIT 5000",

@@ -91,6 +91,10 @@ describe("PgMetricStrip", () => {
         // The supporting plane carries no frame; labels and values stay readable.
         expect(dataCss).toMatch(/\.pg-metric-strip--supporting\s*\{[\s\S]*?border:\s*0/);
         expect(dataCss).toMatch(/\.pg-metric-strip--supporting \.pg-metric-value\s*\{[\s\S]*?font-size:\s*16px/);
+        const mobileRule = dataCss.slice(dataCss.indexOf("Mobile metric strip"));
+        expect(mobileRule).toMatch(/@media \(max-width: 640px\)/);
+        expect(mobileRule).toMatch(/\.pg-metric-value \.pg-money\s*\{[\s\S]*?font-size:\s*19px/);
+        expect(mobileRule).toMatch(/flex-wrap:\s*wrap/);
         unmount();
     });
 

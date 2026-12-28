@@ -84,6 +84,8 @@ export type PgApiTableProps<T, RawData = any> = BaseTableProps<T> & {
     onSelectionChange?: (keys: Array<string | number>, rows: T[]) => void;
     density?: "comfortable" | "compact" | string;
     skeletonRows?: number;
+    /** Hide the search box for endpoints that have no server-side search. */
+    searchable?: boolean;
 };
 
 const isAbortError = (error: unknown): boolean =>
@@ -661,6 +663,7 @@ export const PgApiTable = dc(
                         }
                         searchValue={searchDisplay.value}
                         setSearchValue={setSearchValue}
+                        searchable={props.searchable !== false}
                         title={title.value}
                         refresh={refreshHook.refresh}
                         Icon={props.Icon}
@@ -830,6 +833,7 @@ export const PgApiTable = dc(
             "onSelectionChange",
             "density",
             "skeletonRows",
+            "searchable",
         ] as any[],
         emits: ["loaded", "error", "rowClick", "selectionChange"],
         inheritAttrs: true,

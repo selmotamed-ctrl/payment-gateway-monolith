@@ -2994,6 +2994,24 @@
   },
   {
     "method": "GET",
+    "path": "/internal/admin/applications/:id/summary",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "merchant:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminCommerce.ts:827"
+  },
+  {
+    "method": "GET",
     "path": "/internal/admin/wallets",
     "channel": "admin",
     "authn": "session",
@@ -3031,6 +3049,24 @@
   {
     "method": "GET",
     "path": "/internal/admin/payment-links",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "merchant:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminCommerce.ts:1242"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/payment-links/:id",
     "channel": "admin",
     "authn": "session",
     "authorities": [

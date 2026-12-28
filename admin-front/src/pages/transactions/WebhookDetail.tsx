@@ -1,4 +1,18 @@
-import { DescriptionList, MonoRef, PageHeader, PgAlert, PgButton, PgPage, PgStack, StateView, StatusBadge, SurfaceCard } from "@pg/ui";
+import {
+    DescriptionList,
+    MonoRef,
+    PageHeader,
+    PgAlert,
+    PgButton,
+    PgExpansionPanel,
+    PgExpansionPanels,
+    PgPage,
+    PgStack,
+    StateView,
+    StatusBadge,
+    SurfaceCard,
+    formatHumanStatus,
+} from "@pg/ui";
 import { useRoute, useRouter } from "vue-router";
 import { computed, ref, watch, type VNodeChild } from "vue";
 import { defineComponent } from "@/utils/dc";
@@ -7,6 +21,7 @@ import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
+import { goBack, relatedRouteName } from "@/utils/navigation";
 import { formatDateTime } from "@/components/ledger/format";
 import { flattenPayload } from "./payloadRows";
 import { PayloadRows, payloadPropsOfText } from "./components/PayloadRows";
@@ -31,25 +46,30 @@ export interface InboundEventDetail {
     bodySha256?: string;
 }
 
-/** Inbound provider webhook inspector: verification verdict, redacted headers, body preview as fields. */
+const FAILURE_RESULTS = new Set(["REJECTED", "UNMATCHED", "RETRY_PENDING", "FAILED", "ERROR"]);
+const SUCCESS_RESULTS = new Set(["PAID", "AUTHORIZED", "CAPTURED", "SETTLED", "PROCESSED", "APPLIED", "OK"]);
+
+/** Inbound provider webhook diagnostics: operational summary separated from redacted technical payloads. */
 export default defineComponent({
     name: "InboundWebhookDetail",
     rerender: true,
     setup() {
         const route = useRoute();
         const router = useRouter();
-        const eventId = computed(() => String(route.params.id));
+        const eventId = computed(() => String(route.params.id ?? ""));
         const { t } = useLocale();
         const detail = ref<InboundEventDetail | null>(null);
         const loading = ref(false);
+        const refreshing = ref(false);
         const error = ref<string | null>(null);
         let seq = 0;
 
-        const load = async (id: string) => {
+        const load = async (id: string, silent = false) => {
             const current = ++seq;
-            loading.value = true;
+            if (!silent) loading.value = true;
+            else refreshing.value = true;
             error.value = null;
-            detail.value = null;
+            if (!silent) detail.value = null;
             try {
                 const response = await api.get(urlsMap.inboundEventDetail(id));
                 if (current !== seq) return;
@@ -57,8 +77,12 @@ export default defineComponent({
             } catch (cause) {
                 if (current !== seq) return;
                 error.value = extractApiErrorMessage(cause);
+                if (!silent) detail.value = null;
             } finally {
-                if (current === seq) loading.value = false;
+                if (current === seq) {
+                    loading.value = false;
+                    refreshing.value = false;
+                }
             }
         };
 
@@ -78,6 +102,39 @@ export default defineComponent({
 
         const headerRows = computed(() => flattenPayload(detail.value?.redactedHeaders ?? {}));
         const bodyProps = computed(() => payloadPropsOfText(detail.value?.bodyPreview));
+
+        const failureReason = computed(() => {
+            const event = detail.value;
+            if (!event) return "";
+            if (event.verificationError) return event.verificationError;
+            if (event.processingResult && FAILURE_RESULTS.has(event.processingResult.toUpperCase())) {
+                return formatHumanStatus(event.processingResult);
+            }
+            if (event.processedAt && !event.attemptId) return t("No matching payment attempt was found");
+            return "";
+        });
+
+        const processingState = computed<{ label: string; toneOverride: "success" | "warning" | "danger" | "info" | "neutral" }>(() => {
+            const event = detail.value;
+            if (!event) return { label: "", toneOverride: "neutral" };
+            if (!event.verified) return { label: t("Signature not verified"), toneOverride: "danger" };
+            if (!event.processedAt) return { label: t("Awaiting processing"), toneOverride: "warning" };
+            const result = String(event.processingResult ?? "").toUpperCase();
+            if (result === "DUPLICATE") return { label: t("Duplicate delivery"), toneOverride: "info" };
+            if (FAILURE_RESULTS.has(result)) {
+                return { label: t(formatHumanStatus(event.processingResult)), toneOverride: "danger" };
+            }
+            if (SUCCESS_RESULTS.has(result)) {
+                return {
+                    label: `${t("Processed")} · ${t(formatHumanStatus(event.processingResult))}`,
+                    toneOverride: "success",
+                };
+            }
+            return {
+                label: event.processingResult ? `${t("Processed")} · ${t(formatHumanStatus(event.processingResult))}` : t("Processed"),
+                toneOverride: "success",
+            };
+        });
 
         const copyDiagnostics = async () => {
             const event = detail.value;
@@ -106,91 +163,216 @@ export default defineComponent({
             }
         };
 
+        const goAttempt = () => {
+            const id = detail.value?.attemptId;
+            if (id) void router.push({ name: relatedRouteName(route, "PaymentAttemptDetail"), params: { id } });
+        };
+
         const body = (): VNodeChild => {
-            if (loading.value) return <StateView loading minHeight="200px" />;
-            if (error.value) return <StateView error={error.value} minHeight="200px" onRetry={() => eventId.value && void load(eventId.value)} />;
+            if (loading.value && !detail.value) return <StateView loading minHeight="200px" />;
+            if (error.value && !detail.value) {
+                return <StateView error={error.value} minHeight="200px" onRetry={() => eventId.value && void load(eventId.value)} />;
+            }
             const event = detail.value;
             if (!event) return null;
+            const shownResult = event.processingResult ? formatHumanStatus(event.processingResult) : "—";
             return (
-                <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
-                    <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-                        <StatusBadge
-                            status={event.verified ? "VERIFIED" : "UNVERIFIED"}
-                            label={event.verified ? t("Signature verified") : t("Signature not verified")}
-                            toneOverride={event.verified ? "success" : "danger"}
-                        />
-                        <StatusBadge
-                            status={event.attemptId ? "MATCHED" : "UNMATCHED"}
-                            label={event.attemptId ? t("Matched to attempt") : t("Unmatched")}
-                            toneOverride={event.attemptId ? "success" : "warning"}
-                        />
-                        <StatusBadge status={event.env} label={event.env} toneOverride={event.env === "LIVE" ? "warning" : "info"} showDot={false} />
-                    </div>
-                    {event.verificationError && (
-                        <PgAlert tone="danger" density="compact">
-                            {event.verificationError}
+                <PgStack gap="lg">
+                    {failureReason.value && (
+                        <PgAlert tone={event.verified ? "warning" : "danger"} density="comfortable">
+                            {failureReason.value}
                         </PgAlert>
                     )}
-                    <DescriptionList
-                        items={[
-                            { label: t("Event ID"), value: <MonoRef value={event.id} truncate={22} /> },
-                            { label: t("Received at"), value: formatDateTime(event.receivedAt) },
-                            { label: t("Gateway"), value: `${event.gateway.code} · ${event.gateway.name}` },
-                            { label: t("Channel"), value: <MonoRef value={event.channelId} truncate={22} /> },
-                            { label: t("Source IP"), value: event.sourceIp, mono: true },
-                            { label: t("Attempt"), value: event.attemptId ? <MonoRef value={event.attemptId} truncate={22} /> : "—" },
-                            { label: t("Processed at"), value: formatDateTime(event.processedAt) },
-                            { label: t("Processing result"), value: event.processingResult || "—" },
-                            { label: t("Deduplication key"), value: <MonoRef value={event.dedupeKey} truncate={22} /> },
-                        ]}
-                    />
-                    <SurfaceCard title={t("Headers")} subtitle={t("Secrets are redacted before they leave the server")}>
-                        <PayloadRows rows={headerRows.value.rows} truncated={headerRows.value.truncated} emptyLabel={t("No headers recorded")} />
-                    </SurfaceCard>
-                    <SurfaceCard
-                        title={t("Body preview")}
-                        subtitle={
-                            event.bodySize !== undefined
-                                ? `${event.bodySize} ${t("bytes")} · SHA-256 ${String(event.bodySha256 ?? "").slice(0, 16)}…`
-                                : undefined
-                        }
+                    <div
+                        style={{
+                            display: "grid",
+                            gridTemplateColumns: "repeat(auto-fit, minmax(min(360px, 100%), 1fr))",
+                            gap: "var(--pg-space-section)",
+                            alignItems: "start",
+                        }}
                     >
-                        <PayloadRows
-                            rows={bodyProps.value.rows}
-                            truncated={bodyProps.value.truncated}
-                            text={bodyProps.value.text}
-                            emptyLabel={t("Empty body")}
-                        />
+                        <SurfaceCard title={t("Operational summary")}>
+                            <DescriptionList
+                                items={[
+                                    {
+                                        label: t("Processing status"),
+                                        value: (
+                                            <StatusBadge
+                                                status={processingState.value.label}
+                                                label={processingState.value.label}
+                                                toneOverride={processingState.value.toneOverride}
+                                            />
+                                        ),
+                                    },
+                                    {
+                                        label: t("Signature verification"),
+                                        value: (
+                                            <StatusBadge
+                                                status={event.verified ? "VERIFIED" : "UNVERIFIED"}
+                                                label={event.verified ? t("Signature verified") : t("Signature not verified")}
+                                                toneOverride={event.verified ? "success" : "danger"}
+                                            />
+                                        ),
+                                    },
+                                    {
+                                        label: t("Provider"),
+                                        value: `${event.gateway.name} · ${event.gateway.code}`,
+                                    },
+                                    {
+                                        label: t("Environment"),
+                                        value: (
+                                            <StatusBadge
+                                                status={event.env}
+                                                label={event.env}
+                                                toneOverride={event.env === "LIVE" ? "warning" : "info"}
+                                                showDot={false}
+                                            />
+                                        ),
+                                    },
+                                    {
+                                        label: t("Matched payment attempt"),
+                                        value: event.attemptId ? (
+                                            <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                                <PgButton size="small" variant="text" onClick={goAttempt}>
+                                                    {t("Open payment attempt")}
+                                                </PgButton>
+                                                <MonoRef value={event.attemptId} truncate={18} />
+                                            </span>
+                                        ) : (
+                                            <span style={{ color: "var(--pg-ink-muted)" }}>{t("Unmatched")}</span>
+                                        ),
+                                    },
+                                    { label: t("Received"), value: formatDateTime(event.receivedAt) },
+                                    {
+                                        label: t("Processed"),
+                                        value: event.processedAt ? formatDateTime(event.processedAt) : t("Not processed yet"),
+                                    },
+                                    { label: t("Processing result"), value: shownResult },
+                                    {
+                                        label: t("Failure reason"),
+                                        value: failureReason.value ? (
+                                            <span style={{ color: "var(--pg-status-danger-text)" }}>{failureReason.value}</span>
+                                        ) : (
+                                            t("None")
+                                        ),
+                                    },
+                                ]}
+                            />
+                        </SurfaceCard>
+
+                        <SurfaceCard title={t("Event identity and deduplication")}>
+                            <DescriptionList
+                                items={[
+                                    { label: t("Event ID"), value: <MonoRef value={event.id} truncate={24} /> },
+                                    { label: t("Channel"), value: <MonoRef value={event.channelId} truncate={24} /> },
+                                    { label: t("Deduplication key"), value: <MonoRef value={event.dedupeKey} truncate={24} /> },
+                                    { label: t("Source IP"), value: <span class="pg-mono" dir="ltr">{event.sourceIp}</span> },
+                                    {
+                                        label: t("Body size"),
+                                        value: event.bodySize !== undefined ? `${event.bodySize} ${t("bytes")}` : "—",
+                                    },
+                                    {
+                                        label: t("Body SHA-256"),
+                                        value: event.bodySha256 ? <MonoRef value={event.bodySha256} truncate={24} /> : "—",
+                                    },
+                                ]}
+                            />
+                        </SurfaceCard>
+                    </div>
+
+                    <SurfaceCard
+                        title={t("Technical diagnostics")}
+                        subtitle={t("Headers and body are redacted before they leave the server. Expand a section to inspect the recorded fields.")}
+                    >
+                        <PgExpansionPanels multiple>
+                            <PgExpansionPanel
+                                value="headers"
+                                title={`${t("Headers")} (${headerRows.value.rows.length})`}
+                            >
+                                <PayloadRows
+                                    rows={headerRows.value.rows}
+                                    truncated={headerRows.value.truncated}
+                                    emptyLabel={t("No headers recorded")}
+                                />
+                            </PgExpansionPanel>
+                            <PgExpansionPanel
+                                value="body"
+                                title={`${t("Body preview")}${event.bodySize !== undefined ? ` · ${event.bodySize} ${t("bytes")}` : ""}`}
+                            >
+                                <PayloadRows
+                                    rows={bodyProps.value.rows}
+                                    truncated={bodyProps.value.truncated}
+                                    text={bodyProps.value.text}
+                                    emptyLabel={t("Empty body")}
+                                />
+                            </PgExpansionPanel>
+                        </PgExpansionPanels>
                     </SurfaceCard>
-                </div>
+                </PgStack>
             );
         };
 
-        return (): VNodeChild => (
-            <PgPage>
-                <PgStack gap="lg">
-                    <PageHeader title={t("Inbound webhook")} subtitle={detail.value ? formatDateTime(detail.value.receivedAt) : ""}>
-                        <PgButton variant="text" onClick={() => void router.push({ name: "InboundWebhooks" })}>
-                            {t("Inbound webhooks")}
-                        </PgButton>
-                        {detail.value?.attemptId && (
+        return (): VNodeChild => {
+            const current = detail.value;
+            return (
+                <PgPage>
+                    <PgStack gap="lg">
+                        <PageHeader
+                            title={t("Inbound webhook")}
+                            subtitle={current ? `${current.gateway.name} · ${formatDateTime(current.receivedAt)}` : ""}
+                            badge={current ? (current.verified ? t("Verified") : t("Unverified")) : undefined}
+                            badgeTone={current ? (current.verified ? "success" : "danger") : "neutral"}
+                            breadcrumbs={[
+                                { label: t("Inbound webhooks"), to: { name: relatedRouteName(route, "InboundWebhooks") } },
+                                { label: current ? current.id.slice(0, 8) + "…" : t("Inbound webhook") },
+                            ]}
+                            v-slots={{
+                                meta: () =>
+                                    current ? (
+                                        <>
+                                            <MonoRef value={current.id} truncate={26} />
+                                            <StatusBadge
+                                                status={current.env}
+                                                label={current.env}
+                                                toneOverride={current.env === "LIVE" ? "warning" : "info"}
+                                                showDot={false}
+                                            />
+                                            <span>{current.gateway.code}</span>
+                                        </>
+                                    ) : null,
+                            }}
+                        >
                             <PgButton
                                 variant="tonal"
-                                prependIcon="mdi-credit-card-outline"
-                                onClick={() => void router.push({ name: "PaymentAttemptDetail", params: { id: detail.value!.attemptId! } })}
+                                prependIcon="mdi-arrow-left"
+                                onClick={() => goBack(router, { name: relatedRouteName(route, "InboundWebhooks") })}
                             >
-                                {t("Open attempt")}
+                                {t("Inbound webhooks")}
                             </PgButton>
-                        )}
-                        {detail.value && (
-                            <PgButton variant="tonal" prependIcon="mdi-content-copy" onClick={() => void copyDiagnostics()}>
-                                {t("Copy diagnostics")}
+                            <PgButton
+                                variant="tonal"
+                                prependIcon="mdi-refresh"
+                                loading={refreshing.value}
+                                disabled={!current}
+                                onClick={() => eventId.value && void load(eventId.value, true)}
+                            >
+                                {t("Refresh")}
                             </PgButton>
-                        )}
-                    </PageHeader>
-                    {body()}
-                </PgStack>
-            </PgPage>
-        );
+                            {current && (
+                                <PgButton variant="tonal" prependIcon="mdi-content-copy" onClick={() => void copyDiagnostics()}>
+                                    {t("Copy diagnostics")}
+                                </PgButton>
+                            )}
+                            {current?.attemptId && (
+                                <PgButton variant="primary" prependIcon="mdi-credit-card-outline" onClick={goAttempt}>
+                                    {t("Open payment attempt")}
+                                </PgButton>
+                            )}
+                        </PageHeader>
+                        {body()}
+                    </PgStack>
+                </PgPage>
+            );
+        };
     },
 });

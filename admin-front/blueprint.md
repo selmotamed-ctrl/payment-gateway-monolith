@@ -6,7 +6,7 @@ Generated from: `admin-ui.system`, `admin-ui.routes`, `admin-ui.tables`, `admin-
 
 ## Admin UI System
 
-> Status: `implemented` · Last verified: 2026-12-27
+> Status: `implemented` · Last verified: 2026-12-28
 
 ## 1. Purpose and scope
 
@@ -102,6 +102,10 @@ Current result (2026-12-17 verification): **0 violations across 4 frontends + `@
 ### 2.9 Provider identity and execution plane
 
 `pg-provider-policy` defines the four concepts (deployment environment, PG execution plane, provider source, provider environment). The UI renders explicit `PgProviderBadge`/`PgProviderSummaryCard` groups and `PgExecutionPlaneBanner`; the Sandbox/merchant banners now use the shared `PgExecutionPlaneBanner` with router-driven exit. Provider class options are plane-aware (`SANDBOX`: emulated + official sandbox; `LIVE`: official live; attested testing server additionally emulated, and official sandbox with policy). The provider glossary keys have Arabic catalogue entries in admin, merchant and checkout portals (`tests/unit/sandbox-provider-ui.test.ts`). `admin-front/src/state/providerPolicy` reads the server policy context (`GET /internal/admin/provider-policy`) for policy-aware wizard/importer state; the classification selector is explicit, immutable on edit and filters incompatible plane classes before submit. `TableFilters` translates option titles through the active i18n catalogue so Arabic filter options render translated rather than raw keys.
+
+### 2.10a Detail-page primitives (2026-12-28)
+
+`PgApiTable` accepts `searchable={false}` to hide the search control for non-search endpoints. `PageHeader` exposes a `meta` slot rendered in the header identity row for mono references, environment/plane badges and timestamps. `@pg/ui` `GlAccountPanel` is a native shared component composed from `SurfaceCard`, `MetricStrip`, `DescriptionList`, `PgApiTable` and `PgStack`; `AccountLinesTable` keeps the modern fetcher contract. Detail pages use `PageHeader` + `MetricStrip` + `SegmentedTabs` + `SurfaceCard`/`DescriptionList` + `PgApiTable`, with modals owned by `FormModal`/`FormChecklist`. `packages/ui/CATALOG.md` documents the new props.
 
 ### 2.10 Admin portal audit remediation (2026-12-17)
 
@@ -240,6 +244,12 @@ PgProvider supports preserveOnLocaleChange for consumers with reactive labels an
 
 Checkout-only tokens include the branded summary gradient, text colors, soft canvas lighting, elevation and control radii. They are scoped under .pg-checkout so the admin and merchant themes remain unchanged.
 
+## 2026-12-28 — Detail-page primitives
+
+- `PgApiTable` gained the `searchable` prop; `PageHeader` gained the `meta` slot; `GlAccountPanel` was added as a native shared ledger component; `AccountLinesTable` moved to the modern URL-synced table contract.
+- New admin detail pages use only `@pg/ui` primitives (`PgPage`, `PageHeader`, `PgStack`, `SurfaceCard`, `DescriptionList`, `MetricStrip`, `SegmentedTabs`, `PgApiTable`, `PgTimeline`, `PgAlert`, `PgMenu`, `FormModal`, `FormChecklist`).
+- Mobile metric strip CSS: at ≤640 px tiles use 12/14 px padding, 19 px money text that can wrap onto the currency, zero currency indent and hidden overflow so large balances never clip or overlap at 390 px. Regression asserted in `packages/ui/test/data.test.tsx`.
+
 ## Admin Route and Page Catalog
 
 > Status: `implemented` · Last verified: 2026-12-28
@@ -286,15 +296,15 @@ Authority strings use OR semantics. "none" means the router guard treats the rou
 | `/merchants` | `Merchants` | `merchants.read` or `support.read_merchant` | Merchant portfolio and governed changes. |
 | `/merchants/:id` | `MerchantDetail` | same | Merchant 360: transactions, wallets, applications, finance, access, compliance, audit and field history. |
 | `/wallets` | `Wallets` | `merchants.read` or `support.read_merchant` | Cross-merchant balances, freeze and unfreeze requests, one wallet detail action. |
-| `/wallets/:id` | `WalletDetail` | same | Wallet header, metric strip, Overview, Statement, GL account (10 shards per page with account totals), Applications, Cash-Outs and Status history. |
+| `/wallets/:id` | `WalletDetail` | same | Wallet header/metric strip, URL tabs Overview, Statement (server-paged lines with filtered totals), GL account (native `GlAccountPanel` with paginated shards), Applications, Payment links (`?tab=payment-links`), Cash-Outs, Adjustments and Status history. Legacy `?tab=links` links to Applications. |
 | `/applications` | `Applications` | `merchants.read` or `support.read_merchant` | Tabs Applications, API Tokens, POS Terminals; rail allowlists, token/IP posture, suspend/reactivate. |
-| `/applications/:id` | `ApplicationDetail` | same as Applications | Configuration, API tokens, payment links and POS terminals. Tabs persist in the URL. |
+| `/applications/:id` | `ApplicationDetail` | same as Applications | Investigation workspace: Overview with 30-day payment volume/success rate and active counts from `GET /applications/:id/summary`, plus URL tabs Payment attempts, Payment links, API tokens, POS terminals, Configuration & security and authority-gated Activity & audit. Every collection tab is a server-backed `PgApiTable`; `businessUseDescription` and governed lifecycle/policy actions are preserved. |
 | `/payment-links` | `PaymentLinks` | same as Applications | Search by key or exact payment reference. Wallet scope comes from the overview count. |
-| `/payment-links/:id` | `PaymentLinkDetail` | same | Usage, ownership, amount, expiry and paginated attempts. |
+| `/payment-links/:id` | `PaymentLinkDetail` | same | Dedicated endpoint-backed page: metrics (amount, confirmed/uses, active reservations, remaining uses), link identity, ownership/settlement, amount/usage, payment configuration and server-backed attempts with `linkId`; cancel action with checklist/reason. |
 | `/transactions` | `Transactions` | `merchants.read`, `support.read_merchant` or `attempt:read` | Payment attempts and summary. The provider badge derives its execution plane from the route meta (`SANDBOX` on Sandbox Live Mirror routes, `LIVE` elsewhere). |
-| `/transactions/:id` | `PaymentAttemptDetail` | same as Transactions | Breakdown, masked fields, related cases, journal, retries, callbacks and gateway steps. |
+| `/transactions/:id` | `PaymentAttemptDetail` | same as Transactions | Investigation workspace with URL tabs Overview (outcome, parties/routing links, masked customer fields, next steps), Lifecycle (chronological timeline + retry group), Financials (breakdown, settlement/ledger/journal/provider references), Related records (server-backed adjustments, disputes, operator cases, inbound webhooks), Diagnostics (redacted step logs). Schedule inquiry checklist preserved. |
 | `/inbound-webhooks` | `InboundWebhooks` | same as Transactions | Provider diagnostics and matched attempts. |
-| `/inbound-webhooks/:id` | `InboundWebhookDetail` | same as Transactions | Verification, redacted diagnostics and direct navigation to the matched attempt. |
+| `/inbound-webhooks/:id` | `InboundWebhookDetail` | same as Transactions | Operational summary (processing state, signature verification, provider/env, matched attempt link, failure reason), event identity/dedup card and collapsible redacted headers/body diagnostics. |
 | `/approvals` | `Approvals` | `approvals.approve` or `approvals.reject` | Maker-checker queue. The table shows a human **Request** (action + subject + maker reason), the top three **What changes** rows, **Requested by** and **State & expiry**; a 1000 px single-column drawer shows the decision brief, the full current-to-proposed table, subject details, approval references, the checker decision and a collapsed technical payload (raw JSON and exact ids). Subject links, approve/reject, **withdraw by the maker**, bulk reject and export remain. The Users console shows **Activation already requested** with an **Open approval** link when a request is pending. Side inspectors use the shared 20 px body padding, one content card per row. |
 | `/users` | `AdminUsers` | `security:read`, `user:read`, `user:write`, `security:write`, `users_admin.propose` | Operator list with filter-matching status cards, invitation sent/accepted/password-set state, per-user/bulk status, and an inspect drawer whose access/security controls follow the viewer's authorities. |
 | `/users/:id` | `AdminUserDetail` | same | Operator identity and lifecycle, invitation acceptance/password state with activation action, authority/security management, approvals, audit events by and about the user, and recent MFA challenges (security history only with `security:read`). |
@@ -309,15 +319,19 @@ Authority strings use OR semantics. "none" means the router guard treats the rou
 | `/operator-cases` | `OperatorCases` | `case:read` or `operator:read` | Type-aware case queue: reference/title/type, subject, priority, state, SLA and assignee. |
 | `/operator-cases/inquiries` | `GatewayInquirySchedules` | same | Inquiry schedule monitoring, run/retry/cancel. |
 | `/operator-cases/:id` | `OperatorCaseDetail` | same | Case context, source link, timeline, type-aware resolution; payment cards only for attempt cases. |
-| `/disputes` | `Disputes` | `dispute:read` | Chargeback queue, evidence deadlines and adjustment linkage; scoped by `attemptId`/`merchantId`. |
-| `/adjustments` | `Adjustments` | `adjustments.propose` | Refund/manual adjustment drafting; `?attemptId=`/`?merchantId=` prefill. |
-| `/cashouts` | `CashOuts` | `cashout.process` | Cash-out processing with wallet, destination and AML checks. |
+| `/disputes` | `Disputes` | `dispute:read` | Chargeback queue on URL-synced `PgApiTable` (search/pagination/sort/filters/health summary/XLSX), scoped by `attemptId`/`merchantId`; row action opens `DisputeDetail`; legacy `?open=` redirects. |
+| `/disputes/:id` | `DisputeDetail` | `dispute:read` | Dispute context, attempt/merchant links, adjustment/ledger linkage, submitted evidence, vault attachments (download/delete/upload), evidence submission modal with validation and checklist, copy summary. |
+| `/adjustments` | `Adjustments` | `adjustments.propose` | URL-synced `PgApiTable` queue (Open/Executed/All), health summary and XLSX export; Propose modal preserves `?attemptId=`/`?merchantId=` prefill; row action opens `AdjustmentDetail`; legacy `?open=` redirects. |
+| `/adjustments/:id` | `AdjustmentDetail` | `adjustments.propose` | Context (merchant/source attempt/dispute/target owner), approval and ledger linkage, copy summary and four-eyes Reverse executed adjustment modal with checklist/safeguard. |
+| `/cashouts` | `CashOuts` | `cashout.process` | URL-synced `PgApiTable` queue (Open/History/All), health summary and XLSX export; row action opens `CashoutDetail`; legacy `?open=` redirects. |
+| `/cashouts/:id` | `CashoutDetail` | `cashout.process` | Request context, wallet/merchant/destination, adjustment/journal linkage, age/overdue indicators, copy summary and finance decision modal (approve/reject with checklist and safeguards). |
 | `/reconciliation` | `Reconciliation` | `reconciliation.run` or `reconciliation.resolve` | Statement sources (format, metadata, checklist), upload or MT940/camt.053 preview, runs and variance resolution. |
 | `/finance/pricing` | `PricingControls` | `commission.propose`, `velocity.propose`, `profit.read` or `liquidity.read` | Commission and velocity controls under governance. |
 | `/finance/profitability` | `Profitability` | `profit.read` | Gross commission, gateway cost and net contribution. |
 | `/finance/liquidity` | `Liquidity` | `liquidity.read` | Treasury cover, clearing ageing, cash-out demand and holds. |
 | `/finance/journal-entries` | `JournalEntries` | `profit.read` or `liquidity.read` | Double-entry explorer. |
-| `/finance/journal-entries/:id` | `JournalEntryDetail` | same | Balanced postings and links to source records and GL accounts. |
+| `/finance/journal-entries/:id` | `JournalEntryDetail` | same | Accounting investigation page: per-currency balance verification, entry details, related-record action, double-entry lines with GL account/wallet/merchant links, associated accounts/wallets and journal summary metrics. |
+| `/finance/gl-accounts/:id` | `GlAccountDetail` | `profit.read`, `liquidity.read` or `finance:read` | Native GL account page: identity, natural/stored balance, checkpoint/pending postings, integrity, paginated shard table with account-wide totals, optional posting lines, rollup/scale/repair modals. |
 | `/finance/invariant` | `Invariant` | `profit.read` or `liquidity.read` | Double-entry invariant, per-shard checkpoints and account actions. |
 | `/credential-sets` | `CredentialSets` | `credentials.manage` or `gateways.edit` | Vault entries: create, rotate, verify, revoke; write-only secrets. |
 | `/gateways` | `Gateways` | `gateways.edit` | Gateway portfolio, version state, rollback and route health. |
@@ -345,7 +359,7 @@ The "Sandbox & Fake Rails" section has `/sandbox/overview`, `/sandbox/merchants`
 
 On `/sandbox/merchants`, the default search matches merchant names and full or partial merchant IDs. The **Merchant ID** text filter combines with search, status and creation dates. The merchant cell shows the full copyable ID.
 
-The "Sandbox Live Mirror" section maps the same Live components under `/sandbox/mirror/*` using normal route-table resolution on the edge: dashboard, merchants (+detail), wallets (+detail), applications, transactions, approvals, audit logs, operator cases (+detail), disputes, adjustments, cash-outs, reconciliation, pricing/profitability/liquidity, journal entries, invariant, credential sets, gateways (+detail/wizard), rails, routes, report catalog/studio/chrome/migration/merchant reports, platform settings, jobs/outbox and object storage; the 2026-12-17 menu/section additions include gateway detail/wizard mirror entries and report migration routes (the generated mirror route count is pinned by `tests/unit/sandbox-provider-ui.test.ts`; 34 previously listed aliases are expanded by the new detail entries). The API interceptor rewrites to `/api/v1/admin/sandbox/...`, the amber banner is always shown, and "Exit sandbox" returns to the Live page. Mirror page routes are reachable by signed-in staff because the sandbox data is isolated, while API calls reuse normal Live route guards, schemas and authority checks on the Sandbox core; the shared transactions page renders the provider badge on the Sandbox plane for mirror rows.
+The "Sandbox Live Mirror" section maps the same Live components under `/sandbox/mirror/*` using normal route-table resolution on the edge: dashboard, merchants (+detail), wallets (+detail), applications, transactions, approvals, audit logs, operator cases (+detail), disputes (+detail), adjustments (+detail), cash-outs (+detail), reconciliation, pricing/profitability/liquidity, journal entries (+detail), GL accounts (+detail), invariant, credential sets, gateways (+detail/wizard), rails, routes, report catalog/studio/chrome/migration/merchant reports, platform settings, jobs/outbox and object storage; the 2026-12-17 menu/section additions include gateway detail/wizard mirror entries and report migration routes (the generated mirror route count is pinned by `tests/unit/sandbox-provider-ui.test.ts`; 34 previously listed aliases are expanded by the new detail entries). The API interceptor rewrites to `/api/v1/admin/sandbox/...`, the amber banner is always shown, and "Exit sandbox" returns to the Live page. Mirror page routes are reachable by signed-in staff because the sandbox data is isolated, while API calls reuse normal Live route guards, schemas and authority checks on the Sandbox core; the shared transactions page renders the provider badge on the Sandbox plane for mirror rows.
 
 ### 3.4 Merchant portal routes (49)
 
@@ -459,6 +473,13 @@ Playwright needs a running preview stack with mocked APIs; the unit checks are p
 - 2026-11-13 — Sandbox Studio and Live Mirror routes.
 - 2026-11-03 — Initial canonical route catalog.
 
+## 2026-12-28 — Admin detail pages remediation
+
+- Replaced list-hosted inspect/process/evidence drawers with standalone `CashoutDetail` (`/cashouts/:id`), `AdjustmentDetail` (`/adjustments/:id`), `DisputeDetail` (`/disputes/:id`) and `GlAccountDetail` (`/finance/gl-accounts/:id`) pages; legacy `?open=<id>` links redirect to them.
+- Rebuilt `ApplicationDetail`, `PaymentLinkDetail`, `PaymentAttemptDetail`, `InboundWebhookDetail`, `WalletDetail` and finance journal-entry detail as mirror-aware investigation pages with URL-persisted tabs and server-backed `PgApiTable` collections; added `GlAccountPanel` and migrated `AccountLinesTable` to the modern URL-synced table contract.
+- Added mirror route aliases for the new detail pages, route authorities, `goBack`/`relatedRouteName` navigation helpers, 246 detail-page Arabic catalogue entries (`constants/i18n/details.ts`) and Guide context-map routes for the eight new Live/mirror detail routes.
+- Cash-outs, adjustments and disputes lists now use URL-synced modern tables; Applications, Payment Links, Transactions/Inbound Webhooks, Wallets and Journal Entries lists keep their server-backed tables and row actions open the new detail pages.
+
 ## Tables Filters and Exports
 
 > Status: `partial` · Last verified: 2026-12-28
@@ -548,6 +569,10 @@ It does not own column business meaning or the backend list endpoints. Merchant 
 | `CredentialSets` | `credentialSets` | Gateway code, environment, owner, provider source/environment, status, created date (registry and `ledgerOps.credentialSetFilters` share the extended list). |
 
 Attempts, transactions, route-health, credential-set and token tables also expose provider source/environment fields and filters; the global transaction search can deep-link into the provider-aware Transactions and Disputes filters. The attempt page deep-links `/disputes?attemptId=…&merchantId=…`; the page starts on All, keeps that scope across Open/Resolved/All, and clears the route scope when filters are cleared.
+
+### 3.4a Detail-page table contract (2026-12-28)
+
+Detail pages and the Cash-Outs, Adjustments and Disputes lists use the modern self-contained `PgApiTable` contract (`endpoint` or `fetcher` + `params`, `defaultSort`, `defaultPageSize`, `pageSizeOptions`, `rowKey`, `exportFilename`, `emptyTitle`/`emptyDescription`) with URL-synchronized `page`, `pageSize`, `search`, `sortKey`, `sortDirection` and filter params. It aborts stale requests, keeps rows visible during refetch with a 3px progress bar, shows skeletons only on first load, exposes real loading/empty/error/retry/refresh states, and supports `searchable={false}` for endpoints without server search (application audit logs, inbound webhook lists). Related-record tables on detail pages pass fixed scope params (`applicationId`, `linkId`, `walletId`, `sourceAttemptId`, `attemptId`, `caseRef`, `search`) and hide scope filters that are already fixed. Filtered totals come from the server (`total`) and are shown in the filter/table toolbar. XLSX exports use the shared `useTableXlsx`/`xlsxUIPipeline` pipeline; audited list exports keep the server export endpoint with checklists.
 
 ### 3.5 Session persistence and server mode
 
@@ -669,6 +694,12 @@ The geometry Playwright suites require the preview stack; the package/unit check
 - 2026-11-03 — Initial canonical table/export part.
 
 - 2026-12-17: Provider identity columns and filters added to gateways, routes, credential sets, transactions, attempts and route-health table registries; Arabic filter/column labels added; filter toolbar collapses by default and expands on the Filters trigger; option titles are localized; credential-set filter list consolidated in `ledgerOps.credentialSetFilters`; legacy route `environment` filter removed in favour of explicit provider classification.
+
+## 2026-12-28 — Detail-page tables
+
+- Added `PgApiTable` `searchable?: boolean` (documented in `packages/ui/CATALOG.md`) and migrated `AccountLinesTable`, `GlAccountPanel` shards, all Application/Payment link/Attempt/Wallet/Journal related tables and the Cash-Outs/Adjustments/Disputes queues to the URL-synced modern contract.
+- Removed the inspect/process/evidence drawers from Cash-Outs, Adjustments and Disputes lists; row actions now navigate to standalone detail pages.
+- Related-record tables use server-scoped params and never slice/filter client-side. Application audit logs and inbound webhook tables disable search when the endpoint has no search contract.
 
 ## Admin Guide and Academy
 
@@ -887,6 +918,10 @@ Every new or edited Guide article and Academy lesson follows this standard: read
 
 
 The 2026-12-28 guide revision covers payment reference and key lookup, independent provider diagnostics, application profiles, wallet tabs and routed journal entries. English and Arabic instructions are bundled into the offline companion. Payment link, attempt and webhook routes share the Transactions help screen.
+
+## 2026-12-28 — Detail routes in the Guide context map
+
+The context map now maps the new Live and Sandbox detail routes: `DisputeDetail`/`SandboxMirrorDisputeDetail`, `AdjustmentDetail`/`SandboxMirrorAdjustmentDetail`, `CashoutDetail`/`SandboxMirrorCashoutDetail` and `GlAccountDetail`/`SandboxMirrorGlAccountDetail` (in addition to the existing application/link/attempt/webhook/wallet/journal detail mappings). The guide corpus counts are unchanged (15 books, 148 articles, 173 terms); `content:guide` and Companion `content:sync` were rerun.
 
 ## Contextual Help
 

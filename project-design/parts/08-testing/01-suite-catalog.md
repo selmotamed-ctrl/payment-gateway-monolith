@@ -3,8 +3,8 @@ id: testing.suites
 title: Test Suite Catalog
 status: partial
 confidence: high
-last_verified: 2026-12-23
-verified_against: uat-redesign-part-wall-2026-12-23
+last_verified: 2026-12-28
+verified_against: admin-detail-pages-remediation-2026-12-28
 code:
   - backend-rs/crates/pg-db
   - backend-rs/crates/pg-ledger
@@ -350,3 +350,7 @@ UAT Studio is now The Part Wall L5 (2026-12-23): 76 tests across 6 files / 5,784
 - 2026-12-20 — Added testing-live emulator/bootstrap/synthetic-seed coverage: `core-rs` synthetic_seed 116 unit + DB COMPACT fixture; `seed_sandbox_providers_db` 2 tests (Sandbox parity + Live testing-server seeding/idempotency/guards/audit); `fake-rails-rs` handshake plane resolution/counting and bulk-seed plane isolation; `pg-egress` context extra-header token/gateway propagation and `pg-flow-engine` emulated-plane selection; `pg-deploy-config` 123; `pgctl` 553 (config validation, stage wiring, verification 20-row expectations); root Vitest `sandbox-provider-seed-wiring` 3 pass. Local single-host update deployment verification recorded in `TRACKER.md`; destructive fresh/`--force-fresh` verification remains pending explicit approval.
 
 - 2026-12-23 — UAT redesign (WP-15): replaced 18-act/10-test UAT counts with The Part Wall L5 (42 routes, 18 wall actions, 18 areas, 3 Data Lab actions, 40 verifiers; 76 tests / 6 files / 5,784 expect calls); renamed the migration-comparison tests to `route_contract.rs`, `resolver_contract.rs`, `spec_hash_contract.rs`, `schema_issue_contract.rs`, `transcript_golden.rs`; added `planner_expected_plan.rs` + fixture, `outbox_read_model_pg.rs` (exact structured marker), DB-backed SERVER_PDF 501 handler tests and WP-17 named DB tests; removed deleted parity-fixture/live-runner ledger references; added the `design/16-uat-redesign/build/gates/` gate scripts and root L5 contract test.
+
+## 2026-12-28 — Admin detail pages remediation
+
+Updated existing suites for the new standalone detail routes and tables: `tests/e2e/admin/adjustment-reversal.spec.ts` (detail page instead of drawer), `tests/e2e/admin/approvals-subjects.spec.ts` (cash-out `?open=` redirect to detail page), `tests/e2e/admin/transactions-inspect.spec.ts` (dedicated link-detail mock, "Open payment attempt" action), `tests/unit/wallet-details.test.ts` (eight wallet tabs + legacy `links` bookmark), `tests/unit/ledger-ops-ledger.test.ts` (`AdjustmentDetail` link target), `tests/unit/drawer-single-column.test.ts` (removed list drawers), `tests/unit/evolution-contracts.test.ts` (675 core routes), `tests/unit/frontend-security-admin.test.ts` (`finance:read` alias), `tests/unit/guide-content.test.ts` (new detail routes in the Guide context map) and `tests/unit/i18n-catalogue.test.ts` (246 new Arabic detail-page keys). Backend tests updated in `core-rs` (`admin_commerce::tests::every_route_is_an_admin_staff_session_with_no_body`, 18 routes; application summary/payment-link detail/GL shard pagination assertions).

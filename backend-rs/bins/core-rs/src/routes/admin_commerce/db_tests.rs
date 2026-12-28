@@ -338,6 +338,34 @@ async fn applications_list_pagination_and_detail() {
         check_eq!(rows(application, "posTerminals").len(), 1);
         check_eq!(rows(application, "pendingApprovals").len(), 0);
 
+        let summary = ok(
+            "application summary",
+            applications::summary(&pool, &fixture.application.to_string()).await,
+        )?;
+        check_eq!(test_support::text(&summary, "period"), "30d");
+        check_eq!(test_support::text(&summary, "currency"), "LYD");
+        check_eq!(test_support::text(&summary, "paymentVolume"), "0.0000");
+        check_eq!(number(&summary, "successfulPayments"), 0);
+        check_eq!(number(&summary, "countedPayments"), 1);
+        check_eq!(number(&summary, "totalPayments"), 1);
+        check!(summary.get("successRate").is_some_and(Value::is_null));
+        check_eq!(number(&summary, "activePaymentLinks"), 1);
+        check_eq!(number(&summary, "totalPaymentLinks"), 1);
+        check_eq!(number(&summary, "activeApiTokens"), 1);
+        check_eq!(number(&summary, "totalApiTokens"), 1);
+        check_eq!(number(&summary, "activePosTerminals"), 1);
+        check_eq!(number(&summary, "totalPosTerminals"), 1);
+        check_eq!(number(&summary, "pendingApprovals"), 0);
+        check_eq!(
+            test_support::text(summary.get("wallet").ok_or("wallet")?, "id"),
+            fixture.wallet.to_string()
+        );
+        let missing_summary = applications::summary(&pool, &Uuid::new_v4().to_string())
+            .await
+            .expect_err("missing application summary");
+        check_eq!(missing_summary.status, 404);
+        check_eq!(missing_summary.code, "APPLICATION_NOT_FOUND");
+
         let missing = applications::detail(&pool, Some(&full), &Uuid::new_v4().to_string())
             .await
             .expect_err("missing application");
@@ -584,6 +612,42 @@ async fn payment_links_list_filters() {
             test_support::text(link.get("merchant").ok_or("merchant")?, "id"),
             fixture.merchant.to_string()
         );
+        check_eq!(
+            test_support::text(link.get("wallet").ok_or("wallet")?, "currency"),
+            "LYD"
+        );
+        check_eq!(
+            test_support::text(link.get("application").ok_or("application")?, "status"),
+            "ACTIVE"
+        );
+        check!(link.get("title").is_some_and(Value::is_null));
+        let detail = ok(
+            "payment link detail",
+            catalog::payment_link_detail(
+                &pool,
+                pg_db::replica::ReadConsistency::Primary,
+                &fixture.link.to_string(),
+            )
+            .await,
+        )?;
+        let detail_link = detail.get("paymentLink").ok_or("paymentLink")?;
+        check_eq!(
+            test_support::text(detail_link, "id"),
+            fixture.link.to_string()
+        );
+        check_eq!(
+            test_support::text(detail_link.get("wallet").ok_or("wallet")?, "status"),
+            "ACTIVE"
+        );
+        let missing_link = catalog::payment_link_detail(
+            &pool,
+            pg_db::replica::ReadConsistency::Primary,
+            &Uuid::new_v4().to_string(),
+        )
+        .await
+        .expect_err("missing payment link");
+        check_eq!(missing_link.status, 404);
+        check_eq!(missing_link.code, "PAYMENT_LINK_NOT_FOUND");
         for filter in [
             format!("search=ref-{}", fixture.unique),
             format!("linkId={}", fixture.link),

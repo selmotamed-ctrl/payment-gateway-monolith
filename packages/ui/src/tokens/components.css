@@ -2116,6 +2116,7 @@ html[dir="rtl"] .pg-field-item__label { text-transform: none; letter-spacing: 0;
 .pg-page-header__title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .pg-page-title { margin: 0; font-size: 22px; font-weight: 650; line-height: 1.25; color: var(--pg-ink-primary); letter-spacing: -0.015em; }
 .pg-page-subtitle { margin: 5px 0 0; font-size: 13.5px; line-height: 1.55; color: var(--pg-ink-secondary); max-width: 78ch; }
+.pg-page-header__meta { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--pg-ink-muted); }
 .pg-page-header__actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; align-self: center; }
 .pg-breadcrumbs { margin-bottom: 6px; }
 .pg-breadcrumbs ol { display: flex; align-items: center; gap: 6px; list-style: none; margin: 0; padding: 0; font-size: 12px; color: var(--pg-ink-muted); }

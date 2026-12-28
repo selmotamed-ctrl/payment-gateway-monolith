@@ -625,6 +625,37 @@ async fn gl_account_snapshot_shards_and_checkpoints() {
     assert_eq!(shards[0]["checkpointSeq"], "1");
     assert_eq!(shards[0]["pendingLines"], "2");
     assert_eq!(shards[0]["checkpointBalance"], "100.0000");
+    assert_eq!(body["shardsTotal"], 2);
+    assert_eq!(body["shardSummary"]["shardCount"], 2);
+    assert_eq!(body["shardSummary"]["totalStoredBalance"], "175.0000");
+    assert_eq!(body["shardSummary"]["totalNaturalBalance"], "175.0000");
+    assert_eq!(body["shardSummary"]["checkpointStoredBalance"], "100.0000");
+    assert_eq!(body["shardSummary"]["matchesLiveBalance"], true);
+    assert_eq!(body["shardSummary"]["allShardsOk"], true);
+    assert_eq!(body["shardSummary"]["integrityStatus"], "OK");
+    assert_eq!(body["shardSummary"]["pendingLines"], "2");
+
+    // Shards are paginated server-side while account-wide totals stay independent of the page.
+    let paged = call(
+        &state,
+        "GET",
+        &format!(
+            "/internal/admin/finance/gl-accounts/{}?page=2&pageSize=1",
+            fixture.treasury
+        ),
+        &headers,
+    )
+    .await;
+    assert_eq!(paged.status, 200, "{}", paged.body);
+    let paged = paged.json();
+    assert_eq!(paged["shards"].as_array().map(Vec::len), Some(1));
+    assert_eq!(paged["shards"][0]["shardId"], 1);
+    assert_eq!(paged["shardsTotal"], 2);
+    assert_eq!(paged["shardsPage"], 2);
+    assert_eq!(paged["shardsPageSize"], 1);
+    assert_eq!(paged["shardSummary"]["shardCount"], 2);
+    assert_eq!(paged["shardSummary"]["totalStoredBalance"], "175.0000");
+    assert_eq!(paged["shardSummary"]["allShardsOk"], true);
 
     // A credit-normal account keeps the TS double-sign convention: `liveBalance` is debit-positive
     // while `naturalBalance` is the natural sign.

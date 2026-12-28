@@ -155,6 +155,40 @@ pub async fn list_payment_links(
     ))
 }
 
+/// `GET /internal/admin/payment-links/:id`.
+pub async fn payment_link_detail(
+    pool: &PgPool,
+    consistency: ReadConsistency,
+    id: &str,
+) -> Result<Value, ApiError> {
+    let link_id = Uuid::parse_str(id).map_err(|_| {
+        ApiError::new(
+            404,
+            "PAYMENT_LINK_NOT_FOUND",
+            "The payment link does not exist",
+        )
+    })?;
+    let sql = format!(
+        "SELECT {} FROM {PAYMENT_LINK_FROM} WHERE l.id = $1",
+        PAYMENT_LINK_COLUMNS.join(", ")
+    );
+    let read = crate::routes::common::read_pool(pool, consistency).await;
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(link_id)
+        .fetch_optional(read)
+        .await
+        .map_err(common::database_error)?
+        .ok_or_else(|| {
+            ApiError::new(
+                404,
+                "PAYMENT_LINK_NOT_FOUND",
+                "The payment link does not exist",
+            )
+        })?;
+    let link = PaymentLinkRow::from_row(&row)?;
+    Ok(json!({ "paymentLink": link.to_json() }))
+}
+
 // ---------------------------------------------------------------- POS terminals
 
 fn pos_columns() -> ColumnMap {

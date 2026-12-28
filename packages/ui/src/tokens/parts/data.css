@@ -893,3 +893,29 @@ html[dir="rtl"] .pg-field-item__label {
 @media (max-width: 640px) {
   .pg-metric-strip[data-cols] > .pg-metric-tile:last-child { grid-column: auto; padding: 12px 14px; }
 }
+
+/* Mobile metric strip: keep money values inside their tile instead of clipping at the seam. */
+@media (max-width: 640px) {
+  .pg-metric-strip:not(.pg-metric-strip--supporting) > .pg-metric-tile {
+    min-width: 0;
+    padding: 12px 14px;
+    overflow: hidden;
+  }
+  .pg-metric-strip:not(.pg-metric-strip--supporting) .pg-metric-label {
+    font-size: 13px;
+    line-height: 1.4;
+  }
+  .pg-metric-strip:not(.pg-metric-strip--supporting) .pg-metric-value,
+  .pg-metric-strip:not(.pg-metric-strip--supporting) .pg-metric-value .pg-money {
+    font-size: 19px;
+    line-height: 1.25;
+  }
+  .pg-metric-strip:not(.pg-metric-strip--supporting) .pg-metric-value .pg-money {
+    flex-wrap: wrap;
+    white-space: normal;
+    gap: 1px 4px;
+  }
+  .pg-metric-strip:not(.pg-metric-strip--supporting) .pg-metric-value .pg-money__currency {
+    margin-inline-start: 0;
+  }
+}

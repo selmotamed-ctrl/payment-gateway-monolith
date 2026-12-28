@@ -7,9 +7,6 @@ const root = join(__dirname, "..", "..");
 const read = (path: string): string => readFileSync(join(root, path), "utf8");
 
 const stackedDrawers: Array<{ file: string; minimumWidth: number }> = [
-    { file: "admin-front/src/pages/adjustments/index.tsx", minimumWidth: 860 },
-    { file: "admin-front/src/pages/cashouts/index.tsx", minimumWidth: 860 },
-    { file: "admin-front/src/pages/disputes/index.tsx", minimumWidth: 860 },
     { file: "admin-front/src/pages/aml/cases/index.tsx", minimumWidth: 860 },
     { file: "admin-front/src/pages/aml/rules/index.tsx", minimumWidth: 860 },
     { file: "admin-front/src/pages/aml/screenings/index.tsx", minimumWidth: 860 },

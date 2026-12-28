@@ -2657,7 +2657,7 @@ Verified 2026-12-02: 653 routes, 59 migrations, 5,301 tests passed / 3 skipped /
 
 <a id="coreapi"></a>
 
-> **Part ID:** `core.api` · **Status:** `implemented` · **Last verified:** 2026-12-28 · **Verified against:** `checkout-otp-lifecycle-2026-12-28`
+> **Part ID:** `core.api` · **Status:** `implemented` · **Last verified:** 2026-12-28 · **Verified against:** `admin-detail-pages-remediation-2026-12-28`
 
 # Core API Surface
 
@@ -2669,7 +2669,7 @@ The link-scoped cancel endpoint accepts an optional `windowEvent` of `OPEN` or `
 
 This part maps the Rust core's internal HTTP surface: the channel namespaces, the route families, authentication and authority behaviour, the shared list/export/summary contract, the maker-checker subjects and execution, and the checkout/inbound paths. The generated `appendices/api-route-matrix.md` is the authoritative one-row-per-route inventory.
 
-At verification time `core-rs routes check` reports **672 mounted routes** (schema 54). The registry is declared once in `routes::mounted_routes()` (modules under `bins/core-rs/src/routes/**`) and exported to `bins/core-rs/routes-policy.json`; a route cannot exist without a policy, and a policy cannot name a route the binary does not mount. The 2026-12-17 audit campaign added `GET /internal/admin/provider-policy` and `POST /internal/auth/introspect` (plus per-plane/object-storage route scoping and route-policy entries for the new provider-identity enumeration), taking the inventory from 653 to 672.
+At verification time `core-rs routes check` reports **675 mounted routes** (schema 54). The registry is declared once in `routes::mounted_routes()` (modules under `bins/core-rs/src/routes/**`) and exported to `bins/core-rs/routes-policy.json`; a route cannot exist without a policy, and a policy cannot name a route the binary does not mount. The 2026-12-17 audit campaign added `GET /internal/admin/provider-policy` and `POST /internal/auth/introspect` (plus per-plane/object-storage route scoping and route-policy entries for the new provider-identity enumeration), taking the inventory from 653 to 672; the 2026-12-28 admin detail remediation added `GET /internal/admin/applications/:id/summary` and `GET /internal/admin/payment-links/:id` (672 → 675).
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
@@ -2689,13 +2689,13 @@ The design expects a stable error envelope, validation at the edge and in core, 
 
 | Channel | Prefix | Edge identity | Route count | Bearer behaviour |
 | :--- | :--- | :--- | ---: | :--- |
-| Admin | `/internal/admin` | `admin-back` | 456 | session after the auth routes; 434 routes declare explicit authorities |
+| Admin | `/internal/admin` | `admin-back` | 458 | session after the auth routes; 349 routes declare explicit authorities |
 | Merchant | `/internal/merchant` | `merchant-back` | 127 | session, except the public auth routes and the 14 `session_or_api_token` external routes |
 | Sandbox | `/internal/sandbox` | `merchant-back` or `admin-back` | 67 | session; the handler scopes the merchant from the principal |
 | Checkout | `/internal/checkout` | `checkout-back` | 20 | no bearer; link key/attempt token capability |
 | Internal | `/health`, `/internal/auth/jwks.json`, `/internal/auth/introspect` | any valid certificate / none | 3 | `/health` none; introspect/JWKS mTLS CN allow-list |
 
-Only 52 routes have `authn: none` (health, channel health, admin/merchant auth entry points, JWKS, introspection and certificate verification). 606 are session-only and 14 accept a session or an API token; API tokens are rejected on all session-only routes (`403 API_TOKEN_SCOPE_VIOLATION`). 106 routes require a merchant binding (`merchantScope: required`).
+Only 52 routes have `authn: none` (health, channel health, admin/merchant auth entry points, JWKS, introspection and certificate verification). 609 are session-only and 14 accept a session or an API token; API tokens are rejected on all session-only routes (`403 API_TOKEN_SCOPE_VIOLATION`). 107 routes require a merchant binding (`merchantScope: required`).
 
 The checkout edge maps `/api/v1/pay/* → /internal/checkout/pay/*`, `/api/v1/return/* → /internal/checkout/return/*` and `/api/v1/inbound/* → /internal/checkout/inbound/*`. The merchant edge maps `/api/v1/merchant/*` to the merchant channel and `/api/v1/external/*` to `/internal/merchant/external/*`; the admin edge maps `/api/v1/admin/*` to `/internal/admin/*`. Edge-specific behaviour belongs to `02-edge-services/**`.
 
@@ -2853,7 +2853,7 @@ The Evolution Phase adds route families that are part of the surface, not side t
 - Gateway/provider fields: `POST /internal/admin/gateways` accepts explicit `providerFamily` (defaults to `code`), `providerSource`, `providerEnvironment`, `provenance`, `contractVersion`, `contractHash`; omitted class defaults to the plane's legal pair (Sandbox emulated/emulator; Live official/production). Forbidden/illegal pairs return `400 PROVIDER_POLICY_VIOLATION` before insert and again at the DB trigger; classification is immutable (a change requires a new integration). `GET /internal/admin/gateways`, credentials, routes/route-health and attempts expose provider fields and accept equality filters. `PUT` env/auth and credential create reject a plane mismatch (`PROVIDER_ENVIRONMENT_MISMATCH`, `CREDENTIAL_ENV_MISMATCH`).
 - Checkout `GET /internal/checkout/pay/:linkKey` adds `executionPlane`, `provider` (selected route's source/environment or null), `testMode` and `sandboxInspectorEnabled`, with per-rail `providerSource`/`providerEnvironment`. Inbound processing validates the channel's `execution_plane`, correlates the reference within the channel gateway/version/route/provider snapshot, checks the attempt's pinned credential set belongs to the channel gateway/environment and evaluates IPv4/IPv6 allowlists.
 - Sandbox mirror requests (`admin`/`merchant`) resolve through normal route tables/schemas/mappers/authorities and forward on the Sandbox plane; the reconciliation summary/export aliases map to the core routes. `GET /internal/sandbox/merchant/fake-rails/accounts/summary` is a server-side aggregate. Per-route `sandbox:*` authorities separate reads/writes/secrets/global reset; the Sandbox admin vault-maintenance/backup routes are refused (403) and Sandbox reset cleans its plane's storage.
-- Seed commands: `seed base` seeds reference data only (no blueprints/credential sets); `seed sandbox-providers` (alias `seed fake-rails`) runs only against a SANDBOX database and provisions all 20 emulator families with independent vault-sealed credentials. Route inventory is **672** (admin 456, merchant 126, sandbox 67, checkout 20, internal 3; 352 GET, 248 POST, 30 PATCH, 28 PUT, 14 DELETE).
+- Seed commands: `seed base` seeds reference data only (no blueprints/credential sets); `seed sandbox-providers` (alias `seed fake-rails`) runs only against a SANDBOX database and provisions all 20 emulator families with independent vault-sealed credentials. Route inventory is **675** (admin 458, merchant 127, sandbox 67, checkout 20, internal 3; 355 GET, 248 POST, 30 PATCH, 28 PUT, 14 DELETE).
 
 ### Sandbox merchant portfolio
 
@@ -2880,14 +2880,14 @@ Checkout initiation serializes the saved attempt status in both execution planes
 
 | Channel | Routes |
 | :--- | ---: |
-| Admin | 456 |
-| Merchant | 126 |
+| Admin | 458 |
+| Merchant | 127 |
 | Sandbox | 67 |
 | Checkout | 20 |
 | Internal | 3 |
-| **Total** | **672** |
+| **Total** | **675** |
 
-Method distribution: 352 GET, 248 POST, 30 PATCH, 28 PUT, 14 DELETE.
+Method distribution: 355 GET, 248 POST, 30 PATCH, 28 PUT, 14 DELETE.
 
 ### 5.2 Edge mapping
 
@@ -2936,7 +2936,7 @@ A wrong channel certificate fails at the CN guard (`403 FORBIDDEN_SERVICE_IDENTI
 
 ### Implemented
 
-- 672 mounted routes with policy export/check and route-contract tests (schema 54, 83 migrations).
+- 675 mounted routes with policy export/check and route-contract tests (schema 54, 83 migrations).
 - Admin, merchant, sandbox and checkout namespaces with the documented auth model; provider-policy and introspection endpoints; plane-neutral fail-closed session revocation, refresh-family/idle timeout and API-token rejection on session routes.
 - Session + API token v1/v2, merchant/application scoping, MFA re-check, channel-pinned audiences.
 - Keyset-capable list contract with adoption on the F3 route set.
@@ -3008,6 +3008,7 @@ Verified 2026-12-02: schema 48; 5,301 tests passed / 3 skipped / 0 failed. 2026-
 - 2026-12-10: Audited and exported the 10 `/internal/admin/roles/**` and `/internal/admin/authorities/:key/holders` routes (`routes-policy.json` 663 routes), added `roleId` list filtering on `GET /internal/admin/users`, added `hasAuthority` filtering and full archive/delete diff metadata on access roles, and added `ACCESS_ROLE` / RBAC user context to approvals.
 - 2026-12-17 (audit remediation): 672 routes (added `/internal/admin/provider-policy`, `/internal/auth/introspect` and per-plane/sandbox/provider-identity additions), schema 52, provider policy/gateway classification API validation and filters, inbound correlation/credential-binding validation, 20-family Sandbox seed, semantic sandbox sync, fail-closed session/API-token boundaries and Sandbox vault-maintenance 403.
 - 2026-12-23 (UAT redesign / R8): AML `ref_type::text` and case-ref search fix, checkout `?format=json` return and initial-OTP behaviour, WP-17 attempt projection/group-success/link filter, and `route_contract.rs` replacement for the removed migration-comparison route-inventory test.
+- 2026-12-28 (admin detail remediation): 675 routes (admin 458; +2: `GET /internal/admin/applications/:id/summary`, `GET /internal/admin/payment-links/:id`), application `businessUseDescription`, enriched payment-link rows, paginated GL shard snapshot with account-wide `shardSummary` and wallet/merchant refs, journal line `glAccount.walletId`, adjustments `walletId` filter.
 
 ## 2026-12-27 Payment link options
 
@@ -3016,6 +3017,15 @@ GET `/internal/merchant/options/link-rails` requires an in-scope applicationId a
 ### Admin link lookup · 2026-12-28
 
 The merchant-read payment link list accepts an exact UUID `linkId`. Without that filter, a complete payment reference in `search` selects its link and adds `matchedAttempt` with the ID and reference of that exact payment on the matching row. Otherwise key substring search applies. Merchant, application, wallet, date and state constraints still scope the result and count. Attempt history uses the existing transactions list with `linkId`.
+
+### Admin detail-page APIs · 2026-12-28
+
+- `GET /internal/admin/applications/:id/summary` (authority `merchant:read`) returns the last-30-day payment volume, successful/counted payments and success rate, total attempts, active/total links, API tokens and POS terminals, pending approvals and wallet identity for the application. `GET /internal/admin/applications` and `:id` include `businessUseDescription` (also validated on PATCH).
+- `GET /internal/admin/payment-links/:id` returns `{ paymentLink }` with identity, title/description, state, environment, redirect URL, allowed rails, split ratio, expiry/updated timestamps and merchant/application/wallet ownership. List rows carry the same enriched fields plus `matchedAttempt`.
+- `GET /internal/admin/finance/gl-accounts/:id` accepts `page`/`pageSize` (shards are paginated independently of the ten-line preview/rollup queries) and returns `shardsTotal`, `shardsPage`, `shardsPageSize`, account-wide `shardSummary` (stored/natural totals, drift, pending lines, parity/gap/integrity counts) and `wallet`/`merchant` references. Existing accepted `limit`/page semantics remain compatible.
+- `GET /internal/admin/finance/journal-entries/:id` line `glAccount` objects include `walletId` for wallet drill-through.
+- `GET /internal/admin/adjustments` accepts the UUID filter `walletId` (invalid UUIDs return `400 INVALID_FILTER`); cash-out and dispute lists already accept server filters used by the detail related tables.
+- All amounts remain decimal strings (`NUMERIC(18,4)`); no migration was required by this remediation.
 
 ---
 
@@ -7586,7 +7596,7 @@ Coverage:
 
 `admin-edge` is the Rust/ntex private-LAN API edge for the back office. It terminates browser requests from `admin-front`, enforces the LAN boundary and coarse-grained authority hints, validates and translates the public admin vocabulary into the canonical `core-rs` contract, and forwards every operation over mTLS to `/internal/admin/*`.
 
-The JSON forwarding table has **450 rows** (10 auth + 440 protected JSON/raw/local routes), asserted by `routes.rs`; five additional multipart routes and `GET /health` are registered separately. Together they serve every route of the generated TypeScript inventory (420 rows) plus the post-retirement additions (auth refresh/change-password, approvals withdraw, adjustment reverse, wire logs, client export, roles/authorities, Track-E Evolution routes, provider-policy, sandbox mirror support, notification retry and the staff settlement-fetch route). There are **no `501 NOT_IMPLEMENTED_ROUTE` answers**; the Sandbox Studio is a catch-all `/api/v1/admin/sandbox/*` prefix.
+The JSON forwarding table has **452 rows** (10 auth + 442 protected JSON/raw/local routes), asserted by `routes.rs`; five additional multipart routes and `GET /health` are registered separately. Together they serve every route of the generated TypeScript inventory (420 rows) plus the post-retirement additions (auth refresh/change-password, approvals withdraw, adjustment reverse, wire logs, client export, roles/authorities, Track-E Evolution routes, provider-policy, sandbox mirror support, notification retry and the staff settlement-fetch route). There are **no `501 NOT_IMPLEMENTED_ROUTE` answers**; the Sandbox Studio is a catch-all `/api/v1/admin/sandbox/*` prefix.
 
 It owns no database connection, no `DATABASE_URL`, no `KMS_MASTER_KEY` and no business authority.
 
@@ -7601,6 +7611,8 @@ Scope boundaries:
 The historical design places the admin portal on a private LAN behind a non-forwarded reverse proxy on port 8443. The admin backend binds to loopback. Every request is forwarded to the core over TLS 1.3 using a client certificate with `CN=admin-back`; core rejects that certificate on the merchant or checkout channels.
 
 The design describes the edge as validating input with shared schemas, enforcing LAN rate limits and admin session/MFA headers, and leaving session verification, revocation, MFA and authority checks to core. It also requires maker-checker for sensitive actions, with the checker different from the maker, enforced by core.
+
+The admin-detail overlay adds `GET /applications/:id/summary` and `GET /payment-links/:id` forwards (applications prefix count 6, payment-links 3).
 
 The admin surface is intentionally broad: users, join requests and KYB, merchants, approvals, AML, gateway catalog and wizard, rails/routes, operations, reconciliation, finance, settings, audit logs, storage, reporting, sandbox and backup controls.
 
@@ -7824,7 +7836,7 @@ There is no live PostgreSQL/Redis requirement; a live mTLS check is part of the 
 ### Code paths
 
 - `backend-rs/bins/admin-edge/src/main.rs` — binary/CLI, listener and state.
-- `backend-rs/bins/admin-edge/src/routes.rs` — the 450-route table and guards.
+- `backend-rs/bins/admin-edge/src/routes.rs` — the 452-route table and guards.
 - `backend-rs/bins/admin-edge/src/schemas.rs`, `contract.rs` — strict schemas and translation.
 - `backend-rs/bins/admin-edge/src/dispatch.rs` — pipeline, forwarding, uploads, cookies.
 - `backend-rs/bins/admin-edge/src/auth.rs` — session shape and authority hints.
@@ -7855,6 +7867,10 @@ There is no live PostgreSQL/Redis requirement; a live mTLS check is part of the 
 - Route table now 450 rows (provider-policy added; prior doc count 433 was stale relative to the route assertions). Mirror `/mirror/*` resolves Forward/Raw/Local/Upload handlers through the normal route/schema/mapper/authority pipeline on `Plane::Sandbox`; raw body passthrough removed.
 - Session shape accepts HS256 and EdDSA (86-char signature) without verifying signatures; `/auth/refresh` captures the rotated token into the cookie in cookie mode; cookie-exempt paths match exactly to prevent suffix bypass; session-bound `x-pg-csrf` validation is wired.
 - Settlement-fetch is a valid admin-channel core route (`/internal/admin/checkout/...`, `finance:read`); the earlier channel-defect risk note is resolved. Edge limiters use shared Redis windows when configured. Verification: `admin-edge` 152 tests pass, clippy clean; round-3 remediation added cookie-CSRF/rate-limit coverage (see TRACKER).
+
+## 2026-12-28 — Admin detail-page forwards
+
+- Added forwarding rows for `GET /applications/:id/summary` and `GET /payment-links/:id`; updated `applications` prefix count 5 → 6 and `payment-links` 2 → 3. The JSON forwarding table is now **452 rows**. GL account detail query schema accepts `page`/`pageSize` and forwards them to core.
 
 ---
 
@@ -8409,7 +8425,7 @@ The suites use a deterministic fake core and need no PostgreSQL/Redis; `scripts/
 
 <a id="admin-uisystem"></a>
 
-> **Part ID:** `admin-ui.system` · **Status:** `implemented` · **Last verified:** 2026-12-27 · **Verified against:** `autocomplete-modal-validation-2026-12-27`
+> **Part ID:** `admin-ui.system` · **Status:** `implemented` · **Last verified:** 2026-12-28 · **Verified against:** `admin-detail-pages-remediation-2026-12-28`
 
 # Admin UI System
 
@@ -8507,6 +8523,10 @@ Current result (2026-12-17 verification): **0 violations across 4 frontends + `@
 ### 2.9 Provider identity and execution plane
 
 `pg-provider-policy` defines the four concepts (deployment environment, PG execution plane, provider source, provider environment). The UI renders explicit `PgProviderBadge`/`PgProviderSummaryCard` groups and `PgExecutionPlaneBanner`; the Sandbox/merchant banners now use the shared `PgExecutionPlaneBanner` with router-driven exit. Provider class options are plane-aware (`SANDBOX`: emulated + official sandbox; `LIVE`: official live; attested testing server additionally emulated, and official sandbox with policy). The provider glossary keys have Arabic catalogue entries in admin, merchant and checkout portals (`tests/unit/sandbox-provider-ui.test.ts`). `admin-front/src/state/providerPolicy` reads the server policy context (`GET /internal/admin/provider-policy`) for policy-aware wizard/importer state; the classification selector is explicit, immutable on edit and filters incompatible plane classes before submit. `TableFilters` translates option titles through the active i18n catalogue so Arabic filter options render translated rather than raw keys.
+
+### 2.10a Detail-page primitives (2026-12-28)
+
+`PgApiTable` accepts `searchable={false}` to hide the search control for non-search endpoints. `PageHeader` exposes a `meta` slot rendered in the header identity row for mono references, environment/plane badges and timestamps. `@pg/ui` `GlAccountPanel` is a native shared component composed from `SurfaceCard`, `MetricStrip`, `DescriptionList`, `PgApiTable` and `PgStack`; `AccountLinesTable` keeps the modern fetcher contract. Detail pages use `PageHeader` + `MetricStrip` + `SegmentedTabs` + `SurfaceCard`/`DescriptionList` + `PgApiTable`, with modals owned by `FormModal`/`FormChecklist`. `packages/ui/CATALOG.md` documents the new props.
 
 ### 2.10 Admin portal audit remediation (2026-12-17)
 
@@ -8645,11 +8665,17 @@ PgProvider supports preserveOnLocaleChange for consumers with reactive labels an
 
 Checkout-only tokens include the branded summary gradient, text colors, soft canvas lighting, elevation and control radii. They are scoped under .pg-checkout so the admin and merchant themes remain unchanged.
 
+## 2026-12-28 — Detail-page primitives
+
+- `PgApiTable` gained the `searchable` prop; `PageHeader` gained the `meta` slot; `GlAccountPanel` was added as a native shared ledger component; `AccountLinesTable` moved to the modern URL-synced table contract.
+- New admin detail pages use only `@pg/ui` primitives (`PgPage`, `PageHeader`, `PgStack`, `SurfaceCard`, `DescriptionList`, `MetricStrip`, `SegmentedTabs`, `PgApiTable`, `PgTimeline`, `PgAlert`, `PgMenu`, `FormModal`, `FormChecklist`).
+- Mobile metric strip CSS: at ≤640 px tiles use 12/14 px padding, 19 px money text that can wrap onto the currency, zero currency indent and hidden overflow so large balances never clip or overlap at 390 px. Regression asserted in `packages/ui/test/data.test.tsx`.
+
 ---
 
 <a id="admin-uiroutes"></a>
 
-> **Part ID:** `admin-ui.routes` · **Status:** `implemented` · **Last verified:** 2026-12-28 · **Verified against:** `admin-payment-investigations-2026-12-28`
+> **Part ID:** `admin-ui.routes` · **Status:** `implemented` · **Last verified:** 2026-12-28 · **Verified against:** `admin-detail-pages-remediation-2026-12-28`
 
 # Admin Route and Page Catalog
 
@@ -8695,15 +8721,15 @@ Authority strings use OR semantics. "none" means the router guard treats the rou
 | `/merchants` | `Merchants` | `merchants.read` or `support.read_merchant` | Merchant portfolio and governed changes. |
 | `/merchants/:id` | `MerchantDetail` | same | Merchant 360: transactions, wallets, applications, finance, access, compliance, audit and field history. |
 | `/wallets` | `Wallets` | `merchants.read` or `support.read_merchant` | Cross-merchant balances, freeze and unfreeze requests, one wallet detail action. |
-| `/wallets/:id` | `WalletDetail` | same | Wallet header, metric strip, Overview, Statement, GL account (10 shards per page with account totals), Applications, Cash-Outs and Status history. |
+| `/wallets/:id` | `WalletDetail` | same | Wallet header/metric strip, URL tabs Overview, Statement (server-paged lines with filtered totals), GL account (native `GlAccountPanel` with paginated shards), Applications, Payment links (`?tab=payment-links`), Cash-Outs, Adjustments and Status history. Legacy `?tab=links` links to Applications. |
 | `/applications` | `Applications` | `merchants.read` or `support.read_merchant` | Tabs Applications, API Tokens, POS Terminals; rail allowlists, token/IP posture, suspend/reactivate. |
-| `/applications/:id` | `ApplicationDetail` | same as Applications | Configuration, API tokens, payment links and POS terminals. Tabs persist in the URL. |
+| `/applications/:id` | `ApplicationDetail` | same as Applications | Investigation workspace: Overview with 30-day payment volume/success rate and active counts from `GET /applications/:id/summary`, plus URL tabs Payment attempts, Payment links, API tokens, POS terminals, Configuration & security and authority-gated Activity & audit. Every collection tab is a server-backed `PgApiTable`; `businessUseDescription` and governed lifecycle/policy actions are preserved. |
 | `/payment-links` | `PaymentLinks` | same as Applications | Search by key or exact payment reference. Wallet scope comes from the overview count. |
-| `/payment-links/:id` | `PaymentLinkDetail` | same | Usage, ownership, amount, expiry and paginated attempts. |
+| `/payment-links/:id` | `PaymentLinkDetail` | same | Dedicated endpoint-backed page: metrics (amount, confirmed/uses, active reservations, remaining uses), link identity, ownership/settlement, amount/usage, payment configuration and server-backed attempts with `linkId`; cancel action with checklist/reason. |
 | `/transactions` | `Transactions` | `merchants.read`, `support.read_merchant` or `attempt:read` | Payment attempts and summary. The provider badge derives its execution plane from the route meta (`SANDBOX` on Sandbox Live Mirror routes, `LIVE` elsewhere). |
-| `/transactions/:id` | `PaymentAttemptDetail` | same as Transactions | Breakdown, masked fields, related cases, journal, retries, callbacks and gateway steps. |
+| `/transactions/:id` | `PaymentAttemptDetail` | same as Transactions | Investigation workspace with URL tabs Overview (outcome, parties/routing links, masked customer fields, next steps), Lifecycle (chronological timeline + retry group), Financials (breakdown, settlement/ledger/journal/provider references), Related records (server-backed adjustments, disputes, operator cases, inbound webhooks), Diagnostics (redacted step logs). Schedule inquiry checklist preserved. |
 | `/inbound-webhooks` | `InboundWebhooks` | same as Transactions | Provider diagnostics and matched attempts. |
-| `/inbound-webhooks/:id` | `InboundWebhookDetail` | same as Transactions | Verification, redacted diagnostics and direct navigation to the matched attempt. |
+| `/inbound-webhooks/:id` | `InboundWebhookDetail` | same as Transactions | Operational summary (processing state, signature verification, provider/env, matched attempt link, failure reason), event identity/dedup card and collapsible redacted headers/body diagnostics. |
 | `/approvals` | `Approvals` | `approvals.approve` or `approvals.reject` | Maker-checker queue. The table shows a human **Request** (action + subject + maker reason), the top three **What changes** rows, **Requested by** and **State & expiry**; a 1000 px single-column drawer shows the decision brief, the full current-to-proposed table, subject details, approval references, the checker decision and a collapsed technical payload (raw JSON and exact ids). Subject links, approve/reject, **withdraw by the maker**, bulk reject and export remain. The Users console shows **Activation already requested** with an **Open approval** link when a request is pending. Side inspectors use the shared 20 px body padding, one content card per row. |
 | `/users` | `AdminUsers` | `security:read`, `user:read`, `user:write`, `security:write`, `users_admin.propose` | Operator list with filter-matching status cards, invitation sent/accepted/password-set state, per-user/bulk status, and an inspect drawer whose access/security controls follow the viewer's authorities. |
 | `/users/:id` | `AdminUserDetail` | same | Operator identity and lifecycle, invitation acceptance/password state with activation action, authority/security management, approvals, audit events by and about the user, and recent MFA challenges (security history only with `security:read`). |
@@ -8718,15 +8744,19 @@ Authority strings use OR semantics. "none" means the router guard treats the rou
 | `/operator-cases` | `OperatorCases` | `case:read` or `operator:read` | Type-aware case queue: reference/title/type, subject, priority, state, SLA and assignee. |
 | `/operator-cases/inquiries` | `GatewayInquirySchedules` | same | Inquiry schedule monitoring, run/retry/cancel. |
 | `/operator-cases/:id` | `OperatorCaseDetail` | same | Case context, source link, timeline, type-aware resolution; payment cards only for attempt cases. |
-| `/disputes` | `Disputes` | `dispute:read` | Chargeback queue, evidence deadlines and adjustment linkage; scoped by `attemptId`/`merchantId`. |
-| `/adjustments` | `Adjustments` | `adjustments.propose` | Refund/manual adjustment drafting; `?attemptId=`/`?merchantId=` prefill. |
-| `/cashouts` | `CashOuts` | `cashout.process` | Cash-out processing with wallet, destination and AML checks. |
+| `/disputes` | `Disputes` | `dispute:read` | Chargeback queue on URL-synced `PgApiTable` (search/pagination/sort/filters/health summary/XLSX), scoped by `attemptId`/`merchantId`; row action opens `DisputeDetail`; legacy `?open=` redirects. |
+| `/disputes/:id` | `DisputeDetail` | `dispute:read` | Dispute context, attempt/merchant links, adjustment/ledger linkage, submitted evidence, vault attachments (download/delete/upload), evidence submission modal with validation and checklist, copy summary. |
+| `/adjustments` | `Adjustments` | `adjustments.propose` | URL-synced `PgApiTable` queue (Open/Executed/All), health summary and XLSX export; Propose modal preserves `?attemptId=`/`?merchantId=` prefill; row action opens `AdjustmentDetail`; legacy `?open=` redirects. |
+| `/adjustments/:id` | `AdjustmentDetail` | `adjustments.propose` | Context (merchant/source attempt/dispute/target owner), approval and ledger linkage, copy summary and four-eyes Reverse executed adjustment modal with checklist/safeguard. |
+| `/cashouts` | `CashOuts` | `cashout.process` | URL-synced `PgApiTable` queue (Open/History/All), health summary and XLSX export; row action opens `CashoutDetail`; legacy `?open=` redirects. |
+| `/cashouts/:id` | `CashoutDetail` | `cashout.process` | Request context, wallet/merchant/destination, adjustment/journal linkage, age/overdue indicators, copy summary and finance decision modal (approve/reject with checklist and safeguards). |
 | `/reconciliation` | `Reconciliation` | `reconciliation.run` or `reconciliation.resolve` | Statement sources (format, metadata, checklist), upload or MT940/camt.053 preview, runs and variance resolution. |
 | `/finance/pricing` | `PricingControls` | `commission.propose`, `velocity.propose`, `profit.read` or `liquidity.read` | Commission and velocity controls under governance. |
 | `/finance/profitability` | `Profitability` | `profit.read` | Gross commission, gateway cost and net contribution. |
 | `/finance/liquidity` | `Liquidity` | `liquidity.read` | Treasury cover, clearing ageing, cash-out demand and holds. |
 | `/finance/journal-entries` | `JournalEntries` | `profit.read` or `liquidity.read` | Double-entry explorer. |
-| `/finance/journal-entries/:id` | `JournalEntryDetail` | same | Balanced postings and links to source records and GL accounts. |
+| `/finance/journal-entries/:id` | `JournalEntryDetail` | same | Accounting investigation page: per-currency balance verification, entry details, related-record action, double-entry lines with GL account/wallet/merchant links, associated accounts/wallets and journal summary metrics. |
+| `/finance/gl-accounts/:id` | `GlAccountDetail` | `profit.read`, `liquidity.read` or `finance:read` | Native GL account page: identity, natural/stored balance, checkpoint/pending postings, integrity, paginated shard table with account-wide totals, optional posting lines, rollup/scale/repair modals. |
 | `/finance/invariant` | `Invariant` | `profit.read` or `liquidity.read` | Double-entry invariant, per-shard checkpoints and account actions. |
 | `/credential-sets` | `CredentialSets` | `credentials.manage` or `gateways.edit` | Vault entries: create, rotate, verify, revoke; write-only secrets. |
 | `/gateways` | `Gateways` | `gateways.edit` | Gateway portfolio, version state, rollback and route health. |
@@ -8754,7 +8784,7 @@ The "Sandbox & Fake Rails" section has `/sandbox/overview`, `/sandbox/merchants`
 
 On `/sandbox/merchants`, the default search matches merchant names and full or partial merchant IDs. The **Merchant ID** text filter combines with search, status and creation dates. The merchant cell shows the full copyable ID.
 
-The "Sandbox Live Mirror" section maps the same Live components under `/sandbox/mirror/*` using normal route-table resolution on the edge: dashboard, merchants (+detail), wallets (+detail), applications, transactions, approvals, audit logs, operator cases (+detail), disputes, adjustments, cash-outs, reconciliation, pricing/profitability/liquidity, journal entries, invariant, credential sets, gateways (+detail/wizard), rails, routes, report catalog/studio/chrome/migration/merchant reports, platform settings, jobs/outbox and object storage; the 2026-12-17 menu/section additions include gateway detail/wizard mirror entries and report migration routes (the generated mirror route count is pinned by `tests/unit/sandbox-provider-ui.test.ts`; 34 previously listed aliases are expanded by the new detail entries). The API interceptor rewrites to `/api/v1/admin/sandbox/...`, the amber banner is always shown, and "Exit sandbox" returns to the Live page. Mirror page routes are reachable by signed-in staff because the sandbox data is isolated, while API calls reuse normal Live route guards, schemas and authority checks on the Sandbox core; the shared transactions page renders the provider badge on the Sandbox plane for mirror rows.
+The "Sandbox Live Mirror" section maps the same Live components under `/sandbox/mirror/*` using normal route-table resolution on the edge: dashboard, merchants (+detail), wallets (+detail), applications, transactions, approvals, audit logs, operator cases (+detail), disputes (+detail), adjustments (+detail), cash-outs (+detail), reconciliation, pricing/profitability/liquidity, journal entries (+detail), GL accounts (+detail), invariant, credential sets, gateways (+detail/wizard), rails, routes, report catalog/studio/chrome/migration/merchant reports, platform settings, jobs/outbox and object storage; the 2026-12-17 menu/section additions include gateway detail/wizard mirror entries and report migration routes (the generated mirror route count is pinned by `tests/unit/sandbox-provider-ui.test.ts`; 34 previously listed aliases are expanded by the new detail entries). The API interceptor rewrites to `/api/v1/admin/sandbox/...`, the amber banner is always shown, and "Exit sandbox" returns to the Live page. Mirror page routes are reachable by signed-in staff because the sandbox data is isolated, while API calls reuse normal Live route guards, schemas and authority checks on the Sandbox core; the shared transactions page renders the provider badge on the Sandbox plane for mirror rows.
 
 ### 3.4 Merchant portal routes (49)
 
@@ -8868,11 +8898,18 @@ Playwright needs a running preview stack with mocked APIs; the unit checks are p
 - 2026-11-13 — Sandbox Studio and Live Mirror routes.
 - 2026-11-03 — Initial canonical route catalog.
 
+## 2026-12-28 — Admin detail pages remediation
+
+- Replaced list-hosted inspect/process/evidence drawers with standalone `CashoutDetail` (`/cashouts/:id`), `AdjustmentDetail` (`/adjustments/:id`), `DisputeDetail` (`/disputes/:id`) and `GlAccountDetail` (`/finance/gl-accounts/:id`) pages; legacy `?open=<id>` links redirect to them.
+- Rebuilt `ApplicationDetail`, `PaymentLinkDetail`, `PaymentAttemptDetail`, `InboundWebhookDetail`, `WalletDetail` and finance journal-entry detail as mirror-aware investigation pages with URL-persisted tabs and server-backed `PgApiTable` collections; added `GlAccountPanel` and migrated `AccountLinesTable` to the modern URL-synced table contract.
+- Added mirror route aliases for the new detail pages, route authorities, `goBack`/`relatedRouteName` navigation helpers, 246 detail-page Arabic catalogue entries (`constants/i18n/details.ts`) and Guide context-map routes for the eight new Live/mirror detail routes.
+- Cash-outs, adjustments and disputes lists now use URL-synced modern tables; Applications, Payment Links, Transactions/Inbound Webhooks, Wallets and Journal Entries lists keep their server-backed tables and row actions open the new detail pages.
+
 ---
 
 <a id="admin-uitables"></a>
 
-> **Part ID:** `admin-ui.tables` · **Status:** `partial` · **Last verified:** 2026-12-28 · **Verified against:** `admin-payment-investigations-2026-12-28`
+> **Part ID:** `admin-ui.tables` · **Status:** `partial` · **Last verified:** 2026-12-28 · **Verified against:** `admin-detail-pages-remediation-2026-12-28`
 
 # Tables Filters and Exports
 
@@ -8961,6 +8998,10 @@ It does not own column business meaning or the backend list endpoints. Merchant 
 | `CredentialSets` | `credentialSets` | Gateway code, environment, owner, provider source/environment, status, created date (registry and `ledgerOps.credentialSetFilters` share the extended list). |
 
 Attempts, transactions, route-health, credential-set and token tables also expose provider source/environment fields and filters; the global transaction search can deep-link into the provider-aware Transactions and Disputes filters. The attempt page deep-links `/disputes?attemptId=…&merchantId=…`; the page starts on All, keeps that scope across Open/Resolved/All, and clears the route scope when filters are cleared.
+
+### 3.4a Detail-page table contract (2026-12-28)
+
+Detail pages and the Cash-Outs, Adjustments and Disputes lists use the modern self-contained `PgApiTable` contract (`endpoint` or `fetcher` + `params`, `defaultSort`, `defaultPageSize`, `pageSizeOptions`, `rowKey`, `exportFilename`, `emptyTitle`/`emptyDescription`) with URL-synchronized `page`, `pageSize`, `search`, `sortKey`, `sortDirection` and filter params. It aborts stale requests, keeps rows visible during refetch with a 3px progress bar, shows skeletons only on first load, exposes real loading/empty/error/retry/refresh states, and supports `searchable={false}` for endpoints without server search (application audit logs, inbound webhook lists). Related-record tables on detail pages pass fixed scope params (`applicationId`, `linkId`, `walletId`, `sourceAttemptId`, `attemptId`, `caseRef`, `search`) and hide scope filters that are already fixed. Filtered totals come from the server (`total`) and are shown in the filter/table toolbar. XLSX exports use the shared `useTableXlsx`/`xlsxUIPipeline` pipeline; audited list exports keep the server export endpoint with checklists.
 
 ### 3.5 Session persistence and server mode
 
@@ -9083,11 +9124,17 @@ The geometry Playwright suites require the preview stack; the package/unit check
 
 - 2026-12-17: Provider identity columns and filters added to gateways, routes, credential sets, transactions, attempts and route-health table registries; Arabic filter/column labels added; filter toolbar collapses by default and expands on the Filters trigger; option titles are localized; credential-set filter list consolidated in `ledgerOps.credentialSetFilters`; legacy route `environment` filter removed in favour of explicit provider classification.
 
+## 2026-12-28 — Detail-page tables
+
+- Added `PgApiTable` `searchable?: boolean` (documented in `packages/ui/CATALOG.md`) and migrated `AccountLinesTable`, `GlAccountPanel` shards, all Application/Payment link/Attempt/Wallet/Journal related tables and the Cash-Outs/Adjustments/Disputes queues to the URL-synced modern contract.
+- Removed the inspect/process/evidence drawers from Cash-Outs, Adjustments and Disputes lists; row actions now navigate to standalone detail pages.
+- Related-record tables use server-scoped params and never slice/filter client-side. Application audit logs and inbound webhook tables disable search when the endpoint has no search contract.
+
 ---
 
 <a id="admin-uiguide"></a>
 
-> **Part ID:** `admin-ui.guide` · **Status:** `implemented` · **Last verified:** 2026-12-28 · **Verified against:** `admin-payment-investigations-2026-12-28`
+> **Part ID:** `admin-ui.guide` · **Status:** `implemented` · **Last verified:** 2026-12-28 · **Verified against:** `admin-detail-pages-remediation-2026-12-28`
 
 # Admin Guide and Academy
 
@@ -9304,6 +9351,10 @@ Every new or edited Guide article and Academy lesson follows this standard: read
 
 
 The 2026-12-28 guide revision covers payment reference and key lookup, independent provider diagnostics, application profiles, wallet tabs and routed journal entries. English and Arabic instructions are bundled into the offline companion. Payment link, attempt and webhook routes share the Transactions help screen.
+
+## 2026-12-28 — Detail routes in the Guide context map
+
+The context map now maps the new Live and Sandbox detail routes: `DisputeDetail`/`SandboxMirrorDisputeDetail`, `AdjustmentDetail`/`SandboxMirrorAdjustmentDetail`, `CashoutDetail`/`SandboxMirrorCashoutDetail` and `GlAccountDetail`/`SandboxMirrorGlAccountDetail` (in addition to the existing application/link/attempt/webhook/wallet/journal detail mappings). The guide corpus counts are unchanged (15 books, 148 articles, 173 terms); `content:guide` and Companion `content:sync` were rerun.
 
 ---
 
@@ -9848,7 +9899,7 @@ Actions: Catalog Refresh/Open Studio/Headers & Footers, row copy/download/open, 
 
 <a id="merchant-uiportal"></a>
 
-> **Part ID:** `merchant-ui.portal` · **Status:** `partial` · **Last verified:** 2026-12-28 · **Verified against:** `merchant-session-token-management-2026-12-27`
+> **Part ID:** `merchant-ui.portal` · **Status:** `partial` · **Last verified:** 2026-12-28 · **Verified against:** `admin-detail-pages-remediation-2026-12-28`
 
 # Merchant Portal
 
@@ -10092,6 +10143,10 @@ The Playwright suites run against `bun run preview` with mocked APIs; the conten
 
 - The statement CSV export uses typed `try_get` decoding and the standard `500 DATABASE_ERROR`
   envelope instead of panicking on a decode/type failure; valid CSV bytes are unchanged.
+
+## 2026-12-28 — Sandbox mirror table registry fallback
+
+`merchant-front/src/tables/DataTable.tsx` resolves `SandboxMirror*` route names to the underlying Live `tableRegistry` entry (stripping the `SandboxMirror` prefix) when no explicit `server` config is passed. Without it the Sandbox mirror Cash-Outs page rendered an empty client table and never called the Sandbox API path. The shell regression now polls for the sandbox API request instead of racing the first paint.
 
 ---
 
@@ -14678,7 +14733,7 @@ This part is verified by inspecting the runner, CI workflow, configs and suite f
 
 <a id="testingsuites"></a>
 
-> **Part ID:** `testing.suites` · **Status:** `partial` · **Last verified:** 2026-12-23 · **Verified against:** `uat-redesign-part-wall-2026-12-23`
+> **Part ID:** `testing.suites` · **Status:** `partial` · **Last verified:** 2026-12-28 · **Verified against:** `admin-detail-pages-remediation-2026-12-28`
 
 # Test Suite Catalog
 
@@ -14946,6 +15001,10 @@ UAT Studio is now The Part Wall L5 (2026-12-23): 76 tests across 6 files / 5,784
 - 2026-12-20 — Added testing-live emulator/bootstrap/synthetic-seed coverage: `core-rs` synthetic_seed 116 unit + DB COMPACT fixture; `seed_sandbox_providers_db` 2 tests (Sandbox parity + Live testing-server seeding/idempotency/guards/audit); `fake-rails-rs` handshake plane resolution/counting and bulk-seed plane isolation; `pg-egress` context extra-header token/gateway propagation and `pg-flow-engine` emulated-plane selection; `pg-deploy-config` 123; `pgctl` 553 (config validation, stage wiring, verification 20-row expectations); root Vitest `sandbox-provider-seed-wiring` 3 pass. Local single-host update deployment verification recorded in `TRACKER.md`; destructive fresh/`--force-fresh` verification remains pending explicit approval.
 
 - 2026-12-23 — UAT redesign (WP-15): replaced 18-act/10-test UAT counts with The Part Wall L5 (42 routes, 18 wall actions, 18 areas, 3 Data Lab actions, 40 verifiers; 76 tests / 6 files / 5,784 expect calls); renamed the migration-comparison tests to `route_contract.rs`, `resolver_contract.rs`, `spec_hash_contract.rs`, `schema_issue_contract.rs`, `transcript_golden.rs`; added `planner_expected_plan.rs` + fixture, `outbox_read_model_pg.rs` (exact structured marker), DB-backed SERVER_PDF 501 handler tests and WP-17 named DB tests; removed deleted parity-fixture/live-runner ledger references; added the `design/16-uat-redesign/build/gates/` gate scripts and root L5 contract test.
+
+## 2026-12-28 — Admin detail pages remediation
+
+Updated existing suites for the new standalone detail routes and tables: `tests/e2e/admin/adjustment-reversal.spec.ts` (detail page instead of drawer), `tests/e2e/admin/approvals-subjects.spec.ts` (cash-out `?open=` redirect to detail page), `tests/e2e/admin/transactions-inspect.spec.ts` (dedicated link-detail mock, "Open payment attempt" action), `tests/unit/wallet-details.test.ts` (eight wallet tabs + legacy `links` bookmark), `tests/unit/ledger-ops-ledger.test.ts` (`AdjustmentDetail` link target), `tests/unit/drawer-single-column.test.ts` (removed list drawers), `tests/unit/evolution-contracts.test.ts` (675 core routes), `tests/unit/frontend-security-admin.test.ts` (`finance:read` alias), `tests/unit/guide-content.test.ts` (new detail routes in the Guide context map) and `tests/unit/i18n-catalogue.test.ts` (246 new Arabic detail-page keys). Backend tests updated in `core-rs` (`admin_commerce::tests::every_route_is_an_admin_staff_session_with_no_body`, 18 routes; application summary/payment-link detail/GL shard pagination assertions).
 
 ---
 

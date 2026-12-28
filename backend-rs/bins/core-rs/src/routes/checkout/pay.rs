@@ -1142,7 +1142,7 @@ mod tests {
             .and_hms_opt(12, 0, 0)
             .expect("time");
         let base = link("MERCHANT_ABSORBS");
-        assert_eq!(evaluate_link_availability(&base, now, 0).can_pay, true);
+        assert!(evaluate_link_availability(&base, now, 0).can_pay);
         assert_eq!(
             evaluate_link_availability(&base, now, 0).available_slots,
             Some(1)

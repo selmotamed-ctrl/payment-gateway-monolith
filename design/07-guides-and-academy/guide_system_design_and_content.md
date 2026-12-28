@@ -7973,7 +7973,8 @@ Do not edit a statement file to fit a wrong map. Do not reuse a source for a dif
   {
    "screenId": "Disputes",
    "routeNames": [
-    "Disputes"
+    "Disputes",
+    "DisputeDetail"
    ],
    "pageDir": "pages/disputes",
    "summary": "Disputes and chargebacks with evidence deadlines. The system drafts the money movement; a human Finance checker must approve it.",
@@ -7989,7 +7990,8 @@ Do not edit a statement file to fit a wrong map. Do not reuse a source for a dif
   {
    "screenId": "Adjustments",
    "routeNames": [
-    "Adjustments"
+    "Adjustments",
+    "AdjustmentDetail"
    ],
    "pageDir": "pages/adjustments",
    "summary": "Refunds, chargebacks, manual credits and debits and corrections. Most types need two people; the chargeback intake reserve is the exception. An executed adjustment is never edited; a supported one is reversed by an offsetting adjustment that needs its own checker.",
@@ -8011,6 +8013,7 @@ Do not edit a statement file to fit a wrong map. Do not reuse a source for a dif
    "screenId": "Cashouts",
    "routeNames": [
     "Cashouts",
+    "CashoutDetail",
     "CashOuts"
    ],
    "pageDir": "pages/cashouts",
@@ -8061,7 +8064,8 @@ Do not edit a statement file to fit a wrong map. Do not reuse a source for a dif
     "FinanceInvariant",
     "PricingControls",
     "JournalEntryDetail",
-    "JournalEntries"
+    "JournalEntries",
+    "GlAccountDetail"
    ],
    "pageDir": "pages/finance",
    "summary": "Profit, cash cover and ledger integrity, all computed from the ledger. Any drift in the invariant is a priority-1 incident.",
@@ -8281,8 +8285,12 @@ Do not edit a statement file to fit a wrong map. Do not reuse a source for a dif
     "SandboxMirrorOperatorCases",
     "SandboxMirrorOperatorCaseDetail",
     "SandboxMirrorDisputes",
+    "SandboxMirrorDisputeDetail",
     "SandboxMirrorAdjustments",
+    "SandboxMirrorAdjustmentDetail",
     "SandboxMirrorCashOuts",
+    "SandboxMirrorCashoutDetail",
+    "SandboxMirrorGlAccountDetail",
     "SandboxMirrorReconciliation",
     "SandboxMirrorPricing",
     "SandboxMirrorProfitability",
