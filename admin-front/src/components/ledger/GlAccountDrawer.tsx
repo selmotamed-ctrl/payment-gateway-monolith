@@ -1,7 +1,10 @@
+import { useRouter } from "vue-router";
+import { PgTableFooter } from "@pg/ui";
+import { shardPage, SHARDS_PER_PAGE } from "@/components/ledger/shardPage";
 import Decimal from "decimal.js";
 import { computed, ref, watch, type PropType, type VNodeChild } from "vue";
 import { defineComponent } from "@/utils/dc";
-import {PgAlert, PgButton, PgTextarea, PgTextField} from "@pg/ui";
+import {PgStack, PgAlert, PgButton, PgTextarea, PgTextField} from "@pg/ui";
 import { useLocale } from "@/utils/vael-compat";
 import {SlideOverDrawer} from "@pg/ui";
 import {StatusBadge, formatHumanStatus} from "@pg/ui";
@@ -20,7 +23,6 @@ import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
 import { AccountLinesTable } from "./AccountLinesTable";
 import { ShardRepairModal } from "./ShardRepairModal";
-import { JournalEntryDrawer } from "./JournalEntryDrawer";
 import { checkpointLag } from "./journalModel";
 import { errorCodeOf, errorDetailsOf, formatDateTime } from "./format";
 import { isValidReason, normalizeReason } from "./mutationReason";
@@ -70,6 +72,7 @@ export interface GlShardSnapshot {
 export const GlAccountDrawer = defineComponent({
     name: "GlAccountDrawer",
     props: {
+        embedded: Boolean,
         accountId: { type: String as PropType<string | null>, default: null },
     },
     emits: ["close", "changed"],
@@ -78,7 +81,8 @@ export const GlAccountDrawer = defineComponent({
         const snapshot = ref<GlAccountSnapshot | null>(null);
         const loading = ref(false);
         const error = ref<string | null>(null);
-        const entryId = ref<string | null>(null);
+        const shardNumber = ref(1);
+        const router = useRouter();
         const linesTable = ref<{ refresh: () => void } | null>(null);
         const repairShard = ref<number | null>(null);
         const scaleOpen = ref(false);
@@ -116,7 +120,7 @@ export const GlAccountDrawer = defineComponent({
         watch(
             () => props.accountId,
             (id) => {
-                entryId.value = null;
+                shardNumber.value = 1;
                 rollupOpen.value = false;
                 if (id) {
                     void load(id);
@@ -270,7 +274,7 @@ export const GlAccountDrawer = defineComponent({
                         {data.shards.length === 0 ? (
                             <EmptyState title={t("No shard rows")} description={t("This account has no shard rows yet; they are created with the account.")} />
                         ) : (
-                            <div class="pg-unified-table" style={{ overflowX: "auto" }}>
+                            <> <div class="pg-unified-table" style={{ overflowX: "auto" }}>
                                 <table style={{ width: "100%", borderCollapse: "collapse" }}>
                                     <thead>
                                         <tr>
@@ -285,7 +289,7 @@ export const GlAccountDrawer = defineComponent({
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {data.shards.map((shard) => (
+                                        {shardPage(data.shards, shardNumber.value).rows.map((shard) => (
                                             <tr key={shard.shardId}>
                                                 <td class="pg-tabular">#{shard.shardId}{shard.shardId >= (data.account.shardCount ?? 1) ? ` (${t("not routed")})` : ""}</td>
                                                 <td style={{ textAlign: "end" }}><MoneyDisplay amount={shard.currentBalance} currency={currency} size="sm" showCurrency={false} /></td>
@@ -315,7 +319,7 @@ export const GlAccountDrawer = defineComponent({
                                     </tbody>
                                     <tfoot>
                                         <tr>
-                                            <td>{t("Total")}</td>
+                                            <td>{t("All shards")}</td>
                                             <td style={{ textAlign: "end" }}><MoneyDisplay amount={shardTotal.value} currency={currency} size="sm" showCurrency={false} /></td>
                                             <td class="pg-tabular" style={{ textAlign: "end" }}>{data.shards.reduce((sum, shard) => sum + BigInt(shard.lineSeq || "0"), 0n).toString()}</td>
                                             <td class="pg-tabular" style={{ textAlign: "end" }}>{data.shards.reduce((sum, shard) => sum + BigInt(shard.pendingLines || "0"), 0n).toString()}</td>
@@ -325,10 +329,11 @@ export const GlAccountDrawer = defineComponent({
                                     </tfoot>
                                 </table>
                             </div>
+                            <PgTableFooter total={data.shards.length} pageSize={SHARDS_PER_PAGE} page={shardPage(data.shards, shardNumber.value).page} numberOfItemsPerPageChoices={false} goToPage={(page: number) => (shardNumber.value = page)} /></>
                         )}
                     </SurfaceCard>
 
-                    <SurfaceCard title={t("Lines")} subtitle={t("Every posting to this account, newest first")} noPadding>
+                    {!props.embedded && <SurfaceCard title={t("Lines")} subtitle={t("Every posting to this account, newest first")} noPadding>
                         <AccountLinesTable
                             ref={linesTable}
                             key={props.accountId ?? ""}
@@ -337,16 +342,31 @@ export const GlAccountDrawer = defineComponent({
                             accountType={data.account.accountType}
                             compact
                             noElevation
-                            onOpenEntry={(id: string) => (entryId.value = id)}
+                            onOpenEntry={(id: string) => void router.push({ name: "JournalEntryDetail", params: { id } })}
                         />
-                    </SurfaceCard>
+                    </SurfaceCard>}
                 </div>
             );
         };
 
+        const actions = () => (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--pg-space-inline-gap)" }}>
+                                <PgButton variant="text" prependIcon="mdi-refresh" onClick={() => {
+                                    if (props.accountId) void load(props.accountId, true);
+                                    linesTable.value?.refresh();
+                                }}>{t("Refresh")}</PgButton>
+                                {canRollup.value && snapshot.value && (
+                                    <PgButton variant="text" prependIcon="mdi-table-split-cell" onClick={openScale}>{t("Set shard count")}</PgButton>
+                                )}
+                                {canRollup.value && snapshot.value && (
+                                    <PgButton variant="tonal" color="primary" prependIcon="mdi-database-sync-outline" onClick={openRollup}>{t("Run checkpoint rollup")}</PgButton>
+                                )}
+            </div>
+        );
+
         return (): VNodeChild => (
             <>
-                <SlideOverDrawer
+                {props.embedded ? <PgStack gap="md">{actions()}{body()}</PgStack> : <SlideOverDrawer
                     key={`${props.accountId ?? "none"}-${snapshot.value?.account.id ?? "loading"}`}
                     modelValue={!!props.accountId}
                     onUpdate:modelValue={(open: boolean) => {
@@ -359,22 +379,12 @@ export const GlAccountDrawer = defineComponent({
                         default: body,
                         footer: () => (
                             <>
-                                <PgButton variant="text" prependIcon="mdi-refresh" onClick={() => {
-                                    if (props.accountId) void load(props.accountId, true);
-                                    linesTable.value?.refresh();
-                                }}>{t("Refresh")}</PgButton>
-                                {canRollup.value && snapshot.value && (
-                                    <PgButton variant="text" prependIcon="mdi-table-split-cell" onClick={openScale}>{t("Set shard count")}</PgButton>
-                                )}
-                                {canRollup.value && snapshot.value && (
-                                    <PgButton variant="tonal" color="primary" prependIcon="mdi-database-sync-outline" onClick={openRollup}>{t("Run checkpoint rollup")}</PgButton>
-                                )}
+                                {actions()}
                                 <PgButton variant="text" onClick={() => emit("close")}>{t("Close")}</PgButton>
                             </>
                         ),
                     }}
-                />
-                {entryId.value && <JournalEntryDrawer entryId={entryId.value} onClose={() => (entryId.value = null)} />}
+                />}
                 <ShardRepairModal
                     accountId={repairShard.value === null ? null : props.accountId}
                     shardId={repairShard.value}

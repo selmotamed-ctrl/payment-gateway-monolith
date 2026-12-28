@@ -159,7 +159,7 @@ const mock = async (page: Page) => {
     if (path === `/finance/gl-accounts/${GL_ACCOUNT}`) {
       return route.fulfill(
         json(200, {
-          account: { id: GL_ACCOUNT, accountType: "MERCHANT_WALLET", ownerId: MERCHANT, currency: "LYD", gatewayId: null, checkpointBalance: "-60.0000", checkpointAt: "2026-11-05T10:00:00.000Z", shardCount: 2, shardScaledAt: null },
+          account: { id: GL_ACCOUNT, accountType: "MERCHANT_WALLET", ownerId: MERCHANT, currency: "LYD", gatewayId: null, checkpointBalance: "-60.0000", checkpointAt: "2026-11-05T10:00:00.000Z", shardCount: 12, shardScaledAt: null },
           liveBalance: "-70.0000",
           naturalBalance: "70.0000",
           balanceSource: "shards",
@@ -167,6 +167,7 @@ const mock = async (page: Page) => {
           shards: [
             { shardId: 0, currentBalance: "-50.0000", lineSeq: "30", checkpointBalance: "-40.0000", checkpointSeq: "20", checkpointAt: "2026-11-05T10:00:00.000Z", pendingLines: "10", status: "OK", failureKind: null, consecutiveFailures: 0, updatedAt: "2026-11-06T10:00:00.000Z" },
             { shardId: 1, currentBalance: "-20.0000", lineSeq: "12", checkpointBalance: "-20.0000", checkpointSeq: "12", checkpointAt: "2026-11-05T10:00:00.000Z", pendingLines: "0", status: failingShard ? "PARITY" : "OK", failureKind: failingShard ? "drift 0.5000" : null, consecutiveFailures: failingShard ? 3 : 0, updatedAt: "2026-11-06T10:00:00.000Z" },
+            ...Array.from({ length: 10 }, (_, n) => ({ shardId: n + 2, currentBalance: "0", lineSeq: "0", pendingLines: "0", checkpointBalance: "0", status: "OK" })),
           ],
         }),
       );
@@ -187,7 +188,7 @@ test.beforeEach(async ({ page }) => {
 test.describe("wallet details page", () => {
   test("Inspect in the wallets list opens the details page, not a drawer", async ({ page }) => {
     await page.goto("/wallets");
-    await page.getByRole("button", { name: /^inspect$/i }).first().click();
+    await page.getByRole("button", { name: /^open wallet$/i }).first().click();
     await expect(page).toHaveURL(new RegExp(`/wallets/${WALLET}$`));
     await expect(page.getByRole("heading", { level: 1, name: "Acme" })).toBeVisible();
     await expect(page.getByRole("button", { name: /back to wallets/i })).toBeVisible();
@@ -201,13 +202,24 @@ test.describe("wallet details page", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Acme" })).toBeVisible();
   });
 
-  test("the shard Total row has cell padding and the shards agree with the live balance", async ({ page }) => {
+  test("the GL tab shows the total across all shards", async ({ page }) => {
     await page.goto(`/wallets/${WALLET}`);
-    await expect(page.getByText("Shards agree with the live balance")).toBeVisible();
+    await page.getByRole("tab", { name: "GL account" }).click();
     const totalCell = page.locator("tfoot td").first();
-    await expect(totalCell).toHaveText("Total");
+    await expect(totalCell).toHaveText("All shards");
     const padding = await totalCell.evaluate((cell) => parseFloat(getComputedStyle(cell).paddingInlineStart));
     expect(padding).toBeGreaterThanOrEqual(14);
+  });
+
+  test("applications and cash-outs have separate views", async ({ page }) => {
+    await page.goto(`/wallets/${WALLET}?tab=applications`);
+    await expect(page.getByText("Acme web shop")).toBeVisible();
+    await expect(page.getByText("Recent cash-outs")).toHaveCount(0);
+    await page.getByRole("tab", { name: /cash-outs/i }).click();
+    await expect(page.getByText("Recent cash-outs")).toBeVisible();
+    await expect(page.getByText("Acme web shop")).toHaveCount(0);
+    await page.getByRole("button", { name: /open cash-outs/i }).click();
+    await expect(page).toHaveURL(new RegExp("walletId=" + WALLET));
   });
 
   test("the statement is paginated by the server and totals describe the whole result", async ({ page }) => {
@@ -231,34 +243,24 @@ test.describe("wallet details page", () => {
     await expect(page.getByText("Payment 1", { exact: true })).toBeVisible();
   });
 
-  test("a journal entry opens in a drawer above everything else", async ({ page }) => {
+  test("statement entries and their payment attempts have durable addresses", async ({ page }) => {
     await page.goto(`/wallets/${WALLET}?tab=statement`);
     await page.getByRole("button", { name: /open journal entry/i }).first().click();
-    const drawer = page.locator("aside.pg-slideover", { hasText: "Double-entry lines" });
-    await expect(drawer).toBeVisible();
-    await expect(drawer.getByText("Double-entry lines")).toBeVisible();
+    await expect(page).toHaveURL(/finance\/journal-entries\//);
+    await expect(page.getByText("Double-entry lines")).toBeVisible();
+    await page.getByRole("button", { name: /open record/i }).first().click();
+    await expect(page).toHaveURL(/transactions\/0198a000/);
   });
 
-  test("a journal entry opened from the GL account drawer stacks above that drawer and its lines are paginated", async ({ page }) => {
-    await page.goto(`/wallets/${WALLET}`);
-    await page.getByRole("button", { name: /inspect gl account/i }).first().click();
-    const glDrawer = page.getByRole("complementary", { name: "GL account" });
-    await expect(glDrawer).toBeVisible();
-    await expect(glDrawer.getByText("2 shards wide", { exact: false })).toBeVisible();
-    await expect(glDrawer.getByText(/checkpoint behind/i)).toBeVisible();
-    await expect(glDrawer.getByRole("button", { name: /next page/i }).first()).toBeVisible();
-    expect(calls.some((entry) => entry.includes(`/finance/gl-accounts/${GL_ACCOUNT}/lines`))).toBe(true);
-
-    await glDrawer.getByRole("button", { name: /open journal entry/i }).first().click();
-    const entryDrawer = page.locator("aside.pg-slideover", { hasText: "Double-entry lines" });
-    await expect(entryDrawer).toBeVisible();
-    // the element at the centre of the entry drawer is inside it, i.e. nothing covers it
-    const onTop = await entryDrawer.evaluate((element) => {
-      const box = element.getBoundingClientRect();
-      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-      return element.contains(hit);
-    });
-    expect(onTop).toBe(true);
+  test("GL shard pagination keeps the full total", async ({ page }) => {
+    await page.goto(`/wallets/${WALLET}?tab=gl`);
+    await expect(page.getByText("#0", { exact: true })).toBeVisible();
+    await expect(page.getByText("#11", { exact: true })).toHaveCount(0);
+    const total = await page.locator("tfoot").first().innerText();
+    await page.getByRole("button", { name: /next page/i }).first().click();
+    await expect(page.getByText("#11", { exact: true })).toBeVisible();
+    await expect(page.getByText("#0", { exact: true })).toHaveCount(0);
+    expect(await page.locator("tfoot").first().innerText()).toBe(total);
   });
 
   test("filtering by side is sent to the server", async ({ page }) => {
@@ -279,11 +281,11 @@ test.describe("wallet details page", () => {
     await expect(page.getByText("finance@example.ly")).toBeVisible();
   });
 
-  test("a shard that failed its proof can be repaired from the GL drawer: preview first, then the recompute with the plan hash", async ({ page }) => {
+  test("a shard that failed its proof can be repaired from the GL tab: preview first, then the recompute with the plan hash", async ({ page }) => {
     failingShard = true;
     await page.goto(`/wallets/${WALLET}`);
     await page.getByRole("button", { name: /inspect gl account/i }).first().click();
-    const glDrawer = page.getByRole("complementary", { name: "GL account" });
+    const glDrawer = page;
     await expect(glDrawer.getByText(/checkpoint proof failed/i)).toBeVisible();
     await glDrawer.getByRole("button", { name: /^repair$/i }).click();
     const dialog = page.locator(".pg-dialog", { hasText: "Repair shard" });

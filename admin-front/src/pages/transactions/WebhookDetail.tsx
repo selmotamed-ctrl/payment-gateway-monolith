@@ -1,20 +1,15 @@
-import { computed, ref, watch, type PropType, type VNodeChild } from "vue";
+import { DescriptionList, MonoRef, PageHeader, PgAlert, PgButton, PgPage, PgStack, StateView, StatusBadge, SurfaceCard } from "@pg/ui";
+import { useRoute, useRouter } from "vue-router";
+import { computed, ref, watch, type VNodeChild } from "vue";
 import { defineComponent } from "@/utils/dc";
-import {PgAlert, PgButton} from "@pg/ui";
 import { useLocale } from "@/utils/vael-compat";
-import {SlideOverDrawer} from "@pg/ui";
-import {StatusBadge} from "@pg/ui";
-import {DescriptionList} from "@pg/ui";
-import {MonoRef} from "@pg/ui";
-import {SurfaceCard} from "@pg/ui";
-import {StateView} from "@pg/ui";
 import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
 import { formatDateTime } from "@/components/ledger/format";
-import { flattenPayload } from "../payloadRows";
-import { PayloadRows, payloadPropsOfText } from "./PayloadRows";
+import { flattenPayload } from "./payloadRows";
+import { PayloadRows, payloadPropsOfText } from "./components/PayloadRows";
 
 export interface InboundEventDetail {
     id: string;
@@ -37,13 +32,13 @@ export interface InboundEventDetail {
 }
 
 /** Inbound provider webhook inspector: verification verdict, redacted headers, body preview as fields. */
-export const InboundEventDrawer = defineComponent({
-    name: "InboundEventDrawer",
-    props: {
-        eventId: { type: String as PropType<string | null>, default: null },
-    },
-    emits: ["close", "openAttempt"],
-    setup(props, { emit }) {
+export default defineComponent({
+    name: "InboundWebhookDetail",
+    rerender: true,
+    setup() {
+        const route = useRoute();
+        const router = useRouter();
+        const eventId = computed(() => String(route.params.id));
         const { t } = useLocale();
         const detail = ref<InboundEventDetail | null>(null);
         const loading = ref(false);
@@ -68,7 +63,7 @@ export const InboundEventDrawer = defineComponent({
         };
 
         watch(
-            () => props.eventId,
+            () => eventId.value,
             (id) => {
                 if (id) void load(id);
                 else {
@@ -113,14 +108,22 @@ export const InboundEventDrawer = defineComponent({
 
         const body = (): VNodeChild => {
             if (loading.value) return <StateView loading minHeight="200px" />;
-            if (error.value) return <StateView error={error.value} minHeight="200px" onRetry={() => props.eventId && void load(props.eventId)} />;
+            if (error.value) return <StateView error={error.value} minHeight="200px" onRetry={() => eventId.value && void load(eventId.value)} />;
             const event = detail.value;
             if (!event) return null;
             return (
                 <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
                     <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-                        <StatusBadge status={event.verified ? "VERIFIED" : "UNVERIFIED"} label={event.verified ? t("Signature verified") : t("Signature not verified")} toneOverride={event.verified ? "success" : "danger"} />
-                        <StatusBadge status={event.attemptId ? "MATCHED" : "UNMATCHED"} label={event.attemptId ? t("Matched to attempt") : t("Unmatched")} toneOverride={event.attemptId ? "success" : "warning"} />
+                        <StatusBadge
+                            status={event.verified ? "VERIFIED" : "UNVERIFIED"}
+                            label={event.verified ? t("Signature verified") : t("Signature not verified")}
+                            toneOverride={event.verified ? "success" : "danger"}
+                        />
+                        <StatusBadge
+                            status={event.attemptId ? "MATCHED" : "UNMATCHED"}
+                            label={event.attemptId ? t("Matched to attempt") : t("Unmatched")}
+                            toneOverride={event.attemptId ? "success" : "warning"}
+                        />
                         <StatusBadge status={event.env} label={event.env} toneOverride={event.env === "LIVE" ? "warning" : "info"} showDot={false} />
                     </div>
                     {event.verificationError && (
@@ -146,40 +149,48 @@ export const InboundEventDrawer = defineComponent({
                     </SurfaceCard>
                     <SurfaceCard
                         title={t("Body preview")}
-                        subtitle={event.bodySize !== undefined ? `${event.bodySize} ${t("bytes")} · SHA-256 ${String(event.bodySha256 ?? "").slice(0, 16)}…` : undefined}
+                        subtitle={
+                            event.bodySize !== undefined
+                                ? `${event.bodySize} ${t("bytes")} · SHA-256 ${String(event.bodySha256 ?? "").slice(0, 16)}…`
+                                : undefined
+                        }
                     >
-                        <PayloadRows rows={bodyProps.value.rows} truncated={bodyProps.value.truncated} text={bodyProps.value.text} emptyLabel={t("Empty body")} />
+                        <PayloadRows
+                            rows={bodyProps.value.rows}
+                            truncated={bodyProps.value.truncated}
+                            text={bodyProps.value.text}
+                            emptyLabel={t("Empty body")}
+                        />
                     </SurfaceCard>
                 </div>
             );
         };
 
         return (): VNodeChild => (
-            <SlideOverDrawer
-                modelValue={!!props.eventId}
-                onUpdate:modelValue={(open: boolean) => {
-                    if (!open) emit("close");
-                }}
-                title={t("Inbound webhook")}
-                subtitle={detail.value ? formatDateTime(detail.value.receivedAt) : ""}
-                width={640}
-                v-slots={{
-                    default: body,
-                    footer: () => (
-                        <>
-                            {detail.value?.attemptId && (
-                                <PgButton variant="tonal" prependIcon="mdi-credit-card-outline" onClick={() => emit("openAttempt", detail.value!.attemptId)}>{t("Open attempt")}</PgButton>
-                            )}
-                            {detail.value && (
-                                <PgButton variant="tonal" prependIcon="mdi-content-copy" onClick={() => void copyDiagnostics()}>{t("Copy diagnostics")}</PgButton>
-                            )}
-                            <PgButton variant="text" onClick={() => emit("close")}>{t("Close")}</PgButton>
-                        </>
-                    ),
-                }}
-            />
+            <PgPage>
+                <PgStack gap="lg">
+                    <PageHeader title={t("Inbound webhook")} subtitle={detail.value ? formatDateTime(detail.value.receivedAt) : ""}>
+                        <PgButton variant="text" onClick={() => void router.push({ name: "InboundWebhooks" })}>
+                            {t("Inbound webhooks")}
+                        </PgButton>
+                        {detail.value?.attemptId && (
+                            <PgButton
+                                variant="tonal"
+                                prependIcon="mdi-credit-card-outline"
+                                onClick={() => void router.push({ name: "PaymentAttemptDetail", params: { id: detail.value!.attemptId! } })}
+                            >
+                                {t("Open attempt")}
+                            </PgButton>
+                        )}
+                        {detail.value && (
+                            <PgButton variant="tonal" prependIcon="mdi-content-copy" onClick={() => void copyDiagnostics()}>
+                                {t("Copy diagnostics")}
+                            </PgButton>
+                        )}
+                    </PageHeader>
+                    {body()}
+                </PgStack>
+            </PgPage>
         );
     },
 });
-
-export default InboundEventDrawer;

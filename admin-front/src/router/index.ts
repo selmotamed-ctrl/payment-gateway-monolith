@@ -120,6 +120,48 @@ const router = createRouter({
                     meta: { sandboxMirror: true},
                 },
                 {
+                    path: "sandbox/mirror/payment-links",
+                    name: "SandboxMirrorPaymentLinks",
+                    component: () => import("@/pages/applications/links"),
+                    meta: { sandboxMirror: true },
+                },
+                {
+                    path: "sandbox/mirror/payment-links/:id",
+                    name: "SandboxMirrorPaymentLinkDetail",
+                    component: () => import("@/pages/transactions/LinkDetail"),
+                    meta: { sandboxMirror: true },
+                },
+                {
+                    path: "sandbox/mirror/transactions/:id",
+                    name: "SandboxMirrorPaymentAttemptDetail",
+                    component: () => import("@/pages/transactions/AttemptDetail"),
+                    meta: { sandboxMirror: true },
+                },
+                {
+                    path: "sandbox/mirror/inbound-webhooks",
+                    name: "SandboxMirrorInboundWebhooks",
+                    component: () => import("@/pages/transactions/inbound"),
+                    meta: { sandboxMirror: true },
+                },
+                {
+                    path: "sandbox/mirror/finance/journal-entries/:id",
+                    name: "SandboxMirrorJournalEntryDetail",
+                    component: () => import("@/pages/finance/journal-entries/detail"),
+                    meta: { sandboxMirror: true },
+                },
+                {
+                    path: "sandbox/mirror/applications/:id",
+                    name: "SandboxMirrorApplicationDetail",
+                    component: () => import("@/pages/applications/detail"),
+                    meta: { sandboxMirror: true },
+                },
+                {
+                    path: "sandbox/mirror/inbound-webhooks/:id",
+                    name: "SandboxMirrorInboundWebhookDetail",
+                    component: () => import("@/pages/transactions/WebhookDetail"),
+                    meta: { sandboxMirror: true },
+                },
+                {
                     path: "sandbox/mirror/transactions",
                     name: "SandboxMirrorTransactions",
                     component: () => import("@/pages/transactions/index"),
@@ -308,6 +350,41 @@ const router = createRouter({
                     path: "applications",
                     name: "Applications",
                     component: () => import("@/pages/applications/index"),
+                },
+                {
+                    path: "payment-links",
+                    name: "PaymentLinks",
+                    component: () => import("@/pages/applications/links"),
+                },
+                {
+                    path: "payment-links/:id",
+                    name: "PaymentLinkDetail",
+                    component: () => import("@/pages/transactions/LinkDetail"),
+                },
+                {
+                    path: "transactions/:id",
+                    name: "PaymentAttemptDetail",
+                    component: () => import("@/pages/transactions/AttemptDetail"),
+                },
+                {
+                    path: "inbound-webhooks",
+                    name: "InboundWebhooks",
+                    component: () => import("@/pages/transactions/inbound"),
+                },
+                {
+                    path: "finance/journal-entries/:id",
+                    name: "JournalEntryDetail",
+                    component: () => import("@/pages/finance/journal-entries/detail"),
+                },
+                {
+                    path: "applications/:id",
+                    name: "ApplicationDetail",
+                    component: () => import("@/pages/applications/detail"),
+                },
+                {
+                    path: "inbound-webhooks/:id",
+                    name: "InboundWebhookDetail",
+                    component: () => import("@/pages/transactions/WebhookDetail"),
                 },
                 {
                     path: "transactions",
@@ -703,6 +780,19 @@ router.beforeEach(async (to, from) => {
             showSnackBar({ type: "primary", message: "This screen is not available in Sandbox. Use Exit sandbox to return to Live." });
             return false;
         }
+    }
+    const prefix = to.meta.sandboxMirror ? "SandboxMirror" : "";
+    const screen = String(to.name).slice(prefix.length);
+    if (screen === "Applications" && typeof to.query.open === "string" && to.query.open) {
+        return { name: prefix + "ApplicationDetail", params: { id: to.query.open } };
+    }
+    if (screen === "Applications" && to.query.tab === "links") {
+        const { tab: _tab, ...query } = to.query;
+        return { name: prefix + "PaymentLinks", query };
+    }
+    if (screen === "Transactions" && to.query.tab === "inbound") return { name: prefix + "InboundWebhooks" };
+    if ((screen === "Transactions" || screen === "JournalEntries") && typeof to.query.open === "string" && to.query.open) {
+        return { name: prefix + (screen === "Transactions" ? "PaymentAttemptDetail" : "JournalEntryDetail"), params: { id: to.query.open } };
     }
     const authenticated = isAuthenticated();
 

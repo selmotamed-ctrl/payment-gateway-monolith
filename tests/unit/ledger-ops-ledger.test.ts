@@ -73,7 +73,7 @@ describe("journal model", () => {
   });
 
   test("only references with an open-by-id page become links", () => {
-    expect(journalReferenceTarget({ route: "attempt", id: "a1" })).toEqual({ kind: "link", location: { name: "Transactions", query: { open: "a1" } } });
+    expect(journalReferenceTarget({ route: "attempt", id: "a1" })).toEqual({ kind: "link", location: { name: "PaymentAttemptDetail", params: { id: "a1" } } });
     expect(journalReferenceTarget({ route: "adjustment", id: "j1" })).toEqual({ kind: "link", location: { name: "Adjustments", query: { open: "j1" } } });
     expect(journalReferenceTarget({ route: "settlement", id: "s1" })).toEqual({ kind: "plain" });
     expect(journalReferenceTarget({ route: "attempt", id: "  " })).toEqual({ kind: "plain" });

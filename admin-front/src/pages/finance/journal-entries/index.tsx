@@ -1,5 +1,5 @@
 import { dc } from "@/utils/dc";
-import { computed, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useLocale } from "@/utils/vael-compat";
 import {PgButton, PgStack} from "@pg/ui";
@@ -18,7 +18,6 @@ import {TableFilters} from "@pg/ui";
 import {buildFilterQuery, type FilterValues} from "@pg/ui";
 import { tableRegistry } from "@/tables/tableRegistry";
 import type { TableHeader } from "@pg/ui";
-import { JournalEntryDrawer } from "@/components/ledger/JournalEntryDrawer";
 import { LedgerRefLink } from "@/components/ledger/LedgerRefLink";
 import { formatDateTime } from "@/components/ledger/format";
 import { api } from "@/state/api";
@@ -69,7 +68,6 @@ const JournalEntriesPage = dc(() => {
     const search = ref<string | null>(null);
     const total = ref(0);
     const pageSize = ref(25);
-    const entryId = ref<string | null>(typeof route.query.open === "string" ? route.query.open : null);
     const initialAccount = typeof route.query.glAccountId === "string" ? route.query.glAccountId : "";
     const filters = ref<FilterValues>(initialAccount ? { glAccountId: initialAccount } : {});
     const refreshHook = ref<{
@@ -80,23 +78,6 @@ const JournalEntriesPage = dc(() => {
     let filterTimer: ReturnType<typeof setTimeout> | undefined;
 
     const filterDefinitions = computed(() => tableRegistry.JournalEntries?.filters ?? []);
-
-    // Deep links (`?open=<entry>`) keep working while the page is already mounted.
-    watch(
-        () => route.query.open,
-        (value) => {
-            if (typeof value === "string" && value) entryId.value = value;
-        },
-    );
-
-    const closeEntry = () => {
-        entryId.value = null;
-        if ("open" in route.query) {
-            const nextQuery = { ...route.query };
-            delete nextQuery.open;
-            void router.replace({ query: nextQuery });
-        }
-    };
 
     const loadSummary = async () => {
         try {
@@ -186,7 +167,7 @@ const JournalEntriesPage = dc(() => {
             key: "id",
             label: "Entry ID",
             value: (row) => row.id,
-            Value: ({ row }: { row: JournalRow }) => <LedgerRefLink value={row.id} truncate={12} label={t("Open journal entry")} onOpen={() => (entryId.value = row.id)} />,
+            Value: ({ row }: { row: JournalRow }) => <LedgerRefLink value={row.id} truncate={12} label={t("Open journal entry")} onOpen={() => void router.push({ name: "JournalEntryDetail", params: { id: row.id } })} />,
         },
         {
             key: "refType",
@@ -243,7 +224,7 @@ const JournalEntriesPage = dc(() => {
             label: "Actions",
             sortable: false,
             Value: ({ row }: { row: JournalRow }) => (
-                <TableRowActions primaryAction={{ label: t("Inspect T-account"), icon: "mdi-text-search", onClick: () => void (entryId.value = row.id) }} />
+                <TableRowActions primaryAction={{ label: t("Open journal entry"), icon: "mdi-text-search", onClick: () => void router.push({ name: "JournalEntryDetail", params: { id: row.id } }) }} />
             ),
         },
     ]);
@@ -321,7 +302,6 @@ const JournalEntriesPage = dc(() => {
                     )}
                 />
             </PgStack>
-            <JournalEntryDrawer entryId={entryId.value} onClose={closeEntry} />
         </ScreenContainer>
     );
 });

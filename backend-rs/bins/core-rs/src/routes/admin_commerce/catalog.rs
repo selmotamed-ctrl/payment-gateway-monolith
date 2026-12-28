@@ -56,6 +56,7 @@ fn payment_link_columns() -> ColumnMap {
 fn payment_link_spec() -> ListSpec {
     ListSpec::default()
         .with_search(&["key"])
+        .with_equals("linkId", "id")
         .with_in("state", "stateFilter")
         .with_in("currency", "currency")
         .with_equals("merchantId", "merchantId")
@@ -87,15 +88,39 @@ pub async fn list_payment_links(
     _principal: Option<&Principal>,
     query_string: &str,
 ) -> Result<Value, ApiError> {
-    let query = common::parse_query(query_string);
+    let mut query = common::parse_query(query_string);
+    common::assert_uuid_filter(&query, "linkId")?;
     common::assert_enum_filter(&query, "state", PAYMENT_LINK_STATES)?;
     common::assert_uuid_filter(&query, "merchantId")?;
     common::assert_uuid_filter(&query, "applicationId")?;
     common::assert_uuid_filter(&query, "walletId")?;
+    let read = crate::routes::common::read_pool(pool, consistency).await;
+    // Prefer a complete payment reference. Partial keys still use the normal list search.
+    let mut matched_attempt = None;
+    if !query.contains_key("linkId") {
+        if let Some(reference) = query
+            .get("search")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some((id, attempt_id)) = sqlx::query_as::<_, (Uuid, Uuid)>(
+                "SELECT link_id, id FROM payment_attempts WHERE reference = $1",
+            )
+            .bind(reference)
+            .fetch_optional(read)
+            .await
+            .map_err(common::database_error)?
+            {
+                matched_attempt = Some(json!({ "id": attempt_id, "reference": reference }));
+                query.remove("search");
+                query.insert("linkId".into(), json!(id));
+            }
+        }
+    }
     let built = build_list_query(&query, &payment_link_spec(), &payment_link_columns())
         .map_err(common::list_error)?;
     let sql = built.select_sql(PAYMENT_LINK_FROM, PAYMENT_LINK_COLUMNS);
-    let read = crate::routes::common::read_pool(pool, consistency).await;
     let rows = built
         .bind_rows(&sql)
         .fetch_all(read)
@@ -109,7 +134,11 @@ pub async fn list_payment_links(
     let mut cursor_rows: Vec<Vec<pg_db::CursorValue>> = Vec::new();
     for row in &rows {
         let link = PaymentLinkRow::from_row(row)?;
-        output.push(link.to_json());
+        let mut record = link.to_json();
+        if let Some(attempt) = &matched_attempt {
+            record["matchedAttempt"] = attempt.clone();
+        }
+        output.push(record);
         if let Some(plan) = &built.keyset {
             let values = common::cursor_values(plan, link.created_at, None, &link.id);
             if values.len() == plan.fields.len() {

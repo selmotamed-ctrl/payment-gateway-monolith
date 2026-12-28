@@ -89,8 +89,10 @@
   background: var(--pg-status-neutral-dot);
 }
 
-/* Segmented capsule: one coherent hairline-divided surface instead of noisy stacked pills. */
+/* Segmented capsule: one coherent hairline-divided horizontal surface instead of noisy stacked pills. */
 .pg-provider-badge--segmented .pg-provider-badge__track {
+  flex-wrap: nowrap;
+  white-space: nowrap;
   border-radius: var(--pg-radius-pill);
   border: 1px solid var(--pg-provider-ring);
   background: var(--pg-bg-surface);
@@ -99,13 +101,14 @@
 }
 
 .pg-provider-badge--segmented .pg-provider-badge__segment {
+  flex: 0 0 auto;
   border: 0;
   border-radius: 0;
   background: transparent;
   color: var(--pg-ink-secondary);
   font-weight: 500;
   letter-spacing: 0.005em;
-  min-width: 0;
+  white-space: nowrap;
 }
 
 .pg-provider-badge--segmented .pg-provider-badge__segment:lang(ar),
@@ -139,6 +142,8 @@
 
 /* Subtle checkout capsule: calm, quiet, customer-facing trust indicator. */
 .pg-provider-badge--subtle .pg-provider-badge__track {
+  flex-wrap: nowrap;
+  white-space: nowrap;
   border-radius: var(--pg-radius-pill);
   border: 1px solid color-mix(in srgb, var(--pg-provider-accent) 22%, var(--pg-border-subtle));
   background: color-mix(in srgb, var(--pg-bg-surface) 92%, var(--pg-provider-tint));
@@ -146,12 +151,14 @@
 }
 
 .pg-provider-badge--subtle .pg-provider-badge__segment {
+  flex: 0 0 auto;
   border: 0;
   border-radius: 0;
   background: transparent;
   color: var(--pg-ink-secondary);
   font-weight: 500;
   letter-spacing: 0.005em;
+  white-space: nowrap;
 }
 
 .pg-provider-badge--subtle .pg-provider-badge__segment:lang(ar),
@@ -186,6 +193,21 @@
   border-inline-start: 1px solid var(--pg-border-subtle);
 }
 
+/* Data tables own horizontal scrolling, so provider capsules stay on one clean line at all widths. */
+.pg-table-shell .pg-provider-badge {
+  flex-wrap: nowrap;
+  max-width: none;
+  white-space: nowrap;
+}
+
+.pg-table-shell .pg-provider-badge--segmented .pg-provider-badge__track,
+.pg-table-shell .pg-provider-badge--subtle .pg-provider-badge__track {
+  flex-wrap: nowrap;
+  max-width: none;
+  white-space: nowrap;
+  border-radius: var(--pg-radius-pill);
+}
+
 /* Legacy discrete pills mode (explicit opt-in only). */
 .pg-provider-badge--pills .pg-provider-badge__track {
   gap: 6px;
@@ -196,6 +218,12 @@
 }
 
 @media (max-width: 480px) {
+  .pg-provider-badge--segmented .pg-provider-badge__track,
+  .pg-provider-badge--subtle .pg-provider-badge__track {
+    flex-wrap: wrap;
+    border-radius: var(--pg-radius-md);
+  }
+
   .pg-provider-badge--segmented .pg-provider-badge__segment + .pg-provider-badge__segment,
   .pg-provider-badge--subtle .pg-provider-badge__segment + .pg-provider-badge__segment {
     border-inline-start-color: var(--pg-border-subtle);

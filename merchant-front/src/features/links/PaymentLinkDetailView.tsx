@@ -327,16 +327,28 @@ export const PaymentLinkDetailView = dc(
             {
                 key: "actions",
                 label: "Actions",
-                Value: ({ row }) =>
-                    props.sandbox ? (
-                        <PgButton size="small" variant="tonal" onClick={() => void router.push(`/portal/sandbox/payments/${row.id}`)}>
+                Value: ({ row }) => (
+                    <div class="d-flex ga-1">
+                        <PgButton
+                            size="small"
+                            variant="tonal"
+                            onClick={() =>
+                                void router.push(
+                                    props.sandbox
+                                        ? `/portal/sandbox/payments/${row.id}`
+                                        : { name: "PaymentDetail", params: { id: row.id } },
+                                )
+                            }
+                        >
                             {t("Open")}
                         </PgButton>
-                    ) : (
-                        <PgButton size="small" variant="tonal" onClick={() => (selectedAttempt.value = row)}>
-                            {t("Inspect")}
-                        </PgButton>
-                    ),
+                        {!props.sandbox ? (
+                            <PgButton size="small" variant="text" onClick={() => (selectedAttempt.value = row)}>
+                                {t("Inspect")}
+                            </PgButton>
+                        ) : null}
+                    </div>
+                ),
             },
         ];
 
@@ -456,16 +468,45 @@ export const PaymentLinkDetailView = dc(
                                     <DescriptionList
                                         columns={2}
                                         items={[
-                                            { label: t("Application"), value: detail.value.application?.name ?? "—" },
+                                            {
+                                                label: t("Application"),
+                                                value: detail.value.application ? (
+                                                    <PgButton
+                                                        size="small"
+                                                        variant="text"
+                                                        onClick={() =>
+                                                            void router.push(
+                                                                props.sandbox
+                                                                    ? `/portal/sandbox/applications/${detail.value!.application!.id}`
+                                                                    : { name: "ApplicationDetail", params: { id: detail.value!.application!.id } },
+                                                            )
+                                                        }
+                                                    >
+                                                        {detail.value.application.name}
+                                                    </PgButton>
+                                                ) : "—",
+                                            },
                                             {
                                                 label: t("Application status"),
                                                 value: detail.value.application ? <StatusBadge status={detail.value.application.status} /> : "—",
                                             },
                                             {
                                                 label: t("Wallet"),
-                                                value: detail.value.wallet
-                                                    ? `${detail.value.wallet.name || detail.value.wallet.id.slice(0, 8)} (${detail.value.wallet.currency ?? detail.value.link.currency})`
-                                                    : "—",
+                                                value: detail.value.wallet ? (
+                                                    <PgButton
+                                                        size="small"
+                                                        variant="text"
+                                                        onClick={() =>
+                                                            void router.push(
+                                                                props.sandbox
+                                                                    ? `/portal/sandbox/wallets/${detail.value!.wallet!.id}`
+                                                                    : { name: "WalletDetail", params: { id: detail.value!.wallet!.id } },
+                                                            )
+                                                        }
+                                                    >
+                                                        {`${detail.value.wallet.name || detail.value.wallet.id.slice(0, 8)} (${detail.value.wallet.currency ?? detail.value.link.currency})`}
+                                                    </PgButton>
+                                                ) : "—",
                                             },
                                             {
                                                 label: t("Settlement wallet status"),

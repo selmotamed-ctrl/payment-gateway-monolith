@@ -50,7 +50,6 @@ import MerchantHelpPanel from "./components/MerchantHelpPanel";
 import MerchantActionDialog, { type MerchantActionMode } from "./components/MerchantActionDialog";
 import MerchantEditDialog, { type MerchantEditMode } from "./components/MerchantEditDialog";
 import MerchantResourceTable from "./components/MerchantResourceTable";
-import MerchantTransactionDialog from "./components/MerchantTransactionDialog";
 import {
     adjustmentFilters,
     applicationFilters,
@@ -77,9 +76,7 @@ import {StatusBadge, type BadgeTone} from "@pg/ui";
 import {EmptyState} from "@pg/ui";
 import {JsonDiffViewer} from "@pg/ui";
 import {TableRowActions} from "@pg/ui";
-import { JournalEntryDrawer } from "@/components/ledger/JournalEntryDrawer";
 import { walletActionsFor, type WalletAction } from "@/pages/wallets/walletActions";
-import { ApplicationDetailDrawer } from "./components/ApplicationDetailDrawer";
 import ReasonModal from "./components/ReasonModal";
 import BeneficialOwnersCard from "./components/BeneficialOwnersCard";
 import MerchantAccessCard from "./components/MerchantAccessCard";
@@ -171,9 +168,6 @@ const MerchantDetailPage = dc(() => {
     } | null>(null);
     const historyPageSize = ref(25);
     const stats = ref<MerchantStats | null>(null);
-    const transactionOpen = ref(false);
-    const selectedTransaction = ref<MerchantTransaction | null>(null);
-    const transactionRefresh = ref<(() => void) | null>(null);
     const summaryExportLoading = ref(false);
     const summaryExportOpen = ref(false);
     const summaryExportChecklist = ref<Record<string, boolean>>({});
@@ -184,15 +178,12 @@ const MerchantDetailPage = dc(() => {
     const activeTab = ref<MerchantDetailTab>(readMerchantDetailTab(route.query.tab));
     const reference = computed(() => readQueryString(route.query.reference));
     const openWallet = (id: string) => void router.push({ name: "WalletDetail", params: { id } });
-    const openApplicationId = ref<string | null>(null);
-    const openEntryId = ref<string | null>(null);
     const revalidationOpen = ref(false);
     const walletTarget = ref<{ wallet: MerchantWalletRow; action: WalletAction } | null>(null);
     const walletSubmitting = ref(false);
     const walletModalError = ref("");
     const walletNotice = ref<{ approvalRequestId: string | null } | null>(null);
     const walletRefresh = ref<(() => void) | null>(null);
-    const applicationRefresh = ref<(() => void) | null>(null);
 
     watch(
         () => readQueryString(route.query.tab),
@@ -217,7 +208,6 @@ const MerchantDetailPage = dc(() => {
     const canWrite = computed(() => !isSupport.value && hasOneOfAuthorities(["merchant:write"]));
     const canFinancial = computed(() => !isSupport.value && hasOneOfAuthorities(["merchant:write", "finance:read", "finance:write"]));
     const canAml = computed(() => !isSupport.value && hasOneOfAuthorities(["aml.read_confidential", "aml.review", "aml:read", "compliance:read"]));
-    const canInquire = computed(() => hasOneOfAuthorities(["attempt:inquire"]));
     const canKyb = computed(() => hasOneOfAuthorities(["kyb:write", "merchant:write"]));
     const canWriteCommerce = computed(() => hasOneOfAuthorities(["merchant:write"]));
     const statusHelp = computed(() => merchantStatusHelp(merchant.value?.status ?? ""));
@@ -325,20 +315,7 @@ const MerchantDetailPage = dc(() => {
     };
 
     const openTransaction = (transaction: MerchantTransaction) => {
-        selectedTransaction.value = transaction;
-        transactionOpen.value = true;
-    };
-
-    const inquireTransaction = async (transaction: MerchantTransaction, request: { checklist: string[] }) => {
-        try {
-            await api.post(urlsMap.attemptInquire(transaction.id), request);
-            showSnackBar({ type: "success", message: t("Attempt inquiry scheduled") });
-            transactionOpen.value = false;
-            transactionRefresh.value?.();
-            await load();
-        } catch (cause) {
-            showSnackBar({ type: "error", message: extractApiErrorMessage(cause) });
-        }
+        void router.push({ name: "PaymentAttemptDetail", params: { id: transaction.id } });
     };
 
     const copyMerchantSummary = async () => {
@@ -428,7 +405,7 @@ const MerchantDetailPage = dc(() => {
                 style={{ textTransform: "none", paddingInline: "4px", minWidth: "0" }}
                 aria-label={t("Open journal entry")}
                 onClick={() => {
-                    openEntryId.value = id;
+                    void router.push({ name: "JournalEntryDetail", params: { id } });
                 }}
             >
                 <span dir="ltr" style={{ fontFamily: "var(--pg-font-mono)", fontSize: "11.5px" }}>{id.slice(0, 8)}</span>
@@ -729,7 +706,7 @@ const MerchantDetailPage = dc(() => {
                             variant="text"
                             style={{ paddingInline: "2px", textTransform: "none", justifyContent: "flex-start", fontWeight: 600 }}
                             onClick={() => {
-                                openApplicationId.value = row.id;
+                                void router.push({ name: "ApplicationDetail", params: { id: row.id } });
                             }}
                         >
                             {row.name}
@@ -776,7 +753,7 @@ const MerchantDetailPage = dc(() => {
                             label: t("Inspect"),
                             icon: "mdi-application-outline",
                             onClick: () => {
-                                openApplicationId.value = row.id;
+                                void router.push({ name: "ApplicationDetail", params: { id: row.id } });
                             },
                         }}
                         items={[
@@ -1108,7 +1085,6 @@ const MerchantDetailPage = dc(() => {
                             initialSearch={reference.value}
                             focusReference={reference.value}
                             onFocusReference={(transaction) => openTransaction(transaction)}
-                            onRefreshReady={(refresh) => (transactionRefresh.value = refresh)}
                         />
                     </CollapsibleSection>
                         </>
@@ -1162,7 +1138,6 @@ const MerchantDetailPage = dc(() => {
                                 filters={applicationFilters(entry.wallets ?? [])}
                                 pageSize={10}
                                 noElevation={true}
-                                onRefreshReady={(refresh) => (applicationRefresh.value = refresh)}
                             />
                         </CollapsibleSection>
                     )}
@@ -1520,26 +1495,6 @@ const MerchantDetailPage = dc(() => {
                     onUpdate={(value) => (editOpen.value = value)}
                     onDone={() => void load()}
                 />
-                <MerchantTransactionDialog
-                    open={transactionOpen.value}
-                    transaction={selectedTransaction.value}
-                    canInquire={canInquire.value}
-                    onUpdate={(value) => (transactionOpen.value = value)}
-                    onInquire={(transaction, request) => void inquireTransaction(transaction, request)}
-                    onOpenCase={(caseId) => {
-                        transactionOpen.value = false;
-                        void router.push({ name: "OperatorCaseDetail", params: { id: caseId } });
-                    }}
-                />
-                <ApplicationDetailDrawer
-                    applicationId={openApplicationId.value}
-                    onClose={() => (openApplicationId.value = null)}
-                    onChanged={() => {
-                        applicationRefresh.value?.();
-                        reloadSilently();
-                    }}
-                />
-                <JournalEntryDrawer entryId={openEntryId.value} onClose={() => (openEntryId.value = null)} />
                 <RevalidationModal
                     modelValue={revalidationOpen.value}
                     merchantId={merchantId.value}

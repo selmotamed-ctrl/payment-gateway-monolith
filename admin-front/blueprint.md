@@ -242,7 +242,7 @@ Checkout-only tokens include the branded summary gradient, text colors, soft can
 
 ## Admin Route and Page Catalog
 
-> Status: `implemented` · Last verified: 2026-12-27
+> Status: `implemented` · Last verified: 2026-12-28
 
 ## 1. Purpose and scope
 
@@ -285,10 +285,16 @@ Authority strings use OR semantics. "none" means the router guard treats the rou
 | `/kyb/:id` | `KybReviewDetail` | `kyb.review` | Document inspection and per-document disposition. |
 | `/merchants` | `Merchants` | `merchants.read` or `support.read_merchant` | Merchant portfolio and governed changes. |
 | `/merchants/:id` | `MerchantDetail` | same | Merchant 360: transactions, wallets, applications, finance, access, compliance, audit and field history. |
-| `/wallets` | `Wallets` | `merchants.read` or `support.read_merchant` | Cross-merchant balances, freeze and unfreeze requests, GL inspection. |
-| `/wallets/:id` | `WalletDetail` | same | Wallet header, metric strip, Overview (shards, integrity), Statement, Links and cash-outs, Status history. |
-| `/applications` | `Applications` | `merchants.read` or `support.read_merchant` | Tabs Applications, API Tokens, Payment Links, POS Terminals; rail allowlists, token/IP posture, suspend/reactivate. |
-| `/transactions` | `Transactions` | `merchants.read`, `support.read_merchant` or `attempt:read` | Payment attempts, inbound webhooks, step logs and retry group. The provider badge derives its execution plane from the route meta (`SANDBOX` on Sandbox Live Mirror routes, `LIVE` elsewhere). |
+| `/wallets` | `Wallets` | `merchants.read` or `support.read_merchant` | Cross-merchant balances, freeze and unfreeze requests, one wallet detail action. |
+| `/wallets/:id` | `WalletDetail` | same | Wallet header, metric strip, Overview, Statement, GL account (10 shards per page with account totals), Applications, Cash-Outs and Status history. |
+| `/applications` | `Applications` | `merchants.read` or `support.read_merchant` | Tabs Applications, API Tokens, POS Terminals; rail allowlists, token/IP posture, suspend/reactivate. |
+| `/applications/:id` | `ApplicationDetail` | same as Applications | Configuration, API tokens, payment links and POS terminals. Tabs persist in the URL. |
+| `/payment-links` | `PaymentLinks` | same as Applications | Search by key or exact payment reference. Wallet scope comes from the overview count. |
+| `/payment-links/:id` | `PaymentLinkDetail` | same | Usage, ownership, amount, expiry and paginated attempts. |
+| `/transactions` | `Transactions` | `merchants.read`, `support.read_merchant` or `attempt:read` | Payment attempts and summary. The provider badge derives its execution plane from the route meta (`SANDBOX` on Sandbox Live Mirror routes, `LIVE` elsewhere). |
+| `/transactions/:id` | `PaymentAttemptDetail` | same as Transactions | Breakdown, masked fields, related cases, journal, retries, callbacks and gateway steps. |
+| `/inbound-webhooks` | `InboundWebhooks` | same as Transactions | Provider diagnostics and matched attempts. |
+| `/inbound-webhooks/:id` | `InboundWebhookDetail` | same as Transactions | Verification, redacted diagnostics and direct navigation to the matched attempt. |
 | `/approvals` | `Approvals` | `approvals.approve` or `approvals.reject` | Maker-checker queue. The table shows a human **Request** (action + subject + maker reason), the top three **What changes** rows, **Requested by** and **State & expiry**; a 1000 px single-column drawer shows the decision brief, the full current-to-proposed table, subject details, approval references, the checker decision and a collapsed technical payload (raw JSON and exact ids). Subject links, approve/reject, **withdraw by the maker**, bulk reject and export remain. The Users console shows **Activation already requested** with an **Open approval** link when a request is pending. Side inspectors use the shared 20 px body padding, one content card per row. |
 | `/users` | `AdminUsers` | `security:read`, `user:read`, `user:write`, `security:write`, `users_admin.propose` | Operator list with filter-matching status cards, invitation sent/accepted/password-set state, per-user/bulk status, and an inspect drawer whose access/security controls follow the viewer's authorities. |
 | `/users/:id` | `AdminUserDetail` | same | Operator identity and lifecycle, invitation acceptance/password state with activation action, authority/security management, approvals, audit events by and about the user, and recent MFA challenges (security history only with `security:read`). |
@@ -310,7 +316,8 @@ Authority strings use OR semantics. "none" means the router guard treats the rou
 | `/finance/pricing` | `PricingControls` | `commission.propose`, `velocity.propose`, `profit.read` or `liquidity.read` | Commission and velocity controls under governance. |
 | `/finance/profitability` | `Profitability` | `profit.read` | Gross commission, gateway cost and net contribution. |
 | `/finance/liquidity` | `Liquidity` | `liquidity.read` | Treasury cover, clearing ageing, cash-out demand and holds. |
-| `/finance/journal-entries` | `JournalEntries` | `profit.read` or `liquidity.read` | Double-entry explorer with T-account and GL drawers. |
+| `/finance/journal-entries` | `JournalEntries` | `profit.read` or `liquidity.read` | Double-entry explorer. |
+| `/finance/journal-entries/:id` | `JournalEntryDetail` | same | Balanced postings and links to source records and GL accounts. |
 | `/finance/invariant` | `Invariant` | `profit.read` or `liquidity.read` | Double-entry invariant, per-shard checkpoints and account actions. |
 | `/credential-sets` | `CredentialSets` | `credentials.manage` or `gateways.edit` | Vault entries: create, rotate, verify, revoke; write-only secrets. |
 | `/gateways` | `Gateways` | `gateways.edit` | Gateway portfolio, version state, rollback and route health. |
@@ -454,7 +461,7 @@ Playwright needs a running preview stack with mocked APIs; the unit checks are p
 
 ## Tables Filters and Exports
 
-> Status: `partial` · Last verified: 2026-12-27
+> Status: `partial` · Last verified: 2026-12-28
 
 ## 1. Purpose and scope
 
@@ -535,10 +542,12 @@ It does not own column business meaning or the backend list endpoints. Merchant 
 | `OperatorCases` | `cases` | Status, priority, type, assignee, SLA, dates. |
 | `GatewayInquiries` | `schedules` | Gateway, route, state, next run. |
 | `Reconciliation` | `sources` | Storage key `pg.admin.reconciliation.sources`. |
+| `ApplicationPaymentLinks` | `paymentLinks` | Dedicated list with exact payment reference or partial key lookup, wallet scope, state, merchant, application, amount, currency and date. |
+| `InboundWebhooks` | `inboundEvents` | Independent event list with the existing provider diagnostic filters. |
 | `Transactions` | `transactions` | Status, rail, gateway, merchant, application, provider source/environment, currency, amount, date (shared `ledgerOps` filter list). |
 | `CredentialSets` | `credentialSets` | Gateway code, environment, owner, provider source/environment, status, created date (registry and `ledgerOps.credentialSetFilters` share the extended list). |
 
-Attempts, transactions, route-health, credential-set and token tables also expose provider source/environment fields and filters; the global transaction search can deep-link into the provider-aware Transactions and Disputes filters. The attempt drawer deep-links `/disputes?attemptId=…&merchantId=…`; the page starts on All, keeps that scope across Open/Resolved/All, and clears the route scope when filters are cleared.
+Attempts, transactions, route-health, credential-set and token tables also expose provider source/environment fields and filters; the global transaction search can deep-link into the provider-aware Transactions and Disputes filters. The attempt page deep-links `/disputes?attemptId=…&merchantId=…`; the page starts on All, keeps that scope across Open/Resolved/All, and clears the route scope when filters are cleared.
 
 ### 3.5 Session persistence and server mode
 
@@ -663,7 +672,7 @@ The geometry Playwright suites require the preview stack; the package/unit check
 
 ## Admin Guide and Academy
 
-> Status: `implemented` · Last verified: 2026-12-17
+> Status: `implemented` · Last verified: 2026-12-28
 
 ## 1. Purpose and scope
 
@@ -875,6 +884,9 @@ Every new or edited Guide article and Academy lesson follows this standard: read
 
 - 2026-12-17: Provider redesign content update — Guide 15 books / 148 articles (148 Arabic overlays), 173 terms, 27 cards (123 checks), 36 situations, 75 quick answers, 33 context screens; new provider-identity article `b06-18` and updated `b01-08`/`b03-03`/`b03-10`/`b03-11`/`b05-01`/`b05-07`/`b06-01`/`b06-10`/`b06-13`/`b07-05`/`b12-01`/`b12-03`/`b12-06`/`b13-05`/`b14-05`/`b14-06` + Arabic overlays; Academy 12 modules / 58 lessons / 116 checks / 242 exam-pool questions / 18 labs / 104 tasks / 8 exams / 13 drills / 7 pages with updated exam bank/lessons; Companion bundle regenerated; extractor/content tests updated.
 - 2026-12-17 (audit closure): Guide/Academy/Companion content re-aligned with the final implementation (20-family Sandbox provider seed with Vault-sealed credentials, dedicated Fake Rails PostgreSQL store, manifest runtime contracts, semantic sandbox sync excluding immutable gateways, per-plane object-vault/backup isolation schema 52, strict verification, `BLOCKED_EXTERNAL` external certification and remaining residuals); `content:guide`, `content:academy`, clarity check and Companion content tests pass; provider docs remain English (OD-11) with Arabic portal chrome/learning overlays.
+
+
+The 2026-12-28 guide revision covers payment reference and key lookup, independent provider diagnostics, application profiles, wallet tabs and routed journal entries. English and Arabic instructions are bundled into the offline companion. Payment link, attempt and webhook routes share the Transactions help screen.
 
 ## Contextual Help
 

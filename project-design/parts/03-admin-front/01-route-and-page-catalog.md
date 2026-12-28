@@ -3,8 +3,8 @@ id: admin-ui.routes
 title: Admin Route and Page Catalog
 status: implemented
 confidence: high
-last_verified: 2026-12-27
-verified_against: sandbox-merchant-search-and-name-2026-12-27
+last_verified: 2026-12-28
+verified_against: admin-payment-investigations-2026-12-28
 code:
   - admin-front/src/router/index.ts
   - admin-front/src/layouts/sections.tsx
@@ -33,11 +33,14 @@ code:
   - checkout-front/src/router/index.ts
   - checkout-front/src/pages/**
 design_sources:
+  - design/06-ui/admin-payment-investigations.md
   - design/06-ui/portal_ui_implementation_plan.md
   - design/07-guides-and-academy/guide_system_design_and_content.md
   - design/15-system-finalization/00_full_system_finalization_plan.md
   - design/06-ui/role_and_authority_management_redesign_plan.md
 tests:
+  - tests/e2e/admin/transactions-inspect.spec.ts
+  - tests/unit/wallet-details.test.ts
   - tests/e2e/admin/sandbox-merchants.spec.ts
   - tests/unit/guide-content.test.ts
   - tests/unit/guide-screen-resolution.test.ts
@@ -106,10 +109,16 @@ Authority strings use OR semantics. "none" means the router guard treats the rou
 | `/kyb/:id` | `KybReviewDetail` | `kyb.review` | Document inspection and per-document disposition. |
 | `/merchants` | `Merchants` | `merchants.read` or `support.read_merchant` | Merchant portfolio and governed changes. |
 | `/merchants/:id` | `MerchantDetail` | same | Merchant 360: transactions, wallets, applications, finance, access, compliance, audit and field history. |
-| `/wallets` | `Wallets` | `merchants.read` or `support.read_merchant` | Cross-merchant balances, freeze and unfreeze requests, GL inspection. |
-| `/wallets/:id` | `WalletDetail` | same | Wallet header, metric strip, Overview (shards, integrity), Statement, Links and cash-outs, Status history. |
-| `/applications` | `Applications` | `merchants.read` or `support.read_merchant` | Tabs Applications, API Tokens, Payment Links, POS Terminals; rail allowlists, token/IP posture, suspend/reactivate. |
-| `/transactions` | `Transactions` | `merchants.read`, `support.read_merchant` or `attempt:read` | Payment attempts, inbound webhooks, step logs and retry group. The provider badge derives its execution plane from the route meta (`SANDBOX` on Sandbox Live Mirror routes, `LIVE` elsewhere). |
+| `/wallets` | `Wallets` | `merchants.read` or `support.read_merchant` | Cross-merchant balances, freeze and unfreeze requests, one wallet detail action. |
+| `/wallets/:id` | `WalletDetail` | same | Wallet header, metric strip, Overview, Statement, GL account (10 shards per page with account totals), Applications, Cash-Outs and Status history. |
+| `/applications` | `Applications` | `merchants.read` or `support.read_merchant` | Tabs Applications, API Tokens, POS Terminals; rail allowlists, token/IP posture, suspend/reactivate. |
+| `/applications/:id` | `ApplicationDetail` | same as Applications | Configuration, API tokens, payment links and POS terminals. Tabs persist in the URL. |
+| `/payment-links` | `PaymentLinks` | same as Applications | Search by key or exact payment reference. Wallet scope comes from the overview count. |
+| `/payment-links/:id` | `PaymentLinkDetail` | same | Usage, ownership, amount, expiry and paginated attempts. |
+| `/transactions` | `Transactions` | `merchants.read`, `support.read_merchant` or `attempt:read` | Payment attempts and summary. The provider badge derives its execution plane from the route meta (`SANDBOX` on Sandbox Live Mirror routes, `LIVE` elsewhere). |
+| `/transactions/:id` | `PaymentAttemptDetail` | same as Transactions | Breakdown, masked fields, related cases, journal, retries, callbacks and gateway steps. |
+| `/inbound-webhooks` | `InboundWebhooks` | same as Transactions | Provider diagnostics and matched attempts. |
+| `/inbound-webhooks/:id` | `InboundWebhookDetail` | same as Transactions | Verification, redacted diagnostics and direct navigation to the matched attempt. |
 | `/approvals` | `Approvals` | `approvals.approve` or `approvals.reject` | Maker-checker queue. The table shows a human **Request** (action + subject + maker reason), the top three **What changes** rows, **Requested by** and **State & expiry**; a 1000 px single-column drawer shows the decision brief, the full current-to-proposed table, subject details, approval references, the checker decision and a collapsed technical payload (raw JSON and exact ids). Subject links, approve/reject, **withdraw by the maker**, bulk reject and export remain. The Users console shows **Activation already requested** with an **Open approval** link when a request is pending. Side inspectors use the shared 20 px body padding, one content card per row. |
 | `/users` | `AdminUsers` | `security:read`, `user:read`, `user:write`, `security:write`, `users_admin.propose` | Operator list with filter-matching status cards, invitation sent/accepted/password-set state, per-user/bulk status, and an inspect drawer whose access/security controls follow the viewer's authorities. |
 | `/users/:id` | `AdminUserDetail` | same | Operator identity and lifecycle, invitation acceptance/password state with activation action, authority/security management, approvals, audit events by and about the user, and recent MFA challenges (security history only with `security:read`). |
@@ -131,7 +140,8 @@ Authority strings use OR semantics. "none" means the router guard treats the rou
 | `/finance/pricing` | `PricingControls` | `commission.propose`, `velocity.propose`, `profit.read` or `liquidity.read` | Commission and velocity controls under governance. |
 | `/finance/profitability` | `Profitability` | `profit.read` | Gross commission, gateway cost and net contribution. |
 | `/finance/liquidity` | `Liquidity` | `liquidity.read` | Treasury cover, clearing ageing, cash-out demand and holds. |
-| `/finance/journal-entries` | `JournalEntries` | `profit.read` or `liquidity.read` | Double-entry explorer with T-account and GL drawers. |
+| `/finance/journal-entries` | `JournalEntries` | `profit.read` or `liquidity.read` | Double-entry explorer. |
+| `/finance/journal-entries/:id` | `JournalEntryDetail` | same | Balanced postings and links to source records and GL accounts. |
 | `/finance/invariant` | `Invariant` | `profit.read` or `liquidity.read` | Double-entry invariant, per-shard checkpoints and account actions. |
 | `/credential-sets` | `CredentialSets` | `credentials.manage` or `gateways.edit` | Vault entries: create, rotate, verify, revoke; write-only secrets. |
 | `/gateways` | `Gateways` | `gateways.edit` | Gateway portfolio, version state, rollback and route health. |

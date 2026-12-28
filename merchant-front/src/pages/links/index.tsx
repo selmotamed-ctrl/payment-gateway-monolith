@@ -5,7 +5,7 @@ import { normalizeLinkDetailPayload, type LinkAttemptRecord } from "@/features/l
 import { buildCheckoutUrl } from "@/utils/security/checkoutUrl";
 import { dc } from "@/utils/dc";
 import { ref } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { useLocale } from "@/utils/vael-compat";
 import {PgApiAutocomplete, PgAutocomplete, PgButton, PgCheckbox, PgTextField, PgStack} from "@pg/ui";
 import QRCode from "qrcode";
@@ -67,12 +67,10 @@ const FEE_BEARERS = ["PAYER_SURCHARGE", "MERCHANT_ABSORBS", "SPLIT"] as const;
 
 const LinksPage = dc(() => {
     const { t, current } = useLocale();
+    const route = useRoute();
     const router = useRouter();
-    const rows = ref<PaymentLink[]>([]);
+    const refreshKey = ref(0);
     const applications = ref<LinkApplication[]>([]);
-    const loading = ref(true);
-    const error = ref<string | null>(null);
-    const search = ref<string | null>(null);
 
     const createOpen = ref(false);
     const form = ref({
@@ -102,30 +100,34 @@ const LinksPage = dc(() => {
     const attempts = ref<Attempt[]>([]);
     const attemptsLoading = ref(false);
 
-    const load = async () => {
-        loading.value = true;
-        error.value = null;
+    const loadApplications = async () => {
         try {
-            const [response, appsResponse] = await Promise.all([
-                api.get(urlsMap.linksList, {
-                    params: { search: search.value || undefined },
-                }),
-                api.get(urlsMap.applicationsList, { params: { pageSize: 200 } }).catch(() => null),
-            ]);
-            const payload = response.data?.data ?? response.data ?? {};
-            rows.value = payload.links ?? payload.rows ?? payload.items ?? [];
+            const appsResponse = await api.get(urlsMap.applicationsList, { params: { pageSize: 200 } });
             const appsPayload = appsResponse?.data?.data ?? appsResponse?.data ?? {};
-            const appsList = appsPayload.applications ?? appsPayload.rows ?? appsPayload.items ?? [];
-            applications.value = appsList;
-        } catch (e) {
-            error.value = extractApiErrorMessage(e);
-            rows.value = [];
-        } finally {
-            loading.value = false;
+            applications.value = appsPayload.applications ?? appsPayload.rows ?? appsPayload.items ?? [];
+        } catch {
+            applications.value = [];
+        }
+        const queryAppId = typeof route.query.applicationId === "string" ? route.query.applicationId : "";
+        if (route.query.create === "1") {
+            form.value = {
+                title: "",
+                description: "",
+                applicationId: queryAppId || applications.value[0]?.id || "",
+                amount: "",
+                feeBearer: "PAYER_SURCHARGE",
+                maxUses: 1,
+                infiniteUse: false,
+                expiresAt: "",
+                redirectUrl: "",
+                allowedRails: [] as string[],
+            };
+            formError.value = "";
+            createOpen.value = true;
         }
     };
 
-    void load();
+    void loadApplications();
 
     // The checkout URL is keyed by the public link key only. The list DTO always returns `key`;
     // falling back to the internal UUID would produce a checkout URL that cannot resolve.
@@ -155,7 +157,7 @@ const LinksPage = dc(() => {
             });
             createOpen.value = false;
             showSnackBar({ type: "success", message: t("Created") });
-            await load();
+            refreshKey.value += 1;
         } catch (e) {
             const message = extractApiErrorMessage(e);
             formError.value = message;
@@ -232,7 +234,7 @@ const LinksPage = dc(() => {
         try {
             await api.post(urlsMap.linkCancel(link.id), {});
             showSnackBar({ type: "success", message: t("Cancel") });
-            await load();
+            refreshKey.value += 1;
         } catch (e) {
             showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
         }
@@ -247,12 +249,40 @@ const LinksPage = dc(() => {
         {
             key: "linkKey",
             label: "Link Key",
-            Value: ({ row }: { row: PaymentLink }) => <MonoRef value={linkCode(row)} truncate={18} />,
+            sortKey: "linkKey",
+            value: (row) => linkCode(row),
+            Value: ({ row }: { row: PaymentLink }) =>
+                row.id ? (
+                    <PgButton size="small" variant="text" onClick={() => void router.push(`/portal/links/${encodeURIComponent(row.id)}`)}>
+                        <span class="pg-mono" dir="ltr">{linkCode(row)}</span>
+                    </PgButton>
+                ) : (
+                    <MonoRef value={linkCode(row)} truncate={18} />
+                ),
         },
         { key: "title", label: "Title", value: (row) => row.title ?? row.description ?? "-" },
         {
+            key: "applicationId",
+            label: "Application",
+            value: (row) => applications.value.find((a) => a.id === row.applicationId)?.name ?? row.applicationId,
+            Value: ({ row }: { row: PaymentLink }) =>
+                row.applicationId ? (
+                    <PgButton
+                        size="small"
+                        variant="text"
+                        onClick={() => void router.push({ name: "ApplicationDetail", params: { id: row.applicationId } })}
+                    >
+                        {applications.value.find((a) => a.id === row.applicationId)?.name ?? `${row.applicationId.slice(0, 8)}…`}
+                    </PgButton>
+                ) : (
+                    <>—</>
+                ),
+        },
+        {
             key: "amount",
             label: "Amount",
+            sortKey: "amount",
+            value: (row) => row.amount,
             Value: ({ row }: { row: PaymentLink }) => (
                 <MoneyDisplay amount={row.amount} currency={row.currency} size="sm" />
             ),
@@ -260,6 +290,7 @@ const LinksPage = dc(() => {
         {
             key: "useCount",
             label: "Use Count",
+            sortKey: "useCount",
             value: (row) => {
                 const limit = row.infiniteUse ? "∞" : String(row.useCount ?? row.maxUses ?? 1);
                 return `${row.confirmedCount ?? 0}/${limit}`;
@@ -268,6 +299,7 @@ const LinksPage = dc(() => {
         {
             key: "status",
             label: "Status",
+            sortKey: "status",
             Value: ({ row }: { row: PaymentLink }) => (
                 <StatusBadge
                     status={linkState(row)}
@@ -275,7 +307,7 @@ const LinksPage = dc(() => {
                 />
             ),
         },
-        { key: "expiresAt", label: "Expiry", value: (row) => row.expiresAt ?? "-" },
+        { key: "expiresAt", label: "Expiry", sortKey: "expiresAt", value: (row) => row.expiresAt ?? "-" },
         {
             key: "allowedRails",
             label: "Allowed Rails",
@@ -284,7 +316,7 @@ const LinksPage = dc(() => {
                 return rails?.length ? rails.join(", ") : t("All");
             },
         },
-        { key: "createdAt", label: "Created At", value: (row) => row.createdAt },
+        { key: "createdAt", label: "Created At", sortKey: "createdAt", value: (row) => row.createdAt },
         {
             key: "actions",
             label: "Actions Column",
@@ -402,21 +434,17 @@ const LinksPage = dc(() => {
                         </PgButton>
                 </PageHeader>
 
-                {error.value ? (
-                    <StateView error={error.value} onRetry={() => void load()} />
-                ) : (
-                    <DataTable
-                        title={t("Payment Links")}
-                        data={rows.value}
-                        headers={headers}
-                        loading={loading.value}
-                        showNumber={true}
-                        xlsx={false}
-                        noElevation={true}
-                        searchValue={search.value}
-                        setSearchValue={(value) => (search.value = value)}
-                    />
-                )}
+                {/* Server-driven via tableRegistry.Links */}
+                <DataTable
+                    title={t("Payment Links")}
+                    data={[]}
+                    headers={headers}
+                    loading={false}
+                    showNumber={true}
+                    xlsx={true}
+                    noElevation={true}
+                    refreshKey={refreshKey.value}
+                />
             </PgStack>
 
             <FormModal

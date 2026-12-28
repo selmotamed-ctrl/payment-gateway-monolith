@@ -584,6 +584,27 @@ async fn payment_links_list_filters() {
             test_support::text(link.get("merchant").ok_or("merchant")?, "id"),
             fixture.merchant.to_string()
         );
+        for filter in [
+            format!("search=ref-{}", fixture.unique),
+            format!("linkId={}", fixture.link),
+            format!("search=pl_{}", fixture.unique),
+        ] {
+            let found = ok(
+                "link lookup",
+                catalog::payment_links(&pool, Some(&reader), &filter).await,
+            )?;
+            check_eq!(number(&found, "total"), 1);
+            let row = &found["paymentLinks"][0];
+            check_eq!(row["id"].clone(), link["id"].clone());
+            if filter.starts_with("search=ref-") {
+                check_eq!(
+                    test_support::text(&row["matchedAttempt"], "id"),
+                    fixture.attempt.to_string()
+                );
+            } else {
+                check_eq!(row.get("matchedAttempt").is_none(), true);
+            }
+        }
         let empty = ok(
             "payment link state filter",
             catalog::payment_links(

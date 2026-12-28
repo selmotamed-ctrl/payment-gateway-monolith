@@ -16,14 +16,12 @@ import { tableRegistry } from "@/tables/tableRegistry";
 import type { TableHeader } from "@pg/ui";
 import { api } from "@/state/api";
 import { hasOneOfAuthorities } from "@/state/user";
-import { useOpenQuery } from "@/composables/useOpenQuery";
 import { urlsMap } from "@/constants/urlsMap";
 import {MetricStrip, type MetricItem} from "@pg/ui";
 import {MonoRef} from "@pg/ui";
 import {MoneyDisplay} from "@pg/ui";
 import {SegmentedTabs} from "@pg/ui";
 import {StatusBadge} from "@pg/ui";
-import { ApplicationDetailDrawer, type ApplicationTab } from "@/pages/merchants/components/ApplicationDetailDrawer";
 import ApplicationPolicyModal, { type PolicyApplication } from "@/pages/merchants/components/ApplicationPolicyModal";
 import ReasonModal from "@/pages/merchants/components/ReasonModal";
 import {FormChecklist} from "@pg/ui";
@@ -104,7 +102,9 @@ type TokenSummary = {
     ipCidrs: number;
 };
 
-type PaymentLinkRow = {
+export type PaymentLinkRow = {
+    matchedAttempt?: { id: string; reference: string };
+    walletId: string;
     id: string;
     key: string;
     application: { id: string; name: string };
@@ -194,7 +194,8 @@ const ApplicationsPage = dc(() => {
     const route = useRoute();
     const router = useRouter();
     const canWrite = computed(() => hasOneOfAuthorities(["merchant:write"]));
-    const initialTab = String(route.query.tab ?? "");
+    const links = String(route.name).endsWith("PaymentLinks");
+    const initialTab = links ? "links" : String(route.query.tab ?? "");
     const activeTab = ref<PageTab>(
         initialTab === "tokens" ? "tokens" : initialTab === "links" ? "links" : initialTab === "pos" ? "pos" : "applications",
     );
@@ -204,6 +205,8 @@ const ApplicationsPage = dc(() => {
     const appTable = createTableState();
     const tokenTable = createTableState();
     const linkTable = createTableState();
+    if (links && typeof route.query.search === "string") linkTable.search.value = route.query.search;
+    watch(() => route.query.walletId, () => linkTable.hook.value?.reset());
     const posTable = createTableState();
     if (typeof route.query.search === "string" && route.query.search) {
         posTable.search.value = route.query.search;
@@ -211,7 +214,7 @@ const ApplicationsPage = dc(() => {
     watch(
         () => route.query.tab,
         (tab) => {
-            const next = tab === "tokens" ? "tokens" : tab === "links" ? "links" : tab === "pos" ? "pos" : "applications";
+            const next = links ? "links" : tab === "tokens" ? "tokens" : tab === "links" ? "links" : tab === "pos" ? "pos" : "applications";
             if (next !== activeTab.value) activeTab.value = next;
         },
     );
@@ -225,8 +228,6 @@ const ApplicationsPage = dc(() => {
         },
     );
 
-    const openApplicationId = ref<string | null>(null);
-    const openApplicationTab = ref<ApplicationTab>("config");
     const policyApplication = ref<PolicyApplication | null>(null);
     const notice = ref<{ approvalRequestId: string | null } | null>(null);
     const target = ref<MutationTarget | null>(null);
@@ -252,22 +253,16 @@ const ApplicationsPage = dc(() => {
             tokenSummary.value = null;
         }
     };
-    void loadSummary();
-    void loadTokenSummary();
-
-    const { clearOpenQueryParam } = useOpenQuery<{ id: string }>({
-        alwaysFetchDetail: true,
-        fetchById: async (id) => ({ id }),
-        onOpenRecord: (record) => (openApplicationId.value = record.id),
-    });
+    if (!links) void loadSummary();
+    if (!links) void loadTokenSummary();
 
     const refreshAll = () => {
         appTable.hook.value?.refreshAsIs();
         tokenTable.hook.value?.refreshAsIs();
         linkTable.hook.value?.refreshAsIs();
         posTable.hook.value?.refreshAsIs();
-        void loadSummary();
-        void loadTokenSummary();
+        if (!links) void loadSummary();
+        if (!links) void loadTokenSummary();
     };
 
     const submit = async (reason: string) => {
@@ -443,8 +438,7 @@ const ApplicationsPage = dc(() => {
                         label: t("Inspect"),
                         icon: "mdi-application-outline",
                         onClick: () => {
-                            openApplicationTab.value = "config";
-                            openApplicationId.value = row.id;
+                            void router.push({ name: "ApplicationDetail", params: { id: row.id } });
                         },
                     }}
                     items={[
@@ -454,8 +448,7 @@ const ApplicationsPage = dc(() => {
                             label: t("View API tokens"),
                             icon: "mdi-key-outline",
                             onClick: () => {
-                                openApplicationTab.value = "tokens";
-                                openApplicationId.value = row.id;
+                                void router.push({ name: "ApplicationDetail", params: { id: row.id }, query: { tab: "tokens" } });
                             },
                         },
                         { key: "copy", label: t("Copy summary"), icon: "mdi-content-copy", onClick: () => void copyApplicationSummary(row) },
@@ -511,8 +504,7 @@ const ApplicationsPage = dc(() => {
                     variant="text"
                     style={{ paddingInline: "2px", textTransform: "none", justifyContent: "flex-start" }}
                     onClick={() => {
-                        openApplicationTab.value = "config";
-                        openApplicationId.value = row.applicationId;
+                        void router.push({ name: "ApplicationDetail", params: { id: row.applicationId } });
                     }}
                 >
                     {row.application?.name ?? row.applicationId}
@@ -572,8 +564,7 @@ const ApplicationsPage = dc(() => {
                         label: t("Open application"),
                         icon: "mdi-application-outline",
                         onClick: () => {
-                            openApplicationTab.value = "config";
-                            openApplicationId.value = row.applicationId;
+                            void router.push({ name: "ApplicationDetail", params: { id: row.applicationId } });
                         },
                     }}
                     items={actionItems(tokenActionsFor(row.status, canWrite.value), (action) => ({
@@ -590,7 +581,19 @@ const ApplicationsPage = dc(() => {
     ]);
 
     const linkHeaders = computed<TableHeader<PaymentLinkRow>[]>(() => [
-        { key: "key", label: "Link", value: (row) => row.key, Value: ({ row }: { row: PaymentLinkRow }) => <MonoRef value={row.key} truncate={16} /> },
+        {
+            key: "key", label: "Link", value: (row) => row.key,
+            Value: ({ row }: { row: PaymentLinkRow }) => (
+                <PgStack gap="xs">
+                    <PgButton variant="text" size="small" onClick={() => void router.push({ name: "PaymentLinkDetail", params: { id: row.id } })}>{row.key}</PgButton>
+                    {row.matchedAttempt && (
+                        <PgButton variant="tonal" size="small" onClick={() => void router.push({ name: "PaymentAttemptDetail", params: { id: row.matchedAttempt!.id } })}>
+                            {t("Payment attempt")} · {row.matchedAttempt.reference}
+                        </PgButton>
+                    )}
+                </PgStack>
+            ),
+        },
         { key: "application", label: "Application", value: (row) => row.application.name },
         { key: "merchant", label: "Merchant", value: (row) => row.merchant.tradeName, Value: ({ row }: { row: PaymentLinkRow }) => merchantCell(row.merchant) },
         {
@@ -604,9 +607,9 @@ const ApplicationsPage = dc(() => {
         {
             key: "uses",
             label: "Uses",
-            value: (row) => String(row.useCount),
+            value: (row) => String(row.confirmedCount),
             Value: ({ row }: { row: PaymentLinkRow }) => (
-                <ThemedText style={{ fontSize: "12px" }}>{row.infiniteUse ? `${row.useCount} / ∞` : String(row.useCount)}</ThemedText>
+                <ThemedText style={{ fontSize: "12px" }}>{`${row.confirmedCount} / ${row.infiniteUse ? "∞" : row.useCount}`}</ThemedText>
             ),
         },
         {
@@ -625,7 +628,7 @@ const ApplicationsPage = dc(() => {
             Value: ({ row }: { row: PaymentLinkRow }) => (
                 <TableRowActions
                     items={[
-                        { key: "application", label: t("Inspect application"), icon: "mdi-application-outline", onClick: () => { openApplicationId.value = row.application.id; } },
+                        { key: "application", label: t("Open application"), icon: "mdi-application-outline", onClick: () => { void router.push({ name: "ApplicationDetail", params: { id: row.application.id } }); } },
                         ...actionItems(paymentLinkActionsFor(row.state, canWrite.value), (action) => ({ kind: "link", id: row.id, name: row.key, action })),
                     ]}
                 />
@@ -665,7 +668,7 @@ const ApplicationsPage = dc(() => {
             Value: ({ row }: { row: PosRow }) => (
                 <TableRowActions
                     items={[
-                        { key: "application", label: t("Inspect application"), icon: "mdi-application-outline", onClick: () => { openApplicationId.value = row.application.id; } },
+                        { key: "application", label: t("Open application"), icon: "mdi-application-outline", onClick: () => { void router.push({ name: "ApplicationDetail", params: { id: row.application.id } }); } },
                         ...actionItems(posActionsFor(row.status, canWrite.value), (action) => ({ kind: "pos", id: row.id, name: row.name, action })),
                     ]}
                 />
@@ -763,6 +766,7 @@ const ApplicationsPage = dc(() => {
                         queryParams: {
                             page: table.page,
                             pageSize: state.pageSize.value,
+                            ...(links && route.query.walletId ? { walletId: route.query.walletId } : {}),
                             ...(state.search.value ? { search: state.search.value } : {}),
                             ...buildFilterQuery(definitions, state.filters.value),
                             ...(table.sortKey ? { sortKey: table.sortKey, sortDirection: table.sortDirection } : {}),
@@ -792,23 +796,22 @@ const ApplicationsPage = dc(() => {
     return () => (
         <ScreenContainer>
             <PgStack gap="lg">
-                <PageHeader title={t("Applications")} subtitle={t("Merchant applications, their payment links and POS terminals: allowlists, tokens and containment.")} badge={t("Commerce")} badgeTone="info"><PgButton variant="tonal" prependIcon="mdi-refresh" onClick={refreshAll}>{t("Refresh")}</PgButton></PageHeader>
+                <PageHeader title={t(links ? "Payment links" : "Applications")} subtitle={t(links ? "Search by link key or full payment reference." : "Manage merchant applications, API tokens and POS terminals.")} badge={t("Commerce")} badgeTone="info"><PgButton variant="tonal" prependIcon="mdi-refresh" onClick={refreshAll}>{t("Refresh")}</PgButton></PageHeader>
 
                 {notice.value && <ApprovalSubmittedNotice approvalRequestId={notice.value.approvalRequestId} onDismiss={() => (notice.value = null)} />}
 
-                {metrics.value.length > 0 && <MetricStrip items={metrics.value} />}
+                {!links && metrics.value.length > 0 && <MetricStrip items={metrics.value} />}
 
-                <SegmentedTabs
+                {!links && <SegmentedTabs
                     modelValue={activeTab.value}
                     ariaLabel={t("Application views")}
                     tabs={[
                         { value: "applications", label: t("Applications") },
                         { value: "tokens", label: t("API tokens"), count: tokenSummary.value?.total },
-                        { value: "links", label: t("Payment links") },
                         { value: "pos", label: t("POS terminals") },
                     ]}
                     onUpdate:modelValue={(value: string) => (activeTab.value = value as PageTab)}
-                />
+                />}
 
                 {activeTab.value === "applications" &&
                     renderTable<ApplicationRow>(appTable, {
@@ -826,6 +829,7 @@ const ApplicationsPage = dc(() => {
                         listKey: "accessTokens",
                         headers: tokenHeaders.value,
                     })}
+                {links && route.query.walletId && <PgButton variant="text" onClick={() => void router.push({ name: "PaymentLinks" })}>{t("Show all wallets")} · {String(route.query.walletId)}</PgButton>}
                 {activeTab.value === "links" &&
                     renderTable<PaymentLinkRow>(linkTable, {
                         registryKey: "ApplicationPaymentLinks",
@@ -843,17 +847,6 @@ const ApplicationsPage = dc(() => {
                         headers: posHeaders.value,
                     })}
             </PgStack>
-
-            <ApplicationDetailDrawer
-                applicationId={openApplicationId.value}
-                initialTab={openApplicationTab.value}
-                onClose={() => {
-                    openApplicationId.value = null;
-                    openApplicationTab.value = "config";
-                    void clearOpenQueryParam();
-                }}
-                onChanged={refreshAll}
-            />
 
             <ApplicationPolicyModal
                 modelValue={policyApplication.value !== null}

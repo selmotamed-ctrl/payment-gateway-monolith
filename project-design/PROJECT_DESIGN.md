@@ -2690,7 +2690,7 @@ The design expects a stable error envelope, validation at the edge and in core, 
 | Channel | Prefix | Edge identity | Route count | Bearer behaviour |
 | :--- | :--- | :--- | ---: | :--- |
 | Admin | `/internal/admin` | `admin-back` | 456 | session after the auth routes; 434 routes declare explicit authorities |
-| Merchant | `/internal/merchant` | `merchant-back` | 126 | session, except the public auth routes and the 14 `session_or_api_token` external routes |
+| Merchant | `/internal/merchant` | `merchant-back` | 127 | session, except the public auth routes and the 14 `session_or_api_token` external routes |
 | Sandbox | `/internal/sandbox` | `merchant-back` or `admin-back` | 67 | session; the handler scopes the merchant from the principal |
 | Checkout | `/internal/checkout` | `checkout-back` | 20 | no bearer; link key/attempt token capability |
 | Internal | `/health`, `/internal/auth/jwks.json`, `/internal/auth/introspect` | any valid certificate / none | 3 | `/health` none; introspect/JWKS mTLS CN allow-list |
@@ -2842,6 +2842,7 @@ The Evolution Phase adds route families that are part of the surface, not side t
 - `GET/PUT /internal/admin/feature-flags[/:key]` — plane-aware flags with `rules_json`.
 - `GET /internal/admin/policies/v1`, `POST /calendar`, `PUT /retry/:name` — retry/SLA/business-calendar policy.
 - `GET/POST /internal/admin/sandbox/sync` — controlled Live→Sandbox reference-data sync (`pgctl sandbox sync`).
+- `GET /internal/merchant/payments/:id` — merchant-safe single-payment inspection (attempt scalars, rail, gateway, link, application, wallet, safe adjustments/`refundableAmount`, disputes, and phase-level timeline without raw payloads, headers, GL internals, or Sandbox inspector); enforces `payment:read`, `merchant_id`, and `app_scope_ids`.
 - `GET /internal/merchant/events`, `/external/events`, `/external/events/schema`, `/external/openapi.json` — merchant event catalogue and OpenAPI 3.1.
 - `GET /internal/auth/jwks.json`, `POST /internal/{admin,merchant}/auth/refresh` — Ed25519 JWKS and refresh rotation.
 - `GET /internal/merchant/reports/bundles/:bundleId/assets/:assetKey/signed-url` — HMAC-signed, expiring report asset URLs.
@@ -3011,6 +3012,10 @@ Verified 2026-12-02: schema 48; 5,301 tests passed / 3 skipped / 0 failed. 2026-
 ## 2026-12-27 Payment link options
 
 GET `/internal/merchant/options/link-rails` requires an in-scope applicationId and returns unblocked rail codes and bilingual names filtered by merchant, wallet currency and application whitelist. Link creation rejects codes outside an explicit application list. Omitting expiresAt leaves expiry null.
+
+### Admin link lookup · 2026-12-28
+
+The merchant-read payment link list accepts an exact UUID `linkId`. Without that filter, a complete payment reference in `search` selects its link and adds `matchedAttempt` with the ID and reference of that exact payment on the matching row. Otherwise key substring search applies. Merchant, application, wallet, date and state constraints still scope the result and count. Attempt history uses the existing transactions list with `linkId`.
 
 ---
 
@@ -5079,7 +5084,7 @@ Fresh install: `migrate deploy` runs the 83 migrations in order, then `seed base
 
 <a id="coresearch"></a>
 
-> **Part ID:** `core.search` · **Status:** `partial` · **Last verified:** 2026-12-18 · **Verified against:** `fake-rails-sandbox-audit-closure-2026-12-17`
+> **Part ID:** `core.search` · **Status:** `partial` · **Last verified:** 2026-12-28 · **Verified against:** `admin-payment-investigations-2026-12-28`
 
 # Global Search
 
@@ -5253,7 +5258,7 @@ Admin BFF (`admin-edge`):
 
 ### 3.9 Client target registry and access checks
 
-`admin-front/src/components/search/targets.ts` registers one target plugin per server type with icon, bilingual group/kind labels, a primary route name, optional additional route names and a `resolveTarget` function. Target shapes include:
+`admin-front/src/components/search/targets.ts` registers one target plugin per server type with icon, bilingual group/kind labels, a primary route name, optional additional route names and a `resolveTarget` function. A payment hit opens `PaymentAttemptDetail` by ID. Its navigation parent is `Transactions`. A merchant ID is no longer required for navigation. Target shapes include:
 
 - route-param targets such as `MerchantDetail`, `OperatorCaseDetail`, `JoinRequestDetail`, `KybReviewDetail`, `GatewayWizard` and `AdminUserDetail`;
 - drawer targets with `?open=<id>` for approvals, disputes, adjustments, cashouts, reconciliations, AML cases/screenings/rules/reports, rails, routes and audit logs;
@@ -7870,14 +7875,14 @@ There is no live PostgreSQL/Redis requirement; a live mTLS check is part of the 
 
 It owns request validation, edge translation to the canonical core contract, upload verification, rate limiting, the public merchant API shape and mTLS forwarding to `/internal/merchant/*`. It owns no database connection, no `DATABASE_URL`, no `KMS_MASTER_KEY` and no authority decisions.
 
-The route table has **126 routes**: the 106 rows of the generated inventory (105 API + `GET /health`) plus 20 post-retirement additions (Evolution, refunds, webhooks, reports, refresh, POS cancel, and `GET /api/v1/merchant/options/:kind` → core `/internal/merchant/options/:kind`, restored 2026-12-03 — without it the wallet-create application picker, the cash-out wallet picker and the table filters were empty). Group counts are asserted by `routes.rs`:
+The route table has **127 routes**: the 106 rows of the generated inventory (105 API + `GET /health`) plus 21 post-retirement additions (Evolution, refunds, webhooks, reports, refresh, POS cancel, `GET /api/v1/merchant/options/:kind`, and `GET /api/v1/merchant/payments/:id` → core `/internal/merchant/payments/:id`, added 2026-12-28 for merchant-safe Live payment detail inspection). Group counts are asserted by `routes.rs`:
 
 | Group | Count |
 | :--- | ---: |
 | Public (`/health`, external event schema/OpenAPI, report asset download) | 4 |
 | Auth | 17 |
 | Onboarding | 9 |
-| Protected portal | 82 (81 forwards/raw + the sandbox wildcard) |
+| Protected portal | 83 (82 forwards/raw + the sandbox wildcard) |
 | External API | 14 |
 
 ## 2. Design intent (extracted and synthesized from ./design)
@@ -8644,7 +8649,7 @@ Checkout-only tokens include the branded summary gradient, text colors, soft can
 
 <a id="admin-uiroutes"></a>
 
-> **Part ID:** `admin-ui.routes` · **Status:** `implemented` · **Last verified:** 2026-12-27 · **Verified against:** `sandbox-merchant-search-and-name-2026-12-27`
+> **Part ID:** `admin-ui.routes` · **Status:** `implemented` · **Last verified:** 2026-12-28 · **Verified against:** `admin-payment-investigations-2026-12-28`
 
 # Admin Route and Page Catalog
 
@@ -8689,10 +8694,16 @@ Authority strings use OR semantics. "none" means the router guard treats the rou
 | `/kyb/:id` | `KybReviewDetail` | `kyb.review` | Document inspection and per-document disposition. |
 | `/merchants` | `Merchants` | `merchants.read` or `support.read_merchant` | Merchant portfolio and governed changes. |
 | `/merchants/:id` | `MerchantDetail` | same | Merchant 360: transactions, wallets, applications, finance, access, compliance, audit and field history. |
-| `/wallets` | `Wallets` | `merchants.read` or `support.read_merchant` | Cross-merchant balances, freeze and unfreeze requests, GL inspection. |
-| `/wallets/:id` | `WalletDetail` | same | Wallet header, metric strip, Overview (shards, integrity), Statement, Links and cash-outs, Status history. |
-| `/applications` | `Applications` | `merchants.read` or `support.read_merchant` | Tabs Applications, API Tokens, Payment Links, POS Terminals; rail allowlists, token/IP posture, suspend/reactivate. |
-| `/transactions` | `Transactions` | `merchants.read`, `support.read_merchant` or `attempt:read` | Payment attempts, inbound webhooks, step logs and retry group. The provider badge derives its execution plane from the route meta (`SANDBOX` on Sandbox Live Mirror routes, `LIVE` elsewhere). |
+| `/wallets` | `Wallets` | `merchants.read` or `support.read_merchant` | Cross-merchant balances, freeze and unfreeze requests, one wallet detail action. |
+| `/wallets/:id` | `WalletDetail` | same | Wallet header, metric strip, Overview, Statement, GL account (10 shards per page with account totals), Applications, Cash-Outs and Status history. |
+| `/applications` | `Applications` | `merchants.read` or `support.read_merchant` | Tabs Applications, API Tokens, POS Terminals; rail allowlists, token/IP posture, suspend/reactivate. |
+| `/applications/:id` | `ApplicationDetail` | same as Applications | Configuration, API tokens, payment links and POS terminals. Tabs persist in the URL. |
+| `/payment-links` | `PaymentLinks` | same as Applications | Search by key or exact payment reference. Wallet scope comes from the overview count. |
+| `/payment-links/:id` | `PaymentLinkDetail` | same | Usage, ownership, amount, expiry and paginated attempts. |
+| `/transactions` | `Transactions` | `merchants.read`, `support.read_merchant` or `attempt:read` | Payment attempts and summary. The provider badge derives its execution plane from the route meta (`SANDBOX` on Sandbox Live Mirror routes, `LIVE` elsewhere). |
+| `/transactions/:id` | `PaymentAttemptDetail` | same as Transactions | Breakdown, masked fields, related cases, journal, retries, callbacks and gateway steps. |
+| `/inbound-webhooks` | `InboundWebhooks` | same as Transactions | Provider diagnostics and matched attempts. |
+| `/inbound-webhooks/:id` | `InboundWebhookDetail` | same as Transactions | Verification, redacted diagnostics and direct navigation to the matched attempt. |
 | `/approvals` | `Approvals` | `approvals.approve` or `approvals.reject` | Maker-checker queue. The table shows a human **Request** (action + subject + maker reason), the top three **What changes** rows, **Requested by** and **State & expiry**; a 1000 px single-column drawer shows the decision brief, the full current-to-proposed table, subject details, approval references, the checker decision and a collapsed technical payload (raw JSON and exact ids). Subject links, approve/reject, **withdraw by the maker**, bulk reject and export remain. The Users console shows **Activation already requested** with an **Open approval** link when a request is pending. Side inspectors use the shared 20 px body padding, one content card per row. |
 | `/users` | `AdminUsers` | `security:read`, `user:read`, `user:write`, `security:write`, `users_admin.propose` | Operator list with filter-matching status cards, invitation sent/accepted/password-set state, per-user/bulk status, and an inspect drawer whose access/security controls follow the viewer's authorities. |
 | `/users/:id` | `AdminUserDetail` | same | Operator identity and lifecycle, invitation acceptance/password state with activation action, authority/security management, approvals, audit events by and about the user, and recent MFA challenges (security history only with `security:read`). |
@@ -8714,7 +8725,8 @@ Authority strings use OR semantics. "none" means the router guard treats the rou
 | `/finance/pricing` | `PricingControls` | `commission.propose`, `velocity.propose`, `profit.read` or `liquidity.read` | Commission and velocity controls under governance. |
 | `/finance/profitability` | `Profitability` | `profit.read` | Gross commission, gateway cost and net contribution. |
 | `/finance/liquidity` | `Liquidity` | `liquidity.read` | Treasury cover, clearing ageing, cash-out demand and holds. |
-| `/finance/journal-entries` | `JournalEntries` | `profit.read` or `liquidity.read` | Double-entry explorer with T-account and GL drawers. |
+| `/finance/journal-entries` | `JournalEntries` | `profit.read` or `liquidity.read` | Double-entry explorer. |
+| `/finance/journal-entries/:id` | `JournalEntryDetail` | same | Balanced postings and links to source records and GL accounts. |
 | `/finance/invariant` | `Invariant` | `profit.read` or `liquidity.read` | Double-entry invariant, per-shard checkpoints and account actions. |
 | `/credential-sets` | `CredentialSets` | `credentials.manage` or `gateways.edit` | Vault entries: create, rotate, verify, revoke; write-only secrets. |
 | `/gateways` | `Gateways` | `gateways.edit` | Gateway portfolio, version state, rollback and route health. |
@@ -8860,7 +8872,7 @@ Playwright needs a running preview stack with mocked APIs; the unit checks are p
 
 <a id="admin-uitables"></a>
 
-> **Part ID:** `admin-ui.tables` · **Status:** `partial` · **Last verified:** 2026-12-27 · **Verified against:** `shared-table-refresh-2026-12-27`
+> **Part ID:** `admin-ui.tables` · **Status:** `partial` · **Last verified:** 2026-12-28 · **Verified against:** `admin-payment-investigations-2026-12-28`
 
 # Tables Filters and Exports
 
@@ -8943,10 +8955,12 @@ It does not own column business meaning or the backend list endpoints. Merchant 
 | `OperatorCases` | `cases` | Status, priority, type, assignee, SLA, dates. |
 | `GatewayInquiries` | `schedules` | Gateway, route, state, next run. |
 | `Reconciliation` | `sources` | Storage key `pg.admin.reconciliation.sources`. |
+| `ApplicationPaymentLinks` | `paymentLinks` | Dedicated list with exact payment reference or partial key lookup, wallet scope, state, merchant, application, amount, currency and date. |
+| `InboundWebhooks` | `inboundEvents` | Independent event list with the existing provider diagnostic filters. |
 | `Transactions` | `transactions` | Status, rail, gateway, merchant, application, provider source/environment, currency, amount, date (shared `ledgerOps` filter list). |
 | `CredentialSets` | `credentialSets` | Gateway code, environment, owner, provider source/environment, status, created date (registry and `ledgerOps.credentialSetFilters` share the extended list). |
 
-Attempts, transactions, route-health, credential-set and token tables also expose provider source/environment fields and filters; the global transaction search can deep-link into the provider-aware Transactions and Disputes filters. The attempt drawer deep-links `/disputes?attemptId=…&merchantId=…`; the page starts on All, keeps that scope across Open/Resolved/All, and clears the route scope when filters are cleared.
+Attempts, transactions, route-health, credential-set and token tables also expose provider source/environment fields and filters; the global transaction search can deep-link into the provider-aware Transactions and Disputes filters. The attempt page deep-links `/disputes?attemptId=…&merchantId=…`; the page starts on All, keeps that scope across Open/Resolved/All, and clears the route scope when filters are cleared.
 
 ### 3.5 Session persistence and server mode
 
@@ -9073,7 +9087,7 @@ The geometry Playwright suites require the preview stack; the package/unit check
 
 <a id="admin-uiguide"></a>
 
-> **Part ID:** `admin-ui.guide` · **Status:** `implemented` · **Last verified:** 2026-12-17 · **Verified against:** `fake-rails-sandbox-audit-closure-2026-12-17`
+> **Part ID:** `admin-ui.guide` · **Status:** `implemented` · **Last verified:** 2026-12-28 · **Verified against:** `admin-payment-investigations-2026-12-28`
 
 # Admin Guide and Academy
 
@@ -9287,6 +9301,9 @@ Every new or edited Guide article and Academy lesson follows this standard: read
 
 - 2026-12-17: Provider redesign content update — Guide 15 books / 148 articles (148 Arabic overlays), 173 terms, 27 cards (123 checks), 36 situations, 75 quick answers, 33 context screens; new provider-identity article `b06-18` and updated `b01-08`/`b03-03`/`b03-10`/`b03-11`/`b05-01`/`b05-07`/`b06-01`/`b06-10`/`b06-13`/`b07-05`/`b12-01`/`b12-03`/`b12-06`/`b13-05`/`b14-05`/`b14-06` + Arabic overlays; Academy 12 modules / 58 lessons / 116 checks / 242 exam-pool questions / 18 labs / 104 tasks / 8 exams / 13 drills / 7 pages with updated exam bank/lessons; Companion bundle regenerated; extractor/content tests updated.
 - 2026-12-17 (audit closure): Guide/Academy/Companion content re-aligned with the final implementation (20-family Sandbox provider seed with Vault-sealed credentials, dedicated Fake Rails PostgreSQL store, manifest runtime contracts, semantic sandbox sync excluding immutable gateways, per-plane object-vault/backup isolation schema 52, strict verification, `BLOCKED_EXTERNAL` external certification and remaining residuals); `content:guide`, `content:academy`, clarity check and Companion content tests pass; provider docs remain English (OD-11) with Arabic portal chrome/learning overlays.
+
+
+The 2026-12-28 guide revision covers payment reference and key lookup, independent provider diagnostics, application profiles, wallet tabs and routed journal entries. English and Arabic instructions are bundled into the offline companion. Payment link, attempt and webhook routes share the Transactions help screen.
 
 ---
 
@@ -9861,7 +9878,7 @@ It does not own `merchant-edge`, the external API or the guide content in detail
 `merchant-front/src/router/index.ts` defines:
 
 - Public `/` (`Landing`), `/login`, `/register`, `/verify-email`, `/forgot-password`, `/reset-password`, `/auth/google/finish` and a catch-all `NotFound`.
-- A protected `/portal` parent using `layouts/default` with **49 children**.
+- A protected `/portal` parent using `layouts/default` with **54 children**.
 - A visitor guard for auth pages and a landing-to-dashboard redirect for authenticated users. Scoped merchant users whose `GET /api/v1/merchant/stats/overview` answers `403 APP_SCOPE_RESTRICTED` see a clear scoped-account card with `Open Payments` and `Open Sandbox Studio` actions instead of the generic error state.
 - A `routesAuthorities` check after authentication (OR semantics; empty/missing means no UI gate) and a dynamic-import retry path.
 
@@ -9906,13 +9923,13 @@ On reload the page maps the server `merchantProfile` (masked payout identifiers)
 
 ### 3.5 Wallets and statements
 
-`Wallets` (`/portal/wallets`) lists name, currency, balance, pending, amount due/negative, status and last use; creates a wallet with application, label and currency; links to statements; renders values through `PgMoneyText` with decimal math.
+`Wallets` (`/portal/wallets`) lists name, currency, balance, pending, amount due/negative, status and last use; creates a wallet with application, label and currency; exposes server-side sorting (`currency`, `status`), XLSX export, `Open` / `Statements` / `Refresh balance` / `Copy wallet ID` row actions, and links to the read-only Live wallet detail page `/portal/wallets/:id` (`WalletDetail`, authority `wallets.read`, backed by existing `GET /wallets/:id` plus permission-safe `applications`/`links`/`cashouts` tabs — no Sandbox mutation controls); renders values through `PgMoneyText` with decimal math.
 
 `Statements` (`/portal/statements`) selects a wallet and one of the last 12 months, shows opening/closing balance, gross credits, commission, net credits, adjustments, cash-outs, snapshot hash and line items, and exports through the shared XLSX pipeline. The route is gated by `statements.read`/`statements.export`.
 
 ### 3.6 Applications
 
-`Applications` (`/portal/applications`) lists applications with status; edits descriptive fields (display/name, sales-channel description, expected volume); proposes sensitive changes (assigned wallet, rail whitelist, redirect-domain allowlist); and shows pending/approved status for proposals. The UI reflects maker-checker but does not approve changes. `POST /links` rejects `409 LINK_WALLET_MUST_MATCH_APPLICATION` when the requested wallet differs from the application wallet; links always settle to the application wallet.
+`Applications` (`/portal/applications`) lists applications with status; supports creating a Live application (`POST /applications`, gated by `application:manage`); edits descriptive fields (display/name, sales-channel description, expected volume); proposes sensitive changes (assigned wallet, rail whitelist, redirect-domain allowlist); shows pending/approved status for proposals; exposes `Open` / `Create payment link` / `Edit` / `Propose` / `Copy application ID` actions, clickable wallet links, server-side sorting (`name`, `status`), XLSX export, and the Live detail page `/portal/applications/:id` (`ApplicationDetail`, authority `applications.read`) surfacing `redirectDomainAllowlist`, pending approval alerts, wallet status, linked payment links, and recent payments. The UI reflects maker-checker but does not approve changes. `POST /links` rejects `409 LINK_WALLET_MUST_MATCH_APPLICATION` when the requested wallet differs from the application wallet; links always settle to the application wallet.
 
 ### 3.7 Payment links
 
@@ -9922,19 +9939,21 @@ Live and sandbox create dialogs show the assigned wallet currency beside Amount 
 
 ### 3.8 POS terminals and screens
 
-`PosTerminals` (`/portal/pos`) lists terminals and paired screens, creates a terminal with name and location, creates/pairs a screen with a name and type, and shows screen role/status/actions. The table uses the shared sticky action column and row context menu.
+`PosTerminals` (`/portal/pos`) lists terminals and paired screens, creates/edits a terminal (`POST`/`PATCH /pos/terminals` with name, location and `ACTIVE`/`INACTIVE` status), opens a `Terminal Details` modal backed by `GET /pos/terminals/:id`, creates/pairs a screen with a name and type, links to the application detail page, exposes `Copy terminal ID`, verified server sorting (`name`, `location`, `status`), XLSX export, and shows screen role/status/actions. The table uses the shared sticky action column and row context menu.
 
 `PosScreen` (`/portal/pos/screen/:code`) loads the screen state, then consumes the SSE stream (fetch streaming with `Authorization` and reconnect backoff). It shows amount, status, rail, screen code, reference, last update and a live/pending badge, a **QR code and pay link** when a payment link is present, a one-second countdown that updates a single text node (so the QR is not rebuilt), and a **cashier cancel** action that cancels the customer's payment link after confirmation. It reflects attempts; it does not initiate or confirm a payment.
 
 ### 3.9 Payments and disputes
 
-`Payments` (`/portal/payments`) is a searchable attempt list with reference, rail, status, amount, commission, net, application, creation and confirmation times, using `PgStatusBadge`.
+`Payments` (`/portal/payments`) is a server-driven attempt list with reference, rail, provider badge, status, amount, commission, net, customer, clickable application link, creation and confirmation times, verified server sorting (`reference`, `status`, `amount`, `createdAt`, `confirmedAt`), XLSX export, and `TableRowActions` (`Open`, `Open payment link`, `Open application`, `Copy reference`). `PaymentDetail` (`/portal/payments/:id`, authority `payments.read`) renders the merchant-safe read-only payment view backed by `GET /api/v1/merchant/payments/:id` (overview, provider identity, safe step-milestone timeline without raw payloads/headers, adjustments/refunds + `refundableAmount`, and linked disputes; no Sandbox mutation controls or Fake Rails inspector). `PaymentLinkDetailView` and `Dashboard` recent payments link directly to `/portal/payments/:id`.
 
-`Disputes` (`/portal/disputes`) lists reference, source, state, amount, reason, evidence deadline and whether evidence was submitted; opens an evidence dialog (note + optional file); uploads raw bytes to `POST v1/merchant/disputes/:id/attachments` (list/read/delete through the attachment routes; the legacy base64 `POST /disputes/:id/evidence` remains JSON-only). Downloads are available only once the vault object is `ACTIVE`. It does not move money.
+`Disputes` (`/portal/disputes`, and mirror `/portal/sandbox/mirror/disputes`) lists reference, clickable payment link (`portalRouteName("PaymentDetail")`), source, state, amount, reason, evidence deadline and whether evidence was submitted, with server sorting (`disputeRef`, `status`, `amount`, `evidenceDueAt`), XLSX export, and `Open` / `Respond` / `Open payment` / `Copy reference` row actions. `DisputeDetail` (`/portal/disputes/:id` and `/portal/sandbox/mirror/disputes/:id`, authority `payments.read`) consumes existing `GET /disputes/:id` so read-only viewers can inspect dispute details and attachments while evidence upload/delete remain gated by `dispute:respond`. It does not move money.
 
 ### 3.10 Cash-outs
 
-`Cashouts` (`/portal/cashouts`) lists state, wallet, amount, currency and request time; requests a cash-out with wallet, amount, currency and bank details; validates the decimal amount (`^\d{1,14}(\.\d{1,4})?$`, greater than zero) and uses one idempotency key per intent plus a confirm dialog; shows processing states.
+`Cashouts` (`/portal/cashouts`) lists state, clickable wallet link, amount, currency and lifecycle timestamps, with server sorting (`state`, `amount`, `requestedAt`), XLSX export, and `TableRowActions` (`Details` modal showing ID/adjustment ID/timestamps, `Open wallet`, `Copy cash-out ID`); requests a cash-out with wallet, amount, currency and bank details; validates the decimal amount (`^\d{1,14}(\.\d{1,4})?$`, greater than zero) and uses one idempotency key per intent plus a confirm dialog; shows processing states.
+
+`Credentials` (`/portal/credentials`) also exposes a read-only `Details` modal backed by existing `GET /credential-sets/:id` (displaying entry keys/types and `[REDACTED]`/`[WRITE_ONLY]` markers without exposing secrets), `Copy credential ID`, server sorting (`gatewayCode`, `env`, `status`), and XLSX export. `PosTerminals`, `DeveloperTokens`, `Team`, and `Webhooks` add verified server sorting (where listed in `core-rs`), XLSX export, `Copy ID`/`Copy URL`, and plane-safe cross-links via `portalRouteName()`. Server-driven tables share `refreshKey` on `DataTable` so Create/Edit/Cancel actions refresh the active server page without duplicate initial fetches.
 
 ### 3.11 Developer tokens (v1 and v2)
 
@@ -17111,7 +17130,7 @@ Real-PostgreSQL tests with a small archive:
 
 <a id="companionoffline"></a>
 
-> **Part ID:** `companion.offline` · **Status:** `partial` · **Last verified:** 2026-12-17 · **Verified against:** `fake-rails-sandbox-audit-closure-2026-12-17`
+> **Part ID:** `companion.offline` · **Status:** `partial` · **Last verified:** 2026-12-28 · **Verified against:** `admin-payment-investigations-2026-12-28`
 
 # Offline Android Companion
 
@@ -17220,5 +17239,7 @@ The last recorded signed build (2026-11-06) was a 3.8 MiB APK with SHA-256 `7596
 - 2026-12-02: Historical counts (15/147/147 Arabic/166/27/36/73/33; 12 modules/58 lessons/116 checks/242 questions/18 labs/104 tasks/13 drills); six simulators; 72 tests; transform/crypto/Evolution parity suites.
 - 2026-12-17: Content refreshed for the provider redesign (15 books/148 articles with 148 Arabic overlays/173 terms/75 quick answers/33 screens; Academy 12 modules/58 lessons/116 checks/242 questions/18 labs/104 tasks/8 exams/13 drills/7 pages); `content:check` and 72 tests pass.
 - 2026-12-17 (audit closure): Companion bundle synced to the final provider/sandbox implementation and regenerated from canonical snapshots (`content:check`, typecheck, 72 tests pass); no APK rebuild/device install was performed in this closure pass (GAP-050/051 remain open for device/OTA verification).
+
+The December 28 snapshot includes the English and Arabic operator guide updates for payment lookup, wallet sections and inbound webhook diagnostics.
 
 ---

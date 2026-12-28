@@ -1749,6 +1749,63 @@ mod db_tests {
         assert_eq!(wallet.body["wallet"]["id"], wallet_id.to_string());
         assert!(wallet.body["wallet"]["glAccount"]["currency"].is_string());
 
+        let payment_id = payments[0]["id"].as_str().expect("payment id");
+        let payment_detail = call(
+            &state,
+            "GET",
+            &format!("/internal/merchant/payments/{payment_id}"),
+            Some(&token),
+        )
+        .await;
+        assert_eq!(payment_detail.status, 200, "{:?}", payment_detail.body);
+        assert_eq!(payment_detail.body["attempt"]["id"], payment_id);
+        assert!(payment_detail.body["refundableAmount"]
+            .as_str()
+            .is_some_and(|value| value.contains('.')));
+        assert!(payment_detail.body.get("inspector").is_none());
+        assert!(payment_detail.body.get("ledgerEntry").is_none());
+        if let Some(events) = payment_detail.body["timeline"].as_array() {
+            for event in events {
+                assert!(event.get("redactedRequestJson").is_none());
+                assert!(event.get("redactedResponseText").is_none());
+            }
+        }
+        let missing_payment = call(
+            &state,
+            "GET",
+            &format!("/internal/merchant/payments/{}", Uuid::new_v4()),
+            Some(&token),
+        )
+        .await;
+        assert_eq!(missing_payment.status, 404);
+
+        // App-scoped users cannot read payments outside their assigned applications.
+        let out_of_scope_app = Uuid::new_v4();
+        let out_of_scope_user = insert_user(
+            &state,
+            Some(merchant_id),
+            "MERCHANT_STAFF",
+            serde_json::json!(["payment:read"]),
+            serde_json::json!([out_of_scope_app.to_string()]),
+        )
+        .await;
+        let out_of_scope_token = mint_session(
+            out_of_scope_user,
+            "MERCHANT_STAFF",
+            Some(merchant_id),
+            &["payment:read"],
+            &[out_of_scope_app],
+        );
+        let denied = call(
+            &state,
+            "GET",
+            &format!("/internal/merchant/payments/{payment_id}"),
+            Some(&out_of_scope_token),
+        )
+        .await;
+        assert_eq!(denied.status, 403, "{:?}", denied.body);
+        assert_eq!(denied.body["code"], "APP_SCOPE_VIOLATION");
+
         let balance = call(
             &state,
             "GET",

@@ -91,6 +91,15 @@ test.beforeEach(async ({ page }) => {
     await seedSession(page, ADMIN_KEY, adminSession);
     await page.route("**/api/v1/admin/**", async (route) => {
         const path = new URL(route.request().url()).pathname;
+        if (path.endsWith("/inbound-events/event-1")) {
+            return route.fulfill(json(200, { id: "event-1", gateway: GATEWAY, channelId: "channel-1", env: "LIVE", verified: true, attemptId: ATTEMPT_ID, receivedAt: row.createdAt }));
+        }
+        if (path.endsWith("/payment-links")) {
+            const search = new URL(route.request().url()).searchParams.get("search");
+            const matchedAttempt = search === row.reference ? { id: row.id, reference: row.reference } : undefined;
+            const link = { ...detail.attempt.link, matchedAttempt, application: APPLICATION, merchant: MERCHANT, walletId: "wallet-1", amount: "25.0000", currency: "LYD", feeBearer: "MERCHANT", state: "COMPLETED", useCount: 1, confirmedCount: 1, activeLockedCount: 0, createdAt: row.createdAt };
+            return route.fulfill(json(200, { paymentLinks: [link], total: 1 }));
+        }
         if (path.endsWith("/transactions/summary")) {
             return route.fulfill(json(200, { total24h: 1, settled24h: 1, inFlight24h: 0, failed24h: 0, escalated24h: 0 }));
         }
@@ -104,20 +113,54 @@ test.beforeEach(async ({ page }) => {
     });
 });
 
-test("Inspect on a payment attempt opens the transaction drawer", async ({ page }) => {
+test("a payment attempt opens a reloadable detail with its payment link", async ({ page }) => {
     const errors: string[] = [];
-    page.on("pageerror", (error) => errors.push(error.message));
-
+    page.on("pageerror", error => errors.push(error.message));
     await page.goto("/transactions");
-    await expect(page.getByRole("heading", { name: "Transactions" })).toBeVisible();
-
     await page.getByRole("button", { name: "Inspect" }).first().click();
-
-    // Before the fix the detail request returned 200 but the drawer block was never created.
-    const drawer = page.locator(".pg-slideover");
-    await expect(drawer).toBeVisible();
-    await expect(drawer.getByRole("heading", { name: "Transaction detail" })).toBeVisible();
-    await expect(drawer.getByText("PAY-INSPECT-1").first()).toBeVisible();
-    await expect(drawer.getByText("Acme Store").first()).toBeVisible();
+    await expect(page).toHaveURL(new RegExp("/transactions/" + ATTEMPT_ID));
+    await page.reload();
+    await expect(page.getByText("Acme Store").first()).toBeVisible();
+    await page.getByRole("button", { name: "pl_inspect" }).click();
+    await expect(page).toHaveURL(/payment-links\/link-1/);
+    await page.getByRole("button", { name: "PAY-INSPECT-1" }).click();
+    await expect(page).toHaveURL(new RegExp("/transactions/" + ATTEMPT_ID));
     expect(errors).toEqual([]);
+});
+
+test("reference search and legacy webhook links use separate pages", async ({ page }) => {
+    const lookup = page.waitForRequest(request => request.url().includes("/payment-links?") && request.url().includes("search=PAY-INSPECT-1"));
+    await page.goto("/payment-links");
+    await page.getByPlaceholder("Search", { exact: true }).first().fill(row.reference);
+    await expect(page.getByRole("button", { name: "pl_inspect" })).toBeVisible();
+    await lookup;
+    await page.getByRole("button", { name: /Payment attempt.*PAY-INSPECT-1/ }).click();
+    await expect(page).toHaveURL(new RegExp("/transactions/" + ATTEMPT_ID));
+    await page.goto("/transactions?tab=inbound");
+    await expect(page).toHaveURL(/inbound-webhooks$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Inbound webhooks" })).toBeVisible();
+});
+
+test("a webhook opens its matched attempt and preserves browser history", async ({ page }) => {
+    await page.goto("/inbound-webhooks/event-1");
+    await page.getByRole("button", { name: "Open attempt" }).click();
+    await expect(page).toHaveURL(new RegExp("/transactions/" + ATTEMPT_ID));
+    await page.goBack();
+    await expect(page.getByText("Signature verified")).toBeVisible();
+});
+
+test("restricted attempts keep amounts and provider references hidden", async ({ page }) => {
+    await page.route("**/attempts/" + ATTEMPT_ID, route => route.fulfill(json(200, {
+        ...detail, redactedFields: ["amounts", "providerReference", "gatewayReference", "networkReference", "ledgerEntryId"],
+    })));
+    await page.goto("/transactions?open=" + ATTEMPT_ID);
+    await expect(page.getByText("Restricted", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("PRV-1")).toHaveCount(0);
+    await expect(page.getByText("25.000", { exact: true })).toHaveCount(0);
+});
+
+test("an unknown payment link never displays the first unrelated row", async ({ page }) => {
+    await page.goto("/payment-links/missing");
+    await expect(page.getByText("Payment link not found")).toBeVisible();
+    await expect(page.getByText("pl_inspect")).toHaveCount(0);
 });

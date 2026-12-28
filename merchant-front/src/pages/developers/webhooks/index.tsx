@@ -17,7 +17,9 @@ import {StatusBadge} from "@pg/ui";
 import {MonoRef} from "@pg/ui";
 import { api } from "@/state/api";
 import { hasOneOfAuthorities } from "@/state/user";
+import { portalRouteName } from "@/state/sandbox";
 import { urlsMap } from "@/constants/urlsMap";
+import { copyToClipboard } from "@/utils/common";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
 
@@ -243,7 +245,28 @@ const WebhooksPage = dc(() => {
 
     const endpointHeaders: TableHeader<WebhookEndpoint>[] = [
         { key: "url", label: "Endpoint URL", Value: ({ row }: { row: WebhookEndpoint }) => <MonoRef value={row.url ?? "—"} truncate={48} /> },
-        { key: "applicationId", label: "Application", value: (row) => appName(row.applicationId) },
+        {
+            key: "applicationId",
+            label: "Application",
+            value: (row) => appName(row.applicationId),
+            Value: ({ row }: { row: WebhookEndpoint }) =>
+                row.applicationId ? (
+                    <PgButton
+                        size="small"
+                        variant="text"
+                        onClick={() =>
+                            void router.push({
+                                name: portalRouteName("ApplicationDetail"),
+                                params: { id: row.applicationId },
+                            })
+                        }
+                    >
+                        {appName(row.applicationId)}
+                    </PgButton>
+                ) : (
+                    <>—</>
+                ),
+        },
         { key: "eventTypes", label: "Events", value: (row) => ((row.eventTypes ?? []).length ? row.eventTypes.join(", ") : t("All events")) },
         {
             key: "status",
@@ -257,6 +280,7 @@ const WebhooksPage = dc(() => {
         {
             key: "actions",
             label: "Actions Column",
+            sortable: false,
             Value: ({ row }: { row: WebhookEndpoint }) =>
                 canManage.value ? (
                     <TableRowActions
@@ -264,6 +288,24 @@ const WebhooksPage = dc(() => {
                         items={[
                             { key: "edit", label: t("Edit"), icon: "mdi-pencil-outline", onClick: () => openEdit(row) },
                             { key: "rotate", label: t("Rotate Secret"), icon: "mdi-key-change", onClick: () => void rotate(row) },
+                            {
+                                key: "copyUrl",
+                                label: t("Copy URL"),
+                                icon: "mdi-content-copy",
+                                onClick: () => {
+                                    copyToClipboard(row.url);
+                                    showSnackBar({ type: "success", message: t("Copied") });
+                                },
+                            },
+                            {
+                                key: "copyId",
+                                label: t("Copy endpoint ID"),
+                                icon: "mdi-content-copy",
+                                onClick: () => {
+                                    copyToClipboard(row.id);
+                                    showSnackBar({ type: "success", message: t("Copied") });
+                                },
+                            },
                             {
                                 key: "toggle",
                                 label: row.status === "ACTIVE" ? t("Disable") : t("Enable"),
@@ -275,7 +317,27 @@ const WebhooksPage = dc(() => {
                         ]}
                     />
                 ) : (
-                    <span style={{ color: "var(--pg-ink-faint)" }}>—</span>
+                    <TableRowActions
+                        primaryAction={{
+                            label: t("Copy URL"),
+                            icon: "mdi-content-copy",
+                            onClick: () => {
+                                copyToClipboard(row.url);
+                                showSnackBar({ type: "success", message: t("Copied") });
+                            },
+                        }}
+                        items={[
+                            {
+                                key: "copyId",
+                                label: t("Copy endpoint ID"),
+                                icon: "mdi-content-copy",
+                                onClick: () => {
+                                    copyToClipboard(row.id);
+                                    showSnackBar({ type: "success", message: t("Copied") });
+                                },
+                            },
+                        ]}
+                    />
                 ),
         },
     ];

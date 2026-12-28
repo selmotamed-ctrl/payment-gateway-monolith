@@ -138,7 +138,7 @@ describe("resolveGuideScreenForPath", () => {
         const map = JSON.parse(readFileSync(CONTEXT_MAP_PATH, "utf8")) as ContextMap;
         expect(map.screens).toHaveLength(33);
         const transactions = map.screens.find((entry) => entry.screenId === "Transactions");
-        expect(transactions?.routeNames).toEqual(["Transactions"]);
+        expect(transactions?.routeNames).toEqual(expect.arrayContaining(["Transactions", "PaymentLinks", "PaymentLinkDetail", "PaymentAttemptDetail", "InboundWebhooks"]));
         const operatorCases = map.screens.find((entry) => entry.screenId === "OperatorCases");
         expect(operatorCases?.routeNames).not.toContain("Transactions");
 

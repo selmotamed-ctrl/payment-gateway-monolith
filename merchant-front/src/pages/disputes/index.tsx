@@ -1,27 +1,34 @@
-import {PgText as ThemedText, PgStack} from "@pg/ui";
 import { dc } from "@/utils/dc";
 import { computed, ref } from "vue";
+import { useRouter } from "vue-router";
 import { hasOneOfAuthorities } from "@/state/user";
+import { portalRouteName } from "@/state/sandbox";
 import { useLocale } from "@/utils/vael-compat";
-import {PgButton, PgFileUpload, PgTextarea} from "@pg/ui";
-import {PgPage as ScreenContainer} from "@pg/ui";
-import {PageHeader} from "@pg/ui";
-import {ThemedView} from "@pg/ui";
-import {StateView} from "@pg/ui";
+import {
+    FormField,
+    FormModal,
+    MoneyDisplay,
+    MonoRef,
+    PageHeader,
+    PgButton,
+    PgFileUpload,
+    PgPage as ScreenContainer,
+    PgStack,
+    PgText as ThemedText,
+    PgTextarea,
+    SectionFields,
+    StatusBadge,
+    TableRowActions,
+    ThemedView,
+    type TableHeader,
+} from "@pg/ui";
 import { DataTable } from "@/tables/DataTable";
-import {TableRowActions} from "@pg/ui";
-import type { TableHeader } from "@pg/ui";
-import {SectionFields} from "@pg/ui";
 import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
+import { copyToClipboard } from "@/utils/common";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
 
-import {FormModal} from "@pg/ui";
-import {FormField} from "@pg/ui";
-import {StatusBadge} from "@pg/ui";
-import {MoneyDisplay} from "@pg/ui";
-import {MonoRef} from "@pg/ui";
 type Attachment = {
     id: string;
     label: string;
@@ -69,12 +76,10 @@ const hasSubmittedEvidence = (row: Dispute): boolean => {
 
 const DisputesPage = dc(() => {
     const { t } = useLocale();
+    const router = useRouter();
     // Core enforces `dispute:respond` (implied by `merchant:write`); the portal only projects it.
     const canRespond = computed(() => hasOneOfAuthorities(["dispute:respond", "merchant:write"]));
-    const rows = ref<Dispute[]>([]);
-    const loading = ref(true);
-    const error = ref<string | null>(null);
-    const search = ref<string | null>(null);
+    const refreshKey = ref(0);
 
     const dialogOpen = ref(false);
     const selected = ref<Dispute | null>(null);
@@ -85,24 +90,9 @@ const DisputesPage = dc(() => {
     const attachments = ref<Attachment[]>([]);
     const attachmentsLoading = ref(false);
 
-    const load = async () => {
-        loading.value = true;
-        error.value = null;
-        try {
-            const response = await api.get(urlsMap.disputesList, {
-                params: { search: search.value || undefined },
-            });
-            const payload = response.data?.data ?? response.data ?? {};
-            rows.value = payload.disputes ?? payload.rows ?? payload.items ?? [];
-        } catch (e) {
-            error.value = extractApiErrorMessage(e);
-            rows.value = [];
-        } finally {
-            loading.value = false;
-        }
+    const openDetail = (row: Dispute) => {
+        void router.push({ name: portalRouteName("DisputeDetail"), params: { id: row.id } });
     };
-
-    void load();
 
     const loadAttachments = async (disputeId: string) => {
         attachmentsLoading.value = true;
@@ -119,9 +109,7 @@ const DisputesPage = dc(() => {
     };
 
     const submitEvidence = async () => {
-        if (!selected.value) {
-            return;
-        }
+        if (!selected.value) return;
         if (!file.value) {
             formError.value = t("Choose an evidence file");
             return;
@@ -139,7 +127,7 @@ const DisputesPage = dc(() => {
             file.value = null;
             note.value = "";
             await loadAttachments(selected.value.id);
-            await load();
+            refreshKey.value += 1;
         } catch (e) {
             const message = extractApiErrorMessage(e);
             formError.value = message;
@@ -195,17 +183,43 @@ const DisputesPage = dc(() => {
         {
             key: "disputeRef",
             label: "Reference",
-            Value: ({ row }: { row: Dispute }) => <MonoRef value={disputeReference(row)} truncate={18} />,
+            sortKey: "disputeRef",
+            value: (row) => disputeReference(row),
+            Value: ({ row }: { row: Dispute }) => (
+                <PgButton size="small" variant="text" onClick={() => openDetail(row)}>
+                    <span class="pg-mono" dir="ltr">
+                        {disputeReference(row).length > 18 ? `${disputeReference(row).slice(0, 18)}…` : disputeReference(row)}
+                    </span>
+                </PgButton>
+            ),
         },
         {
             key: "attemptId",
             label: "Payment",
-            Value: ({ row }: { row: Dispute }) => (row.attemptId ? <MonoRef value={row.attemptId} truncate={14} /> : <>—</>),
+            value: (row) => textOrDash(row.attemptId),
+            Value: ({ row }: { row: Dispute }) =>
+                row.attemptId ? (
+                    <PgButton
+                        size="small"
+                        variant="text"
+                        onClick={() =>
+                            void router.push({
+                                name: portalRouteName("PaymentDetail"),
+                                params: { id: row.attemptId! },
+                            })
+                        }
+                    >
+                        <span class="pg-mono" dir="ltr">{`${row.attemptId.slice(0, 8)}…`}</span>
+                    </PgButton>
+                ) : (
+                    <>—</>
+                ),
         },
         { key: "source", label: "Dispute Source", value: (row) => textOrDash(row.source) },
         {
-            key: "state",
+            key: "status",
             label: "Status",
+            sortKey: "status",
             Value: ({ row }: { row: Dispute }) => (
                 <StatusBadge status={textOrDash(disputeState(row))} toneOverride={stateTone(disputeState(row))} />
             ),
@@ -213,12 +227,14 @@ const DisputesPage = dc(() => {
         {
             key: "amount",
             label: "Amount",
+            sortKey: "amount",
+            value: (row) => textOrDash(row.amount),
             Value: ({ row }: { row: Dispute }) => (
                 <MoneyDisplay amount={row.amount} currency={disputeCurrency(row)} size="sm" />
             ),
         },
         { key: "reasonCode", label: "Reason Code Label", value: (row) => textOrDash(row.reasonCode) },
-        { key: "evidenceDueAt", label: "Evidence Deadline", value: (row) => textOrDash(row.evidenceDueAt) },
+        { key: "evidenceDueAt", label: "Evidence Deadline", sortKey: "evidenceDueAt", value: (row) => textOrDash(row.evidenceDueAt) },
         {
             key: "evidenceSubmitted",
             label: "Evidence",
@@ -233,24 +249,55 @@ const DisputesPage = dc(() => {
         {
             key: "actions",
             label: "Actions Column",
+            sortable: false,
             Value: ({ row }: { row: Dispute }) => (
                 <TableRowActions
                     primaryAction={{
-                        label: t("Respond"),
-                        icon: "mdi-file-document-edit-outline",
-                        disabled: !canRespond.value,
-                        onClick: () => {
-                            if (!canRespond.value) return;
-                            selected.value = row;
-                            note.value = "";
-                            file.value = null;
-                            formError.value = "";
-                            attachments.value = [];
-                            dialogOpen.value = true;
-                            void loadAttachments(row.id);
-                        },
+                        label: t("Open"),
+                        icon: "mdi-text-search",
+                        onClick: () => openDetail(row),
                     }}
-                    items={[]}
+                    items={[
+                        {
+                            key: "respond",
+                            label: t("Respond"),
+                            icon: "mdi-file-document-edit-outline",
+                            disabled: !canRespond.value,
+                            onClick: () => {
+                                if (!canRespond.value) return;
+                                selected.value = row;
+                                note.value = "";
+                                file.value = null;
+                                formError.value = "";
+                                attachments.value = [];
+                                dialogOpen.value = true;
+                                void loadAttachments(row.id);
+                            },
+                        },
+                        {
+                            key: "payment",
+                            label: t("Open payment"),
+                            icon: "mdi-credit-card-outline",
+                            hidden: !row.attemptId,
+                            onClick: () => {
+                                if (row.attemptId) {
+                                    void router.push({
+                                        name: portalRouteName("PaymentDetail"),
+                                        params: { id: row.attemptId },
+                                    });
+                                }
+                            },
+                        },
+                        {
+                            key: "copy",
+                            label: t("Copy reference"),
+                            icon: "mdi-content-copy",
+                            onClick: () => {
+                                copyToClipboard(disputeReference(row));
+                                showSnackBar({ type: "success", message: t("Copied") });
+                            },
+                        },
+                    ]}
                 />
             ),
         },
@@ -264,21 +311,17 @@ const DisputesPage = dc(() => {
                     subtitle={t("Chargeback cases, evidence, and resolution status.")}
                 />
 
-                {error.value ? (
-                    <StateView error={error.value} onRetry={() => void load()} />
-                ) : (
-                    <DataTable
-                        title={t("Disputes")}
-                        data={rows.value}
-                        headers={headers}
-                        loading={loading.value}
-                        showNumber={true}
-                        xlsx={false}
-                        noElevation={true}
-                        searchValue={search.value}
-                        setSearchValue={(value) => (search.value = value)}
-                    />
-                )}
+                {/* Server-driven via tableRegistry.Disputes */}
+                <DataTable
+                    title={t("Disputes")}
+                    data={[]}
+                    headers={headers}
+                    loading={false}
+                    showNumber={true}
+                    xlsx={true}
+                    noElevation={true}
+                    refreshKey={refreshKey.value}
+                />
             </PgStack>
 
             <FormModal

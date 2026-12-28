@@ -38,6 +38,7 @@ const ORIGIN_LINKS: &str = "core-back/api/internal/merchant.ts:2525";
 const ORIGIN_LINK: &str = "core-back/api/internal/merchant.ts:2579";
 const ORIGIN_LINK_ATTEMPTS: &str = "core-back/api/internal/merchant.ts:2607";
 const ORIGIN_PAYMENTS: &str = "core-back/api/internal/merchant.ts:2627";
+const ORIGIN_PAYMENT: &str = "core-back/api/internal/merchant.ts:payment-detail";
 const ORIGIN_DISPUTES: &str = "core-back/api/internal/merchant.ts:2667";
 const ORIGIN_DISPUTE: &str = "core-back/api/internal/merchant.ts:2693";
 const ORIGIN_DISPUTE_ATTACHMENTS: &str = "core-back/api/internal/merchant.ts:2771";
@@ -173,6 +174,20 @@ pub fn routes() -> Vec<MountedRoute> {
             .merchant_scope(ScopeRule::Required)
             .body(BodyRule::None),
             handler: Handler::Custom(list_payments),
+            guard: PrincipalGuard::Merchant,
+        },
+        MountedRoute {
+            policy: Policy::new(
+                "GET",
+                "/internal/merchant/payments/:id",
+                Channel::Merchant,
+                Authn::Session,
+                ORIGIN_PAYMENT,
+            )
+            .authorities(&payment_read.iter().map(String::as_str).collect::<Vec<_>>())
+            .merchant_scope(ScopeRule::Required)
+            .body(BodyRule::None),
+            handler: Handler::Custom(get_payment),
             guard: PrincipalGuard::Merchant,
         },
         MountedRoute {
@@ -1573,6 +1588,373 @@ pub fn list_payments<'a>(
             &built,
             &cursors,
         ))
+    })
+}
+
+fn payment_not_found() -> ApiError {
+    ApiError::new(
+        404,
+        "PAYMENT_ATTEMPT_NOT_FOUND",
+        "The payment attempt does not exist",
+    )
+}
+
+fn provider_badge_key(source: &str, environment: &str) -> &'static str {
+    match (source, environment) {
+        ("EMULATED_FAKE_RAILS", "EMULATOR") => "emulated",
+        ("OFFICIAL_PROVIDER", "SANDBOX") => "official-sandbox",
+        ("OFFICIAL_PROVIDER", "PRODUCTION") => "official-live",
+        _ => "unclassified",
+    }
+}
+
+fn build_provider_identity(
+    source: &str,
+    environment: &str,
+    execution_plane: &str,
+    family: Option<&str>,
+    gateway_code: Option<&str>,
+    gateway_name: Option<&str>,
+) -> Value {
+    let label = family
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or(gateway_name)
+        .or(gateway_code)
+        .unwrap_or(source)
+        .to_owned();
+    json!({
+        "family": label,
+        "displayNameEn": label,
+        "displayNameAr": label,
+        "providerSource": source,
+        "providerEnvironment": environment,
+        "executionPlane": execution_plane,
+        "badgeKey": provider_badge_key(source, environment),
+        "gatewayCode": gateway_code,
+        "gatewayName": gateway_name,
+    })
+}
+
+const SAFE_ADJUSTMENT_FIELDS: Fields = &[
+    f("id", "id", FieldKind::Uuid),
+    f("created_at", "createdAt", FieldKind::Timestamp),
+    f("updated_at", "updatedAt", FieldKind::Timestamp),
+    f("type", "type", FieldKind::Text),
+    f("state", "state", FieldKind::Text),
+    f("amount", "amount", FieldKind::Decimal),
+    f("reason", "reason", FieldKind::Text),
+    f("provider_refund_ref", "providerRefundRef", FieldKind::Text),
+    f("dispute_id", "disputeId", FieldKind::Uuid),
+];
+
+const SAFE_PAYMENT_DISPUTE_FIELDS: Fields = &[
+    f("id", "id", FieldKind::Uuid),
+    f(
+        "external_dispute_ref",
+        "externalDisputeRef",
+        FieldKind::Text,
+    ),
+    f("source", "source", FieldKind::Text),
+    f("reason_code", "reasonCode", FieldKind::Text),
+    f("amount", "amount", FieldKind::Decimal),
+    f("currency", "currency", FieldKind::Text),
+    f("status", "status", FieldKind::Text),
+    f("opened_at", "openedAt", FieldKind::Timestamp),
+    f("evidence_due_at", "evidenceDueAt", FieldKind::Timestamp),
+    f("outcome_at", "outcomeAt", FieldKind::Timestamp),
+];
+
+const SAFE_TIMELINE_FIELDS: Fields = &[
+    f("created_at", "createdAt", FieldKind::Timestamp),
+    f("phase", "phase", FieldKind::Text),
+    f("step_order", "stepOrder", FieldKind::Int),
+    f("http_status", "httpStatus", FieldKind::Int),
+    f("duration_ms", "durationMs", FieldKind::Int),
+    f("outcome", "outcome", FieldKind::Text),
+];
+
+/// `GET /internal/merchant/payments/:id`.
+///
+/// Merchant-safe single-payment inspection: enforces merchant ownership and `app_scope_ids`,
+/// omits raw gateway step request/response payloads, headers, credentials, internal GL/shard
+/// accounts, and Sandbox-only Fake Rails inspector state.
+pub fn get_payment<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
+    _payload: ntex::web::types::Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        let result = (|| {
+            let (principal, merchant_id) = require_merchant_session(principal)?;
+            assert_merchant_authority(principal, &["payment:read"])?;
+            let id = path_uuid(
+                request,
+                4,
+                "PAYMENT_ATTEMPT_NOT_FOUND",
+                "The payment attempt does not exist",
+            )?;
+            Ok((principal, merchant_id, id))
+        })();
+        let (principal, merchant_id, id) = match result {
+            Ok(value) => value,
+            Err(error) => return error_response(request, error),
+        };
+        let pool = &state.pools.main;
+        let sql = format!(
+            "SELECT {attempt}, \
+                    pa.canonical_error, pa.gateway_version_id, pa.customer_fields_masked, \
+                    r.code AS rail_code, r.name_en AS rail_name_en, r.name_ar AS rail_name_ar, \
+                    g.code AS gateway_code, g.name AS gateway_name, \
+                    g.provider_family AS gateway_provider_family, \
+                    g.provider_source::text AS gateway_provider_source, \
+                    g.provider_environment::text AS gateway_provider_environment \
+               FROM payment_attempts pa \
+          LEFT JOIN rails r ON r.id = pa.rail_id \
+          LEFT JOIN gateway_versions gv ON gv.id = pa.gateway_version_id \
+          LEFT JOIN gateways g ON g.id = gv.gateway_id \
+              WHERE pa.id = $1 AND pa.merchant_id = $2",
+            attempt = super::ATTEMPT_COLUMNS
+        );
+        let row = match sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .bind(merchant_id)
+            .fetch_optional(pool)
+            .await
+        {
+            Ok(Some(row)) => row,
+            Ok(None) => return error_response(request, payment_not_found()),
+            Err(error) => return error_response(request, database_error(error)),
+        };
+        let row_merchant: Uuid = row.get("merchant_id");
+        if let Err(error) = super::require_resource_merchant(merchant_id, Some(row_merchant)) {
+            return error_response(request, error);
+        }
+        let application_id: Uuid = row.get("application_id");
+        if let Err(error) = assert_application_in_scope(
+            application_scope(principal).as_deref(),
+            Some(application_id),
+        ) {
+            return error_response(request, error);
+        }
+
+        let mut attempt = match row_json(&row, super::ATTEMPT_FIELDS) {
+            Ok(value) => value,
+            Err(error) => return error_response(request, error),
+        };
+        let link_id: Uuid = row.get("link_id");
+        let rail_code: Option<String> = row.try_get("rail_code").ok().flatten();
+        let rail_name_en: Option<String> = row.try_get("rail_name_en").ok().flatten();
+        let rail_name_ar: Option<String> = row.try_get("rail_name_ar").ok().flatten();
+        let gateway_code: Option<String> = row.try_get("gateway_code").ok().flatten();
+        let gateway_name: Option<String> = row.try_get("gateway_name").ok().flatten();
+        let gateway_family: Option<String> = row.try_get("gateway_provider_family").ok().flatten();
+        let gateway_source: Option<String> = row.try_get("gateway_provider_source").ok().flatten();
+        let gateway_env: Option<String> =
+            row.try_get("gateway_provider_environment").ok().flatten();
+        let canonical_error: Option<String> = row.try_get("canonical_error").ok().flatten();
+        let customer_fields: Value = row.try_get("customer_fields_masked").unwrap_or(Value::Null);
+        let attempt_source: Option<String> = row.try_get("provider_source").ok().flatten();
+        let attempt_env: Option<String> = row.try_get("provider_environment").ok().flatten();
+        let total_charged: rust_decimal::Decimal = row
+            .try_get("total_charged_amount")
+            .unwrap_or(rust_decimal::Decimal::ZERO);
+        let settled: Option<rust_decimal::Decimal> = row.try_get("settled_amount").ok().flatten();
+
+        let provider_identity = match (
+            attempt_source.as_deref().or(gateway_source.as_deref()),
+            attempt_env.as_deref().or(gateway_env.as_deref()),
+        ) {
+            (Some(source), Some(environment)) => build_provider_identity(
+                source,
+                environment,
+                state.config.execution_plane.as_str(),
+                gateway_family.as_deref(),
+                gateway_code.as_deref(),
+                gateway_name.as_deref(),
+            ),
+            _ => Value::Null,
+        };
+
+        if let Value::Object(map) = &mut attempt {
+            map.insert(
+                "railCode".to_owned(),
+                rail_code.clone().map_or(Value::Null, Value::String),
+            );
+            map.insert(
+                "amount".to_owned(),
+                map.get("totalChargedAmount")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            );
+            map.insert(
+                "commission".to_owned(),
+                map.get("platformCommissionAmount")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            );
+            map.insert(
+                "net".to_owned(),
+                map.get("netMerchantAmount").cloned().unwrap_or(Value::Null),
+            );
+            map.insert(
+                "customerLabel".to_owned(),
+                customer_label(&customer_fields).map_or(Value::Null, Value::String),
+            );
+            map.insert(
+                "confirmedAt".to_owned(),
+                map.get("terminalAt").cloned().unwrap_or(Value::Null),
+            );
+            map.insert(
+                "canonicalError".to_owned(),
+                crate::routes::checkout::payer_safe_error_code(canonical_error.as_deref())
+                    .map_or(Value::Null, |code| Value::String(code.to_owned())),
+            );
+            map.insert("providerIdentity".to_owned(), provider_identity.clone());
+        }
+
+        let context_row = match sqlx::query(
+            "SELECT l.id, l.key, l.title, l.application_id, l.wallet_id, \
+                    w.id AS wallet_id_w, w.name AS wallet_name, w.currency AS wallet_currency, \
+                    w.status::text AS wallet_status, \
+                    a.id AS application_id_a, a.name AS application_name, \
+                    a.status::text AS application_status \
+               FROM payment_links l \
+               JOIN applications a ON a.id = l.application_id \
+               JOIN wallets w ON w.id = l.wallet_id \
+              WHERE l.id = $1 AND a.merchant_id = $2",
+        )
+        .bind(link_id)
+        .bind(merchant_id)
+        .fetch_optional(pool)
+        .await
+        {
+            Ok(value) => value,
+            Err(error) => return error_response(request, database_error(error)),
+        };
+        let (link_json, wallet_json, application_json) = match context_row {
+            Some(ctx) => (
+                json!({
+                    "id": ctx.get::<Uuid, _>("id"),
+                    "key": ctx.get::<String, _>("key"),
+                    "title": ctx.get::<Option<String>, _>("title"),
+                    "applicationId": ctx.get::<Uuid, _>("application_id"),
+                    "walletId": ctx.get::<Uuid, _>("wallet_id"),
+                }),
+                json!({
+                    "id": ctx.get::<Uuid, _>("wallet_id_w"),
+                    "name": ctx.get::<Option<String>, _>("wallet_name"),
+                    "currency": ctx.get::<String, _>("wallet_currency"),
+                    "status": ctx.get::<String, _>("wallet_status"),
+                }),
+                json!({
+                    "id": ctx.get::<Uuid, _>("application_id_a"),
+                    "name": ctx.get::<String, _>("application_name"),
+                    "status": ctx.get::<String, _>("application_status"),
+                }),
+            ),
+            None => (Value::Null, Value::Null, Value::Null),
+        };
+
+        let adjustment_rows = match sqlx::query(
+            "SELECT id, created_at, updated_at, type::text AS type, state::text AS state, \
+                    amount, reason, provider_refund_ref, dispute_id \
+               FROM adjustments \
+              WHERE source_attempt_id = $1 \
+              ORDER BY created_at DESC, id DESC LIMIT 100",
+        )
+        .bind(id)
+        .fetch_all(pool)
+        .await
+        {
+            Ok(rows) => rows,
+            Err(error) => return error_response(request, database_error(error)),
+        };
+        let mut refunded = rust_decimal::Decimal::ZERO;
+        for adj in &adjustment_rows {
+            let kind: String = adj.try_get("type").unwrap_or_default();
+            let state_text: String = adj.try_get("state").unwrap_or_default();
+            if kind == "REFUND" && matches!(state_text.as_str(), "EXECUTED" | "EXECUTING") {
+                let amount: rust_decimal::Decimal =
+                    adj.try_get("amount").unwrap_or(rust_decimal::Decimal::ZERO);
+                refunded += amount;
+            }
+        }
+        let refundable =
+            (settled.unwrap_or(total_charged) - refunded).max(rust_decimal::Decimal::ZERO);
+        let adjustments = match rows_json(&adjustment_rows, SAFE_ADJUSTMENT_FIELDS) {
+            Ok(value) => value,
+            Err(error) => return error_response(request, error),
+        };
+
+        let dispute_rows = match sqlx::query(
+            "SELECT id, external_dispute_ref, source::text AS source, reason_code, amount, \
+                    currency, status::text AS status, opened_at, evidence_due_at, outcome_at \
+               FROM disputes \
+              WHERE attempt_id = $1 \
+              ORDER BY opened_at DESC, id DESC LIMIT 100",
+        )
+        .bind(id)
+        .fetch_all(pool)
+        .await
+        {
+            Ok(rows) => rows,
+            Err(error) => return error_response(request, database_error(error)),
+        };
+        let disputes = match rows_json(&dispute_rows, SAFE_PAYMENT_DISPUTE_FIELDS) {
+            Ok(value) => value,
+            Err(error) => return error_response(request, error),
+        };
+
+        let step_rows = match sqlx::query(
+            "SELECT created_at, phase, step_order, http_status, duration_ms, outcome \
+               FROM attempt_step_logs \
+              WHERE attempt_id = $1 \
+              ORDER BY created_at ASC, step_order ASC, id ASC LIMIT 200",
+        )
+        .bind(id)
+        .fetch_all(pool)
+        .await
+        {
+            Ok(rows) => rows,
+            Err(error) => return error_response(request, database_error(error)),
+        };
+        let timeline = match rows_json(&step_rows, SAFE_TIMELINE_FIELDS) {
+            Ok(value) => value,
+            Err(error) => return error_response(request, error),
+        };
+
+        let rail_json = rail_code.map(|code| {
+            json!({
+                "code": code,
+                "nameEn": rail_name_en,
+                "nameAr": rail_name_ar,
+            })
+        });
+        let gateway_json = gateway_code.map(|code| {
+            json!({
+                "code": code,
+                "name": gateway_name,
+                "providerFamily": gateway_family,
+                "providerSource": gateway_source,
+                "providerEnvironment": gateway_env,
+            })
+        });
+
+        json_ok(&json!({
+            "attempt": attempt,
+            "rail": rail_json,
+            "gateway": gateway_json,
+            "link": link_json,
+            "application": application_json,
+            "wallet": wallet_json,
+            "adjustments": adjustments,
+            "refundedAmount": money4(Some(refunded)),
+            "refundableAmount": money4(Some(refundable)),
+            "disputes": disputes,
+            "timeline": timeline,
+        }))
     })
 }
 

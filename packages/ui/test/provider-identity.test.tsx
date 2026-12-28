@@ -187,6 +187,13 @@ describe("PgProviderBadge", () => {
         expect(providerCss).toContain("var(--pg-ink-primary)");
         expect(providerCss).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     });
+
+    it("keeps segmented capsules single-line inside tables to prevent pill clipping", () => {
+        expect(providerCss).toContain("flex-wrap: nowrap;");
+        expect(providerCss).toContain(".pg-table-shell .pg-provider-badge--segmented .pg-provider-badge__track");
+        expect(providerCss).toContain("max-width: none;");
+        expect(providerCss).toContain("border-radius: var(--pg-radius-md);");
+    });
 });
 
 describe("PgProviderSummaryCard", () => {

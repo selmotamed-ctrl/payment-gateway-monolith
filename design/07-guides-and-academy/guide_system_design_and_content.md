@@ -1160,7 +1160,7 @@ This section is about the day-to-day running of payments and of the platform its
 
 | Screen | What it is for | Typically used by | Read more |
 | :--- | :--- | :--- | :--- |
-| **Transactions & Webhooks** | every payment attempt and every message a partner sent us | OPERATOR, SUPPORT (limited view) | [[a:b03-11]] |
+| **Payment links**, **Payment attempts** and **Inbound webhooks** | every payment attempt and every message a partner sent us | OPERATOR, SUPPORT (limited view) | [[a:b03-11]] |
 | **Operator Cases** | stuck, conflicting or odd payments | OPERATOR | [[a:b07-04]] |
 | **Inquiry Schedule** | when the platform asks a partner for a payment's status | OPERATOR | [[a:b07-09]] |
 | **Disputes** | chargebacks and disputes | FINANCE | [[a:b08-09]] |
@@ -1299,7 +1299,7 @@ Each row is one wallet. The columns are **Wallet**, **Merchant**, **Currency**, 
 * **Checkpoint** is the balance saved at the last checkpoint, written with the same sign as the live balance. The platform saves checkpoints by itself, so the live balance is normally only a little ahead of it, by whatever was posted since then.
 * **GL account** is the ledger account behind the wallet.
 * You can filter by **Status**, **Currency**, **Merchant** and **Created**, and search by text.
-* **Inspect** (or the wallet ID) opens the wallet page. **Inspect GL account** in the row menu opens the ledger account in a side panel ([[a:b03-13|Journal Entries]]).
+* **Open wallet** or the wallet ID takes you to the wallet page. Choose **GL account** there to review shards.
 
 ### The wallet page
 Each wallet has its own page, so you can bookmark it, share the link and use the browser's Back button. Old links of the form `Wallets?open=…` land on the same page. The header shows the merchant, the status, **Freeze wallet** or **Request unfreeze**, **Back to wallets** and **Refresh**.
@@ -1308,12 +1308,14 @@ Each wallet has its own page, so you can bookmark it, share the link and use the
 * If a request about the wallet is waiting for approval, a **Pending approvals** list appears with a link to **Approvals**.
 * Four tiles show **Live balance**, **Checkpoint balance** (with the time it was taken), **Posted since checkpoint** and **Pending cash-outs**.
 
-Below the tiles are four tabs. The tab you choose is kept in the address, so a reload opens the same tab.
+Below the tiles are six tabs. The tab you choose is kept in the address, so a reload opens the same tab.
 
-1. **Overview and shards.** The wallet's details and its **Shards**. A busy account is split into several parts, called **shards**, so that many payments can post at the same moment. A wallet normally has one shard; a wallet that is paid very often can be spread over more (the **Shard width** in the details tells you how many). Each shard's balance is shown with the same sign as the live balance, and the **Total** row adds them up. A green note says "Shards agree with the live balance". If it says "Shards differ from the live balance" and shows a **Drift**, tell Finance. Do not try to fix it. See [[a:b08-05|The ledger equation]].
-2. **Statement.** Every ledger posting to the wallet, newest first, in pages of 10, 25, 50 or 100 lines. Above the table, **Lines**, **Total debits**, **Total credits** and **Net change** describe the **whole** result of your filters, not only the visible page. A **Net change** of +135.000 means the wallet grew by 135.000 over those lines. You can filter by **Side** (debit or credit), **Reference type** and **Posted** (a date range), and search the memo or the reference. Each row shows **Posted**, **Reference type**, **Memo**, **Debit**, **Credit** and **Journal entry**. When the line came from a payment, an adjustment, an AML case or a dispute, the **Reference type** is a link to that record. The **Journal entry** link opens the whole entry in a side panel, on top of the page.
-3. **Links and cash-outs.** The applications that pay into this wallet, and its recent cash-outs, with a button to **Open cash-outs**.
-4. **Status history.** Every freeze and restore of this wallet: **When**, **Action**, **Change** (for example `ACTIVE → FROZEN`), **Reason**, **By** (who, and in which role) and a link to the approval when there was one. You can filter by **Action** and **When**.
+1. **Overview.** Review wallet identity and status. Select the payment link count to see links for this wallet.
+2. **Statement.** Every ledger posting to the wallet, newest first, in pages of 10, 25, 50 or 100 lines. Above the table, **Lines**, **Total debits**, **Total credits** and **Net change** describe the **whole** result of your filters, not only the visible page. A **Net change** of +135.000 means the wallet grew by 135.000 over those lines. You can filter by **Side** (debit or credit), **Reference type** and **Posted** (a date range), and search the memo or the reference. Each row shows **Posted**, **Reference type**, **Memo**, **Debit**, **Credit** and **Journal entry**. When the line came from a payment, an adjustment, an AML case or a dispute, the **Reference type** is a link to that record. The **Journal entry** link opens a journal entry page. Use Back to return to the statement.
+3. **GL account.** Review shards in pages of ten. The totals cover all shards. Finance staff can check the checkpoint and review any failed proofs.
+4. **Applications.** See the applications assigned to this wallet.
+5. **Cash-Outs.** Open the full wallet history from the recent cash-out list.
+6. **Status history.** Every freeze and restore of this wallet: **When**, **Action**, **Change** (for example `ACTIVE → FROZEN`), **Reason**, **By** (who, and in which role) and a link to the approval when there was one. You can filter by **Action** and **When**.
 
 ### Freezing and unfreezing
 | Action | When it appears | What happens |
@@ -1352,8 +1354,8 @@ The concepts are explained in [[a:b05-06|Applications and wallets]] and [[a:b05-
 | **Pending activation** | applications waiting to go live. The badge says **Pending** | see [[a:b05-02]] (the onboarding journey) |
 | **Without rail whitelist** | applications that accept every active rail. The badge says **Review** when there are any | confirm that "all rails" is really intended |
 
-### Four tabs
-The tabs are **Applications**, **API tokens**, **Payment links** and **POS terminals**. Each tab has its own search, filters and paging. You can open a tab directly with `?tab=tokens`, `?tab=links` or `?tab=pos` in the address.
+### Three tabs and a separate link search
+Use **Applications**, **API tokens** or **POS terminals**. Each tab has its own search, filters and pages. Use **Payment links** in Operations for cross-merchant lookup by key or payment reference.
 
 **Applications tab.** Columns: **Application**, **Merchant**, **Status**, **Settlement wallet**, **Monthly volume**, **Rail whitelist**, **Redirect domains**, **API tokens**, **Links / POS**, **Created**, **Action**. The **Rail whitelist** cell says **All rails** when no list is set, **No rails** when the list is empty (payments are blocked), or shows the allowed rails. The **API tokens** cell shows the token count and, underneath, how many tokens have an active IP allow-list and how many CIDRs they contain. Application status is `DRAFT`, `PENDING`, `ACTIVE`, `SUSPENDED` or `CLOSED`.
 
@@ -1361,7 +1363,7 @@ The tabs are **Applications**, **API tokens**, **Payment links** and **POS termi
 
 A token is created in one of two formats: **v2** (`pg_live_<publicId>_<secret>` in Live or `pg_test_<publicId>_<secret>` in Sandbox, recommended; the secret is verified through a keyed HMAC and never stored in clear) or **v1** (the legacy opaque token, stored as a SHA-256 hash). The admin list never shows the secret or the format; the merchant's **Developer Tokens** screen shows the format. The **Environment** column is the execution plane (`LIVE` or `SANDBOX`), not the provider environment: an official provider sandbox integration in the Sandbox plane still uses `pg_test_` tokens. Provider identity is carried on the gateway, route and payment records, not on the token. See [[a:b05-07|Payment links, POS terminals and API tokens]].
 
-**Payment links tab.** Columns: **Link**, **Application**, **Merchant**, **Amount**, **Fee bearer**, **Uses**, **State**, **Expires**, **Created**, **Action**. A link's **State** is `PENDING`, `COMPLETED`, `EXPIRED` or `CANCELLED`. **Uses** reads "n / ∞" for a link that can be paid many times.
+**Payment links page.** Columns: **Link**, **Application**, **Merchant**, **Amount**, **Fee bearer**, **Uses**, **State**, **Expires**, **Created**, **Action**. A link's **State** is `PENDING`, `COMPLETED`, `EXPIRED` or `CANCELLED`. **Uses** reads "n / ∞" for a link that can be paid many times.
 
 **POS terminals tab.** Columns: **Terminal**, **Application**, **Merchant**, **Status**, **Screens**, **Last active**, **Created**, **Action**. A terminal is `ACTIVE`, `INACTIVE` or `BLOCKED`.
 
@@ -1373,7 +1375,7 @@ Every action opens a box that asks for a **Reason** (10 to 500 characters). The 
 | Application | **Suspend application** | `ACTIVE` | immediate |
 | Application | **Request reactivation** | `SUSPENDED` | approval |
 | Application | **Edit policy** | any status except `CLOSED` | approval |
-| API tokens tab or application drawer | **Revoke token** | token not already revoked | immediate, cannot be undone |
+| API tokens tab or application page | **Revoke token** | token not already revoked | immediate, cannot be undone |
 | Payment link | **Cancel link** | `PENDING` | immediate, cannot be undone |
 | POS terminal | **Deactivate terminal** | `ACTIVE` | immediate |
 | POS terminal | **Block terminal** | `ACTIVE` or `INACTIVE` | immediate |
@@ -1393,11 +1395,11 @@ Two more rules to know:
 
 If you change nothing, the form says "Nothing changed: the request matches the current configuration."
 
-### The application drawer
-Click **Inspect** to open a panel with four tabs: **Configuration and allowlists**, **API tokens**, **Payment links** and **POS terminals**.
+### The application page
+Click **Inspect** to open an application page with four tabs: **Configuration and allowlists**, **API tokens**, **Payment links** and **POS terminals**.
 * **Configuration** shows the settlement wallet (with a link to open it on **Wallets**), the rail whitelist and the redirect domains. A **Pending approvals** card appears if something is waiting. While a change is waiting, **Request reactivation** and **Edit policy** are disabled with the message "A change to this entity is already awaiting approval."
 * **API tokens** lists each token by name and its last four characters only (for example `****a91f`), its environment, its scopes, whether an IP allow-list is on (with the CIDRs), when it was last used, when it expires and its status. The full token is never shown.
-* The **View API tokens** row action opens the same drawer directly on the **API tokens** tab, and the **API tokens** main tab shows every token across applications.
+* The **View API tokens** row action opens the same page directly on the **API tokens** tab, and the **API tokens** main tab shows every token across applications.
 
 ### What is hidden
 Roles without sensitive access (for example `SUPPORT`) see **Restricted** for **Redirect domains**, and for **Monthly volume** and **Expected monthly volume**.
@@ -1407,21 +1409,17 @@ A revoked token stops working at once and the merchant must create a new one. A 
 :::
 @@end
 
-@@article id=b03-11 book=3 order=8 title="The Transactions & Webhooks screen: attempts, step logs and partner messages" roles=OPERATOR,SUPPORT minutes=4 ui=AVAILABLE related=b07-01,b07-02,b07-05,b07-09
+@@article id=b03-11 book=3 order=8 title="Payment links, attempts and inbound webhooks" roles=OPERATOR,SUPPORT minutes=4 ui=AVAILABLE related=b07-01,b07-02,b07-05,b07-09
 :::summary Big picture in 20 seconds
-**Transactions & Webhooks** is the place to look up any payment attempt and any message a partner sent us. It is mostly for reading. The only action that touches a payment is **Schedule inquiry**, and it is for payments stuck in `UNKNOWN` or `VERIFYING`.
+Start with **Payment links** if you have a link key or a full payment reference. Open the link to see its merchant, amount, usage and attempts. A reusable link can have several successful payments.
 :::
 
-### Opening the screen
-It is in the **Operations** section. You need one of: permission to read merchants, support access to merchants, or `attempt:read`. The screen's subtitle says: "Every payment attempt and provider callback across all merchants."
+### Choose a starting point
+* **Payment attempts** lets you find a specific charge and follow its status, fees and journal entry. Open the reference to bookmark the attempt.
+* **Inbound webhooks** helps diagnose messages from providers, including messages that could not be matched to an attempt.
+* For an attempt stuck in `UNKNOWN` or `VERIFYING`, check whether **Schedule inquiry** is available before retrying anything.
 
-What you actually see depends on your role. `OPERATOR` and `SUPPORT` can read attempts. `SUPPORT` sees a **redacted** view: amounts, partner references and the ledger entry show **Restricted**, and the search box does not match partner references.
-
-### Two tabs
-* **Payment attempts** (the default).
-* **Inbound webhooks**. Open it directly with `?tab=inbound`.
-
-You can also open one attempt directly with `?open=<attempt id>`. Several other screens link here that way.
+Support staff see restricted amounts, partner references and ledger entries. Search excludes restricted partner references.
 
 ### Payment attempts: the tiles
 The tiles cover the last 24 hours.
@@ -1436,7 +1434,7 @@ The tiles cover the last 24 hours.
 
 ### Payment attempts: the table
 Columns: **Reference**, **Status**, **Amount**, **Merchant**, **Rail**, **Provider reference**, **Ledger entry** and **Actions**.
-* Click the **Reference** to open the drawer. The reference is what you quote to a partner, never the customer's name.
+* Click the **Reference** to open the payment attempt. The reference is what you quote to a partner, never the customer's name.
 * A **Case** badge next to the status means an operator case is open on this attempt.
 * **Ledger entry** opens the journal entry ([[a:b03-13|Journal Entries]]).
 * Filters: **Status**, **Rail**, **Gateway**, **Merchant**, **Application**, **Currency**, **Amount** (a range) and **Created** (a date range). The status list shows all fourteen states from [[a:b07-02|The fourteen payment states]].
@@ -1444,8 +1442,8 @@ Columns: **Reference**, **Status**, **Amount**, **Merchant**, **Rail**, **Provid
 
 Each row has **Inspect**, and a menu with **Schedule inquiry** and **Open merchant**.
 
-### The attempt drawer
-The drawer is titled **Transaction detail** and shows the reference, the status, the environment (`SANDBOX` or `LIVE`), the provider source and environment snapshot (Emulated Fake Rails, Official sandbox or Official provider live) and the mode. Each attempt freezes its provider identity at start; later edits cannot rewrite it. It has four tabs.
+### Payment attempt details
+The page is titled **Payment attempt** and shows the reference, the status, the environment (`SANDBOX` or `LIVE`), the provider source and environment snapshot (Emulated Fake Rails, Official sandbox or Official provider live) and the mode. Each attempt freezes its provider identity at start; later edits cannot rewrite it. It has four tabs.
 
 1. **Summary.** The facts in blocks: **Payment** (who, which rail and gateway, when it expires, fee bearer, settlement target), **Amounts and references** (requested, surcharge, total charged, settled, gateway fee, platform commission, net to merchant, and the partner's references), **Customer fields (masked)**, and links to any **Operator cases**, **Disputes** and **Adjustments** on this attempt. How to read these fields is in [[a:b07-01|Reading a payment]].
 2. **Step logs.** One card per call the engine made to the partner, with the phase, the HTTP code, the outcome and how long it took. Open a card to read the request and the response as labelled rows. **Payloads are redacted**: secrets show a **Redacted** chip. Long payloads are cut off after 120 rows.
@@ -1459,9 +1457,9 @@ Columns: **Received**, **Gateway**, **Signature**, **Source IP**, **Attempt**, *
 * **Processing result** reads **Not processed** until the background worker has handled it.
 * Filters: **Gateway**, **Signature** (**Verified** or **Unverified**), **Unmatched only** and **Received**.
 
-The webhook drawer shows the verdict (**Signature verified** or **Signature not verified**, **Matched to attempt** or **Unmatched**), the details, the **Headers** (secrets are removed before they leave the server) and a **Body preview** with the size and the first characters of its hash. The full story of what happens to a message is in [[a:b07-05|Webhooks and the inbox]].
+The webhook page shows the verdict (**Signature verified** or **Signature not verified**, **Matched to attempt** or **Unmatched**), the details, the **Headers** (secrets are removed before they leave the server) and a **Body preview** with the size and the first characters of its hash. The full story of what happens to a message is in [[a:b07-05|Webhooks and the inbox]].
 
-### What you can do from the drawer
+### Actions on the payment attempt page
 | Button | Who and when | What it does |
 | :--- | :--- | :--- |
 | **Schedule inquiry** | `attempt:inquire`; status `UNKNOWN` or `VERIFYING` | immediate. Asks the partner about this payment within about a second and moves any open case to in progress. Refused if the attempt cannot be asked |
@@ -1561,7 +1559,7 @@ Columns: **Entry ID**, **Reference type**, **Reference**, **Memo**, **Lines**, *
 * The newest entries come first. There is no row-level Excel export of individual journal entries, but the page has a **summary export** of the filtered totals.
 * `?glAccountId=<id>` opens the screen already filtered to one account. **Ledger Audit & Invariant** links here that way. `?open=<id>` opens one entry.
 
-### The entry drawer
+### The journal entry page
 Click a row to open **Journal entry**. It shows the entry's identity, **Reference type**, **Reference**, **Posted at**, **Memo** and **Currency**.
 
 The **Double-entry lines** table is a T-account: **GL account**, **Currency**, **Debit** and **Credit**, with a **Totals** row. Each line has an amount on one side only, and credit lines are indented. Next to the badge you see **Σ Debits = Σ Credits**, or **Σ Debits ≠ Σ Credits** with the **Difference**.
@@ -1575,7 +1573,7 @@ Click a **GL account** on any line to open that account. The account types are i
 * The badges at the top say how many shards the account is spread over ("16 shards wide") and whether its checkpoints are **up to date**, **behind** or **failed their proof**.
 * **Shards** lists every part of the account. For each shard you see its **Balance**, its **Lines** (how many postings it has taken, counted without gaps), **Pending** (postings since its last checkpoint), its **Checkpoint** balance and **Checkpoint age**, and its **Status**. The **Total** row adds them up. A shard marked **not routed** no longer receives new postings but still counts.
 * **Lines** lists every posting to the account, newest first, in pages. It has the same filters, search, totals and paging as the wallet **Statement** in [[a:b03-09|The Wallets screen and the wallet page]], and each line links back to its entry.
-* Drawers open from drawers: an entry opens an account, and an account's lines open entries. The drawer you opened last is always the one on top.
+* An entry opens an account panel. Selecting a journal entry from its lines opens that entry’s page.
 
 ### How checkpoints and shards work, in plain words
 A busy account receives many postings at the same moment, and each shard can only take one posting at a time. So the platform splits a busy account into several **shards** and shares the postings between them. The account's balance is the total of its shards.
@@ -1596,7 +1594,7 @@ A failed shard shows **GAP** or **PARITY** and a **Repair** button (for accounts
 * If the journal itself is wrong, for example a payment was never booked, that is not a shard problem: correct it as an adjustment ([[a:b08-08|Adjustments]]), never by editing a shard.
 
 :::tip Using the screen for a question
-"Where did Noon Mart's 25.500 LYD go?" Open **Transactions & Webhooks**, find the payment, click its **Ledger entry**, and read the lines. Every payment you can name has an entry you can read.
+"Where did Noon Mart's 25.500 LYD go?" Open **Payment attempts**, find the payment, click its **Ledger entry**, and read the lines. Every payment you can name has an entry you can read.
 :::
 @@end
 
@@ -5195,7 +5193,7 @@ Use this runbook when signature checks suddenly fail, or a valid message arrives
 A partner proves that a message is really from them by adding a **signature** (a code calculated from the message and a secret). We check the signature on each signed message. If the partner changes how it signs, or moves to new servers, our check starts to fail even though the message is honest.
 
 ### What you see
-Signature failures on the **Transactions & Webhooks** screen, or a valid signature from an address not on our list. There is no dedicated signature-spike alert; the signal is the inbox table and the failed-signature count. Payments that depend on webhooks stay in `VERIFYING` or become `UNKNOWN`.
+Signature failures on the **Inbound webhooks** screen, or a valid signature from an address not on our list. There is no dedicated signature-spike alert; the signal is the inbox table and the failed-signature count. Payments that depend on webhooks stay in `VERIFYING` or become `UNKNOWN`.
 
 ### What it usually means
 The partner changed how it signs (field order, algorithm, case) or moved its servers.
@@ -7747,6 +7745,7 @@ Do not edit a statement file to fit a wrong map. Do not reuse a source for a dif
    "routeNames": [
     "Merchants",
     "MerchantDetail",
+    "ApplicationDetail",
     "Applications"
    ],
    "pageDir": "pages/merchants",
@@ -7926,6 +7925,11 @@ Do not edit a statement file to fit a wrong map. Do not reuse a source for a dif
   {
    "screenId": "Transactions",
    "routeNames": [
+    "PaymentLinks",
+    "PaymentLinkDetail",
+    "PaymentAttemptDetail",
+    "InboundWebhookDetail",
+    "InboundWebhooks",
     "Transactions"
    ],
    "pageDir": "pages/transactions",
@@ -8056,6 +8060,7 @@ Do not edit a statement file to fit a wrong map. Do not reuse a source for a dif
     "FinanceLiquidity",
     "FinanceInvariant",
     "PricingControls",
+    "JournalEntryDetail",
     "JournalEntries"
    ],
    "pageDir": "pages/finance",
@@ -8263,7 +8268,13 @@ Do not edit a statement file to fit a wrong map. Do not reuse a source for a dif
     "SandboxMirrorMerchantDetail",
     "SandboxMirrorWallets",
     "SandboxMirrorWalletDetail",
+    "SandboxMirrorApplicationDetail",
     "SandboxMirrorApplications",
+    "SandboxMirrorPaymentLinks",
+    "SandboxMirrorPaymentLinkDetail",
+    "SandboxMirrorPaymentAttemptDetail",
+    "SandboxMirrorInboundWebhookDetail",
+    "SandboxMirrorInboundWebhooks",
     "SandboxMirrorTransactions",
     "SandboxMirrorApprovals",
     "SandboxMirrorAuditLog",
@@ -8276,6 +8287,7 @@ Do not edit a statement file to fit a wrong map. Do not reuse a source for a dif
     "SandboxMirrorPricing",
     "SandboxMirrorProfitability",
     "SandboxMirrorLiquidity",
+    "SandboxMirrorJournalEntryDetail",
     "SandboxMirrorJournalEntries",
     "SandboxMirrorInvariant",
     "SandboxMirrorCredentialSets",

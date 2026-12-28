@@ -340,6 +340,27 @@
   },
   {
     "method": "GET",
+    "path": "/internal/merchant/payments/:id",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "payment:read",
+      "link:write",
+      "merchant:read",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:payment-detail"
+  },
+  {
+    "method": "GET",
     "path": "/internal/merchant/disputes",
     "channel": "merchant",
     "authn": "session",

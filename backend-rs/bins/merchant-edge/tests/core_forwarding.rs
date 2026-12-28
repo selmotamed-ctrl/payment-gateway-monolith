@@ -924,6 +924,41 @@ async fn link_create_forwards_redirect_url_and_validates_bounds() {
 }
 
 #[tokio::test]
+async fn get_payment_detail_forwards_authenticated_requests() {
+    let harness = Harness::new();
+    let unauthenticated = harness
+        .send(IncomingRequest::synthetic(
+            "GET",
+            "/api/v1/merchant/payments/00000000-0000-4000-8000-000000000001",
+        ))
+        .await;
+    assert_eq!(unauthenticated.status, 401);
+    assert_eq!(harness.call_count(), 0);
+
+    harness.core.push_json(
+        200,
+        json!({
+            "attempt": { "id": "00000000-0000-4000-8000-000000000001", "reference": "PAY-1" },
+            "refundableAmount": "10.0000"
+        }),
+    );
+    let response = harness
+        .send(authenticated(
+            "GET",
+            "/api/v1/merchant/payments/00000000-0000-4000-8000-000000000001",
+        ))
+        .await;
+    assert_eq!(response.status, 200);
+    let call = harness.last_call().expect("call");
+    assert_eq!(call.method, pg_upstream::CoreMethod::Get);
+    assert_eq!(
+        call.path,
+        "/internal/merchant/payments/00000000-0000-4000-8000-000000000001"
+    );
+    assert_eq!(body(&response)["attempt"]["reference"], json!("PAY-1"));
+}
+
+#[tokio::test]
 async fn the_health_route_reports_the_edge() {
     let harness = Harness::new();
     let response = harness

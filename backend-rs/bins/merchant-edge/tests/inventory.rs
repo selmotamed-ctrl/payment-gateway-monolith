@@ -75,6 +75,8 @@ const EVOLUTION_ROUTE_ADDITIONS: &[(&str, &str)] = &[
     // Audit 2026-12-03: the portal option lists core serves at `/internal/merchant/options/:kind`
     // were never exposed, leaving the wallet/cash-out pickers and table filters empty.
     ("GET", "/api/v1/merchant/options/:kind"),
+    // Live merchant portal parity 2026-12-28: read-only merchant-safe payment detail.
+    ("GET", "/api/v1/merchant/payments/:id"),
 ];
 
 #[test]
@@ -121,7 +123,7 @@ fn the_table_only_adds_the_documented_sandbox_wildcard() {
 #[test]
 fn the_inventory_has_the_documented_merchant_route_count() {
     // 105 API routes + `/health`. The `/sandbox` catch-all is not enumerable by the AST tool.
-    // + 18 Evolution/system-finalization routes added post-TS-retirement.
+    // + 19 Evolution/system-finalization routes added post-TS-retirement.
     assert_eq!(inventory().len(), 106);
     assert_eq!(ROUTES.len(), 107 + EVOLUTION_ROUTE_ADDITIONS.len());
 }

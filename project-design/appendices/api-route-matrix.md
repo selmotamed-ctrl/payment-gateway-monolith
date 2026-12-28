@@ -22,6 +22,7 @@
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/links/:id` |
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/links/:id/attempts` |
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/payments` |
+| `core-rs` | `merchant` | `GET` | `/internal/merchant/payments/:id` |
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/disputes` |
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/disputes/:id` |
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/disputes/:id/attachments` |

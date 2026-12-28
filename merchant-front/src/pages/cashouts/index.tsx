@@ -1,26 +1,36 @@
 import { dc } from "@/utils/dc";
 import { computed, ref } from "vue";
+import { useRouter } from "vue-router";
 import { hasOneOfAuthorities, merchantRole } from "@/state/user";
+import { portalRouteName } from "@/state/sandbox";
 import { useLocale } from "@/utils/vael-compat";
-import {PgAutocomplete, PgButton, PgTextField, PgStack} from "@pg/ui";
-import {PgPage as ScreenContainer} from "@pg/ui";
-import {PageHeader} from "@pg/ui";
-import {StateView} from "@pg/ui";
+import {
+    DescriptionList,
+    FormField,
+    FormModal,
+    MoneyDisplay,
+    MonoRef,
+    PageHeader,
+    PgAutocomplete,
+    PgButton,
+    PgDialog,
+    PgPage as ScreenContainer,
+    PgStack,
+    PgTextField,
+    SectionFields,
+    StatusBadge,
+    TableRowActions,
+    type TableHeader,
+} from "@pg/ui";
 import { DataTable } from "@/tables/DataTable";
-import type { TableHeader } from "@pg/ui";
-import {SectionFields} from "@pg/ui";
 import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
+import { copyToClipboard } from "@/utils/common";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
 import { showConfirm } from "@/utils/confirm";
 import { isValidPositiveAmount } from "@/utils/security/amount";
 
-import {FormModal} from "@pg/ui";
-import {FormField} from "@pg/ui";
-import {StatusBadge} from "@pg/ui";
-import {MoneyDisplay} from "@pg/ui";
-import {MonoRef} from "@pg/ui";
 /** The merchant cash-out DTO (`cashout_requests`): amount/currency/state plus the lifecycle timestamps. */
 type Cashout = {
     id?: string | null;
@@ -29,6 +39,7 @@ type Cashout = {
     amount?: string | null;
     currency?: string | null;
     walletId?: string | null;
+    adjustmentId?: string | null;
     createdAt?: string | null;
     requestedAt?: string | null;
     updatedAt?: string | null;
@@ -76,16 +87,15 @@ const randomIntentKey = (): string => fallbackRandomId();
 
 const CashoutsPage = dc(() => {
     const { t } = useLocale();
+    const router = useRouter();
     // `cashout:request` is privileged: core implies it from `merchant:write` only for MERCHANT_ADMIN.
     const canRequest = computed(
         () =>
             hasOneOfAuthorities(["cashout:request"]) ||
             (merchantRole() === "MERCHANT_ADMIN" && hasOneOfAuthorities(["merchant:write"])),
     );
-    const rows = ref<Cashout[]>([]);
-    const loading = ref(true);
-    const error = ref<string | null>(null);
-    const search = ref<string | null>(null);
+    const refreshKey = ref(0);
+    const detailRow = ref<Cashout | null>(null);
 
     const dialogOpen = ref(false);
     const amount = ref("");
@@ -97,6 +107,7 @@ const CashoutsPage = dc(() => {
     const walletOptions = ref<{ title: string; value: string }[]>([]);
     const walletOptionsError = ref("");
     const formError = ref("");
+    const actionLoading = ref(false);
     // One idempotency key per cash-out intent: reused when the same request is retried, renewed after success or when the dialog is reopened.
     let intentKey = randomIntentKey();
 
@@ -121,31 +132,9 @@ const CashoutsPage = dc(() => {
             showSnackBar({ type: "error", message });
         }
     };
-    const actionLoading = ref(false);
-
-    const load = async () => {
-        loading.value = true;
-        error.value = null;
-        try {
-            const response = await api.get(urlsMap.cashoutsList, {
-                params: { search: search.value || undefined },
-            });
-            const payload = response.data?.data ?? response.data ?? {};
-            rows.value = payload.cashouts ?? payload.rows ?? payload.items ?? [];
-        } catch (e) {
-            error.value = extractApiErrorMessage(e);
-            rows.value = [];
-        } finally {
-            loading.value = false;
-        }
-    };
-
-    void load();
 
     const request = async () => {
-        if (actionLoading.value) {
-            return;
-        }
+        if (actionLoading.value) return;
         formError.value = "";
         if (!isValidPositiveAmount(amount.value)) {
             formError.value = t("Enter a valid amount greater than zero (up to 4 decimals).");
@@ -161,9 +150,7 @@ ${t("IBAN (optional)")}: ${iban.value}` : ""}`,
             type: "warning",
             onConfirm: async () => undefined,
         });
-        if (!confirmed) {
-            return;
-        }
+        if (!confirmed) return;
         actionLoading.value = true;
         try {
             await api.post(urlsMap.cashoutsList, {
@@ -180,7 +167,7 @@ ${t("IBAN (optional)")}: ${iban.value}` : ""}`,
             intentKey = randomIntentKey();
             dialogOpen.value = false;
             showSnackBar({ type: "success", message: t("Request Cash-Out") });
-            await load();
+            refreshKey.value += 1;
         } catch (e) {
             const message = extractApiErrorMessage(e);
             formError.value = message;
@@ -204,10 +191,15 @@ ${t("IBAN (optional)")}: ${iban.value}` : ""}`,
         }
     };
 
+    const openWallet = (id: string) => {
+        void router.push({ name: portalRouteName("WalletDetail"), params: { id } });
+    };
+
     const headers: TableHeader<Cashout>[] = [
         {
             key: "state",
             label: "Cash-Out State",
+            sortKey: "state",
             Value: ({ row }: { row: Cashout }) => (
                 <StatusBadge status={textOrDash(cashoutState(row))} toneOverride={stateTone(cashoutState(row))} />
             ),
@@ -215,6 +207,8 @@ ${t("IBAN (optional)")}: ${iban.value}` : ""}`,
         {
             key: "amount",
             label: "Amount",
+            sortKey: "amount",
+            value: (row) => textOrDash(row.amount),
             Value: ({ row }: { row: Cashout }) => (
                 <MoneyDisplay amount={row.amount} currency={cashoutCurrency(row)} size="sm" />
             ),
@@ -222,13 +216,57 @@ ${t("IBAN (optional)")}: ${iban.value}` : ""}`,
         {
             key: "walletId",
             label: "Wallet",
+            value: (row) => textOrDash(row.walletId),
             Value: ({ row }: { row: Cashout }) =>
-                row.walletId ? <MonoRef value={row.walletId} truncate={14} /> : <>—</>,
+                row.walletId ? (
+                    <PgButton size="small" variant="text" onClick={() => openWallet(row.walletId!)}>
+                        <span class="pg-mono" dir="ltr">{`${row.walletId.slice(0, 8)}…`}</span>
+                    </PgButton>
+                ) : (
+                    <>—</>
+                ),
         },
-        { key: "requestedAt", label: "Submitted At", value: (row) => textOrDash(firstText(row.requestedAt, row.createdAt)) },
+        { key: "requestedAt", label: "Submitted At", sortKey: "requestedAt", value: (row) => textOrDash(firstText(row.requestedAt, row.createdAt)) },
         { key: "processedAt", label: "Processing", value: (row) => textOrDash(row.processedAt) },
         { key: "completedAt", label: "Complete", value: (row) => textOrDash(firstText(row.completedAt, row.subtractedAt)) },
         { key: "subtractedAt", label: "Subtracted", value: (row) => textOrDash(row.subtractedAt) },
+        {
+            key: "actions",
+            label: "Actions Column",
+            sortable: false,
+            Value: ({ row }: { row: Cashout }) => (
+                <TableRowActions
+                    primaryAction={{
+                        label: t("Details"),
+                        icon: "mdi-text-search",
+                        onClick: () => (detailRow.value = row),
+                    }}
+                    items={[
+                        {
+                            key: "wallet",
+                            label: t("Open wallet"),
+                            icon: "mdi-wallet-outline",
+                            hidden: !row.walletId,
+                            onClick: () => {
+                                if (row.walletId) openWallet(row.walletId);
+                            },
+                        },
+                        {
+                            key: "copy",
+                            label: t("Copy cash-out ID"),
+                            icon: "mdi-content-copy",
+                            hidden: !row.id,
+                            onClick: () => {
+                                if (row.id) {
+                                    copyToClipboard(row.id);
+                                    showSnackBar({ type: "success", message: t("Copied") });
+                                }
+                            },
+                        },
+                    ]}
+                />
+            ),
+        },
     ];
 
     return () => (
@@ -257,22 +295,70 @@ ${t("IBAN (optional)")}: ${iban.value}` : ""}`,
                     )}
                 </PageHeader>
 
-                {error.value ? (
-                    <StateView error={error.value} onRetry={() => void load()} />
-                ) : (
-                    <DataTable
-                        title={t("Cash-Outs")}
-                        data={rows.value}
-                        headers={headers}
-                        loading={loading.value}
-                        showNumber={true}
-                        xlsx={false}
-                        noElevation={true}
-                        searchValue={search.value}
-                        setSearchValue={(value) => (search.value = value)}
-                    />
-                )}
+                {/* Server-driven via tableRegistry.Cashouts */}
+                <DataTable
+                    title={t("Cash-Outs")}
+                    data={[]}
+                    headers={headers}
+                    loading={false}
+                    showNumber={true}
+                    xlsx={true}
+                    noElevation={true}
+                    refreshKey={refreshKey.value}
+                />
             </PgStack>
+
+            <PgDialog
+                modelValue={Boolean(detailRow.value)}
+                onUpdate:modelValue={(v: boolean) => {
+                    if (!v) detailRow.value = null;
+                }}
+                title={t("Cash-Out Details")}
+                subtitle={detailRow.value?.id ?? ""}
+                size="md"
+                v-slots={{
+                    footer: () => (
+                        <div class="d-flex ga-2">
+                            {detailRow.value?.walletId ? (
+                                <PgButton
+                                    variant="tonal"
+                                    onClick={() => {
+                                        const id = detailRow.value?.walletId;
+                                        detailRow.value = null;
+                                        if (id) openWallet(id);
+                                    }}
+                                >
+                                    {t("Open wallet")}
+                                </PgButton>
+                            ) : null}
+                            <PgButton variant="text" onClick={() => (detailRow.value = null)}>
+                                {t("Close")}
+                            </PgButton>
+                        </div>
+                    ),
+                }}
+            >
+                {detailRow.value ? (
+                    <DescriptionList
+                        columns={2}
+                        items={[
+                            { label: t("Cash-Out ID"), value: detailRow.value.id ? <MonoRef value={detailRow.value.id} /> : "—" },
+                            {
+                                label: t("Cash-Out State"),
+                                value: <StatusBadge status={textOrDash(cashoutState(detailRow.value))} toneOverride={stateTone(cashoutState(detailRow.value))} />,
+                            },
+                            { label: t("Amount"), value: <MoneyDisplay amount={detailRow.value.amount} currency={cashoutCurrency(detailRow.value)} size="sm" /> },
+                            { label: t("Wallet"), value: detailRow.value.walletId ? <MonoRef value={detailRow.value.walletId} /> : "—" },
+                            { label: t("Adjustment ID"), value: detailRow.value.adjustmentId ? <MonoRef value={detailRow.value.adjustmentId} /> : "—" },
+                            { label: t("Submitted At"), value: textOrDash(firstText(detailRow.value.requestedAt, detailRow.value.createdAt)) },
+                            { label: t("Processing"), value: textOrDash(detailRow.value.processedAt) },
+                            { label: t("Complete"), value: textOrDash(firstText(detailRow.value.completedAt, detailRow.value.subtractedAt)) },
+                            { label: t("Subtracted"), value: textOrDash(detailRow.value.subtractedAt) },
+                            { label: t("Updated At"), value: textOrDash(detailRow.value.updatedAt) },
+                        ]}
+                    />
+                ) : null}
+            </PgDialog>
 
             <FormModal
                 modelValue={dialogOpen.value}

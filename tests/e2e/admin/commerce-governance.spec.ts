@@ -141,7 +141,7 @@ test.describe("wallets: containment is immediate, restoring is governed", () => 
     await page.addInitScript(([key, session]) => window.localStorage.setItem(key, JSON.stringify(session)), [ADMIN_KEY, readerSession] as const);
     await page.goto("/wallets");
     await openRowMenu(page, /1,?250\.5/);
-    await expect(page.getByText(/^Inspect GL account$/)).toBeVisible();
+    await expect(page.getByText(/^Inspect GL account$/)).toHaveCount(0);
     await expect(page.getByText(/^Freeze wallet$/)).toHaveCount(0);
   });
 });

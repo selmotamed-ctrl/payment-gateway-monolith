@@ -869,6 +869,19 @@ fn build_routes() -> Vec<RouteDef> {
             .query(s::payment_query_schema()),
         ),
     ));
+    routes.push(RouteDef::new(
+        "GET",
+        "/api/v1/merchant/payments/:id",
+        Protected,
+        forward(
+            ForwardSpec::new(
+                CoreMethod::Get,
+                "/api/v1/merchant/payments/:id",
+                "/internal/merchant/payments/:id",
+            )
+            .params(s::wallet_params_schema()),
+        ),
+    ));
 
     // ------------------------------------------------------------- disputes
     routes.push(RouteDef::new(
@@ -1906,14 +1919,14 @@ mod tests {
     #[test]
     fn every_inventory_route_is_registered() {
         // The 105 API routes of the route inventory plus `/health`, the sandbox wildcard and the
-        // Evolution/system-finalization routes the inventory cannot enumerate, plus the portal
-        // option lists (`/options/:kind`, restored 2026-12-03).
-        assert_eq!(ROUTES.len(), 126);
+        // Evolution/system-finalization routes the inventory cannot enumerate, plus `/options/:kind`
+        // (restored 2026-12-03) and `/payments/:id` (added 2026-12-28).
+        assert_eq!(ROUTES.len(), 127);
         let api = ROUTES
             .iter()
             .filter(|route| route.pattern.starts_with("/api/v1"))
             .count();
-        assert_eq!(api, 125);
+        assert_eq!(api, 126);
     }
 
     #[test]
@@ -1923,8 +1936,8 @@ mod tests {
         assert_eq!(count(RouteGroup::Auth), 17);
         assert_eq!(count(RouteGroup::Onboarding), 9);
         assert_eq!(count(RouteGroup::External), 14);
-        // 81 forwarded/raw protected routes + the `/sandbox/{*rest}` wildcard.
-        assert_eq!(count(RouteGroup::Protected), 82);
+        // 82 forwarded/raw protected routes + the `/sandbox/{*rest}` wildcard.
+        assert_eq!(count(RouteGroup::Protected), 83);
         assert_eq!(ROUTES.iter().filter(|route| route.method == "*").count(), 1);
     }
 

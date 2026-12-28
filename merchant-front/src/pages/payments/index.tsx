@@ -1,18 +1,22 @@
 import { dc } from "@/utils/dc";
-import { ref } from "vue";
+import { useRouter } from "vue-router";
 import { useLocale } from "@/utils/vael-compat";
-import {PgPage as ScreenContainer, PgStack} from "@pg/ui";
-import {PageHeader} from "@pg/ui";
-import {StateView} from "@pg/ui";
+import {
+    MoneyDisplay,
+    MonoRef,
+    PageHeader,
+    PgButton,
+    PgPage as ScreenContainer,
+    PgProviderBadge,
+    PgStack,
+    StatusBadge,
+    TableRowActions,
+    type BadgeTone,
+    type TableHeader,
+} from "@pg/ui";
 import { DataTable } from "@/tables/DataTable";
-import type { TableHeader } from "@pg/ui";
-import { api } from "@/state/api";
-import { urlsMap } from "@/constants/urlsMap";
-import { extractApiErrorMessage } from "@/utils/errors/extractor";
-
-import {PgProviderBadge, StatusBadge, type BadgeTone} from "@pg/ui";
-import {MoneyDisplay} from "@pg/ui";
-import {MonoRef} from "@pg/ui";
+import { copyToClipboard } from "@/utils/common";
+import { showSnackBar } from "@/utils/snackBar";
 
 /**
  * The merchant attempt DTO (`merchantAttemptListSelect`). Core returns
@@ -23,6 +27,7 @@ import {MonoRef} from "@pg/ui";
 type Payment = {
     id?: string | null;
     reference?: string | null;
+    linkId?: string | null;
     railCode?: string | null;
     railId?: string | null;
     status?: string | null;
@@ -55,39 +60,9 @@ const firstText = (...values: unknown[]): string | null => {
     return null;
 };
 
-const PaymentReference = ({ row }: { row: Payment }) =>
-    row.reference ? <MonoRef value={row.reference} truncate={18} /> : <>—</>;
-
-const ApplicationReference = ({ row }: { row: Payment }) =>
-    row.applicationId ? <MonoRef value={row.applicationId} truncate={14} /> : <>—</>;
-
 const PaymentsPage = dc(() => {
     const { t } = useLocale();
-    const rows = ref<Payment[]>([]);
-    const loading = ref(true);
-    const error = ref<string | null>(null);
-    const search = ref<string | null>(null);
-
-    const load = async () => {
-        loading.value = true;
-        error.value = null;
-        try {
-            const response = await api.get(urlsMap.paymentsList, {
-                params: {
-                    search: search.value || undefined,
-                },
-            });
-            const payload = response.data?.data ?? response.data ?? {};
-            rows.value = payload.payments ?? payload.rows ?? payload.items ?? [];
-        } catch (e) {
-            error.value = extractApiErrorMessage(e);
-            rows.value = [];
-        } finally {
-            loading.value = false;
-        }
-    };
-
-    void load();
+    const router = useRouter();
 
     const statusTone = (status: string): BadgeTone => {
         switch (status) {
@@ -105,16 +80,39 @@ const PaymentsPage = dc(() => {
         }
     };
 
+    const openPayment = (row: Payment) => {
+        if (row.id) {
+            void router.push({ name: "PaymentDetail", params: { id: row.id } });
+        }
+    };
+
     const headers: TableHeader<Payment>[] = [
         {
             key: "reference",
             label: "Reference",
-            Value: PaymentReference,
+            sortKey: "reference",
+            value: (row) => textOrDash(row.reference),
+            Value: ({ row }: { row: Payment }) =>
+                row.reference ? (
+                    row.id ? (
+                        <PgButton size="small" variant="text" onClick={() => openPayment(row)}>
+                            <span class="pg-mono" dir="ltr">
+                                {row.reference.length > 18 ? `${row.reference.slice(0, 18)}…` : row.reference}
+                            </span>
+                        </PgButton>
+                    ) : (
+                        <MonoRef value={row.reference} truncate={18} />
+                    )
+                ) : (
+                    <>—</>
+                ),
         },
         { key: "railCode", label: "Rail Code", value: (row) => textOrDash(firstText(row.railCode, row.railId)) },
         {
             key: "provider",
             label: "Provider",
+            value: (row) =>
+                [row.providerSource, row.providerEnvironment, "LIVE"].filter(Boolean).join(" · ") || "—",
             Value: ({ row }: { row: Payment }) => {
                 const source = row.providerSource ?? (row.providerIdentity?.providerSource as string | undefined) ?? "";
                 const environment = row.providerEnvironment ?? (row.providerIdentity?.providerEnvironment as string | undefined) ?? "";
@@ -125,6 +123,7 @@ const PaymentsPage = dc(() => {
         {
             key: "status",
             label: "Status",
+            sortKey: "status",
             Value: ({ row }: { row: Payment }) => (
                 <StatusBadge status={textOrDash(row.status)} toneOverride={statusTone(row.status ?? "")} />
             ),
@@ -132,6 +131,8 @@ const PaymentsPage = dc(() => {
         {
             key: "amount",
             label: "Amount",
+            sortKey: "amount",
+            value: (row) => textOrDash(firstText(row.amount, row.totalChargedAmount, row.requestedAmount)),
             Value: ({ row }: { row: Payment }) => (
                 <MoneyDisplay
                     amount={firstText(row.amount, row.totalChargedAmount, row.requestedAmount)}
@@ -143,6 +144,7 @@ const PaymentsPage = dc(() => {
         {
             key: "commission",
             label: "Commission",
+            value: (row) => textOrDash(firstText(row.commission, row.platformCommissionAmount)),
             Value: ({ row }: { row: Payment }) => (
                 <MoneyDisplay
                     amount={firstText(row.commission, row.platformCommissionAmount)}
@@ -154,6 +156,7 @@ const PaymentsPage = dc(() => {
         {
             key: "net",
             label: "Net",
+            value: (row) => textOrDash(firstText(row.net, row.netMerchantAmount)),
             Value: ({ row }: { row: Payment }) => (
                 <MoneyDisplay
                     amount={firstText(row.net, row.netMerchantAmount)}
@@ -167,10 +170,73 @@ const PaymentsPage = dc(() => {
         {
             key: "applicationId",
             label: "Application",
-            Value: ApplicationReference,
+            value: (row) => textOrDash(row.applicationId),
+            Value: ({ row }: { row: Payment }) =>
+                row.applicationId ? (
+                    <PgButton
+                        size="small"
+                        variant="text"
+                        onClick={() => void router.push({ name: "ApplicationDetail", params: { id: row.applicationId! } })}
+                    >
+                        <span class="pg-mono" dir="ltr">{`${row.applicationId.slice(0, 8)}…`}</span>
+                    </PgButton>
+                ) : (
+                    <>—</>
+                ),
         },
-        { key: "createdAt", label: "Created At", value: (row) => textOrDash(row.createdAt) },
-        { key: "confirmedAt", label: "Payment Complete", value: (row) => textOrDash(row.confirmedAt) },
+        { key: "createdAt", label: "Created At", sortKey: "createdAt", value: (row) => textOrDash(row.createdAt) },
+        { key: "confirmedAt", label: "Payment Complete", sortKey: "confirmedAt", value: (row) => textOrDash(row.confirmedAt) },
+        {
+            key: "actions",
+            label: "Actions Column",
+            sortable: false,
+            Value: ({ row }: { row: Payment }) => (
+                <TableRowActions
+                    primaryAction={{
+                        label: t("Open"),
+                        icon: "mdi-text-search",
+                        disabled: !row.id,
+                        onClick: () => openPayment(row),
+                    }}
+                    items={[
+                        {
+                            key: "link",
+                            label: t("Open payment link"),
+                            icon: "mdi-link-variant",
+                            hidden: !row.linkId,
+                            onClick: () => {
+                                if (row.linkId) {
+                                    void router.push({ name: "LinkDetail", params: { id: row.linkId } });
+                                }
+                            },
+                        },
+                        {
+                            key: "application",
+                            label: t("Open application"),
+                            icon: "mdi-apps",
+                            hidden: !row.applicationId,
+                            onClick: () => {
+                                if (row.applicationId) {
+                                    void router.push({ name: "ApplicationDetail", params: { id: row.applicationId } });
+                                }
+                            },
+                        },
+                        {
+                            key: "copy",
+                            label: t("Copy reference"),
+                            icon: "mdi-content-copy",
+                            hidden: !row.reference,
+                            onClick: () => {
+                                if (row.reference) {
+                                    copyToClipboard(row.reference);
+                                    showSnackBar({ type: "success", message: t("Copied") });
+                                }
+                            },
+                        },
+                    ]}
+                />
+            ),
+        },
     ];
 
     return () => (
@@ -181,21 +247,16 @@ const PaymentsPage = dc(() => {
                     subtitle={t("Payment attempts, statuses, and settlement references.")}
                 />
 
-                {error.value ? (
-                    <StateView error={error.value} onRetry={() => void load()} />
-                ) : (
-                    <DataTable
-                        title={t("Payments")}
-                        data={rows.value}
-                        headers={headers}
-                        loading={loading.value}
-                        showNumber={true}
-                        xlsx={false}
-                        noElevation={true}
-                        searchValue={search.value}
-                        setSearchValue={(value) => (search.value = value)}
-                    />
-                )}
+                {/* Server-driven via tableRegistry.Payments */}
+                <DataTable
+                    title={t("Payments")}
+                    data={[]}
+                    headers={headers}
+                    loading={false}
+                    showNumber={true}
+                    xlsx={true}
+                    noElevation={true}
+                />
             </PgStack>
         </ScreenContainer>
     );

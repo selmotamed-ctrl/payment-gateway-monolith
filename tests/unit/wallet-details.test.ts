@@ -1,3 +1,4 @@
+import { shardPage } from "@/components/ledger/shardPage";
 import { describe, expect, test } from "vitest";
 import { accountLineFilters, netChangeOf } from "@/components/ledger/accountLinesModel";
 import { referenceRouteOfRefType } from "@/components/ledger/journalModel";
@@ -81,4 +82,17 @@ describe("statement lines table model", () => {
     expect(referenceRouteOfRefType("SETTLEMENT_SWEEP")).toBeNull();
     expect(referenceRouteOfRefType(undefined)).toBeNull();
   });
+});
+
+test("wallet sections have distinct URLs and preserve the old links bookmark", () => {
+  expect(WALLET_TABS).toEqual(["overview", "statement", "gl", "applications", "cashouts", "activity"]);
+  expect(parseWalletTab("links")).toBe("applications");
+});
+
+test("shard pages are disjoint and clamp after a snapshot shrinks", () => {
+  const shards = Array.from({ length: 21 }, (_, id) => id);
+  expect([1, 2, 3].flatMap(page => shardPage(shards, page).rows)).toEqual(shards);
+  expect(shardPage(shards, 3).rows).toEqual([20]);
+  expect(shardPage(shards.slice(0, 10), 3).page).toBe(1);
+  expect(shardPage([], 1)).toEqual({ page: 1, rows: [] });
 });

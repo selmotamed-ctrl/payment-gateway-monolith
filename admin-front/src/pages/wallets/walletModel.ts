@@ -3,11 +3,12 @@ import { flipToNatural } from "@/components/ledger/journalModel";
 import type { WalletAuditEvent } from "./types";
 
 /** Tabs of the wallet page; the value is kept in `?tab=` so a refresh or a shared link lands on the same tab. */
-export const WALLET_TABS = ["overview", "statement", "links", "activity"] as const;
+export const WALLET_TABS = ["overview", "statement", "gl", "applications", "cashouts", "activity"] as const;
 export type WalletTab = (typeof WALLET_TABS)[number];
 
 export const parseWalletTab = (value: unknown): WalletTab => {
     const raw = Array.isArray(value) ? value[0] : value;
+    if (raw === "links") return "applications";
     return (WALLET_TABS as readonly string[]).includes(String(raw)) ? (String(raw) as WalletTab) : "overview";
 };
 

@@ -4,13 +4,13 @@ import { useLocale } from "@/utils/vael-compat";
 import {PgButton, PgAutocomplete, PgTextField, PgStack} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
-import {StateView} from "@pg/ui";
 import { DataTable } from "@/tables/DataTable";
 import {TableRowActions} from "@pg/ui";
 import type { TableHeader } from "@pg/ui";
 import {SectionFields} from "@pg/ui";
 import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
+import { copyToClipboard } from "@/utils/common";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
 
@@ -83,11 +83,8 @@ const authorityGroups = (
 
 const TeamPage = dc(() => {
     const { t } = useLocale();
-    const rows = ref<TeamMember[]>([]);
+    const refreshKey = ref(0);
     const applications = ref<Array<{ id: string; name: string }>>([]);
-    const loading = ref(true);
-    const error = ref<string | null>(null);
-    const search = ref<string | null>(null);
 
     const dialogOpen = ref(false);
     const editing = ref<TeamMember | null>(null);
@@ -110,30 +107,18 @@ const TeamPage = dc(() => {
     const actionLoading = ref(false);
     const formError = ref("");
 
-    const load = async () => {
-        loading.value = true;
-        error.value = null;
+    const loadApplications = async () => {
         try {
-            const [response, appsResponse] = await Promise.all([
-                api.get(urlsMap.usersList, {
-                    params: { search: search.value || undefined },
-                }),
-                api.get(urlsMap.applicationsList, { params: { pageSize: 200 } }).catch(() => null),
-            ]);
-            const payload = response.data?.data ?? response.data ?? {};
-            rows.value = payload.users ?? payload.rows ?? payload.items ?? [];
+            const appsResponse = await api.get(urlsMap.applicationsList, { params: { pageSize: 200 } });
             const appsPayload = appsResponse?.data?.data ?? appsResponse?.data ?? {};
             const appsList = appsPayload.applications ?? appsPayload.rows ?? appsPayload.items ?? [];
             applications.value = appsList.map((a: any) => ({ id: String(a.id), name: a.name ?? String(a.id) }));
-        } catch (e) {
-            error.value = extractApiErrorMessage(e);
-            rows.value = [];
-        } finally {
-            loading.value = false;
+        } catch {
+            applications.value = [];
         }
     };
 
-    void load();
+    void loadApplications();
 
     const openDialog = (member: TeamMember | null) => {
         editing.value = member;
@@ -191,7 +176,7 @@ const TeamPage = dc(() => {
             }
             dialogOpen.value = false;
             showSnackBar({ type: "success", message: t("Saved") });
-            await load();
+            refreshKey.value += 1;
         } catch (e) {
             const message = extractApiErrorMessage(e);
             formError.value = message;
@@ -215,8 +200,8 @@ const TeamPage = dc(() => {
     const headers: TableHeader<TeamMember>[] = [
         { key: "name", label: "Full Name", value: (row) => memberName(row) },
         { key: "username", label: "Username", value: (row) => row.username?.trim() || "—" },
-        { key: "email", label: "Email", value: (row) => row.email ?? "—" },
-        { key: "role", label: "Role", value: (row) => row.role ?? "—" },
+        { key: "email", label: "Email", sortKey: "email", value: (row) => row.email ?? "—" },
+        { key: "role", label: "Role", sortKey: "role", value: (row) => row.role ?? "—" },
         { key: "appScopeIds", label: "Scopes", value: (row) => scopeLabel(row) },
         {
             key: "authorities",
@@ -226,6 +211,7 @@ const TeamPage = dc(() => {
         {
             key: "status",
             label: "Status",
+            sortKey: "status",
             Value: ({ row }: { row: TeamMember }) => (
                 <StatusBadge status={row.status ?? "—"} toneOverride={row.status === "ACTIVE" ? "success" : "warning"} />
             ),
@@ -233,6 +219,7 @@ const TeamPage = dc(() => {
         {
             key: "actions",
             label: "Actions Column",
+            sortable: false,
             Value: ({ row }: { row: TeamMember }) => (
                 <TableRowActions
                     primaryAction={{
@@ -240,7 +227,17 @@ const TeamPage = dc(() => {
                         icon: "mdi-pencil-outline",
                         onClick: () => openDialog(row),
                     }}
-                    items={[]}
+                    items={[
+                        {
+                            key: "copy",
+                            label: t("Copy user ID"),
+                            icon: "mdi-content-copy",
+                            onClick: () => {
+                                copyToClipboard(row.id);
+                                showSnackBar({ type: "success", message: t("Copied") });
+                            },
+                        },
+                    ]}
                 />
             ),
         },
@@ -258,21 +255,17 @@ const TeamPage = dc(() => {
                         </PgButton>
                 </PageHeader>
 
-                {error.value ? (
-                    <StateView error={error.value} onRetry={() => void load()} />
-                ) : (
-                    <DataTable
-                        title={t("Team & Roles")}
-                        data={rows.value}
-                        headers={headers}
-                        loading={loading.value}
-                        showNumber={true}
-                        xlsx={false}
-                        noElevation={true}
-                        searchValue={search.value}
-                        setSearchValue={(value) => (search.value = value)}
-                    />
-                )}
+                {/* Server-driven via tableRegistry.Team */}
+                <DataTable
+                    title={t("Team & Roles")}
+                    data={[]}
+                    headers={headers}
+                    loading={false}
+                    showNumber={true}
+                    xlsx={true}
+                    noElevation={true}
+                    refreshKey={refreshKey.value}
+                />
             </PgStack>
 
             <FormModal

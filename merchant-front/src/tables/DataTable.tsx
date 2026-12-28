@@ -30,7 +30,7 @@ import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { tableRegistry } from "./tableRegistry";
 
 export const DataTable = defineComponent(
-    <T,>(props: DataTableProps<T>) => {
+    <T,>(props: DataTableProps<T> & { refreshKey?: number }) => {
         const display = useDisplay();
         const filterSurface = createTableFilterSurface(!display.mobile.value);
         provide(tableFilterSurfaceKey, filterSurface);
@@ -193,6 +193,15 @@ export const DataTable = defineComponent(
                 scheduleServerFetch(300, 1);
             },
             { deep: true },
+        );
+
+        watch(
+            () => props.refreshKey,
+            () => {
+                if (isServer.value && mounted) {
+                    scheduleServerFetch(0, currentPage.value);
+                }
+            },
         );
 
         const refresh: RefreshMethodData = async ({ nextSkip }: { nextSkip: number }) => {
@@ -475,6 +484,7 @@ export const DataTable = defineComponent(
             "tableContainerStyle",
             "noElevation",
             "title",
+            "refreshKey",
         ] as any[],
     },
 );

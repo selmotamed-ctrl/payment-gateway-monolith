@@ -142,6 +142,12 @@ const router = createRouter({
                     component: () => import("@/pages/wallets/index"),
                 },
                 {
+                    path: "wallets/:id",
+                    name: "WalletDetail",
+                    component: () => import("@/pages/wallets/[id]"),
+                    meta: { parentName: "Wallets" },
+                },
+                {
                     path: "statements",
                     name: "Statements",
                     component: () => import("@/pages/statements/index"),
@@ -150,6 +156,12 @@ const router = createRouter({
                     path: "applications",
                     name: "Applications",
                     component: () => import("@/pages/applications/index"),
+                },
+                {
+                    path: "applications/:id",
+                    name: "ApplicationDetail",
+                    component: () => import("@/pages/applications/[id]"),
+                    meta: { parentName: "Applications" },
                 },
                 {
                     path: "links",
@@ -178,9 +190,21 @@ const router = createRouter({
                     component: () => import("@/pages/payments/index"),
                 },
                 {
+                    path: "payments/:id",
+                    name: "PaymentDetail",
+                    component: () => import("@/pages/payments/[id]"),
+                    meta: { parentName: "Payments" },
+                },
+                {
                     path: "disputes",
                     name: "Disputes",
                     component: () => import("@/pages/disputes/index"),
+                },
+                {
+                    path: "disputes/:id",
+                    name: "DisputeDetail",
+                    component: () => import("@/pages/disputes/[id]"),
+                    meta: { parentName: "Disputes" },
                 },
                 {
                     path: "cashouts",
@@ -238,6 +262,12 @@ const router = createRouter({
                     name: "SandboxMirrorDisputes",
                     component: () => import("@/pages/disputes/index"),
                     meta: { sandboxMirror: true },
+                },
+                {
+                    path: "sandbox/mirror/disputes/:id",
+                    name: "SandboxMirrorDisputeDetail",
+                    component: () => import("@/pages/disputes/[id]"),
+                    meta: { sandboxMirror: true, parentName: "SandboxMirrorDisputes" },
                 },
                 {
                     path: "sandbox/mirror/pos",

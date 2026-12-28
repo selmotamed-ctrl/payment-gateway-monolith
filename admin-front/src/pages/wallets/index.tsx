@@ -20,7 +20,6 @@ import { urlsMap } from "@/constants/urlsMap";
 import {MetricStrip, type MetricItem} from "@pg/ui";
 import {MonoRef} from "@pg/ui";
 import {StatusBadge} from "@pg/ui";
-import { GlAccountDrawer } from "@/components/ledger/GlAccountDrawer";
 import ReasonModal from "@/pages/merchants/components/ReasonModal";
 import {FormChecklist} from "@pg/ui";
 import {
@@ -81,7 +80,6 @@ const WalletsPage = dc(() => {
     } | null>(null);
     let filterTimer: ReturnType<typeof setTimeout> | undefined;
 
-    const glAccountId = ref<string | null>(null);
     const notice = ref<{ approvalRequestId: string | null } | null>(null);
     const target = ref<{ wallet: WalletRow; action: WalletAction } | null>(null);
     const submitting = ref(false);
@@ -251,9 +249,8 @@ const WalletsPage = dc(() => {
             sortable: false,
             Value: ({ row }: { row: WalletRow }) => (
                 <TableRowActions
-                    primaryAction={{ label: t("Inspect"), icon: "mdi-wallet-outline", onClick: () => openWallet(row.id) }}
+                    primaryAction={{ label: t("Open wallet"), icon: "mdi-wallet-outline", onClick: () => openWallet(row.id) }}
                     items={[
-                        { key: "gl", label: t("Inspect GL account"), icon: "mdi-book-open-variant", onClick: () => { glAccountId.value = row.glAccountId; } },
                         { key: "merchant", label: t("Open merchant"), icon: "mdi-storefront-outline", onClick: () => void router.push({ name: "MerchantDetail", params: { id: row.merchantId } }) },
                         ...walletActionsFor(row.status, { canWrite: canWrite.value }).map((action) => ({
                             key: action.key,
@@ -334,7 +331,6 @@ const WalletsPage = dc(() => {
                 />
             </PgStack>
 
-            <GlAccountDrawer accountId={glAccountId.value} onClose={() => (glAccountId.value = null)} onChanged={refreshAll} />
 
             <ReasonModal
                 modelValue={target.value !== null}

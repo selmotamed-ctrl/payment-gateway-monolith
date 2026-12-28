@@ -1,5 +1,6 @@
 import { urlsMap } from "@/constants/urlsMap";
 import { api } from "@/state/api";
+import { sandboxMode } from "@/state/sandbox";
 import type {
     GlobalSearchFetchResult,
     GlobalSearchRequest,
@@ -24,10 +25,11 @@ const globalSearchUrl =
     (urlsMap as unknown as { globalSearch?: string }).globalSearch || FALLBACK_GLOBAL_SEARCH_URL;
 
 function makeCacheKey(request: GlobalSearchRequest): string {
+    const plane = sandboxMode.value ? "sandbox" : "live";
     const query = request.query.trim().toLowerCase();
     const limit = request.limit ?? 5;
     const types = request.types ? [...request.types].sort().join(",") : "*";
-    return `${query}::${limit}::${types}`;
+    return `${plane}::${query}::${limit}::${types}`;
 }
 
 export function clearGlobalSearchCache(): void {

@@ -1,22 +1,26 @@
-import { computed, ref, watch, type PropType, type VNodeChild } from "vue";
+import {
+    DescriptionList,
+    FormChecklist,
+    MoneyDisplay,
+    MonoRef,
+    PageHeader,
+    PgButton,
+    PgPage,
+    PgStack,
+    SegmentedTabs,
+    StateView,
+    StatusBadge,
+    TableRowActions,
+} from "@pg/ui";
+import { computed, ref, watch, type VNodeChild } from "vue";
 import { defineComponent } from "@/utils/dc";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { useLocale } from "@/utils/vael-compat";
-import {PgButton} from "@pg/ui";
 import { api } from "@/state/api";
 import { hasOneOfAuthorities } from "@/state/user";
 import { urlsMap } from "@/constants/urlsMap";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
-import {StateView} from "@pg/ui";
-import {TableRowActions} from "@pg/ui";
-import {SlideOverDrawer} from "@pg/ui";
-import {SegmentedTabs} from "@pg/ui";
-import {FormChecklist} from "@pg/ui";
 import { areChecklistsVisible } from "@/constants/env";
-import {DescriptionList} from "@pg/ui";
-import {MonoRef} from "@pg/ui";
-import {MoneyDisplay} from "@pg/ui";
-import {StatusBadge} from "@pg/ui";
 import {
     applicationActionsFor,
     paymentLinkActionsFor,
@@ -26,10 +30,10 @@ import {
     tokenAllowlistState,
     type EntityAction,
 } from "@/pages/applications/applicationActions";
-import { isRestricted, type GovernanceMode } from "../commerceGovernance";
-import { notifyOutcome, reportCommerceError, runGoverned } from "../governedRequest";
-import ApplicationPolicyModal, { type PolicyApplication } from "./ApplicationPolicyModal";
-import ReasonModal from "./ReasonModal";
+import { isRestricted, type GovernanceMode } from "@/pages/merchants/commerceGovernance";
+import { notifyOutcome, reportCommerceError, runGoverned } from "@/pages/merchants/governedRequest";
+import ApplicationPolicyModal, { type PolicyApplication } from "@/pages/merchants/components/ApplicationPolicyModal";
+import ReasonModal from "@/pages/merchants/components/ReasonModal";
 import {
     ApprovalSubmittedNotice,
     MiniTable,
@@ -40,7 +44,7 @@ import {
     formatDateTime,
     toBadgeTone,
     type PendingApprovalRow,
-} from "./commerceBits";
+} from "@/pages/merchants/components/commerceBits";
 
 export type ApplicationToken = {
     id: string;
@@ -141,27 +145,29 @@ const ACCESS_ACTION_CHECKS = [
     { key: "AUTHORITY_CONFIRMED", label: "Authority to change access confirmed" },
 ] as const;
 
-export const ApplicationDetailDrawer = defineComponent({
-    name: "ApplicationDetailDrawer",
-    props: {
-        applicationId: { type: String as PropType<string | null>, default: null },
-        initialTab: { type: String as PropType<ApplicationTab>, default: "config" },
-    },
-    emits: ["close", "changed"],
+export default defineComponent({
+    name: "ApplicationDetailPage",
     rerender: true,
-    setup(props, { emit }) {
+    setup() {
+        const route = useRoute();
+        const applicationId = computed(() => String(route.params.id));
         const { t } = useLocale();
         const router = useRouter();
         const application = ref<ApplicationDetail | null>(null);
         const loading = ref(false);
         const error = ref<string | null>(null);
-        const tab = ref<ApplicationTab>("config");
+        const tab = computed<ApplicationTab>(() => {
+            const value = route.query.tab;
+            return value === "tokens" || value === "links" || value === "pos" ? value : "config";
+        });
         const notice = ref<{ approvalRequestId: string | null } | null>(null);
         const pendingTarget = ref<PendingTarget | null>(null);
         const policyOpen = ref(false);
         const showChecklists = areChecklistsVisible();
         const actionChecklist = ref<Record<string, boolean>>({});
-        const actionChecklistComplete = computed(() => !showChecklists || ACCESS_ACTION_CHECKS.every((check) => actionChecklist.value[check.key] === true));
+        const actionChecklistComplete = computed(
+            () => !showChecklists || ACCESS_ACTION_CHECKS.every((check) => actionChecklist.value[check.key] === true),
+        );
         const submitting = ref(false);
         const modalError = ref("");
         let sequence = 0;
@@ -187,9 +193,8 @@ export const ApplicationDetailDrawer = defineComponent({
         };
 
         watch(
-            () => [props.applicationId, props.initialTab] as const,
-            ([id, initialTab]) => {
-                tab.value = initialTab;
+            applicationId,
+            (id) => {
                 notice.value = null;
                 pendingTarget.value = null;
                 policyOpen.value = false;
@@ -207,7 +212,9 @@ export const ApplicationDetailDrawer = defineComponent({
 
         const hasPending = computed(() => (application.value?.pendingApprovals.length ?? 0) > 0);
         const actions = computed(() =>
-            application.value ? applicationActionsFor(application.value.status, { canWrite: canWrite.value, hasPendingApproval: hasPending.value }) : [],
+            application.value
+                ? applicationActionsFor(application.value.status, { canWrite: canWrite.value, hasPendingApproval: hasPending.value })
+                : [],
         );
 
         const policyApplication = computed<PolicyApplication | null>(() => {
@@ -236,8 +243,7 @@ export const ApplicationDetailDrawer = defineComponent({
 
         const afterMutation = async (outcome: Awaited<ReturnType<typeof runGoverned>>) => {
             notice.value = outcome.kind === "approval" ? { approvalRequestId: outcome.approvalRequestId } : null;
-            if (props.applicationId) await load(props.applicationId);
-            emit("changed");
+            if (applicationId.value) await load(applicationId.value);
         };
 
         const submit = async (reason: string) => {
@@ -294,7 +300,9 @@ export const ApplicationDetailDrawer = defineComponent({
             const mode = railWhitelistModeOf(current.railWhitelist);
             return (
                 <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
-                    {notice.value && <ApprovalSubmittedNotice approvalRequestId={notice.value.approvalRequestId} onDismiss={() => (notice.value = null)} />}
+                    {notice.value && (
+                        <ApprovalSubmittedNotice approvalRequestId={notice.value.approvalRequestId} onDismiss={() => (notice.value = null)} />
+                    )}
                     {current.pendingApprovals.length > 0 && (
                         <section style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                             <h3 style={{ margin: 0, fontSize: "13px", fontWeight: 600 }}>{t("Pending approvals")}</h3>
@@ -309,7 +317,12 @@ export const ApplicationDetailDrawer = defineComponent({
                             {
                                 label: t("Merchant"),
                                 value: (
-                                    <PgButton size="small" variant="text" style={{ paddingInline: "4px", textTransform: "none" }} onClick={() => void router.push({ name: "MerchantDetail", params: { id: current.merchantId } })}>
+                                    <PgButton
+                                        size="small"
+                                        variant="text"
+                                        style={{ paddingInline: "4px", textTransform: "none" }}
+                                        onClick={() => void router.push({ name: "MerchantDetail", params: { id: current.merchantId } })}
+                                    >
                                         {current.merchant.tradeName || current.merchant.legalName}
                                     </PgButton>
                                 ),
@@ -320,7 +333,10 @@ export const ApplicationDetailDrawer = defineComponent({
                                     <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                                         <MonoRef value={current.assignedWallet.id} truncate={14} />
                                         <span>{current.assignedWallet.currency}</span>
-                                        <StatusBadge status={current.assignedWallet.status} toneOverride={toBadgeTone(current.assignedWallet.status)} />
+                                        <StatusBadge
+                                            status={current.assignedWallet.status}
+                                            toneOverride={toBadgeTone(current.assignedWallet.status)}
+                                        />
                                         <PgButton
                                             size="x-small"
                                             variant="text"
@@ -333,7 +349,13 @@ export const ApplicationDetailDrawer = defineComponent({
                             },
                             {
                                 label: t("Expected monthly volume"),
-                                value: <MoneyOrRestricted amount={current.expectedMonthlyVolume} currency={current.assignedWallet.currency} restricted={isRestricted(current.redactedFields, "expectedMonthlyVolume", current.expectedMonthlyVolume)} />,
+                                value: (
+                                    <MoneyOrRestricted
+                                        amount={current.expectedMonthlyVolume}
+                                        currency={current.assignedWallet.currency}
+                                        restricted={isRestricted(current.redactedFields, "expectedMonthlyVolume", current.expectedMonthlyVolume)}
+                                    />
+                                ),
                             },
                             { label: t("Created"), value: formatDateTime(current.createdAt) },
                             { label: t("Last updated"), value: formatDateTime(current.updatedAt) },
@@ -370,7 +392,10 @@ export const ApplicationDetailDrawer = defineComponent({
                         render: (row: ApplicationToken) => (
                             <span style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                                 <strong style={{ fontSize: "12.5px" }}>{row.name}</strong>
-                                <span dir="ltr" style={{ fontFamily: "var(--pg-font-mono)", fontSize: "11.5px", color: "var(--pg-ink-muted)" }}>{`****${row.lastFour}`}</span>
+                                <span
+                                    dir="ltr"
+                                    style={{ fontFamily: "var(--pg-font-mono)", fontSize: "11.5px", color: "var(--pg-ink-muted)" }}
+                                >{`****${row.lastFour}`}</span>
                             </span>
                         ),
                     },
@@ -378,11 +403,7 @@ export const ApplicationDetailDrawer = defineComponent({
                         key: "env",
                         label: t("Environment"),
                         render: (row: ApplicationToken) => (
-                            <StatusBadge
-                                status={row.env}
-                                label={row.env}
-                                toneOverride={row.env === "SANDBOX" ? "info" : "neutral"}
-                            />
+                            <StatusBadge status={row.env} label={row.env} toneOverride={row.env === "SANDBOX" ? "info" : "neutral"} />
                         ),
                     },
                     { key: "scopes", label: t("Scopes"), render: (row: ApplicationToken) => <PillList items={row.scopes} max={3} emptyLabel="—" /> },
@@ -406,13 +427,22 @@ export const ApplicationDetailDrawer = defineComponent({
                     },
                     { key: "lastUsed", label: t("Last used"), render: (row: ApplicationToken) => formatDateTime(row.lastUsedAt) },
                     { key: "expires", label: t("Expires"), render: (row: ApplicationToken) => formatDateTime(row.expiresAt) },
-                    { key: "status", label: t("Status"), render: (row: ApplicationToken) => <StatusBadge status={row.status} toneOverride={toBadgeTone(row.status)} /> },
+                    {
+                        key: "status",
+                        label: t("Status"),
+                        render: (row: ApplicationToken) => <StatusBadge status={row.status} toneOverride={toBadgeTone(row.status)} />,
+                    },
                     {
                         key: "actions",
                         label: "",
                         align: "end",
                         render: (row: ApplicationToken) =>
-                            rowActions(tokenActionsFor(row.status, canWrite.value), (action) => ({ kind: "token", action, id: row.id, name: `${row.name} ****${row.lastFour}` })),
+                            rowActions(tokenActionsFor(row.status, canWrite.value), (action) => ({
+                                kind: "token",
+                                action,
+                                id: row.id,
+                                name: `${row.name} ****${row.lastFour}`,
+                            })),
                     },
                 ]}
             />
@@ -426,8 +456,25 @@ export const ApplicationDetailDrawer = defineComponent({
                     rows={current.paymentLinks}
                     rowKey={(row: ApplicationLinkRow) => row.id}
                     columns={[
-                        { key: "key", label: t("Link"), render: (row: ApplicationLinkRow) => <MonoRef value={row.key} truncate={14} /> },
-                        { key: "amount", label: t("Amount"), align: "end", render: (row: ApplicationLinkRow) => <MoneyDisplay amount={row.amount} currency={row.currency} size="sm" /> },
+                        {
+                            key: "key",
+                            label: t("Link"),
+                            render: (row: ApplicationLinkRow) => (
+                                <PgButton
+                                    variant="text"
+                                    size="small"
+                                    onClick={() => void router.push({ name: "PaymentLinkDetail", params: { id: row.id } })}
+                                >
+                                    {row.key}
+                                </PgButton>
+                            ),
+                        },
+                        {
+                            key: "amount",
+                            label: t("Amount"),
+                            align: "end",
+                            render: (row: ApplicationLinkRow) => <MoneyDisplay amount={row.amount} currency={row.currency} size="sm" />,
+                        },
                         {
                             key: "uses",
                             label: t("Uses"),
@@ -437,19 +484,30 @@ export const ApplicationDetailDrawer = defineComponent({
                                 </span>
                             ),
                         },
-                        { key: "state", label: t("State"), render: (row: ApplicationLinkRow) => <StatusBadge status={row.state} toneOverride={toBadgeTone(row.state)} /> },
+                        {
+                            key: "state",
+                            label: t("State"),
+                            render: (row: ApplicationLinkRow) => <StatusBadge status={row.state} toneOverride={toBadgeTone(row.state)} />,
+                        },
                         { key: "expires", label: t("Expires"), render: (row: ApplicationLinkRow) => formatDateTime(row.expiresAt) },
                         {
                             key: "actions",
                             label: "",
                             align: "end",
                             render: (row: ApplicationLinkRow) =>
-                                rowActions(paymentLinkActionsFor(row.state, canWrite.value), (action) => ({ kind: "link", action, id: row.id, name: row.key })),
+                                rowActions(paymentLinkActionsFor(row.state, canWrite.value), (action) => ({
+                                    kind: "link",
+                                    action,
+                                    id: row.id,
+                                    name: row.key,
+                                })),
                         },
                     ]}
                 />
                 {current.paymentLinkCount > current.paymentLinks.length && (
-                    <span style={{ fontSize: "12px", color: "var(--pg-ink-muted)" }}>{`${t("Showing the latest")} ${current.paymentLinks.length} / ${current.paymentLinkCount}`}</span>
+                    <span
+                        style={{ fontSize: "12px", color: "var(--pg-ink-muted)" }}
+                    >{`${t("Showing the latest")} ${current.paymentLinks.length} / ${current.paymentLinkCount}`}</span>
                 )}
             </div>
         );
@@ -472,7 +530,11 @@ export const ApplicationDetailDrawer = defineComponent({
                                 </span>
                             ),
                         },
-                        { key: "status", label: t("Status"), render: (row: ApplicationPosRow) => <StatusBadge status={row.status} toneOverride={toBadgeTone(row.status)} /> },
+                        {
+                            key: "status",
+                            label: t("Status"),
+                            render: (row: ApplicationPosRow) => <StatusBadge status={row.status} toneOverride={toBadgeTone(row.status)} />,
+                        },
                         { key: "screens", label: t("Screens"), align: "end", render: (row: ApplicationPosRow) => String(row.screenCount) },
                         { key: "lastActive", label: t("Last active"), render: (row: ApplicationPosRow) => formatDateTime(row.lastActiveAt) },
                         {
@@ -480,12 +542,19 @@ export const ApplicationDetailDrawer = defineComponent({
                             label: "",
                             align: "end",
                             render: (row: ApplicationPosRow) =>
-                                rowActions(posActionsFor(row.status, canWrite.value), (action) => ({ kind: "pos", action, id: row.id, name: row.name })),
+                                rowActions(posActionsFor(row.status, canWrite.value), (action) => ({
+                                    kind: "pos",
+                                    action,
+                                    id: row.id,
+                                    name: row.name,
+                                })),
                         },
                     ]}
                 />
                 {current.posTerminalCount > current.posTerminals.length && (
-                    <span style={{ fontSize: "12px", color: "var(--pg-ink-muted)" }}>{`${t("Showing the latest")} ${current.posTerminals.length} / ${current.posTerminalCount}`}</span>
+                    <span
+                        style={{ fontSize: "12px", color: "var(--pg-ink-muted)" }}
+                    >{`${t("Showing the latest")} ${current.posTerminals.length} / ${current.posTerminalCount}`}</span>
                 )}
             </div>
         );
@@ -499,7 +568,8 @@ export const ApplicationDetailDrawer = defineComponent({
         const targetDescription = (): string => {
             const target = pendingTarget.value;
             if (!target) return "";
-            if (target.kind === "token") return t("A revoked token stops working at once and cannot be restored. The merchant must create a new one.");
+            if (target.kind === "token")
+                return t("A revoked token stops working at once and cannot be restored. The merchant must create a new one.");
             if (target.kind === "link") return t("A cancelled payment link can no longer be paid and cannot be reactivated.");
             if (target.action.mode === "approval") return t("Restoring access needs an independent checker.");
             return t("Restricting access takes effect immediately.");
@@ -509,59 +579,54 @@ export const ApplicationDetailDrawer = defineComponent({
             const current = application.value;
             return (
                 <>
-                    <SlideOverDrawer
-                        modelValue={props.applicationId !== null}
-                        onUpdate:modelValue={(value: boolean) => {
-                            if (!value) emit("close");
-                        }}
-                        title={current ? current.name : t("Application")}
-                        subtitle={current ? current.merchant.tradeName || current.merchant.legalName : ""}
-                        width={720}
-                        v-slots={{
-                            footer: () => (
-                                <>
-                                    {actions.value.map((action) => (
-                                        <PgButton
-                                            key={action.key}
-                                            variant="tonal"
-                                            color={action.danger ? "error" : "primary"}
-                                            prependIcon={action.icon}
-                                            disabled={action.disabled}
-                                            {...{ title: action.disabledReason ? t(action.disabledReason) : undefined }}
-                                            onClick={() => runAction(action)}
-                                        >
-                                            {t(action.label)}
-                                        </PgButton>
-                                    ))}
-                                    <PgButton variant="text" onClick={() => emit("close")}>{t("Close")}</PgButton>
-                                </>
-                            ),
-                        }}
-                    >
-                        {loading.value && !current ? (
-                            <StateView loading />
-                        ) : error.value ? (
-                            <StateView error={error.value} onRetry={() => props.applicationId && void load(props.applicationId)} />
-                        ) : current ? (
-                            <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-                                <SegmentedTabs
-                                    modelValue={tab.value}
-                                    ariaLabel={t("Application sections")}
-                                    tabs={[
-                                        { value: "config", label: t("Configuration and allowlists") },
-                                        { value: "tokens", label: t("API tokens"), count: current.accessTokenCount },
-                                        { value: "links", label: t("Payment links"), count: current.paymentLinkCount },
-                                        { value: "pos", label: t("POS terminals"), count: current.posTerminalCount },
-                                    ]}
-                                    onUpdate:modelValue={(value: string) => (tab.value = value as ApplicationTab)}
-                                />
-                                {tab.value === "config" && renderConfig(current)}
-                                {tab.value === "tokens" && renderTokens(current)}
-                                {tab.value === "links" && renderLinks(current)}
-                                {tab.value === "pos" && renderPos(current)}
-                            </div>
-                        ) : null}
-                    </SlideOverDrawer>
+                    <PgPage>
+                        <PgStack gap="lg">
+                            <PageHeader
+                                title={current?.name || t("Application")}
+                                subtitle={current?.merchant.tradeName || current?.merchant.legalName || ""}
+                            >
+                                <PgButton variant="text" onClick={() => void router.push({ name: "Applications" })}>
+                                    {t("Applications")}
+                                </PgButton>
+                                {actions.value.map((action) => (
+                                    <PgButton
+                                        key={action.key}
+                                        variant="tonal"
+                                        color={action.danger ? "error" : "primary"}
+                                        prependIcon={action.icon}
+                                        disabled={action.disabled}
+                                        {...{ title: action.disabledReason ? t(action.disabledReason) : undefined }}
+                                        onClick={() => runAction(action)}
+                                    >
+                                        {t(action.label)}
+                                    </PgButton>
+                                ))}
+                            </PageHeader>
+                            {loading.value && !current ? (
+                                <StateView loading />
+                            ) : error.value ? (
+                                <StateView error={error.value} onRetry={() => applicationId.value && void load(applicationId.value)} />
+                            ) : current ? (
+                                <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+                                    <SegmentedTabs
+                                        modelValue={tab.value}
+                                        ariaLabel={t("Application sections")}
+                                        tabs={[
+                                            { value: "config", label: t("Configuration and allowlists") },
+                                            { value: "tokens", label: t("API tokens"), count: current.accessTokenCount },
+                                            { value: "links", label: t("Payment links"), count: current.paymentLinkCount },
+                                            { value: "pos", label: t("POS terminals"), count: current.posTerminalCount },
+                                        ]}
+                                        onUpdate:modelValue={(value: string) => void router.replace({ query: { tab: value } })}
+                                    />
+                                    {tab.value === "config" && renderConfig(current)}
+                                    {tab.value === "tokens" && renderTokens(current)}
+                                    {tab.value === "links" && renderLinks(current)}
+                                    {tab.value === "pos" && renderPos(current)}
+                                </div>
+                            ) : null}
+                        </PgStack>
+                    </PgPage>
 
                     <ReasonModal
                         modelValue={pendingTarget.value !== null}
@@ -599,5 +664,3 @@ export const ApplicationDetailDrawer = defineComponent({
         };
     },
 });
-
-export default ApplicationDetailDrawer;

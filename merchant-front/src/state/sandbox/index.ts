@@ -58,10 +58,14 @@ export const SANDBOX_ROUTE_ALIASES: Record<string, string> = {
     Wallets: "SandboxWallets",
     WalletDetail: "SandboxWalletDetail",
     Applications: "SandboxApplications",
+    ApplicationDetail: "SandboxApplicationDetail",
     Links: "SandboxLinks",
+    LinkDetail: "SandboxLinkDetail",
     Payments: "SandboxPayments",
+    PaymentDetail: "SandboxPaymentDetail",
     Cashouts: "SandboxMirrorCashouts",
     Disputes: "SandboxMirrorDisputes",
+    DisputeDetail: "SandboxMirrorDisputeDetail",
     PosTerminals: "SandboxMirrorPos",
     PosScreen: "SandboxMirrorPosScreen",
     Credentials: "SandboxMirrorCredentials",
@@ -77,6 +81,7 @@ export const SANDBOX_ROUTE_ALIASES: Record<string, string> = {
     MerchantReportsChromeNeedsMigration: "SandboxMirrorReportsChromeNeedsMigration",
     SandboxMirrorCashouts: "SandboxMirrorCashouts",
     SandboxMirrorDisputes: "SandboxMirrorDisputes",
+    SandboxMirrorDisputeDetail: "SandboxMirrorDisputeDetail",
     SandboxMirrorPos: "SandboxMirrorPos",
     SandboxMirrorCredentials: "SandboxMirrorCredentials",
     SandboxMirrorTeam: "SandboxMirrorTeam",
@@ -86,3 +91,7 @@ export const SANDBOX_ROUTE_ALIASES: Record<string, string> = {
     SandboxMirrorReports: "SandboxMirrorReports",
     SandboxMirrorReportsStudio: "SandboxMirrorReportsStudio",
 };
+
+/** Resolves a Live route name to its Sandbox/Mirror counterpart when inside Sandbox mode. */
+export const portalRouteName = (liveName: string): string =>
+    sandboxMode.value ? (SANDBOX_ROUTE_ALIASES[liveName] ?? liveName) : liveName;

@@ -35,7 +35,6 @@ import {DescriptionList} from "@pg/ui";
 import {StatusBadge, type BadgeTone} from "@pg/ui";
 import {SectionFields} from "@pg/ui";
 import {JsonValueList} from "@pg/ui";
-import { JournalEntryDrawer } from "@/components/ledger/JournalEntryDrawer";
 import {
     EVIDENCE_FIELD_LIMIT,
     EVIDENCE_LABELS,
@@ -179,7 +178,6 @@ const DisputesPage = dc(() => {
     const detailLoading = ref(false);
     const actionLoading = ref(false);
     const evidenceForm = ref<EvidenceForm>(emptyEvidenceForm());
-    const journalEntryId = ref<string | null>(null);
     const evidenceChecklist = ref<Record<string, boolean>>({});
     const exportLoading = ref(false);
     const exportOpen = ref(false);
@@ -828,7 +826,7 @@ const DisputesPage = dc(() => {
                                 <ThemedText type="defaultSemiBold" style={{ fontSize: "13px" }}>{t("Dispute context")}</ThemedText>
                                 <DescriptionList items={[
                                     { label: t("Merchant"), value: selected.value.merchantName || "—" },
-                                    { label: t("Attempt"), value: <MonoRef value={selected.value.attemptReference || selected.value.attemptId} /> },
+                                    { label: t("Attempt"), value: <PgButton variant="text" size="small" onClick={() => selected.value && void router.push({ name: "PaymentAttemptDetail", params: { id: selected.value.attemptId } })}>{selected.value.attemptReference || selected.value.attemptId}</PgButton> },
                                     { label: t("Attempt status"), value: selected.value.attemptStatus || "—" },
                                     { label: t("Settled amount"), value: <MoneyDisplay amount={selected.value.attemptSettledAmount} currency={selected.value.currency} size="sm" /> },
                                     { label: t("Rail"), value: `${selected.value.railCode || "—"} ${selected.value.railName || ""}`.trim() },
@@ -853,7 +851,7 @@ const DisputesPage = dc(() => {
                                         value: selected.value.adjustmentJournalEntryId ? (
                                             <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap", justifyContent: "flex-end" }}>
                                                 <MonoRef value={selected.value.adjustmentJournalEntryId} truncate={18} />
-                                                <PgButton size="x-small" variant="tonal" onClick={() => (journalEntryId.value = selected.value?.adjustmentJournalEntryId ?? null)}>{t("View entry")}</PgButton>
+                                                <PgButton size="x-small" variant="tonal" onClick={() => selected.value?.adjustmentJournalEntryId && void router.push({ name: "JournalEntryDetail", params: { id: selected.value.adjustmentJournalEntryId } })}>{t("View entry")}</PgButton>
                                             </span>
                                         ) : "—",
                                     },
@@ -999,7 +997,6 @@ const DisputesPage = dc(() => {
                     incompleteMessage={t("Complete all evidence checklist items before submitting")}
                 />
             </FormModal>
-            <JournalEntryDrawer entryId={journalEntryId.value} onClose={() => (journalEntryId.value = null)} />
         </ScreenContainer>
     );
 });

@@ -6,13 +6,13 @@ import { hasOneOfAuthorities } from "@/state/user";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {ThemedView} from "@pg/ui";
-import {StateView} from "@pg/ui";
 import { DataTable } from "@/tables/DataTable";
 import {TableRowActions} from "@pg/ui";
 import type { TableHeader } from "@pg/ui";
 import {SectionFields} from "@pg/ui";
 import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
+import { copyToClipboard } from "@/utils/common";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
 
@@ -53,11 +53,8 @@ const DeveloperTokensPage = dc(() => {
     // MERCHANT_ADMIN (the `tokens.create`/`tokens.revoke` UI projection is broader and would let a
     // staff member see actions the API rejects).
     const canManageTokens = computed(() => hasOneOfAuthorities(["token:manage"]));
-    const rows = ref<AccessToken[]>([]);
+    const refreshKey = ref(0);
     const applications = ref<Array<{ id: string; name: string }>>([]);
-    const loading = ref(true);
-    const error = ref<string | null>(null);
-    const search = ref<string | null>(null);
 
     const createOpen = ref(false);
     const form = ref({
@@ -77,36 +74,18 @@ const DeveloperTokensPage = dc(() => {
     const ipModalEnabled = ref(false);
     const ipList = ref("");
 
-    const load = async () => {
-        loading.value = true;
-        error.value = null;
+    const loadApplications = async () => {
         try {
-            const [response, appsResponse] = await Promise.all([
-                api.get(urlsMap.tokensList, {
-                    params: { search: search.value || undefined },
-                }),
-                api.get(urlsMap.applicationsList).catch(() => null),
-            ]);
-            const payload = response.data?.data ?? response.data ?? {};
-            const tokens = payload.tokens ?? payload.rows ?? payload.items ?? [];
+            const appsResponse = await api.get(urlsMap.applicationsList, { params: { pageSize: 200 } });
             const appsPayload = appsResponse?.data?.data ?? appsResponse?.data ?? {};
             const appsList = appsPayload.applications ?? appsPayload.rows ?? appsPayload.items ?? [];
             applications.value = appsList.map((a: any) => ({ id: a.id, name: a.name }));
-            rows.value = tokens.map((token: any) => ({
-                ...token,
-                tokenPrefix: token.tokenPrefix ?? token.lastFour ?? "",
-                ipAllowlist: token.ipAllowlist ?? token.allowedCidrs ?? [],
-                ipWhitelistEnabled: token.ipWhitelistEnabled ?? (token.allowedCidrs ?? []).length > 0,
-            }));
-        } catch (e) {
-            error.value = extractApiErrorMessage(e);
-            rows.value = [];
-        } finally {
-            loading.value = false;
+        } catch {
+            applications.value = [];
         }
     };
 
-    void load();
+    void loadApplications();
 
     const createValidationError = computed(() => {
         const length = Array.from(form.value.name.trim()).length;
@@ -148,7 +127,7 @@ const DeveloperTokensPage = dc(() => {
             createdSecret.value = payload.token ?? payload.secret ?? null;
             createOpen.value = false;
             showSnackBar({ type: "success", message: t("Created") });
-            await load();
+            refreshKey.value += 1;
         } catch (e) {
             const message = extractApiErrorMessage(e);
             formError.value = message;
@@ -169,7 +148,7 @@ const DeveloperTokensPage = dc(() => {
         try {
             await api.delete(urlsMap.tokenDetail(token.id));
             showSnackBar({ type: "success", message: t("Revoke") });
-            await load();
+            refreshKey.value += 1;
         } catch (e) {
             showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
         }
@@ -201,7 +180,7 @@ const DeveloperTokensPage = dc(() => {
             });
             ipOpen.value = false;
             showSnackBar({ type: "success", message: t("Saved") });
-            await load();
+            refreshKey.value += 1;
         } catch (e) {
             const message = extractApiErrorMessage(e);
             formError.value = message;
@@ -212,13 +191,14 @@ const DeveloperTokensPage = dc(() => {
     };
 
     const headers: TableHeader<AccessToken>[] = [
-        { key: "name", label: "Token Name", value: (row) => row.name },
+        { key: "name", label: "Token Name", sortKey: "name", value: (row) => row.name },
         {
             key: "tokenPrefix",
             label: "Token Prefix",
+            value: (row) => row.tokenPrefix || (row as any).lastFour || row.publicId || "—",
             Value: ({ row }: { row: AccessToken }) => (
                 <ThemedView style={{ flexDirection: "row", gap: "6px", alignItems: "center" }}>
-                    <MonoRef value={row.tokenPrefix || row.publicId || "—"} truncate={22} />
+                    <MonoRef value={row.tokenPrefix || (row as any).lastFour || row.publicId || "—"} truncate={22} />
                     <MetaPill size="x-small" color={(row.tokenVersion ?? 1) === 2 ? "info" : "neutral"}>
                         {`v${row.tokenVersion ?? 1}`}
                     </MetaPill>
@@ -229,29 +209,35 @@ const DeveloperTokensPage = dc(() => {
         {
             key: "ipWhitelistEnabled",
             label: "IP Whitelist",
-            Value: ({ row }: { row: AccessToken }) => (
-                <StatusBadge
-                    status={row.ipWhitelistEnabled ? "ON" : "OFF"}
-                    label={row.ipWhitelistEnabled ? t("On") : t("Off")}
-                    toneOverride={row.ipWhitelistEnabled ? "success" : "neutral"}
-                />
-            ),
+            Value: ({ row }: { row: AccessToken }) => {
+                const enabled = row.ipWhitelistEnabled ?? (((row as any).allowedCidrs ?? []).length > 0);
+                return (
+                    <StatusBadge
+                        status={enabled ? "ON" : "OFF"}
+                        label={enabled ? t("On") : t("Off")}
+                        toneOverride={enabled ? "success" : "neutral"}
+                    />
+                );
+            },
         },
         {
             key: "ipAllowlist",
             label: "CIDR",
-            Value: ({ row }: { row: AccessToken }) =>
-                (row.ipAllowlist ?? []).length ? (
+            value: (row) => (row.ipAllowlist ?? (row as any).allowedCidrs ?? []).join(", ") || "—",
+            Value: ({ row }: { row: AccessToken }) => {
+                const cidrs: string[] = row.ipAllowlist ?? (row as any).allowedCidrs ?? [];
+                return cidrs.length ? (
                     <ThemedView style={{ flexDirection: "row", gap: "4px", flexWrap: "wrap" }}>
-                        {(row.ipAllowlist ?? []).map((cidr) => (
+                        {cidrs.map((cidr) => (
                             <MonoRef key={cidr} value={cidr} />
                         ))}
                     </ThemedView>
                 ) : (
                     <span style={{ color: "var(--pg-ink-faint)" }}>—</span>
-                ),
+                );
+            },
         },
-        { key: "lastUsedAt", label: "Last Used", value: (row) => row.lastUsedAt ?? t("Never") },
+        { key: "lastUsedAt", label: "Last Used", sortKey: "lastUsedAt", value: (row) => row.lastUsedAt ?? t("Never") },
         { key: "expiresAt", label: "Expires", value: (row) => row.expiresAt ?? t("Never") },
         {
             key: "revokedAt",
@@ -267,33 +253,47 @@ const DeveloperTokensPage = dc(() => {
         {
             key: "actions",
             label: "Actions Column",
-            Value: ({ row }: { row: AccessToken }) => (
-                <TableRowActions
-                    primaryAction={{
-                        label: t("IP Whitelist"),
-                        icon: "mdi-shield-edit-outline",
-                        disabled: !canManageTokens.value,
-                        onClick: () => {
-                            activeToken.value = row;
-                            ipModalEnabled.value = Boolean(row.ipWhitelistEnabled);
-                            ipList.value = (row.ipAllowlist ?? []).join(", ");
-                            formError.value = "";
-                            ipOpen.value = true;
-                        },
-                    }}
-                    items={[
-                        {
-                            key: "revoke",
-                            label: t("Revoke"),
-                            icon: "mdi-key-remove",
-                            danger: true,
-                            disabled: !canManageTokens.value || !!row.revokedAt,
-                            dividerBefore: true,
-                            onClick: () => void revoke(row),
-                        },
-                    ]}
-                />
-            ),
+            sortable: false,
+            Value: ({ row }: { row: AccessToken }) => {
+                const cidrs: string[] = row.ipAllowlist ?? (row as any).allowedCidrs ?? [];
+                const enabled = row.ipWhitelistEnabled ?? cidrs.length > 0;
+                return (
+                    <TableRowActions
+                        primaryAction={{
+                            label: t("IP Whitelist"),
+                            icon: "mdi-shield-edit-outline",
+                            disabled: !canManageTokens.value,
+                            onClick: () => {
+                                activeToken.value = row;
+                                ipModalEnabled.value = Boolean(enabled);
+                                ipList.value = cidrs.join(", ");
+                                formError.value = "";
+                                ipOpen.value = true;
+                            },
+                        }}
+                        items={[
+                            {
+                                key: "copy",
+                                label: t("Copy token ID"),
+                                icon: "mdi-content-copy",
+                                onClick: () => {
+                                    copyToClipboard(row.id);
+                                    showSnackBar({ type: "success", message: t("Copied") });
+                                },
+                            },
+                            {
+                                key: "revoke",
+                                label: t("Revoke"),
+                                icon: "mdi-key-remove",
+                                danger: true,
+                                disabled: !canManageTokens.value || !!row.revokedAt,
+                                dividerBefore: true,
+                                onClick: () => void revoke(row),
+                            },
+                        ]}
+                    />
+                );
+            },
         },
     ];
 
@@ -337,21 +337,17 @@ const DeveloperTokensPage = dc(() => {
                     </SurfaceCard>
                 )}
 
-                {error.value ? (
-                    <StateView error={error.value} onRetry={() => void load()} />
-                ) : (
-                    <DataTable
-                        title={t("Developer Tokens")}
-                        data={rows.value}
-                        headers={headers}
-                        loading={loading.value}
-                        showNumber={true}
-                        xlsx={false}
-                        noElevation={true}
-                        searchValue={search.value}
-                        setSearchValue={(value) => (search.value = value)}
-                    />
-                )}
+                {/* Server-driven via tableRegistry.DeveloperTokens */}
+                <DataTable
+                    title={t("Developer Tokens")}
+                    data={[]}
+                    headers={headers}
+                    loading={false}
+                    showNumber={true}
+                    xlsx={true}
+                    noElevation={true}
+                    refreshKey={refreshKey.value}
+                />
             </PgStack>
 
             <FormModal

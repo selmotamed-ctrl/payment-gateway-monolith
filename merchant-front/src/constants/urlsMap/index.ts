@@ -25,6 +25,7 @@ export const urlsMap = {
     onboardingWithdraw: "v1/merchant/onboarding/join-request/withdraw",
 
     walletsList: "v1/merchant/wallets",
+    walletDetail: (id: string) => `v1/merchant/wallets/${id}`,
     walletBalance: (id: string) => `v1/merchant/wallets/${id}/balance`,
     walletStatements: (id: string) => `v1/merchant/wallets/${id}/statements`,
     walletStatementExport: (id: string, month: string) =>
@@ -47,8 +48,10 @@ export const urlsMap = {
     posScreenStream: (code: string) => `${getBaseUrl()}/v1/merchant/pos/screens/${encodeURIComponent(code)}/stream`,
 
     paymentsList: "v1/merchant/payments",
+    paymentDetail: (id: string) => `v1/merchant/payments/${id}`,
 
     disputesList: "v1/merchant/disputes",
+    disputeDetail: (id: string) => `v1/merchant/disputes/${id}`,
     disputeEvidence: (id: string) => `v1/merchant/disputes/${id}/evidence`,
     disputeAttachments: (id: string) => `v1/merchant/disputes/${id}/attachments`,
     disputeAttachmentContent: (id: string, attachmentId: string) => `v1/merchant/disputes/${id}/attachments/${attachmentId}/content`,

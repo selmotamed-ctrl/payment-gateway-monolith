@@ -3,8 +3,8 @@ id: companion.offline
 title: Offline Android Companion
 status: partial
 confidence: high
-last_verified: 2026-12-17
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-28
+verified_against: admin-payment-investigations-2026-12-28
 code:
   - companion-app
   - design/06-ui/pg_companion_offline_android_app.md
@@ -138,3 +138,5 @@ The last recorded signed build (2026-11-06) was a 3.8 MiB APK with SHA-256 `7596
 - 2026-12-02: Historical counts (15/147/147 Arabic/166/27/36/73/33; 12 modules/58 lessons/116 checks/242 questions/18 labs/104 tasks/13 drills); six simulators; 72 tests; transform/crypto/Evolution parity suites.
 - 2026-12-17: Content refreshed for the provider redesign (15 books/148 articles with 148 Arabic overlays/173 terms/75 quick answers/33 screens; Academy 12 modules/58 lessons/116 checks/242 questions/18 labs/104 tasks/8 exams/13 drills/7 pages); `content:check` and 72 tests pass.
 - 2026-12-17 (audit closure): Companion bundle synced to the final provider/sandbox implementation and regenerated from canonical snapshots (`content:check`, typecheck, 72 tests pass); no APK rebuild/device install was performed in this closure pass (GAP-050/051 remain open for device/OTA verification).
+
+The December 28 snapshot includes the English and Arabic operator guide updates for payment lookup, wallet sections and inbound webhook diagnostics.

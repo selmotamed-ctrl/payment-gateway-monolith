@@ -96,21 +96,8 @@ export const clientSearchRegistry = new ClientSearchTargetRegistry();
         icon: "mdi-credit-card-check-outline",
         groupLabel: { en: "Payment Attempts", ar: "محاولات الدفع" },
         kindLabel: { en: "Attempt", ar: "محاولة دفع" },
-        primaryRouteName: "MerchantDetail",
-        resolveTarget: (item, rawQuery) => {
-            const merchantId = String(item.merchantId ?? "").trim();
-            if (!merchantId) {
-                return null;
-            }
-            return {
-                name: "MerchantDetail",
-                params: { id: merchantId },
-                query: {
-                    tab: "transactions",
-                    reference: item.reference || rawQuery.trim(),
-                },
-            };
-        },
+        primaryRouteName: "PaymentAttemptDetail",
+        resolveTarget: routeParamTarget("PaymentAttemptDetail", "id"),
     }),
     defineSearchTargetPlugin({
         type: "operator_case",
@@ -303,6 +290,12 @@ const ROUTE_PARENT_MAP: Record<string, string> = {
     JoinRequestDetail: "JoinRequests",
     KybReviewDetail: "KybReview",
     MerchantDetail: "Merchants",
+    PaymentAttemptDetail: "Transactions",
+    PaymentLinkDetail: "PaymentLinks",
+    ApplicationDetail: "Applications",
+    JournalEntryDetail: "JournalEntries",
+    InboundWebhookDetail: "InboundWebhooks",
+    WalletDetail: "Wallets",
     AdminUserDetail: "AdminUsers",
     OperatorCaseDetail: "OperatorCases",
     GatewayInquirySchedules: "OperatorCases",

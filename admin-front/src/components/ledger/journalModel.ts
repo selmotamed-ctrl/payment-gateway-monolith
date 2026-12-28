@@ -128,7 +128,7 @@ export const journalReferenceTarget = (reference: { route?: string | null; id?: 
     if (!id) return { kind: "plain" };
     switch (reference?.route) {
         case "attempt":
-            return { kind: "link", location: { name: "Transactions", query: { open: id } } };
+            return { kind: "link", location: { name: "PaymentAttemptDetail", params: { id: id } } };
         case "adjustment":
             return { kind: "link", location: { name: "Adjustments", query: { open: id } } };
         case "aml-case":

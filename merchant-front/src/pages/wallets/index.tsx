@@ -3,23 +3,27 @@ import { computed, ref } from "vue";
 import { hasOneOfAuthorities } from "@/state/user";
 import { useLocale } from "@/utils/vael-compat";
 import { useRouter } from "vue-router";
-import {PgAutocomplete, PgButton, PgTextField, PgStack} from "@pg/ui";
-import {PgPage as ScreenContainer} from "@pg/ui";
-import {PageHeader} from "@pg/ui";
-import {StateView} from "@pg/ui";
+import {
+    FormField,
+    FormModal,
+    MoneyDisplay,
+    PageHeader,
+    PgAutocomplete,
+    PgButton,
+    PgPage as ScreenContainer,
+    PgStack,
+    PgTextField,
+    SectionFields,
+    StatusBadge,
+    TableRowActions,
+    type TableHeader,
+} from "@pg/ui";
 import { DataTable } from "@/tables/DataTable";
-import {TableRowActions} from "@pg/ui";
-import type { TableHeader } from "@pg/ui";
-import {SectionFields} from "@pg/ui";
 import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
+import { copyToClipboard } from "@/utils/common";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
-
-import {FormModal} from "@pg/ui";
-import {FormField} from "@pg/ui";
-import {StatusBadge} from "@pg/ui";
-import {MoneyDisplay} from "@pg/ui";
 
 /**
  * The merchant wallet DTO. `balance` / `pendingBalance` / `negativeBalance` /
@@ -61,18 +65,16 @@ const walletName = (row: Wallet): string =>
 const WalletsPage = dc(() => {
     const { t } = useLocale();
     const canCreate = computed(() => hasOneOfAuthorities(["wallet:create", "merchant:write"]));
-    const canReadStatements = computed(() => hasOneOfAuthorities(["statements.read"]));
+    const canReadStatements = computed(() => hasOneOfAuthorities(["statements.read", "statements.export"]));
     const router = useRouter();
-    const rows = ref<Wallet[]>([]);
-    const loading = ref(true);
-    const error = ref<string | null>(null);
-    const search = ref<string | null>(null);
+    const refreshKey = ref(0);
 
     const dialogOpen = ref(false);
     const form = ref({ name: "", currency: "LYD", applicationId: "" });
     const applicationOptions = ref<{ title: string; value: string }[]>([]);
     const applicationOptionsError = ref("");
     const formError = ref("");
+    const actionLoading = ref(false);
 
     const loadApplications = async () => {
         const previousError = applicationOptionsError.value;
@@ -95,26 +97,6 @@ const WalletsPage = dc(() => {
             showSnackBar({ type: "error", message });
         }
     };
-    const actionLoading = ref(false);
-
-    const load = async () => {
-        loading.value = true;
-        error.value = null;
-        try {
-            const response = await api.get(urlsMap.walletsList, {
-                params: { search: search.value || undefined },
-            });
-            const payload = response.data?.data ?? response.data ?? {};
-            rows.value = payload.wallets ?? payload.rows ?? payload.items ?? [];
-        } catch (e) {
-            error.value = extractApiErrorMessage(e);
-            rows.value = [];
-        } finally {
-            loading.value = false;
-        }
-    };
-
-    void load();
 
     const createWallet = async () => {
         actionLoading.value = true;
@@ -127,7 +109,7 @@ const WalletsPage = dc(() => {
             });
             dialogOpen.value = false;
             showSnackBar({ type: "success", message: t("Created") });
-            await load();
+            refreshKey.value += 1;
         } catch (e) {
             const message = extractApiErrorMessage(e);
             formError.value = message;
@@ -137,12 +119,31 @@ const WalletsPage = dc(() => {
         }
     };
 
+    const openWallet = (row: Wallet) => {
+        if (row.id) {
+            void router.push({ name: "WalletDetail", params: { id: row.id } });
+        }
+    };
+
     const headers: TableHeader<Wallet>[] = [
-        { key: "name", label: "Wallet Name", value: (row) => walletName(row) },
-        { key: "currency", label: "Currency", value: (row) => textOrDash(row.currency) },
+        {
+            key: "name",
+            label: "Wallet Name",
+            value: (row) => walletName(row),
+            Value: ({ row }: { row: Wallet }) =>
+                row.id ? (
+                    <PgButton size="small" variant="text" onClick={() => openWallet(row)}>
+                        {walletName(row)}
+                    </PgButton>
+                ) : (
+                    <>{walletName(row)}</>
+                ),
+        },
+        { key: "currency", label: "Currency", sortKey: "currency", value: (row) => textOrDash(row.currency) },
         {
             key: "balance",
             label: "Wallet Balance",
+            value: (row) => textOrDash(firstText(row.balance, row.availableBalance)),
             Value: ({ row }: { row: Wallet }) => (
                 <MoneyDisplay
                     amount={firstText(row.balance, row.availableBalance)}
@@ -154,6 +155,7 @@ const WalletsPage = dc(() => {
         {
             key: "pendingBalance",
             label: "Pending",
+            value: (row) => textOrDash(row.pendingBalance),
             Value: ({ row }: { row: Wallet }) => (
                 <MoneyDisplay amount={row.pendingBalance} currency={row.currency ?? "LYD"} size="sm" />
             ),
@@ -161,6 +163,7 @@ const WalletsPage = dc(() => {
         {
             key: "negativeBalance",
             label: "Amount Due",
+            value: (row) => textOrDash(row.negativeBalance),
             Value: ({ row }: { row: Wallet }) => (
                 <MoneyDisplay amount={row.negativeBalance} currency={row.currency ?? "LYD"} size="sm" colorSign />
             ),
@@ -168,6 +171,7 @@ const WalletsPage = dc(() => {
         {
             key: "negativeBalanceCeiling",
             label: "Amount Due Limit",
+            value: (row) => textOrDash(row.negativeBalanceCeiling),
             Value: ({ row }: { row: Wallet }) => (
                 <MoneyDisplay amount={row.negativeBalanceCeiling} currency={row.currency ?? "LYD"} size="sm" />
             ),
@@ -175,6 +179,7 @@ const WalletsPage = dc(() => {
         {
             key: "status",
             label: "Status",
+            sortKey: "status",
             Value: ({ row }: { row: Wallet }) => (
                 <StatusBadge status={textOrDash(row.status)} toneOverride={row.status === "ACTIVE" ? "success" : "warning"} />
             ),
@@ -183,22 +188,30 @@ const WalletsPage = dc(() => {
         {
             key: "actions",
             label: "Actions Column",
+            sortable: false,
             Value: ({ row }: { row: Wallet }) => (
                 <TableRowActions
                     primaryAction={{
-                        label: t("Statements"),
-                        icon: "mdi-file-document-outline",
-                        disabled: !canReadStatements.value || !row.id,
-                        onClick: () => {
-                            if (row.id) {
-                                void router.push({ name: "Statements", query: { walletId: row.id } });
-                            }
-                        },
+                        label: t("Open"),
+                        icon: "mdi-text-search",
+                        disabled: !row.id,
+                        onClick: () => openWallet(row),
                     }}
                     items={[
                         {
+                            key: "statements",
+                            label: t("Statements"),
+                            icon: "mdi-file-document-outline",
+                            disabled: !canReadStatements.value || !row.id,
+                            onClick: () => {
+                                if (row.id) {
+                                    void router.push({ name: "Statements", query: { walletId: row.id } });
+                                }
+                            },
+                        },
+                        {
                             key: "refresh",
-                            label: t("Refresh"),
+                            label: t("Refresh balance"),
                             icon: "mdi-refresh",
                             disabled: !row.id,
                             onClick: async () => {
@@ -212,6 +225,18 @@ const WalletsPage = dc(() => {
                                     });
                                 } catch (e) {
                                     showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
+                                }
+                            },
+                        },
+                        {
+                            key: "copy",
+                            label: t("Copy wallet ID"),
+                            icon: "mdi-content-copy",
+                            hidden: !row.id,
+                            onClick: () => {
+                                if (row.id) {
+                                    copyToClipboard(row.id);
+                                    showSnackBar({ type: "success", message: t("Copied") });
                                 }
                             },
                         },
@@ -241,21 +266,17 @@ const WalletsPage = dc(() => {
                     )}
                 </PageHeader>
 
-                {error.value ? (
-                    <StateView error={error.value} onRetry={() => void load()} />
-                ) : (
-                    <DataTable
-                        title={t("Wallets")}
-                        data={rows.value}
-                        headers={headers}
-                        loading={loading.value}
-                        showNumber={true}
-                        xlsx={false}
-                        noElevation={true}
-                        searchValue={search.value}
-                        setSearchValue={(value) => (search.value = value)}
-                    />
-                )}
+                {/* Server-driven via tableRegistry.Wallets */}
+                <DataTable
+                    title={t("Wallets")}
+                    data={[]}
+                    headers={headers}
+                    loading={false}
+                    showNumber={true}
+                    xlsx={true}
+                    noElevation={true}
+                    refreshKey={refreshKey.value}
+                />
             </PgStack>
 
             <FormModal

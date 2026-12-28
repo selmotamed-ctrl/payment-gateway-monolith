@@ -180,11 +180,40 @@ const DashboardPage = dc(() => {
     };
 
     const paymentHeaders: TableHeader<any>[] = [
-        { key: "reference", label: "Reference", value: (row) => row.reference, Value: ({ row }) => <MonoRef value={row.reference} truncate={18} /> },
+        {
+            key: "reference",
+            label: "Reference",
+            value: (row) => row.reference,
+            Value: ({ row }) =>
+                row.id ? (
+                    <PgButton size="small" variant="text" onClick={() => void router.push({ name: "PaymentDetail", params: { id: row.id } })}>
+                        <span class="pg-mono" dir="ltr">
+                            {String(row.reference ?? "").length > 18 ? `${String(row.reference).slice(0, 18)}…` : row.reference}
+                        </span>
+                    </PgButton>
+                ) : (
+                    <MonoRef value={row.reference} truncate={18} />
+                ),
+        },
         { key: "railCode", label: "Rail Code", value: (row) => row.railCode },
         { key: "amount", label: "Amount", value: (row) => row.amount, Value: ({ row }) => <MoneyDisplay amount={row.amount} currency={row.currency} size="sm" /> },
         { key: "status", label: "Status", value: (row) => row.status, Value: ({ row }) => <StatusBadge status={row.status} /> },
         { key: "createdAt", label: "Created At", value: (row) => row.createdAt },
+        {
+            key: "actions",
+            label: "Actions Column",
+            sortable: false,
+            Value: ({ row }) => (
+                <PgButton
+                    size="small"
+                    variant="tonal"
+                    disabled={!row.id}
+                    onClick={() => row.id && void router.push({ name: "PaymentDetail", params: { id: row.id } })}
+                >
+                    {t("Open")}
+                </PgButton>
+            ),
+        },
     ];
 
     return () => (

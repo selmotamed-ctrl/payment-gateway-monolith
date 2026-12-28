@@ -15,11 +15,11 @@
     "errorCodes": 19,
     "edgeCases": 140
   },
-  "sourceSha256": "94382507a4fcfbc197eb6e2c4617a64d287d0a3943ed862053c32b36a381e31f",
+  "sourceSha256": "9996f02a1373c5e15a7eaa8548efe6365b1c1bbe7322160fe21cfa9522866ebe",
   "translations": {
     "ar": {
       "articles": 148,
-      "overlaySha256": "675e17180f2cd7f2cb2f85f4b4397f8948fec406e4deb1017d0a2a13e16b3768"
+      "overlaySha256": "28d3fb83483a2a77492185c8700e70b838a0b60bb831cce436069a2a6a0bf33b"
     }
   }
 }

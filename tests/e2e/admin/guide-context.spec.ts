@@ -128,7 +128,7 @@ test("the context help for /transactions is the Transactions screen, not Operato
   await expect(drawer).toBeVisible();
   await expect(drawer.locator("h2")).toHaveText("Transactions");
   await expect(drawer.getByRole("button", { name: "Close help" })).toBeVisible();
-  await expect(drawer).toContainText("The Transactions & Webhooks screen");
+  await expect(drawer).toContainText("Payment links, attempts and inbound webhooks");
 });
 
 test("opening help preserves form state and closing keeps it", async ({ page }) => {

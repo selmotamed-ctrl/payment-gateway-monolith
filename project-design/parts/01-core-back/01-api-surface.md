@@ -86,7 +86,7 @@ The design expects a stable error envelope, validation at the edge and in core, 
 | Channel | Prefix | Edge identity | Route count | Bearer behaviour |
 | :--- | :--- | :--- | ---: | :--- |
 | Admin | `/internal/admin` | `admin-back` | 456 | session after the auth routes; 434 routes declare explicit authorities |
-| Merchant | `/internal/merchant` | `merchant-back` | 126 | session, except the public auth routes and the 14 `session_or_api_token` external routes |
+| Merchant | `/internal/merchant` | `merchant-back` | 127 | session, except the public auth routes and the 14 `session_or_api_token` external routes |
 | Sandbox | `/internal/sandbox` | `merchant-back` or `admin-back` | 67 | session; the handler scopes the merchant from the principal |
 | Checkout | `/internal/checkout` | `checkout-back` | 20 | no bearer; link key/attempt token capability |
 | Internal | `/health`, `/internal/auth/jwks.json`, `/internal/auth/introspect` | any valid certificate / none | 3 | `/health` none; introspect/JWKS mTLS CN allow-list |
@@ -238,6 +238,7 @@ The Evolution Phase adds route families that are part of the surface, not side t
 - `GET/PUT /internal/admin/feature-flags[/:key]` — plane-aware flags with `rules_json`.
 - `GET /internal/admin/policies/v1`, `POST /calendar`, `PUT /retry/:name` — retry/SLA/business-calendar policy.
 - `GET/POST /internal/admin/sandbox/sync` — controlled Live→Sandbox reference-data sync (`pgctl sandbox sync`).
+- `GET /internal/merchant/payments/:id` — merchant-safe single-payment inspection (attempt scalars, rail, gateway, link, application, wallet, safe adjustments/`refundableAmount`, disputes, and phase-level timeline without raw payloads, headers, GL internals, or Sandbox inspector); enforces `payment:read`, `merchant_id`, and `app_scope_ids`.
 - `GET /internal/merchant/events`, `/external/events`, `/external/events/schema`, `/external/openapi.json` — merchant event catalogue and OpenAPI 3.1.
 - `GET /internal/auth/jwks.json`, `POST /internal/{admin,merchant}/auth/refresh` — Ed25519 JWKS and refresh rotation.
 - `GET /internal/merchant/reports/bundles/:bundleId/assets/:assetKey/signed-url` — HMAC-signed, expiring report asset URLs.
@@ -407,3 +408,7 @@ Verified 2026-12-02: schema 48; 5,301 tests passed / 3 skipped / 0 failed. 2026-
 ## 2026-12-27 Payment link options
 
 GET `/internal/merchant/options/link-rails` requires an in-scope applicationId and returns unblocked rail codes and bilingual names filtered by merchant, wallet currency and application whitelist. Link creation rejects codes outside an explicit application list. Omitting expiresAt leaves expiry null.
+
+### Admin link lookup · 2026-12-28
+
+The merchant-read payment link list accepts an exact UUID `linkId`. Without that filter, a complete payment reference in `search` selects its link and adds `matchedAttempt` with the ID and reference of that exact payment on the matching row. Otherwise key substring search applies. Merchant, application, wallet, date and state constraints still scope the result and count. Attempt history uses the existing transactions list with `linkId`.

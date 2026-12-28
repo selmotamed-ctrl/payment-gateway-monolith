@@ -47,9 +47,8 @@ describe("client search target registry", () => {
       "TX-1",
     );
     expect(attempt).toMatchObject({
-      name: "MerchantDetail",
-      params: { id: "merchant-1" },
-      query: { tab: "transactions", reference: "TX-1" },
+      name: "PaymentAttemptDetail",
+      params: { id: "attempt-1" },
     });
   });
 
@@ -94,6 +93,8 @@ describe("client search target registry", () => {
 
   test("respects role and parent route visibility", () => {
     expect(isRouteAccessibleToUser("MerchantDetail", access)).toBe(true);
+    expect(isRouteAccessibleToUser("PaymentAttemptDetail", access)).toBe(false);
+    expect(isRouteAccessibleToUser("PaymentAttemptDetail", { ...access, visibleRouteNames: new Set(["Transactions"]) })).toBe(true);
     expect(isRouteAccessibleToUser("AmlCases", access)).toBe(false);
     expect(
       isRouteAccessibleToUser("AmlCases", {

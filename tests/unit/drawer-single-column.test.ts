@@ -14,7 +14,6 @@ const stackedDrawers: Array<{ file: string; minimumWidth: number }> = [
     { file: "admin-front/src/pages/aml/rules/index.tsx", minimumWidth: 860 },
     { file: "admin-front/src/pages/aml/screenings/index.tsx", minimumWidth: 860 },
     { file: "admin-front/src/pages/aml/reports/index.tsx", minimumWidth: 860 },
-    { file: "admin-front/src/pages/merchants/components/MerchantTransactionDialog.tsx", minimumWidth: 880 },
 ];
 
 describe("side inspectors are one column", () => {

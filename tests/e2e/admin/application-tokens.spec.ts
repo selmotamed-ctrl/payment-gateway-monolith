@@ -100,12 +100,14 @@ test("applications shows rail and token allowlists and the platform-wide API tok
     await expect(page.getByText("IP allowlists")).toBeVisible();
 });
 
-test("viewing an application's tokens opens the drawer on the tokens tab", async ({ page }) => {
+test("viewing an application's tokens opens the application page on the tokens tab", async ({ page }) => {
     await mock(page);
     await page.goto("/applications");
     await page.getByText("Acme web shop").click({ button: "right" });
     await page.getByRole("menuitem", { name: "View API tokens" }).click();
 
+    await expect(page).toHaveURL(new RegExp("/applications/" + APP_ID + "[?]tab=tokens"));
+    await page.reload();
     await expect(page.getByRole("tab", { name: /API tokens/ }).last()).toHaveAttribute("aria-selected", "true");
     await expect(page.getByText("Server key")).toBeVisible();
 });

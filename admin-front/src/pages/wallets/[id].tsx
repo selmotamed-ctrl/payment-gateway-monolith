@@ -1,3 +1,5 @@
+import { PgTableFooter } from "@pg/ui";
+import { shardPage, SHARDS_PER_PAGE } from "@/components/ledger/shardPage";
 import { dc } from "@/utils/dc";
 import { computed, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
@@ -19,15 +21,13 @@ import type { TableHeader } from "@pg/ui";
 import type { TableFilter } from "@pg/ui";
 import { AccountLinesTable } from "@/components/ledger/AccountLinesTable";
 import { GlAccountDrawer } from "@/components/ledger/GlAccountDrawer";
-import { JournalEntryDrawer } from "@/components/ledger/JournalEntryDrawer";
 import { flipToNatural } from "@/components/ledger/journalModel";
 import { api } from "@/state/api";
 import { hasOneOfAuthorities } from "@/state/user";
 import { urlsMap } from "@/constants/urlsMap";
-import { extractApiErrorMessage } from "@/utils/errors/extractor";
+import { extractApiError, extractApiErrorMessage } from "@/utils/errors/extractor";
 import { isRestricted } from "@/pages/merchants/commerceGovernance";
 import { notifyOutcome, reportCommerceError, runGoverned } from "@/pages/merchants/governedRequest";
-import { ApplicationDetailDrawer } from "@/pages/merchants/components/ApplicationDetailDrawer";
 import MerchantResourceTable from "@/pages/merchants/components/MerchantResourceTable";
 import ReasonModal from "@/pages/merchants/components/ReasonModal";
 import {FormChecklist} from "@pg/ui";
@@ -87,6 +87,8 @@ const WalletDetailPage = dc(() => {
     );
     const loading = ref(true);
     const error = ref<string | null>(null);
+    const errorStatus = ref<number | null>(null);
+    const isSandboxMirror = computed(() => route.meta.sandboxMirror === true);
     const notice = ref<{ approvalRequestId: string | null } | null>(null);
     const pendingAction = ref<WalletAction | null>(null);
     const showChecklists = areChecklistsVisible();
@@ -94,9 +96,7 @@ const WalletDetailPage = dc(() => {
     const actionChecklistComplete = computed(() => !showChecklists || WALLET_ACTION_CHECKS.every((check) => actionChecklist.value[check.key] === true));
     const submitting = ref(false);
     const modalError = ref("");
-    const glAccountId = ref<string | null>(null);
-    const entryId = ref<string | null>(null);
-    const applicationId = ref<string | null>(null);
+    const shardNumber = ref(1);
     const statement = ref<{ refresh: () => void } | null>(null);
     let sequence = 0;
 
@@ -111,6 +111,7 @@ const WalletDetailPage = dc(() => {
         const current = ++sequence;
         if (!silent) loading.value = true;
         error.value = null;
+        errorStatus.value = null;
         try {
             const response = await api.get(urlsMap.walletDetail(id));
             if (current !== sequence) return;
@@ -118,6 +119,7 @@ const WalletDetailPage = dc(() => {
             wallet.value = (payload.wallet ?? payload) as WalletDetail;
         } catch (cause) {
             if (current !== sequence) return;
+            errorStatus.value = extractApiError(cause)?.status ?? (cause as { response?: { status?: number } })?.response?.status ?? null;
             error.value = extractApiErrorMessage(cause);
             wallet.value = null;
         } finally {
@@ -126,11 +128,14 @@ const WalletDetailPage = dc(() => {
     };
 
     watch(
-        walletId,
-        (id) => {
+        [walletId, isSandboxMirror],
+        ([id]) => {
+            shardNumber.value = 1;
             notice.value = null;
             pendingAction.value = null;
             wallet.value = null;
+            error.value = null;
+            errorStatus.value = null;
             if (id) void load(id);
         },
         { immediate: true },
@@ -265,7 +270,7 @@ const WalletDetailPage = dc(() => {
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {current.shards.map((shard) => (
+                                    {shardPage(current.shards, shardNumber.value).rows.map((shard) => (
                                         <tr key={String(shard.shardId)}>
                                             <td class="pg-tabular">#{String(shard.shardId)}</td>
                                             <td style={{ textAlign: "end" }}>
@@ -277,7 +282,7 @@ const WalletDetailPage = dc(() => {
                                 </tbody>
                                 <tfoot>
                                     <tr>
-                                        <td>{t("Total")}</td>
+                                        <td>{t("All shards")}</td>
                                         <td style={{ textAlign: "end" }}>
                                             <MoneyDisplay amount={total} currency={current.currency} size="sm" showCurrency={false} />
                                         </td>
@@ -286,6 +291,7 @@ const WalletDetailPage = dc(() => {
                                 </tfoot>
                             </table>
                         </div>
+                        <PgTableFooter total={current.shards.length} pageSize={SHARDS_PER_PAGE} page={shardPage(current.shards, shardNumber.value).page} numberOfItemsPerPageChoices={false} goToPage={(page: number) => (shardNumber.value = page)} />
                     </>
                 )}
             </SurfaceCard>
@@ -319,19 +325,18 @@ const WalletDetailPage = dc(() => {
                                 value: (
                                     <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
                                         <MonoRef value={current.glAccountId} truncate={18} />
-                                        <PgButton size="x-small" variant="text" icon="mdi-open-in-new" aria-label={t("Inspect GL account")} onClick={() => (glAccountId.value = current.glAccountId)} />
+                                        <PgButton size="x-small" variant="text" icon="mdi-open-in-new" aria-label={t("Inspect GL account")} onClick={() => setTab("gl")} />
                                     </span>
                                 ),
                             },
                             { label: t("Shard width"), value: current.glAccount.shardCount === undefined ? "—" : String(current.glAccount.shardCount) },
                             { label: t("Applications"), value: String(current.applicationCount) },
-                            { label: t("Payment links"), value: String(current.paymentLinkCount) },
+                            { label: t("Payment links"), value: <PgButton variant="text" size="small" onClick={() => void router.push({ name: "PaymentLinks", query: { walletId: current.id } })}>{current.paymentLinkCount}</PgButton> },
                             { label: t("Created"), value: formatDateTime(current.createdAt) },
                         ]}
                     />
                 </div>
             </SurfaceCard>
-            {renderShards(current)}
         </div>
     );
 
@@ -350,13 +355,12 @@ const WalletDetailPage = dc(() => {
                     accountType={current.glAccount.accountType}
                     pageSize={25}
                     noElevation
-                    onOpenEntry={(id: string) => (entryId.value = id)}
+                    onOpenEntry={(id: string) => void router.push({ name: "JournalEntryDetail", params: { id } })}
                 />
             </SurfaceCard>
         );
 
-    const renderLinks = (current: WalletDetail) => (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(340px, 100%), 1fr))", gap: "18px", alignItems: "start" }}>
+    const renderApplications = (current: WalletDetail) => (
             <SurfaceCard bodyPadding="16px">
             <section style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                 <h3 style={SECTION_TITLE}>{t("Assigned applications")}</h3>
@@ -370,7 +374,7 @@ const WalletDetailPage = dc(() => {
                             key: "name",
                             label: t("Application"),
                             render: (row: WalletDetail["applications"][number]) => (
-                                <PgButton size="small" variant="text" style={{ textTransform: "none", paddingInline: "4px" }} onClick={() => (applicationId.value = row.id)}>
+                                <PgButton size="small" variant="text" style={{ textTransform: "none", paddingInline: "4px" }} onClick={() => void router.push({ name: "ApplicationDetail", params: { id: row.id } })}>
                                     {row.name}
                                 </PgButton>
                             ),
@@ -380,11 +384,14 @@ const WalletDetailPage = dc(() => {
                 />
             </section>
             </SurfaceCard>
+    );
+
+    const renderCashouts = (current: WalletDetail) => (
             <SurfaceCard bodyPadding="16px">
             <section style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
                     <h3 style={SECTION_TITLE}>{t("Recent cash-outs")}</h3>
-                    <PgButton size="small" variant="text" prependIcon="mdi-open-in-new" onClick={() => void router.push({ name: "CashOuts" })}>{t("Open cash-outs")}</PgButton>
+                    <PgButton size="small" variant="text" prependIcon="mdi-open-in-new" onClick={() => void router.push({ name: "CashOuts", query: { walletId: current.id } })}>{t("Open cash-outs")}</PgButton>
                 </div>
                 {isRestricted(current.redactedFields, "cashouts") ? (
                     <RestrictedValue />
@@ -404,7 +411,6 @@ const WalletDetailPage = dc(() => {
                 )}
             </section>
             </SurfaceCard>
-        </div>
     );
 
     const activityFilters: TableFilter[] = [
@@ -550,7 +556,31 @@ const WalletDetailPage = dc(() => {
                     </PageHeader>
 
                     {error.value ? (
-                        <StateView error={error.value} onRetry={() => void load(walletId.value)} />
+                        isSandboxMirror.value && errorStatus.value === 404 ? (
+                            <PgStack gap="md">
+                                <PgAlert tone="warning">
+                                    {t("This wallet was not found in Sandbox. If this ID belongs to a Live wallet, open it on the Live plane.")}
+                                </PgAlert>
+                                <div class="d-flex flex-wrap ga-2">
+                                    <PgButton
+                                        color="primary"
+                                        prependIcon="mdi-open-in-new"
+                                        onClick={() => void router.push({ name: "WalletDetail", params: { id: walletId.value }, query: { live: "1" } })}
+                                    >
+                                        {t("Open in Live")}
+                                    </PgButton>
+                                    <PgButton
+                                        variant="tonal"
+                                        prependIcon="mdi-arrow-left"
+                                        onClick={() => void router.push({ name: "SandboxMirrorWallets" })}
+                                    >
+                                        {t("Back to Sandbox wallets")}
+                                    </PgButton>
+                                </div>
+                            </PgStack>
+                        ) : (
+                            <StateView error={error.value} onRetry={() => void load(walletId.value)} />
+                        )
                     ) : loading.value && !wallet.value ? (
                         <StateView loading />
                     ) : wallet.value ? (
@@ -570,9 +600,11 @@ const WalletDetailPage = dc(() => {
                                 tabs={WALLET_TABS.map((value) => ({
                                     value,
                                     label: {
-                                        overview: t("Overview and shards"),
+                                        overview: t("Overview"),
                                         statement: t("Statement"),
-                                        links: t("Links and cash-outs"),
+                                        gl: t("GL account"),
+                                        applications: t("Applications"),
+                                        cashouts: t("Cash-Outs"),
                                         activity: t("Status history"),
                                     }[value],
                                 }))}
@@ -580,7 +612,11 @@ const WalletDetailPage = dc(() => {
                             />
                             {tab.value === "overview" && renderOverview(current)}
                             {tab.value === "statement" && renderStatement(current)}
-                            {tab.value === "links" && renderLinks(current)}
+                            {tab.value === "gl" && (hasOneOfAuthorities(["profit.read", "liquidity.read", "finance:read"]) && !isRestricted(current.redactedFields, "shards")
+                                ? <GlAccountDrawer embedded accountId={current.glAccountId} onChanged={refreshAll} />
+                                : renderShards(current))}
+                            {tab.value === "applications" && renderApplications(current)}
+                            {tab.value === "cashouts" && renderCashouts(current)}
                             {tab.value === "activity" && renderActivity(current)}
                         </>
                     ) : null}
@@ -615,9 +651,6 @@ const WalletDetailPage = dc(() => {
                     />
                 </ReasonModal>
 
-                <GlAccountDrawer accountId={glAccountId.value} onClose={() => (glAccountId.value = null)} onChanged={refreshAll} />
-                <JournalEntryDrawer entryId={entryId.value} onClose={() => (entryId.value = null)} />
-                <ApplicationDetailDrawer applicationId={applicationId.value} onClose={() => (applicationId.value = null)} />
             </ScreenContainer>
         );
     },

@@ -1,23 +1,28 @@
-import { computed, ref, watch, type PropType, type VNodeChild } from "vue";
+import {
+    DescriptionList,
+    EmptyState,
+    MoneyDisplay,
+    MonoRef,
+    PageHeader,
+    PgButton,
+    PgPage,
+    PgStack,
+    StateView,
+    StatusBadge,
+    SurfaceCard,
+    formatHumanStatus,
+} from "@pg/ui";
+import { computed, ref, watch, type VNodeChild } from "vue";
 import { defineComponent } from "@/utils/dc";
-import { useRouter } from "vue-router";
-import {PgButton} from "@pg/ui";
+import { useRoute, useRouter } from "vue-router";
 import { useLocale } from "@/utils/vael-compat";
-import {SlideOverDrawer} from "@pg/ui";
-import {StatusBadge, formatHumanStatus} from "@pg/ui";
-import {DescriptionList} from "@pg/ui";
-import {MoneyDisplay} from "@pg/ui";
-import {MonoRef} from "@pg/ui";
-import {SurfaceCard} from "@pg/ui";
-import {EmptyState} from "@pg/ui";
-import {StateView} from "@pg/ui";
 import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
-import { LedgerRefLink } from "./LedgerRefLink";
-import { GlAccountDrawer } from "./GlAccountDrawer";
-import { entryTotalsOf, journalReferenceTarget, tAccountSides } from "./journalModel";
-import { formatDateTime } from "./format";
+import { LedgerRefLink } from "@/components/ledger/LedgerRefLink";
+import { GlAccountDrawer } from "@/components/ledger/GlAccountDrawer";
+import { entryTotalsOf, journalReferenceTarget, tAccountSides } from "@/components/ledger/journalModel";
+import { formatDateTime } from "@/components/ledger/format";
 
 export interface JournalEntryLine {
     lineId: string;
@@ -41,17 +46,11 @@ export interface JournalEntryDetail {
     reference: { type: string; id: string; route: string };
 }
 
-/**
- * Double-entry inspector. Open when `entryId` is set; emits `close`. The nested GL account
- * drawer opens from any account reference and is only mounted while an account is selected.
- */
-export const JournalEntryDrawer = defineComponent({
-    name: "JournalEntryDrawer",
-    props: {
-        entryId: { type: String as PropType<string | null>, default: null },
-    },
-    emits: ["close"],
-    setup(props, { emit }) {
+export default defineComponent({
+    name: "JournalEntryPage",
+    setup() {
+        const route = useRoute();
+        const entryId = computed(() => String(route.params.id));
         const { t } = useLocale();
         const router = useRouter();
         const entry = ref<JournalEntryDetail | null>(null);
@@ -78,7 +77,7 @@ export const JournalEntryDrawer = defineComponent({
         };
 
         watch(
-            () => props.entryId,
+            () => entryId.value,
             (id) => {
                 accountId.value = null;
                 if (id) {
@@ -99,12 +98,7 @@ export const JournalEntryDrawer = defineComponent({
         const openReference = () => {
             const target = reference.value;
             if (target.kind !== "link") return;
-            emit("close");
             void router.push(target.location);
-        };
-
-        const closeDrawer = (open: boolean) => {
-            if (!open) emit("close");
         };
 
         const th = (label: string, align: "start" | "end" = "start") => <th style={{ textAlign: align }}>{label}</th>;
@@ -126,7 +120,9 @@ export const JournalEntryDrawer = defineComponent({
                             const sides = tAccountSides(line);
                             return (
                                 <tr key={line.lineId}>
-                                    <td class="pg-tabular" style={{ color: "var(--pg-ink-muted)" }}>{index + 1}</td>
+                                    <td class="pg-tabular" style={{ color: "var(--pg-ink-muted)" }}>
+                                        {index + 1}
+                                    </td>
                                     <td>
                                         <div
                                             style={{
@@ -137,16 +133,28 @@ export const JournalEntryDrawer = defineComponent({
                                                 paddingInlineStart: line.direction === "CREDIT" ? "18px" : 0,
                                             }}
                                         >
-                                            <LedgerRefLink value={line.glAccount.id} label={t("Open GL account")} onOpen={(id: string) => (accountId.value = id)} />
+                                            <LedgerRefLink
+                                                value={line.glAccount.id}
+                                                label={t("Open GL account")}
+                                                onOpen={(id: string) => (accountId.value = id)}
+                                            />
                                             <StatusBadge status={line.glAccount.accountType} label={line.glAccount.accountType} showDot={false} />
                                         </div>
                                     </td>
                                     <td>{line.glAccount.currency}</td>
                                     <td style={{ textAlign: "end" }}>
-                                        {sides.debit ? <MoneyDisplay amount={sides.debit} currency={line.glAccount.currency} size="sm" showCurrency={false} /> : <span style={{ color: "var(--pg-ink-faint)" }}>—</span>}
+                                        {sides.debit ? (
+                                            <MoneyDisplay amount={sides.debit} currency={line.glAccount.currency} size="sm" showCurrency={false} />
+                                        ) : (
+                                            <span style={{ color: "var(--pg-ink-faint)" }}>—</span>
+                                        )}
                                     </td>
                                     <td style={{ textAlign: "end" }}>
-                                        {sides.credit ? <MoneyDisplay amount={sides.credit} currency={line.glAccount.currency} size="sm" showCurrency={false} /> : <span style={{ color: "var(--pg-ink-faint)" }}>—</span>}
+                                        {sides.credit ? (
+                                            <MoneyDisplay amount={sides.credit} currency={line.glAccount.currency} size="sm" showCurrency={false} />
+                                        ) : (
+                                            <span style={{ color: "var(--pg-ink-faint)" }}>—</span>
+                                        )}
                                     </td>
                                 </tr>
                             );
@@ -156,8 +164,22 @@ export const JournalEntryDrawer = defineComponent({
                         <tfoot>
                             <tr style={{ fontWeight: 600 }}>
                                 <td colspan={3}>{t("Totals")}</td>
-                                <td style={{ textAlign: "end" }}><MoneyDisplay amount={totals.value.totalDebit} currency={detail.currency && detail.currency !== "MIXED" ? detail.currency : "LYD"} size="sm" showCurrency={false} /></td>
-                                <td style={{ textAlign: "end" }}><MoneyDisplay amount={totals.value.totalCredit} currency={detail.currency && detail.currency !== "MIXED" ? detail.currency : "LYD"} size="sm" showCurrency={false} /></td>
+                                <td style={{ textAlign: "end" }}>
+                                    <MoneyDisplay
+                                        amount={totals.value.totalDebit}
+                                        currency={detail.currency && detail.currency !== "MIXED" ? detail.currency : "LYD"}
+                                        size="sm"
+                                        showCurrency={false}
+                                    />
+                                </td>
+                                <td style={{ textAlign: "end" }}>
+                                    <MoneyDisplay
+                                        amount={totals.value.totalCredit}
+                                        currency={detail.currency && detail.currency !== "MIXED" ? detail.currency : "LYD"}
+                                        size="sm"
+                                        showCurrency={false}
+                                    />
+                                </td>
                             </tr>
                         </tfoot>
                     )}
@@ -167,7 +189,7 @@ export const JournalEntryDrawer = defineComponent({
 
         const body = (): VNodeChild => {
             if (loading.value) return <StateView loading minHeight="200px" />;
-            if (error.value) return <StateView error={error.value} minHeight="200px" onRetry={() => props.entryId && void load(props.entryId)} />;
+            if (error.value) return <StateView error={error.value} minHeight="200px" onRetry={() => entryId.value && void load(entryId.value)} />;
             const detail = entry.value;
             if (!detail) return null;
             const sums = totals.value!;
@@ -193,7 +215,10 @@ export const JournalEntryDrawer = defineComponent({
                     <DescriptionList
                         items={[
                             { label: t("Entry ID"), value: <MonoRef value={detail.id} truncate={22} /> },
-                            { label: t("Reference type"), value: <StatusBadge status={detail.refType} label={formatHumanStatus(detail.refType)} showDot={false} /> },
+                            {
+                                label: t("Reference type"),
+                                value: <StatusBadge status={detail.refType} label={formatHumanStatus(detail.refType)} showDot={false} />,
+                            },
                             {
                                 label: t("Reference"),
                                 value:
@@ -205,44 +230,39 @@ export const JournalEntryDrawer = defineComponent({
                             },
                             { label: t("Posted at"), value: formatDateTime(detail.createdAt) },
                             { label: t("Memo"), value: detail.description || "—" },
-                            { label: t("Currency"), value: detail.currency === "MIXED" ? t("Mixed currencies") : detail.currency ?? "—" },
+                            { label: t("Currency"), value: detail.currency === "MIXED" ? t("Mixed currencies") : (detail.currency ?? "—") },
                         ]}
                     />
 
                     <SurfaceCard title={t("Double-entry lines")} subtitle={`${sums.lineCount} ${t("lines")}`} noPadding>
-                        {detail.lines.length === 0 ? <EmptyState title={t("No journal lines")} description={t("This entry has no lines; it cannot be balanced.")} /> : linesTable(detail)}
+                        {detail.lines.length === 0 ? (
+                            <EmptyState title={t("No journal lines")} description={t("This entry has no lines; it cannot be balanced.")} />
+                        ) : (
+                            linesTable(detail)
+                        )}
                     </SurfaceCard>
                 </div>
             );
         };
 
         return (): VNodeChild => (
-            <>
-                <SlideOverDrawer
-                    key={`${props.entryId ?? "none"}-${entry.value?.id ?? "loading"}`}
-                    modelValue={!!props.entryId}
-                    onUpdate:modelValue={closeDrawer}
-                    title={t("Journal entry")}
-                    subtitle={entry.value ? formatHumanStatus(entry.value.refType) : props.entryId ?? ""}
-                    width={720}
-                    v-slots={{
-                        default: body,
-                        footer: () => (
-                            <>
-                                {reference.value.kind === "link" && (
-                                    <PgButton variant="tonal" prependIcon="mdi-open-in-new" onClick={openReference}>{t("Open record")}</PgButton>
-                                )}
-                                <PgButton variant="text" onClick={() => emit("close")}>{t("Close")}</PgButton>
-                            </>
-                        ),
-                    }}
-                />
+            <PgPage>
+                <PgStack gap="lg">
+                    <PageHeader title={t("Journal entry")} subtitle={entry.value ? formatHumanStatus(entry.value.refType) : ""}>
+                        <PgButton variant="text" onClick={() => void router.push({ name: "JournalEntries" })}>
+                            {t("Journal entries")}
+                        </PgButton>
+                    </PageHeader>
+                    {body()}
+                </PgStack>
                 {accountId.value && (
-                    <GlAccountDrawer accountId={accountId.value} onClose={() => (accountId.value = null)} onChanged={() => props.entryId && void load(props.entryId)} />
+                    <GlAccountDrawer
+                        accountId={accountId.value}
+                        onClose={() => (accountId.value = null)}
+                        onChanged={() => void load(entryId.value)}
+                    />
                 )}
-            </>
+            </PgPage>
         );
     },
 });
-
-export default JournalEntryDrawer;

@@ -1,22 +1,30 @@
 import { dc } from "@/utils/dc";
 import { ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
-import {PgButton, PgAutocomplete, PgTextField, PgStack} from "@pg/ui";
-import {PgPage as ScreenContainer} from "@pg/ui";
-import {PageHeader} from "@pg/ui";
-import {StateView} from "@pg/ui";
+import {
+    DescriptionList,
+    FormField,
+    FormModal,
+    MonoRef,
+    PageHeader,
+    PgAutocomplete,
+    PgButton,
+    PgDialog,
+    PgPage as ScreenContainer,
+    PgStack,
+    PgTextField,
+    SectionFields,
+    StateView,
+    StatusBadge,
+    TableRowActions,
+    type TableHeader,
+} from "@pg/ui";
 import { DataTable } from "@/tables/DataTable";
-import {TableRowActions} from "@pg/ui";
-import type { TableHeader } from "@pg/ui";
-import {SectionFields} from "@pg/ui";
 import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
+import { copyToClipboard } from "@/utils/common";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
-
-import {FormModal} from "@pg/ui";
-import {FormField} from "@pg/ui";
-import {StatusBadge} from "@pg/ui";
 /**
  * The merchant credential-set DTO. `label` is the display name (the create API
  * still calls it `name`); the secret is write-only and is never returned, only
@@ -43,10 +51,18 @@ const credentialLabel = (row: CredentialSet): string => textOrDash(row.label ?? 
 
 const CredentialsPage = dc(() => {
     const { t } = useLocale();
-    const rows = ref<CredentialSet[]>([]);
-    const loading = ref(true);
-    const error = ref<string | null>(null);
-    const search = ref<string | null>(null);
+    const refreshKey = ref(0);
+    const detailOpen = ref(false);
+    const detailLoading = ref(false);
+    const detailData = ref<{
+        id: string;
+        gatewayCode: string;
+        env: string;
+        status: string;
+        settlementTarget: string;
+        lastVerifiedAt: string | null;
+        entries: Array<{ key: string | null; type: string | null; isSecret: boolean; value: string }>;
+    } | null>(null);
 
     const dialogOpen = ref(false);
     const editing = ref<CredentialSet | null>(null);
@@ -63,24 +79,20 @@ const CredentialsPage = dc(() => {
     const actionLoading = ref(false);
     const formError = ref("");
 
-    const load = async () => {
-        loading.value = true;
-        error.value = null;
+    const openDetail = async (row: CredentialSet) => {
+        detailOpen.value = true;
+        detailLoading.value = true;
+        detailData.value = null;
         try {
-            const response = await api.get(urlsMap.credentialSetsList, {
-                params: { search: search.value || undefined },
-            });
-            const payload = response.data?.data ?? response.data ?? {};
-            rows.value = payload.credentialSets ?? payload.rows ?? payload.items ?? [];
+            const response = await api.get(urlsMap.credentialSetDetail(row.id));
+            detailData.value = (response.data?.data ?? response.data ?? null) as typeof detailData.value;
         } catch (e) {
-            error.value = extractApiErrorMessage(e);
-            rows.value = [];
+            showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
+            detailOpen.value = false;
         } finally {
-            loading.value = false;
+            detailLoading.value = false;
         }
     };
-
-    void load();
 
     const openDialog = (row: CredentialSet | null) => {
         editing.value = row;
@@ -145,7 +157,7 @@ const CredentialsPage = dc(() => {
             }
             dialogOpen.value = false;
             showSnackBar({ type: "success", message: t("Saved") });
-            await load();
+            refreshKey.value += 1;
         } catch (e) {
             const message = extractApiErrorMessage(e);
             formError.value = message;
@@ -163,12 +175,13 @@ const CredentialsPage = dc(() => {
 
     const headers: TableHeader<CredentialSet>[] = [
         { key: "label", label: "Credential Name", value: (row) => credentialLabel(row) },
-        { key: "gatewayCode", label: "Gateway Code", value: (row) => textOrDash(row.gatewayCode) },
-        { key: "env", label: "Environment", value: (row) => textOrDash(row.env) },
+        { key: "gatewayCode", label: "Gateway Code", sortKey: "gatewayCode", value: (row) => textOrDash(row.gatewayCode) },
+        { key: "env", label: "Environment", sortKey: "env", value: (row) => textOrDash(row.env) },
         { key: "settlementTarget", label: "Settlement Target", value: (row) => textOrDash(row.settlementTarget) },
         {
             key: "status",
             label: "Status",
+            sortKey: "status",
             Value: ({ row }: { row: CredentialSet }) => (
                 <StatusBadge status={textOrDash(row.status)} toneOverride={row.status === "ACTIVE" ? "success" : "warning"} />
             ),
@@ -189,14 +202,31 @@ const CredentialsPage = dc(() => {
         {
             key: "actions",
             label: "Actions Column",
+            sortable: false,
             Value: ({ row }: { row: CredentialSet }) => (
                 <TableRowActions
                     primaryAction={{
-                        label: t("Edit"),
-                        icon: "mdi-pencil-outline",
-                        onClick: () => openDialog(row),
+                        label: t("Details"),
+                        icon: "mdi-text-search",
+                        onClick: () => void openDetail(row),
                     }}
-                    items={[]}
+                    items={[
+                        {
+                            key: "edit",
+                            label: t("Edit"),
+                            icon: "mdi-pencil-outline",
+                            onClick: () => openDialog(row),
+                        },
+                        {
+                            key: "copy",
+                            label: t("Copy credential ID"),
+                            icon: "mdi-content-copy",
+                            onClick: () => {
+                                copyToClipboard(row.id);
+                                showSnackBar({ type: "success", message: t("Copied") });
+                            },
+                        },
+                    ]}
                 />
             ),
         },
@@ -211,22 +241,62 @@ const CredentialsPage = dc(() => {
                         </PgButton>
                 </PageHeader>
 
-                {error.value ? (
-                    <StateView error={error.value} onRetry={() => void load()} />
-                ) : (
-                    <DataTable
-                        title={t("Merchant Credentials")}
-                        data={rows.value}
-                        headers={headers}
-                        loading={loading.value}
-                        showNumber={true}
-                        xlsx={false}
-                        noElevation={true}
-                        searchValue={search.value}
-                        setSearchValue={(value) => (search.value = value)}
-                    />
-                )}
+                {/* Server-driven via tableRegistry.Credentials */}
+                <DataTable
+                    title={t("Merchant Credentials")}
+                    data={[]}
+                    headers={headers}
+                    loading={false}
+                    showNumber={true}
+                    xlsx={true}
+                    noElevation={true}
+                    refreshKey={refreshKey.value}
+                />
             </PgStack>
+
+            <PgDialog
+                modelValue={detailOpen.value}
+                onUpdate:modelValue={(v: boolean) => {
+                    detailOpen.value = v;
+                }}
+                title={t("Credential Details")}
+                subtitle={detailData.value?.gatewayCode ?? ""}
+                size="md"
+                v-slots={{
+                    footer: () => (
+                        <PgButton variant="text" onClick={() => (detailOpen.value = false)}>
+                            {t("Close")}
+                        </PgButton>
+                    ),
+                }}
+            >
+                <StateView loading={detailLoading.value} minHeight="120px">
+                    {detailData.value ? (
+                        <PgStack gap="md">
+                            <DescriptionList
+                                columns={2}
+                                items={[
+                                    { label: t("Credential ID"), value: <MonoRef value={detailData.value.id} /> },
+                                    { label: t("Gateway Code"), value: detailData.value.gatewayCode },
+                                    { label: t("Environment"), value: detailData.value.env },
+                                    { label: t("Settlement Target"), value: detailData.value.settlementTarget },
+                                    { label: t("Status"), value: <StatusBadge status={detailData.value.status} /> },
+                                    { label: t("Last Checked"), value: detailData.value.lastVerifiedAt ?? "—" },
+                                ]}
+                            />
+                            <SectionFields title={t("Configured fields")}>
+                                <DescriptionList
+                                    columns={2}
+                                    items={(detailData.value.entries ?? []).map((entry) => ({
+                                        label: `${entry.key ?? "—"} (${entry.type ?? "—"})`,
+                                        value: entry.value,
+                                    }))}
+                                />
+                            </SectionFields>
+                        </PgStack>
+                    ) : null}
+                </StateView>
+            </PgDialog>
 
             <FormModal
                 modelValue={dialogOpen.value}

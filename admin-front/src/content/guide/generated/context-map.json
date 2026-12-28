@@ -53,6 +53,7 @@
       "routeNames": [
         "Merchants",
         "MerchantDetail",
+        "ApplicationDetail",
         "Applications"
       ],
       "pageDir": "pages/merchants",
@@ -232,6 +233,11 @@
     {
       "screenId": "Transactions",
       "routeNames": [
+        "PaymentLinks",
+        "PaymentLinkDetail",
+        "PaymentAttemptDetail",
+        "InboundWebhookDetail",
+        "InboundWebhooks",
         "Transactions"
       ],
       "pageDir": "pages/transactions",
@@ -362,6 +368,7 @@
         "FinanceLiquidity",
         "FinanceInvariant",
         "PricingControls",
+        "JournalEntryDetail",
         "JournalEntries"
       ],
       "pageDir": "pages/finance",
@@ -569,7 +576,13 @@
         "SandboxMirrorMerchantDetail",
         "SandboxMirrorWallets",
         "SandboxMirrorWalletDetail",
+        "SandboxMirrorApplicationDetail",
         "SandboxMirrorApplications",
+        "SandboxMirrorPaymentLinks",
+        "SandboxMirrorPaymentLinkDetail",
+        "SandboxMirrorPaymentAttemptDetail",
+        "SandboxMirrorInboundWebhookDetail",
+        "SandboxMirrorInboundWebhooks",
         "SandboxMirrorTransactions",
         "SandboxMirrorApprovals",
         "SandboxMirrorAuditLog",
@@ -582,6 +595,7 @@
         "SandboxMirrorPricing",
         "SandboxMirrorProfitability",
         "SandboxMirrorLiquidity",
+        "SandboxMirrorJournalEntryDetail",
         "SandboxMirrorJournalEntries",
         "SandboxMirrorInvariant",
         "SandboxMirrorCredentialSets",

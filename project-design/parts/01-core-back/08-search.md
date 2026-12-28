@@ -3,8 +3,8 @@ id: core.search
 title: Global Search
 status: partial
 confidence: high
-last_verified: 2026-12-18
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-28
+verified_against: admin-payment-investigations-2026-12-28
 code:
   - backend-rs/crates/pg-search/src/**
   - backend-rs/bins/core-rs/src/routes/search.rs
@@ -204,7 +204,7 @@ Admin BFF (`admin-edge`):
 
 ### 3.9 Client target registry and access checks
 
-`admin-front/src/components/search/targets.ts` registers one target plugin per server type with icon, bilingual group/kind labels, a primary route name, optional additional route names and a `resolveTarget` function. Target shapes include:
+`admin-front/src/components/search/targets.ts` registers one target plugin per server type with icon, bilingual group/kind labels, a primary route name, optional additional route names and a `resolveTarget` function. A payment hit opens `PaymentAttemptDetail` by ID. Its navigation parent is `Transactions`. A merchant ID is no longer required for navigation. Target shapes include:
 
 - route-param targets such as `MerchantDetail`, `OperatorCaseDetail`, `JoinRequestDetail`, `KybReviewDetail`, `GatewayWizard` and `AdminUserDetail`;
 - drawer targets with `?open=<id>` for approvals, disputes, adjustments, cashouts, reconciliations, AML cases/screenings/rules/reports, rails, routes and audit logs;

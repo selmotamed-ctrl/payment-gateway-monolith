@@ -2,7 +2,7 @@ import { dc } from "@/utils/dc";
 import { computed, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { areChecklistsVisible } from "@/constants/env";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import {PgAlert, PgButton, PgSpinner, PgAutocomplete, PgTextarea, PgStack} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
@@ -37,7 +37,6 @@ import {MonoRef} from "@pg/ui";
 import {DescriptionList} from "@pg/ui";
 import {StatusBadge, type BadgeTone} from "@pg/ui";
 import {SectionFields} from "@pg/ui";
-import { JournalEntryDrawer } from "@/components/ledger/JournalEntryDrawer";
 import { LedgerRefLink } from "@/components/ledger/LedgerRefLink";
 type Cashout = {
     id: string;
@@ -138,13 +137,13 @@ const CashoutsPage = dc(() => {
     const { t } = useLocale();
     const showChecklists = areChecklistsVisible();
     const router = useRouter();
-    const journalEntryId = ref<string | null>(null);
     const rows = ref<Cashout[]>([]);
     const total = ref(0);
     const summary = ref<CashoutSummary | null>(null);
     const search = ref<string | null>(null);
-    const activeView = ref<CashoutView>("open");
-    const filters = ref<FilterValues>({ state: [...OPEN_STATES] });
+    const walletId = useRoute().query.walletId;
+    const activeView = ref<CashoutView>(walletId ? "all" : "open");
+    const filters = ref<FilterValues>(typeof walletId === "string" ? { walletId } : { state: [...OPEN_STATES] });
     const pageSize = ref(20);
     const refreshHook = ref<{
         reset: () => void;
@@ -695,7 +694,7 @@ const CashoutsPage = dc(() => {
                                     { label: t("Adjustment state"), value: selected.value.adjustmentState || "—" },
                                     { label: t("Adjustment amount"), value: <MoneyDisplay amount={selected.value.adjustmentAmount} currency={selected.value.currency} size="sm" colorSign /> },
                                     { label: t("Adjustment reason"), value: selected.value.adjustmentReason || "—" },
-                                    { label: t("Journal entry"), value: <LedgerRefLink value={selected.value.adjustmentJournalEntryId ?? ""} truncate={22} label={t("Open journal entry")} onOpen={(id: string) => (journalEntryId.value = id)} /> },
+                                    { label: t("Journal entry"), value: <LedgerRefLink value={selected.value.adjustmentJournalEntryId ?? ""} truncate={22} label={t("Open journal entry")} onOpen={(id: string) => void router.push({ name: "JournalEntryDetail", params: { id } })} /> },
                                 ]} />
                             </ThemedView>
                         </ThemedView>
@@ -771,7 +770,6 @@ const CashoutsPage = dc(() => {
                     </FormField>
                 </SectionFields>
             </FormModal>
-            {journalEntryId.value && <JournalEntryDrawer entryId={journalEntryId.value} onClose={() => (journalEntryId.value = null)} />}
         </ScreenContainer>
     );
 });

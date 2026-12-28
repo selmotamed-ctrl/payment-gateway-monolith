@@ -339,14 +339,14 @@ Coverage:
 
 It owns request validation, edge translation to the canonical core contract, upload verification, rate limiting, the public merchant API shape and mTLS forwarding to `/internal/merchant/*`. It owns no database connection, no `DATABASE_URL`, no `KMS_MASTER_KEY` and no authority decisions.
 
-The route table has **126 routes**: the 106 rows of the generated inventory (105 API + `GET /health`) plus 20 post-retirement additions (Evolution, refunds, webhooks, reports, refresh, POS cancel, and `GET /api/v1/merchant/options/:kind` → core `/internal/merchant/options/:kind`, restored 2026-12-03 — without it the wallet-create application picker, the cash-out wallet picker and the table filters were empty). Group counts are asserted by `routes.rs`:
+The route table has **127 routes**: the 106 rows of the generated inventory (105 API + `GET /health`) plus 21 post-retirement additions (Evolution, refunds, webhooks, reports, refresh, POS cancel, `GET /api/v1/merchant/options/:kind`, and `GET /api/v1/merchant/payments/:id` → core `/internal/merchant/payments/:id`, added 2026-12-28 for merchant-safe Live payment detail inspection). Group counts are asserted by `routes.rs`:
 
 | Group | Count |
 | :--- | ---: |
 | Public (`/health`, external event schema/OpenAPI, report asset download) | 4 |
 | Auth | 17 |
 | Onboarding | 9 |
-| Protected portal | 82 (81 forwards/raw + the sandbox wildcard) |
+| Protected portal | 83 (82 forwards/raw + the sandbox wildcard) |
 | External API | 14 |
 
 ## 2. Design intent (extracted and synthesized from ./design)

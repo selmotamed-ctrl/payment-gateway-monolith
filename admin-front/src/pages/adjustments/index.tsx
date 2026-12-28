@@ -39,7 +39,6 @@ import {MonoRef} from "@pg/ui";
 import {DescriptionList} from "@pg/ui";
 import {StatusBadge, type BadgeTone} from "@pg/ui";
 import {SectionFields} from "@pg/ui";
-import { JournalEntryDrawer } from "@/components/ledger/JournalEntryDrawer";
 import { LedgerRefLink } from "@/components/ledger/LedgerRefLink";
 type Adjustment = {
     id: string;
@@ -174,7 +173,6 @@ const AdjustmentsPage = dc(() => {
     const { t } = useLocale();
     const showChecklists = areChecklistsVisible();
     const router = useRouter();
-    const journalEntryId = ref<string | null>(null);
     const rows = ref<Adjustment[]>([]);
     const total = ref(0);
     const summary = ref<AdjustmentSummary | null>(null);
@@ -839,7 +837,7 @@ const AdjustmentsPage = dc(() => {
                                 <ThemedText type="defaultSemiBold" style={{ fontSize: "13px" }}>{t("Adjustment context")}</ThemedText>
                                 <DescriptionList items={[
                                     { label: t("Merchant"), value: selected.value.merchantName || "—" },
-                                    { label: t("Source attempt"), value: <MonoRef value={selected.value.sourceAttemptReference || selected.value.sourceAttemptId || ""} /> },
+                                    { label: t("Source attempt"), value: selected.value.sourceAttemptId ? <PgButton variant="text" size="small" onClick={() => selected.value?.sourceAttemptId && void router.push({ name: "PaymentAttemptDetail", params: { id: selected.value.sourceAttemptId } })}>{selected.value.sourceAttemptReference || selected.value.sourceAttemptId}</PgButton> : selected.value.sourceAttemptReference || "—" },
                                     { label: t("Attempt status"), value: selected.value.sourceAttemptStatus || "—" },
                                     { label: t("Dispute"), value: <MonoRef value={selected.value.disputeReference || selected.value.disputeId || ""} /> },
                                     { label: t("Dispute status"), value: selected.value.disputeStatus || "—" },
@@ -862,7 +860,7 @@ const AdjustmentsPage = dc(() => {
                                     { label: t("Approval state"), value: selected.value.approvalState || "—" },
                                     { label: t("Checker"), value: selected.value.approval?.checkerUserId || selected.value.checkerUserId || "—" },
                                     { label: t("Rejection reason"), value: selected.value.approval?.rejectionReason || "—" },
-                                    { label: t("Journal entry"), value: <LedgerRefLink value={selected.value.journalEntryId ?? ""} truncate={22} label={t("Open journal entry")} onOpen={(id: string) => (journalEntryId.value = id)} /> },
+                                    { label: t("Journal entry"), value: <LedgerRefLink value={selected.value.journalEntryId ?? ""} truncate={22} label={t("Open journal entry")} onOpen={(id: string) => void router.push({ name: "JournalEntryDetail", params: { id } })} /> },
                                     { label: t("Journal type"), value: selected.value.journalEntry?.refType || "—" },
                                     { label: t("Journal reference"), value: <MonoRef value={selected.value.journalEntry?.refId ?? ""} /> },
                                     { label: t("External dispute ref"), value: <MonoRef value={selected.value.externalDisputeRef ?? ""} /> },
@@ -1034,7 +1032,6 @@ const AdjustmentsPage = dc(() => {
                     incompleteMessage={t("Complete all reversal checklist items before submitting")}
                 />
             </FormModal>
-            {journalEntryId.value && <JournalEntryDrawer entryId={journalEntryId.value} onClose={() => (journalEntryId.value = null)} />}
         </ScreenContainer>
     );
 });

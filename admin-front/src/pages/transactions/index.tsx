@@ -1,5 +1,5 @@
 import { dc } from "@/utils/dc";
-import { computed, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useLocale } from "@/utils/vael-compat";
 import {PgButton, PgProviderBadge, PgStack} from "@pg/ui";
@@ -14,7 +14,6 @@ import {FormModal} from "@pg/ui";
 import {FormChecklist} from "@pg/ui";
 import {MonoRef} from "@pg/ui";
 import {MoneyDisplay} from "@pg/ui";
-import {SegmentedTabs} from "@pg/ui";
 import {ApiTable} from "@pg/ui";
 import {TableRowActions, type RowActionItem} from "@pg/ui";
 import {TableFilters} from "@pg/ui";
@@ -23,11 +22,8 @@ import { tableRegistry } from "@/tables/tableRegistry";
 import {statusTone} from "@pg/ui";
 import { inboundEventFilters } from "@/tables/registry/ledgerOps";
 import type { TableHeader } from "@pg/ui";
-import { JournalEntryDrawer } from "@/components/ledger/JournalEntryDrawer";
 import { LedgerRefLink } from "@/components/ledger/LedgerRefLink";
 import { formatDateTime } from "@/components/ledger/format";
-import MerchantTransactionDialog from "@/pages/merchants/components/MerchantTransactionDialog";
-import InboundEventDrawer from "./components/InboundEventDrawer";
 import { INQUIRABLE_STATUSES } from "./lifecycle";
 import { transactionExecutionPlane } from "./executionPlane";
 import type { InboundEventRow, TransactionRow, TransactionSummary } from "./types";
@@ -39,7 +35,7 @@ import { showSnackBar } from "@/utils/snackBar";
 import { areChecklistsVisible } from "@/constants/env";
 import { xlsxUIPipeline } from "@/utils/xlsx";
 
-type TabKey = "attempts" | "inbound";
+
 
 const INQUIRY_CHECKS = [
     { key: "INQUIRY_ELIGIBILITY_VERIFIED", label: "Attempt status and inquiry eligibility verified" },
@@ -68,7 +64,7 @@ const TransactionsPage = dc(() => {
     const router = useRouter();
     const providerExecutionPlane = computed(() => transactionExecutionPlane(route.meta.sandboxMirror));
 
-    const tab = ref<TabKey>(route.query.tab === "inbound" ? "inbound" : "attempts");
+    const inbound = String(route.name).endsWith("InboundWebhooks");
     const summary = ref<TransactionSummary | null>(null);
     const canInquire = computed(() => hasOneOfAuthorities(["attempt:inquire"]));
     const showChecklists = areChecklistsVisible();
@@ -93,30 +89,11 @@ const TransactionsPage = dc(() => {
     const inboundHook = ref<TableHook | null>(null);
     let inboundTimer: ReturnType<typeof setTimeout> | undefined;
 
-    // ---- drawers
-    const attemptId = ref<string | null>(typeof route.query.open === "string" && route.query.open ? route.query.open : null);
-    const inboundEventId = ref<string | null>(null);
-    const journalEntryId = ref<string | null>(null);
+    // ---- inquiry confirmation
     const inquiryRowTarget = ref<TransactionRow | null>(null);
     const inquiryChecklist = ref<Record<string, boolean>>({});
     const inquirySubmitting = ref(false);
     const inquiryChecklistComplete = computed(() => !showChecklists || INQUIRY_CHECKS.every((check) => inquiryChecklist.value[check.key] === true));
-
-    watch(
-        () => route.query.open,
-        (value) => {
-            if (typeof value === "string" && value) attemptId.value = value;
-        },
-    );
-
-    const closeAttempt = () => {
-        attemptId.value = null;
-        if ("open" in route.query) {
-            const nextQuery = { ...route.query };
-            delete nextQuery.open;
-            void router.replace({ query: nextQuery });
-        }
-    };
 
     const loadSummary = async () => {
         try {
@@ -126,7 +103,7 @@ const TransactionsPage = dc(() => {
             summary.value = null;
         }
     };
-    void loadSummary();
+    if (!inbound) void loadSummary();
 
     const exportSummary = async () => {
         if (summaryExportLoading.value) return;
@@ -172,7 +149,7 @@ const TransactionsPage = dc(() => {
     const refreshAll = () => {
         attemptHook.value?.refreshAsIs();
         inboundHook.value?.refreshAsIs();
-        void loadSummary();
+        if (!inbound) void loadSummary();
     };
 
     const openInquiry = (row: TransactionRow) => {
@@ -221,7 +198,7 @@ const TransactionsPage = dc(() => {
             value: (row) => row.reference,
             Value: ({ row }: { row: TransactionRow }) => (
                 <ThemedView style={{ gap: "2px" }}>
-                    <LedgerRefLink value={row.reference} truncate={22} label={t("Open attempt")} onOpen={() => (attemptId.value = row.id)} />
+                    <LedgerRefLink value={row.reference} truncate={22} label={t("Open attempt")} onOpen={() => void router.push({ name: "PaymentAttemptDetail", params: { id: row.id } })} />
                     <ThemedText style={{ fontSize: "10.5px", opacity: 0.55 }}>{formatDateTime(row.createdAt)}</ThemedText>
                 </ThemedView>
             ),
@@ -298,7 +275,7 @@ const TransactionsPage = dc(() => {
             label: "Ledger entry",
             value: (row) => row.ledgerEntryId ?? "",
             Value: ({ row }: { row: TransactionRow }) =>
-                row.redactedFields.includes("ledgerEntryId") ? restricted() : <LedgerRefLink value={row.ledgerEntryId ?? ""} truncate={10} label={t("Open journal entry")} onOpen={(id: string) => (journalEntryId.value = id)} />,
+                row.redactedFields.includes("ledgerEntryId") ? restricted() : <LedgerRefLink value={row.ledgerEntryId ?? ""} truncate={10} label={t("Open journal entry")} onOpen={(id: string) => void router.push({ name: "JournalEntryDetail", params: { id } })} />,
         },
         {
             key: "actions",
@@ -320,7 +297,7 @@ const TransactionsPage = dc(() => {
                         onClick: () => void router.push({ name: "MerchantDetail", params: { id: row.merchantId } }),
                     },
                 ];
-                return <TableRowActions primaryAction={{ label: t("Inspect"), icon: "mdi-text-search", onClick: () => void (attemptId.value = row.id) }} items={items} />;
+                return <TableRowActions primaryAction={{ label: t("Inspect"), icon: "mdi-text-search", onClick: () => void router.push({ name: "PaymentAttemptDetail", params: { id: row.id } }) }} items={items} />;
             },
         },
     ]);
@@ -364,7 +341,7 @@ const TransactionsPage = dc(() => {
             value: (row) => row.attemptId ?? "",
             Value: ({ row }: { row: InboundEventRow }) =>
                 row.attemptId ? (
-                    <LedgerRefLink value={row.attemptId} truncate={10} label={t("Open attempt")} onOpen={(id: string) => (attemptId.value = id)} />
+                    <LedgerRefLink value={row.attemptId} truncate={10} label={t("Open attempt")} onOpen={(id: string) => void router.push({ name: "PaymentAttemptDetail", params: { id } })} />
                 ) : (
                     <StatusBadge status="UNMATCHED" label={t("Unmatched")} toneOverride="warning" showDot={false} />
                 ),
@@ -384,7 +361,7 @@ const TransactionsPage = dc(() => {
             key: "actions",
             label: "Actions",
             sortable: false,
-            Value: ({ row }: { row: InboundEventRow }) => <TableRowActions primaryAction={{ label: t("Inspect"), icon: "mdi-text-search", onClick: () => void (inboundEventId.value = row.id) }} />,
+            Value: ({ row }: { row: InboundEventRow }) => <TableRowActions primaryAction={{ label: t("Inspect"), icon: "mdi-text-search", onClick: () => void router.push({ name: "InboundWebhookDetail", params: { id: row.id } }) }} />,
         },
     ]);
 
@@ -519,31 +496,13 @@ const TransactionsPage = dc(() => {
     return () => (
         <ScreenContainer>
             <PgStack gap="lg">
-                <PageHeader title={t("Transactions")} subtitle={t("Every payment attempt and provider callback across all merchants.")} badge={t("Operations")} badgeTone="info">
+                <PageHeader title={t(inbound ? "Inbound webhooks" : "Payment attempts")} subtitle={t(inbound ? "Review provider callbacks and matching failures." : "Search by payment reference or provider reference.")} badge={t("Operations")} badgeTone="info">
                         <PgButton variant="tonal" prependIcon="mdi-refresh" onClick={refreshAll}>
                             {t("Refresh")}
                         </PgButton>
                 </PageHeader>
-                <SegmentedTabs
-                    modelValue={tab.value}
-                    onUpdate:modelValue={(value: string) => (tab.value = value as TabKey)}
-                    ariaLabel={t("Transaction views")}
-                    tabs={[
-                        { value: "attempts", label: t("Payment attempts") },
-                        { value: "inbound", label: t("Inbound webhooks") },
-                    ]}
-                />
-                {tab.value === "attempts" ? attemptsView() : inboundView()}
+                {inbound ? inboundView() : attemptsView()}
             </PgStack>
-
-            <MerchantTransactionDialog
-                open={attemptId.value !== null}
-                attemptId={attemptId.value}
-                onUpdate={(open: boolean) => {
-                    if (!open) closeAttempt();
-                }}
-                onChanged={refreshAll}
-            />
             <FormModal
                 modelValue={inquiryRowTarget.value !== null}
                 onUpdate:modelValue={(value: boolean) => {
@@ -565,15 +524,6 @@ const TransactionsPage = dc(() => {
                     incompleteMessage={t("Complete all inquiry checklist items before continuing")}
                 />
             </FormModal>
-            <InboundEventDrawer
-                eventId={inboundEventId.value}
-                onClose={() => (inboundEventId.value = null)}
-                onOpenAttempt={(id: string) => {
-                    inboundEventId.value = null;
-                    attemptId.value = id;
-                }}
-            />
-            {journalEntryId.value && <JournalEntryDrawer entryId={journalEntryId.value} onClose={() => (journalEntryId.value = null)} />}
         </ScreenContainer>
     );
 });

@@ -213,7 +213,10 @@ export const useSections = () => {
             icon: "mdi-cog-outline",
             routes: [
                 {
-                    label: t("Transactions & Webhooks"),
+                    label: t("Payment links"), name: "PaymentLinks", icon: "mdi-link-variant", if: () => canOpenRoute("PaymentLinks"),
+                },
+                {
+                    label: t("Payment attempts"),
                     name: "Transactions",
                     icon: "mdi-swap-horizontal-circle-outline",
                     if: () => canOpenRoute("Transactions"),
@@ -266,6 +269,7 @@ export const useSections = () => {
                     icon: "mdi-database-lock-outline",
                     if: () => hasOneOfAuthorities(["system:storage:read", "system:storage:admin", "system:storage:legal-hold"]),
                 },
+                { label: t("Inbound webhooks"), name: "InboundWebhooks", icon: "mdi-webhook", if: () => canOpenRoute("InboundWebhooks") },
                 {
                     label: t("Jobs & Outbox"),
                     name: "JobsOutbox",
@@ -386,7 +390,9 @@ export const useSections = () => {
                 { label: t("Sandbox Merchants"), name: "SandboxMirrorMerchants", icon: "mdi-storefront-outline", if: () => canOpenRoute("SandboxMirrorMerchants") },
                 { label: t("Sandbox Wallets"), name: "SandboxMirrorWallets", icon: "mdi-wallet-outline", if: () => canOpenRoute("SandboxMirrorWallets") },
                 { label: t("Sandbox Applications"), name: "SandboxMirrorApplications", icon: "mdi-apps", if: () => canOpenRoute("SandboxMirrorApplications") },
-                { label: t("Sandbox Transactions"), name: "SandboxMirrorTransactions", icon: "mdi-credit-card-outline", if: () => canOpenRoute("SandboxMirrorTransactions") },
+                { label: t("Payment links"), name: "SandboxMirrorPaymentLinks", icon: "mdi-link-variant", if: () => canOpenRoute("SandboxMirrorPaymentLinks") },
+                { label: t("Inbound webhooks"), name: "SandboxMirrorInboundWebhooks", icon: "mdi-webhook", if: () => canOpenRoute("SandboxMirrorInboundWebhooks") },
+                { label: t("Payment attempts"), name: "SandboxMirrorTransactions", icon: "mdi-credit-card-outline", if: () => canOpenRoute("SandboxMirrorTransactions") },
                 { label: t("Sandbox Approvals"), name: "SandboxMirrorApprovals", icon: "mdi-check-decagram-outline", if: () => canOpenRoute("SandboxMirrorApprovals") },
                 { label: t("Sandbox Disputes"), name: "SandboxMirrorDisputes", icon: "mdi-scale-balance", if: () => canOpenRoute("SandboxMirrorDisputes") },
                 { label: t("Sandbox Cash-Outs"), name: "SandboxMirrorCashOuts", icon: "mdi-cash-fast", if: () => canOpenRoute("SandboxMirrorCashOuts") },
