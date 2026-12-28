@@ -112,6 +112,9 @@ pub fn compute_backoff_delay_seconds(policy: &PollPolicy, elapsed_seconds: i64) 
 }
 
 /// The claim (`PollWorker.ts:136-147`): one statement, `SKIP LOCKED`, lease written before commit.
+/// Idle OTPs normally have no schedule. Also guard older rows and mixed-mode OTP actions.
+/// A fresh authorization gets the initial inquiry delay even if OTP entry took
+/// longer than the original schedule. External approvals still need polling while awaiting.
 pub const POLL_CLAIM_SQL: &str = "WITH claimed AS (
     SELECT id FROM payment_attempts
      WHERE next_check_at IS NOT NULL
@@ -119,6 +122,15 @@ pub const POLL_CLAIM_SQL: &str = "WITH claimed AS (
        AND terminal_at IS NULL
        AND COALESCE(substatus, '') NOT IN ('AML_HOLD', 'AML_VOID')
        AND status IN ('CREATED', 'INITIATING', 'AWAITING_CUSTOMER', 'AUTHORIZING', 'VERIFYING', 'UNKNOWN')
+       AND NOT (
+           status IN ('CREATED', 'INITIATING', 'AWAITING_CUSTOMER')
+           AND (mode = 'OTP_PULL' OR EXISTS (
+               SELECT 1 FROM payment_attempt_details d
+                WHERE d.attempt_id = payment_attempts.id
+                  AND d.client_action->>'kind' = 'SHOW_OTP_FORM'
+           ))
+       )
+       AND (status <> 'AUTHORIZING' OR updated_at <= $4)
      ORDER BY next_check_at ASC
      LIMIT $2
      FOR UPDATE SKIP LOCKED
@@ -287,6 +299,7 @@ impl PollWorker {
             .bind(now)
             .bind(self.config.batch_size)
             .bind(lease_until)
+            .bind(now - chrono::Duration::seconds(self.config.default_first_after_seconds.max(1)))
             .fetch_all(&mut *tx)
             .await
             .map_err(poll_error)?;
@@ -467,7 +480,7 @@ impl PollWorker {
                     return;
                 }
             }
-            if outcome.status == "FAILED" || outcome.status == "CANCELLED" {
+            if attempt.releases_slot_on(&outcome.status) {
                 if let Err(error) = sqlx::query(
                     "UPDATE payment_links SET active_locked_count = GREATEST(0, active_locked_count - 1) WHERE id = $1",
                 )

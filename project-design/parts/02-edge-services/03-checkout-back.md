@@ -3,7 +3,7 @@ id: edge.checkout
 title: Checkout Edge BFF
 status: partial
 confidence: high
-last_verified: 2026-12-18
+last_verified: 2026-12-28
 verified_against: round3-remediation-2026-12-18
 code:
   - backend-rs/bins/checkout-edge/src/**
@@ -29,6 +29,10 @@ gaps:
 ---
 
 # Checkout Edge BFF
+
+## Checkout window lifecycle
+
+Checkout cancel validation forwards `windowEvent` only for `OPEN` and `CLOSE` with a valid `idempotencyKey`. Core scopes the attempt to the supplied payment link and enforces eligibility.
 
 ## 1. Purpose and scope
 

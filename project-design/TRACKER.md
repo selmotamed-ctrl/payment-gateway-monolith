@@ -822,3 +822,33 @@ Shared the responsive merchant summary and guided task area across live and sand
 ## 2026-12-27 Checkout presentation, method search and PDF receipts
 
 Refined the existing live and sandbox flow with a branded summary, updated method styling, instant bilingual search and client-side receipt downloads after status verification. Added browser checks for filtering, keyboard selection, PDF structure, hosted returns, sandbox labeling and refund refusal.
+
+## 2026-12-27 Checkout link state, calm errors, PDF receipts, provider capsules & merchant link details
+
+Resolved pre-load and submit-time checkout availability gaps across `core-rs`, `pg-flow-engine`, `checkout-front`, `@pg/ui`, and `merchant-front`:
+- `GET /internal/checkout/pay/:linkKey` now evaluates link state, expiry, merchant/application/wallet status and finite-slot counts (`canPay`, `unavailabilityReason`, `entityStatus`, `useCount`, `confirmedCount`, `activeLockedCount`, `unknownCount`, `availableSlots`) and suppresses payable rails when unavailable; `checkout-front` resumes the payer's own saved attempt first and otherwise renders a calm, non-alarming `UNAVAILABLE` phase.
+- `POST /initiate` returns structured `409` codes/messages/details (`PAYMENT_LINK_COMPLETED`, `PAYMENT_IN_PROGRESS` with `ACTIVE_IN_PROGRESS`/`UNKNOWN_IN_PROGRESS`/`LINK_SLOTS_IN_PROGRESS`), and `checkout-front` no longer misclassifies definitive pre-provider `409` rejections as uncertain lost payments.
+- `pg-flow-engine` preserves specific provider decline codes (`INSUFFICIENT_FUNDS`, `LIMIT_EXCEEDED`, `ACCOUNT_FROZEN`, `CARD_EXPIRED`, `INVALID_PIN`, etc.), and core emits payer-safe allowlisted `canonicalError` codes across initiate, confirm, capture, logs and merchant link attempts.
+- `checkout-front/src/utils/receiptPdf.ts` replaces `file-saver` with a zero-dependency blob downloader, font-wait timeout and `toDataURL` fallback, and `useReceipt.ts` imports it statically and logs errors cleanly instead of failing silently.
+- Redesigned `PgProviderBadge` in `@pg/ui` as a unified hairline-divided segmented capsule (default) with a subtle customer-facing checkout variant, removing redundant chip clutter from checkout Live rail cards.
+- Added `/portal/links/:id` (`LinkDetail`), shared `LinkInspectDialog`, upgraded `PaymentLinkDetailView` (used by Live and Sandbox) and a localized multi-page Canvas→PDF exporter (`linkPdfExport.ts`), fixed Live link `useCount` display and added `Infinite Use` toggle (default `false`, `maxUses` default `1`).
+
+## 2026-12-28 Checkout initiation and OTP verification
+
+Local Live and Sandbox traces showed successful INITIATE steps followed by automated VERIFY without a SUBMIT. Initiation now returns the persisted payment status. Scheduled polling preserves OTP entry and retry, and only the verified SUBMIT owner can finalize a pending authorization. The payer page reconciles contradictory older responses through its status feed before offering a receipt. A deployed wrong-code test exposed the seeded retry substatus being ignored. Both rule forms now follow the same lockout path, and the confirmation response carries the retry count. Idle OTPs leave the partial poll index until the authorization claim restores scheduling. Regression coverage spans the rail engine, PostgreSQL scheduling and both checkout modes in Chromium.
+
+### 2026-12-28 — Abandoned checkout reservations
+
+ExpirySweeper reclaims local OTP waits at the pinned session deadline while external payments retain capture grace. Poll releases provider-expired slots. Extended PostgreSQL worker coverage for eligibility and holds.
+
+### 2026-12-28 — Cancel abandoned OTP windows
+
+Added per-document checkout lifecycle events, a 30-second reconnect grace period and locked cancellation through the existing flow store. Migration 20261228110000 persists view tracking. Regression coverage includes duplicate delivery, multiple tabs, late registration, confirmation and browser lifecycle behavior.
+
+### 2026-12-28 — Live payment link Redirect URL parity
+
+Restored the optional `Redirect URL (optional)` input in the Live merchant portal create payment link dialog (`merchant-front/src/pages/links/index.tsx`), reset `redirectUrl` when reopening the Sandbox dialog (`merchant-front/src/pages/sandbox/links/index.tsx`) with matching allowlist hint/placeholder/clearable props and EN/AR catalogue text, and added optional `redirectUrl` (string, max 1000) to `merchant-edge` `link_create_schema()` (shared with `external_link_create_schema()`) and `core_link_create_schema()` so Live, Live Mirror and external link creation forward `redirectUrl` to `core-rs` (where URL format and fail-closed `redirectDomainAllowlist` enforcement already live). Updated merchant operations/developer guides and added unit, forwarding, and Playwright E2E coverage.
+
+### 2026-12-28 — Fix abandoned OTP cancellation after wrong OTP
+
+Live trace of `pl_zCYXFhQ_RSabWCsC` (`01a2bbf3-1c04-7308-95af-2a835f68f3b1`) exposed two bugs after a rejected OTP (`RETRYABLE_OTP`): (1) `pg-flow-engine`'s `handle_retryable_otp` returned `AUTHORIZING → AWAITING_CUSTOMER` without clearing `point_of_no_return = false`, causing `CHECKOUT_VIEW_SQL`, `ABANDONED_OTP_SQL`, and `cancel_attempt_on`/`cancel_at_gateway` to ignore or refuse cancellation (leaving the slot locked until session expiry); (2) `checkout-front`'s window-tracking `watch` tore down on transient `AUTHORIZING` and re-registered with a new `idempotencyKey`, permanently orphaning the first view key in `checkout_open_views`. Cleared `point_of_no_return` in `handle_retryable_otp`, kept one `trackCheckoutWindow` view identity per `(document, attemptId)` across non-terminal statuses (gating `CLOSE` on `attemptStatus === "AWAITING_CUSTOMER"`), and added unit and Playwright regression coverage.

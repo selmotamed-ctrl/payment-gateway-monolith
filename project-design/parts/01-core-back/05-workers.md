@@ -3,8 +3,8 @@ id: core.workers
 title: Background Workers and Outboxes
 status: implemented
 confidence: high
-last_verified: 2026-12-19
-verified_against: round4-remediation-2026-12-19
+last_verified: 2026-12-28
+verified_against: checkout-otp-lifecycle-2026-12-28
 code:
   - backend-rs/crates/pg-workers/src/**
   - backend-rs/bins/core-rs/src/worker_runtime.rs
@@ -45,6 +45,10 @@ gaps:
 ---
 
 # Background Workers and Outboxes
+
+## Checkout window lifecycle
+
+ExpirySweeper claims due checkout closures with row locks and SKIP LOCKED. Only open OTP_PULL attempts in AWAITING_CUSTOMER before the point of no return qualify. AML holds and voids are excluded. The last registered window closing starts a 30-second grace period. A new view clears the deadline. Closed view keys prevent late opens or duplicate closes from resetting the deadline. After 32 closes the session timeout takes over. The worker commits cancellation, slot release, transition outbox and ATTEMPT_ABANDONED audit together.
 
 ## 1. Purpose and scope
 
@@ -136,14 +140,14 @@ The `PlatformMonitor` additionally registers certificate, backup-daemon, communi
 
 ### 3.4 Expiry and poll
 
-`ExpirySweeperWorker` selects attempts in `CREATED`, `INITIATING`, `AWAITING_CUSTOMER`, `AUTHORIZING` or `VERIFYING` past `COALESCE(grace_expires_at, expires_at)`, excluding `AML_HOLD`. It asks the gateway first when the route supports inquiry:
+`ExpirySweeperWorker` selects attempts in `CREATED`, `INITIATING`, `AWAITING_CUSTOMER`, `AUTHORIZING` or `VERIFYING` at capture grace, excluding `AML_HOLD` and `AML_VOID`. Before grace, local OTP waits (`OTP_PULL` or `SHOW_OTP_FORM` in the first three states) expire directly at the stored provider session deadline, capped at 20 minutes for OTP_PULL. The conditional write rechecks eligibility so a concurrent confirmation retains its slot. Browser exit has no authority to cancel. At capture grace the worker asks the gateway first when the route supports inquiry:
 
 - a definitive terminal outcome is applied with a conditional update in the same transaction as the slot/terminal state write;
 - an inquiry error moves the attempt to `UNKNOWN` with a 60 s next check;
 - no definitive answer with money possibly moved (`point_of_no_return` and `AUTHORIZING`/`VERIFYING`) holds `UNKNOWN`/`next_check_at=now`, keeps the slot and writes `ATTEMPT_EXPIRY_HELD_UNKNOWN`;
 - otherwise it expires with one conditional statement repeating the whole rule (`terminal_at IS NULL AND status = observed AND NOT (point_of_no_return AND status IN ('AUTHORIZING','VERIFYING'))`), releases the slot, writes the terminal transition/outbox and audits atomically.
 
-`PollWorker` selects due `next_check_at` rows including `UNKNOWN`, reconciles persisted inquiry schedules, applies backoff `[5,15,30,60,120,300]` s within a 900 s default window, applies terminal states with conditional writes (atomic with terminal transition/outbox/slot release), and releases the slot on `FAILED`/`CANCELLED` (not `EXPIRED`/`BLOCKED`). A route `stopOnStates` match completes the schedule. Effective-dated retry/SLA/calendar settings are filtered by `effective_from`/`effective_to`.
+`PollWorker` selects due `next_check_at` rows including `UNKNOWN`, reconciles persisted inquiry schedules, applies backoff `[5,15,30,60,120,300]` s within a 900 s default window, applies terminal states with conditional writes (atomic with terminal transition/outbox/slot release), and releases the slot on `FAILED`/`CANCELLED`/`EXPIRED`. A route `stopOnStates` match completes the schedule. Effective-dated retry/SLA/calendar settings are filtered by `effective_from`/`effective_to`.
 
 ### 3.5 Inbound inbox and webhook delivery
 
@@ -225,6 +229,8 @@ Attempt transitions are published to `PgTransitionSink` and bridged to the Redis
 - Residuals: optional XLSX parsing remains unavailable (UI/API reject it); live 30–60 minute distributed soak/cross-host worker failover lab is unrecorded.
 
 ## 4. Contracts and invariants
+
+The scheduled poll claim excludes `OTP_PULL` and stored `SHOW_OTP_FORM` actions while created, initiating or awaiting customer input, including wrong-code retries. The transition to `AWAITING_CUSTOMER` clears `next_check_at` for OTP pull payments so idle challenges stay out of the partial polling index. The authorization claim restores scheduling in the same update, with an initial delay before inquiry. The claim filter protects older rows and mixed-mode challenges. External approvals and post-submit recovery remain eligible. Expiry and reconciliation retain their separate policies. PostgreSQL tests cover both the poll filter and the schedule across retry and reauthorization.
 
 1. A worker tick is single-flight per process; fleet duplication is prevented by leader election or a durable claim/lease.
 2. A disabled worker is not registered and cannot be reported stale.

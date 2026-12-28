@@ -381,6 +381,7 @@ pub fn core_link_create_schema() -> Schema {
             "allowedRails",
             Field::optional(Schema::array(Schema::string().min(1).max(64)).array_max(50)),
         ),
+        ("redirectUrl", Field::optional(Schema::string().max(1000))),
         ("metadata", Field::optional(core_json_record())),
         (
             "idempotencyKey",

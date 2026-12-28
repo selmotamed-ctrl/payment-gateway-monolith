@@ -1375,6 +1375,24 @@ impl StepExecutor {
                         rule_matched: true,
                     });
                 }
+                if rule.status == schema::CanonicalStepStatus::Failed
+                    && canonical.status == schema::CanonicalStepStatus::Failed
+                    && matches!(
+                        rule.canonical_error.as_deref(),
+                        None | Some("TERMINAL_DECLINE")
+                    )
+                    && canonical
+                        .canonical_error
+                        .as_deref()
+                        .is_some_and(|code| !code.is_empty() && code != "TERMINAL_DECLINE")
+                {
+                    return Ok(MappedStatus {
+                        status: rule.status,
+                        substatus: rule.substatus.or_else(|| canonical.substatus.clone()),
+                        canonical_error: canonical.canonical_error.clone(),
+                        rule_matched: true,
+                    });
+                }
             }
             return Ok(rule);
         }
@@ -1619,11 +1637,64 @@ fn classify_status_text(raw: &str, phase: Option<FlowPhase>) -> Option<Canonical
             schema::CanonicalStepStatus::AwaitingCustomer,
             Some("OTP_REQUIRED"),
         )),
-        "FAILED" | "DECLINED" | "REJECTED" | "EXPIRED" | "ERROR" | "ABORTED"
-        | "INSUFFICIENT_FUNDS" | "LIMIT_EXCEEDED" | "PAYMENT_FAILED" => Some(awaiting(
+        "INSUFFICIENT_FUNDS" | "INSUFFICIENT_BALANCE" => Some(awaiting(
             schema::CanonicalStepStatus::Failed,
-            Some("TERMINAL_DECLINE"),
+            Some("INSUFFICIENT_FUNDS"),
         )),
+        "LIMIT_EXCEEDED" | "DAILY_LIMIT_EXCEEDED" => Some(awaiting(
+            schema::CanonicalStepStatus::Failed,
+            Some("LIMIT_EXCEEDED"),
+        )),
+        "ACCOUNT_FROZEN" | "CARD_FROZEN" | "WALLET_FROZEN" => Some(awaiting(
+            schema::CanonicalStepStatus::Failed,
+            Some("ACCOUNT_FROZEN"),
+        )),
+        "ACCOUNT_CLOSED" => Some(awaiting(
+            schema::CanonicalStepStatus::Failed,
+            Some("ACCOUNT_CLOSED"),
+        )),
+        "ACCOUNT_NOT_FOUND" | "INVALID_ACCOUNT" => Some(awaiting(
+            schema::CanonicalStepStatus::Failed,
+            Some("ACCOUNT_NOT_FOUND"),
+        )),
+        "CARD_EXPIRED" => Some(awaiting(
+            schema::CanonicalStepStatus::Failed,
+            Some("CARD_EXPIRED"),
+        )),
+        "INVALID_PIN" | "WRONG_PIN" => Some(awaiting(
+            schema::CanonicalStepStatus::Failed,
+            Some("INVALID_PIN"),
+        )),
+        "INVALID_CARD" => Some(awaiting(
+            schema::CanonicalStepStatus::Failed,
+            Some("INVALID_CARD"),
+        )),
+        "INVALID_CREDENTIALS" => Some(awaiting(
+            schema::CanonicalStepStatus::Failed,
+            Some("INVALID_CREDENTIALS"),
+        )),
+        "OTP_EXPIRED" => Some(awaiting(
+            schema::CanonicalStepStatus::Failed,
+            Some("OTP_EXPIRED"),
+        )),
+        "OTP_ATTEMPTS_EXCEEDED" => Some(awaiting(
+            schema::CanonicalStepStatus::Failed,
+            Some("OTP_ATTEMPTS_EXCEEDED"),
+        )),
+        "TRANSACTION_NOT_PERMITTED" => Some(awaiting(
+            schema::CanonicalStepStatus::Failed,
+            Some("TRANSACTION_NOT_PERMITTED"),
+        )),
+        "DUPLICATE_TRANSACTION" => Some(awaiting(
+            schema::CanonicalStepStatus::Failed,
+            Some("DUPLICATE_TRANSACTION"),
+        )),
+        "FAILED" | "DECLINED" | "REJECTED" | "EXPIRED" | "ERROR" | "ABORTED" | "PAYMENT_FAILED" => {
+            Some(awaiting(
+                schema::CanonicalStepStatus::Failed,
+                Some("TERMINAL_DECLINE"),
+            ))
+        }
         "CANCELLED" | "CANCELED" | "VOIDED" => Some(awaiting(
             if matches!(
                 phase,

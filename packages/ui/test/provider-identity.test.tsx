@@ -148,6 +148,40 @@ describe("PgProviderBadge", () => {
         unmount();
     });
 
+    it("supports segmented default and subtle checkout variants with semantic plane dot", async () => {
+        const segmented = mount(PgProviderBadge, {
+            providerSource: "EMULATED_FAKE_RAILS",
+            providerEnvironment: "EMULATOR",
+            executionPlane: "SANDBOX",
+            showPlane: true,
+            size: "sm",
+        });
+        await nextFrame();
+        const segEl = segmented.el.querySelector(".pg-provider-badge") as HTMLElement;
+        expect(segEl.dataset.variant).toBe("segmented");
+        expect(segEl.classList.contains("pg-provider-badge--segmented")).toBe(true);
+        expect(segEl.querySelector(".pg-provider-badge__track")).not.toBeNull();
+        expect(segEl.querySelector(".pg-provider-badge__dot--warning")).not.toBeNull();
+        segmented.unmount();
+
+        const subtle = mount(PgProviderBadge, {
+            providerSource: "OFFICIAL_PROVIDER",
+            providerEnvironment: "PRODUCTION",
+            executionPlane: "LIVE",
+            showEnvironment: false,
+            showPlane: false,
+            variant: "subtle",
+            size: "sm",
+        });
+        await nextFrame();
+        const subEl = subtle.el.querySelector(".pg-provider-badge") as HTMLElement;
+        expect(subEl.dataset.variant).toBe("subtle");
+        expect(subEl.classList.contains("pg-provider-badge--subtle")).toBe(true);
+        expect(subEl.querySelector('[data-part="environment"]')).toBeNull();
+        expect(subEl.querySelector('[data-part="plane"]')).toBeNull();
+        subtle.unmount();
+    });
+
     it("uses tokens only for its additional styles", () => {
         expect(providerCss).toContain(".pg-provider-badge");
         expect(providerCss).toContain("var(--pg-ink-primary)");

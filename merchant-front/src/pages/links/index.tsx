@@ -1,9 +1,13 @@
 import { useLinkOptions, type LinkApplication } from "@/features/links/useLinkOptions";
+import { LinkInspectDialog } from "@/features/links/LinkInspectDialog";
+import { exportPaymentLinkPdf } from "@/features/links/linkPdfExport";
+import { normalizeLinkDetailPayload, type LinkAttemptRecord } from "@/features/links/linkTypes";
 import { buildCheckoutUrl } from "@/utils/security/checkoutUrl";
 import { dc } from "@/utils/dc";
 import { ref } from "vue";
+import { useRouter } from "vue-router";
 import { useLocale } from "@/utils/vael-compat";
-import {PgApiAutocomplete, PgAutocomplete, PgButton, PgTextField, PgStack} from "@pg/ui";
+import {PgApiAutocomplete, PgAutocomplete, PgButton, PgCheckbox, PgTextField, PgStack} from "@pg/ui";
 import QRCode from "qrcode";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
@@ -40,6 +44,7 @@ type PaymentLink = {
     state?: string;
     status?: string;
     expiresAt: string | null;
+    redirectUrl?: string | null;
     allowedRails?: string[] | null;
     railWhitelist?: string[] | null;
     applicationId: string;
@@ -61,7 +66,8 @@ type Attempt = {
 const FEE_BEARERS = ["PAYER_SURCHARGE", "MERCHANT_ABSORBS", "SPLIT"] as const;
 
 const LinksPage = dc(() => {
-    const { t } = useLocale();
+    const { t, current } = useLocale();
+    const router = useRouter();
     const rows = ref<PaymentLink[]>([]);
     const applications = ref<LinkApplication[]>([]);
     const loading = ref(true);
@@ -76,7 +82,9 @@ const LinksPage = dc(() => {
         amount: "",
         feeBearer: "PAYER_SURCHARGE",
         maxUses: 1,
+        infiniteUse: false,
         expiresAt: "",
+        redirectUrl: "",
         allowedRails: [] as string[],
     });
     const { currency, fetchRails, linkOptions } = useLinkOptions(form, applications, false);
@@ -86,6 +94,9 @@ const LinksPage = dc(() => {
     const qrOpen = ref(false);
     const qrDataUrl = ref<string | null>(null);
     const qrLink = ref<PaymentLink | null>(null);
+
+    const inspectOpen = ref(false);
+    const inspectLinkId = ref<string | null>(null);
 
     const attemptsOpen = ref(false);
     const attempts = ref<Attempt[]>([]);
@@ -135,7 +146,12 @@ const LinksPage = dc(() => {
                 ...linkOptions(),
                 amount: form.value.amount.trim(),
                 feeBearer: form.value.feeBearer,
-                maxUses: Number(form.value.maxUses) || 1,
+                ...(form.value.infiniteUse
+                    ? { infiniteUse: true }
+                    : { infiniteUse: false, maxUses: Number(form.value.maxUses) || 1 }),
+                ...(form.value.redirectUrl.trim()
+                    ? { redirectUrl: form.value.redirectUrl.trim() }
+                    : {}),
             });
             createOpen.value = false;
             showSnackBar({ type: "success", message: t("Created") });
@@ -166,6 +182,34 @@ const LinksPage = dc(() => {
             });
         } catch (e) {
             showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
+        }
+    };
+
+    const openInspect = (link: PaymentLink) => {
+        inspectLinkId.value = link.id;
+        inspectOpen.value = true;
+    };
+
+    const exportPdf = async (link: PaymentLink) => {
+        try {
+            const [linkRes, attemptsRes] = await Promise.all([
+                api.get(urlsMap.linkDetail(link.id)),
+                api.get(urlsMap.linkAttempts(link.id)),
+            ]);
+            const linkData = linkRes.data?.data ?? linkRes.data ?? {};
+            const attemptsData = attemptsRes.data?.data ?? attemptsRes.data ?? {};
+            const attemptsList = (attemptsData.attempts ?? attemptsData.rows ?? attemptsData.items ?? []) as LinkAttemptRecord[];
+            const detail = normalizeLinkDetailPayload(linkData, attemptsList);
+            await exportPaymentLinkPdf(detail, {
+                sandbox: false,
+                checkoutUrl: checkoutUrl(link),
+                locale: current.value === "ar" ? "ar" : "en",
+                t,
+            });
+            showSnackBar({ type: "success", message: t("PDF exported") });
+        } catch (e) {
+            console.error("Payment link PDF export failed:", e);
+            showSnackBar({ type: "error", message: extractApiErrorMessage(e) || t("Could not export PDF. Please try again.") });
         }
     };
 
@@ -217,8 +261,8 @@ const LinksPage = dc(() => {
             key: "useCount",
             label: "Use Count",
             value: (row) => {
-                const limit = row.maxUses ?? (row.infiniteUse ? "∞" : "—");
-                return `${row.confirmedCount ?? row.useCount}/${limit}`;
+                const limit = row.infiniteUse ? "∞" : String(row.useCount ?? row.maxUses ?? 1);
+                return `${row.confirmedCount ?? 0}/${limit}`;
             },
         },
         {
@@ -262,6 +306,18 @@ const LinksPage = dc(() => {
                     }}
                     items={[
                         {
+                            key: "inspect",
+                            label: t("Inspect link"),
+                            icon: "mdi-text-search",
+                            onClick: () => openInspect(row),
+                        },
+                        {
+                            key: "detail",
+                            label: t("Open full details"),
+                            icon: "mdi-open-in-new",
+                            onClick: () => void router.push(`/portal/links/${encodeURIComponent(row.id)}`),
+                        },
+                        {
                             key: "qr",
                             label: t("Generate QR"),
                             icon: "mdi-qrcode",
@@ -273,6 +329,12 @@ const LinksPage = dc(() => {
                             label: t("Attempts Inspector"),
                             icon: "mdi-history",
                             onClick: () => void openAttempts(row),
+                        },
+                        {
+                            key: "pdf",
+                            label: t("Export PDF"),
+                            icon: "mdi-file-download-outline",
+                            onClick: () => void exportPdf(row),
                         },
                         {
                             key: "cancel",
@@ -327,7 +389,9 @@ const LinksPage = dc(() => {
                                     amount: "",
                                     feeBearer: "PAYER_SURCHARGE",
                                     maxUses: 1,
+                                    infiniteUse: false,
                                     expiresAt: "",
+                                    redirectUrl: "",
                                     allowedRails: [] as string[],
                                 };
                                 formError.value = "";
@@ -407,7 +471,15 @@ const LinksPage = dc(() => {
                         <PgTextField
                             type="number"
                             modelValue={form.value.maxUses}
+                            disabled={form.value.infiniteUse}
                             onUpdate:modelValue={(v: any) => (form.value.maxUses = Number(v))}
+                            hideDetails
+                        />
+                    </FormField>
+                    <FormField label={t("Infinite Use")}>
+                        <PgCheckbox
+                            modelValue={form.value.infiniteUse}
+                            onUpdate:modelValue={(v: boolean) => (form.value.infiniteUse = v)}
                             hideDetails
                         />
                     </FormField>
@@ -418,6 +490,18 @@ const LinksPage = dc(() => {
                     </FormField>
                 </SectionFields>
                 <SectionFields title={t("Settings")}>
+                    <FormField
+                        label={t("Redirect URL (optional)")}
+                        hint={t("Must match a host on the application's redirect domain allowlist. Leave blank for no redirect.")}
+                    >
+                        <PgTextField
+                            clearable
+                            placeholder="https://shop.example/return"
+                            modelValue={form.value.redirectUrl}
+                            onUpdate:modelValue={(v: string) => (form.value.redirectUrl = v)}
+                            hideDetails
+                        />
+                    </FormField>
                     <FormField label={t("Allowed Rails")} hint={t("Leave blank to use all rails allowed by the application.")}>
                         <PgApiAutocomplete multiple clearable hideDetails itemTitle="title" itemValue="value"
                             sourceKey={form.value.applicationId} disabled={!form.value.applicationId}
@@ -440,6 +524,13 @@ const LinksPage = dc(() => {
                 )}
                 {qrLink.value && <MonoRef value={checkoutUrl(qrLink.value)} />}
             </FormModal>
+
+            <LinkInspectDialog
+                modelValue={inspectOpen.value}
+                linkId={inspectLinkId.value}
+                sandbox={false}
+                onUpdate:modelValue={(v: boolean) => (inspectOpen.value = v)}
+            />
 
             <FormModal
                 modelValue={attemptsOpen.value}

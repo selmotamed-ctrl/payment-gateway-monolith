@@ -92,6 +92,7 @@ export const PgProviderBadge = dc(
             const identity = normalizeProviderIdentity(input);
             const summary = providerIdentitySummary(input);
             const size = props.size === "sm" || props.size === "xs" || props.size === "small" ? "sm" : "md";
+            const variant = props.variant === "subtle" ? "subtle" : props.variant === "pills" ? "pills" : "segmented";
             const badgeSizeClass = size === "sm" ? "pg-badge--sm" : "pg-badge--md";
             const showEnvironment = props.showEnvironment !== false;
             const showPlane = Boolean(props.showPlane);
@@ -104,30 +105,39 @@ export const PgProviderBadge = dc(
             return (
                 <span
                     {...attrs}
-                    class={["pg-provider-badge", attrs.class].filter(Boolean).join(" ")}
+                    class={[
+                        "pg-provider-badge",
+                        `pg-provider-badge--${variant}`,
+                        `pg-provider-badge--${size}`,
+                        `pg-provider-badge--tone-${sourceTone}`,
+                        attrs.class,
+                    ].filter(Boolean).join(" ")}
                     data-provider-source={identity.source}
                     data-provider-environment={identity.environment}
                     data-execution-plane={identity.executionPlane}
                     data-badge-key={identity.badgeKey}
+                    data-variant={variant}
                     aria-label={summary.accessibleLabel}
                 >
                     {showDisplayName ? <span class="pg-provider-badge__name">{displayName}</span> : null}
-                    <span class={`pg-badge pg-badge--${sourceTone} ${badgeSizeClass}`} data-part="source">
-                        <PgIcon icon={SOURCE_ICON[identity.source] ?? SOURCE_ICON.UNKNOWN} size={size === "sm" ? 12 : 13} class="pg-provider-badge__icon" />
-                        <span class="pg-badge__label">{t(providerSourceLabelKey(identity.source))}</span>
+                    <span class="pg-provider-badge__track">
+                        <span class={`pg-badge pg-badge--${sourceTone} ${badgeSizeClass} pg-provider-badge__segment`} data-part="source">
+                            <PgIcon icon={SOURCE_ICON[identity.source] ?? SOURCE_ICON.UNKNOWN} size={size === "sm" ? 13 : 14} class="pg-provider-badge__icon" />
+                            <span class="pg-badge__label">{t(providerSourceLabelKey(identity.source))}</span>
+                        </span>
+                        {showEnvironment ? (
+                            <span class={`pg-badge pg-badge--${envTone} ${badgeSizeClass} pg-provider-badge__segment`} data-part="environment">
+                                <PgIcon icon={ENVIRONMENT_ICON[identity.environment] ?? ENVIRONMENT_ICON.UNKNOWN} size={size === "sm" ? 12 : 13} class="pg-provider-badge__icon" />
+                                <span class="pg-badge__label">{t(providerEnvironmentLabelKey(identity.environment))}</span>
+                            </span>
+                        ) : null}
+                        {showPlane ? (
+                            <span class={`pg-badge pg-badge--${planeTone} ${badgeSizeClass} pg-provider-badge__segment`} data-part="plane">
+                                <span class={`pg-provider-badge__dot pg-provider-badge__dot--${planeTone}`} aria-hidden="true" />
+                                <span class="pg-badge__label">{t(executionPlaneLabelKey(identity.executionPlane))}</span>
+                            </span>
+                        ) : null}
                     </span>
-                    {showEnvironment ? (
-                        <span class={`pg-badge pg-badge--${envTone} ${badgeSizeClass}`} data-part="environment">
-                            <PgIcon icon={ENVIRONMENT_ICON[identity.environment] ?? ENVIRONMENT_ICON.UNKNOWN} size={size === "sm" ? 12 : 13} class="pg-provider-badge__icon" />
-                            <span class="pg-badge__label">{t(providerEnvironmentLabelKey(identity.environment))}</span>
-                        </span>
-                    ) : null}
-                    {showPlane ? (
-                        <span class={`pg-badge pg-badge--${planeTone} ${badgeSizeClass}`} data-part="plane">
-                            <PgIcon icon={PLANE_ICON[identity.executionPlane] ?? PLANE_ICON.UNKNOWN} size={size === "sm" ? 12 : 13} class="pg-provider-badge__icon" />
-                            <span class="pg-badge__label">{t(executionPlaneLabelKey(identity.executionPlane))}</span>
-                        </span>
-                    ) : null}
                 </span>
             );
         };
@@ -154,6 +164,7 @@ export const PgProviderBadge = dc(
             showPlane: { type: Boolean, default: false },
             showDisplayName: { type: Boolean, default: false },
             size: { type: String, default: "md" },
+            variant: { type: String, default: "segmented" },
         },
         inheritAttrs: true,
     },

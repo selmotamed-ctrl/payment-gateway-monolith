@@ -110,6 +110,61 @@ const useLocale = async (page: Page, locale: "en" | "ar") => {
     await page.addInitScript((value) => window.localStorage.setItem("locale-name", value), locale);
 };
 
+for (const plane of ["LIVE", "SANDBOX"]) {
+    test(`${plane} keeps OTP resumable until the same attempt is confirmed`, async ({ page }) => {
+        await useLocale(page, "en");
+        let started = false;
+        let confirmed = false;
+        const action = {
+            kind: "SHOW_OTP_FORM", otp_length: 4, max_attempts: 3, resend_cooldown_seconds: 60,
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+        };
+        const snapshot = () => ({
+            attemptId: "challenge", reference: "REF-OTP", amount: "10.0000", currency: "LYD",
+            status: confirmed ? "SUCCEEDED" : "AWAITING_CUSTOMER", clientAction: confirmed ? null : action,
+        });
+        await page.route("**/api/v1/pay/test-key", route => route.fulfill(json(200, { summary: {
+            ...summary.summary, env: plane, executionPlane: plane, testMode: plane === "SANDBOX",
+            canPay: !started, unavailabilityReason: started ? "PAYMENT_IN_PROGRESS" : null,
+        } })));
+        await page.route("**/test-key/initiate", route => {
+            expect(started).toBe(false);
+            started = true;
+            // Exercise the old, contradictory INITIATE response as well as the fixed contract.
+            return route.fulfill(json(200, { ...snapshot(), status: plane === "LIVE" ? "SUCCEEDED" : "AWAITING_CUSTOMER" }));
+        });
+        await page.route("**/test-key/logs/challenge", route => route.fulfill(json(200, snapshot())));
+        await page.route("**/test-key/logs/challenge/confirm", route => {
+            if (route.request().postDataJSON().otp === "0000") {
+                return route.fulfill(json(200, { ...snapshot(), canonicalError: "RETRYABLE_OTP", otpAttempts: 1 }));
+            }
+            expect(route.request().postDataJSON().otp).toBe("1234");
+            confirmed = true;
+            return route.fulfill(json(200, snapshot()));
+        });
+        await page.goto("/pay/test-key");
+        await page.getByRole("radio").first().click();
+        await page.getByRole("textbox").fill("0912345678");
+        await page.locator(".payer-entry > button").first().click();
+        const code = page.locator('[autocomplete="one-time-code"]');
+        await expect(code).toBeVisible();
+        await expect(page.locator(".payer-success")).toHaveCount(0);
+        await page.reload();
+        await expect(code).toBeVisible();
+        await expect(page.getByRole("button", { name: /PDF/ })).toHaveCount(0);
+        await code.fill("0000");
+        await code.press("Enter");
+        await expect(page.getByText("Invalid Code").first()).toBeVisible();
+        await expect(page.getByText(/Attempts Remaining.*2/)).toBeVisible();
+        await expect(page.locator(".payer-success")).toHaveCount(0);
+        await code.fill("1234");
+        await code.press("Enter");
+        await expect(page.locator(".payer-success")).toBeVisible();
+        expect(confirmed).toBe(true);
+        await expect(page.getByRole("button", { name: /PDF/ })).toBeVisible();
+    });
+}
+
 test("Try Another Method resets a cancelled attempt to a clean form and normalizes 00218", async ({ page }) => {
     await useLocale(page, "en");
     await page.goto("/pay/test-key");
@@ -341,7 +396,7 @@ for (const locale of ["en", "ar"] as const) {
             } })));
             await page.reload();
             await expect(method).toBeVisible();
-            await expect(page.locator(".payer .pg-alert").first()).toBeVisible();
+            await expect(page.locator(".payer .payer-test-ribbon").first()).toBeVisible();
             await capture("sandbox");
         });
     }
@@ -436,3 +491,179 @@ for (const sandbox of [false, true]) {
         expect(unexpected).toEqual([]);
     });
 }
+
+test("unavailable link states hide payment rails and show calm guidance", async ({ page }) => {
+    await useLocale(page, "en");
+    const cases: Array<[string, string, RegExp]> = [
+        ["PAYMENT_IN_PROGRESS", "ACTIVE", /A payment is currently in progress/],
+        ["UNKNOWN_IN_PROGRESS", "ACTIVE", /A payment is being confirmed/],
+        ["LINK_COMPLETED", "COMPLETED", /This link has already been paid/],
+        ["WALLET_FROZEN", "FROZEN", /Payments are temporarily paused/],
+        ["MERCHANT_SUSPENDED", "SUSPENDED", /Payments are paused for this store/],
+        ["APPLICATION_SUSPENDED", "SUSPENDED", /This checkout is temporarily unavailable/],
+    ];
+    for (const [reason, entityStatus, expected] of cases) {
+        await page.route("**/api/v1/pay/test-key", route =>
+            route.fulfill(json(200, {
+                summary: {
+                    ...summary.summary,
+                    canPay: false,
+                    unavailabilityReason: reason,
+                    entityStatus,
+                    visibleRails: [],
+                },
+            })),
+        );
+        await page.goto("/pay/test-key");
+        await expect(page.getByText(expected)).toBeVisible();
+        await expect(page.getByRole("radio")).toHaveCount(0);
+        await expect(page.getByText(/Payment status is uncertain/)).toHaveCount(0);
+    }
+});
+
+test("409 PAYMENT_IN_PROGRESS on initiate shows calm in-progress screen, not uncertain error", async ({ page }) => {
+    await useLocale(page, "en");
+    await page.route("**/api/v1/pay/test-key/initiate", route =>
+        route.fulfill(json(409, {
+            code: "PAYMENT_IN_PROGRESS",
+            message: "Another payment is currently in progress for this link",
+            reference: "PA-MY5WKHBR-D2F4A46F5A",
+            details: { reason: "ACTIVE_IN_PROGRESS" },
+        })),
+    );
+    await page.goto("/pay/test-key");
+    await page.getByRole("radio", { name: /Edfali/ }).click();
+    await page.getByRole("textbox", { name: "Mobile Number" }).fill("0912345678");
+    await page.getByRole("button", { name: /Pay Now/ }).click();
+    await expect(page.getByText("A payment is currently in progress")).toBeVisible();
+    await expect(page.getByText("PA-MY5WKHBR-D2F4A46F5A")).toBeVisible();
+    await expect(page.getByText(/Payment status is uncertain/)).toHaveCount(0);
+});
+
+test("provider INSUFFICIENT_FUNDS failure and UNKNOWN status render tailored screens", async ({ page }) => {
+    await useLocale(page, "en");
+    await page.route("**/api/v1/pay/test-key/initiate", route =>
+        route.fulfill(json(201, {
+            attemptId: "att-declined",
+            reference: "REF-DECLINE-1",
+            status: "FAILED",
+            canonicalError: "INSUFFICIENT_FUNDS",
+            clientAction: null,
+        })),
+    );
+    await page.goto("/pay/test-key");
+    await page.getByRole("radio", { name: /Edfali/ }).click();
+    await page.getByRole("textbox", { name: "Mobile Number" }).fill("0912345678");
+    await page.getByRole("button", { name: /Pay Now/ }).click();
+    await expect(page.getByText(/doesn't have enough balance/)).toBeVisible();
+
+    await page.route("**/api/v1/pay/test-key/initiate", route =>
+        route.fulfill(json(201, {
+            attemptId: "att-unknown",
+            reference: "REF-UNK-1",
+            status: "UNKNOWN",
+            clientAction: null,
+        })),
+    );
+    await page.route("**/api/v1/pay/test-key/logs/att-unknown", route =>
+        route.fulfill(json(200, {
+            attemptId: "att-unknown",
+            reference: "REF-UNK-1",
+            status: "UNKNOWN",
+            clientAction: null,
+        })),
+    );
+    await page.getByRole("button", { name: "Try Another Method" }).click();
+    await page.getByRole("button", { name: /Pay Now/ }).click();
+    await expect(page.getByText("Confirming your payment")).toBeVisible();
+    await expect(page.getByText("REF-UNK-1")).toBeVisible();
+});
+
+test("leaving a waiting OTP form sends one close with the registered view key", async ({ page }) => {
+    await page.route("**/logs/attempt-1", route => route.fulfill(json(200, { attemptId: "attempt-1", status: "AWAITING_CUSTOMER" })));
+    const events: Array<{ windowEvent: string; idempotencyKey: string }> = [];
+    await page.route("**/logs/attempt-1/cancel", route => {
+        events.push(route.request().postDataJSON());
+        return route.fulfill(json(200, { attemptId: "attempt-1", status: "AWAITING_CUSTOMER" }));
+    });
+    await page.goto("/pay/test-key");
+    await page.getByRole("radio").first().click();
+    await page.getByRole("textbox").fill("0912345678");
+    await page.locator(".payer-entry > button").first().click();
+    await expect(page.locator('[autocomplete="one-time-code"]')).toBeVisible();
+    await expect.poll(() => events.length).toBe(1);
+    await page.evaluate(() => {
+        window.dispatchEvent(new PageTransitionEvent("pagehide"));
+        window.dispatchEvent(new PageTransitionEvent("pagehide"));
+    });
+    await expect.poll(() => events.map(event => event.windowEvent)).toEqual(["OPEN", "CLOSE"]);
+    expect(events[1].idempotencyKey).toBe(events[0].idempotencyKey);
+});
+
+test("rejected OTP keeps the same window view key across transient AUTHORIZING state", async ({ page }) => {
+    await page.addInitScript(() => {
+        class FakeEventSource extends EventTarget {
+            onopen: (() => void) | null = null;
+            onmessage: ((event: MessageEvent) => void) | null = null;
+            onerror: (() => void) | null = null;
+            constructor() {
+                super();
+                (window as unknown as { __emitAttemptStatus?: (data: unknown) => void }).__emitAttemptStatus = (data) => {
+                    this.dispatchEvent(new MessageEvent("status", { data: JSON.stringify(data) }));
+                };
+                queueMicrotask(() => this.onopen?.());
+            }
+            close() {}
+        }
+        Object.defineProperty(window, "EventSource", { value: FakeEventSource, configurable: true });
+    });
+    const action = {
+        kind: "SHOW_OTP_FORM",
+        otp_length: 4,
+        max_attempts: 3,
+        resend_cooldown_seconds: 60,
+        expires_at: new Date(Date.now() + 600_000).toISOString(),
+    };
+    const events: Array<{ windowEvent: string; idempotencyKey: string }> = [];
+    await page.route("**/api/v1/pay/test-key/initiate", route =>
+        route.fulfill(json(200, { attemptId: "attempt-1", reference: "REF-1001", status: "AWAITING_CUSTOMER", clientAction: action })),
+    );
+    await page.route("**/logs/attempt-1", route =>
+        route.fulfill(json(200, { attemptId: "attempt-1", reference: "REF-1001", status: "AWAITING_CUSTOMER", clientAction: action })),
+    );
+    await page.route("**/logs/attempt-1/confirm", async route => {
+        await page.evaluate(() => {
+            (window as unknown as { __emitAttemptStatus?: (data: unknown) => void }).__emitAttemptStatus?.({
+                attemptId: "attempt-1",
+                status: "AUTHORIZING",
+            });
+        });
+        return route.fulfill(json(200, {
+            attemptId: "attempt-1",
+            reference: "REF-1001",
+            status: "AWAITING_CUSTOMER",
+            canonicalError: "RETRYABLE_OTP",
+            otpAttempts: 1,
+            clientAction: action,
+        }));
+    });
+    await page.route("**/logs/attempt-1/cancel", route => {
+        events.push(route.request().postDataJSON());
+        return route.fulfill(json(200, { attemptId: "attempt-1", status: "AWAITING_CUSTOMER" }));
+    });
+    await page.goto("/pay/test-key");
+    await page.getByRole("radio").first().click();
+    await page.getByRole("textbox").fill("0912345678");
+    await page.locator(".payer-entry > button").first().click();
+    const code = page.locator('[autocomplete="one-time-code"]');
+    await expect(code).toBeVisible();
+    await expect.poll(() => events.map(event => event.windowEvent)).toEqual(["OPEN"]);
+    await code.fill("0000");
+    await code.press("Enter");
+    await expect(page.getByText("Invalid Code").first()).toBeVisible();
+    await expect(code).toBeVisible();
+    expect(events.map(event => event.windowEvent)).toEqual(["OPEN"]);
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
+    await expect.poll(() => events.map(event => event.windowEvent)).toEqual(["OPEN", "CLOSE"]);
+    expect(events[1].idempotencyKey).toBe(events[0].idempotencyKey);
+});

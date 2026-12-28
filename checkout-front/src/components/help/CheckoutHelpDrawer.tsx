@@ -280,6 +280,7 @@ export const CheckoutHelpDrawer = dc(
                                 {providerInput.value && (
                                     <PgProviderBadge
                                         provider={providerInput.value}
+                                        variant="segmented"
                                         showEnvironment={true}
                                         showPlane={true}
                                         size="sm"

@@ -6,7 +6,7 @@ Generated from: `merchant-ui.portal`, `merchant-ui.guide`.
 
 ## Merchant Portal
 
-> Status: `partial` · Last verified: 2026-12-27
+> Status: `partial` · Last verified: 2026-12-28
 
 ## 1. Purpose and scope
 
@@ -89,9 +89,9 @@ On reload the page maps the server `merchantProfile` (masked payout identifiers)
 
 ### 3.7 Payment links
 
-Live and sandbox create dialogs show the assigned wallet currency beside Amount. A blank local date and time leaves the link without time expiry. The API multi-select inherits the application’s allowed rails when empty and resets on application change. See `tests/e2e/merchant/create-link.spec.ts`.
+Live and sandbox create dialogs show the assigned wallet currency beside Amount and accept an optional `Redirect URL` (trimmed when sent, omitted when blank, validated server-side against the application's `redirectDomainAllowlist`, reset when reopening either dialog). A blank local date and time leaves the link without time expiry. The API multi-select inherits the application’s allowed rails when empty and resets on application change. See `tests/e2e/merchant/create-link.spec.ts`.
 
-`Links` (`/portal/links`) lists amount, currency, use count, expiry, state and attempts; creates a link with title, description, amount, wallet currency, max uses, optional expiry and rail selection; shows a QR code; opens the attempts inspector; cancels through `POST v1/merchant/links/:id/cancel`. The amount is server-side; a single-use link can lock its slot while an attempt is in progress. A second payer on a reserved link gets the bilingual **Payment in progress** message (`PAYMENT_LINK_SLOT_UNAVAILABLE`).
+`Links` (`/portal/links`) lists amount, currency, use count (`confirmed / useCount` or `∞`), expiry, state and attempts; creates a link with title, description, amount, wallet currency, max uses (default `1`), infinite use (default `false`), optional expiry, optional redirect URL and rail selection; shows a QR code; opens the shared `LinkInspectDialog`; navigates to the Live link details page `/portal/links/:id` (`LinkDetail`, authority `links.read`); exports a localized multi-page PDF of link details and all attempts; cancels through `POST v1/merchant/links/:id/cancel`. `SandboxLinks` (`/portal/sandbox/links`) shares the same `LinkInspectDialog`, upgraded `PaymentLinkDetailView` (`/portal/sandbox/links/:id`) and multi-page PDF export. Core `GET /internal/merchant/links/:id`, `GET /internal/merchant/links/:id/attempts` and `GET /internal/sandbox/merchant/studio/links/:linkId` include application/wallet/merchant status, slot availability, per-status attempt summaries, rail names, provider identity and safe `canonicalError` codes. The amount is server-side; a single-use link locks its slot while an attempt is in progress, and checkout hides payable rails whenever no slot is free.
 
 ### 3.8 POS terminals and screens
 

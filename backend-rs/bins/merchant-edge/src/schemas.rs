@@ -600,6 +600,7 @@ pub fn link_create_schema() -> Schema {
             "allowedRails",
             Field::optional(Schema::array(Schema::string().min(1).max(64)).array_max(50)),
         ),
+        ("redirectUrl", Field::optional(Schema::string().max(1000))),
         ("metadata", Field::optional(json_object())),
         (
             "idempotencyKey",
@@ -1717,5 +1718,47 @@ mod tests {
         assert!(external_link_create_schema()
             .validate(&json!({ "title": "Invoice 43", "amount": "125.5000", "currency": "LYD" }))
             .is_ok());
+    }
+
+    #[test]
+    fn link_create_accepts_optional_redirect_url_up_to_1000_chars() {
+        for schema in [link_create_schema(), external_link_create_schema()] {
+            let valid = schema
+                .validate(&json!({
+                    "title": "Invoice 44",
+                    "amount": "125.5000",
+                    "currency": "LYD",
+                    "redirectUrl": "https://shop.example/return"
+                }))
+                .expect("https redirectUrl");
+            assert_eq!(valid["redirectUrl"], json!("https://shop.example/return"));
+
+            assert!(schema
+                .validate(&json!({
+                    "title": "Invoice 44",
+                    "amount": "125.5000",
+                    "currency": "LYD",
+                    "redirectUrl": "http://localhost:3000/return"
+                }))
+                .is_ok());
+
+            assert!(schema
+                .validate(&json!({
+                    "title": "Invoice 44",
+                    "amount": "125.5000",
+                    "currency": "LYD",
+                    "redirectUrl": format!("https://shop.example/{}", "a".repeat(1000))
+                }))
+                .is_err());
+
+            assert!(schema
+                .validate(&json!({
+                    "title": "Invoice 44",
+                    "amount": "125.5000",
+                    "currency": "LYD",
+                    "redirectUrl": 123
+                }))
+                .is_err());
+        }
     }
 }

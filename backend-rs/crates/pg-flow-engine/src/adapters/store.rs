@@ -657,6 +657,7 @@ impl PgFlowStore {
 UPDATE payment_attempts
    SET status = 'AUTHORIZING'::"AttemptStatus",
        point_of_no_return = true,
+       next_check_at = CASE WHEN mode = 'OTP_PULL' THEN now() ELSE next_check_at END,
        customer_fields_masked = jsonb_set(
            customer_fields_masked,
            '{confirm_idempotency_key_hash}',
@@ -685,6 +686,7 @@ UPDATE payment_attempts
 UPDATE payment_attempts
    SET status = 'AUTHORIZING'::"AttemptStatus",
        point_of_no_return = true,
+       next_check_at = CASE WHEN mode = 'OTP_PULL' THEN now() ELSE next_check_at END,
        updated_at = now()
  WHERE id = $1::uuid
    AND terminal_at IS NULL
@@ -1176,8 +1178,21 @@ fn push_attempt_update_clauses(
                 ", terminal_at = now(), next_check_at = NULL, \
                  first_terminal_at = COALESCE(first_terminal_at, now())",
             );
-        } else if status == PaymentStatus::Unknown {
-            builder.push(", first_unknown_at = COALESCE(first_unknown_at, now())");
+        } else if status == PaymentStatus::AwaitingCustomer {
+            // Remove idle OTPs from the partial due-work index in this same write. Both
+            // claim_authorizing paths re-arm recovery atomically when the customer submits.
+            builder.push(
+                ", next_check_at = CASE WHEN mode = 'OTP_PULL' THEN NULL ELSE next_check_at END",
+            );
+        } else if matches!(
+            status,
+            PaymentStatus::Authorizing | PaymentStatus::Verifying | PaymentStatus::Unknown
+        ) {
+            // Non-claim transitions (including ambiguous outcomes) also need recovery.
+            builder.push(", next_check_at = CASE WHEN mode = 'OTP_PULL' THEN COALESCE(next_check_at, now()) ELSE next_check_at END");
+            if status == PaymentStatus::Unknown {
+                builder.push(", first_unknown_at = COALESCE(first_unknown_at, now())");
+            }
         }
     }
     if let Some(substatus) = patch.substatus.as_deref() {

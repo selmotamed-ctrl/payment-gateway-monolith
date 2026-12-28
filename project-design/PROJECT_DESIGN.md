@@ -2657,9 +2657,13 @@ Verified 2026-12-02: 653 routes, 59 migrations, 5,301 tests passed / 3 skipped /
 
 <a id="coreapi"></a>
 
-> **Part ID:** `core.api` · **Status:** `implemented` · **Last verified:** 2026-12-27 · **Verified against:** `sandbox-merchant-search-and-name-2026-12-27`
+> **Part ID:** `core.api` · **Status:** `implemented` · **Last verified:** 2026-12-28 · **Verified against:** `checkout-otp-lifecycle-2026-12-28`
 
 # Core API Surface
+
+## Checkout window lifecycle
+
+The link-scoped cancel endpoint accepts an optional `windowEvent` of `OPEN` or `CLOSE` with a required per-document `idempotencyKey`. These notifications return the observed attempt status. They never invoke the gateway cancel phase. An ordinary cancel request retains its existing behavior.
 
 ## 1. Purpose and scope
 
@@ -2856,6 +2860,8 @@ The Evolution Phase adds route families that are part of the surface, not side t
 
 ## 4. Contracts and invariants
 
+Checkout initiation serializes the saved attempt status in both execution planes. A successful challenge dispatch returns `AWAITING_CUSTOMER` with the client action. Confirmation includes the updated `otpAttempts` count for immediate retry feedback. A duplicate confirm observing `AUTHORIZING` returns the pending snapshot without calling the finalizer.
+
 1. **Internal routes require the channel certificate.** There is no bearer-only path from a non-edge caller.
 2. **Every route has a policy and an origin.** `routes check` refuses a route without one and fails CI on drift.
 3. **Admin routes check authorities in core**, not only in the edge/UI. OR semantics, `*` satisfies.
@@ -3010,7 +3016,7 @@ GET `/internal/merchant/options/link-rails` requires an in-scope applicationId a
 
 <a id="coreengine"></a>
 
-> **Part ID:** `core.engine` · **Status:** `implemented` · **Last verified:** 2026-12-17 · **Verified against:** `fake-rails-sandbox-audit-closure-2026-12-17`
+> **Part ID:** `core.engine` · **Status:** `implemented` · **Last verified:** 2026-12-28 · **Verified against:** `checkout-otp-lifecycle-2026-12-28`
 
 # Core Engine
 
@@ -3283,6 +3289,8 @@ An attempt uses its pinned version, route, credential set and commission profile
 
 ## 4. Contracts and invariants
 
+The status of an INITIATE step describes that step alone. Initiation returns the transitioned attempt status, and a successful OTP resend preserves that status. With deferred finalization, the owner of a verified SUBMIT always receives a phase patch, even when empty. A duplicate receives no patch and cannot finalize another request's pending claim. A SUBMIT that returns `AWAITING_CUSTOMER` with `RETRYABLE_OTP` in either the canonical error or the seeded rule substatus follows the lockout policy and preserves the challenge until its limit. The rail tests cover these distinctions across OTP, redirect, widget, push and QR flows.
+
 1. **Pinned configuration.** The engine reads the attempt's pinned rows.
 2. **Single-winner confirm.** The atomic claim is the only way to run SUBMIT.
 3. **Point of no return.** `UNKNOWN`/`VERIFYING` with the flag cannot be resubmitted.
@@ -3435,6 +3443,7 @@ Verified 2026-12-17 campaign closure: `pg-flow-engine` lib/tests and `pg-guard` 
   cancel/resend load once); `render_context_template` resolves from the root maps without cloning
   them per placeholder; the AML window stats are shared by `Arc`.
 - 2026-12-23 (UAT redesign / R8): poll-race `VERIFYING → UNKNOWN` fix, held-attempt poll exclusion, initial OTP fields, Fake Rails `/rails/<gateway>` health and `/ready` proxy; renamed resolver test to `resolver_contract.rs`.
+- 2026-12-28 (retryable OTP cancellation): `handle_retryable_otp` clears `point_of_no_return` when returning a definitively rejected OTP attempt to `AWAITING_CUSTOMER` (under max attempts), so manual cancel and abandoned-window cancellation remain eligible; `claim_authorizing_on` re-sets `point_of_no_return = true` atomically on the next submission.
 
 ---
 
@@ -4151,9 +4160,13 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 
 <a id="coreworkers"></a>
 
-> **Part ID:** `core.workers` · **Status:** `implemented` · **Last verified:** 2026-12-19 · **Verified against:** `round4-remediation-2026-12-19`
+> **Part ID:** `core.workers` · **Status:** `implemented` · **Last verified:** 2026-12-28 · **Verified against:** `checkout-otp-lifecycle-2026-12-28`
 
 # Background Workers and Outboxes
+
+## Checkout window lifecycle
+
+ExpirySweeper claims due checkout closures with row locks and SKIP LOCKED. Only open OTP_PULL attempts in AWAITING_CUSTOMER before the point of no return qualify. AML holds and voids are excluded. The last registered window closing starts a 30-second grace period. A new view clears the deadline. Closed view keys prevent late opens or duplicate closes from resetting the deadline. After 32 closes the session timeout takes over. The worker commits cancellation, slot release, transition outbox and ATTEMPT_ABANDONED audit together.
 
 ## 1. Purpose and scope
 
@@ -4245,14 +4258,14 @@ The `PlatformMonitor` additionally registers certificate, backup-daemon, communi
 
 ### 3.4 Expiry and poll
 
-`ExpirySweeperWorker` selects attempts in `CREATED`, `INITIATING`, `AWAITING_CUSTOMER`, `AUTHORIZING` or `VERIFYING` past `COALESCE(grace_expires_at, expires_at)`, excluding `AML_HOLD`. It asks the gateway first when the route supports inquiry:
+`ExpirySweeperWorker` selects attempts in `CREATED`, `INITIATING`, `AWAITING_CUSTOMER`, `AUTHORIZING` or `VERIFYING` at capture grace, excluding `AML_HOLD` and `AML_VOID`. Before grace, local OTP waits (`OTP_PULL` or `SHOW_OTP_FORM` in the first three states) expire directly at the stored provider session deadline, capped at 20 minutes for OTP_PULL. The conditional write rechecks eligibility so a concurrent confirmation retains its slot. Browser exit has no authority to cancel. At capture grace the worker asks the gateway first when the route supports inquiry:
 
 - a definitive terminal outcome is applied with a conditional update in the same transaction as the slot/terminal state write;
 - an inquiry error moves the attempt to `UNKNOWN` with a 60 s next check;
 - no definitive answer with money possibly moved (`point_of_no_return` and `AUTHORIZING`/`VERIFYING`) holds `UNKNOWN`/`next_check_at=now`, keeps the slot and writes `ATTEMPT_EXPIRY_HELD_UNKNOWN`;
 - otherwise it expires with one conditional statement repeating the whole rule (`terminal_at IS NULL AND status = observed AND NOT (point_of_no_return AND status IN ('AUTHORIZING','VERIFYING'))`), releases the slot, writes the terminal transition/outbox and audits atomically.
 
-`PollWorker` selects due `next_check_at` rows including `UNKNOWN`, reconciles persisted inquiry schedules, applies backoff `[5,15,30,60,120,300]` s within a 900 s default window, applies terminal states with conditional writes (atomic with terminal transition/outbox/slot release), and releases the slot on `FAILED`/`CANCELLED` (not `EXPIRED`/`BLOCKED`). A route `stopOnStates` match completes the schedule. Effective-dated retry/SLA/calendar settings are filtered by `effective_from`/`effective_to`.
+`PollWorker` selects due `next_check_at` rows including `UNKNOWN`, reconciles persisted inquiry schedules, applies backoff `[5,15,30,60,120,300]` s within a 900 s default window, applies terminal states with conditional writes (atomic with terminal transition/outbox/slot release), and releases the slot on `FAILED`/`CANCELLED`/`EXPIRED`. A route `stopOnStates` match completes the schedule. Effective-dated retry/SLA/calendar settings are filtered by `effective_from`/`effective_to`.
 
 ### 3.5 Inbound inbox and webhook delivery
 
@@ -4334,6 +4347,8 @@ Attempt transitions are published to `PgTransitionSink` and bridged to the Redis
 - Residuals: optional XLSX parsing remains unavailable (UI/API reject it); live 30–60 minute distributed soak/cross-host worker failover lab is unrecorded.
 
 ## 4. Contracts and invariants
+
+The scheduled poll claim excludes `OTP_PULL` and stored `SHOW_OTP_FORM` actions while created, initiating or awaiting customer input, including wrong-code retries. The transition to `AWAITING_CUSTOMER` clears `next_check_at` for OTP pull payments so idle challenges stay out of the partial polling index. The authorization claim restores scheduling in the same update, with an initial delay before inquiry. The claim filter protects older rows and mixed-mode challenges. External approvals and post-submit recovery remain eligible. Expiry and reconciliation retain their separate policies. PostgreSQL tests cover both the poll filter and the schedule across retry and reauthorization.
 
 1. A worker tick is single-flight per process; fleet duplication is prevented by leader election or a durable claim/lease.
 2. A disabled worker is not registered and cannot be reported stale.
@@ -4757,9 +4772,13 @@ PostgreSQL 18 primary + optional replicas, PgBouncer (session alias for leader e
 
 <a id="coredata"></a>
 
-> **Part ID:** `core.data` · **Status:** `implemented` · **Last verified:** 2026-12-18 · **Verified against:** `fake-rails-sandbox-audit-closure-2026-12-17`
+> **Part ID:** `core.data` · **Status:** `implemented` · **Last verified:** 2026-12-28 · **Verified against:** `fake-rails-sandbox-audit-closure-2026-12-17`
 
 # Data Schema and Migrations
+
+## Checkout window lifecycle
+
+Migration `20261228110000_checkout_window_abandonment` adds bounded application-managed `checkout_open_views` and `checkout_closed_views` text arrays and a nullable UTC `checkout_abandon_at` timestamp to payment_attempts. Existing rows remain unscheduled.
 
 ## 1. Purpose and scope
 
@@ -7836,7 +7855,7 @@ There is no live PostgreSQL/Redis requirement; a live mTLS check is part of the 
 
 <a id="edgemerchant"></a>
 
-> **Part ID:** `edge.merchant` · **Status:** `partial` · **Last verified:** 2026-12-19 · **Verified against:** `round4-remediation-2026-12-19`
+> **Part ID:** `edge.merchant` · **Status:** `partial` · **Last verified:** 2026-12-28 · **Verified against:** `round4-remediation-2026-12-19`
 
 # Merchant Edge BFF
 
@@ -8124,13 +8143,21 @@ Key suites:
 
 Merchant options accept `link-rails` with an `applicationId` query. The sandbox proxy forwards the same lookup to sandbox core.
 
+## 2026-12-28 Payment link redirectUrl parity
+
+`link_create_schema()` (shared with `external_link_create_schema()`) and `core_link_create_schema()` now accept optional `redirectUrl` (string, max 1000 characters), forwarding it to `core-rs` where URL format and fail-closed `redirectDomainAllowlist` enforcement run identically to Sandbox Studio.
+
 ---
 
 <a id="edgecheckout"></a>
 
-> **Part ID:** `edge.checkout` · **Status:** `partial` · **Last verified:** 2026-12-18 · **Verified against:** `round3-remediation-2026-12-18`
+> **Part ID:** `edge.checkout` · **Status:** `partial` · **Last verified:** 2026-12-28 · **Verified against:** `round3-remediation-2026-12-18`
 
 # Checkout Edge BFF
+
+## Checkout window lifecycle
+
+Checkout cancel validation forwards `windowEvent` only for `OPEN` and `CLOSE` with a valid `idempotencyKey`. Core scopes the attempt to the supplied payment link and enforces eligibility.
 
 ## 1. Purpose and scope
 
@@ -9804,7 +9831,7 @@ Actions: Catalog Refresh/Open Studio/Headers & Footers, row copy/download/open, 
 
 <a id="merchant-uiportal"></a>
 
-> **Part ID:** `merchant-ui.portal` · **Status:** `partial` · **Last verified:** 2026-12-27 · **Verified against:** `merchant-session-token-management-2026-12-27`
+> **Part ID:** `merchant-ui.portal` · **Status:** `partial` · **Last verified:** 2026-12-28 · **Verified against:** `merchant-session-token-management-2026-12-27`
 
 # Merchant Portal
 
@@ -9889,9 +9916,9 @@ On reload the page maps the server `merchantProfile` (masked payout identifiers)
 
 ### 3.7 Payment links
 
-Live and sandbox create dialogs show the assigned wallet currency beside Amount. A blank local date and time leaves the link without time expiry. The API multi-select inherits the application’s allowed rails when empty and resets on application change. See `tests/e2e/merchant/create-link.spec.ts`.
+Live and sandbox create dialogs show the assigned wallet currency beside Amount and accept an optional `Redirect URL` (trimmed when sent, omitted when blank, validated server-side against the application's `redirectDomainAllowlist`, reset when reopening either dialog). A blank local date and time leaves the link without time expiry. The API multi-select inherits the application’s allowed rails when empty and resets on application change. See `tests/e2e/merchant/create-link.spec.ts`.
 
-`Links` (`/portal/links`) lists amount, currency, use count, expiry, state and attempts; creates a link with title, description, amount, wallet currency, max uses, optional expiry and rail selection; shows a QR code; opens the attempts inspector; cancels through `POST v1/merchant/links/:id/cancel`. The amount is server-side; a single-use link can lock its slot while an attempt is in progress. A second payer on a reserved link gets the bilingual **Payment in progress** message (`PAYMENT_LINK_SLOT_UNAVAILABLE`).
+`Links` (`/portal/links`) lists amount, currency, use count (`confirmed / useCount` or `∞`), expiry, state and attempts; creates a link with title, description, amount, wallet currency, max uses (default `1`), infinite use (default `false`), optional expiry, optional redirect URL and rail selection; shows a QR code; opens the shared `LinkInspectDialog`; navigates to the Live link details page `/portal/links/:id` (`LinkDetail`, authority `links.read`); exports a localized multi-page PDF of link details and all attempts; cancels through `POST v1/merchant/links/:id/cancel`. `SandboxLinks` (`/portal/sandbox/links`) shares the same `LinkInspectDialog`, upgraded `PaymentLinkDetailView` (`/portal/sandbox/links/:id`) and multi-page PDF export. Core `GET /internal/merchant/links/:id`, `GET /internal/merchant/links/:id/attempts` and `GET /internal/sandbox/merchant/studio/links/:linkId` include application/wallet/merchant status, slot availability, per-status attempt summaries, rail names, provider identity and safe `canonicalError` codes. The amount is server-side; a single-use link locks its slot while an attempt is in progress, and checkout hides payable rails whenever no slot is free.
 
 ### 3.8 POS terminals and screens
 
@@ -10332,9 +10359,13 @@ Partial: no scheduling/email delivery; migration prompts are merchant-host gener
 
 <a id="checkout-uiflow"></a>
 
-> **Part ID:** `checkout-ui.flow` · **Status:** `partial` · **Last verified:** 2026-12-27 · **Verified against:** `checkout-redesign-browser-2026-12-27`
+> **Part ID:** `checkout-ui.flow` · **Status:** `partial` · **Last verified:** 2026-12-28 · **Verified against:** `checkout-otp-lifecycle-2026-12-28`
 
 # Checkout Payer Flow
+
+## Checkout window lifecycle
+
+A waiting OTP form registers a random document key. On non-persisted pagehide it sends a keepalive close unless submitting, cancelling or uncertain. Switching tabs and back-forward cache entry send no close. Leaving the page and closing the tab are indistinguishable. Reload or another registered tab protects the attempt if registered before the 30-second grace period ends. Missing delivery falls back to the provider session deadline. Covered by `tests/unit/checkout-window.test.ts`.
 
 ## 1. Purpose and scope
 
@@ -10410,6 +10441,8 @@ The payer summary uses a branded blue and teal surface, theme-aware background a
 The page validates with `schema.safeParse(normalized)` and maps the first issue per field into `formErrors`.
 
 ### 3.5 Initiate and resume
+
+Both Live and Sandbox keep an OTP attempt resumable on a reserved link. A legacy initiation response that pairs `SUCCEEDED` with a customer action is ambiguous. The page keeps its attempt ID and idempotency key and waits for the status stream or logs before displaying a receipt. An explicit wrong-code response updates the remaining attempts from the confirmation response, guides focus back to OTP input and clears the rejected confirmation intent. Browser tests cover reload, retry and PDF availability after confirmation.
 
 `POST v1/pay/:linkKey/initiate` sends `{ railCode, formData, idempotencyKey }`. The client keeps one idempotency key per initiate intent and reuses it on retry; cancel and a rail change clear it (and the saved attempt), so the next click is a new intent. The response has `attemptId`, `reference`, `status`, optional `hold: true` and `clientAction`. The page stores the attempt in `sessionStorage`, opens the stream, starts the countdown from `expires_at` and sets `ACTION`.
 
@@ -10515,7 +10548,7 @@ Environment: `VITE_API_URL` (edge base), `VITE_SEND_NOT_FOUND_TRANSLATIONS`, `VI
 
 Implemented (2026-12-17 additions): explicit provider badge and server-gated umbrella — `runtime-config.js` loading, `sandboxCapability.ts` normalisation, provider/test-mode fields, server-gated inspector hiding for official providers/denials, EN/AR keys. Earlier: summary/breakdown, rail cards/fields, initiate/confirm/resend/cancel/client events, five renderers with redirect/script allowlists and SDK configure, SSE with Last-Event-ID and polling fallback, resume after reload, receipt with allowlisted return, terminal/load error states, hosted-return status page, certificate verification, sandbox inspector, RTL/Arabic normalization and responsive single-column layout.
 
-Partial: `SUMMARY` is unused as a visible state; embedded providers not on the allow-list need server `allowed_origins` data; no payer receipt download/email; a late success after `ERROR` needs a reload; `/` is still a redirect to 404.
+Partial: `SUMMARY` is unused as a visible state; embedded providers not on the allow-list need server `allowed_origins` data; no payer receipt email; a late success after `ERROR` needs a reload; `/` is still a redirect to 404.
 
 ## 8. Verification and tests
 
@@ -10558,6 +10591,8 @@ The Playwright suites need the preview stack; the unit/static tests do not. Audi
 
 - 2026-12-17: Runtime-config script, pay-summary provider/executionPlane/testMode/sandboxInspector capability fields, provider badge, localized test-mode notice and server-gated inspector (hidden for official providers/denials); EN/AR copy added; the help drawer also shows provider identity and test-mode notice (Playwright `pay.spec.ts`), while the per-rail banner stays provider-agnostic.
 - 2026-12-17 (audit closure): Per-rail provider identity/capability metadata projected from server; checkout-edge plane-aware return (`sbx_` 404 fallback to Sandbox) and inbound relay; provider badge/test-mode notice retained in drawer/banner; checkout inspector/hosted security and error surfaces fixed; external official-provider live certification remains BLOCKED_EXTERNAL.
+- 2026-12-27 (checkout state, errors, receipts, and provider capsules): `GET /pay/:linkKey` now evaluates link state, expiry, merchant/application/wallet status and finite-slot availability (`canPay`, `unavailabilityReason`, `entityStatus`, `useCount`, `confirmedCount`, `activeLockedCount`, `unknownCount`, `availableSlots`) and suppresses payable rails when `!canPay`; checkout resumes a payer's own saved attempt first and otherwise shows a calm `UNAVAILABLE` phase. `POST /initiate` returns specific 409 codes/messages/details (`PAYMENT_LINK_COMPLETED`, `PAYMENT_IN_PROGRESS` with `ACTIVE_IN_PROGRESS`/`UNKNOWN_IN_PROGRESS`/`LINK_SLOTS_IN_PROGRESS`), and `checkout-front` routes definitive pre-provider 409 rejections to `UNAVAILABLE` instead of mislabelling them as uncertain lost payments. `pg-flow-engine` preserves specific provider decline codes (`INSUFFICIENT_FUNDS`, `LIMIT_EXCEEDED`, `ACCOUNT_FROZEN`, `CARD_EXPIRED`, `INVALID_PIN`, etc.), and core emits payer-safe allowlisted `canonicalError` values across initiate/confirm/capture/logs. `receiptPdf.ts` replaces `file-saver` with a zero-dependency blob downloader, font-wait timeout and static import in `useReceipt.ts`. `PgProviderBadge` is redesigned as a unified hairline-divided segmented capsule (default) plus a subtle customer-facing checkout variant, and Live rail cards no longer repeat provider/plane chips.
+- 2026-12-28 (OTP abandonment window tracking): `checkout-front` now keeps one `trackCheckoutWindow` view identity per `(document, attemptId)` across transient non-terminal statuses (such as SSE `AUTHORIZING` during a rejected OTP retry) instead of replacing the key and orphaning the original open view, while gating `CLOSE` on `attemptStatus === "AWAITING_CUSTOMER"`.
 
 ---
 

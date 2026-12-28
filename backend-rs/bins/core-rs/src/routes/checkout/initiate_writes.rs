@@ -435,19 +435,93 @@ async fn initiate_inner(
     //        message code only: the AML / velocity / watch-list reasons stay in the guard audit
     //        and case records (design §20).
     if decision.blocked {
-        let status = if decision.customer_message_code == "PAYMENT_IN_PROGRESS" {
-            StatusCode::CONFLICT
+        if decision.customer_message_code == "PAYMENT_IN_PROGRESS" {
+            let slot_state = sqlx::query(
+                "SELECT state::text AS state, infinite_use, use_count, confirmed_count, active_locked_count
+                   FROM payment_links WHERE id = $1",
+            )
+            .bind(link.id)
+            .fetch_optional(&state.pools.main)
+            .await
+            .ok()
+            .flatten();
+            let (code, message, details) = if let Some(row) = slot_state {
+                let state_text: String = row.try_get("state").unwrap_or_default();
+                let infinite: bool = row.try_get("infinite_use").unwrap_or(false);
+                let use_count: i32 = row.try_get("use_count").unwrap_or(1).max(0);
+                let confirmed: i32 = row.try_get("confirmed_count").unwrap_or(0).max(0);
+                let locked: i32 = row.try_get("active_locked_count").unwrap_or(0).max(0);
+                let unknown_count = if locked > 0 {
+                    super::count_unknown_attempts(&state.pools.main, link.id)
+                        .await
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                if state_text == "COMPLETED" || (!infinite && confirmed >= use_count) {
+                    (
+                        "PAYMENT_LINK_COMPLETED",
+                        "This payment link has already been paid",
+                        json!({
+                            "reason": "LINK_COMPLETED",
+                            "useCount": use_count,
+                            "confirmedCount": confirmed,
+                            "activeLockedCount": locked,
+                            "unknownCount": unknown_count,
+                        }),
+                    )
+                } else {
+                    let reason = if unknown_count > 0 {
+                        "UNKNOWN_IN_PROGRESS"
+                    } else if confirmed > 0 && locked > 0 {
+                        "LINK_SLOTS_IN_PROGRESS"
+                    } else {
+                        "ACTIVE_IN_PROGRESS"
+                    };
+                    (
+                        "PAYMENT_IN_PROGRESS",
+                        "Another payment is currently in progress for this link",
+                        json!({
+                            "reason": reason,
+                            "useCount": use_count,
+                            "confirmedCount": confirmed,
+                            "activeLockedCount": locked,
+                            "unknownCount": unknown_count,
+                        }),
+                    )
+                }
+            } else {
+                (
+                    "PAYMENT_IN_PROGRESS",
+                    "Another payment is currently in progress for this link",
+                    json!({ "reason": "ACTIVE_IN_PROGRESS" }),
+                )
+            };
+            let body = json!({
+                "attemptId": decision.attempt_id,
+                "reference": decision.reference,
+                "status": "BLOCKED",
+                "code": code,
+                "message": message,
+                "details": details,
+                "clientAction": Value::Null,
+            });
+            return Ok(json_with_lsn(StatusCode::CONFLICT, &body, commit_lsn));
+        }
+        let message = if decision.customer_message_code == "PAYMENT_UNDER_REVIEW" {
+            "This payment is under review and cannot be completed right now"
         } else {
-            StatusCode::FORBIDDEN
+            "This payment cannot be processed"
         };
         let body = json!({
             "attemptId": decision.attempt_id,
             "reference": decision.reference,
             "status": "BLOCKED",
             "code": decision.customer_message_code,
+            "message": message,
             "clientAction": Value::Null,
         });
-        return Ok(json_with_lsn(status, &body, commit_lsn));
+        return Ok(json_with_lsn(StatusCode::FORBIDDEN, &body, commit_lsn));
     }
 
     // A held payment is NOT stopped before the gateway: the hold decides where the captured
@@ -501,7 +575,7 @@ async fn initiate_inner(
         .await
         .map_err(engine_api_error)?;
 
-    let status = result.status.as_str().to_owned();
+    let status = result.attempt.status.as_str().to_owned();
     let engine_action = result.client_action.as_ref().map(client_action_payload);
     let client_action = match engine_action {
         Some(action) if action_kind(&action) == "SHOW_OTP_FORM" => {
@@ -533,6 +607,10 @@ async fn initiate_inner(
         Value::String(attempt.reference.clone()),
     );
     body.insert("status".to_owned(), Value::String(status));
+    body.insert(
+        "canonicalError".to_owned(),
+        super::payer_safe_error_code_json(result.canonical_error.as_deref()),
+    );
     if aml_held {
         body.insert("hold".to_owned(), Value::Bool(true));
     }
@@ -880,8 +958,9 @@ async fn load_initiate_link(pool: &PgPool, key: &str) -> Result<Option<InitiateL
     let row = sqlx::query(
         "SELECT pl.id, pl.key, pl.application_id, pl.title, pl.description, pl.redirect_url,
                 pl.amount, pl.currency::text AS currency, pl.fee_bearer::text AS fee_bearer,
-                pl.split_ratio_json, pl.state::text AS state, pl.infinite_use, pl.env::text AS env, pl.expires_at,
-                pl.rail_whitelist,
+                pl.split_ratio_json, pl.state::text AS state, pl.infinite_use,
+                pl.use_count, pl.confirmed_count, pl.active_locked_count,
+                pl.env::text AS env, pl.expires_at, pl.rail_whitelist,
                 a.merchant_id, a.rail_whitelist AS application_rail_whitelist,
                 a.redirect_domain_allowlist, a.status::text AS application_status,
                 m.trade_name, m.risk_tier::text AS risk_tier, m.contact_phone, m.contact_email,
@@ -903,6 +982,7 @@ async fn load_initiate_link(pool: &PgPool, key: &str) -> Result<Option<InitiateL
     Ok(Some(InitiateLink {
         id: col_uuid(&row, "id")?,
         link: super::LoadedLink {
+            id: col_uuid(&row, "id")?,
             key: col_string(&row, "key")?,
             application_id: col_uuid(&row, "application_id")?,
             merchant_id: col_uuid(&row, "merchant_id")?,
@@ -916,12 +996,18 @@ async fn load_initiate_link(pool: &PgPool, key: &str) -> Result<Option<InitiateL
             split_ratio_json: col_opt_json(&row, "split_ratio_json")?,
             state: col_string(&row, "state")?,
             infinite_use: row.try_get("infinite_use").map_err(database_error)?,
+            use_count: row.try_get("use_count").map_err(database_error)?,
+            confirmed_count: row.try_get("confirmed_count").map_err(database_error)?,
+            active_locked_count: row.try_get("active_locked_count").map_err(database_error)?,
             env: col_string(&row, "env")?,
             expires_at: col_opt_naive(&row, "expires_at")?,
             rail_whitelist: col_opt_json(&row, "rail_whitelist")?,
             application_rail_whitelist: col_opt_json(&row, "application_rail_whitelist")?,
             merchant_trade_name: col_string(&row, "trade_name")?,
             merchant_risk_tier: col_string(&row, "risk_tier")?,
+            merchant_status: col_string(&row, "merchant_status")?,
+            application_status: col_string(&row, "application_status")?,
+            wallet_status: col_string(&row, "wallet_status")?,
             merchant_contact_phone: col_opt_string(&row, "contact_phone")?,
             merchant_contact_email: col_opt_string(&row, "contact_email")?,
         },
@@ -934,11 +1020,22 @@ async fn load_initiate_link(pool: &PgPool, key: &str) -> Result<Option<InitiateL
 /// `ensureLinkUsable` (`checkout.ts:932`).
 fn ensure_link_usable(state: &AppState, link: &InitiateLink) -> Result<(), ApiError> {
     if link.link.state != "PENDING" {
-        return Err(ApiError::new(
-            409,
-            "PAYMENT_LINK_NOT_AVAILABLE",
-            "The payment link is no longer available",
-        ));
+        let (code, message) = match link.link.state.as_str() {
+            "COMPLETED" => (
+                "PAYMENT_LINK_COMPLETED",
+                "This payment link has already been paid",
+            ),
+            "CANCELLED" => (
+                "PAYMENT_LINK_CANCELLED",
+                "This payment link has been cancelled",
+            ),
+            "EXPIRED" => ("PAYMENT_LINK_EXPIRED", "The payment link has expired"),
+            _ => (
+                "PAYMENT_LINK_NOT_AVAILABLE",
+                "The payment link is no longer available",
+            ),
+        };
+        return Err(ApiError::new(409, code, message));
     }
     if let Some(expires_at) = link.link.expires_at {
         if expires_at <= Utc::now().naive_utc() {
@@ -950,12 +1047,14 @@ fn ensure_link_usable(state: &AppState, link: &InitiateLink) -> Result<(), ApiEr
         }
     }
     super::assert_plane_matches(state, &link.link)?;
-    // A pending merchant trains on the separate Sandbox plane; on Live only `ACTIVE` transacts.
-    let merchant_status = if link.link.env == "LIVE" {
-        link.merchant_status.as_str()
-    } else {
-        "ACTIVE"
-    };
+    // A pending merchant trains on the separate Sandbox plane; SUSPENDED/REJECTED/CLOSED
+    // merchants are blocked on both planes.
+    let merchant_status =
+        if link.link.env != "LIVE" && link.merchant_status.eq_ignore_ascii_case("PENDING") {
+            "ACTIVE"
+        } else {
+            link.merchant_status.as_str()
+        };
     assert_commerce_active(
         merchant_status,
         &link.application_status,

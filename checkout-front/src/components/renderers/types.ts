@@ -178,6 +178,15 @@ export type PayLinkSummary = {
     visibleRails: RailDescriptor[];
     expiresAt?: string | null;
     status: string;
+    canPay?: boolean;
+    unavailabilityReason?: string | null;
+    entityStatus?: string | null;
+    infiniteUse?: boolean;
+    useCount?: number;
+    confirmedCount?: number;
+    activeLockedCount?: number;
+    unknownCount?: number;
+    availableSlots?: number | null;
     redirectUrl?: string | null;
     allowlistedRedirectHosts?: string[];
     supportConfig?: SupportConfig | null;
@@ -264,6 +273,7 @@ export type AttemptSnapshot = {
     reference: string;
     status: AttemptStatus;
     substatus?: string | null;
+    canonicalError?: string | null;
     clientAction?: ClientAction | null;
     publicOutputs?: Record<string, unknown>;
     otpAttempts?: number;
@@ -275,6 +285,7 @@ export type InitiateResponse = {
     attemptId: string;
     reference: string;
     status: AttemptStatus;
+    canonicalError?: string | null;
     hold?: boolean;
     clientAction: ClientAction;
 };

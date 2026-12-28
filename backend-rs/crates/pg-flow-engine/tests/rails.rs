@@ -55,6 +55,7 @@ async fn otp_success_settles_once_and_persists_the_gateway_facts() {
         .await
         .expect("initiate");
     assert_eq!(initiated.attempt.status, PaymentStatus::AwaitingCustomer);
+    assert_eq!(initiated.status, initiated.attempt.status);
     let action = initiated.client_action.clone().expect("client action");
     assert_eq!(action["type"], "SHOW_OTP_FORM");
     assert_eq!(
@@ -104,8 +105,45 @@ async fn otp_success_settles_once_and_persists_the_gateway_facts() {
 }
 
 #[tokio::test]
+async fn a_resent_challenge_is_still_awaiting_the_customer() {
+    // The checkout guard stores the original customer fields in the attempt context.
+    let mut attempt = default_attempt();
+    attempt
+        .context
+        .insert("fields".into(), json!(customer_form()));
+    let harness = HarnessBuilder::new(attempt).static_flow(otp_flow()).build();
+    script_otp_success(&harness.egress);
+    harness
+        .engine
+        .initiate("attempt-1", &customer_form(), InitiateOptions::default())
+        .await
+        .expect("initiate");
+    script_otp_success(&harness.egress);
+    let result = harness
+        .engine
+        .resend_otp("attempt-1")
+        .await
+        .expect("resend");
+    assert_eq!(result.status, PaymentStatus::AwaitingCustomer);
+    assert_eq!(result.status, result.attempt.status);
+    assert_eq!(harness.slots.commits(), 0);
+}
+
+#[tokio::test]
 async fn otp_wrong_code_is_retryable_and_the_next_code_succeeds() {
-    let harness = otp_harness();
+    // Seeded Edfali rules put RETRYABLE_OTP in canonicalSubstatus. The lockout test
+    // below also covers gateways that use canonicalError instead.
+    let flow = otp_flow();
+    let mut submit = flow.get(FlowPhase::Submit);
+    let retry = submit[0]
+        .status_rules
+        .iter_mut()
+        .find(|rule| rule.canonical_error.as_deref() == Some("RETRYABLE_OTP"))
+        .expect("retry rule");
+    retry.canonical_substatus = retry.canonical_error.take();
+    let harness = HarnessBuilder::default_attempt()
+        .static_flow(flow.phase(FlowPhase::Submit, submit))
+        .build();
     harness.egress.enqueue_json(
         "/verify",
         200,
@@ -140,6 +178,7 @@ async fn otp_wrong_code_is_retryable_and_the_next_code_succeeds() {
         .expect("attempt");
     assert_eq!(attempt.otp_attempts, 1);
     assert_eq!(attempt.status, PaymentStatus::AwaitingCustomer);
+    assert!(!attempt.point_of_no_return);
 
     let success = harness
         .engine
@@ -148,6 +187,54 @@ async fn otp_wrong_code_is_retryable_and_the_next_code_succeeds() {
         .expect("second code");
     assert_eq!(success.status, PaymentStatus::Succeeded);
     assert_eq!(harness.ledger.confirmations().len(), 1);
+}
+
+#[tokio::test]
+async fn otp_wrong_code_remains_cancellable_and_releases_slot() {
+    let harness = otp_harness();
+    harness.egress.enqueue_json(
+        "/verify",
+        200,
+        json!({"result": {"status": "OTP_SENT", "process_id": "P-1"}}),
+    );
+    harness.egress.enqueue_json(
+        "/confirm",
+        200,
+        json!({"status": "INVALID_OTP", "transaction_id": "TX-0"}),
+    );
+    harness
+        .engine
+        .initiate("attempt-1", &customer_form(), InitiateOptions::default())
+        .await
+        .expect("initiate");
+    let retry = harness
+        .engine
+        .confirm("attempt-1", &otp("000000"), ConfirmOptions::default())
+        .await
+        .expect("wrong code");
+    assert_eq!(retry.status, PaymentStatus::AwaitingCustomer);
+    let attempt = harness
+        .store
+        .load_attempt("attempt-1")
+        .await
+        .expect("load")
+        .expect("attempt");
+    assert!(!attempt.point_of_no_return);
+
+    let cancelled = harness
+        .engine
+        .cancel_at_gateway("attempt-1")
+        .await
+        .expect("cancel after wrong otp");
+    assert_eq!(cancelled.status, PaymentStatus::Cancelled);
+    assert!(cancelled.released);
+    let after = harness
+        .store
+        .load_attempt("attempt-1")
+        .await
+        .expect("load")
+        .expect("attempt");
+    assert_eq!(after.status, PaymentStatus::Cancelled);
 }
 
 #[tokio::test]
@@ -344,6 +431,7 @@ async fn redirect_flow_confirms_through_an_inquiry() {
         .await
         .expect("initiate");
     assert_eq!(initiated.attempt.status, PaymentStatus::AwaitingCustomer);
+    assert_eq!(initiated.status, initiated.attempt.status);
     assert_eq!(
         initiated
             .client_action
@@ -451,6 +539,7 @@ async fn widget_flow_runs_a_compute_and_asserts_the_gateway_answer() {
         .await
         .expect("initiate");
     assert_eq!(initiated.attempt.status, PaymentStatus::AwaitingCustomer);
+    assert_eq!(initiated.status, initiated.attempt.status);
     assert_eq!(
         initiated
             .client_action
@@ -522,6 +611,7 @@ async fn card_flow_uses_the_pinned_credentials_and_asserts_the_action_code() {
         .initiate("attempt-1", &customer_form(), InitiateOptions::default())
         .await
         .expect("initiate");
+    assert_eq!(initiated.status, PaymentStatus::AwaitingCustomer);
     assert_eq!(
         initiated.outputs.get("MerchantReference"),
         Some(&json!("0000000001"))
@@ -689,6 +779,7 @@ async fn push_wallet_flow_confirms_the_transfer() {
         .initiate("attempt-1", &customer_form(), InitiateOptions::default())
         .await
         .expect("initiate");
+    assert_eq!(initiated.status, PaymentStatus::AwaitingCustomer);
     assert_eq!(
         initiated
             .client_action
@@ -780,6 +871,7 @@ async fn wallet_qr_flow_renders_a_dynamic_payload_and_inquires() {
         .initiate("attempt-1", &customer_form(), InitiateOptions::default())
         .await
         .expect("initiate");
+    assert_eq!(initiated.status, PaymentStatus::AwaitingCustomer);
     assert!(initiated
         .outputs
         .get("qr_payload")
@@ -826,6 +918,7 @@ async fn customer_action_flow_runs_an_assertion_then_waits() {
         .await
         .expect("initiate");
     assert_eq!(initiated.attempt.status, PaymentStatus::AwaitingCustomer);
+    assert_eq!(initiated.status, initiated.attempt.status);
     assert_eq!(
         initiated
             .client_action
@@ -1085,6 +1178,18 @@ async fn confirm_without_finalize_stops_before_the_slot_commit() {
     // The verified phase ran, but the finalize (claim, slot, posting, status) belongs to the
     // caller's `PgFinalizeUnit::finalize_success` transaction.
     assert_eq!(result.status, PaymentStatus::Authorizing);
+    assert!(result.deferred_phase_patch.is_some());
+    let duplicate = harness
+        .engine
+        .confirm(
+            "attempt-1",
+            &otp("123456"),
+            ConfirmOptions::claimed(None).without_finalize(),
+        )
+        .await
+        .expect("duplicate during finalization");
+    assert_eq!(duplicate.status, PaymentStatus::Authorizing);
+    assert!(duplicate.deferred_phase_patch.is_none());
     assert_eq!(harness.slots.commits(), 0);
     assert!(harness.ledger.confirmations().is_empty());
     let attempt = harness
@@ -1146,6 +1251,7 @@ async fn a_step_less_submit_confirms_through_the_verified_inquiry() {
         .await
         .expect("initiate");
     assert_eq!(initiated.attempt.status, PaymentStatus::AwaitingCustomer);
+    assert_eq!(initiated.status, initiated.attempt.status);
 
     harness
         .egress
@@ -1377,6 +1483,7 @@ async fn visible_rail_selection_skips_paused_and_open_breakers() {
         .await
         .expect("initiate");
     assert_eq!(initiated.attempt.status, PaymentStatus::AwaitingCustomer);
+    assert_eq!(initiated.status, initiated.attempt.status);
     let attempt = harness
         .store
         .load_attempt("attempt-1")

@@ -1,5 +1,3 @@
-import { saveAs } from "file-saver";
-
 export interface Receipt {
     merchant: string;
     amount: string;
@@ -7,12 +5,75 @@ export interface Receipt {
     sandbox: boolean;
 }
 
+function downloadBlob(blob: Blob, filename: string) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.rel = "noopener";
+    link.style.display = "none";
+    document.body.appendChild(link);
+    try {
+        link.click();
+    } finally {
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    }
+}
+
+function canvasToJpegBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+    return new Promise<Blob>((resolve, reject) => {
+        if (typeof canvas.toBlob === "function") {
+            canvas.toBlob(
+                (blob) => {
+                    if (blob && blob.size > 0) {
+                        resolve(blob);
+                        return;
+                    }
+                    try {
+                        resolve(dataUrlToBlob(canvas.toDataURL("image/jpeg", 0.95)));
+                    } catch (err) {
+                        reject(err instanceof Error ? err : new Error("JPEG unavailable"));
+                    }
+                },
+                "image/jpeg",
+                0.95,
+            );
+            return;
+        }
+        try {
+            resolve(dataUrlToBlob(canvas.toDataURL("image/jpeg", 0.95)));
+        } catch (err) {
+            reject(err instanceof Error ? err : new Error("JPEG unavailable"));
+        }
+    });
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+    const comma = dataUrl.indexOf(",");
+    if (comma < 0) throw new Error("Invalid canvas image data");
+    const binary = atob(dataUrl.slice(comma + 1));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: "image/jpeg" });
+}
+
+async function waitForFonts(timeoutMs = 1500) {
+    if (typeof document === "undefined" || !("fonts" in document) || !document.fonts?.ready) {
+        return;
+    }
+    await Promise.race([
+        document.fonts.ready.catch(() => undefined),
+        new Promise<void>((resolve) => window.setTimeout(resolve, timeoutMs)),
+    ]);
+}
+
 // One A4 page with a high-resolution JPEG. Browser text shaping keeps Arabic
 // joining, bidi runs and local checkout fonts identical across PDF viewers.
-async function pdfPage(canvas: HTMLCanvasElement) {
-    const jpeg = await new Promise<Blob>((resolve, reject) =>
-        canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("JPEG unavailable"))), "image/jpeg", 0.96),
-    );
+export async function buildReceiptPdf(canvas: HTMLCanvasElement): Promise<Blob> {
+    const jpeg = await canvasToJpegBlob(canvas);
     const parts: BlobPart[] = [];
     let size = 0;
     const offsets = [0];
@@ -53,7 +114,7 @@ export async function downloadReceipt(data: Receipt, ar: boolean, t: (key: strin
     canvas.height = 842 * 3;
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("Canvas unavailable");
-    await document.fonts.ready;
+    await waitForFonts();
     ctx.scale(3, 3);
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, 595, 842);
@@ -86,5 +147,6 @@ export async function downloadReceipt(data: Receipt, ar: boolean, t: (key: strin
         ctx.fillRect(48, y + 68, 499, 1);
     });
     if (data.sandbox) line(t("This is a test payment. No real money will be charged."), 779, 14, "#874208");
-    saveAs(await pdfPage(canvas), data.sandbox ? "test-payment-receipt.pdf" : "payment-receipt.pdf");
+    const pdfBlob = await buildReceiptPdf(canvas);
+    downloadBlob(pdfBlob, data.sandbox ? "test-payment-receipt.pdf" : "payment-receipt.pdf");
 }

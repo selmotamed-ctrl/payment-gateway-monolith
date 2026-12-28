@@ -3,7 +3,7 @@ id: core.data
 title: Data Schema and Migrations
 status: implemented
 confidence: high
-last_verified: 2026-12-18
+last_verified: 2026-12-28
 verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/db/migrations/**
@@ -51,6 +51,10 @@ gaps:
 ---
 
 # Data Schema and Migrations
+
+## Checkout window lifecycle
+
+Migration `20261228110000_checkout_window_abandonment` adds bounded application-managed `checkout_open_views` and `checkout_closed_views` text arrays and a nullable UTC `checkout_abandon_at` timestamp to payment_attempts. Existing rows remain unscheduled.
 
 ## 1. Purpose and scope
 

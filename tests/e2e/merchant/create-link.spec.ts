@@ -32,6 +32,7 @@ for (const sandbox of [false, true]) {
     const dialog = page.getByRole("dialog");
     const rails = dialog.getByRole("combobox").last();
     const expiry = dialog.locator('input[type="datetime-local"]');
+    const redirect = dialog.getByPlaceholder("https://shop.example/return");
     for (const timed of [false, true]) {
       await open.click();
       if (timed && sandbox) {
@@ -40,7 +41,9 @@ for (const sandbox of [false, true]) {
       }
       await expect(dialog).toContainText("USD");
       await expect(dialog).toContainText("Expires at (optional)");
+      await expect(dialog).toContainText("Redirect URL (optional)");
       await expect(expiry).toHaveValue("");
+      await expect(redirect).toHaveValue("");
       if (!sandbox) {
         await dialog.getByRole("textbox").first().fill("Test link");
         await dialog.locator('input[inputmode="decimal"]').fill("10.50");
@@ -50,6 +53,7 @@ for (const sandbox of [false, true]) {
       if (timed) {
         await page.getByRole("option", { name: /BANK/ }).click();
         await expiry.fill("2099-01-01T12:30");
+        await redirect.fill("  https://shop.example/return  ");
       } else {
         await dialog.getByRole("combobox").first().click();
         await page.getByRole("option", { name: "Second shop" }).click();
@@ -64,9 +68,11 @@ for (const sandbox of [false, true]) {
     }
     expect(bodies[0]).toMatchObject({ applicationId: "second", currency: "LYD" });
     expect(bodies[0]).not.toHaveProperty("expiresAt");
+    expect(bodies[0]).not.toHaveProperty("redirectUrl");
     expect(bodies[0]).not.toHaveProperty("allowedRails");
     expect(bodies[1]).toMatchObject({
       currency: "USD", allowedRails: ["CARD", "BANK"],
+      redirectUrl: "https://shop.example/return",
       expiresAt: await page.evaluate(() => new Date("2099-01-01T12:30").toISOString()),
     });
   });

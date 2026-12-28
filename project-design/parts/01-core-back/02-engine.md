@@ -3,8 +3,8 @@ id: core.engine
 title: Core Engine
 status: implemented
 confidence: high
-last_verified: 2026-12-17
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+last_verified: 2026-12-28
+verified_against: checkout-otp-lifecycle-2026-12-28
 code:
   - backend-rs/crates/pg-domain-flow/src/**
   - backend-rs/crates/pg-flow-engine/src/**
@@ -323,6 +323,8 @@ An attempt uses its pinned version, route, credential set and commission profile
 
 ## 4. Contracts and invariants
 
+The status of an INITIATE step describes that step alone. Initiation returns the transitioned attempt status, and a successful OTP resend preserves that status. With deferred finalization, the owner of a verified SUBMIT always receives a phase patch, even when empty. A duplicate receives no patch and cannot finalize another request's pending claim. A SUBMIT that returns `AWAITING_CUSTOMER` with `RETRYABLE_OTP` in either the canonical error or the seeded rule substatus follows the lockout policy and preserves the challenge until its limit. The rail tests cover these distinctions across OTP, redirect, widget, push and QR flows.
+
 1. **Pinned configuration.** The engine reads the attempt's pinned rows.
 2. **Single-winner confirm.** The atomic claim is the only way to run SUBMIT.
 3. **Point of no return.** `UNKNOWN`/`VERIFYING` with the flag cannot be resubmitted.
@@ -475,3 +477,4 @@ Verified 2026-12-17 campaign closure: `pg-flow-engine` lib/tests and `pg-guard` 
   cancel/resend load once); `render_context_template` resolves from the root maps without cloning
   them per placeholder; the AML window stats are shared by `Arc`.
 - 2026-12-23 (UAT redesign / R8): poll-race `VERIFYING → UNKNOWN` fix, held-attempt poll exclusion, initial OTP fields, Fake Rails `/rails/<gateway>` health and `/ready` proxy; renamed resolver test to `resolver_contract.rs`.
+- 2026-12-28 (retryable OTP cancellation): `handle_retryable_otp` clears `point_of_no_return` when returning a definitively rejected OTP attempt to `AWAITING_CUSTOMER` (under max attempts), so manual cancel and abandoned-window cancellation remain eligible; `claim_authorizing_on` re-sets `point_of_no_return = true` atomically on the next submission.

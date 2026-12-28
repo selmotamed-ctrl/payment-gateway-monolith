@@ -3,7 +3,7 @@ id: edge.merchant
 title: Merchant Edge BFF
 status: partial
 confidence: high
-last_verified: 2026-12-19
+last_verified: 2026-12-28
 verified_against: round4-remediation-2026-12-19
 code:
   - backend-rs/bins/merchant-edge/src/**
@@ -314,3 +314,7 @@ Key suites:
 ## 2026-12-27 Payment link options
 
 Merchant options accept `link-rails` with an `applicationId` query. The sandbox proxy forwards the same lookup to sandbox core.
+
+## 2026-12-28 Payment link redirectUrl parity
+
+`link_create_schema()` (shared with `external_link_create_schema()`) and `core_link_create_schema()` now accept optional `redirectUrl` (string, max 1000 characters), forwarding it to `core-rs` where URL format and fail-closed `redirectDomainAllowlist` enforcement run identically to Sandbox Studio.

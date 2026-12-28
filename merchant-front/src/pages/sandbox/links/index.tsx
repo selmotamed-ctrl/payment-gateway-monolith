@@ -1,4 +1,7 @@
 import { useLinkOptions, type LinkApplication } from "@/features/links/useLinkOptions";
+import { LinkInspectDialog } from "@/features/links/LinkInspectDialog";
+import { exportPaymentLinkPdf } from "@/features/links/linkPdfExport";
+import { normalizeLinkDetailPayload } from "@/features/links/linkTypes";
 import { dc } from "@/utils/dc";
 import { computed, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
@@ -28,7 +31,7 @@ import { copyToClipboard } from "@/utils/common";
 import { xlsxUIPipeline } from "@/utils/xlsx";
 
 const SandboxLinksPage = dc(() => {
-    const { t } = useLocale();
+    const { t, current } = useLocale();
     const route = useRoute();
     const router = useRouter();
     const summary = ref<Record<string, unknown> | null>(null);
@@ -40,6 +43,8 @@ const SandboxLinksPage = dc(() => {
     const creating = ref(false);
     const formError = ref("");
     const exportLoading = ref(false);
+    const inspectOpen = ref(false);
+    const inspectLinkId = ref<string | null>(null);
     const form = ref({ applicationId: String(route.query.applicationId ?? ""), title: "Sandbox test link", description: "Created from Sandbox Studio", amount: "125.0000", feeBearer: "MERCHANT_ABSORBS", maxUses: "1", infiniteUse: false, expiresAt: "", redirectUrl: "", allowedRails: [] as string[] });
     const { currency, fetchRails, linkOptions } = useLinkOptions(form, applications, true);
 
@@ -115,6 +120,28 @@ const SandboxLinksPage = dc(() => {
         }
     };
 
+    const openInspect = (row: SandboxLinkRow) => {
+        inspectLinkId.value = row.id;
+        inspectOpen.value = true;
+    };
+
+    const exportPdf = async (row: SandboxLinkRow) => {
+        try {
+            const data = await sandboxGet<Record<string, any>>(`/studio/links/${encodeURIComponent(row.id)}`);
+            const detail = normalizeLinkDetailPayload(data);
+            await exportPaymentLinkPdf(detail, {
+                sandbox: true,
+                checkoutUrl: buildCheckoutUrl(row.key),
+                locale: current.value === "ar" ? "ar" : "en",
+                t,
+            });
+            showSnackBar({ type: "success", message: t("PDF exported") });
+        } catch (e) {
+            console.error("Payment link PDF export failed:", e);
+            showSnackBar({ type: "error", message: extractApiErrorMessage(e) || t("Could not export PDF. Please try again.") });
+        }
+    };
+
     const headers: TableHeader<SandboxLinkRow>[] = [
         { key: "key", label: "Link", sortKey: "key", Value: ({ row }) => <div class="d-flex flex-column"><MonoRef value={row.key} truncate={20} /><span class="text-caption text-medium-emphasis">{row.title || "—"}</span></div> },
         { key: "amount", label: "Amount", sortKey: "amount", Value: ({ row }) => <MoneyDisplay amount={row.amount} currency={row.currency} size="sm" /> },
@@ -132,7 +159,9 @@ const SandboxLinksPage = dc(() => {
                 <TableRowActions
                     primaryAction={{ label: t("Open checkout"), icon: "mdi-open-in-new", onClick: () => { window.open(buildCheckoutUrl(row.key), "_blank", "noopener"); } }}
                     items={[
-                        { key: "detail", label: t("Inspect link"), icon: "mdi-text-search", onClick: () => void router.push(`/portal/sandbox/links/${row.id}`) },
+                        { key: "inspect", label: t("Inspect link"), icon: "mdi-text-search", onClick: () => openInspect(row) },
+                        { key: "detail", label: t("Open full details"), icon: "mdi-open-in-new", onClick: () => void router.push(`/portal/sandbox/links/${row.id}`) },
+                        { key: "pdf", label: t("Export PDF"), icon: "mdi-file-download-outline", onClick: () => void exportPdf(row) },
                         { key: "copy", label: t("Copy checkout URL"), icon: "mdi-content-copy", onClick: () => { copyToClipboard(buildCheckoutUrl(row.key)); showSnackBar({ type: "success", message: t("Copied") }); } },
                         { key: "cancel", label: t("Cancel link"), icon: "mdi-close-circle-outline", danger: true, hidden: row.state === "COMPLETED" || row.state === "CANCELLED", onClick: () => void cancel(row) },
                     ]}
@@ -157,7 +186,7 @@ const SandboxLinksPage = dc(() => {
 
     return () => (
         <ScreenContainer>
-            <PageHeader title={t("Sandbox Checkout Links")} subtitle={t("sbx_ links open the Sandbox checkout with the test assistant.")} badge="SANDBOX" badgeTone="warning"><div class="d-flex flex-wrap ga-2"><PgButton variant="tonal" prependIcon="mdi-refresh" onClick={() => { refresh.value?.(); void loadSummary(); }}>{t("Refresh")}</PgButton><PgButton variant="tonal" prependIcon="mdi-download" loading={exportLoading.value} onClick={() => void exportSummary()}>{t("Export summary")}</PgButton><PgButton color="primary" prependIcon="mdi-plus" onClick={() => { formError.value = ""; form.value.expiresAt = ""; form.value.allowedRails = []; createOpen.value = true; }}>{t("Create link")}</PgButton></div></PageHeader>
+            <PageHeader title={t("Sandbox Checkout Links")} subtitle={t("sbx_ links open the Sandbox checkout with the test assistant.")} badge="SANDBOX" badgeTone="warning"><div class="d-flex flex-wrap ga-2"><PgButton variant="tonal" prependIcon="mdi-refresh" onClick={() => { refresh.value?.(); void loadSummary(); }}>{t("Refresh")}</PgButton><PgButton variant="tonal" prependIcon="mdi-download" loading={exportLoading.value} onClick={() => void exportSummary()}>{t("Export summary")}</PgButton><PgButton color="primary" prependIcon="mdi-plus" onClick={() => { formError.value = ""; form.value.maxUses = "1"; form.value.infiniteUse = false; form.value.expiresAt = ""; form.value.redirectUrl = ""; form.value.allowedRails = []; createOpen.value = true; }}>{t("Create link")}</PgButton></div></PageHeader>
             <SandboxBanner />
             {error.value ? <PgAlert tone="danger" class="mb-4">{error.value}</PgAlert> : null}
             <StateView loading={loading.value && !summary.value} minHeight="180px">
@@ -180,7 +209,18 @@ const SandboxLinksPage = dc(() => {
                             modelValue={form.value.expiresAt}
                             onUpdate:modelValue={(v: string) => (form.value.expiresAt = v)} />
                     </FormField>
-                    <FormField label={t("Redirect URL (optional)")}><PgTextField modelValue={form.value.redirectUrl} onUpdate:modelValue={(v: string) => (form.value.redirectUrl = v)} hideDetails /></FormField>
+                    <FormField
+                        label={t("Redirect URL (optional)")}
+                        hint={t("Must match a host on the application's redirect domain allowlist. Leave blank for no redirect.")}
+                    >
+                        <PgTextField
+                            clearable
+                            placeholder="https://shop.example/return"
+                            modelValue={form.value.redirectUrl}
+                            onUpdate:modelValue={(v: string) => (form.value.redirectUrl = v)}
+                            hideDetails
+                        />
+                    </FormField>
                     <FormField label={t("Allowed Rails")} hint={t("Leave blank to use all rails allowed by the application.")}>
                         <PgApiAutocomplete multiple clearable hideDetails itemTitle="title" itemValue="value"
                             sourceKey={form.value.applicationId} disabled={!form.value.applicationId}
@@ -189,6 +229,7 @@ const SandboxLinksPage = dc(() => {
                     </FormField>
                 </SectionFields>
             </FormModal>
+            <LinkInspectDialog modelValue={inspectOpen.value} linkId={inspectLinkId.value} sandbox={true} onUpdate:modelValue={(v: boolean) => (inspectOpen.value = v)} />
         </ScreenContainer>
     );
 });

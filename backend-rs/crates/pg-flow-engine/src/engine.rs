@@ -93,6 +93,8 @@ pub struct RailResult {
     pub outputs: Map<String, Value>,
     /// Deferred phase-output patch returned when `ConfirmOptions::without_finalize()` is used so
     /// the caller can fold it into `PgFinalizeUnit::finalize_success_with_patch` in one UPDATE.
+    /// Present (even if empty) only for the request that verified SUBMIT. Observing a concurrent
+    /// AUTHORIZING claim does not authorize the caller to finalize it.
     pub deferred_phase_patch: Option<AttemptPatch>,
 }
 
@@ -488,7 +490,11 @@ impl RailEngine {
                     .await?;
             }
         }
-        Ok(self.to_result(attempt, &execution))
+        // INITIATE can succeed at sending a challenge without the payment succeeding.
+        // Expose the transition we actually persisted, keeping the phase's action and outputs.
+        let mut result = self.to_result(attempt, &execution);
+        result.status = attempt.status;
+        Ok(result)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1003,8 +1009,11 @@ impl RailEngine {
                 }
                 return Ok(self.to_result(&current, &execution));
             }
+            // Seeded gateway rules report RETRYABLE_OTP as a substatus, while other
+            // providers put it in canonical_error. Neither is a settlement candidate.
             PaymentStatus::AwaitingCustomer
-                if is_retryable_otp(execution.canonical_error.as_deref()) =>
+                if is_retryable_otp(execution.canonical_error.as_deref())
+                    || execution.substatus.as_deref() == Some("RETRYABLE_OTP") =>
             {
                 return self.handle_retryable_otp(&mut current, &execution).await;
             }
@@ -1073,17 +1082,10 @@ impl RailEngine {
         if !options.finalize {
             // The caller owns the finalize transaction (`PgFinalizeUnit::finalize_success_with_patch`),
             // so defer the phase-output patch to be folded into the single terminal/escrow UPDATE.
-            let deferred_phase_patch = if execution.step_count > 0 {
-                let patch = with_phase_outputs(AttemptPatch::default(), &execution);
-                if patch == AttemptPatch::default() {
-                    None
-                } else {
-                    patch.clone().apply(&mut current, self.clock.now());
-                    Some(patch)
-                }
-            } else {
-                None
-            };
+            let patch = with_phase_outputs(AttemptPatch::default(), &execution);
+            if patch != AttemptPatch::default() {
+                patch.clone().apply(&mut current, self.clock.now());
+            }
             if sealed_trusted && execution.step_count > 0 {
                 self.mark_trusted_sealed(&current.id);
             }
@@ -1095,7 +1097,7 @@ impl RailEngine {
                 settlement: None,
                 outputs: execution.outputs.public.clone(),
                 attempt: current,
-                deferred_phase_patch,
+                deferred_phase_patch: Some(patch),
             });
         }
         self.persist_phase_outputs(&mut current, &execution).await?;
@@ -1146,6 +1148,9 @@ impl RailEngine {
             AttemptPatch {
                 otp_attempts: Some(next_attempts),
                 canonical_error: Some("RETRYABLE_OTP".to_owned()),
+                // Definitive OTP rejection returned to the form with no money moved; clear the
+                // submit claim flag so explicit cancel and window-abandonment cancellation work.
+                point_of_no_return: Some(false),
                 ..AttemptPatch::default()
             },
             execution,
@@ -1753,7 +1758,11 @@ impl RailEngine {
             .run_phase(FlowPhase::Initiate, &mut current, &input)
             .await?;
         let _ = self.persist_phase_outputs(&mut current, &execution).await;
-        Ok(self.to_result(&current, &execution))
+        let mut result = self.to_result(&current, &execution);
+        if result.status == PaymentStatus::Succeeded {
+            result.status = current.status;
+        }
+        Ok(result)
     }
 
     /// Execute the read-only `SETTLEMENT_FETCH` phase to retrieve gateway settlement statements

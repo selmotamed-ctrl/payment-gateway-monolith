@@ -326,7 +326,11 @@ Coverage:
 
 ## Checkout Edge BFF
 
-> Status: `partial` · Last verified: 2026-12-18
+> Status: `partial` · Last verified: 2026-12-28
+
+## Checkout window lifecycle
+
+Checkout cancel validation forwards `windowEvent` only for `OPEN` and `CLOSE` with a valid `idempotencyKey`. Core scopes the attempt to the supplied payment link and enforces eligibility.
 
 ## 1. Purpose and scope
 

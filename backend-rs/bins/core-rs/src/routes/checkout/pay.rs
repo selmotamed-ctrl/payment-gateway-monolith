@@ -29,7 +29,7 @@ use uuid::Uuid;
 use super::visible_rails::{
     self, evaluate_daily_cap, rounding_mode, CheckoutMetadata, CommissionProfileRecord, VisibleRail,
 };
-use super::{assert_plane_matches, load_link_cached, path_param, PAY_PATH};
+use super::{assert_plane_matches, count_unknown_attempts, load_link_cached, path_param, PAY_PATH};
 use crate::http;
 use crate::routes::common::{json_ok, money4};
 use crate::routes::merchant::commerce_writes::allowed_redirect_url;
@@ -122,64 +122,108 @@ pub(super) fn pay_link<'a>(
         }
         let env = state.config.execution_plane.as_str();
         let now = chrono::Utc::now();
+        let unknown_count = if !link.infinite_use
+            && link.active_locked_count > 0
+            && link.confirmed_count.max(0) + link.active_locked_count.max(0)
+                >= link.use_count.max(0)
+        {
+            count_unknown_attempts(&state.pools.main, link.id)
+                .await
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let availability = evaluate_link_availability(&link, now.naive_utc(), unknown_count);
         let metadata = match visible_rails::load_metadata(&state.pools.main).await {
             Ok(metadata) => metadata,
             Err(error) => return http::error_response(request, error),
         };
-        let processed = if metadata.any_route_has_daily_cap() {
-            match visible_rails::load_daily_processed(
-                &state.pools.main,
-                now,
-                &metadata.gateway_timezone,
-            )
-            .await
-            {
-                Ok(processed) => Some(processed),
-                Err(error) => return http::error_response(request, error),
-            }
-        } else {
-            None
-        };
-        let catalog = visible_rails::catalog_from_metadata(&metadata, processed.as_deref());
-        let input = visible_rails::VisibleInput {
-            application_id: link.application_id,
-            merchant_id: link.merchant_id,
-            risk_tier: &link.merchant_risk_tier,
-            application_rail_whitelist: link.application_rail_whitelist.as_ref(),
-            amount: link.amount,
-            currency: &link.currency,
-            link_rail_whitelist: link.rail_whitelist.as_ref(),
-            canary_key: &link.key,
-            environment: env,
-        };
-        let visible = visible_rails::resolve(&input, &catalog, &metadata.routing_policy, now);
-        let rail_ids: Vec<Uuid> = visible.rails.iter().map(|rail| rail.rail.id).collect();
-        let rail_fields = rail_fields_for_visible(&metadata, &rail_ids);
-        let profile_fees: std::collections::HashMap<Uuid, ProfileFees> = visible
-            .rails
-            .iter()
-            .map(|rail| {
+        let (rails, visible_rails_raw, excluded_rails, default_fee, provider, has_emulated_rail) =
+            if availability.can_pay {
+                let processed = if metadata.any_route_has_daily_cap() {
+                    match visible_rails::load_daily_processed(
+                        &state.pools.main,
+                        now,
+                        &metadata.gateway_timezone,
+                    )
+                    .await
+                    {
+                        Ok(processed) => Some(processed),
+                        Err(error) => return http::error_response(request, error),
+                    }
+                } else {
+                    None
+                };
+                let catalog = visible_rails::catalog_from_metadata(&metadata, processed.as_deref());
+                let input = visible_rails::VisibleInput {
+                    application_id: link.application_id,
+                    merchant_id: link.merchant_id,
+                    risk_tier: &link.merchant_risk_tier,
+                    application_rail_whitelist: link.application_rail_whitelist.as_ref(),
+                    amount: link.amount,
+                    currency: &link.currency,
+                    link_rail_whitelist: link.rail_whitelist.as_ref(),
+                    canary_key: &link.key,
+                    environment: env,
+                };
+                let visible =
+                    visible_rails::resolve(&input, &catalog, &metadata.routing_policy, now);
+                let rail_ids: Vec<Uuid> = visible.rails.iter().map(|rail| rail.rail.id).collect();
+                let rail_fields = rail_fields_for_visible(&metadata, &rail_ids);
+                let profile_fees: std::collections::HashMap<Uuid, ProfileFees> = visible
+                    .rails
+                    .iter()
+                    .map(|rail| {
+                        (
+                            rail.commission_profile.id,
+                            ProfileFees::from(&rail.commission_profile),
+                        )
+                    })
+                    .collect();
+                let rails = visible
+                    .rails
+                    .iter()
+                    .map(|rail| visible_rail_json(rail, &rail_fields, &profile_fees, &link))
+                    .collect::<Vec<_>>();
+                let default_fee = visible
+                    .rails
+                    .first()
+                    .and_then(|rail| profile_fees.get(&rail.commission_profile.id))
+                    .map_or_else(
+                        || fallback_breakdown(&link),
+                        |fees| build_breakdown(&link, fees),
+                    );
+                let provider = visible
+                    .rails
+                    .iter()
+                    .flat_map(|rail| rail.routes.iter())
+                    .next()
+                    .map(|ranked| provider_identity_json(&ranked.route, env))
+                    .unwrap_or(Value::Null);
+                let has_emulated_rail = visible.rails.iter().any(|rail| {
+                    rail.routes
+                        .iter()
+                        .any(|ranked| route_supports_sandbox_inspector(&ranked.route, env))
+                });
                 (
-                    rail.commission_profile.id,
-                    ProfileFees::from(&rail.commission_profile),
+                    rails,
+                    true,
+                    visible.excluded.clone(),
+                    default_fee,
+                    provider,
+                    has_emulated_rail,
                 )
-            })
-            .collect();
+            } else {
+                (
+                    Vec::new(),
+                    false,
+                    Vec::new(),
+                    fallback_breakdown(&link),
+                    Value::Null,
+                    false,
+                )
+            };
         let support_config = build_checkout_support_config(metadata.support_config.as_ref(), &link);
-
-        let rails = visible
-            .rails
-            .iter()
-            .map(|rail| visible_rail_json(rail, &rail_fields, &profile_fees, &link))
-            .collect::<Vec<_>>();
-        let default_fee = visible
-            .rails
-            .first()
-            .and_then(|rail| profile_fees.get(&rail.commission_profile.id))
-            .map_or_else(
-                || fallback_breakdown(&link),
-                |fees| build_breakdown(&link, fees),
-            );
 
         let split_percent = if link.fee_bearer == "SPLIT" {
             let ratio = split_ratio(link.split_ratio_json.as_ref());
@@ -206,13 +250,6 @@ pub(super) fn pay_link<'a>(
         body.insert("supportConfig".to_owned(), support_config);
         body.insert("env".to_owned(), Value::String(env.to_owned()));
         body.insert("executionPlane".to_owned(), Value::String(env.to_owned()));
-        let provider = visible
-            .rails
-            .iter()
-            .flat_map(|rail| rail.routes.iter())
-            .next()
-            .map(|ranked| provider_identity_json(&ranked.route, env))
-            .unwrap_or(Value::Null);
         body.insert("provider".to_owned(), provider);
         body.insert("testMode".to_owned(), Value::Bool(env == "SANDBOX"));
         if env == "SANDBOX" {
@@ -264,12 +301,39 @@ pub(super) fn pay_link<'a>(
         );
         body.insert("splitPercent".to_owned(), split_percent);
         body.insert("visibleRails".to_owned(), Value::Array(rails));
-        body.insert(
-            "excludedRails".to_owned(),
-            Value::Array(visible.excluded.clone()),
-        );
+        body.insert("excludedRails".to_owned(), Value::Array(excluded_rails));
         body.insert("expiresAt".to_owned(), expires_at);
         body.insert("status".to_owned(), Value::String(link.state.clone()));
+        body.insert("canPay".to_owned(), Value::Bool(availability.can_pay));
+        body.insert(
+            "unavailabilityReason".to_owned(),
+            availability
+                .reason
+                .map_or(Value::Null, |code| Value::String(code.to_owned())),
+        );
+        body.insert(
+            "entityStatus".to_owned(),
+            availability
+                .entity_status
+                .map_or(Value::Null, |status| Value::String(status.to_owned())),
+        );
+        body.insert("infiniteUse".to_owned(), Value::Bool(link.infinite_use));
+        body.insert("useCount".to_owned(), json!(link.use_count.max(0)));
+        body.insert(
+            "confirmedCount".to_owned(),
+            json!(link.confirmed_count.max(0)),
+        );
+        body.insert(
+            "activeLockedCount".to_owned(),
+            json!(link.active_locked_count.max(0)),
+        );
+        body.insert("unknownCount".to_owned(), json!(unknown_count));
+        body.insert(
+            "availableSlots".to_owned(),
+            availability
+                .available_slots
+                .map_or(Value::Null, |v| json!(v)),
+        );
         // S-SEC-08: never hand the payer a redirect that is not on the application allowlist,
         // even if the link was stored before the creation-time check existed.
         body.insert(
@@ -286,12 +350,7 @@ pub(super) fn pay_link<'a>(
         // The Fake Rails inspector is only meaningful for an emulated provider route; an
         // official-sandbox-only link never receives the capability. Mixed links keep it per rail
         // and the frontend follows the selected rail's `sandboxInspectorEnabled`.
-        let has_emulated_rail = visible.rails.iter().any(|rail| {
-            rail.routes
-                .iter()
-                .any(|ranked| route_supports_sandbox_inspector(&ranked.route, env))
-        });
-        let sandbox_capability = env == "SANDBOX" && has_emulated_rail;
+        let sandbox_capability = env == "SANDBOX" && visible_rails_raw && has_emulated_rail;
         body.insert(
             "sandboxInspectorEnabled".to_owned(),
             Value::Bool(sandbox_capability),
@@ -302,6 +361,117 @@ pub(super) fn pay_link<'a>(
         }
         json_ok(&Value::Object(body))
     })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LinkAvailability {
+    can_pay: bool,
+    reason: Option<&'static str>,
+    entity_status: Option<String>,
+    available_slots: Option<i32>,
+}
+
+/// Evaluates whether a payment link can accept a new attempt, using the exact same gate order as
+/// `initiate_writes::ensure_link_usable` and `pg_guard`'s slot stage. Pure so unit tests cover
+/// every merchant/application/wallet/link/slot combination without a database.
+fn evaluate_link_availability(
+    link: &super::LoadedLink,
+    now: chrono::NaiveDateTime,
+    unknown_count: i64,
+) -> LinkAvailability {
+    let available_slots = if link.infinite_use {
+        None
+    } else {
+        Some(
+            link.use_count
+                .max(0)
+                .saturating_sub(link.confirmed_count.max(0))
+                .saturating_sub(link.active_locked_count.max(0)),
+        )
+    };
+    let blocked = |reason: &'static str, entity_status: Option<String>| LinkAvailability {
+        can_pay: false,
+        reason: Some(reason),
+        entity_status,
+        available_slots,
+    };
+
+    let state = link.state.trim().to_ascii_uppercase();
+    if state != "PENDING" {
+        let reason = match state.as_str() {
+            "COMPLETED" => "LINK_COMPLETED",
+            "CANCELLED" => "LINK_CANCELLED",
+            "EXPIRED" => "LINK_EXPIRED",
+            _ => "PAYMENT_LINK_NOT_AVAILABLE",
+        };
+        return blocked(reason, Some(state));
+    }
+    if link.expires_at.is_some_and(|expires| expires <= now) {
+        return blocked("LINK_EXPIRED", Some("EXPIRED".to_owned()));
+    }
+
+    // Pending merchants can still test on the separate Sandbox plane; SUSPENDED/REJECTED/CLOSED
+    // merchants cannot accept payments on either plane.
+    let merchant_status = link.merchant_status.trim().to_ascii_uppercase();
+    let merchant_allowed =
+        merchant_status == "ACTIVE" || (link.env != "LIVE" && merchant_status == "PENDING");
+    if !merchant_allowed {
+        let reason = match merchant_status.as_str() {
+            "SUSPENDED" => "MERCHANT_SUSPENDED",
+            "REJECTED" => "MERCHANT_BLOCKED",
+            "CLOSED" => "MERCHANT_CLOSED",
+            "PENDING" => "MERCHANT_PENDING",
+            _ => "MERCHANT_NOT_ACTIVE",
+        };
+        return blocked(reason, Some(merchant_status));
+    }
+
+    let app_status = link.application_status.trim().to_ascii_uppercase();
+    if app_status != "ACTIVE" {
+        let reason = match app_status.as_str() {
+            "SUSPENDED" => "APPLICATION_SUSPENDED",
+            "CLOSED" => "APPLICATION_CLOSED",
+            "PENDING" | "DRAFT" => "APPLICATION_PENDING",
+            _ => "APPLICATION_NOT_ACTIVE",
+        };
+        return blocked(reason, Some(app_status));
+    }
+
+    let wallet_status = link.wallet_status.trim().to_ascii_uppercase();
+    if wallet_status != "ACTIVE" {
+        let reason = match wallet_status.as_str() {
+            "FROZEN" => "WALLET_FROZEN",
+            "CLOSED" => "WALLET_CLOSED",
+            "PENDING" => "WALLET_PENDING",
+            _ => "WALLET_NOT_ACTIVE",
+        };
+        return blocked(reason, Some(wallet_status));
+    }
+
+    if !link.infinite_use {
+        let limit = link.use_count.max(0);
+        let confirmed = link.confirmed_count.max(0);
+        let locked = link.active_locked_count.max(0);
+        if confirmed.saturating_add(locked) >= limit {
+            let reason = if confirmed >= limit {
+                "LINK_COMPLETED"
+            } else if unknown_count > 0 {
+                "UNKNOWN_IN_PROGRESS"
+            } else if confirmed > 0 && locked > 0 {
+                "LINK_SLOTS_IN_PROGRESS"
+            } else {
+                "PAYMENT_IN_PROGRESS"
+            };
+            return blocked(reason, None);
+        }
+    }
+
+    LinkAvailability {
+        can_pay: true,
+        reason: None,
+        entity_status: None,
+        available_slots,
+    }
 }
 
 /// `redirectUrl: allowedRedirectUrl(link.redirectUrl, link.applicationRedirectAllowlist)`
@@ -732,6 +902,7 @@ mod tests {
 
     fn link(fee_bearer: &str) -> super::super::LoadedLink {
         super::super::LoadedLink {
+            id: Uuid::nil(),
             key: "pl_test".to_owned(),
             application_id: Uuid::nil(),
             merchant_id: Uuid::nil(),
@@ -745,12 +916,18 @@ mod tests {
             split_ratio_json: None,
             state: "PENDING".to_owned(),
             infinite_use: false,
+            use_count: 1,
+            confirmed_count: 0,
+            active_locked_count: 0,
             env: "LIVE".to_owned(),
             expires_at: None,
             rail_whitelist: None,
             application_rail_whitelist: None,
             merchant_trade_name: "Test".to_owned(),
             merchant_risk_tier: "STANDARD".to_owned(),
+            merchant_status: "ACTIVE".to_owned(),
+            application_status: "ACTIVE".to_owned(),
+            wallet_status: "ACTIVE".to_owned(),
             merchant_contact_phone: None,
             merchant_contact_email: None,
         }
@@ -956,5 +1133,79 @@ mod tests {
             &link("SPLIT")
         )
         .is_null());
+    }
+
+    #[test]
+    fn availability_blocks_inactive_entities_and_distinguishes_slot_states() {
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 27)
+            .expect("date")
+            .and_hms_opt(12, 0, 0)
+            .expect("time");
+        let base = link("MERCHANT_ABSORBS");
+        assert_eq!(evaluate_link_availability(&base, now, 0).can_pay, true);
+        assert_eq!(
+            evaluate_link_availability(&base, now, 0).available_slots,
+            Some(1)
+        );
+
+        let mut completed = base.clone();
+        completed.state = "COMPLETED".to_owned();
+        assert_eq!(
+            evaluate_link_availability(&completed, now, 0).reason,
+            Some("LINK_COMPLETED")
+        );
+
+        let mut full_paid = base.clone();
+        full_paid.confirmed_count = 1;
+        assert_eq!(
+            evaluate_link_availability(&full_paid, now, 0).reason,
+            Some("LINK_COMPLETED")
+        );
+
+        let mut in_progress = base.clone();
+        in_progress.active_locked_count = 1;
+        assert_eq!(
+            evaluate_link_availability(&in_progress, now, 0).reason,
+            Some("PAYMENT_IN_PROGRESS")
+        );
+        assert_eq!(
+            evaluate_link_availability(&in_progress, now, 1).reason,
+            Some("UNKNOWN_IN_PROGRESS")
+        );
+
+        let mut mixed = base.clone();
+        mixed.use_count = 2;
+        mixed.confirmed_count = 1;
+        mixed.active_locked_count = 1;
+        assert_eq!(
+            evaluate_link_availability(&mixed, now, 0).reason,
+            Some("LINK_SLOTS_IN_PROGRESS")
+        );
+
+        let mut frozen_wallet = base.clone();
+        frozen_wallet.wallet_status = "FROZEN".to_owned();
+        assert_eq!(
+            evaluate_link_availability(&frozen_wallet, now, 0).reason,
+            Some("WALLET_FROZEN")
+        );
+
+        let mut suspended_app = base.clone();
+        suspended_app.application_status = "SUSPENDED".to_owned();
+        assert_eq!(
+            evaluate_link_availability(&suspended_app, now, 0).reason,
+            Some("APPLICATION_SUSPENDED")
+        );
+
+        let mut sandbox_pending = base.clone();
+        sandbox_pending.env = "SANDBOX".to_owned();
+        sandbox_pending.merchant_status = "PENDING".to_owned();
+        assert!(evaluate_link_availability(&sandbox_pending, now, 0).can_pay);
+
+        let mut sandbox_suspended = sandbox_pending.clone();
+        sandbox_suspended.merchant_status = "SUSPENDED".to_owned();
+        assert_eq!(
+            evaluate_link_availability(&sandbox_suspended, now, 0).reason,
+            Some("MERCHANT_SUSPENDED")
+        );
     }
 }

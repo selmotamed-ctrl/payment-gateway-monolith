@@ -322,9 +322,12 @@ fn invalid_parameter(name: &str, code: &str, bound: &str) -> ApiError {
 
 // ---- link and attempt reads ----------------------------------------------------------------
 
-/// `LoadedLink` (`checkout.ts:137`), restricted to the columns the GET handlers read.
+/// `LoadedLink` (`checkout.ts:137`), including link capacity and commerce entity statuses so
+/// `GET /pay/:linkKey` never renders payable rails for a blocked, inactive, expired, paid or
+/// slot-exhausted link.
 #[derive(Debug, Clone)]
 pub(super) struct LoadedLink {
+    pub id: Uuid,
     pub key: String,
     pub application_id: Uuid,
     pub merchant_id: Uuid,
@@ -338,12 +341,18 @@ pub(super) struct LoadedLink {
     pub split_ratio_json: Option<Value>,
     pub state: String,
     pub infinite_use: bool,
+    pub use_count: i32,
+    pub confirmed_count: i32,
+    pub active_locked_count: i32,
     pub env: String,
     pub expires_at: Option<NaiveDateTime>,
     pub rail_whitelist: Option<Value>,
     pub application_rail_whitelist: Option<Value>,
     pub merchant_trade_name: String,
     pub merchant_risk_tier: String,
+    pub merchant_status: String,
+    pub application_status: String,
+    pub wallet_status: String,
     pub merchant_contact_phone: Option<String>,
     pub merchant_contact_email: Option<String>,
 }
@@ -353,14 +362,18 @@ pub(super) async fn load_link(pool: &PgPool, key: &str) -> Result<Option<LoadedL
     let row = sqlx::query(
         "SELECT pl.id, pl.key, pl.application_id, pl.title, pl.description, pl.redirect_url,
                 pl.amount, pl.currency::text AS currency, pl.fee_bearer::text AS fee_bearer,
-                pl.split_ratio_json, pl.state::text AS state, pl.infinite_use, pl.env::text AS env, pl.expires_at,
-                pl.rail_whitelist,
+                pl.split_ratio_json, pl.state::text AS state, pl.infinite_use,
+                pl.use_count, pl.confirmed_count, pl.active_locked_count,
+                pl.env::text AS env, pl.expires_at, pl.rail_whitelist,
                 a.merchant_id, a.rail_whitelist AS application_rail_whitelist,
-                a.redirect_domain_allowlist,
-                m.trade_name, m.risk_tier::text AS risk_tier, m.contact_phone, m.contact_email
+                a.redirect_domain_allowlist, a.status::text AS application_status,
+                m.trade_name, m.risk_tier::text AS risk_tier, m.contact_phone, m.contact_email,
+                m.status::text AS merchant_status,
+                w.status::text AS wallet_status
            FROM payment_links pl
            JOIN applications a ON a.id = pl.application_id
            JOIN merchants m ON m.id = a.merchant_id
+           JOIN wallets w ON w.id = pl.wallet_id
           WHERE pl.key = $1",
     )
     .bind(key)
@@ -371,6 +384,7 @@ pub(super) async fn load_link(pool: &PgPool, key: &str) -> Result<Option<LoadedL
         return Ok(None);
     };
     Ok(Some(LoadedLink {
+        id: get_uuid(&row, "id")?,
         key: get_string(&row, "key")?,
         application_id: get_uuid(&row, "application_id")?,
         merchant_id: get_uuid(&row, "merchant_id")?,
@@ -384,15 +398,63 @@ pub(super) async fn load_link(pool: &PgPool, key: &str) -> Result<Option<LoadedL
         split_ratio_json: get_opt_json(&row, "split_ratio_json")?,
         state: get_string(&row, "state")?,
         infinite_use: row.try_get("infinite_use").map_err(database_error)?,
+        use_count: get_i32(&row, "use_count")?,
+        confirmed_count: get_i32(&row, "confirmed_count")?,
+        active_locked_count: get_i32(&row, "active_locked_count")?,
         env: get_string(&row, "env")?,
         expires_at: get_opt_naive(&row, "expires_at")?,
         rail_whitelist: get_opt_json(&row, "rail_whitelist")?,
         application_rail_whitelist: get_opt_json(&row, "application_rail_whitelist")?,
         merchant_trade_name: get_string(&row, "trade_name")?,
         merchant_risk_tier: get_string(&row, "risk_tier")?,
+        merchant_status: get_string(&row, "merchant_status")?,
+        application_status: get_string(&row, "application_status")?,
+        wallet_status: get_string(&row, "wallet_status")?,
         merchant_contact_phone: get_opt_string(&row, "contact_phone")?,
         merchant_contact_email: get_opt_string(&row, "contact_email")?,
     }))
+}
+
+/// Counts active `UNKNOWN` attempts holding a slot on `link_id`. Zero PII is exposed.
+pub(super) async fn count_unknown_attempts(pool: &PgPool, link_id: Uuid) -> Result<i64, ApiError> {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM payment_attempts WHERE link_id = $1 AND status = 'UNKNOWN'",
+    )
+    .bind(link_id)
+    .fetch_one(pool)
+    .await
+    .map_err(database_error)
+}
+
+/// Restricts canonical error codes returned to unauthenticated payers and merchants to
+/// customer-actionable, non-sensitive decline/validation codes.
+pub(crate) fn payer_safe_error_code(raw: Option<&str>) -> Option<&'static str> {
+    let upper = raw?.trim().to_ascii_uppercase();
+    match upper.as_str() {
+        "INSUFFICIENT_FUNDS" | "INSUFFICIENT_BALANCE" => Some("INSUFFICIENT_FUNDS"),
+        "LIMIT_EXCEEDED" | "DAILY_LIMIT_EXCEEDED" => Some("LIMIT_EXCEEDED"),
+        "ACCOUNT_FROZEN" | "CARD_FROZEN" | "WALLET_FROZEN" => Some("ACCOUNT_FROZEN"),
+        "ACCOUNT_CLOSED" => Some("ACCOUNT_CLOSED"),
+        "ACCOUNT_NOT_FOUND" | "INVALID_ACCOUNT" => Some("ACCOUNT_NOT_FOUND"),
+        "CARD_EXPIRED" => Some("CARD_EXPIRED"),
+        "CARD_DECLINED" => Some("CARD_DECLINED"),
+        "INVALID_PIN" | "WRONG_PIN" => Some("INVALID_PIN"),
+        "INVALID_CARD" => Some("INVALID_CARD"),
+        "INVALID_CREDENTIALS" => Some("INVALID_CREDENTIALS"),
+        "RETRYABLE_OTP" => Some("RETRYABLE_OTP"),
+        "WRONG_OTP" | "OTP_INVALID" | "INVALID_OTP" => Some("WRONG_OTP"),
+        "OTP_EXPIRED" => Some("OTP_EXPIRED"),
+        "OTP_ATTEMPTS_EXCEEDED" => Some("OTP_ATTEMPTS_EXCEEDED"),
+        "CUSTOMER_CANCELLED" | "USER_CANCELLED" => Some("USER_CANCELLED"),
+        "TRANSACTION_NOT_PERMITTED" => Some("TRANSACTION_NOT_PERMITTED"),
+        "DUPLICATE_TRANSACTION" => Some("DUPLICATE_TRANSACTION"),
+        "TERMINAL_DECLINE" => Some("TERMINAL_DECLINE"),
+        _ => None,
+    }
+}
+
+pub(super) fn payer_safe_error_code_json(raw: Option<&str>) -> Value {
+    payer_safe_error_code(raw).map_or(Value::Null, |code| Value::String(code.to_owned()))
 }
 
 const CHECKOUT_LINK_CACHE_MAX_ENTRIES: usize = 4_096;
@@ -666,6 +728,7 @@ pub(super) struct LoadedAttempt {
     pub reference: String,
     pub status: String,
     pub substatus: Option<String>,
+    pub canonical_error: Option<String>,
     pub provider_source: String,
     pub provider_environment: String,
     pub total_charged_amount: rust_decimal::Decimal,
@@ -689,6 +752,7 @@ pub(super) async fn load_attempt(
     let row = match parsed_id {
         Some(id) => sqlx::query(
             "SELECT pa.id, pa.reference, pa.status::text AS status, pa.substatus,
+                        pa.canonical_error,
                         pa.total_charged_amount, pa.currency::text AS currency,
                         pa.fee_bearer::text AS fee_bearer, pa.expires_at, pa.otp_attempts,
                         pa.provider_reference, pa.public_outputs, pad.client_action,
@@ -731,6 +795,7 @@ pub(super) async fn load_attempt(
         reference: get_string(&row, "reference")?,
         status: get_string(&row, "status")?,
         substatus: get_opt_string(&row, "substatus")?,
+        canonical_error: get_opt_string(&row, "canonical_error")?,
         provider_source: get_string(&row, "provider_source")?,
         provider_environment: get_string(&row, "provider_environment")?,
         total_charged_amount: get_decimal(&row, "total_charged_amount")?,
@@ -797,6 +862,7 @@ fn logs_handler<'a>(
             "reference": attempt.reference,
             "status": attempt.status,
             "substatus": attempt.substatus,
+            "canonicalError": payer_safe_error_code_json(attempt.canonical_error.as_deref()),
             "amount": money4(Some(attempt.total_charged_amount)),
             "currency": attempt.currency,
             "feeBearer": attempt.fee_bearer,

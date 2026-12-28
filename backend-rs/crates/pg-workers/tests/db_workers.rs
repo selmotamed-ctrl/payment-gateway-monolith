@@ -881,3 +881,273 @@ async fn monitor_worker_raises_a_keyed_case_for_a_stale_worker() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn poll_claim_leaves_otp_entry_and_retries_to_the_customer() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    // Shadow both tables on this connection so no real payment can be claimed.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(
+        r#"
+        CREATE TEMP TABLE payment_attempts (
+            id int, mode text, status text, point_of_no_return bool,
+            next_check_at timestamp DEFAULT now() - interval '1 minute',
+            updated_at timestamp DEFAULT now(), terminal_at timestamp, substatus text,
+            merchant_id int, link_id int, route_id int, expires_at timestamp,
+            grace_expires_at timestamp, created_at timestamp, currency text,
+            total_charged_amount numeric, net_merchant_amount numeric, canonical_error text,
+            settled_amount numeric, gateway_fee_amount numeric
+        ) ON COMMIT DROP;
+        CREATE TEMP TABLE payment_attempt_details (attempt_id int, client_action jsonb) ON COMMIT DROP;
+        INSERT INTO payment_attempts (id, mode, status, point_of_no_return) VALUES
+            (1, 'OTP_PULL', 'INITIATING', false),
+            (2, 'OTP_PULL', 'AWAITING_CUSTOMER', false),
+            (3, 'OTP_PULL', 'AWAITING_CUSTOMER', true),
+            (4, 'EMBEDDED', 'AWAITING_CUSTOMER', false),
+            (5, 'REDIRECT', 'AWAITING_CUSTOMER', false),
+            (6, 'QR', 'AWAITING_CUSTOMER', false),
+            (7, 'OTP_PULL', 'VERIFYING', true),
+            (8, 'OTP_PULL', 'UNKNOWN', true),
+            (9, 'OTP_PULL', 'AUTHORIZING', true),
+            (10, 'OTP_PULL', 'AUTHORIZING', true),
+            (11, 'PUSH', 'AWAITING_CUSTOMER', false);
+        UPDATE payment_attempts SET updated_at = now() - interval '1 minute' WHERE id = 10;
+        INSERT INTO payment_attempt_details VALUES (4, '{"kind":"SHOW_OTP_FORM"}');
+        "#,
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let now = Utc::now().naive_utc();
+    let mut claimed = sqlx::query_scalar::<_, i32>(pg_workers::poll::POLL_CLAIM_SQL)
+        .bind(now)
+        .bind(50_i64)
+        .bind(now + chrono::Duration::seconds(120))
+        .bind(now - chrono::Duration::seconds(5))
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    claimed.sort_unstable();
+    assert_eq!(claimed, [5, 6, 7, 8, 10, 11]);
+
+    // At the provider deadline only local OTP waits are reclaimed. A rejected
+    // OTP (3) and an embedded OTP form (4) are both eligible.
+    sqlx::raw_sql(
+        "UPDATE payment_attempts SET expires_at = now() - interval '1 minute',
+            grace_expires_at = now() + interval '23 hours';
+         UPDATE payment_attempts SET expires_at = now() + interval '1 minute' WHERE id = 1;
+         UPDATE payment_attempts SET substatus = 'AML_HOLD' WHERE id = 2;",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let mut due = sqlx::query_scalar::<_, i32>(pg_workers::expiry::EXPIRY_SELECT_SQL)
+        .bind(now)
+        .bind("AML_HOLD")
+        .bind(50_i64)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    due.sort_unstable();
+    assert_eq!(due, [3, 4]);
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn otp_poll_schedule_pauses_while_waiting_and_resumes_with_the_claim() {
+    use pg_domain_flow::PaymentStatus;
+    use pg_flow_engine::{adapters::store::PgFlowStore, Attempt, AttemptPatch};
+
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(
+        r#"
+        CREATE TEMP TABLE payment_attempts (
+            id uuid DEFAULT gen_random_uuid(), mode text, status text,
+            next_check_at timestamp DEFAULT now(), updated_at timestamp, terminal_at timestamp,
+            point_of_no_return bool, customer_fields_masked jsonb DEFAULT '{}'
+        ) ON COMMIT DROP;
+        CREATE TYPE pg_temp."AttemptStatus" AS ENUM
+            ('CREATED', 'INITIATING', 'AWAITING_CUSTOMER', 'AUTHORIZING', 'VERIFYING', 'UNKNOWN');
+        ALTER TABLE payment_attempts ALTER COLUMN status TYPE pg_temp."AttemptStatus"
+            USING status::pg_temp."AttemptStatus";
+        "#,
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let store = PgFlowStore::new(pool.clone());
+    for mode in ["OTP_PULL", "REDIRECT"] {
+        let id: String = sqlx::query_scalar(
+            "INSERT INTO payment_attempts(mode,status) VALUES ($1,'INITIATING') RETURNING id::text",
+        )
+        .bind(mode)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let mut attempt = Attempt::new(&id, "TEST", rust_decimal::Decimal::ONE, "LYD");
+        for hash in [Some("test-confirm"), None] {
+            store
+                .apply_patch_on(
+                    &mut tx,
+                    &mut attempt,
+                    AttemptPatch::status(PaymentStatus::AwaitingCustomer),
+                )
+                .await
+                .unwrap();
+            let scheduled =
+                "SELECT next_check_at IS NOT NULL FROM payment_attempts WHERE id::text = $1";
+            let due = sqlx::query_scalar::<_, bool>(scheduled)
+                .bind(&id)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            assert_eq!(due, mode != "OTP_PULL");
+            assert!(store
+                .claim_authorizing_on(&mut tx, &id, hash)
+                .await
+                .unwrap());
+            assert!(sqlx::query_scalar::<_, bool>(scheduled)
+                .bind(&id)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap());
+        }
+    }
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn otp_expiry_rechecks_the_claim_and_only_wins_once() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(
+        r#"
+        CREATE TYPE pg_temp."AttemptStatus" AS ENUM
+            ('CREATED','INITIATING','AWAITING_CUSTOMER','AUTHORIZING','VERIFYING','EXPIRED');
+        CREATE TEMP TABLE payment_attempts (
+            id uuid DEFAULT gen_random_uuid(), mode text DEFAULT 'OTP_PULL',
+            status pg_temp."AttemptStatus", substatus text, point_of_no_return bool DEFAULT false,
+            terminal_at timestamp, next_check_at timestamp, updated_at timestamp,
+            expires_at timestamp DEFAULT now() - interval '1 minute',
+            grace_expires_at timestamp DEFAULT now() + interval '23 hours'
+        ) ON COMMIT DROP;
+        CREATE TEMP TABLE payment_attempt_details (attempt_id uuid, client_action jsonb) ON COMMIT DROP;
+        "#,
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO payment_attempts(status) VALUES ('AWAITING_CUSTOMER') RETURNING id",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let now = Utc::now().naive_utc();
+    for (change, expected) in [
+        (
+            "UPDATE payment_attempts SET status = 'AUTHORIZING', point_of_no_return = true",
+            0,
+        ),
+        (
+            "UPDATE payment_attempts SET status = 'AWAITING_CUSTOMER', substatus = 'AML_HOLD'",
+            0,
+        ),
+        ("UPDATE payment_attempts SET substatus = NULL", 1),
+        ("UPDATE payment_attempts SET substatus = NULL", 0),
+    ] {
+        sqlx::query(change).execute(&mut *tx).await.unwrap();
+        let result = sqlx::query(pg_workers::expiry::EXPIRY_TERMINATE_SQL)
+            .bind(now)
+            .bind(id)
+            .bind("AWAITING_CUSTOMER")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(result.rows_affected(), expected);
+    }
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn otp_window_close_is_idempotent_and_respects_other_views_and_confirmation() {
+    use pg_workers::expiry::{ABANDONED_OTP_SQL, CHECKOUT_VIEW_SQL};
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(
+        "CREATE TEMP TABLE payment_attempts (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(), mode text DEFAULT 'OTP_PULL',
+        status text DEFAULT 'AWAITING_CUSTOMER', substatus text, terminal_at timestamp,
+        point_of_no_return bool DEFAULT false) ON COMMIT DROP;",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../../db/migrations/20261228110000_checkout_window_abandonment/migration.sql"
+    ))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let id: uuid::Uuid =
+        sqlx::query_scalar("INSERT INTO payment_attempts DEFAULT VALUES RETURNING id")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    let now = Utc::now().naive_utc();
+    for (view, close, changed, due) in [
+        ("unregistered", true, 1, false),
+        ("unregistered", false, 0, false),
+        ("first", false, 1, false),
+        ("first", false, 0, false),
+        ("second", false, 1, false),
+        ("first", true, 1, false),
+        ("second", true, 1, true),
+        ("second", true, 0, true),
+        ("second", false, 0, true),
+        ("reload", false, 1, false),
+        ("late", true, 1, false),
+        ("late", false, 0, false),
+        ("reload", true, 1, true),
+    ] {
+        let rows = sqlx::query(CHECKOUT_VIEW_SQL)
+            .bind(id)
+            .bind(view)
+            .bind(close)
+            .execute(&mut *tx)
+            .await
+            .unwrap()
+            .rows_affected();
+        assert_eq!(rows, changed);
+        for (delay, expected) in [(20, false), (31, due)] {
+            let claimed = sqlx::query_scalar::<_, uuid::Uuid>(ABANDONED_OTP_SQL)
+                .bind(now + chrono::Duration::seconds(delay))
+                .bind(10_i64)
+                .fetch_optional(&mut *tx)
+                .await
+                .unwrap();
+            assert_eq!(claimed, expected.then_some(id));
+        }
+    }
+    sqlx::query("UPDATE payment_attempts SET point_of_no_return = true, status = 'AUTHORIZING'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert!(sqlx::query(ABANDONED_OTP_SQL)
+        .bind(now + chrono::Duration::minutes(1))
+        .bind(10_i64)
+        .fetch_optional(&mut *tx)
+        .await
+        .unwrap()
+        .is_none());
+    tx.rollback().await.unwrap();
+}

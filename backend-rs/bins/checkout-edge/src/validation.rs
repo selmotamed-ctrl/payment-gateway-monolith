@@ -579,9 +579,21 @@ pub fn parse_resend(body: Option<&Value>) -> Result<Value, EdgeFailure> {
 
 /// `cancelSchema` (strict): optional idempotencyKey and reason (<=256).
 pub fn parse_cancel(body: Option<&Value>) -> Result<Value, EdgeFailure> {
-    let object = strict_object(body, &["idempotencyKey", "reason"]).map_err(failed)?;
+    let object =
+        strict_object(body, &["idempotencyKey", "reason", "windowEvent"]).map_err(failed)?;
     let mut issues = Vec::new();
-    let idempotency_key = validate_idempotency(object, "idempotencyKey", false, &mut issues);
+    let idempotency_key = validate_idempotency(
+        object,
+        "idempotencyKey",
+        object.contains_key("windowEvent"),
+        &mut issues,
+    );
+    let event = object.get("windowEvent");
+    if let Some(value) = event {
+        if !matches!(value.as_str(), Some("OPEN" | "CLOSE")) {
+            issues.push(invalid_enum(&["windowEvent"], &["OPEN", "CLOSE"]));
+        }
+    }
     let reason = match object.get("reason") {
         None => None,
         Some(Value::String(value)) if value.chars().count() <= 256 => Some(value.clone()),
@@ -598,6 +610,9 @@ pub fn parse_cancel(body: Option<&Value>) -> Result<Value, EdgeFailure> {
         return Err(failed(issues));
     }
     let mut output = Map::new();
+    if let Some(value) = event {
+        output.insert("windowEvent".to_owned(), value.clone());
+    }
     if let Some(key) = idempotency_key {
         output.insert("idempotencyKey".to_owned(), Value::String(key));
     }
@@ -1284,6 +1299,19 @@ mod tests {
             .expect("simulate");
         assert_eq!(action["action"], json!("FIRE_WEBHOOK_NOW"));
         assert!(parse_sandbox_simulate(Some(&json!({}))).is_err());
+    }
+
+    #[test]
+    fn checkout_window_events_require_a_view_key() {
+        for event in ["OPEN", "CLOSE"] {
+            let body = json!({"windowEvent":event, "idempotencyKey":"chk-12345678"});
+            assert_eq!(parse_cancel(Some(&body)).unwrap(), body);
+            assert!(parse_cancel(Some(&json!({"windowEvent":event}))).is_err());
+        }
+        assert!(parse_cancel(Some(
+            &json!({"windowEvent":"other","idempotencyKey":"chk-12345678"})
+        ))
+        .is_err());
     }
 
     #[test]

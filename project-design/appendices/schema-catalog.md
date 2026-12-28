@@ -5,7 +5,7 @@
 - Models: **158**
 - Enums: **133**
 - Schema version: **54**
-- Migrations: **88**
+- Migrations: **89**
 
 ## Models
 
@@ -394,3 +394,4 @@
 - `20261226090000_attempt_search_index_slim`
 - `20261226091000_drop_unused_attempt_indexes`
 - `20261226092000_plane_fence_update_fast_path`
+- `20261228110000_checkout_window_abandonment`

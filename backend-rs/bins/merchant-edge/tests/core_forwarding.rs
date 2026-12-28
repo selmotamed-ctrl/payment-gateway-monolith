@@ -863,6 +863,67 @@ async fn kyb_documents_forward_the_raw_bytes_and_upload_headers() {
 }
 
 #[tokio::test]
+async fn link_create_forwards_redirect_url_and_validates_bounds() {
+    let harness = Harness::new();
+    harness.core.push_json(201, json!({ "id": "link_1" }));
+    let portal = post(
+        &harness,
+        "/api/v1/merchant/links",
+        json!({
+            "title": "Invoice 42",
+            "amount": "25.0000",
+            "currency": "LYD",
+            "redirectUrl": "https://shop.example/return"
+        }),
+    )
+    .await;
+    assert_eq!(portal.status, 201);
+    let call = harness.last_call().expect("call");
+    assert_eq!(call.path, "/internal/merchant/links");
+    assert_eq!(
+        call.json_body()["redirectUrl"],
+        json!("https://shop.example/return")
+    );
+
+    let external_token = format!("Bearer pg_live_{}", "A".repeat(43));
+    harness.core.push_json(201, json!({ "key": "pl_1" }));
+    let external = harness
+        .send(
+            IncomingRequest::synthetic("POST", "/api/v1/external/links")
+                .with_header("authorization", &external_token)
+                .with_json(&json!({
+                    "title": "Invoice 43",
+                    "amount": "10.0000",
+                    "currency": "LYD",
+                    "redirectUrl": "http://localhost:3000/return"
+                })),
+        )
+        .await;
+    assert_eq!(external.status, 201);
+    let call = harness.last_call().expect("call");
+    assert_eq!(call.path, "/internal/merchant/external/links");
+    assert_eq!(
+        call.json_body()["redirectUrl"],
+        json!("http://localhost:3000/return")
+    );
+
+    let before = harness.call_count();
+    let too_long = post(
+        &harness,
+        "/api/v1/merchant/links",
+        json!({
+            "title": "Invoice 44",
+            "amount": "10.0000",
+            "currency": "LYD",
+            "redirectUrl": format!("https://shop.example/{}", "a".repeat(1000))
+        }),
+    )
+    .await;
+    assert_eq!(too_long.status, 400);
+    assert_eq!(harness.call_count(), before);
+}
+
+#[tokio::test]
 async fn the_health_route_reports_the_edge() {
     let harness = Harness::new();
     let response = harness

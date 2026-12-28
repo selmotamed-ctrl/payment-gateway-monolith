@@ -157,6 +157,12 @@ const router = createRouter({
                     component: () => import("@/pages/links/index"),
                 },
                 {
+                    path: "links/:id",
+                    name: "LinkDetail",
+                    component: () => import("@/pages/links/[id]"),
+                    meta: { parentName: "Links" },
+                },
+                {
                     path: "pos",
                     name: "PosTerminals",
                     component: () => import("@/pages/pos/index"),

@@ -28,6 +28,7 @@ export const routesAuthorities: {
     Wallets: ["wallets.read"],
     Applications: ["applications.read"],
     Links: ["links.read"],
+    LinkDetail: ["links.read"],
     PosTerminals: ["pos.manage", "pos.operate"],
     PosScreen: ["pos.manage", "pos.operate"],
     Payments: ["payments.read"],

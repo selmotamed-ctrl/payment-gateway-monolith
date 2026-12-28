@@ -2746,6 +2746,14 @@ async fn load_link_detail(
         .try_get("application_id")
         .map_err(support::sqlx_error)?;
     let wallet_id: Uuid = link.try_get("wallet_id").map_err(support::sqlx_error)?;
+    let infinite_use: bool = link.try_get("infinite_use").map_err(support::sqlx_error)?;
+    let use_count: i32 = link.try_get("use_count").map_err(support::sqlx_error)?;
+    let confirmed_count: i32 = link
+        .try_get("confirmed_count")
+        .map_err(support::sqlx_error)?;
+    let active_locked_count: i32 = link
+        .try_get("active_locked_count")
+        .map_err(support::sqlx_error)?;
     let application =
         sqlx::query("SELECT id, name, status::text AS status FROM applications WHERE id = $1")
             .bind(application_id)
@@ -2777,34 +2785,114 @@ async fn load_link_detail(
             })
         })
         .unwrap_or(Value::Null);
+    let merchant_status =
+        sqlx::query_scalar::<_, String>("SELECT status::text FROM merchants WHERE id = $1")
+            .bind(merchant_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(support::sqlx_error)?;
     let attempts = sqlx::query(
-        "SELECT id, reference, status::text AS status, total_charged_amount, currency,
-                created_at, terminal_at
-           FROM payment_attempts WHERE link_id = $1
-          ORDER BY created_at DESC, id DESC LIMIT 100",
+        "SELECT pa.id, pa.reference, pa.status::text AS status, pa.substatus, pa.mode,
+                pa.provider_reference, pa.provider_source::text AS provider_source,
+                pa.provider_environment::text AS provider_environment,
+                pa.requested_amount, pa.surcharge_amount, pa.total_charged_amount,
+                pa.platform_commission_amount, pa.net_merchant_amount,
+                pa.currency, pa.canonical_error, pa.created_at, pa.terminal_at,
+                r.code AS rail_code, r.name_en AS rail_name_en, r.name_ar AS rail_name_ar
+           FROM payment_attempts pa
+      LEFT JOIN rails r ON r.id = pa.rail_id
+          WHERE pa.link_id = $1
+          ORDER BY pa.created_at DESC, pa.id DESC LIMIT 500",
     )
     .bind(link_id)
     .fetch_all(pool)
     .await
     .map_err(support::sqlx_error)?;
+    let mut total = 0i64;
+    let mut succeeded = 0i64;
+    let mut in_progress = 0i64;
+    let mut unknown = 0i64;
+    let mut failed = 0i64;
+    let mut cancelled = 0i64;
+    let mut expired = 0i64;
+    let mut blocked = 0i64;
+    let mut refunded = 0i64;
+    let mut disputed = 0i64;
     let attempts: Vec<Value> = attempts
         .iter()
         .map(|row| {
+            let status: String = row.try_get("status").map_err(support::sqlx_error)?;
+            total += 1;
+            match status.as_str() {
+                "SUCCEEDED" => succeeded += 1,
+                "UNKNOWN" => {
+                    unknown += 1;
+                    in_progress += 1;
+                }
+                "CREATED" | "INITIATING" | "AWAITING_CUSTOMER" | "AUTHORIZING" | "VERIFYING" => {
+                    in_progress += 1;
+                }
+                "FAILED" => failed += 1,
+                "CANCELLED" => cancelled += 1,
+                "EXPIRED" => expired += 1,
+                "BLOCKED" => blocked += 1,
+                "REFUNDED" | "PARTIALLY_REFUNDED" => refunded += 1,
+                "DISPUTED" => disputed += 1,
+                _ => {}
+            }
+            let canonical_error: Option<String> = row
+                .try_get("canonical_error")
+                .map_err(support::sqlx_error)?;
             Ok(json!({
                 "id": row.try_get::<Uuid, _>("id").map_err(support::sqlx_error)?,
                 "reference": row.try_get::<String, _>("reference").map_err(support::sqlx_error)?,
-                "status": row.try_get::<String, _>("status").map_err(support::sqlx_error)?,
+                "status": status,
+                "substatus": row.try_get::<Option<String>, _>("substatus").map_err(support::sqlx_error)?,
+                "mode": row.try_get::<Option<String>, _>("mode").map_err(support::sqlx_error)?,
+                "railCode": row.try_get::<Option<String>, _>("rail_code").map_err(support::sqlx_error)?,
+                "railNameEn": row.try_get::<Option<String>, _>("rail_name_en").map_err(support::sqlx_error)?,
+                "railNameAr": row.try_get::<Option<String>, _>("rail_name_ar").map_err(support::sqlx_error)?,
+                "providerReference": row.try_get::<Option<String>, _>("provider_reference").map_err(support::sqlx_error)?,
+                "providerSource": row.try_get::<Option<String>, _>("provider_source").map_err(support::sqlx_error)?,
+                "providerEnvironment": row.try_get::<Option<String>, _>("provider_environment").map_err(support::sqlx_error)?,
+                "requestedAmount": money(row.try_get("requested_amount").map_err(support::sqlx_error)?),
+                "surchargeAmount": money(row.try_get("surcharge_amount").map_err(support::sqlx_error)?),
                 "totalChargedAmount": money(row.try_get("total_charged_amount").map_err(support::sqlx_error)?),
+                "platformCommissionAmount": money(row.try_get("platform_commission_amount").map_err(support::sqlx_error)?),
+                "netMerchantAmount": money(row.try_get("net_merchant_amount").map_err(support::sqlx_error)?),
                 "currency": row.try_get::<String, _>("currency").map_err(support::sqlx_error)?,
+                "canonicalError": crate::routes::checkout::payer_safe_error_code(canonical_error.as_deref()),
                 "createdAt": iso_timestamp(row.try_get("created_at").map_err(support::sqlx_error)?),
                 "terminalAt": iso_timestamp(row.try_get("terminal_at").map_err(support::sqlx_error)?),
             }))
         })
         .collect::<Result<_, ApiError>>()?;
+    let available_slots = if infinite_use {
+        Value::Null
+    } else {
+        json!(use_count
+            .max(0)
+            .saturating_sub(confirmed_count.max(0))
+            .saturating_sub(active_locked_count.max(0)))
+    };
     Ok(json!({
         "link": link_json,
         "application": application_json,
         "wallet": wallet_json,
+        "merchantStatus": merchant_status,
+        "availableSlots": available_slots,
+        "attemptsSummary": {
+            "total": total,
+            "succeeded": succeeded,
+            "inProgress": in_progress,
+            "unknown": unknown,
+            "failed": failed,
+            "cancelled": cancelled,
+            "expired": expired,
+            "blocked": blocked,
+            "refunded": refunded,
+            "disputed": disputed,
+        },
         "attempts": attempts,
     }))
 }

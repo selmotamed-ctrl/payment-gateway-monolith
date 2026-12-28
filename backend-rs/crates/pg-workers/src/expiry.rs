@@ -103,27 +103,81 @@ impl AttemptRow {
     }
 }
 
+// PostgreSQL rechecks the predicate after a concurrent row update. A closed view
+// cannot reopen even if its initial request arrives late. Bound the stored IDs.
+// At capacity fall back to the session timeout instead of evicting a live tab.
+pub const CHECKOUT_VIEW_SQL: &str = "
+UPDATE payment_attempts
+   SET checkout_open_views = CASE WHEN $3 THEN array_remove(checkout_open_views, $2)
+                                  ELSE array_append(checkout_open_views, $2) END,
+       checkout_closed_views = CASE WHEN $3 THEN array_append(checkout_closed_views, $2)
+                                    ELSE checkout_closed_views END,
+       checkout_abandon_at = CASE WHEN $3
+          AND cardinality(array_remove(checkout_open_views, $2)) = 0
+          AND cardinality(checkout_closed_views) < 31
+          THEN CASE WHEN $2 = ANY(checkout_open_views)
+                    THEN (now() AT TIME ZONE 'UTC') + interval '30 seconds'
+                    ELSE checkout_abandon_at END
+          ELSE NULL END
+ WHERE id = $1 AND mode = 'OTP_PULL' AND status = 'AWAITING_CUSTOMER'
+   AND terminal_at IS NULL AND NOT point_of_no_return
+   AND COALESCE(substatus, '') NOT IN ('AML_HOLD', 'AML_VOID')
+   AND NOT ($2 = ANY(checkout_closed_views))
+   AND cardinality(checkout_closed_views) < 32
+   AND ($3 OR (NOT ($2 = ANY(checkout_open_views)) AND cardinality(checkout_open_views) < 32))";
+
+pub const ABANDONED_OTP_SQL: &str = "
+SELECT id FROM payment_attempts
+ WHERE terminal_at IS NULL AND checkout_abandon_at <= $1
+   AND cardinality(checkout_open_views) = 0
+   AND status = 'AWAITING_CUSTOMER' AND mode = 'OTP_PULL' AND NOT point_of_no_return
+   AND COALESCE(substatus, '') NOT IN ('AML_HOLD', 'AML_VOID')
+ ORDER BY checkout_abandon_at LIMIT $2 FOR UPDATE SKIP LOCKED";
+
+// Match the poller's local OTP wait. A rejected OTP may leave the point-of-no-return
+// flag set while the customer is back at the form. External approvals retain capture grace.
+macro_rules! expiry_due {
+    () => {
+        " (grace_expires_at <= $1 OR (
+            expires_at <= $1 AND status IN ('CREATED', 'INITIATING', 'AWAITING_CUSTOMER')
+            AND (mode = 'OTP_PULL' OR EXISTS (
+                SELECT 1 FROM payment_attempt_details d
+                 WHERE d.attempt_id = payment_attempts.id
+                   AND d.client_action->>'kind' = 'SHOW_OTP_FORM'
+            ))
+        ))"
+    };
+}
+
 /// The TS select with the AML exclusion and the `FOR UPDATE SKIP LOCKED` claim.
-pub const EXPIRY_SELECT_SQL: &str =
+pub const EXPIRY_SELECT_SQL: &str = concat!(
     "SELECT id, merchant_id, link_id, route_id, status::text AS status,
         substatus, point_of_no_return, expires_at, grace_expires_at, created_at, terminal_at,
         next_check_at, currency, total_charged_amount, net_merchant_amount, canonical_error,
         settled_amount, gateway_fee_amount
    FROM payment_attempts
   WHERE expires_at IS NOT NULL
-    AND grace_expires_at <= $1
+    AND ",
+    expiry_due!(),
+    "
     AND terminal_at IS NULL
     AND status IN ('CREATED', 'INITIATING', 'AWAITING_CUSTOMER', 'AUTHORIZING', 'VERIFYING')
-    AND (substatus IS NULL OR substatus <> $2)
-  ORDER BY grace_expires_at ASC
+    AND (substatus IS NULL OR substatus <> $2) AND substatus IS DISTINCT FROM 'AML_VOID'
+  ORDER BY expires_at ASC
   LIMIT $3
-  FOR UPDATE SKIP LOCKED";
+  FOR UPDATE SKIP LOCKED"
+);
 
 /// The conditional terminal write. `point_of_no_return` in flight is never expired.
-pub const EXPIRY_TERMINATE_SQL: &str = "UPDATE payment_attempts
+pub const EXPIRY_TERMINATE_SQL: &str = concat!(
+    "UPDATE payment_attempts
    SET status = 'EXPIRED', terminal_at = $1, next_check_at = NULL, updated_at = now()
  WHERE id = $2::uuid AND terminal_at IS NULL AND status = $3::\"AttemptStatus\"
-   AND NOT (point_of_no_return = true AND status IN ('AUTHORIZING', 'VERIFYING'))";
+   AND COALESCE(substatus, '') NOT IN ('AML_HOLD', 'AML_VOID')
+   AND NOT (point_of_no_return = true AND status IN ('AUTHORIZING', 'VERIFYING'))
+   AND ",
+    expiry_due!()
+);
 
 /// A non-terminal inquiry answer that refuses to overwrite a terminal attempt.
 pub const EXPIRY_TERMINATE_WITH_STATUS_SQL: &str = "UPDATE payment_attempts
@@ -190,18 +244,52 @@ impl ExpirySweeperWorker {
         }
     }
 
+    // Keep the claim lock through cancellation so a concurrent confirm or
+    // reopened tab can win before the claim, never between claim and release.
+    async fn cancel_abandoned(&self, now: NaiveDateTime) -> Result<u64, WorkerError> {
+        let mut tx = self.pool.begin().await.map_err(expiry_error)?;
+        let ids = sqlx::query_scalar::<_, Uuid>(ABANDONED_OTP_SQL)
+            .bind(now)
+            .bind(self.config.batch_size)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(expiry_error)?;
+        let store = pg_flow_engine::adapters::store::PgFlowStore::new(self.pool.clone());
+        let mut count = 0;
+        for id in ids {
+            let outcome = store
+                .cancel_attempt_on(&mut tx, &id.to_string())
+                .await
+                .map_err(|_| WorkerError::Failed("cannot cancel abandoned OTP attempt".into()))?;
+            if outcome.released {
+                let audit = SystemAudit::new(
+                    "ATTEMPT_ABANDONED",
+                    "PAYMENT_ATTEMPT",
+                    &id.to_string(),
+                    serde_json::json!({"status":"AWAITING_CUSTOMER"}),
+                    serde_json::json!({"status":"CANCELLED","reason":"CHECKOUT_CLOSED"}),
+                );
+                write_system_audit(&mut tx, &audit).await?;
+                count += 1;
+            }
+        }
+        tx.commit().await.map_err(expiry_error)?;
+        Ok(count)
+    }
+
     pub async fn tick_once(&self) -> Result<u64, WorkerError> {
         let now = now_utc();
+        let cancelled = self.cancel_abandoned(now).await;
         let attempts = self.lock_expired_attempts(now).await?;
         if attempts.is_empty() {
-            return Ok(0);
+            return cancelled;
         }
         self.refresh_inquiry_support().await;
         let count = attempts.len() as u64;
         for attempt in attempts {
             self.handle_attempt(attempt, now).await;
         }
-        Ok(count)
+        Ok(count + cancelled?)
     }
 
     async fn refresh_inquiry_support(&self) {
@@ -245,6 +333,15 @@ impl ExpirySweeperWorker {
 
     async fn handle_attempt(&self, attempt: AttemptRow, now: NaiveDateTime) {
         if attempt.substatus.as_deref() == Some(AML_HOLD_SUBSTATUS) {
+            return;
+        }
+        // Only a local OTP wait can be selected before capture grace. Do not turn
+        // an abandoned form into UNKNOWN by asking for a payment never submitted.
+        // The conditional write rechecks eligibility against a concurrent confirm.
+        if attempt.grace_expires_at > now {
+            if let Err(error) = self.expire_attempt(&attempt, now).await {
+                error!(attempt_id = %attempt.id, %error, "expiry sweeper: cannot expire OTP session");
+            }
             return;
         }
         let supports_inquiry = self
@@ -507,6 +604,7 @@ impl ExpirySweeperWorker {
             serde_json::json!({}),
             serde_json::json!({
                 "status": "EXPIRED",
+                "expiresAt": attempt.expires_at.and_utc().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
                 "graceExpiresAt": attempt.grace_expires_at.and_utc().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             }),
         );

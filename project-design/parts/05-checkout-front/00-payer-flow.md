@@ -3,8 +3,8 @@ id: checkout-ui.flow
 title: Checkout Payer Flow
 status: partial
 confidence: high
-last_verified: 2026-12-27
-verified_against: checkout-redesign-browser-2026-12-27
+last_verified: 2026-12-28
+verified_against: checkout-otp-lifecycle-2026-12-28
 code:
   - checkout-front/src/App.tsx
   - checkout-front/src/styles/globals/app.scss
@@ -31,6 +31,16 @@ code:
   - checkout-front/src/constants/urlsMap/index.ts
   - backend-rs/bins/checkout-edge/src/**
   - backend-rs/bins/checkout-edge/src/service.rs
+  - checkout-front/src/utils/security/errorMessages.ts
+  - checkout-front/src/utils/receiptPdf.ts
+  - checkout-front/src/utils/useReceipt.ts
+  - packages/ui/src/data/PgProviderIdentity.tsx
+  - packages/ui/src/tokens/parts/provider-identity.css
+  - backend-rs/bins/core-rs/src/routes/checkout.rs
+  - backend-rs/bins/core-rs/src/routes/checkout/pay.rs
+  - backend-rs/bins/core-rs/src/routes/checkout/initiate_writes.rs
+  - backend-rs/bins/core-rs/src/routes/checkout/confirm_writes.rs
+  - backend-rs/crates/pg-flow-engine/src/step.rs
   - backend-rs/bins/core-rs/src/routes/checkout/**
 design_sources:
   - design/06-ui/public_checkout_redesign_plan.md
@@ -48,6 +58,16 @@ tests:
   - tests/unit/sandbox-provider-ui.test.ts
   - tests/unit/ci-content-playwright-gates.test.ts
   - backend-rs/bins/core-rs/tests/**
+  - checkout-front/src/utils/security/errorMessages.ts
+  - checkout-front/src/utils/receiptPdf.ts
+  - checkout-front/src/utils/useReceipt.ts
+  - packages/ui/src/data/PgProviderIdentity.tsx
+  - packages/ui/src/tokens/parts/provider-identity.css
+  - backend-rs/bins/core-rs/src/routes/checkout.rs
+  - backend-rs/bins/core-rs/src/routes/checkout/pay.rs
+  - backend-rs/bins/core-rs/src/routes/checkout/initiate_writes.rs
+  - backend-rs/bins/core-rs/src/routes/checkout/confirm_writes.rs
+  - backend-rs/crates/pg-flow-engine/src/step.rs
   - backend-rs/bins/core-rs/src/routes/checkout/**
   - backend-rs/bins/checkout-edge/src/service.rs
 gaps:
@@ -60,6 +80,10 @@ gaps:
 ---
 
 # Checkout Payer Flow
+
+## Checkout window lifecycle
+
+A waiting OTP form registers a random document key. On non-persisted pagehide it sends a keepalive close unless submitting, cancelling or uncertain. Switching tabs and back-forward cache entry send no close. Leaving the page and closing the tab are indistinguishable. Reload or another registered tab protects the attempt if registered before the 30-second grace period ends. Missing delivery falls back to the provider session deadline. Covered by `tests/unit/checkout-window.test.ts`.
 
 ## 1. Purpose and scope
 
@@ -135,6 +159,8 @@ The payer summary uses a branded blue and teal surface, theme-aware background a
 The page validates with `schema.safeParse(normalized)` and maps the first issue per field into `formErrors`.
 
 ### 3.5 Initiate and resume
+
+Both Live and Sandbox keep an OTP attempt resumable on a reserved link. A legacy initiation response that pairs `SUCCEEDED` with a customer action is ambiguous. The page keeps its attempt ID and idempotency key and waits for the status stream or logs before displaying a receipt. An explicit wrong-code response updates the remaining attempts from the confirmation response, guides focus back to OTP input and clears the rejected confirmation intent. Browser tests cover reload, retry and PDF availability after confirmation.
 
 `POST v1/pay/:linkKey/initiate` sends `{ railCode, formData, idempotencyKey }`. The client keeps one idempotency key per initiate intent and reuses it on retry; cancel and a rail change clear it (and the saved attempt), so the next click is a new intent. The response has `attemptId`, `reference`, `status`, optional `hold: true` and `clientAction`. The page stores the attempt in `sessionStorage`, opens the stream, starts the countdown from `expires_at` and sets `ACTION`.
 
@@ -240,7 +266,7 @@ Environment: `VITE_API_URL` (edge base), `VITE_SEND_NOT_FOUND_TRANSLATIONS`, `VI
 
 Implemented (2026-12-17 additions): explicit provider badge and server-gated umbrella — `runtime-config.js` loading, `sandboxCapability.ts` normalisation, provider/test-mode fields, server-gated inspector hiding for official providers/denials, EN/AR keys. Earlier: summary/breakdown, rail cards/fields, initiate/confirm/resend/cancel/client events, five renderers with redirect/script allowlists and SDK configure, SSE with Last-Event-ID and polling fallback, resume after reload, receipt with allowlisted return, terminal/load error states, hosted-return status page, certificate verification, sandbox inspector, RTL/Arabic normalization and responsive single-column layout.
 
-Partial: `SUMMARY` is unused as a visible state; embedded providers not on the allow-list need server `allowed_origins` data; no payer receipt download/email; a late success after `ERROR` needs a reload; `/` is still a redirect to 404.
+Partial: `SUMMARY` is unused as a visible state; embedded providers not on the allow-list need server `allowed_origins` data; no payer receipt email; a late success after `ERROR` needs a reload; `/` is still a redirect to 404.
 
 ## 8. Verification and tests
 
@@ -283,3 +309,5 @@ The Playwright suites need the preview stack; the unit/static tests do not. Audi
 
 - 2026-12-17: Runtime-config script, pay-summary provider/executionPlane/testMode/sandboxInspector capability fields, provider badge, localized test-mode notice and server-gated inspector (hidden for official providers/denials); EN/AR copy added; the help drawer also shows provider identity and test-mode notice (Playwright `pay.spec.ts`), while the per-rail banner stays provider-agnostic.
 - 2026-12-17 (audit closure): Per-rail provider identity/capability metadata projected from server; checkout-edge plane-aware return (`sbx_` 404 fallback to Sandbox) and inbound relay; provider badge/test-mode notice retained in drawer/banner; checkout inspector/hosted security and error surfaces fixed; external official-provider live certification remains BLOCKED_EXTERNAL.
+- 2026-12-27 (checkout state, errors, receipts, and provider capsules): `GET /pay/:linkKey` now evaluates link state, expiry, merchant/application/wallet status and finite-slot availability (`canPay`, `unavailabilityReason`, `entityStatus`, `useCount`, `confirmedCount`, `activeLockedCount`, `unknownCount`, `availableSlots`) and suppresses payable rails when `!canPay`; checkout resumes a payer's own saved attempt first and otherwise shows a calm `UNAVAILABLE` phase. `POST /initiate` returns specific 409 codes/messages/details (`PAYMENT_LINK_COMPLETED`, `PAYMENT_IN_PROGRESS` with `ACTIVE_IN_PROGRESS`/`UNKNOWN_IN_PROGRESS`/`LINK_SLOTS_IN_PROGRESS`), and `checkout-front` routes definitive pre-provider 409 rejections to `UNAVAILABLE` instead of mislabelling them as uncertain lost payments. `pg-flow-engine` preserves specific provider decline codes (`INSUFFICIENT_FUNDS`, `LIMIT_EXCEEDED`, `ACCOUNT_FROZEN`, `CARD_EXPIRED`, `INVALID_PIN`, etc.), and core emits payer-safe allowlisted `canonicalError` values across initiate/confirm/capture/logs. `receiptPdf.ts` replaces `file-saver` with a zero-dependency blob downloader, font-wait timeout and static import in `useReceipt.ts`. `PgProviderBadge` is redesigned as a unified hairline-divided segmented capsule (default) plus a subtle customer-facing checkout variant, and Live rail cards no longer repeat provider/plane chips.
+- 2026-12-28 (OTP abandonment window tracking): `checkout-front` now keeps one `trackCheckoutWindow` view identity per `(document, attemptId)` across transient non-terminal statuses (such as SSE `AUTHORIZING` during a rejected OTP retry) instead of replacing the key and orphaning the original open view, while gating `CLOSE` on `attemptStatus === "AWAITING_CUSTOMER"`.

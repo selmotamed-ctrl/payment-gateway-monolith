@@ -693,7 +693,21 @@ fn parse_cancel_body(body: Option<&Value>) -> Result<(), ApiError> {
             );
         }
     }
-    reject_unknown(map, &["reason", "idempotencyKey"], &mut issues);
+    if let Some(event) = map.get("windowEvent") {
+        if !matches!(event.as_str(), Some("OPEN" | "CLOSE")) || !map.contains_key("idempotencyKey")
+        {
+            issues.at(
+                &["windowEvent"],
+                "invalid_value",
+                "Expected OPEN or CLOSE with a view key".to_owned(),
+            );
+        }
+    }
+    reject_unknown(
+        map,
+        &["reason", "idempotencyKey", "windowEvent"],
+        &mut issues,
+    );
     if issues.has_any() {
         return Err(issues.into_error());
     }
@@ -1347,10 +1361,12 @@ async fn confirm_inner(
         ));
     }
     if let Some(wallet_status) = statuses.wallet_status.as_deref() {
-        let merchant_status = if statuses.link_env == "LIVE" {
-            statuses.merchant_status.as_str()
-        } else {
+        let merchant_status = if statuses.link_env != "LIVE"
+            && statuses.merchant_status.eq_ignore_ascii_case("PENDING")
+        {
             "ACTIVE"
+        } else {
+            statuses.merchant_status.as_str()
         };
         assert_commerce_active(merchant_status, &statuses.application_status, wallet_status)?;
     }
@@ -1374,20 +1390,22 @@ async fn confirm_inner(
         .map_err(engine_api_error)?;
     // The verified SUBMIT is now claimed (AUTHORIZING) but not settled: one transaction owns the
     // claim, slot decision, ledger posting and status write (TS `transactionRunner(finalize)`).
-    let status = if result.status.as_str() == "AUTHORIZING" {
+    // A concurrent duplicate can also observe AUTHORIZING. Only the verified SUBMIT owner
+    // carries a deferred patch, so a duplicate must return the pending status without posting.
+    let status = if let Some(patch) = result.deferred_phase_patch.as_ref() {
         let finalized = match state
             .checkout
             .finalizer
-            .finalize_success_with_patch(&result.attempt.id, result.deferred_phase_patch.clone())
+            .finalize_success_with_patch(&result.attempt.id, Some(patch.clone()))
             .await
         {
             Ok(finalized) => finalized,
             Err(error) => {
-                if let Some(patch) = result.deferred_phase_patch.clone() {
+                if patch != &pg_flow_engine::AttemptPatch::default() {
                     if let Err(persist_err) = pg_flow_engine::ports::FlowStore::update_attempt(
                         state.checkout.store.as_ref(),
                         &result.attempt.id,
-                        patch,
+                        patch.clone(),
                     )
                     .await
                     {
@@ -1434,7 +1452,8 @@ async fn confirm_inner(
         "attemptId": attempt_id_str,
         "reference": attempt_reference,
         "status": status,
-        "canonicalError": result.canonical_error,
+        "otpAttempts": result.attempt.otp_attempts,
+        "canonicalError": super::payer_safe_error_code_json(result.canonical_error.as_deref()),
         "clientAction": client_action,
     });
     let lsn = flushed_lsn(&state.pools.main).await;
@@ -1632,6 +1651,23 @@ async fn cancel_inner(
         super::attempt_id_parameter(super::path_param(CANCEL_PATH, request.path(), "attemptId"))?;
     parse_cancel_body(body.as_ref())?;
     let attempt = super::load_attempt(&state.pools.main, &link_key, &attempt_id).await?;
+    if let Some(event) = body.as_ref().and_then(|b| b.get("windowEvent")) {
+        let key = body
+            .as_ref()
+            .and_then(|b| b.get("idempotencyKey"))
+            .and_then(Value::as_str)
+            .ok_or_else(ApiError::server_error)?;
+        sqlx::query(pg_workers::expiry::CHECKOUT_VIEW_SQL)
+            .bind(attempt.id)
+            .bind(key)
+            .bind(event == "CLOSE")
+            .execute(&state.pools.main)
+            .await
+            .map_err(database_error)?;
+        return Ok(json_ok(
+            &json!({"attemptId": attempt.id, "status": attempt.status}),
+        ));
+    }
     let attempt_row = domain_attempt(state, &attempt.id.to_string()).await?;
     let engine = state.checkout.engine(&attempt_row).await?;
     let cancelled = engine
@@ -1741,7 +1777,7 @@ async fn capture_inner(
         "reference": attempt.reference,
         "status": result.status.as_str(),
         "substatus": result.substatus,
-        "canonicalError": result.canonical_error,
+        "canonicalError": super::payer_safe_error_code_json(result.canonical_error.as_deref()),
         "settlement": result.settlement.map(|settlement| match settlement {
             pg_flow_engine::engine::Settlement::Normal => "NORMAL",
             pg_flow_engine::engine::Settlement::Suspense => "SUSPENSE",
@@ -2453,6 +2489,11 @@ mod tests {
         assert!(parse_resend_body(None).is_ok());
         assert!(parse_resend_body(Some(&Value::Null)).is_ok());
         assert!(parse_cancel_body(None).is_ok());
+        assert!(parse_cancel_body(Some(&json!({"windowEvent":"OPEN"}))).is_err());
+        assert!(parse_cancel_body(Some(
+            &json!({"windowEvent":"CLOSE","idempotencyKey":"chk-12345678"})
+        ))
+        .is_ok());
         assert!(parse_cancel_body(Some(&Value::Null)).is_ok());
         assert!(parse_resend_body(Some(&json!({"idempotencyKey": "abcdefgh"}))).is_ok());
         assert!(parse_cancel_body(Some(&json!({"reason": "changed my mind"}))).is_ok());

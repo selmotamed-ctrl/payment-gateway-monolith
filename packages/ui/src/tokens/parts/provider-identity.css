@@ -1,12 +1,45 @@
-/* Provider identity presentation (badges, summary card, execution-plane banner). */
+/* Provider identity presentation (unified segmented capsules, subtle checkout pills, cards, banners). */
 
 .pg-provider-badge {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
+  max-width: 100%;
   min-width: 0;
   vertical-align: middle;
+  --pg-provider-accent: var(--pg-status-neutral-dot);
+  --pg-provider-text: var(--pg-status-neutral-text);
+  --pg-provider-tint: var(--pg-status-neutral-bg);
+  --pg-provider-ring: var(--pg-border-subtle);
+}
+
+.pg-provider-badge--tone-warning {
+  --pg-provider-accent: var(--pg-status-warning-dot);
+  --pg-provider-text: var(--pg-status-warning-text);
+  --pg-provider-tint: var(--pg-status-warning-bg);
+  --pg-provider-ring: color-mix(in srgb, var(--pg-status-warning-dot) 28%, var(--pg-border-subtle));
+}
+
+.pg-provider-badge--tone-info {
+  --pg-provider-accent: var(--pg-status-info-dot);
+  --pg-provider-text: var(--pg-status-info-text);
+  --pg-provider-tint: var(--pg-status-info-bg);
+  --pg-provider-ring: color-mix(in srgb, var(--pg-status-info-dot) 26%, var(--pg-border-subtle));
+}
+
+.pg-provider-badge--tone-success {
+  --pg-provider-accent: var(--pg-status-success-dot);
+  --pg-provider-text: var(--pg-status-success-text);
+  --pg-provider-tint: var(--pg-status-success-bg);
+  --pg-provider-ring: color-mix(in srgb, var(--pg-status-success-dot) 24%, var(--pg-border-subtle));
+}
+
+.pg-provider-badge--tone-neutral {
+  --pg-provider-accent: var(--pg-status-neutral-dot);
+  --pg-provider-text: var(--pg-status-neutral-text);
+  --pg-provider-tint: var(--pg-status-neutral-bg);
+  --pg-provider-ring: var(--pg-border-subtle);
 }
 
 .pg-provider-badge__name {
@@ -19,8 +52,154 @@
   max-width: 100%;
 }
 
+.pg-provider-badge__track {
+  display: inline-flex;
+  align-items: stretch;
+  flex-wrap: wrap;
+  max-width: 100%;
+  min-width: 0;
+}
+
 .pg-provider-badge__icon {
   flex: 0 0 auto;
+  opacity: 0.92;
+}
+
+.pg-provider-badge__dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--pg-radius-pill);
+  background: var(--pg-status-neutral-dot);
+}
+
+.pg-provider-badge__dot--warning {
+  background: var(--pg-status-warning-dot);
+}
+
+.pg-provider-badge__dot--success {
+  background: var(--pg-status-success-dot);
+}
+
+.pg-provider-badge__dot--info {
+  background: var(--pg-status-info-dot);
+}
+
+.pg-provider-badge__dot--neutral {
+  background: var(--pg-status-neutral-dot);
+}
+
+/* Segmented capsule: one coherent hairline-divided surface instead of noisy stacked pills. */
+.pg-provider-badge--segmented .pg-provider-badge__track {
+  border-radius: var(--pg-radius-pill);
+  border: 1px solid var(--pg-provider-ring);
+  background: var(--pg-bg-surface);
+  overflow: hidden;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--pg-ink-primary) 5%, transparent);
+}
+
+.pg-provider-badge--segmented .pg-provider-badge__segment {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--pg-ink-secondary);
+  font-weight: 500;
+  letter-spacing: 0.005em;
+  min-width: 0;
+}
+
+.pg-provider-badge--segmented .pg-provider-badge__segment:lang(ar),
+[dir="rtl"] .pg-provider-badge--segmented .pg-provider-badge__segment {
+  letter-spacing: 0;
+}
+
+.pg-provider-badge--segmented.pg-provider-badge--sm .pg-provider-badge__segment {
+  height: 24px;
+  padding-inline: 9px;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.pg-provider-badge--segmented.pg-provider-badge--md .pg-provider-badge__segment {
+  height: 28px;
+  padding-inline: 11px;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.pg-provider-badge--segmented .pg-provider-badge__segment[data-part="source"] {
+  background: color-mix(in srgb, var(--pg-provider-tint) 68%, var(--pg-bg-surface));
+  color: var(--pg-provider-text);
+  font-weight: 600;
+}
+
+.pg-provider-badge--segmented .pg-provider-badge__segment + .pg-provider-badge__segment {
+  border-inline-start: 1px solid var(--pg-border-subtle);
+}
+
+/* Subtle checkout capsule: calm, quiet, customer-facing trust indicator. */
+.pg-provider-badge--subtle .pg-provider-badge__track {
+  border-radius: var(--pg-radius-pill);
+  border: 1px solid color-mix(in srgb, var(--pg-provider-accent) 22%, var(--pg-border-subtle));
+  background: color-mix(in srgb, var(--pg-bg-surface) 92%, var(--pg-provider-tint));
+  overflow: hidden;
+}
+
+.pg-provider-badge--subtle .pg-provider-badge__segment {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--pg-ink-secondary);
+  font-weight: 500;
+  letter-spacing: 0.005em;
+}
+
+.pg-provider-badge--subtle .pg-provider-badge__segment:lang(ar),
+[dir="rtl"] .pg-provider-badge--subtle .pg-provider-badge__segment {
+  letter-spacing: 0;
+}
+
+.pg-provider-badge--subtle.pg-provider-badge--sm .pg-provider-badge__segment {
+  height: 24px;
+  padding-inline: 9px;
+  gap: 5px;
+  font-size: 11.5px;
+}
+
+.pg-provider-badge--subtle.pg-provider-badge--md .pg-provider-badge__segment {
+  height: 28px;
+  padding-inline: 11px;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.pg-provider-badge--subtle .pg-provider-badge__segment[data-part="source"] {
+  color: var(--pg-provider-text);
+  font-weight: 550;
+}
+
+.pg-provider-badge--subtle .pg-provider-badge__segment[data-part="source"] .pg-provider-badge__icon {
+  color: var(--pg-provider-accent);
+}
+
+.pg-provider-badge--subtle .pg-provider-badge__segment + .pg-provider-badge__segment {
+  border-inline-start: 1px solid var(--pg-border-subtle);
+}
+
+/* Legacy discrete pills mode (explicit opt-in only). */
+.pg-provider-badge--pills .pg-provider-badge__track {
+  gap: 6px;
+}
+
+.pg-provider-badge--pills .pg-provider-badge__segment {
+  gap: 5px;
+}
+
+@media (max-width: 480px) {
+  .pg-provider-badge--segmented .pg-provider-badge__segment + .pg-provider-badge__segment,
+  .pg-provider-badge--subtle .pg-provider-badge__segment + .pg-provider-badge__segment {
+    border-inline-start-color: var(--pg-border-subtle);
+  }
 }
 
 .pg-provider-summary-card {

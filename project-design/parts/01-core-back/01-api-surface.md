@@ -3,8 +3,8 @@ id: core.api
 title: Core API Surface
 status: implemented
 confidence: high
-last_verified: 2026-12-27
-verified_against: sandbox-merchant-search-and-name-2026-12-27
+last_verified: 2026-12-28
+verified_against: checkout-otp-lifecycle-2026-12-28
 code:
   - backend-rs/bins/core-rs/src/routes/**
   - backend-rs/bins/core-rs/routes-policy.json
@@ -56,6 +56,10 @@ gaps:
 ---
 
 # Core API Surface
+
+## Checkout window lifecycle
+
+The link-scoped cancel endpoint accepts an optional `windowEvent` of `OPEN` or `CLOSE` with a required per-document `idempotencyKey`. These notifications return the observed attempt status. They never invoke the gateway cancel phase. An ordinary cancel request retains its existing behavior.
 
 ## 1. Purpose and scope
 
@@ -251,6 +255,8 @@ The Evolution Phase adds route families that are part of the surface, not side t
 `GET /internal/sandbox/admin/merchants` searches the UUID text alongside trade, legal and display names. The `merchantId` filter matches all or part of the UUID, case-insensitively. Search, ID, status and creation dates are combined before counting and paging.
 
 ## 4. Contracts and invariants
+
+Checkout initiation serializes the saved attempt status in both execution planes. A successful challenge dispatch returns `AWAITING_CUSTOMER` with the client action. Confirmation includes the updated `otpAttempts` count for immediate retry feedback. A duplicate confirm observing `AUTHORIZING` returns the pending snapshot without calling the finalizer.
 
 1. **Internal routes require the channel certificate.** There is no bearer-only path from a non-edge caller.
 2. **Every route has a policy and an origin.** `routes check` refuses a route without one and fails CI on drift.

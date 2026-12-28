@@ -1088,20 +1088,144 @@ pub fn get_link<'a>(
         match row {
             Ok(Some(row)) => {
                 let application_id: Uuid = row.get("application_id");
+                let wallet_id: Uuid = row.get("wallet_id");
+                let infinite_use: bool = row.get("infinite_use");
+                let use_count: i32 = row.get("use_count");
+                let confirmed_count: i32 = row.get("confirmed_count");
+                let active_locked_count: i32 = row.get("active_locked_count");
                 if let Err(error) = assert_application_in_scope(
                     application_scope(principal).as_deref(),
                     Some(application_id),
                 ) {
                     return error_response(request, error);
                 }
-                match row_json(&row, LINK_FIELDS) {
-                    Ok(link) => json_ok(&json!({ "link": link })),
-                    Err(error) => error_response(request, error),
-                }
+                let link = match row_json(&row, LINK_FIELDS) {
+                    Ok(link) => link,
+                    Err(error) => return error_response(request, error),
+                };
+                let application = sqlx::query(
+                    "SELECT id, name, status::text AS status FROM applications WHERE id = $1",
+                )
+                .bind(application_id)
+                .fetch_optional(&state.pools.main)
+                .await
+                .map_err(database_error);
+                let application_json = match application {
+                    Ok(Some(app_row)) => json!({
+                        "id": app_row.get::<Uuid, _>("id"),
+                        "name": app_row.get::<String, _>("name"),
+                        "status": app_row.get::<String, _>("status"),
+                    }),
+                    Ok(None) => Value::Null,
+                    Err(error) => return error_response(request, error),
+                };
+                let wallet = sqlx::query(
+                    "SELECT id, name, currency, status::text AS status FROM wallets WHERE id = $1",
+                )
+                .bind(wallet_id)
+                .fetch_optional(&state.pools.main)
+                .await
+                .map_err(database_error);
+                let wallet_json = match wallet {
+                    Ok(Some(wallet_row)) => json!({
+                        "id": wallet_row.get::<Uuid, _>("id"),
+                        "name": wallet_row.get::<Option<String>, _>("name"),
+                        "currency": wallet_row.get::<String, _>("currency"),
+                        "status": wallet_row.get::<String, _>("status"),
+                    }),
+                    Ok(None) => Value::Null,
+                    Err(error) => return error_response(request, error),
+                };
+                let merchant_status = sqlx::query_scalar::<_, String>(
+                    "SELECT status::text FROM merchants WHERE id = $1",
+                )
+                .bind(merchant_id)
+                .fetch_optional(&state.pools.main)
+                .await
+                .map_err(database_error);
+                let merchant_status = match merchant_status {
+                    Ok(value) => value,
+                    Err(error) => return error_response(request, error),
+                };
+                let summary_rows = sqlx::query(
+                    "SELECT status::text AS status, COUNT(*)::bigint AS cnt
+                       FROM payment_attempts WHERE link_id = $1 GROUP BY status",
+                )
+                .bind(id)
+                .fetch_all(&state.pools.main)
+                .await
+                .map_err(database_error);
+                let attempts_summary = match summary_rows {
+                    Ok(rows) => build_attempts_summary(&rows),
+                    Err(error) => return error_response(request, error),
+                };
+                let available_slots = if infinite_use {
+                    Value::Null
+                } else {
+                    json!(use_count
+                        .max(0)
+                        .saturating_sub(confirmed_count.max(0))
+                        .saturating_sub(active_locked_count.max(0)))
+                };
+                json_ok(&json!({
+                    "link": link,
+                    "application": application_json,
+                    "wallet": wallet_json,
+                    "merchantStatus": merchant_status,
+                    "attemptsSummary": attempts_summary,
+                    "availableSlots": available_slots,
+                }))
             }
             Ok(None) => error_response(request, link_not_found()),
             Err(error) => error_response(request, database_error(error)),
         }
+    })
+}
+
+fn build_attempts_summary(rows: &[sqlx::postgres::PgRow]) -> Value {
+    let mut total = 0i64;
+    let mut succeeded = 0i64;
+    let mut in_progress = 0i64;
+    let mut unknown = 0i64;
+    let mut failed = 0i64;
+    let mut cancelled = 0i64;
+    let mut expired = 0i64;
+    let mut blocked = 0i64;
+    let mut refunded = 0i64;
+    let mut disputed = 0i64;
+    for row in rows {
+        let status: String = row.try_get("status").unwrap_or_default();
+        let count: i64 = row.try_get("cnt").unwrap_or(0);
+        total += count;
+        match status.as_str() {
+            "SUCCEEDED" => succeeded += count,
+            "UNKNOWN" => {
+                unknown += count;
+                in_progress += count;
+            }
+            "CREATED" | "INITIATING" | "AWAITING_CUSTOMER" | "AUTHORIZING" | "VERIFYING" => {
+                in_progress += count;
+            }
+            "FAILED" => failed += count,
+            "CANCELLED" => cancelled += count,
+            "EXPIRED" => expired += count,
+            "BLOCKED" => blocked += count,
+            "REFUNDED" | "PARTIALLY_REFUNDED" => refunded += count,
+            "DISPUTED" => disputed += count,
+            _ => {}
+        }
+    }
+    json!({
+        "total": total,
+        "succeeded": succeeded,
+        "inProgress": in_progress,
+        "unknown": unknown,
+        "failed": failed,
+        "cancelled": cancelled,
+        "expired": expired,
+        "blocked": blocked,
+        "refunded": refunded,
+        "disputed": disputed,
     })
 }
 
@@ -1150,7 +1274,11 @@ pub fn list_link_attempts<'a>(
             return error_response(request, error);
         }
         let sql = format!(
-            "SELECT {attempt} FROM payment_attempts pa WHERE pa.link_id = $1 \
+            "SELECT {attempt}, r.code AS rail_code, r.name_en AS rail_name_en, \
+                    r.name_ar AS rail_name_ar, pa.canonical_error \
+               FROM payment_attempts pa \
+          LEFT JOIN rails r ON r.id = pa.rail_id \
+              WHERE pa.link_id = $1 \
               ORDER BY pa.created_at DESC, pa.id DESC LIMIT 500",
             attempt = super::ATTEMPT_COLUMNS
         );
@@ -1159,10 +1287,45 @@ pub fn list_link_attempts<'a>(
             .fetch_all(&state.pools.main)
             .await;
         match rows {
-            Ok(rows) => match rows_json(&rows, super::ATTEMPT_FIELDS) {
-                Ok(attempts) => json_ok(&json!({ "attempts": attempts })),
-                Err(error) => error_response(request, error),
-            },
+            Ok(rows) => {
+                let mut attempts = Vec::with_capacity(rows.len());
+                for row in &rows {
+                    let mut item = match row_json(row, super::ATTEMPT_FIELDS) {
+                        Ok(item) => item,
+                        Err(error) => return error_response(request, error),
+                    };
+                    if let Value::Object(map) = &mut item {
+                        let rail_code: Option<String> = row.try_get("rail_code").ok().flatten();
+                        let rail_name_en: Option<String> =
+                            row.try_get("rail_name_en").ok().flatten();
+                        let rail_name_ar: Option<String> =
+                            row.try_get("rail_name_ar").ok().flatten();
+                        let canonical_error: Option<String> =
+                            row.try_get("canonical_error").ok().flatten();
+                        map.insert(
+                            "railCode".to_owned(),
+                            rail_code.map_or(Value::Null, Value::String),
+                        );
+                        map.insert(
+                            "railNameEn".to_owned(),
+                            rail_name_en.map_or(Value::Null, Value::String),
+                        );
+                        map.insert(
+                            "railNameAr".to_owned(),
+                            rail_name_ar.map_or(Value::Null, Value::String),
+                        );
+                        map.insert(
+                            "canonicalError".to_owned(),
+                            crate::routes::checkout::payer_safe_error_code(
+                                canonical_error.as_deref(),
+                            )
+                            .map_or(Value::Null, |code| Value::String(code.to_owned())),
+                        );
+                    }
+                    attempts.push(item);
+                }
+                json_ok(&json!({ "attempts": attempts }))
+            }
             Err(error) => error_response(request, database_error(error)),
         }
     })

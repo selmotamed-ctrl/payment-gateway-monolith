@@ -12,6 +12,7 @@ export type RailCardsProps = {
     rails: RailDescriptor[];
     selectedCode: string | null;
     onSelect: (rail: RailDescriptor) => void;
+    showProviderBadges?: boolean;
 };
 
 const collectionModeIcon = (mode: string): string => {
@@ -140,12 +141,19 @@ export const RailCards = dc(
                                     {rail.fee?.totalCharged && rail.currency && !selected && props.rails.length > 1 && (
                                         <bdi dir="ltr">{formatAmount(rail.fee.totalCharged, rail.currency)}</bdi>
                                     )}
-                                    {(() => {
-                                        const provider = railProviderInput(rail as unknown as Parameters<typeof railProviderInput>[0], null);
-                                        return provider ? (
-                                            <PgProviderBadge provider={provider} showEnvironment={true} showPlane={true} size="sm" />
-                                        ) : null;
-                                    })()}
+                                    {props.showProviderBadges &&
+                                        (() => {
+                                            const provider = railProviderInput(rail as unknown as Parameters<typeof railProviderInput>[0], null);
+                                            return provider ? (
+                                                <PgProviderBadge
+                                                    provider={provider}
+                                                    variant="subtle"
+                                                    showEnvironment={false}
+                                                    showPlane={false}
+                                                    size="sm"
+                                                />
+                                            ) : null;
+                                        })()}
                                 </span>
                                 <span class="pg-rail-choice__radio" aria-hidden="true" />
                             </button>
@@ -156,7 +164,7 @@ export const RailCards = dc(
         );
     },
     {
-        props: ["rails", "selectedCode", "onSelect"],
+        props: ["rails", "selectedCode", "onSelect", "showProviderBadges"],
     },
 );
 

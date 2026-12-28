@@ -9,6 +9,8 @@ export type ApiError = {
     errors: string[];
     error: string;
     status: number;
+    details?: Record<string, unknown> | unknown[] | null;
+    reference?: string | null;
 };
 
 const networkError: ApiError = {
@@ -78,6 +80,11 @@ export const extractApiError = (_error: any): ApiError | null => {
                 ? normalized.message
                 : "";
     const errorCode: string = typeof normalized?.code === "string" && normalized.code ? normalized.code : "UNKNOWN";
+    const details =
+        normalized?.details && typeof normalized.details === "object"
+            ? (normalized.details as Record<string, unknown> | unknown[])
+            : null;
+    const reference = typeof normalized?.reference === "string" && normalized.reference ? normalized.reference : null;
 
     if (typeof errorStatus === "number") {
         return {
@@ -85,6 +92,8 @@ export const extractApiError = (_error: any): ApiError | null => {
             error: errorMessage,
             errors: Array.isArray(normalized.errors) ? normalized.errors : [],
             status: errorStatus,
+            details,
+            reference,
         };
     }
     return null;
