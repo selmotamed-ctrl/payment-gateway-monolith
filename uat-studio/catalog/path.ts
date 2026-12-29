@@ -309,7 +309,7 @@ export const STEPS: StepMeta[] = [
     title: "Check the Sandbox warning across Admin and return to Live",
     path: "/chapters/2/act03-s04",
     chapterTitle: "Who was pretending to be the bank?",
-    coverageNote: "Enter Sandbox Live Mirror, verify amber banner isolation across all 35 mirrored routes, and exit cleanly back to Live.",
+    coverageNote: "Enter Sandbox Live Mirror, verify amber banner isolation across all 46 mirrored routes, and exit cleanly back to Live.",
   },
   {
     id: "act16-s04",
@@ -540,7 +540,7 @@ export const STEPS: StepMeta[] = [
     title: "Admin Commerce Oversight — Merchant 360, Wallets & Applications/Channels",
     path: "/chapters/5/act06-s04",
     chapterTitle: "How does a shop get in the door?",
-    coverageNote: "Walk `/merchants`, `/merchants/:id`, `/wallets`, `/wallets/:id`, `/applications` and exercise all 7 dialogs/drawers (`MerchantEditDialog`, `MerchantActionDialog`, `MerchantTransactionDialog`, `ApplicationDetailDrawer`, `ApplicationPolicyModal`, `ReasonModal`, `RevalidationModal`).",
+    coverageNote: "Walk `/merchants`, `/merchants/:id`, `/wallets`, `/wallets/:id`, `/applications` and follow payment and application detail links before inspecting the controls (`MerchantEditDialog`, `MerchantActionDialog`, `ApplicationPolicyModal`, `ReasonModal`, `RevalidationModal`).",
   },
   {
     id: "act08-s01",
@@ -628,7 +628,7 @@ export const STEPS: StepMeta[] = [
     title: "Cross-Merchant Transactions, Step Logs, Wire Logs & Inbound Webhooks (/transactions)",
     path: "/chapters/7/act09-s01",
     chapterTitle: "The bank did not answer. Now what?",
-    coverageNote: "Filter `/transactions`, inspect `attempt_step_logs` & `gateway_wire_logs`, and open `InboundEventDrawer` (`InboundInboxWorker`).",
+    coverageNote: "Filter `/transactions`, inspect `attempt_step_logs` & `gateway_wire_logs`, and trace `/inbound-webhooks/:id` to the matched attempt (`InboundInboxWorker`).",
   },
   {
     id: "act09-s02",
@@ -716,7 +716,7 @@ export const STEPS: StepMeta[] = [
     title: "Double-Entry Journal Entries & Append-Only Ledger Proofs (/finance/journal-entries)",
     path: "/chapters/8/act10-s02",
     chapterTitle: "Where did the money go, and do the books agree?",
-    coverageNote: "Inspect balanced debit=credit postings in `JournalEntryDrawer` and `GlAccountDrawer`, and prove DB triggers block `UPDATE`/`DELETE`.",
+    coverageNote: "Inspect balanced debit=credit postings on journal entry and GL account pages, and prove DB triggers block `UPDATE`/`DELETE`.",
   },
   {
     id: "act10-s03",

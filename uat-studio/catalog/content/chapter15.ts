@@ -7,7 +7,7 @@ export const CHAPTER15_CONTENT: Record<string, StepContent> = {
     termIds: ["golden-vector", "migration", "verification-runner"],
     optionalDataLab: [],
     behindTheScenes: [
-      "vr-verify-golden verifies all 55 files in backend-rs/tests/golden-vectors/MANIFEST.sha256; vr-verify-route-contract checks all 672 routes in routes-policy.json; vr-verify-codegen checks PostgreSQL catalog parity against pg-types.",
+      "vr-verify-golden verifies all 55 files in backend-rs/tests/golden-vectors/MANIFEST.sha256; vr-verify-route-contract checks all 675 routes in routes-policy.json; vr-verify-codegen checks PostgreSQL catalog parity against pg-types.",
       "core-rs migrate lint guards new SQL migrations against unsafe DDL before deployment.",
     ],
     checks: [{
@@ -17,7 +17,7 @@ export const CHAPTER15_CONTENT: Record<string, StepContent> = {
       expected: "All health checks report ok.",
     }],
     confirmations: [
-      { id: "three-packaged-runners", label: "I ran vr-verify-golden (55 files), vr-verify-route-contract (672 routes), and vr-verify-codegen on /signoff." },
+      { id: "three-packaged-runners", label: "I ran vr-verify-golden (55 files), vr-verify-route-contract (675 routes), and vr-verify-codegen on /signoff." },
       { id: "evolution-and-lint", label: "I checked vr-evolution-e2e preflight/run status and core-rs migrate lint." },
     ],
     failureHints: [
@@ -28,7 +28,7 @@ export const CHAPTER15_CONTENT: Record<string, StepContent> = {
       title: "Codegen, Route Contract, Migration Lint & 55 Golden Vectors",
       lines: [
         "CLI & crate: core-rs schema, core-rs routes (export|check), core-rs migrate, pg-types.",
-        "Artifacts: Golden vectors MANIFEST.sha256 (55 files), core-rs routes-policy.json (672 routes).",
+        "Artifacts: Golden vectors MANIFEST.sha256 (55 files), core-rs routes-policy.json (675 routes).",
         "Runners: vr-verify-route-contract, vr-verify-golden, vr-verify-codegen, vr-evolution-e2e.",
       ],
     },

@@ -38,7 +38,7 @@ export const CHAPTER8_CONTENT: Record<string, StepContent> = {
     termIds: ["double-entry-ledger", "journal-entry", "debit-credit"],
     optionalDataLab: [],
     behindTheScenes: [
-      "Every journal entry verifies exact Σ Debits = Σ Credits inside the posting transaction and renders T-account indentation in JournalEntryDrawer.",
+      "Every journal entry verifies exact Σ Debits = Σ Credits inside the posting transaction and renders T-account indentation on the journal entry page.",
       "PostgreSQL append-only triggers (pgw_journal_entries_append_only, pgw_journal_lines_append_only, NO TRUNCATE) and revoked privileges on pgw_app block UPDATE, DELETE, and TRUNCATE on historical ledger rows.",
     ],
     checks: [
@@ -57,7 +57,7 @@ export const CHAPTER8_CONTENT: Record<string, StepContent> = {
     ],
     confirmations: [
       { id: "journal-health", label: "I confirmed Journal health reports 0 Unbalanced entries (Passed) on /finance/journal-entries." },
-      { id: "t-account-drawer", label: "I opened a journal entry via Inspect T-account, verified Σ Debits = Σ Credits, and drilled into a GL account." },
+      { id: "t-account-drawer", label: "I opened a journal entry via Open journal entry, verified Σ Debits = Σ Credits, and drilled into a GL account." },
     ],
     failureHints: [
       { symptom: "My Sandbox practice payment does not appear on /finance/journal-entries.", fix: "Live /finance/journal-entries shows Live ledger rows; open Sandbox Live Mirror (/sandbox/mirror/finance/journal-entries) for Sandbox payments." },
@@ -65,7 +65,9 @@ export const CHAPTER8_CONTENT: Record<string, StepContent> = {
     engineeringReference: {
       title: "Journal Entries & Append-Only Triggers",
       lines: [
-        "admin-front /finance/journal-entries — Journal Entries; drawer: admin-front JournalEntryDrawer.",
+        "admin-front /sandbox/mirror/finance/journal-entries/:id → admin-front /sandbox/mirror/finance/gl-accounts/:id",
+        "admin-front /finance/journal-entries/:id → admin-front /finance/gl-accounts/:id",
+        "admin-front /finance/journal-entries — Journal Entries.",
         "DB immutability: migration 20261105090000_append_only_ledger_guards (ERRCODE 55000 + REVOKE on pgw_app).",
       ],
     },

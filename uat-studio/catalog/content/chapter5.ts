@@ -168,6 +168,7 @@ export const CHAPTER5_CONTENT: Record<string, StepContent> = {
     engineeringReference: {
       title: "Merchant routes and scopes",
       lines: [
+        "merchant-front /portal/wallets/:id and merchant-front /portal/applications/:id",
         "merchant-front /portal routes the owner to merchant-front /portal/dashboard — Dashboard. Compare merchant-front /portal/wallets — Wallets with merchant-front /portal/applications — Applications.",
         "The merchant-front inline dialog Create Wallet needs an application. Application creation is absent from the ordinary Applications page.",
         "merchant-front /portal/credentials — Merchant Credentials shows write-only posture. merchant-front /portal/team — Team & Roles maps the selected groups to authorities in team/index.tsx.",
@@ -203,10 +204,11 @@ export const CHAPTER5_CONTENT: Record<string, StepContent> = {
     engineeringReference: {
       title: "Commerce detail readers",
       lines: [
+        "admin-front /sandbox/mirror/applications/:id and admin-front /applications/:id",
         'admin-front /merchants — Merchants opens the detail with heading admin-front /merchants/:id — displayName || tradeName || "Merchant". The header uses admin-front MerchantEditDialog and admin-front MerchantActionDialog.',
-        "References open admin-front MerchantTransactionDialog. The compliance request uses admin-front RevalidationModal.",
+        "References open the payment attempt page. The compliance request uses admin-front RevalidationModal.",
         'admin-front /wallets — Wallets links to admin-front /wallets/:id — merchantName(wallet) / "Wallet". Compare the wallet ID with assignedWalletId.',
-        "admin-front /applications — Applications opens admin-front ApplicationDetailDrawer for inspection. admin-front ApplicationPolicyModal and admin-front ReasonModal govern proposed changes and restrictions.",
+        "admin-front /applications — Applications opens the application page for inspection. admin-front ApplicationPolicyModal and admin-front ReasonModal govern proposed changes and restrictions.",
       ],
     },
   },

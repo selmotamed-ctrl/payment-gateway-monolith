@@ -17,19 +17,25 @@ export const CHAPTER7_CONTENT: Record<string, StepContent> = {
       expected: "Transactions list and summary return HTTP 200.",
     }],
     confirmations: [
-      { id: "attempts-and-steps", label: "I filtered Payment attempts on /transactions and inspected an attempt's Summary and Step logs tabs." },
-      { id: "inbound-drawer", label: "I switched to Inbound webhooks and inspected a callback inside the Inbound webhook drawer." },
+      { id: "attempts-and-steps", label: "I filtered Payment attempts on /transactions and inspected Overview and Gateway step logs under Diagnostics." },
+      { id: "inbound-drawer", label: "I inspected a callback on Inbound webhooks and traced a matched event to its payment attempt." },
       { id: "inquiry-checklist", label: "I verified that Schedule gateway inquiry requires the 3-item checklist before dispatching." },
     ],
     failureHints: [
       { symptom: "Schedule inquiry is disabled on an attempt row.", fix: "Only inquirable non-terminal attempt statuses expose manual gateway inquiry." },
-      { symptom: "Inbound webhooks tab is empty on Live.", fix: "Switch to Sandbox Live Mirror (/sandbox/mirror/transactions) where your Fake Rails Sandbox payments sent callbacks." },
+      { symptom: "Inbound webhooks page is empty on Live.", fix: "Switch to Sandbox Live Mirror (/sandbox/mirror/inbound-webhooks) where your Fake Rails Sandbox payments sent callbacks." },
     ],
     engineeringReference: {
       title: "Transactions & Inbound Events",
       lines: [
-        "admin-front /transactions — Transactions (Payment attempts + Inbound webhooks tabs).",
-        "Drawer: admin-front InboundEventDrawer; worker: InboundInboxWorker (pg-workers/src/inbox.rs).",
+        "admin-front /sandbox/mirror/payment-links",
+        "admin-front /sandbox/mirror/payment-links/:id → admin-front /sandbox/mirror/transactions/:id",
+        "admin-front /sandbox/mirror/inbound-webhooks → admin-front /sandbox/mirror/inbound-webhooks/:id",
+        "admin-front /payment-links → admin-front /payment-links/:id",
+        "admin-front /payment-links/:id → admin-front /transactions/:id",
+        "admin-front /inbound-webhooks → admin-front /inbound-webhooks/:id",
+        "admin-front /transactions — Payment attempts.",
+        "Callback worker: InboundInboxWorker (pg-workers/src/inbox.rs).",
       ],
     },
   },
@@ -124,7 +130,7 @@ export const CHAPTER7_CONTENT: Record<string, StepContent> = {
     ],
     failureHints: [
       { symptom: "Subsequent Sandbox payments keep failing with HTTP 500.", fix: "Open Fake Rails /scenarios and click Reset all (or restore Healthy baseline on Edfali) immediately." },
-      { symptom: "Replayed webhook does not appear in Admin Transactions.", fix: "Confirm you are viewing Sandbox Live Mirror (/sandbox/mirror/transactions), not Live /transactions." },
+      { symptom: "Replayed webhook does not appear in Admin Inbound webhooks.", fix: "Confirm you are viewing Sandbox Live Mirror (/sandbox/mirror/inbound-webhooks), not Live /inbound-webhooks." },
     ],
     engineeringReference: {
       title: "Fault injection, manual webhook replay & async LYPay",

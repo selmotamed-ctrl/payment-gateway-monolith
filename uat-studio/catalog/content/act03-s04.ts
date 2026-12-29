@@ -15,10 +15,10 @@ export const ACT03_S04_CONTENT: StepContent = {
     expected: "A successful 25.000 LYD payment and one balanced five-line journal entry in the mirror.",
   }],
   confirmations: [
-    { id: "mirror-entry", label: "The dashboard, transactions and journal kept the warning and I matched my payment." },
-    { id: "mirror-shop", label: "I checked the three shop lists and both merchant and wallet details." },
-    { id: "mirror-operations", label: "I checked the seven operations lists and an individual operator case." },
-    { id: "mirror-finance", label: "The four remaining finance screens stayed inside the mirror." },
+    { id: "mirror-entry", label: "I matched the payment to its link, attempt and journal and checked a matched webhook inside the mirror." },
+    { id: "mirror-shop", label: "I checked the three shop lists and merchant, application and wallet details." },
+    { id: "mirror-operations", label: "I checked the seven operations lists and case, dispute, adjustment and cash-out details." },
+    { id: "mirror-finance", label: "I checked the four finance screens and followed a journal line to its GL account inside the mirror." },
     { id: "mirror-gateways", label: "I checked four connection lists, the gateway detail and its draft wizard." },
     { id: "mirror-reporting", label: "All six report destinations kept the warning." },
     { id: "mirror-system", label: "All three system destinations kept the warning." },
@@ -31,7 +31,7 @@ export const ACT03_S04_CONTENT: StepContent = {
   engineeringReference: {
     title: "What the two checks establish",
     lines: [
-      "The Admin layout displays SandboxBanner when route.meta.sandboxMirror is set. The five parameterised pages require actual Sandbox identifiers.",
+      "The Admin layout displays SandboxBanner when route.meta.sandboxMirror is set. The 14 parameterised pages require actual Sandbox identifiers.",
       "The payment check reads /sandbox/mirror/transactions and /sandbox/mirror/finance/journal-entries through the Admin API. It cannot inspect banner visibility or rule out every possible cross-plane write.",
     ],
   },

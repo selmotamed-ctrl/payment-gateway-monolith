@@ -113,7 +113,7 @@ export const CHAPTER9_CONTENT: Record<string, StepContent> = {
       expected: "Admin Cash-Outs queue returns HTTP 200.",
     }],
     confirmations: [
-      { id: "cashout-queue-read", label: "I inspected Cash-out health, Open/History/All tabs, and a cash-out detail drawer on /cashouts." },
+      { id: "cashout-queue-read", label: "I inspected Cash-out health, Open/History/All tabs, and a cash-out detail page on /cashouts." },
       { id: "finance-decision-read", label: "I inspected the Finance decision modal (4-item Process checklist, Approve vs Reject) and Libyan business-hours SLA rules." },
     ],
     failureHints: [
@@ -123,6 +123,7 @@ export const CHAPTER9_CONTENT: Record<string, StepContent> = {
     engineeringReference: {
       title: "Admin Cash-Outs & Libyan Business-Hours SLA",
       lines: [
+        "admin-front /sandbox/mirror/cashouts/:id and admin-front /cashouts/:id",
         "admin-front /cashouts — Cash-Outs (POST /internal/admin/cashouts/:id/process).",
         "SLA calendar: pg-workers/src/lifecycle_workers/calendar.rs (Sunday–Thursday, Africa/Tripoli, 24 business hours).",
       ],
@@ -153,6 +154,7 @@ export const CHAPTER9_CONTENT: Record<string, StepContent> = {
     engineeringReference: {
       title: "Admin Adjustments & Refund Inquiry",
       lines: [
+        "admin-front /sandbox/mirror/adjustments/:id and admin-front /adjustments/:id",
         "admin-front /adjustments — Adjustments (Propose adjustment, Reverse executed adjustment).",
         "Worker: BackgroundJobWorker REFUND_INQUIRY (worker_ports/refunds.rs, REFUND_INQUIRY_DRY_RUN=true default).",
       ],
@@ -184,6 +186,8 @@ export const CHAPTER9_CONTENT: Record<string, StepContent> = {
     engineeringReference: {
       title: "Merchant & Admin Disputes + Encrypted Evidence Vault",
       lines: [
+        "admin-front /sandbox/mirror/disputes/:id and admin-front /disputes/:id",
+        "merchant-front /portal/disputes/:id and merchant-front /portal/sandbox/mirror/disputes/:id",
         "admin-front /disputes — Disputes; merchant-front /portal/disputes — Disputes.",
         "Vault namespace: DISPUTE_EVIDENCE (25 MiB cap, Cache-Control: no-store, private).",
       ],

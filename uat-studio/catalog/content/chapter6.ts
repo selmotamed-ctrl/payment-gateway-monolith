@@ -144,7 +144,7 @@ export const CHAPTER6_CONTENT: Record<string, StepContent> = {
       { actionId: "dl-sbx-seed-demo", label: "Seed Sandbox demo workspace (funded wallet, application, links, POS, token)" },
     ],
     behindTheScenes: [
-      "All 11 native Sandbox Studio pages and all 15 Sandbox Live Mirror routes read and write strictly through payment_gateway_sandbox.",
+      "All 11 native Sandbox Studio pages and all 16 Sandbox Live Mirror routes read and write strictly through payment_gateway_sandbox.",
       "The Merchant router guard keeps users inside Sandbox when clicking mirrored links and blocks unmirrored Live routes until you press Exit sandbox.",
     ],
     checks: [{
@@ -163,7 +163,7 @@ export const CHAPTER6_CONTENT: Record<string, StepContent> = {
       { symptom: "Clicking a Live link stays inside Sandbox.", fix: "Expected router guard behavior; press Exit sandbox in the Sandbox banner to navigate to /portal/dashboard?live=1." },
     ],
     engineeringReference: {
-      title: "Merchant Sandbox Studio (11 native + 15 mirror + 6 dialogs)",
+      title: "Merchant Sandbox Studio (11 native + 16 mirror + 6 dialogs)",
       lines: [
         "merchant-front /portal/sandbox/overview — Sandbox Overview",
         "merchant-front /portal/sandbox/wallets — Sandbox Wallets",

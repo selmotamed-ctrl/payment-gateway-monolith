@@ -92,6 +92,24 @@ describe("v3 catalog foundations", () => {
     );
   });
 
+  test("investigation routes match portal sources and the committed core policy", () => {
+    const root = resolve(import.meta.dir, "../..");
+    const { routes } = manifestJson.frontend;
+    for (const portal of ["admin-front", "merchant-front"] as const) {
+      const router = readFileSync(resolve(root, portal, "src/router/index.ts"), "utf8");
+      const paths = routes[portal].map((row) => row.path);
+      expect(new Set(paths).size).toBe(portal === "admin-front" ? 140 : 62);
+      for (const row of routes[portal].filter((r) => r.path.endsWith("/:id") || r.path.endsWith("/inbound-webhooks"))) {
+        expect(router).toContain('path: "' + row.path.replace(/^\/(portal\/)?/, "") + '"');
+        expect(readFileSync(resolve(root, row.source), "utf8").length).toBeGreaterThan(0);
+      }
+    }
+    const policy = JSON.parse(readFileSync(resolve(root, "backend-rs/bins/core-rs/routes-policy.json"), "utf8"));
+    expect(manifestJson.coreRoutePolicy.items).toEqual(
+      policy.map((row: { method: string; path: string }) => row.method + " " + row.path),
+    );
+  });
+
   test("manifest reports consistent real counts and no placeholder wording", () => {
     const manifest = manifestJson as any;
     expect(manifest.actualCounts.binaries.binaryTargets).toBe(11);
@@ -109,7 +127,7 @@ describe("v3 catalog foundations", () => {
     expect(manifest.actualCounts.attemptStates).toBe(14);
     expect(manifest.actualCounts.dataLabActions).toBe(23);
     expect(manifest.actualCounts.verificationRunners).toBe(9);
-    expect(manifest.dialogs["admin-front"].standaloneNamedFiles).toHaveLength(23);
+    expect(manifest.dialogs["admin-front"].standaloneNamedFiles).toHaveLength(19);
     expect(manifest.dialogs["checkout-front"].renderers).toHaveLength(5);
     expect(manifest.dialogs["merchant-front"].standaloneNamedFiles).toHaveLength(3);
     expect(manifest.dialogs["fake-rails-front"].standaloneNamedFiles).toHaveLength(1);

@@ -3,8 +3,8 @@ id: testing.uat-studio
 title: Standalone Part Wall UAT Studio
 status: implemented
 confidence: high
-last_verified: 2026-12-27
-verified_against: sandbox-merchant-search-and-name-2026-12-27
+last_verified: 2026-12-28
+verified_against: 2a4e4e74
 code:
   - uat-studio/package.json
   - uat-studio/README.md
@@ -96,6 +96,12 @@ gaps:
 It is a non-production walkthrough and evidence tool. It is not a payment service, replaces no automated suite, and performs no behaviour under test: every check outside the three Data Lab actions is read-only, the four verifiers/data-lab identities never write payment state, and the tutorial body stays unchanged English while the application chrome switches between English and Arabic with right-to-left layout.
 
 The former 18-act story, run/track management, migration-parity comparison, pasted-log/pasted-token surfaces and old UAT views were deleted in the 2026-12-23 redesign (R8 boundary). No parity UI, parity docs, parity runner or old run/verdict tables remain.
+
+## Payment investigations and finance details (2026-12-28)
+
+The English and Arabic lessons follow a payment reference from Payment links through Payment attempts, the separate Inbound webhooks page and the wallet statement to journal and GL account details. They check reloads, browser history, redaction and Sandbox isolation. Cash-out, adjustment and dispute reviews open routed pages. Decision and evidence dialogs remain separate. The invariant screen still uses its GL drawer.
+
+The coverage inventory includes 22 new Admin routes across Live and Sandbox and five Merchant routes. Existing confirmation IDs remain stable. The route contract lesson covers 675 core routes. The catalog tests compare the policy entries to the committed core contract and check portal detail sources.
 
 ## Sandbox merchant identification (2026-12-27)
 

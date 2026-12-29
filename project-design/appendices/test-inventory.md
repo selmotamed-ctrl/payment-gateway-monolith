@@ -925,7 +925,7 @@
 | `companion-app/tests/search.test.ts` | 36 | 5 |
 | `companion-app/tests/transform-parity.test.ts` | 175 | 14 |
 | `companion-app/tests/updates.test.ts` | 47 | 6 |
-| `uat-studio/test/content-gate.test.ts` | 1146 | 23 |
+| `uat-studio/test/content-gate.test.ts` | 1154 | 23 |
 | `uat-studio/test/gate-coverage-100.test.ts` | 213 | 5 |
 | `uat-studio/test/l5-catalog.test.ts` | 923 | 24 |
 | `uat-studio/test/l5-datalab.test.ts` | 1756 | 11 |
@@ -936,7 +936,7 @@
 | `uat-studio/test/l5-verifiers.test.ts` | 1559 | 22 |
 | `uat-studio/test/markdown.test.ts` | 204 | 5 |
 | `uat-studio/test/v3-arabic.test.ts` | 73 | 4 |
-| `uat-studio/test/v3-catalog.test.ts` | 133 | 4 |
+| `uat-studio/test/v3-catalog.test.ts` | 151 | 5 |
 | `uat-studio/test/v3-datalab-runners.test.ts` | 142 | 5 |
 | `uat-studio/test/v3-environment-mtls.test.ts` | 254 | 1 |
 | `uat-studio/test/v3-progress.test.ts` | 20 | 1 |
@@ -1080,4 +1080,4 @@
 | `tests/unit/wallet-details.test.ts` | 100 | 13 |
 
 - Total files: **1074**
-- Total literal test declarations: **7313**
+- Total literal test declarations: **7314**

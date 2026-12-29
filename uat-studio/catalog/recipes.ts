@@ -180,7 +180,7 @@ export const RECIPES: Recipe[] = [
       "Choose Edfali, enter the mobile number 0912345678 in the phone field, and press Pay Now.",
       "The screen changes to Enter Verification Code with a One Time Password field. Read the live code in the Sandbox Test Assistant → Live OTP & Simulator and enter it (or press Auto-fill & confirm OTP), then press Verify & Pay.",
       "Wait for the receipt: the badge says Payment Complete and the Payment Reference starts with PA-…. Write the reference in your notes (not in UAT Studio as a secret).",
-      "Open Admin Sandbox Live Mirror → Sandbox Transactions and find the same PA-… row; open it to reach its journal entry after it links to Ledger entry.",
+      "Open Admin Sandbox Live Mirror → Payment attempts and find the same PA-… row; open it to reach its journal entry after it links to Ledger entry.",
     ],
     notes: [
       "Edfali derives a live OTP for each transaction; 1234 is not the general code and will normally be rejected. Read the value in Sandbox Test Assistant → Live OTP & Simulator or Fake Rails transaction detail Expected OTP. (In the timeout drill only, 1234 reaches syntactic validation because the fault fails before OTP checking.)",

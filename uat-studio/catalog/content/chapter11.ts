@@ -41,7 +41,7 @@ export const CHAPTER11_CONTENT: Record<string, StepContent> = {
         "admin-front /aml/screenings — AML Screenings reads /api/v1/admin/aml/screenings, /aml/screenings/summary and the two export routes. All four use the same AML guard.",
         "Worker: PeriodicScreeningWorker; optional lookup: dl-find-kyb-aml-merchant.",
         "A row edge is coloured from the result: CONFIRMED_MATCH and ERROR take the danger colour, POTENTIAL_MATCH the warning colour.",
-        "Admin AML Sandbox mirror absence: the mirror exposes 35 routes and no AML route or navigation entry, so AML pages exist only on the Live plane.",
+        "Admin AML Sandbox mirror absence: the mirror exposes 46 routes and no AML route or navigation entry, so AML pages exist only on the Live plane.",
       ],
     },
   },

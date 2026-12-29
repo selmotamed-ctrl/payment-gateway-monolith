@@ -134,7 +134,7 @@ export const COVERAGE_TABS: CoverageTab[] = [
     label: "Pages & Routes (145+)",
     shortLabel: "Pages & Routes",
     description:
-      "Every routed page/view in the five frontend apps, with the real source file and visible title/labels. Actual count reflects the WP-00 audit (193 routes + 35 companion Vue views).",
+      "Every routed page/view in the five frontend apps, with the real source file and visible title/labels. Actual count reflects the WP-00 audit (220 routes + 35 companion Vue views).",
     planClaim: "145+",
   },
   {
@@ -225,6 +225,13 @@ export const COVERAGE_TABS: CoverageTab[] = [
 // ---- route mapping ---------------------------------------------------------
 
 function adminRouteStep(routePath: string): string {
+  const detailPath = routePath.replace(/^\/sandbox\/mirror\//, "/");
+  if (detailPath === "/applications/:id") return "act06-s04";
+  if (["/payment-links", "/payment-links/:id", "/transactions/:id", "/inbound-webhooks", "/inbound-webhooks/:id"].includes(detailPath)) return "act09-s01";
+  if (["/finance/journal-entries/:id", "/finance/gl-accounts/:id"].includes(detailPath)) return "act10-s02";
+  if (detailPath === "/cashouts/:id") return "act11-s02";
+  if (detailPath === "/adjustments/:id") return "act11-s03";
+  if (detailPath === "/disputes/:id") return "act11-s04";
   if (routePath === "/" || routePath === "/dashboard") return "act01-s03";
   if (routePath === "/login") return "act01-s02";
   if (["/accept-invitation", "/forgot-password", "/reset-password"].includes(routePath)) return "act01-s04";
@@ -273,6 +280,9 @@ function adminRouteStep(routePath: string): string {
 }
 
 function merchantRouteStep(routePath: string): string {
+  if (["/portal/wallets/:id", "/portal/applications/:id"].includes(routePath)) return "act06-s01";
+  if (routePath === "/portal/payments/:id") return "act07-s08";
+  if (["/portal/disputes/:id", "/portal/sandbox/mirror/disputes/:id"].includes(routePath)) return "act11-s04";
   if (routePath === "/") return "act05-s01";
   if (routePath === "/login") return "act01-s02";
   if (["/register", "/verify-email", "/forgot-password", "/reset-password", "/auth/google/finish"].includes(routePath)) return "act05-s01";
@@ -361,7 +371,7 @@ add({
   id: "page:merchant-front:catch-all-not-found",
   category: "pages-routes",
   label: "merchant-front catch-all NotFound — The page you are looking for does not exist",
-  detail: "Vue Router catch-all /:pathMatch(.*)* renders 404 with a Dashboard button; not part of the 49 /portal children.",
+  detail: "Vue Router catch-all /:pathMatch(.*)* renders 404 with a Dashboard button; not part of the 54 /portal children.",
   portal: "merchant-front",
   sourceRef: "merchant-front/src/pages/public/not-found/index.tsx",
   stepIds: ["act05-s01"],
@@ -404,24 +414,20 @@ const adminDialogSteps: Record<string, string> = {
   "GlobalGuideSearchModal.tsx": "act17-s01",
   "SafeguardDialog.tsx": "act17-s01",
   "GlAccountDrawer.tsx": "act10-s03",
-  "JournalEntryDrawer.tsx": "act10-s02",
   "ShardRepairModal.tsx": "act10-s03",
   "AuthorityOverrideModal.tsx": "act14-s02",
   "ReportLanguagePromptDialog.tsx": "act14-s01",
   "GatewayHealthDrawer.tsx": "act04-s01",
   "KybActionDialog.tsx": "act05-s04",
   "KybReviewDialog.tsx": "act05-s04",
-  "ApplicationDetailDrawer.tsx": "act06-s04",
   "ApplicationPolicyModal.tsx": "act06-s04",
   "MerchantActionDialog.tsx": "act06-s04",
   "MerchantEditDialog.tsx": "act06-s04",
-  "MerchantTransactionDialog.tsx": "act06-s04",
   "ReasonModal.tsx": "act06-s04",
   "RevalidationModal.tsx": "act06-s04",
   "RouteHealthDrawer.tsx": "act04-s04",
   "NewSettingDrawer.tsx": "act02-s01",
   "SettingDetailDrawer.tsx": "act02-s01",
-  "InboundEventDrawer.tsx": "act09-s01",
 };
 for (const file of manifest.dialogs["admin-front"]?.standaloneNamedFiles ?? []) {
   const base = file.split("/").pop() ?? file;
