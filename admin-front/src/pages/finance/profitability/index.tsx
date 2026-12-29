@@ -48,6 +48,11 @@ type Profitability = {
     allTimePlatformIncome?: string;
     journalNetRevenue?: string | null;
     earningsMismatch?: boolean;
+    auditRunId?: string | null;
+    auditCutoffAt?: string | null;
+    auditComplete?: boolean;
+    auditFresh?: boolean;
+    openEarningsFindings?: number;
     netRevenue?: string;
     periodNetRevenue?: string;
     chargebackLosses?: string;
@@ -381,10 +386,28 @@ const ProfitabilityPage = dc(() => {
                                             { label: t("Commission receivable"), value: <MoneyDisplay amount={data.value?.commissionReceivable} currency={currency()} decimals={4} /> },
                                         ]}
                                     />
-                                    {data.value?.earningsMismatch && (
-                                        <PgAlert tone="warning">
-                                            {t("Sandbox balances differ from posted journals. Check the ledger before relying on all-time totals.")}
-                                            {" "}{t("Journal net revenue")} <MoneyDisplay amount={data.value.journalNetRevenue} currency={currency()} decimals={4} />
+                                    {(data.value?.earningsMismatch || data.value?.auditFresh === false || data.value?.auditComplete === false || (data.value?.openEarningsFindings ?? 0) > 0) && (
+                                        <PgAlert tone={data.value?.earningsMismatch || (data.value?.openEarningsFindings ?? 0) > 0 ? "warning" : "info"}>
+                                            {data.value?.earningsMismatch
+                                                ? t("Posted ledger balances differ from audited earnings. Check Financial Integrity before relying on all-time totals.")
+                                                : data.value?.auditFresh === false || data.value?.auditComplete === false
+                                                    ? t("The latest full integrity audit is missing, incomplete, or stale. Run a fresh audit on Financial Integrity to confirm all-time earnings.")
+                                                    : t("Open earnings integrity findings require review before relying on all-time totals.")}
+                                            {data.value?.journalNetRevenue != null && (
+                                                <>
+                                                    {" "}{t("Journal net revenue")}: <MoneyDisplay amount={data.value.journalNetRevenue} currency={currency()} decimals={4} />
+                                                </>
+                                            )}
+                                            {data.value?.auditCutoffAt && (
+                                                <>
+                                                    {" · "}{t("Audit cutoff")}: <bdi dir="ltr">{data.value.auditCutoffAt}</bdi>
+                                                </>
+                                            )}
+                                            {(data.value?.openEarningsFindings ?? 0) > 0 && (
+                                                <>
+                                                    {" · "}{t("Open earnings findings")}: {data.value?.openEarningsFindings}
+                                                </>
+                                            )}
                                         </PgAlert>
                                     )}
                                 </ThemedView>

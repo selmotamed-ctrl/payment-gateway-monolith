@@ -4,7 +4,7 @@ title: Core API Surface
 status: implemented
 confidence: high
 last_verified: 2026-12-29
-verified_against: admin-platform-earnings-2026-12-29
+verified_against: financial-integrity-remediation-2026-12-29
 code:
   - backend-rs/bins/core-rs/src/routes/**
   - backend-rs/bins/core-rs/routes-policy.json
@@ -74,7 +74,7 @@ The link-scoped cancel endpoint accepts an optional `windowEvent` of `OPEN` or `
 
 This part maps the Rust core's internal HTTP surface: the channel namespaces, the route families, authentication and authority behaviour, the shared list/export/summary contract, the maker-checker subjects and execution, and the checkout/inbound paths. The generated `appendices/api-route-matrix.md` is the authoritative one-row-per-route inventory.
 
-At verification time `core-rs routes check` reports **675 mounted routes** (schema 54). The registry is declared once in `routes::mounted_routes()` (modules under `bins/core-rs/src/routes/**`) and exported to `bins/core-rs/routes-policy.json`; a route cannot exist without a policy, and a policy cannot name a route the binary does not mount. The 2026-12-17 audit campaign added `GET /internal/admin/provider-policy` and `POST /internal/auth/introspect` (plus per-plane/object-storage route scoping and route-policy entries for the new provider-identity enumeration), taking the inventory from 653 to 672; the 2026-12-28 admin detail remediation added `GET /internal/admin/applications/:id/summary` and `GET /internal/admin/payment-links/:id` (672 → 675).
+At verification time `core-rs routes check` reports **679 mounted routes** (schema 55). The registry is declared once in `routes::mounted_routes()` (modules under `bins/core-rs/src/routes/**`) and exported to `bins/core-rs/routes-policy.json`; a route cannot exist without a policy, and a policy cannot name a route the binary does not mount. The 2026-12-17 audit campaign added `GET /internal/admin/provider-policy` and `POST /internal/auth/introspect` (plus per-plane/object-storage route scoping and route-policy entries for the new provider-identity enumeration), taking the inventory from 653 to 672; the 2026-12-28 admin detail remediation added `GET /internal/admin/applications/:id/summary` and `GET /internal/admin/payment-links/:id` (672 → 675); the 2026-12-29 financial integrity remediation added four `/internal/admin/finance/integrity/*` routes (675 → 679).
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
@@ -94,7 +94,7 @@ The design expects a stable error envelope, validation at the edge and in core, 
 
 | Channel | Prefix | Edge identity | Route count | Bearer behaviour |
 | :--- | :--- | :--- | ---: | :--- |
-| Admin | `/internal/admin` | `admin-back` | 458 | session after the auth routes; 349 routes declare explicit authorities |
+| Admin | `/internal/admin` | `admin-back` | 462 | session after the auth routes; 353 routes declare explicit authorities |
 | Merchant | `/internal/merchant` | `merchant-back` | 127 | session, except the public auth routes and the 14 `session_or_api_token` external routes |
 | Sandbox | `/internal/sandbox` | `merchant-back` or `admin-back` | 67 | session; the handler scopes the merchant from the principal |
 | Checkout | `/internal/checkout` | `checkout-back` | 20 | no bearer; link key/attempt token capability |
@@ -431,3 +431,14 @@ The merchant-read payment link list accepts an exact UUID `linkId`. Without that
 - `GET /internal/admin/finance/journal-entries/:id` line `glAccount` objects include `walletId` for wallet drill-through.
 - `GET /internal/admin/adjustments` accepts the UUID filter `walletId` (invalid UUIDs return `400 INVALID_FILTER`); cash-out and dispute lists already accept server filters used by the detail related tables.
 - All amounts remain decimal strings (`NUMERIC(18,4)`); no migration was required by this remediation.
+
+## 2026-12-29 — Financial integrity routes (schema 55, 679 core routes)
+
+- Added four admin routes under `/internal/admin/finance/integrity/*` (`admin_ledger/integrity.rs`):
+  - `GET /internal/admin/finance/integrity/summary` (`finance:read`) — persisted audit run summary, currency-separated exposure counts/totals, cutoff, freshness and completeness.
+  - `GET /internal/admin/finance/integrity/findings` (`finance:read`) — paginated/filterable findings list (`status`, `severity`, `code`, `currency`, `merchantId`, `walletId`, `executionPlane`).
+  - `POST /internal/admin/finance/integrity/audit` (`finance:write`) — triggers a read-only audit run (optionally persisted) and never modifies posted journals or balances.
+  - `POST /internal/admin/finance/integrity/findings/:id/propose-correction` (`finance:write`) — creates a maker-checker `WALLET_RECLASSIFICATION` adjustment proposal (`source_gl_account_id != target_gl_account_id`, linked `finding_id`, `original_journal_entry_id`) without executing or auto-approving.
+- `GET /internal/admin/finance/profitability` now reports audit coverage/freshness metadata (`auditRunId`, `auditCutoffAt`, `auditComplete`, `auditFresh`, `openEarningsFindings`) from persisted integrity audits rather than relying on request-time full-history scans.
+- `GET /internal/admin/wallets/:id`, `GET /internal/admin/transactions/:id` (attempt Financials) and `GET /internal/admin/finance/journal-entries/:id` expose wallet posting verification and integrity payloads; `GET /internal/merchant/payments/:id` exposes merchant-safe `postingStatus` (`RECONCILIATION_PENDING` when a mismatch exists).
+- Sandbox refund reserve/finalize SQL fixed in `routes/sandbox/writes.rs` (`JOIN rail_routes rr ON rr.id = pa.route_id JOIN gateways g ON g.id = rr.gateway_id`, fixing the non-existent `pa.gateway_id` column reference) and wallet top-up uses `post_wallet_adjustment_mode(..., WalletMode::Credit, ...)`.

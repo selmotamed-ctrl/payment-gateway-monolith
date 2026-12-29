@@ -62,6 +62,7 @@ export const SANDBOX_ROUTE_ALIASES: Record<string, string> = {
     JournalEntries: "SandboxMirrorJournalEntries",
     GlAccountDetail: "SandboxMirrorGlAccountDetail",
     Invariant: "SandboxMirrorInvariant",
+    FinancialIntegrity: "SandboxMirrorFinancialIntegrity",
     CredentialSets: "SandboxMirrorCredentialSets",
     Gateways: "SandboxMirrorGateways",
     GatewayDetail: "SandboxMirrorGatewayDetail",

@@ -3,8 +3,8 @@ id: merchant-ui.portal
 title: Merchant Portal
 status: partial
 confidence: high
-last_verified: 2026-12-28
-verified_against: admin-detail-pages-remediation-2026-12-28
+last_verified: 2026-12-29
+verified_against: financial-integrity-remediation-2026-12-29
 code:
   - merchant-front/src/utils/security/checkoutUrl.ts
   - backend-rs/bins/core-rs/src/routes/merchant/auth_writes.rs
@@ -311,3 +311,7 @@ The Playwright suites run against `bun run preview` with mocked APIs; the conten
 ## 2026-12-28 — Sandbox mirror table registry fallback
 
 `merchant-front/src/tables/DataTable.tsx` resolves `SandboxMirror*` route names to the underlying Live `tableRegistry` entry (stripping the `SandboxMirror` prefix) when no explicit `server` config is passed. Without it the Sandbox mirror Cash-Outs page rendered an empty client table and never called the Sandbox API path. The shell regression now polls for the sandbox API request instead of racing the first paint.
+
+## 2026-12-29 — Merchant payment posting-status indicator
+
+- `merchant-front/src/pages/payments/[id].tsx` renders a merchant-safe `postingStatus` warning when a payment is flagged `RECONCILIATION_PENDING` (no internal GL IDs or orphan account details exposed; EN/AR synced in `constants/i18nCatalogue.ts`).

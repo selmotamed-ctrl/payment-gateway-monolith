@@ -4,7 +4,7 @@ title: Double-Entry Ledger
 status: implemented
 confidence: high
 last_verified: 2026-12-29
-verified_against: admin-platform-earnings-2026-12-29
+verified_against: financial-integrity-remediation-2026-12-29
 code:
   - backend-rs/bins/core-rs/src/routes/admin_operations/attempts.rs
   - backend-rs/crates/pg-domain-ledger/src/**
@@ -31,6 +31,8 @@ design_sources:
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#31
 tests:
   - backend-rs/crates/pg-ledger/tests/live_pg.rs
+  - backend-rs/crates/pg-ledger/tests/financial_integrity_pg.rs
+  - backend-rs/crates/pg-flow-engine/tests/wallet_pin_pg.rs
   - backend-rs/crates/pg-flow-engine/tests/rails.rs
   - backend-rs/bins/core-rs/tests/admin_ledger.rs
   - backend-rs/bins/core-rs/tests/worker_remediation.rs
@@ -408,3 +410,12 @@ Verified 2026-12-17 campaign closure: `pg-ledger` lib + live DB tests and `worke
 - 2026-12-17 (audit remediation) — real transactional `LedgerScenarioPoster` wired for reconciliation settlement sweeps/fee variances (`worker_ports/scenario_poster.rs`), shard/currency posting context, stable idempotent references, atomic journal+outbox+audit; global/owned-account resolver fix. Schema 52 (81 migrations) adds object-storage plane isolation but does not alter ledger tables; residual settlement-worker scope in sandbox clearing import and archive/scale-down remain open.
 
 - 2026-12-19 (round-4 remediation): `post_entry` shard updates now acquire explicit `SELECT ... FOR UPDATE` locks per shard in one defensively sorted `(gl_account_id, shard_id)` order before batching the `UPDATE gl_account_shards ... FROM unnest(...)`; the unordered join plan had produced 48 deadlocks at 32 posters in W4. Post-fix W4 (`--posters 1,8,16,32,64 --duration 15s`) has 0 failures at every stage, 11,060.7 postings/s at 16 posters (10,708.1 at 32), 0.15–0.29 application CPU ms/posting and D1–D5 invariants true at every stage.
+
+## 2026-12-29 — Financial integrity remediation (strict account resolution & read-only audit)
+
+- **Root cause fixed (P0):** `pg-flow-engine/src/adapters/ledger.rs` (`post_confirmation_on`) previously dropped `posting.wallet_gl_account_id`, causing `pg-ledger/src/accounts.rs` to fall back to `ORDER BY id ASC` on `(MERCHANT_WALLET, owner_id, currency)` and silently credit the oldest orphan merchant-owned GL account (reproduced on baseline `7c2476f4` with `wallet_pin_pg.rs` crediting orphan GL A `24.2500 LYD` instead of intended wallet C). Confirmation now pins `posting.wallet_gl_account_id` directly on `AccountType::MerchantWallet` lines, `adapters/slots.rs` reads the actual credited `SUSPENSE` line, and `adapters/store.rs` joins `wallets` to validate binding/owner/currency alongside `pg-guard/src/pipeline.rs`.
+- **Strict centralized resolution (`pg-ledger/src/{accounts,error,template,poster,projection}.rs`):** Distinguishes explicitly pinned, uniquely scoped, legitimate global singleton (`gl_accounts_global_singleton_key`), historical reversal/correction (`WALLET_RECLASSIFICATION`) and unresolvable/ambiguous accounts. Eliminates silent `ORDER BY id ASC`, cross-merchant/global fallbacks and `DuplicateContextOverride` line collapse; rejects invalid pins, archived/closed `lifecycle_status`, mismatched owner/currency/plane and tampered idempotency replays (`LEDGER_IDEMPOTENCY_PAYLOAD_MISMATCH`).
+- **Hot-path round-trip reduction (`pg-ledger/src/poster.rs`):** Folds `gl_accounts` currency, account type, owner, gateway, credential set, env, `lifecycle_status` and `shard_count` checks into a single set-based query and removes the redundant `SELECT id, shard_count` and `SELECT to_regclass` probes — cutting **2 client SQL round trips per posting** (9 → 7 incl. `BEGIN`/`COMMIT`) and cutting `gl_accounts` buffer reads from `4.0` to `1.0 blks/call`. Paired Round-4-style benchmarks (`pg-bench ledger`, 10 pairs, `p=16`) show **+4.00% throughput**, **-3.45% p95**, **-2.59% p99**, **-9.92% CPU/posting** (`PASS`).
+- **Read-only reconciliation & verifier (`pg-ledger/src/integrity.rs`):** Classifies `PAYMENT_WALLET_ACCOUNT_MISMATCH`, `WALLET_ORPHAN_GL_ACCOUNT`, `HISTORICAL_ACCOUNT_IDENTITY_UNRESOLVED` (restricted to `AuditMode::Full` so `SCOPED` runs preserve unrelated `OPEN` findings), shard parity/gap defects and exposure per currency (`Money4` `{:.4}`). Exposed via `core-rs ledger audit` and `FinancialIntegrityWorker`.
+- **Governance & reversals (`pg-gov-exec/src/finance.rs`):** Adds maker-checker `WALLET_RECLASSIFICATION` (`source_gl_account_id != target_gl_account_id`, linked `finding_id`, `original_journal_entry_id`, `reverses_adjustment_id`), advisory-lock balance ceiling on `MANUAL_DEBIT`/`CASHOUT_SUBTRACTION`, original-line pinning on refunds/`CHARGEBACK_WON`/AML release, and `SHARD_WIDTH_CANNOT_SHRINK` guard in `apply_shard_width`.
+- **Regression tests:** `pg-flow-engine/tests/wallet_pin_pg.rs` (fails on baseline `7c2476f4`, passes on candidate), `pg-ledger/tests/financial_integrity_pg.rs` (5/5 pass), and updated `pg-ledger/tests/live_pg.rs` (17/17 pass, asserting fail-closed `AccountNotFound` instead of global fallback).

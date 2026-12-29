@@ -2138,8 +2138,8 @@ async fn execute_join_request(
     if wallet_count == 0 {
         let gl_account_id = pg_types::new_v7();
         sqlx::query(
-            "INSERT INTO gl_accounts (id, created_at, updated_at, account_type, owner_id, currency)
-             VALUES ($1::uuid, $2, $3, 'MERCHANT_WALLET', $4, 'LYD')",
+            "INSERT INTO gl_accounts (id, created_at, updated_at, account_type, owner_id, currency, shard_count)
+             VALUES ($1::uuid, $2, $3, 'MERCHANT_WALLET', $4, 'LYD', 64)",
         )
         .bind(gl_account_id)
         .bind(activated_at.naive_utc())

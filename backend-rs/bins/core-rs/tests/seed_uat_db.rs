@@ -412,8 +412,8 @@ async fn insert_case_fixture(pool: &PgPool, f: &CaseFixture) -> Result<(), Strin
     .await
     .map_err(|error| format!("fixture merchant: {error}"))?;
     sqlx::query(
-        "INSERT INTO gl_accounts (id, updated_at, account_type, currency, shard_count)
-           VALUES ($1, now(), 'MERCHANT_WALLET'::\"GlAccountType\", 'LYD', 1)",
+        "INSERT INTO gl_accounts (id, updated_at, account_type, owner_id, currency, shard_count)
+           VALUES ($1, now(), 'MERCHANT_WALLET'::\"GlAccountType\", '10be6c18-d37b-747e-8889-0000000000e3', 'LYD', 1)",
     )
     .bind(f.gl_account_id)
     .execute(&mut *tx)

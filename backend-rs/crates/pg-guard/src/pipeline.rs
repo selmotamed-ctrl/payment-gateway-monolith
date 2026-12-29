@@ -450,8 +450,11 @@ struct LinkRow {
     id: Uuid,
     application_id: Uuid,
     application_status: Option<String>,
+    application_merchant_id: Option<Uuid>,
     wallet_id: Uuid,
     wallet_status: Option<String>,
+    wallet_merchant_id: Option<Uuid>,
+    wallet_currency: Option<String>,
     wallet_gl_account_id: Option<Uuid>,
     amount: Decimal,
     currency: String,
@@ -491,7 +494,9 @@ struct CreatedAttempt {
 }
 
 const LINK_COLUMNS: &str = "pl.id, pl.application_id, a.status::text AS application_status, \
-     pl.wallet_id, w.status::text AS wallet_status, w.gl_account_id AS wallet_gl_account_id, \
+     a.merchant_id AS application_merchant_id, \
+     pl.wallet_id, w.status::text AS wallet_status, w.merchant_id AS wallet_merchant_id, \
+     w.currency::text AS wallet_currency, w.gl_account_id AS wallet_gl_account_id, \
      pl.amount, pl.currency::text AS currency, pl.fee_bearer::text AS fee_bearer, pl.infinite_use, \
      pl.use_count, pl.confirmed_count, pl.active_locked_count, pl.state::text AS state, pl.expires_at";
 
@@ -1545,6 +1550,36 @@ async fn assert_commerce_active(
     }
     if link.wallet_status.as_deref() != Some("ACTIVE") {
         return Err(GuardError::wallet_not_active(link.wallet_status.as_deref()));
+    }
+    if link.wallet_gl_account_id.is_none() {
+        return Err(GuardError::new(
+            409,
+            "WALLET_GL_MAPPING_MISSING",
+            "The settlement wallet has no GL account binding",
+        ));
+    }
+    if let (Some(app_merchant), Some(wallet_merchant)) =
+        (link.application_merchant_id, link.wallet_merchant_id)
+    {
+        if app_merchant != wallet_merchant {
+            return Err(GuardError::new(
+                409,
+                "WALLET_OWNER_MISMATCH",
+                "The settlement wallet does not belong to the application's merchant",
+            ));
+        }
+    }
+    if let Some(wallet_currency) = link.wallet_currency.as_deref() {
+        if !wallet_currency
+            .trim()
+            .eq_ignore_ascii_case(link.currency.trim())
+        {
+            return Err(GuardError::new(
+                409,
+                "WALLET_CURRENCY_MISMATCH",
+                "The settlement wallet currency does not match the payment link currency",
+            ));
+        }
     }
     Ok(())
 }

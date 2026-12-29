@@ -607,12 +607,16 @@ async fn explicit_and_context_accounts_win_over_the_lookup() {
     };
     let mut tx = pool.begin().await.expect("transaction");
 
-    let context_treasury = insert_account(&mut tx, AccountType::Treasury, None, 4).await;
-    let explicit_treasury = insert_account(&mut tx, AccountType::Treasury, None, 4).await;
+    let treasury = insert_account(&mut tx, AccountType::Treasury, None, 4).await;
     let owner = format!("merchant-{}", Uuid::now_v7());
-    let wallet = insert_account(&mut tx, AccountType::MerchantWallet, Some(&owner), 1).await;
+    let _lookup_wallet =
+        insert_account(&mut tx, AccountType::MerchantWallet, Some(&owner), 1).await;
+    let context_wallet =
+        insert_account(&mut tx, AccountType::MerchantWallet, Some(&owner), 1).await;
+    let explicit_wallet =
+        insert_account(&mut tx, AccountType::MerchantWallet, Some(&owner), 1).await;
 
-    // Context override: wins over the scoped/fallback lookup (the fallback would be the lowest id).
+    // Context override: wins over the scoped lookup (which would be ambiguous without a pin).
     let context_ref = ref_id("context-override");
     let context_template = JournalTemplate::new("ADJUSTMENT", &context_ref, "context", CURRENCY)
         .with_line(LedgerLineTemplate::debit(
@@ -626,43 +630,43 @@ async fn explicit_and_context_accounts_win_over_the_lookup() {
     let context = PostContext::new()
         .with_merchant(&owner)
         .with_currency(CURRENCY)
-        .with_account(AccountType::Treasury, context_treasury);
+        .with_account(AccountType::MerchantWallet, context_wallet);
     let result = post(&mut tx, &context_template, &context)
         .await
         .expect("post");
-    let debit_account: Uuid = sqlx::query_scalar(
-        "SELECT gl_account_id FROM journal_lines WHERE entry_id = $1::uuid AND direction = 'DEBIT'",
+    let credit_account: Uuid = sqlx::query_scalar(
+        "SELECT gl_account_id FROM journal_lines WHERE entry_id = $1::uuid AND direction = 'CREDIT'",
     )
     .bind(result.entry.id)
     .fetch_one(&mut *tx)
     .await
-    .expect("debit line");
-    assert_eq!(debit_account, context_treasury);
+    .expect("credit line");
+    assert_eq!(credit_account, context_wallet);
 
     // An explicit selector id wins over the context override.
     let explicit_ref = ref_id("explicit-override");
     let explicit_template = JournalTemplate::new("ADJUSTMENT", &explicit_ref, "explicit", CURRENCY)
         .with_line(LedgerLineTemplate::debit(
             dec("6.0000"),
-            selector(AccountType::Treasury).with_account_id(explicit_treasury),
+            selector(AccountType::Treasury),
         ))
         .with_line(LedgerLineTemplate::credit(
             dec("6.0000"),
-            selector(AccountType::MerchantWallet),
+            selector(AccountType::MerchantWallet).with_account_id(explicit_wallet),
         ));
     let result = post(&mut tx, &explicit_template, &context)
         .await
         .expect("post");
-    let debit_account: Uuid = sqlx::query_scalar(
-        "SELECT gl_account_id FROM journal_lines WHERE entry_id = $1::uuid AND direction = 'DEBIT'",
+    let credit_account: Uuid = sqlx::query_scalar(
+        "SELECT gl_account_id FROM journal_lines WHERE entry_id = $1::uuid AND direction = 'CREDIT'",
     )
     .bind(result.entry.id)
     .fetch_one(&mut *tx)
     .await
-    .expect("debit line");
-    assert_eq!(debit_account, explicit_treasury);
+    .expect("credit line");
+    assert_eq!(credit_account, explicit_wallet);
 
-    assert_shard_parity(&mut tx, &[context_treasury, explicit_treasury, wallet]).await;
+    assert_shard_parity(&mut tx, &[treasury, context_wallet, explicit_wallet]).await;
     tx.rollback().await.expect("rollback");
 }
 
@@ -752,14 +756,20 @@ async fn a_cached_scoped_hit_cannot_hide_a_later_wallet_but_a_fallback_is_never_
             ))
     };
 
-    // No scoped wallet exists yet: the platform fallback is used and must not be remembered.
-    let first = post_entry(
+    // No scoped wallet exists yet: MERCHANT_WALLET must NEVER fall back to a global platform row.
+    let missing_a = post_entry(
         &mut tx,
         &template_for("cache-1"),
         &PostOptions::new(context_a.clone()).with_cache(&cache),
     )
     .await
-    .expect("post");
+    .expect_err("merchant wallet lookup must fail closed without a scoped account");
+    assert!(matches!(
+        missing_a,
+        LedgerError::AccountNotFound {
+            account_type: AccountType::MerchantWallet
+        }
+    ));
     let wallet_line = |result: &pg_ledger::PostResult| {
         result
             .lines
@@ -768,9 +778,8 @@ async fn a_cached_scoped_hit_cannot_hide_a_later_wallet_but_a_fallback_is_never_
             .map(|line| line.gl_account_id)
             .expect("wallet line")
     };
-    assert_eq!(wallet_line(&first), fallback_wallet);
 
-    // A scoped wallet created afterwards must take over even though the fallback was just resolved.
+    // A scoped wallet created afterwards resolves strictly to owner A and is cached per owner.
     let scoped_a = insert_account(&mut tx, AccountType::MerchantWallet, Some(&owner_a), 1).await;
     let second = post_entry(
         &mut tx,
@@ -781,18 +790,23 @@ async fn a_cached_scoped_hit_cannot_hide_a_later_wallet_but_a_fallback_is_never_
     .expect("post");
     assert_eq!(wallet_line(&second), scoped_a);
 
-    // A different merchant resolves its own scope: the cached entry is keyed by owner.
+    // A different merchant without a scoped wallet must also fail closed (no cross-merchant cache bleed).
     let context_b = PostContext::new()
         .with_merchant(&owner_b)
         .with_currency(CURRENCY);
-    let third = post_entry(
+    let missing_b = post_entry(
         &mut tx,
         &template_for("cache-3"),
         &PostOptions::new(context_b).with_cache(&cache),
     )
     .await
-    .expect("post");
-    assert_eq!(wallet_line(&third), fallback_wallet);
+    .expect_err("owner B must never hit owner A cache or fallback wallet");
+    assert!(matches!(
+        missing_b,
+        LedgerError::AccountNotFound {
+            account_type: AccountType::MerchantWallet
+        }
+    ));
 
     assert_shard_parity(&mut tx, &[treasury, fallback_wallet, scoped_a]).await;
     tx.rollback().await.expect("rollback");

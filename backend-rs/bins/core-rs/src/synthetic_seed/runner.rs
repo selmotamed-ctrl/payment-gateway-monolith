@@ -543,6 +543,26 @@ pub async fn run(
         )));
     }
 
+    // Refuse to layer synthetic history on top of ANY non-synthetic operational financial data
+    // (manual Sandbox payments, retained journal entries, or non-zero shard projections).
+    let (non_seed_entries, non_seed_lines, non_seed_shards): (i64, i64, i64) = sqlx::query_as(
+        "SELECT
+            (SELECT COUNT(*)::bigint FROM journal_entries WHERE id::text NOT LIKE $1),
+            (SELECT COUNT(*)::bigint FROM journal_lines jl
+               JOIN journal_entries je ON je.id = jl.entry_id
+              WHERE je.id::text NOT LIKE $1),
+            (SELECT COUNT(*)::bigint FROM gl_account_shards
+              WHERE line_seq > 0 OR current_balance <> 0)",
+    )
+    .bind(format!("{seed_prefix}%"))
+    .fetch_one(pool)
+    .await?;
+    if non_seed_entries > 0 || non_seed_lines > 0 || non_seed_shards > 0 {
+        return Err(SyntheticSeedError::Blocked(format!(
+            "SYNTHETIC_SEED_UNSAFE_NON_EMPTY_DB: refusing to seed onto a database that already contains financial history ({non_seed_entries} non-seed journal entries, {non_seed_lines} non-seed journal lines, {non_seed_shards} non-zero shards); use a fresh database or preserve history via Sandbox APIs"
+        )));
+    }
+
     // The full gate, or layers 1-4 when the Fake Rails sync is deliberately skipped (a pure
     // database verification run). The declared test server is always mandatory.
     if options.skip_fake_rails_sync {

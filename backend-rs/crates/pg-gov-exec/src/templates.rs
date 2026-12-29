@@ -412,7 +412,11 @@ pub fn build_ledger_template(
                 Some(value) => require_non_negative(value, "Payer surcharge amount")?,
                 None => Decimal::ZERO,
             };
-            let charged = amount + surcharge;
+            let charged = if merchant_amount + commission == amount + surcharge {
+                amount + surcharge
+            } else {
+                amount
+            };
             let mut lines = Lines::new();
             lines.debit(charged, AccountType::Treasury);
             lines.credit_optional(merchant_amount, AccountType::MerchantWallet);

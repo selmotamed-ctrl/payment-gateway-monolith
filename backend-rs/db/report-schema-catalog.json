@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 54,
+  "schemaVersion": 55,
   "models": [
     {
       "name": "Merchant",
@@ -1367,6 +1367,12 @@
           "column": "shard_scaled_at",
           "type": "datetime",
           "nullable": true
+        },
+        {
+          "name": "lifecycleStatus",
+          "column": "lifecycle_status",
+          "type": "string",
+          "nullable": false
         }
       ]
     },
@@ -1971,6 +1977,30 @@
           "name": "operationSource",
           "column": "operation_source",
           "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "sourceGlAccountId",
+          "column": "source_gl_account_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "originalJournalEntryId",
+          "column": "original_journal_entry_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "reversesAdjustmentId",
+          "column": "reverses_adjustment_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "findingId",
+          "column": "finding_id",
+          "type": "uuid",
           "nullable": true
         }
       ]
@@ -4874,6 +4904,26 @@
           "type": "enum",
           "nullable": false,
           "enum": "ProviderEnvironment"
+        },
+        {
+          "name": "checkoutOpenViews",
+          "column": "checkout_open_views",
+          "type": "string",
+          "nullable": false,
+          "list": true
+        },
+        {
+          "name": "checkoutClosedViews",
+          "column": "checkout_closed_views",
+          "type": "string",
+          "nullable": false,
+          "list": true
+        },
+        {
+          "name": "checkoutAbandonAt",
+          "column": "checkout_abandon_at",
+          "type": "datetime",
+          "nullable": true
         }
       ]
     },
@@ -13894,6 +13944,342 @@
           "nullable": true
         }
       ]
+    },
+    {
+      "name": "FinancialIntegrityAuditRun",
+      "table": "financial_integrity_audit_runs",
+      "fields": [
+        {
+          "name": "id",
+          "column": "id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "executionPlane",
+          "column": "execution_plane",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "mode",
+          "column": "mode",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "scopeJson",
+          "column": "scope_json",
+          "type": "json",
+          "nullable": false
+        },
+        {
+          "name": "cutoffAt",
+          "column": "cutoff_at",
+          "type": "datetime",
+          "nullable": false
+        },
+        {
+          "name": "startedAt",
+          "column": "started_at",
+          "type": "datetime",
+          "nullable": false
+        },
+        {
+          "name": "completedAt",
+          "column": "completed_at",
+          "type": "datetime",
+          "nullable": true
+        },
+        {
+          "name": "status",
+          "column": "status",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "complete",
+          "column": "complete",
+          "type": "boolean",
+          "nullable": false
+        },
+        {
+          "name": "cursorStateJson",
+          "column": "cursor_state_json",
+          "type": "json",
+          "nullable": true
+        },
+        {
+          "name": "paymentsChecked",
+          "column": "payments_checked",
+          "type": "bigint",
+          "nullable": false
+        },
+        {
+          "name": "journalsChecked",
+          "column": "journals_checked",
+          "type": "bigint",
+          "nullable": false
+        },
+        {
+          "name": "shardsChecked",
+          "column": "shards_checked",
+          "type": "bigint",
+          "nullable": false
+        },
+        {
+          "name": "findingsCount",
+          "column": "findings_count",
+          "type": "bigint",
+          "nullable": false
+        },
+        {
+          "name": "criticalCount",
+          "column": "critical_count",
+          "type": "bigint",
+          "nullable": false
+        },
+        {
+          "name": "summaryJson",
+          "column": "summary_json",
+          "type": "json",
+          "nullable": false
+        },
+        {
+          "name": "errorMessage",
+          "column": "error_message",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "triggeredByUserId",
+          "column": "triggered_by_user_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "createdAt",
+          "column": "created_at",
+          "type": "datetime",
+          "nullable": false
+        },
+        {
+          "name": "updatedAt",
+          "column": "updated_at",
+          "type": "datetime",
+          "nullable": false
+        }
+      ]
+    },
+    {
+      "name": "FinancialIntegrityFinding",
+      "table": "financial_integrity_findings",
+      "fields": [
+        {
+          "name": "id",
+          "column": "id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "findingKey",
+          "column": "finding_key",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "auditRunId",
+          "column": "audit_run_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "code",
+          "column": "code",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "severity",
+          "column": "severity",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "status",
+          "column": "status",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "executionPlane",
+          "column": "execution_plane",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "currency",
+          "column": "currency",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "merchantId",
+          "column": "merchant_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "applicationId",
+          "column": "application_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "walletId",
+          "column": "wallet_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "sourceEntityType",
+          "column": "source_entity_type",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "sourceEntityId",
+          "column": "source_entity_id",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "sourceReference",
+          "column": "source_reference",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "journalEntryId",
+          "column": "journal_entry_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "expectedAccountId",
+          "column": "expected_account_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "actualAccountId",
+          "column": "actual_account_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "expectedAmount",
+          "column": "expected_amount",
+          "type": "decimal",
+          "nullable": true
+        },
+        {
+          "name": "actualAmount",
+          "column": "actual_amount",
+          "type": "decimal",
+          "nullable": true
+        },
+        {
+          "name": "differenceAmount",
+          "column": "difference_amount",
+          "type": "decimal",
+          "nullable": true
+        },
+        {
+          "name": "confidence",
+          "column": "confidence",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "remediationCategory",
+          "column": "remediation_category",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "requiresMakerChecker",
+          "column": "requires_maker_checker",
+          "type": "boolean",
+          "nullable": false
+        },
+        {
+          "name": "autoRepairSafe",
+          "column": "auto_repair_safe",
+          "type": "boolean",
+          "nullable": false
+        },
+        {
+          "name": "economicCorrectionRequired",
+          "column": "economic_correction_required",
+          "type": "boolean",
+          "nullable": false
+        },
+        {
+          "name": "evidenceBlocked",
+          "column": "evidence_blocked",
+          "type": "boolean",
+          "nullable": false
+        },
+        {
+          "name": "evidenceJson",
+          "column": "evidence_json",
+          "type": "json",
+          "nullable": false
+        },
+        {
+          "name": "approvalRequestId",
+          "column": "approval_request_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "correctionJournalEntryId",
+          "column": "correction_journal_entry_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "firstDetectedAt",
+          "column": "first_detected_at",
+          "type": "datetime",
+          "nullable": false
+        },
+        {
+          "name": "lastDetectedAt",
+          "column": "last_detected_at",
+          "type": "datetime",
+          "nullable": false
+        },
+        {
+          "name": "resolvedAt",
+          "column": "resolved_at",
+          "type": "datetime",
+          "nullable": true
+        },
+        {
+          "name": "createdAt",
+          "column": "created_at",
+          "type": "datetime",
+          "nullable": false
+        },
+        {
+          "name": "updatedAt",
+          "column": "updated_at",
+          "type": "datetime",
+          "nullable": false
+        }
+      ]
     }
   ],
   "enums": [
@@ -14414,6 +14800,10 @@
         {
           "name": "CASHOUT_SUBTRACTION",
           "dbValue": "CASHOUT_SUBTRACTION"
+        },
+        {
+          "name": "WALLET_RECLASSIFICATION",
+          "dbValue": "WALLET_RECLASSIFICATION"
         }
       ]
     },

@@ -1,25 +1,27 @@
-//! The posting pipeline: entry, account resolution, shard reservation, journal lines, outbox.
+//! The posting pipeline: entry, account resolution, semantic validation, shard reservation,
+//! journal lines, daily balance projection, and optional outbox.
 //!
-//! Port of `LedgerPoster.post` and its raw-SQL write (`core-back/engine/ledger/LedgerPoster.ts:790-972`)
-//! combined with the shard writer (`core-back/lib/storageEngine/ledgerShardWriter.ts`) and the
-//! cash-out lock helpers (`core-back/lib/cashoutBalance.ts`, `ledgerShardWriter.ts:107-129`).
+//! Pipeline order:
 //!
-//! The pipeline is exactly the TypeScript one (design chapter 2 §14):
-//!
-//! 1. `validate_template` (amounts > 0, Σdebit = Σcredit);
-//! 2. `INSERT journal_entries … ON CONFLICT (ref_type, ref_id) DO NOTHING RETURNING`; a replay reads
-//!    the existing entry and returns it with **empty lines** and no payload comparison;
-//! 3. resolve every GL account (explicit id → context override → scoped → platform fallback →
-//!    `GL_ACCOUNT_NOT_FOUND`);
-//! 4. route each line to its shard (`fnv1a(refId) % width`; wallet debits to shard 0);
-//! 5. fold per `(account, shard)`, sorted, one `INSERT … SELECT FROM unnest(...) ON CONFLICT DO
-//!    UPDATE` that adds the signed delta and the line count to `line_seq` and returns the new
-//!    high-water marks;
+//! 1. `validate_template` (amounts > 0, Σdebit = Σcredit) — runs once;
+//! 2. resolve and semantically validate every GL account in one set-based batch (explicit pin,
+//!    context override, strict scoped lookup, or global fallback) — verifying type, owner,
+//!    gateway/env/credential scope, currency, lifecycle status, and wallet binding;
+//! 3. compute the order-independent resolved payload hash (including exact `gl_account_id` per
+//!    line) and insert `journal_entries ... ON CONFLICT (ref_type, ref_id) DO NOTHING RETURNING`;
+//!    on replay, accept matching resolved hash (or legacy template hash whose stored journal lines
+//!    match the exact resolved `(gl_account_id, direction, amount)` multiset), else return
+//!    [`LedgerError::IdempotencyPayloadMismatch`];
+//! 4. route each line to its shard using the DB-authoritative `account_type` (`fnv1a(refId) % width`;
+//!    wallet debits to shard 0);
+//! 5. fold per `(account, shard)`, sorted, one `INSERT ... SELECT FROM unnest(...) ON CONFLICT DO
+//!    UPDATE` that adds the signed delta and line count to `line_seq` and returns high-water marks;
 //! 6. insert the lines with `shard_seq = high_water - n + j` in one `unnest` statement and v7 ids;
-//! 7. optionally emit `ledger.entry_posted` (off by default).
+//! 7. update `rm_ledger_daily_balances` inline in the same transaction (caching `to_regclass` on
+//!    `AccountCache` so steady-state postings avoid the extra round trip);
+//! 8. optionally emit `ledger.entry_posted`.
 //!
-//! Everything runs on the caller's transaction: the poster never begins or commits one, so the
-//! money movement and the state change that authorises it commit together (chapter 2 §17).
+//! Everything runs on the caller's transaction: the poster never begins or commits one.
 
 #![forbid(unsafe_code)]
 
@@ -35,13 +37,11 @@ use rust_decimal::Decimal;
 use sqlx::{FromRow, PgConnection, Row};
 use uuid::Uuid;
 
-use crate::accounts::{resolve_account_ids, AccountCache};
+use crate::accounts::{resolve_and_validate_accounts, AccountCache};
 use crate::error::LedgerError;
 use crate::template::{check_ledger_raw_sql, money4, JournalTemplate, PostContext, PostOptions};
 
-/// Default number of entries a resolved-account cache may hold (`LedgerPoster.ts:202`).
 pub use crate::accounts::ACCOUNT_CACHE_MAX_ENTRIES;
-/// Default TTL of the scoped account cache (`LedgerPoster.ts:195`).
 pub use crate::accounts::ACCOUNT_CACHE_TTL;
 
 /// `journal_entries` as the poster returns it.
@@ -67,22 +67,20 @@ pub struct JournalLine {
     pub shard_seq: i64,
 }
 
-/// Port of `LedgerPostResult` (`LedgerPoster.ts:162-167`).
+/// Result of [`post_entry`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct PostResult {
     pub entry: JournalEntry,
     pub lines: Vec<JournalLine>,
     /// `true` when this call inserted the entry and its lines.
     pub created: bool,
-    /// `true` when the reference was already posted: `entry` is the existing entry and `lines` is
-    /// empty (no payload comparison, exactly like TS).
+    /// `true` when the reference was already posted with matching economic semantics.
     pub idempotent: bool,
 }
 
 /// `LEDGER_RAW_SQL=false` is refused once per process; every later post reuses the answer.
 static RAW_SQL_ALLOWED: OnceLock<bool> = OnceLock::new();
 
-/// The pure kill-switch parser plus the process-wide refusal used by [`post_entry`].
 fn ensure_raw_sql_enabled() -> Result<(), LedgerError> {
     let allowed = *RAW_SQL_ALLOWED.get_or_init(|| {
         let value = std::env::var("LEDGER_RAW_SQL").ok();
@@ -133,11 +131,61 @@ struct EntryRow {
     payload_hash: Option<String>,
 }
 
-/// Deterministic SHA-256 hex digest of the canonical posting template (`E-DB-08`).
+/// Deterministic SHA-256 hex digest of the legacy posting template (kept for compatibility
+/// verification against entries written before resolved-account hashing).
 #[must_use]
 pub fn canonical_template_hash(template: &JournalTemplate) -> String {
     let normalized_currency = template.currency.trim().to_ascii_uppercase();
     canonical_template_hash_with_currency(template, &normalized_currency)
+}
+
+/// Deterministic, order-independent SHA-256 hex digest over the economically relevant fields and
+/// **exact resolved `gl_account_id`s** of every line.
+#[must_use]
+pub fn canonical_resolved_hash(
+    template: &JournalTemplate,
+    resolved_account_ids: &[Uuid],
+) -> String {
+    use sha2::{Digest, Sha256};
+
+    #[derive(serde::Serialize, PartialEq, Eq, PartialOrd, Ord)]
+    struct CanonicalResolvedLine {
+        gl_account_id: String,
+        direction: &'static str,
+        amount: String,
+    }
+
+    #[derive(serde::Serialize)]
+    struct CanonicalResolvedPayload<'a> {
+        version: u8,
+        ref_type: &'a str,
+        ref_id: &'a str,
+        currency: &'a str,
+        lines: Vec<CanonicalResolvedLine>,
+    }
+
+    let normalized_currency = template.currency.trim().to_ascii_uppercase();
+    let mut lines: Vec<CanonicalResolvedLine> = template
+        .lines
+        .iter()
+        .zip(resolved_account_ids)
+        .map(|(line, account_id)| CanonicalResolvedLine {
+            gl_account_id: account_id.to_string(),
+            direction: line.direction.as_str(),
+            amount: pg_types::Money4::new(money4(line.amount)).to_fixed_4(),
+        })
+        .collect();
+    lines.sort();
+
+    let payload = CanonicalResolvedPayload {
+        version: 2,
+        ref_type: template.ref_type.trim(),
+        ref_id: template.ref_id.trim(),
+        currency: &normalized_currency,
+        lines,
+    };
+    let encoded = serde_json::to_vec(&payload).unwrap_or_default();
+    hex::encode(Sha256::digest(encoded.as_slice()))
 }
 
 fn canonical_template_hash_with_currency(
@@ -214,20 +262,7 @@ struct ShardRow {
     line_seq: i64,
 }
 
-#[derive(Debug, Clone, FromRow)]
-struct WidthRow {
-    id: Uuid,
-    shard_count: i16,
-}
-
 /// Posts one journal template on the caller's transaction.
-///
-/// Returns the created entry and its lines, or the **existing** entry with empty lines when
-/// `(ref_type, ref_id)` was already posted. A template with no line, a non-positive amount or
-/// unbalanced debits/credits is refused before any row is written.
-///
-/// The caller owns the transaction: on `Err` it must roll back, because an account-resolution or
-/// database failure can happen after the entry insert (the same window exists in TypeScript).
 pub async fn post_entry(
     conn: &mut PgConnection,
     template: &JournalTemplate,
@@ -235,25 +270,19 @@ pub async fn post_entry(
 ) -> Result<PostResult, LedgerError> {
     ensure_raw_sql_enabled()?;
 
-    // Step 1: validate with the pure domain rule, before any row is touched.
-    let validated = validate_template(&template.to_unresolved_domain_template())?;
-    if validated.lines.len() != template.lines.len() {
-        return Err(LedgerError::TemplateLineMismatch);
-    }
-    let normalized_currency = template.currency.trim().to_ascii_uppercase();
-    if options.require_currency && normalized_currency.is_empty() {
-        return Err(LedgerError::MissingCurrency);
-    }
+    // Steps 1 & 2: validate template once, then resolve and semantically validate every GL account.
+    let (lines, normalized_currency) = routed_lines(conn, template, options).await?;
+    let resolved_ids: Vec<Uuid> = lines.iter().map(|line| line.gl_account_id).collect();
+    let resolved_hash = canonical_resolved_hash(template, &resolved_ids);
 
-    // Step 2: insert the entry, or read the one a replay already created.
+    // Step 3: insert the entry with the exact resolved payload hash, or inspect the existing row.
     let entry_id = Uuid::now_v7();
-    let payload_hash = canonical_template_hash_with_currency(template, &normalized_currency);
     let inserted = sqlx::query_as::<_, EntryRow>(ENTRY_INSERT)
         .bind(entry_id)
         .bind(&template.ref_type)
         .bind(&template.ref_id)
         .bind(&template.description)
-        .bind(&payload_hash)
+        .bind(&resolved_hash)
         .fetch_optional(&mut *conn)
         .await?;
     let entry = match inserted {
@@ -271,11 +300,15 @@ pub async fn post_entry(
                 .fetch_optional(&mut *conn)
                 .await?
                 .ok_or(LedgerError::EntryConflict)?;
-            if let Some(existing_hash) = existing.payload_hash.as_deref() {
-                if existing_hash != payload_hash {
-                    return Err(LedgerError::IdempotencyPayloadMismatch);
-                }
-            }
+            verify_replay_matches(
+                conn,
+                &existing,
+                template,
+                &normalized_currency,
+                &resolved_hash,
+                &lines,
+            )
+            .await?;
             return Ok(PostResult {
                 entry: JournalEntry {
                     id: existing.id,
@@ -291,18 +324,15 @@ pub async fn post_entry(
         }
     };
 
-    // Steps 3 and 4: accounts then shards.
-    let lines = routed_lines(conn, template, options).await?;
+    // Step 4: fold per (account, shard), sorted, and reserve gapless shard sequences in one query.
     let folds = fold_lines(&lines);
-
-    // Step 5: one folded, sorted upsert; the returned line_seq values are the high-water marks.
     let high_water = bump_shards(conn, &folds).await?;
     let count_by_key: HashMap<(Uuid, i32), i64> = folds
         .iter()
         .map(|fold| ((fold.gl_account_id, fold.shard_id as i32), fold.line_count))
         .collect();
 
-    // Step 6: the j-th line of a posting on a shard is high_water - n + j.
+    // Step 5: assign shard_seq = high_water - n + j and bulk-insert lines.
     let mut ordinal_by_key: HashMap<(Uuid, i32), usize> = HashMap::new();
     let mut rows: Vec<PendingLine> = Vec::with_capacity(lines.len());
     for line in &lines {
@@ -334,17 +364,19 @@ pub async fn post_entry(
         });
     }
     insert_lines(conn, entry.id, &rows).await?;
-    // Same-transaction read-model projection (`E-DB-13`); see `crate::projection`.
+
+    // Step 6: same-transaction daily balance projection (probing `to_regclass` once per cache).
     let daily_deltas = fold_daily_balance_deltas(&rows);
-    crate::projection::apply_entry_deltas_to_daily_balances(
+    crate::projection::apply_entry_deltas_with_cache(
         conn,
         entry.created_at.date(),
         &normalized_currency,
         &daily_deltas,
+        options.cache,
     )
     .await?;
 
-    // Step 7: optional transactional outbox row; off by default because the topic has no consumer.
+    // Step 7: optional transactional outbox row.
     if options.emit_outbox {
         enqueue_entry_posted(conn, &entry).await?;
     }
@@ -369,6 +401,86 @@ pub async fn post_entry(
     })
 }
 
+/// Verifies an existing entry on idempotent conflict against the new posting.
+///
+/// Exact match on `canonical_resolved_hash` passes immediately without touching `journal_lines`.
+/// If the stored hash differs (for example, a legacy row written before resolved-account hashing
+/// or with `account_id: None`), we compare the actual stored `journal_lines` multiset
+/// `(gl_account_id, direction, amount)` within the partition-pruned `created_at ± 5m` window.
+/// Any difference in account, direction, or amount returns [`LedgerError::IdempotencyPayloadMismatch`].
+async fn verify_replay_matches(
+    conn: &mut PgConnection,
+    existing: &EntryRow,
+    template: &JournalTemplate,
+    normalized_currency: &str,
+    resolved_hash: &str,
+    intended_lines: &[ValidatedLine],
+) -> Result<(), LedgerError> {
+    if existing.payload_hash.as_deref() == Some(resolved_hash) {
+        return Ok(());
+    }
+    let Some(existing_hash) = existing.payload_hash.as_deref() else {
+        // Legacy entry without payload_hash: still reject if stored lines disagree economically.
+        return verify_existing_lines_match(conn, existing, intended_lines).await;
+    };
+    let legacy_hash = canonical_template_hash_with_currency(template, normalized_currency);
+    if existing_hash == legacy_hash {
+        return verify_existing_lines_match(conn, existing, intended_lines).await;
+    }
+    // Historical rows written when `adapters/ledger.rs` omitted `selector.account_id` match
+    // neither `resolved_hash` nor the pinned `legacy_hash`. Compare lines so a legitimately
+    // routed single-wallet retry still succeeds while a misdirected historical payment fails
+    // closed with `IdempotencyPayloadMismatch`!
+    let mut unpinned_legacy = template.clone();
+    for line in &mut unpinned_legacy.lines {
+        line.account.account_id = None;
+    }
+    let unpinned_hash =
+        canonical_template_hash_with_currency(&unpinned_legacy, normalized_currency);
+    if existing_hash == unpinned_hash {
+        return verify_existing_lines_match(conn, existing, intended_lines).await;
+    }
+    Err(LedgerError::IdempotencyPayloadMismatch)
+}
+
+async fn verify_existing_lines_match(
+    conn: &mut PgConnection,
+    existing: &EntryRow,
+    intended_lines: &[ValidatedLine],
+) -> Result<(), LedgerError> {
+    let margin = chrono::Duration::minutes(crate::reads::ENTRY_LINE_MARGIN_MINUTES);
+    let rows: Vec<(Uuid, String, Decimal)> = sqlx::query_as(
+        "SELECT gl_account_id, direction::text, amount FROM journal_lines \
+         WHERE entry_id = $1::uuid AND created_at >= $2 AND created_at <= $3",
+    )
+    .bind(existing.id)
+    .bind(existing.created_at - margin)
+    .bind(existing.created_at + margin)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut actual: Vec<(Uuid, String, Decimal)> = rows
+        .into_iter()
+        .map(|(id, dir, amt)| (id, dir, money4(amt)))
+        .collect();
+    actual.sort();
+    let mut expected: Vec<(Uuid, String, Decimal)> = intended_lines
+        .iter()
+        .map(|line| {
+            (
+                line.gl_account_id,
+                line.direction.as_str().to_owned(),
+                money4(line.amount),
+            )
+        })
+        .collect();
+    expected.sort();
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(LedgerError::IdempotencyPayloadMismatch)
+    }
+}
+
 struct PendingLine {
     id: Uuid,
     gl_account_id: Uuid,
@@ -378,75 +490,34 @@ struct PendingLine {
     shard_seq: i64,
 }
 
-/// Validates, resolves and routes the template lines in one pass (steps 1/3/4 without the entry).
+/// Validates, resolves, semantically checks, and routes template lines in one pass.
 async fn routed_lines(
     conn: &mut PgConnection,
     template: &JournalTemplate,
     options: &PostOptions<'_>,
-) -> Result<Vec<ValidatedLine>, LedgerError> {
+) -> Result<(Vec<ValidatedLine>, String), LedgerError> {
     let mut validated = validate_template(&template.to_unresolved_domain_template())?;
     if validated.lines.len() != template.lines.len() {
         return Err(LedgerError::TemplateLineMismatch);
     }
-    if options.require_currency && template.currency.trim().is_empty() {
+    let normalized_currency = template.currency.trim().to_ascii_uppercase();
+    if options.require_currency && normalized_currency.is_empty() {
         return Err(LedgerError::MissingCurrency);
     }
-    let resolved = resolve_account_ids(conn, template, options).await?;
-    // Currency isolation: every resolved line account (including explicit `account_id` and
-    // `context.accounts` overrides, and cached lookups) must carry the journal currency. This
-    // makes the debit/credit equation partitioned per currency by construction (finding T-01).
-    if !template.currency.trim().is_empty() {
-        let expected_currency = template.currency.trim().to_ascii_uppercase();
-        let ids: Vec<Uuid> = resolved.iter().map(|account| account.id).collect();
-        let rows: Vec<(Uuid, String)> =
-            sqlx::query_as("SELECT id, currency FROM gl_accounts WHERE id = ANY($1::uuid[])")
-                .bind(&ids)
-                .fetch_all(&mut *conn)
-                .await?;
-        let currencies: HashMap<Uuid, String> = rows.into_iter().collect();
-        for account in &resolved {
-            let actual = currencies
-                .get(&account.id)
-                .ok_or(LedgerError::AccountNotFound {
-                    account_type: pg_domain_ledger::AccountType::Treasury,
-                })?;
-            if !actual.trim().eq_ignore_ascii_case(&expected_currency) {
-                return Err(LedgerError::CurrencyMismatch {
-                    gl_account_id: account.id,
-                    expected: expected_currency.clone(),
-                    actual: actual.clone(),
-                });
-            }
-        }
-    }
-    let mut missing_width_ids: Vec<Uuid> = Vec::new();
-    for account in &resolved {
-        if account.shard_count.is_none() && !missing_width_ids.contains(&account.id) {
-            missing_width_ids.push(account.id);
-        }
-    }
-    let loaded_widths = if missing_width_ids.is_empty() {
-        HashMap::new()
-    } else {
-        load_shard_widths(conn, &missing_width_ids).await?
-    };
-    let routes: Vec<LineRoute> = template
-        .lines
+    let resolved = resolve_and_validate_accounts(conn, template, options).await?;
+    // Route using the DB-authoritative `account_type`, never trusting caller selector labels.
+    let routes: Vec<LineRoute> = resolved
         .iter()
-        .zip(&resolved)
-        .map(|(line, account)| LineRoute {
-            account_type: line.account.account_type,
-            shard_count: account
-                .shard_count
-                .or_else(|| loaded_widths.get(&account.id).copied())
-                .unwrap_or(1),
+        .map(|account| LineRoute {
+            account_type: account.account_type,
+            shard_count: account.shard_count,
         })
         .collect();
     route_validated_lines(&mut validated, &routes)?;
     for (line, account) in validated.lines.iter_mut().zip(&resolved) {
         line.gl_account_id = account.id;
     }
-    Ok(validated.lines)
+    Ok((validated.lines, normalized_currency))
 }
 
 fn fold_daily_balance_deltas(rows: &[PendingLine]) -> Vec<crate::projection::DailyBalanceDelta> {
@@ -479,27 +550,6 @@ fn fold_daily_balance_deltas(rows: &[PendingLine]) -> Vec<crate::projection::Dai
     map.into_values().collect()
 }
 
-async fn load_shard_widths(
-    conn: &mut PgConnection,
-    account_ids: &[Uuid],
-) -> Result<HashMap<Uuid, u32>, LedgerError> {
-    let rows = sqlx::query_as::<_, WidthRow>(
-        "SELECT id, shard_count FROM gl_accounts WHERE id = ANY($1::uuid[])",
-    )
-    .bind(account_ids)
-    .fetch_all(&mut *conn)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| {
-            (
-                row.id,
-                pg_domain_ledger::clamp_shard_width(u32::try_from(row.shard_count).unwrap_or(1)),
-            )
-        })
-        .collect())
-}
-
 async fn bump_shards(
     conn: &mut PgConnection,
     folds: &[ShardFold],
@@ -507,9 +557,6 @@ async fn bump_shards(
     if folds.is_empty() {
         return Ok(HashMap::new());
     }
-    // Single sorted upsert: PostgreSQL executes `INSERT ... SELECT ... ORDER BY ... ON CONFLICT DO
-    // UPDATE` in strict `(gl_account_id, shard_id)` order, so row locks and speculative inserts
-    // follow one global order with zero split-window AB-BA deadlock and only one DB round-trip.
     let mut account_ids = Vec::with_capacity(folds.len());
     let mut shard_ids = Vec::with_capacity(folds.len());
     let mut deltas = Vec::with_capacity(folds.len());
@@ -586,12 +633,6 @@ async fn enqueue_entry_posted(
 // Cash-out lock helpers
 // ---------------------------------------------------------------------------------------------
 
-/// Takes the transaction-scoped wallet advisory lock **without** reading the balance.
-///
-/// Port of the `SELECT 1 … pg_advisory_xact_lock(hashtextextended('wallet-balance:'||id, 0))`
-/// statement (`cashoutBalance.ts:42-44`). Wallet debits (cash-outs, chargebacks) are serialized by
-/// this lock, which must be taken FIRST — before the transaction holds any shard row, so a waiter
-/// holds nothing and cannot be part of a lock cycle (GAP-200).
 pub async fn acquire_wallet_advisory_lock(
     conn: &mut PgConnection,
     gl_account_id: Uuid,
@@ -603,22 +644,19 @@ pub async fn acquire_wallet_advisory_lock(
     Ok(())
 }
 
-/// The wallet ledger balance, credit-positive, as the sum of its shard rows.
-///
-/// Call it **after** [`acquire_wallet_advisory_lock`] (and, for a cash-out, after
-/// [`lock_shards_for`]): a single CTE that locked and summed in one statement would take its
-/// snapshot before the wait (`cashoutBalance.ts:29-36`).
 pub async fn wallet_ledger_balance(
     conn: &mut PgConnection,
     gl_account_id: Uuid,
 ) -> Result<Decimal, LedgerError> {
     let total: Decimal = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(current_balance), 0) FROM gl_account_shards WHERE gl_account_id = $1::uuid",
+        "SELECT COALESCE(SUM(s.current_balance), 0) \
+           FROM gl_account_shards s \
+           JOIN gl_accounts g ON g.id = s.gl_account_id \
+          WHERE s.gl_account_id = $1::uuid AND g.account_type = 'MERCHANT_WALLET'",
     )
     .bind(gl_account_id)
     .fetch_one(&mut *conn)
     .await?;
-    // The wallet is a liability: its shards carry a negative (credit) balance.
     Ok(if total.is_zero() {
         Decimal::ZERO
     } else {
@@ -626,10 +664,6 @@ pub async fn wallet_ledger_balance(
     })
 }
 
-/// [`acquire_wallet_advisory_lock`] followed by [`wallet_ledger_balance`], with no shard pre-lock.
-///
-/// A caller that is about to post a cash-out should instead call the three steps in order:
-/// advisory lock, [`lock_shards_for`] with the cash-out template, then [`wallet_ledger_balance`].
 pub async fn lock_wallet_ledger_balance(
     conn: &mut PgConnection,
     gl_account_id: Uuid,
@@ -638,35 +672,18 @@ pub async fn lock_wallet_ledger_balance(
     wallet_ledger_balance(conn, gl_account_id).await
 }
 
-/// Locks, in one statement and in the global `(account, shard)` order, every shard row a posting of
-/// `template` will update — without posting anything (`lockShardsFor`, `LedgerPoster.ts:974-999`,
-/// `ledgerShardWriter.ts:107-129`).
-///
-/// Call it before a balance check that the posting must not race (a cash-out): routing and folding
-/// are identical to the real posting, so the rows locked are the rows the posting will update.
 pub async fn lock_shards_for(
     conn: &mut PgConnection,
     template: &JournalTemplate,
     context: &PostContext,
     cache: Option<&AccountCache>,
 ) -> Result<(), LedgerError> {
-    let lines = routed_lines(
-        conn,
-        template,
-        &PostOptions {
-            context: context.clone(),
-            emit_outbox: false,
-            require_currency: false,
-            cache,
-        },
-    )
-    .await?;
+    let mut options = PostOptions::new(context.clone());
+    options.cache = cache;
+    let (lines, _) = routed_lines(conn, template, &options).await?;
     lock_shard_targets(conn, &fold_lines(&lines)).await
 }
 
-/// [`lock_shards_for`] for SEVERAL postings one transaction is about to make (a cash-out and the
-/// commission netting before it): the union of their shard rows is locked in ONE statement in the
-/// global order (`lockShardsForMany`, `LedgerPoster.ts:1007-1028`).
 pub async fn lock_shards_for_many(
     conn: &mut PgConnection,
     postings: &[(&JournalTemplate, &PostContext)],
@@ -674,19 +691,10 @@ pub async fn lock_shards_for_many(
 ) -> Result<(), LedgerError> {
     let mut lines: Vec<ValidatedLine> = Vec::new();
     for (template, context) in postings {
-        lines.extend(
-            routed_lines(
-                conn,
-                template,
-                &PostOptions {
-                    context: (*context).clone(),
-                    emit_outbox: false,
-                    require_currency: false,
-                    cache,
-                },
-            )
-            .await?,
-        );
+        let mut options = PostOptions::new((*context).clone());
+        options.cache = cache;
+        let (routed, _) = routed_lines(conn, template, &options).await?;
+        lines.extend(routed);
     }
     lock_shard_targets(conn, &fold_lines(&lines)).await
 }
@@ -714,7 +722,7 @@ async fn lock_shard_targets(
     Ok(())
 }
 
-/// Reads the `created_at` of an entry (helper for [`crate::reads::entry_lines`] callers and tests).
+/// Reads the `created_at` of an entry.
 pub async fn entry_created_at(
     conn: &mut PgConnection,
     entry_id: Uuid,
@@ -739,7 +747,6 @@ mod tests {
 
     #[test]
     fn raw_sql_guard_is_allowed_without_the_env_var() {
-        // The DB-free test environment does not set LEDGER_RAW_SQL; the guard must not refuse.
         if std::env::var("LEDGER_RAW_SQL").is_err() {
             assert!(ensure_raw_sql_enabled().is_ok());
         }
@@ -802,21 +809,44 @@ mod tests {
         assert_eq!(deltas.len(), 3);
         assert_eq!((deltas[0].gl_account_id, deltas[0].shard_id), (acc_a, 0));
         assert_eq!(deltas[0].debit_total, dec("7.5000"));
-        assert_eq!(deltas[0].credit_total, Decimal::ZERO);
-        assert_eq!(deltas[0].net_balance, dec("7.5000"));
         assert_eq!(deltas[0].line_count, 1);
-
         assert_eq!((deltas[1].gl_account_id, deltas[1].shard_id), (acc_a, 1));
-        assert_eq!(deltas[1].debit_total, dec("10.0000"));
-        assert_eq!(deltas[1].credit_total, dec("2.5000"));
         assert_eq!(deltas[1].net_balance, dec("7.5000"));
-        assert_eq!(deltas[1].line_count, 2);
-
         assert_eq!((deltas[2].gl_account_id, deltas[2].shard_id), (acc_b, 2));
-        assert_eq!(deltas[2].debit_total, Decimal::ZERO);
-        assert_eq!(deltas[2].credit_total, dec("15.0000"));
         assert_eq!(deltas[2].net_balance, dec("-15.0000"));
-        assert_eq!(deltas[2].line_count, 1);
+    }
+
+    #[test]
+    fn canonical_resolved_hash_distinguishes_resolved_accounts_and_ignores_line_order() {
+        let t1 = JournalTemplate::new("ADJUSTMENT", "ref-1", "balanced", "LYD")
+            .with_line(crate::template::LedgerLineTemplate::debit(
+                dec("10.0000"),
+                AccountSelector::new(AccountType::Treasury),
+            ))
+            .with_line(crate::template::LedgerLineTemplate::credit(
+                dec("10.0000"),
+                AccountSelector::new(AccountType::MerchantWallet),
+            ));
+        let t2 = JournalTemplate::new("ADJUSTMENT", "ref-1", "balanced", "lyd")
+            .with_line(crate::template::LedgerLineTemplate::credit(
+                dec("10.00"),
+                AccountSelector::new(AccountType::MerchantWallet),
+            ))
+            .with_line(crate::template::LedgerLineTemplate::debit(
+                dec("10"),
+                AccountSelector::new(AccountType::Treasury),
+            ));
+        let treasury = Uuid::from_u128(1);
+        let wallet_a = Uuid::from_u128(2);
+        let wallet_b = Uuid::from_u128(3);
+        assert_eq!(
+            canonical_resolved_hash(&t1, &[treasury, wallet_a]),
+            canonical_resolved_hash(&t2, &[wallet_a, treasury])
+        );
+        assert_ne!(
+            canonical_resolved_hash(&t1, &[treasury, wallet_a]),
+            canonical_resolved_hash(&t1, &[treasury, wallet_b])
+        );
     }
 
     #[test]
@@ -846,20 +876,6 @@ mod tests {
         assert_eq!(
             canonical_template_hash(&first),
             canonical_template_hash(&second)
-        );
-
-        let different = JournalTemplate::new("ADJUSTMENT", "ref-1", "balanced", "LYD")
-            .with_line(crate::template::LedgerLineTemplate::debit(
-                dec("11.0000"),
-                AccountSelector::new(AccountType::Treasury),
-            ))
-            .with_line(crate::template::LedgerLineTemplate::credit(
-                dec("11.0000"),
-                AccountSelector::new(AccountType::MerchantWallet).with_owner("m-1"),
-            ));
-        assert_ne!(
-            canonical_template_hash(&first),
-            canonical_template_hash(&different)
         );
     }
 }

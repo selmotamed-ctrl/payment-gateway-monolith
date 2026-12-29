@@ -147,6 +147,40 @@ pub async fn apply_entry_deltas_to_daily_balances(
     if deltas.is_empty() || !projection_exists(conn).await? {
         return Ok(0);
     }
+    apply_entry_deltas_unchecked(conn, balance_date, currency, deltas).await
+}
+
+/// Same as [`apply_entry_deltas_to_daily_balances`], caching the `to_regclass` probe on `cache`
+/// when provided so steady-state postings do not issue an extra `SELECT to_regclass(...)` round
+/// trip on every journal entry.
+pub(crate) async fn apply_entry_deltas_with_cache(
+    conn: &mut PgConnection,
+    balance_date: NaiveDate,
+    currency: &str,
+    deltas: &[DailyBalanceDelta],
+    cache: Option<&crate::accounts::AccountCache>,
+) -> Result<u64, LedgerError> {
+    if deltas.is_empty() {
+        return Ok(0);
+    }
+    let known_present = cache.is_some_and(crate::accounts::AccountCache::is_projection_present);
+    if !known_present {
+        if !projection_exists(conn).await? {
+            return Ok(0);
+        }
+        if let Some(cache) = cache {
+            cache.mark_projection_present();
+        }
+    }
+    apply_entry_deltas_unchecked(conn, balance_date, currency, deltas).await
+}
+
+async fn apply_entry_deltas_unchecked(
+    conn: &mut PgConnection,
+    balance_date: NaiveDate,
+    currency: &str,
+    deltas: &[DailyBalanceDelta],
+) -> Result<u64, LedgerError> {
     let normalized_currency =
         if currency.len() == 3 && currency.bytes().all(|b| b.is_ascii_uppercase()) {
             std::borrow::Cow::Borrowed(currency)

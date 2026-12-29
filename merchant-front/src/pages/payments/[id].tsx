@@ -117,6 +117,7 @@ type PaymentDetailResponse = {
     adjustments?: PaymentAdjustment[];
     refundedAmount?: string | null;
     refundableAmount?: string | null;
+    postingStatus?: "SETTLED" | "RECONCILIATION_PENDING" | "PENDING" | null;
     disputes?: PaymentDispute[];
     timeline?: TimelineEvent[];
 };
@@ -314,6 +315,12 @@ const PaymentDetailPage = dc(() => {
                 </PageHeader>
 
                 {error.value ? <PgAlert tone="danger">{error.value}</PgAlert> : null}
+
+                {detail.value?.postingStatus === "RECONCILIATION_PENDING" ? (
+                    <PgAlert tone="warning">
+                        {t("Settlement reconciliation is pending for this payment. Your wallet balance is being verified by finance operations.")}
+                    </PgAlert>
+                ) : null}
 
                 <StateView loading={loading.value} minHeight="220px">
                     {detail.value ? (

@@ -2390,6 +2390,33 @@ mod live_governance {
     ) -> Uuid {
         let id = pg_types::new_v7();
         let now = Utc::now().naive_utc();
+        if owner.is_none() {
+            sqlx::query(
+                "INSERT INTO gl_accounts (id, created_at, updated_at, account_type, owner_id, currency)
+                 VALUES ($1::uuid, $2, $3, $4::\"GlAccountType\", NULL, $5)
+                 ON CONFLICT (account_type, currency)
+                 WHERE owner_id IS NULL AND gateway_id IS NULL AND credential_set_id IS NULL AND env IS NULL
+                 DO NOTHING",
+            )
+            .bind(id)
+            .bind(now)
+            .bind(now)
+            .bind(account_type)
+            .bind(CURRENCY)
+            .execute(&mut *conn)
+            .await
+            .expect("seed global gl account");
+            return sqlx::query_scalar(
+                "SELECT id FROM gl_accounts
+                  WHERE account_type = $1::\"GlAccountType\" AND currency = $2
+                    AND owner_id IS NULL AND gateway_id IS NULL AND credential_set_id IS NULL AND env IS NULL",
+            )
+            .bind(account_type)
+            .bind(CURRENCY)
+            .fetch_one(&mut *conn)
+            .await
+            .expect("fetch global gl account");
+        }
         sqlx::query(
             "INSERT INTO gl_accounts (id, created_at, updated_at, account_type, owner_id, currency)
              VALUES ($1::uuid, $2, $3, $4::\"GlAccountType\", $5, $6)",

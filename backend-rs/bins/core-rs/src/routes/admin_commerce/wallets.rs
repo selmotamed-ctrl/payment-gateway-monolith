@@ -22,7 +22,7 @@ use pg_domain_auth::Principal;
 use pg_http::ApiError;
 use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use super::common::{self, Flags, MerchantRef};
@@ -371,6 +371,7 @@ pub async fn list(
 /// `GET /internal/admin/wallets/:id`.
 pub async fn detail(
     pool: &PgPool,
+    execution_plane: &str,
     principal: Option<&Principal>,
     id: &str,
 ) -> Result<Value, ApiError> {
@@ -472,6 +473,84 @@ pub async fn detail(
         "pendingApprovals".to_owned(),
         Value::Array(load_pending_approvals(pool, &wallet.id).await?),
     );
+    let integrity = if flags.can_financial {
+        let gl_uuid = Uuid::parse_str(&wallet.gl_account_id).ok();
+        let lifecycle: Option<String> = if let Some(gid) = gl_uuid {
+            sqlx::query_scalar("SELECT lifecycle_status FROM gl_accounts WHERE id = $1::uuid")
+                .bind(gid)
+                .fetch_optional(pool)
+                .await
+                .map_err(common::database_error)?
+        } else {
+            None
+        };
+        let open_findings: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM financial_integrity_findings
+              WHERE execution_plane = $3
+                AND (wallet_id = $1::uuid OR ($2::uuid IS NOT NULL AND (expected_account_id = $2::uuid OR actual_account_id = $2::uuid)))
+                AND status IN ('OPEN', 'CORRECTION_PENDING')",
+        )
+        .bind(wallet_id)
+        .bind(gl_uuid)
+        .bind(execution_plane)
+        .fetch_one(pool)
+        .await
+        .map_err(common::database_error)?;
+        let last_audit_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+            "SELECT MAX(cutoff_at) FROM financial_integrity_audit_runs WHERE execution_plane = $1 AND complete = true",
+        )
+        .bind(execution_plane)
+        .fetch_optional(pool)
+        .await
+        .map_err(common::database_error)?
+        .flatten();
+        let corrections_rows = if let Some(gid) = gl_uuid {
+            sqlx::query(
+                "SELECT id, type::text AS type_name, state::text AS state,
+                        source_gl_account_id, target_gl_account_id, journal_entry_id,
+                        amount::text AS amount, created_at
+                   FROM adjustments
+                  WHERE type = 'WALLET_RECLASSIFICATION'
+                    AND (source_gl_account_id = $1::uuid OR target_gl_account_id = $1::uuid)
+                  ORDER BY created_at DESC LIMIT 20",
+            )
+            .bind(gid)
+            .fetch_all(pool)
+            .await
+            .map_err(common::database_error)?
+        } else {
+            Vec::new()
+        };
+        let related_corrections: Vec<Value> = corrections_rows
+            .into_iter()
+            .map(|r| {
+                json!({
+                    "id": common::uuid_text(&r, "id").unwrap_or_default(),
+                    "type": r.try_get::<String, _>("type_name").unwrap_or_default(),
+                    "state": r.try_get::<String, _>("state").unwrap_or_default(),
+                    "journalEntryId": r.try_get::<Option<Uuid>, _>("journal_entry_id").unwrap_or(None),
+                    "amount": r.try_get::<String, _>("amount").unwrap_or_default(),
+                })
+            })
+            .collect();
+        let status = if open_findings > 0 {
+            "NEEDS_REVIEW"
+        } else if last_audit_at.is_some() {
+            "VERIFIED"
+        } else {
+            "NOT_AUDITED"
+        };
+        json!({
+            "status": status,
+            "lifecycleStatus": lifecycle.unwrap_or_else(|| "ACTIVE".to_owned()),
+            "openExceptions": open_findings,
+            "lastReconciledAt": common::iso_utc_value(last_audit_at),
+            "relatedCorrections": related_corrections,
+        })
+    } else {
+        json!({ "status": "RESTRICTED" })
+    };
+    base.insert("integrity".to_owned(), integrity);
     base.insert(
         "redactedFields".to_owned(),
         if flags.can_financial {

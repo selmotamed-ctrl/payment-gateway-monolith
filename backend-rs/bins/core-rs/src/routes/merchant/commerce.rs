@@ -1942,8 +1942,24 @@ pub fn get_payment<'a>(
             })
         });
 
+        let mut conn = match pool.acquire().await {
+            Ok(c) => c,
+            Err(error) => return error_response(request, database_error(error)),
+        };
+        let posting_status =
+            match pg_ledger::integrity::verify_attempt_wallet_posting(&mut conn, id).await {
+                Ok(Some(v)) => match v.status.as_str() {
+                    "VERIFIED" | "CORRECTED" | "HISTORICAL_EVIDENCE_UNAVAILABLE" => "SETTLED",
+                    "PENDING" => "PENDING",
+                    _ => "RECONCILIATION_PENDING",
+                },
+                _ => "PENDING",
+            };
+        drop(conn);
+
         json_ok(&json!({
             "attempt": attempt,
+            "postingStatus": posting_status,
             "rail": rail_json,
             "gateway": gateway_json,
             "link": link_json,

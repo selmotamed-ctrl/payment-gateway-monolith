@@ -1352,4 +1352,8 @@ export const appCatalogue: Record<string, [string, string]> = {
     "Edit Terminal": ["Edit Terminal", "تعديل الجهاز"],
     "Terminal Details": ["Terminal Details", "تفاصيل الجهاز"],
     "Terminal ID": ["Terminal ID", "معرّف الجهاز"],
+    "Settlement reconciliation is pending for this payment. Your wallet balance is being verified by finance operations.": [
+        "Settlement reconciliation is pending for this payment. Your wallet balance is being verified by finance operations.",
+        "مطابقة التسوية قيد الانتظار لهذا الدفع. يجري التحقق من رصيد محفظتك من قِبل فريق المالية.",
+    ],
 };

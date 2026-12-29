@@ -74,6 +74,65 @@ pub enum LedgerError {
         actual: String,
     },
 
+    /// A resolved account does not have the `GlAccountType` declared by the line selector.
+    #[error("account {gl_account_id} has type {actual} but the journal line expects {expected}")]
+    AccountTypeMismatch {
+        gl_account_id: Uuid,
+        expected: AccountType,
+        actual: String,
+    },
+
+    /// A merchant-scoped account belongs to a different owner (or has no owner).
+    #[error("account {gl_account_id} is owned by {actual:?} but the posting requires {expected}")]
+    AccountOwnerMismatch {
+        gl_account_id: Uuid,
+        expected: String,
+        actual: Option<String>,
+    },
+
+    /// A gateway-scoped account does not match the required gateway, credential set, or env.
+    #[error(
+        "account {gl_account_id} {dimension} is {actual:?} but the posting requires {expected}"
+    )]
+    AccountScopeMismatch {
+        gl_account_id: Uuid,
+        dimension: &'static str,
+        expected: String,
+        actual: Option<String>,
+    },
+
+    /// A scoped lookup matched more than one GL account and cannot be resolved deterministically.
+    #[error(
+        "{account_type} lookup matched {matches} accounts; an explicit account pin is required"
+    )]
+    AmbiguousAccount {
+        account_type: AccountType,
+        matches: usize,
+    },
+
+    /// A scoped account type was requested without its mandatory ownership/scope dimension.
+    #[error("{account_type} requires {dimension} to resolve safely")]
+    MissingScopeDimension {
+        account_type: AccountType,
+        dimension: &'static str,
+    },
+
+    /// A GL account is archived/inactive and cannot accept a new forward posting.
+    #[error("account {gl_account_id} is {status} and cannot accept this posting")]
+    AccountInactive { gl_account_id: Uuid, status: String },
+
+    /// The `wallets` row bound to a `MERCHANT_WALLET` GL account is missing, mismatched, or closed.
+    #[error("wallet binding invalid for GL account {gl_account_id}: {reason}")]
+    WalletBindingInvalid { gl_account_id: Uuid, reason: String },
+
+    /// A `PostContext.accounts` override would collapse multiple bare lines of the same type onto
+    /// a single account id.
+    #[error(
+        "context account override for {account_type} is ambiguous across multiple lines; \
+         pin selector.account_id on each line instead"
+    )]
+    DuplicateContextOverride { account_type: AccountType },
+
     /// The pure router refused the line/route alignment.
     #[error("journal template routing failed: {0}")]
     ShardRouting(#[from] pg_domain_ledger::ShardRouteError),
@@ -124,6 +183,14 @@ impl LedgerError {
             Self::EntryConflict => "JOURNAL_ENTRY_CONFLICT",
             Self::MissingCurrency => "MISSING_LEDGER_CURRENCY",
             Self::CurrencyMismatch { .. } => "LEDGER_CURRENCY_MISMATCH",
+            Self::AccountTypeMismatch { .. } => "GL_ACCOUNT_TYPE_MISMATCH",
+            Self::AccountOwnerMismatch { .. } => "GL_ACCOUNT_OWNER_MISMATCH",
+            Self::AccountScopeMismatch { .. } => "GL_ACCOUNT_SCOPE_MISMATCH",
+            Self::AmbiguousAccount { .. } => "GL_ACCOUNT_AMBIGUOUS",
+            Self::MissingScopeDimension { .. } => "GL_ACCOUNT_SCOPE_REQUIRED",
+            Self::AccountInactive { .. } => "GL_ACCOUNT_INACTIVE",
+            Self::WalletBindingInvalid { .. } => "WALLET_GL_MAPPING_MISMATCH",
+            Self::DuplicateContextOverride { .. } => "GL_ACCOUNT_CONTEXT_OVERRIDE_AMBIGUOUS",
             Self::ShardNotFound { .. } => "GL_SHARD_NOT_FOUND",
             Self::RepairPlanChanged => "SHARD_REPAIR_PLAN_CHANGED",
             Self::RepairNeedsApproval => "SHARD_REPAIR_NEEDS_APPROVAL",
@@ -173,6 +240,41 @@ mod tests {
                 gl_account_id: Uuid::nil(),
                 expected: "LYD".to_owned(),
                 actual: "USD".to_owned(),
+            },
+            LedgerError::AccountTypeMismatch {
+                gl_account_id: Uuid::nil(),
+                expected: AccountType::Suspense,
+                actual: "MERCHANT_WALLET".to_owned(),
+            },
+            LedgerError::AccountOwnerMismatch {
+                gl_account_id: Uuid::nil(),
+                expected: "m1".to_owned(),
+                actual: Some("m2".to_owned()),
+            },
+            LedgerError::AccountScopeMismatch {
+                gl_account_id: Uuid::nil(),
+                dimension: "gateway_id",
+                expected: "g1".to_owned(),
+                actual: Some("g2".to_owned()),
+            },
+            LedgerError::AmbiguousAccount {
+                account_type: AccountType::MerchantWallet,
+                matches: 2,
+            },
+            LedgerError::MissingScopeDimension {
+                account_type: AccountType::MerchantWallet,
+                dimension: "owner_id",
+            },
+            LedgerError::AccountInactive {
+                gl_account_id: Uuid::nil(),
+                status: "ARCHIVED".to_owned(),
+            },
+            LedgerError::WalletBindingInvalid {
+                gl_account_id: Uuid::nil(),
+                reason: "missing wallet".to_owned(),
+            },
+            LedgerError::DuplicateContextOverride {
+                account_type: AccountType::MerchantWallet,
             },
             LedgerError::ShardNotFound {
                 gl_account_id: Uuid::nil(),

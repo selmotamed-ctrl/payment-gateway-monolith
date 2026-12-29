@@ -33,12 +33,18 @@ export interface JournalEntryLine {
     direction: "DEBIT" | "CREDIT";
     amount: string;
     createdAt: string;
+    verificationStatus?: string;
     glAccount: {
         id: string;
         accountType: string;
         currency: string;
         ownerId: string | null;
+        gatewayId?: string | null;
+        credentialSetId?: string | null;
+        env?: string | null;
+        lifecycleStatus?: string;
         walletId?: string | null;
+        walletName?: string | null;
     };
 }
 
@@ -49,6 +55,26 @@ export interface JournalEntryDetail {
     description: string;
     createdAt: string;
     balanced: boolean;
+    mathematicallyBalanced?: boolean;
+    semanticallyValid?: boolean;
+    integrityFindings?: Array<{
+        id: string;
+        code: string;
+        severity: string;
+        status: string;
+        expectedAccountId?: string | null;
+        actualAccountId?: string | null;
+        correctionJournalEntryId?: string | null;
+    }>;
+    relatedCorrections?: Array<{
+        id: string;
+        type: string;
+        state: string;
+        sourceGlAccountId?: string | null;
+        targetGlAccountId: string;
+        journalEntryId?: string | null;
+        amount: string;
+    }>;
     totalDebit: string;
     totalCredit: string;
     currency: string | null;
@@ -331,6 +357,22 @@ export default defineComponent({
                             {accountLabel(row.glAccount.accountType)}
                         </PgButton>
                         <MonoRef value={row.glAccount.id} truncate={18} />
+                        {(row.glAccount.walletName || row.glAccount.env || row.glAccount.lifecycleStatus === "ARCHIVED" || row.verificationStatus === "ACCOUNT_MISMATCH") && (
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap", fontSize: "11px", color: "var(--pg-ink-muted)" }}>
+                                {row.glAccount.walletName && <span>{row.glAccount.walletName}</span>}
+                                {row.glAccount.env && <StatusBadge status={row.glAccount.env} label={row.glAccount.env} toneOverride="neutral" showDot={false} />}
+                                {row.glAccount.lifecycleStatus === "ARCHIVED" && (
+                                    <StatusBadge status="ARCHIVED" label={t("Archived")} toneOverride="warning" showDot={false} />
+                                )}
+                                {row.verificationStatus && row.verificationStatus !== "VERIFIED" && (
+                                    <StatusBadge
+                                        status={row.verificationStatus}
+                                        label={formatHumanStatus(row.verificationStatus)}
+                                        toneOverride={row.verificationStatus === "ACCOUNT_MISMATCH" ? "danger" : "warning"}
+                                    />
+                                )}
+                            </span>
+                        )}
                     </div>
                 ),
             },
@@ -570,13 +612,18 @@ export default defineComponent({
                             />
                         </SurfaceCard>
 
-                        <SurfaceCard title={t("Balance verification")}>
+                        <SurfaceCard title={t("Balance and semantic verification")}>
                             <PgStack gap="md">
                                 <span style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                                     <StatusBadge
                                         status={balanced.value ? "BALANCED" : "UNBALANCED"}
-                                        label={balanced.value ? t("Balanced") : t("Unbalanced")}
+                                        label={balanced.value ? t("Mathematically balanced") : t("Unbalanced")}
                                         toneOverride={balanced.value ? "success" : "danger"}
+                                    />
+                                    <StatusBadge
+                                        status={detail.semanticallyValid === false ? "SEMANTIC_ISSUE" : "SEMANTIC_OK"}
+                                        label={detail.semanticallyValid === false ? t("Integrity issue found") : t("No open integrity issues")}
+                                        toneOverride={detail.semanticallyValid === false ? "danger" : "success"}
                                     />
                                     <span class="pg-tabular" dir="ltr" style={{ fontSize: "12.5px", color: "var(--pg-ink-secondary)" }}>
                                         {t("Σ Debits")} {balanced.value ? "=" : "≠"} {t("Σ Credits")}
@@ -587,6 +634,11 @@ export default defineComponent({
                                         </span>
                                     )}
                                 </span>
+                                {balanced.value && detail.semanticallyValid === false && (
+                                    <PgAlert tone="warning" density="compact">
+                                        {t("This journal entry is mathematically balanced, yet one or more lines fail semantic integrity checks (for example, crediting the wrong wallet GL account).")}
+                                    </PgAlert>
+                                )}
                                 {detail.lines.length === 0 ? (
                                     <PgAlert tone="danger" density="compact">
                                         {t("This entry has no lines; it cannot be balanced.")}
@@ -597,6 +649,90 @@ export default defineComponent({
                             </PgStack>
                         </SurfaceCard>
                     </div>
+
+                    {((detail.integrityFindings?.length ?? 0) > 0 || (detail.relatedCorrections?.length ?? 0) > 0) && (
+                        <div
+                            style={{
+                                display: "grid",
+                                gridTemplateColumns: "repeat(auto-fit, minmax(min(360px, 100%), 1fr))",
+                                gap: "var(--pg-space-section)",
+                                alignItems: "start",
+                            }}
+                        >
+                            {(detail.integrityFindings?.length ?? 0) > 0 && (
+                                <SurfaceCard title={t("Integrity findings")}>
+                                    <PgStack gap="sm">
+                                        <DescriptionList
+                                            items={detail.integrityFindings!.map((f) => ({
+                                                label: `${f.severity} · ${f.code}`,
+                                                value: (
+                                                    <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                                        <StatusBadge
+                                                            status={f.status}
+                                                            label={formatHumanStatus(f.status)}
+                                                            toneOverride={f.status === "CORRECTED" ? "success" : f.status === "OPEN" ? "danger" : "warning"}
+                                                        />
+                                                        {f.correctionJournalEntryId && (
+                                                            <PgButton
+                                                                size="x-small"
+                                                                variant="text"
+                                                                onClick={() =>
+                                                                    void router.push({
+                                                                        name: relatedRouteName(route, "JournalEntryDetail"),
+                                                                        params: { id: f.correctionJournalEntryId! },
+                                                                    })
+                                                                }
+                                                            >
+                                                                {t("Correction journal")}
+                                                            </PgButton>
+                                                        )}
+                                                    </span>
+                                                ),
+                                            }))}
+                                        />
+                                        <div>
+                                            <PgButton
+                                                size="small"
+                                                variant="tonal"
+                                                prependIcon="mdi-shield-check-outline"
+                                                onClick={() =>
+                                                    void router.push({ name: relatedRouteName(route, "FinancialIntegrity") })
+                                                }
+                                            >
+                                                {t("Open Financial Integrity")}
+                                            </PgButton>
+                                        </div>
+                                    </PgStack>
+                                </SurfaceCard>
+                            )}
+                            {(detail.relatedCorrections?.length ?? 0) > 0 && (
+                                <SurfaceCard title={t("Related corrections")}>
+                                    <DescriptionList
+                                        items={detail.relatedCorrections!.map((c) => ({
+                                            label: `${formatHumanStatus(c.type)} · ${formatHumanStatus(c.state)}`,
+                                            value: (
+                                                <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                                    <MoneyDisplay amount={c.amount} currency={singleCurrency.value} decimals={4} size="sm" />
+                                                    <PgButton
+                                                        size="x-small"
+                                                        variant="text"
+                                                        onClick={() =>
+                                                            void router.push({
+                                                                name: relatedRouteName(route, "AdjustmentDetail"),
+                                                                params: { id: c.id },
+                                                            })
+                                                        }
+                                                    >
+                                                        {t("Open adjustment")}
+                                                    </PgButton>
+                                                </span>
+                                            ),
+                                        }))}
+                                    />
+                                </SurfaceCard>
+                            )}
+                        </div>
+                    )}
 
                     <SurfaceCard
                         title={t("Double-entry lines")}

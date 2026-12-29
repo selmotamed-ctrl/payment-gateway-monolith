@@ -388,11 +388,13 @@ async fn journal_entry_detail_inner(
     let lines = sqlx::query(
         "SELECT jl.id, jl.created_at, jl.direction::text AS direction, jl.amount::text AS amount,
                 g.id AS gl_account_id, g.account_type::text AS account_type,
-                g.currency::text AS currency, g.owner_id, w.id AS wallet_id
+                trim(g.currency::text) AS currency, g.owner_id,
+                g.gateway_id, g.credential_set_id, g.env, g.lifecycle_status,
+                w.id AS wallet_id, w.name AS wallet_name
          FROM journal_lines jl
          INNER JOIN gl_accounts g ON g.id = jl.gl_account_id
          LEFT JOIN LATERAL (
-             SELECT id FROM wallets WHERE gl_account_id = g.id LIMIT 1
+             SELECT id, name FROM wallets WHERE gl_account_id = g.id LIMIT 1
          ) w ON TRUE
          WHERE jl.entry_id = $1::uuid
            AND jl.created_at >= $2 AND jl.created_at <= $3
@@ -405,23 +407,101 @@ async fn journal_entry_detail_inner(
     .await
     .map_err(sqlx_error)?;
 
+    let open_findings = sqlx::query(
+        "SELECT id, code, severity, status, expected_account_id, actual_account_id,
+                correction_journal_entry_id
+           FROM financial_integrity_findings
+          WHERE journal_entry_id = $1::uuid
+          ORDER BY last_detected_at DESC",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await
+    .map_err(sqlx_error)?;
+    let mut semantically_valid = true;
+    let mut mismatched_accounts = std::collections::BTreeSet::new();
+    let mut findings_json = Vec::with_capacity(open_findings.len());
+    for f in &open_findings {
+        let st: String = f.try_get("status").map_err(sqlx_error)?;
+        let sev: String = f.try_get("severity").map_err(sqlx_error)?;
+        if matches!(st.as_str(), "OPEN" | "CORRECTION_PENDING") && (sev == "P0" || sev == "P1") {
+            semantically_valid = false;
+            if let Some(acc) = f
+                .try_get::<Option<Uuid>, _>("actual_account_id")
+                .map_err(sqlx_error)?
+            {
+                mismatched_accounts.insert(acc);
+            }
+        }
+        findings_json.push(json!({
+            "id": f.try_get::<Uuid, _>("id").map_err(sqlx_error)?,
+            "code": f.try_get::<String, _>("code").map_err(sqlx_error)?,
+            "severity": sev,
+            "status": st,
+            "expectedAccountId": f.try_get::<Option<Uuid>, _>("expected_account_id").map_err(sqlx_error)?,
+            "actualAccountId": f.try_get::<Option<Uuid>, _>("actual_account_id").map_err(sqlx_error)?,
+            "correctionJournalEntryId": f.try_get::<Option<Uuid>, _>("correction_journal_entry_id").map_err(sqlx_error)?,
+        }));
+    }
+
+    let related_corrections = sqlx::query(
+        "SELECT id, type::text AS type_name, state::text AS state,
+                source_gl_account_id, target_gl_account_id, journal_entry_id, amount::text AS amount
+           FROM adjustments
+          WHERE original_journal_entry_id = $1::uuid
+          ORDER BY created_at DESC",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await
+    .map_err(sqlx_error)?;
+    let corrections_json: Vec<Value> = related_corrections
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.try_get::<Uuid, _>("id").unwrap_or_default(),
+                "type": r.try_get::<String, _>("type_name").unwrap_or_default(),
+                "state": r.try_get::<String, _>("state").unwrap_or_default(),
+                "sourceGlAccountId": r.try_get::<Option<Uuid>, _>("source_gl_account_id").unwrap_or(None),
+                "targetGlAccountId": r.try_get::<Uuid, _>("target_gl_account_id").unwrap_or_default(),
+                "journalEntryId": r.try_get::<Option<Uuid>, _>("journal_entry_id").unwrap_or(None),
+                "amount": r.try_get::<String, _>("amount").unwrap_or_default(),
+            })
+        })
+        .collect();
+
     let mut totals = LineTotals::default();
     let mut lines_json = Vec::with_capacity(lines.len());
     for line in &lines {
         let direction: String = line.try_get("direction").map_err(sqlx_error)?;
         let amount = money_dec(&line.try_get::<String, _>("amount").map_err(sqlx_error)?);
         let currency: String = line.try_get("currency").map_err(sqlx_error)?;
+        let gl_id: Uuid = line.try_get("gl_account_id").map_err(sqlx_error)?;
+        let lifecycle: String = line.try_get("lifecycle_status").map_err(sqlx_error)?;
+        let line_status = if mismatched_accounts.contains(&gl_id) {
+            "ACCOUNT_MISMATCH"
+        } else if lifecycle == "ARCHIVED" {
+            "ARCHIVED_ACCOUNT"
+        } else {
+            "VERIFIED"
+        };
         totals.add(&direction, amount, Some(&currency));
         lines_json.push(json!({
             "lineId": line.try_get::<Uuid, _>("id").map_err(sqlx_error)?,
             "direction": direction,
             "amount": money4(amount),
+            "verificationStatus": line_status,
             "glAccount": {
-                "id": line.try_get::<Uuid, _>("gl_account_id").map_err(sqlx_error)?,
+                "id": gl_id,
                 "accountType": line.try_get::<String, _>("account_type").map_err(sqlx_error)?,
                 "currency": currency,
                 "ownerId": line.try_get::<Option<String>, _>("owner_id").map_err(sqlx_error)?,
+                "gatewayId": line.try_get::<Option<Uuid>, _>("gateway_id").map_err(sqlx_error)?,
+                "credentialSetId": line.try_get::<Option<Uuid>, _>("credential_set_id").map_err(sqlx_error)?,
+                "env": line.try_get::<Option<String>, _>("env").map_err(sqlx_error)?,
+                "lifecycleStatus": lifecycle,
                 "walletId": line.try_get::<Option<Uuid>, _>("wallet_id").map_err(sqlx_error)?,
+                "walletName": line.try_get::<Option<String>, _>("wallet_name").map_err(sqlx_error)?,
             },
             "createdAt": iso_naive(line.try_get::<NaiveDateTime, _>("created_at").map_err(sqlx_error)?),
         }));
@@ -434,6 +514,10 @@ async fn journal_entry_detail_inner(
         "description": description,
         "createdAt": iso_naive(created_at),
         "balanced": totals.balanced(),
+        "mathematicallyBalanced": totals.balanced(),
+        "semanticallyValid": semantically_valid,
+        "integrityFindings": findings_json,
+        "relatedCorrections": corrections_json,
         "totalDebit": money4(totals.debit),
         "totalCredit": money4(totals.credit),
         "currency": totals.currency(),

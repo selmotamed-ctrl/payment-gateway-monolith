@@ -143,9 +143,26 @@ pub async fn execute_approved_refund(
     // claim's row lock. The adjustment id is the idempotency id every rail receives.
     let attempt_id = claim.attempt.id.to_string();
     let adjustment_id = claim.adjustment_id.to_string();
-    let gateway_outcome = gateway
+    let gateway_outcome = match gateway
         .refund(&attempt_id, claim.amount, &adjustment_id)
-        .await?;
+        .await
+    {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            // The provider request may already have executed before the transport/runtime error.
+            // Transition immediately to pending reconciliation & schedule REFUND_INQUIRY rather
+            // than returning Err while the adjustment sits in EXECUTING with no inquiry job.
+            let _ = phases
+                .pending(
+                    context,
+                    claim.attempt.id,
+                    claim.amount,
+                    &format!("PROVIDER_ERROR: {error}"),
+                )
+                .await;
+            return Err(error);
+        }
+    };
     let status = gateway_outcome.status.trim().to_ascii_uppercase();
     if status == "UNKNOWN" || status == "FAILED" {
         // The gateway may or may not have moved the money: never book a refund it did not confirm.
@@ -153,12 +170,28 @@ pub async fn execute_approved_refund(
             .pending(context, claim.attempt.id, claim.amount, &status)
             .await;
     }
-    // Phase 3: SUCCEEDED / REFUNDED / PARTIALLY_REFUNDED (and any other non-UNKNOWN/FAILED answer,
-    // exactly like the TypeScript) books the ordinary refund journal.
+    // Phase 3: SUCCEEDED / REFUNDED / PARTIALLY_REFUNDED books the ordinary refund journal.
+    // If local finalization fails AFTER the provider confirmed the refund, immediately park the
+    // adjustment in pending reconciliation / REFUND_INQUIRY so the retry does not silently treat
+    // `EXECUTING` as an `InFlight` no-op and reset the approval back to `PENDING_REVIEW`.
     let ownership_mode = gateway_outcome.ownership_mode;
-    phases
+    match phases
         .finalize(context, &claim, &status, ownership_mode.as_deref())
         .await
+    {
+        Ok(result) => Ok(result),
+        Err(error) => {
+            let _ = phases
+                .pending(
+                    context,
+                    claim.attempt.id,
+                    claim.amount,
+                    &format!("FINALIZE_FAILED_AFTER_{status}: {error}"),
+                )
+                .await;
+            Err(error)
+        }
+    }
 }
 
 /// The SQL implementation of the three phases (`runIsolatedTransaction` + the finance entry points).
@@ -394,6 +427,7 @@ mod tests {
             rail_id: Uuid::parse_str("0190a5c4-0000-7000-8000-000000000005").expect("rail"),
             route_id: Uuid::parse_str("0190a5c4-0000-7000-8000-000000000006").expect("route"),
             wallet_gl_account_id: None,
+            ledger_entry_id: None,
             gateway_id: None,
             gateway_kind: None,
             route_cost_model: None,
@@ -704,8 +738,9 @@ mod tests {
             .await
             .expect_err("a thrown gateway error propagates to the job retry");
         assert!(error.to_string().contains("GATEWAY_TIMEOUT"));
-        // No finalize and no pending marker: the retry sees EXECUTING and stops at the claim.
-        assert_eq!(phases.calls().len(), 1);
+        // Marks the operation pending (`REFUND_INQUIRY`) after a gateway transport error so a
+        // retry cannot skip inquiry or reset approval state.
+        assert_eq!(phases.calls().len(), 2);
     }
 
     #[test]
@@ -817,12 +852,23 @@ mod tests {
         .map_err(|error| format!("attempt: {error}"))?;
         sqlx::query(
             "INSERT INTO gl_accounts (id, updated_at, account_type, currency, shard_count)
-             VALUES ($1::uuid, now(), 'TREASURY', 'LYD', 1)",
+             VALUES ($1::uuid, now(), 'TREASURY', 'LYD', 1)
+             ON CONFLICT (account_type, currency)
+             WHERE owner_id IS NULL AND gateway_id IS NULL AND credential_set_id IS NULL AND env IS NULL
+             DO NOTHING",
         )
         .bind(treasury)
         .execute(pool)
         .await
         .map_err(|error| format!("treasury account: {error}"))?;
+        let treasury: Uuid = sqlx::query_scalar(
+            "SELECT id FROM gl_accounts
+              WHERE account_type = 'TREASURY' AND currency = 'LYD'
+                AND owner_id IS NULL AND gateway_id IS NULL AND credential_set_id IS NULL AND env IS NULL",
+        )
+        .fetch_one(pool)
+        .await
+        .map_err(|error| format!("treasury lookup: {error}"))?;
         sqlx::query(
             "INSERT INTO adjustments (id, created_at, updated_at, type, target_gl_account_id,
                                       source_attempt_id, amount, reverse_commission, reason, state,

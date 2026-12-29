@@ -99,6 +99,7 @@ pub struct SnapshotRow {
     pub cp_balance: Decimal,
     pub cp_seq: i64,
     pub found: i64,
+    pub total_found: i64,
     pub delta: Decimal,
 }
 
@@ -120,7 +121,8 @@ pub fn snapshot_sql(with_hint: bool) -> String {
             ON c.gl_account_id = sh.gl_account_id AND c.shard_id = sh.shard_id
          WHERE sh.gl_account_id = $1::uuid AND sh.shard_id = $2::smallint
     ), d AS (
-        SELECT COUNT(jl.shard_seq)::bigint AS found,
+        SELECT COUNT(DISTINCT jl.shard_seq)::bigint AS found,
+               COUNT(jl.shard_seq)::bigint AS total_found,
                COALESCE(SUM(CASE WHEN jl.direction = 'DEBIT' THEN jl.amount ELSE -jl.amount END), 0) AS delta
           FROM s
           LEFT JOIN journal_lines jl
@@ -131,6 +133,7 @@ pub fn snapshot_sql(with_hint: bool) -> String {
     SELECT s.balance::numeric AS balance, s.line_seq::bigint AS line_seq,
            s.cp_balance::numeric AS cp_balance, s.cp_seq::bigint AS cp_seq,
            (CASE WHEN s.line_seq > s.cp_seq THEN d.found ELSE 0 END)::bigint AS found,
+           (CASE WHEN s.line_seq > s.cp_seq THEN d.total_found ELSE 0 END)::bigint AS total_found,
            d.delta::numeric AS delta
       FROM s, d"
     )
@@ -190,17 +193,21 @@ pub const FAILING_SHARDS_SQL: &str = "SELECT c.gl_account_id AS id, c.shard_id,
   ORDER BY c.last_failure_at ASC NULLS FIRST
   LIMIT $2::int";
 
-/// The deep read of one shard (`ShardRepair.ts` `DEEP_SQL`, totals only for the reduced planner).
+/// The deep read of one shard (`ShardRepair.ts` `DEEP_SQL`), including exact distinct counts
+/// above `baseline_seq` so GAP and duplicate-sequence shards are never auto-repaired.
 pub const DEEP_READ_SQL: &str = "SELECT sh.current_balance AS balance, sh.line_seq AS line_seq,
         COALESCE(c.checkpoint_seq, 0) AS cp_seq,
         COALESCE(c.baseline_seq, 0) AS baseline_seq, COALESCE(c.status, 'OK') AS status,
         COALESCE(c.consecutive_failures, 0) AS failures,
-        COALESCE(j.total, 0) AS total, COALESCE(j.max_seq, 0) AS max_seq
+        COALESCE(j.total, 0) AS total, COALESCE(j.max_seq, 0) AS max_seq,
+        j.after_baseline AS after_baseline, j.distinct_after AS distinct_after
    FROM gl_account_shards sh
    LEFT JOIN gl_shard_checkpoints c
      ON c.gl_account_id = sh.gl_account_id AND c.shard_id = sh.shard_id
    CROSS JOIN LATERAL (
-     SELECT SUM(x.signed) AS total, MAX(x.seq) AS max_seq
+     SELECT SUM(x.signed) AS total, MAX(x.seq) AS max_seq,
+            COUNT(*) FILTER (WHERE x.seq > COALESCE(c.baseline_seq, 0)) AS after_baseline,
+            COUNT(DISTINCT x.seq) FILTER (WHERE x.seq > COALESCE(c.baseline_seq, 0)) AS distinct_after
        FROM (
          SELECT l.shard_seq AS seq,
                 CASE WHEN l.direction = 'DEBIT' THEN l.amount ELSE -l.amount END AS signed
@@ -224,7 +231,8 @@ pub const REPAIR_CHECKPOINT_SQL: &str = "INSERT INTO gl_shard_checkpoints AS c
      checkpoint_balance = EXCLUDED.checkpoint_balance,
      checkpoint_seq = EXCLUDED.checkpoint_seq,
      checkpoint_at = now(), verified_at = now(), status = 'OK', failure_kind = NULL,
-     consecutive_failures = 0, last_failure_at = NULL, baseline_seq = EXCLUDED.baseline_seq";
+     consecutive_failures = 0, last_failure_at = NULL, baseline_seq = EXCLUDED.baseline_seq
+   WHERE c.checkpoint_seq <= GREATEST(EXCLUDED.checkpoint_seq, $5::bigint)";
 
 pub const REPAIR_INSERT_SQL: &str = "INSERT INTO gl_shard_repairs
      (id, gl_account_id, shard_id, kind, mode, plan_hash, before_balance, after_balance, delta,
@@ -429,7 +437,11 @@ pub fn judge(gl_account_id: Uuid, shard_id: i32, row: &SnapshotRow) -> ShardCapt
         drift,
         first_failure: false,
     };
-    if row.found != expected_lines {
+    if row.cp_seq < 0
+        || row.line_seq < row.cp_seq
+        || row.found != expected_lines
+        || row.total_found != row.found
+    {
         return ShardCaptureResult {
             status: ShardCaptureStatus::Gap,
             ..base
@@ -573,6 +585,8 @@ struct DeepRow {
     failures: i32,
     total: Decimal,
     max_seq: i64,
+    after_baseline: i64,
+    distinct_after: i64,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -771,7 +785,7 @@ impl LedgerCheckpointWorker {
             let Some(deep) = deep else {
                 continue;
             };
-            let plan = plan_shard_repair(
+            let mut plan = plan_shard_repair(
                 deep.total,
                 if deep.max_seq > 0 {
                     Some(deep.max_seq)
@@ -782,6 +796,28 @@ impl LedgerCheckpointWorker {
                 deep.line_seq,
                 deep.baseline_seq,
             );
+            // Enforce full sequence-count & duplicate-sequence checks (matching `pg_ledger::plan_shard_repair`)
+            // so a shard with a missing middle line or duplicate seq is never auto-repaired.
+            let expected_after = deep.line_seq - deep.baseline_seq;
+            let full_sequence_intact = expected_after >= 0
+                && deep.after_baseline == expected_after
+                && deep.distinct_after == deep.after_baseline
+                && if expected_after == 0 {
+                    deep.max_seq <= deep.baseline_seq
+                } else {
+                    deep.max_seq == deep.line_seq
+                };
+            if !full_sequence_intact {
+                plan.sequence_intact = false;
+                plan.needs_repair = true;
+                plan.kind = Some(ShardRepairKind::Rebaseline);
+                plan.after.line_seq = deep
+                    .line_seq
+                    .max(deep.max_seq)
+                    .max(deep.baseline_seq)
+                    .max(0);
+                plan.after.baseline_seq = plan.after.line_seq;
+            }
             let verdict = should_auto_repair(&plan, &deep.status, deep.failures, &policy, now);
             if !verdict.allowed {
                 let key = format!("{}:{shard_id}:{}", shard.id, plan.plan_hash);
@@ -1017,6 +1053,7 @@ mod tests {
             cp_balance: dec(cp_balance),
             cp_seq,
             found,
+            total_found: found,
             delta: dec(delta),
         }
     }

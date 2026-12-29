@@ -513,21 +513,28 @@ pub(super) async fn detail(
              LEFT JOIN gateway_settings gs ON gs.gateway_version_id = a.gateway_version_id
              LEFT JOIN LATERAL (
                 WITH entries AS (
-                    SELECT j.id FROM journal_entries j
-                     WHERE j.id = a.ledger_entry_id AND j.ref_type = 'PAYMENT_ATTEMPT'
+                    SELECT j.id, j.created_at FROM journal_entries j
+                     WHERE j.id = a.ledger_entry_id
+                       AND j.ref_type IN ('PAYMENT_ATTEMPT', 'AML_RELEASE')
                        AND j.ref_id = a.id::text
                     UNION
-                    SELECT adj.journal_entry_id FROM adjustments adj
-                     WHERE adj.source_attempt_id = a.id AND adj.state = 'EXECUTED'
+                    SELECT j.id, j.created_at FROM adjustments adj
+                      JOIN journal_entries j ON j.id = adj.journal_entry_id
+                      LEFT JOIN disputes d ON d.id = adj.dispute_id
+                     WHERE adj.state = 'EXECUTED'
+                       AND (adj.source_attempt_id = a.id OR d.attempt_id = a.id)
                     UNION
-                    SELECT j.id FROM journal_entries j
+                    SELECT j.id, j.created_at FROM journal_entries j
                      WHERE j.ref_type = 'FEE_VARIANCE'
                        AND (j.ref_id = 'fee-variance:' || a.id::text
                             OR j.ref_id LIKE 'fee-variance:' || a.id::text || ':%')
                 ), movements AS (
                     SELECT e.id = a.ledger_entry_id AS original, ga.account_type AS kind,
                            CASE WHEN l.direction = 'CREDIT' THEN l.amount ELSE -l.amount END AS delta
-                      FROM entries e JOIN journal_lines l ON l.entry_id = e.id
+                      FROM entries e
+                      JOIN journal_lines l ON l.entry_id = e.id
+                       AND l.created_at >= e.created_at - interval '5 minutes'
+                       AND l.created_at <= e.created_at + interval '5 minutes'
                       JOIN gl_accounts ga ON ga.id = l.gl_account_id AND ga.currency = a.currency
                 )
                 SELECT COALESCE(SUM(delta) FILTER (WHERE original AND kind = 'PLATFORM_INCOME'), 0) AS confirmation_income,
@@ -782,8 +789,30 @@ pub(super) async fn detail(
         .unwrap_or(false);
     let (eligible, reason) = inquiry_eligibility(None, Some(&status), terminal, supports);
 
+    let wallet_posting_verification = if support {
+        serde_json::json!({ "status": "RESTRICTED" })
+    } else if let Ok(attempt_uuid) = uuid::Uuid::parse_str(&id) {
+        let mut conn = state
+            .pools
+            .main
+            .acquire()
+            .await
+            .map_err(super::support::database_error)?;
+        pg_ledger::integrity::verify_attempt_wallet_posting(&mut conn, attempt_uuid)
+            .await
+            .map_err(|e| ApiError::new(500, e.code(), e.to_string()))?
+            .and_then(|v| serde_json::to_value(v).ok())
+            .unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+
     let mut payload = Map::new();
     payload.insert("attempt".to_owned(), Value::Object(attempt));
+    payload.insert(
+        "walletPostingVerification".to_owned(),
+        wallet_posting_verification,
+    );
     payload.insert(
         "merchant".to_owned(),
         super::support::jsonb(&row, "merchant_json"),

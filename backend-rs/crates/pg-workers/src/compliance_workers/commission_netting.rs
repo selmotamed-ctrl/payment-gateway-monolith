@@ -51,7 +51,7 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use pg_domain_ledger::{
-    assign_sequences, fold_lines, route_line, validate_template, AccountType, Direction,
+    fold_lines, route_line, validate_template, AccountType, Direction,
     JournalTemplate as DomainTemplate, LedgerLineInput, ValidatedLine,
 };
 
@@ -1100,29 +1100,39 @@ async fn find_wallet(
     merchant_id: Uuid,
     currency: &str,
 ) -> Result<Option<WalletRow>, WorkerError> {
-    let row = sqlx::query(
-        "SELECT id, gl_account_id, status::text AS status FROM wallets
-          WHERE merchant_id = $1 AND currency = $2 ORDER BY created_at ASC LIMIT 1",
+    let rows = sqlx::query(
+        "SELECT w.id, w.gl_account_id, w.status::text AS status
+           FROM wallets w
+           JOIN gl_accounts g ON g.id = w.gl_account_id
+          WHERE w.merchant_id = $1
+            AND w.currency = $2
+            AND w.status = 'ACTIVE'
+            AND g.lifecycle_status = 'ACTIVE'
+          ORDER BY w.gl_account_id ASC
+          LIMIT 2",
     )
     .bind(merchant_id)
     .bind(currency)
-    .fetch_optional(&mut *conn)
+    .fetch_all(&mut *conn)
     .await
     .map_err(|error| WorkerError::Failed(format!("commission netting: {error}")))?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    Ok(Some(WalletRow {
-        wallet_id: row
-            .try_get("id")
-            .map_err(|error| WorkerError::Failed(format!("commission netting: {error}")))?,
-        gl_account_id: row
-            .try_get("gl_account_id")
-            .map_err(|error| WorkerError::Failed(format!("commission netting: {error}")))?,
-        status: row
-            .try_get("status")
-            .map_err(|error| WorkerError::Failed(format!("commission netting: {error}")))?,
-    }))
+    match rows.as_slice() {
+        [] => Ok(None),
+        [row] => Ok(Some(WalletRow {
+            wallet_id: row
+                .try_get("id")
+                .map_err(|error| WorkerError::Failed(format!("commission netting: {error}")))?,
+            gl_account_id: row
+                .try_get("gl_account_id")
+                .map_err(|error| WorkerError::Failed(format!("commission netting: {error}")))?,
+            status: row
+                .try_get("status")
+                .map_err(|error| WorkerError::Failed(format!("commission netting: {error}")))?,
+        })),
+        _ => Err(WorkerError::Failed(format!(
+            "commission netting: merchant {merchant_id} has multiple active {currency} wallets; explicit wallet selection required"
+        ))),
+    }
 }
 
 async fn lock_wallet_advisory(
@@ -1299,147 +1309,36 @@ async fn post_netting(
             entry_id: None,
         });
     }
-    let entry_id = Uuid::now_v7();
-    let inserted: Option<Uuid> = sqlx::query_scalar(
-        "INSERT INTO journal_entries (id, updated_at, ref_type, ref_id, description)
-         VALUES ($1, now(), 'COMMISSION_NETTING'::\"JournalRefType\", $2,
-                 'Merchant-direct commission netting')
-         ON CONFLICT (ref_type, ref_id) DO NOTHING RETURNING id",
+    // Post strictly through `pg_ledger::post_entry` so LEDGER_RAW_SQL, canonical resolved
+    // payload hashing, semantic account validation, currency isolation, shard sequencing, and
+    // inline daily-balance projection all run through the single canonical ledger path.
+    let template = pg_ledger::JournalTemplate::new(
+        "COMMISSION_NETTING",
+        ref_id,
+        "Merchant-direct commission netting",
+        currency,
     )
-    .bind(entry_id)
-    .bind(ref_id)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(|error| WorkerError::Failed(format!("commission netting: {error}")))?;
-    let Some(entry_id) = inserted else {
-        let existing: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM journal_entries
-              WHERE ref_type = 'COMMISSION_NETTING'::\"JournalRefType\" AND ref_id = $1 LIMIT 1",
-        )
-        .bind(ref_id)
-        .fetch_optional(&mut *conn)
+    .with_line(pg_ledger::LedgerLineTemplate::debit(
+        amount,
+        pg_ledger::AccountSelector::new(AccountType::MerchantWallet)
+            .with_account_id(wallet_gl_account_id),
+    ))
+    .with_line(pg_ledger::LedgerLineTemplate::credit(
+        amount,
+        pg_ledger::AccountSelector::new(AccountType::CommissionReceivable)
+            .with_account_id(receivable_account_id),
+    ));
+    let context = pg_ledger::PostContext::new().with_currency(currency);
+    let options = pg_ledger::PostOptions::from_env(context)
+        .map_err(|error| WorkerError::Failed(format!("commission netting: {error}")))?
+        .with_required_currency()
+        .with_required_wallet_binding();
+    let result = pg_ledger::post_entry(conn, &template, &options)
         .await
         .map_err(|error| WorkerError::Failed(format!("commission netting: {error}")))?;
-        return Ok(PostOutcome {
-            created: false,
-            entry_id: existing,
-        });
-    };
-    let widths = account_widths(conn, &[wallet_gl_account_id, receivable_account_id]).await?;
-    let template = netting_template(
-        ref_id,
-        currency,
-        wallet_gl_account_id,
-        receivable_account_id,
-        amount,
-    );
-    let lines = route_template_lines(&template, &widths)?;
-    let folds = fold_lines(&lines);
-    if folds.is_empty() {
-        return Err(WorkerError::Failed(
-            "commission netting produced no journal line".to_owned(),
-        ));
-    }
-    let account_ids: Vec<Uuid> = folds.iter().map(|fold| fold.gl_account_id).collect();
-    let shard_ids: Vec<i16> = folds
-        .iter()
-        .map(|fold| i16::try_from(fold.shard_id).unwrap_or(i16::MAX))
-        .collect();
-    let deltas: Vec<Decimal> = folds.iter().map(|fold| round_money4(fold.delta)).collect();
-    let counts: Vec<i64> = folds.iter().map(|fold| fold.line_count).collect();
-    let high_water_rows = sqlx::query(
-        "INSERT INTO gl_account_shards AS s \
-            (gl_account_id, shard_id, current_balance, line_seq, updated_at) \
-         SELECT t.gl_account_id, t.shard_id, t.delta, t.n, now() \
-           FROM unnest($1::uuid[], $2::smallint[], $3::numeric[], $4::bigint[]) \
-                AS t(gl_account_id, shard_id, delta, n) \
-          ORDER BY t.gl_account_id, t.shard_id \
-          ON CONFLICT (gl_account_id, shard_id) DO UPDATE SET \
-            current_balance = s.current_balance + EXCLUDED.current_balance, \
-            line_seq = s.line_seq + EXCLUDED.line_seq, \
-            updated_at = now() \
-          RETURNING s.gl_account_id, s.shard_id, s.line_seq",
-    )
-    .bind(&account_ids)
-    .bind(&shard_ids)
-    .bind(&deltas)
-    .bind(&counts)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(|error| WorkerError::Failed(format!("commission netting: {error}")))?;
-    let mut high_water: BTreeMap<(Uuid, i32), i64> = BTreeMap::new();
-    for row in &high_water_rows {
-        let account: Uuid = row
-            .try_get("gl_account_id")
-            .map_err(|error| WorkerError::Failed(format!("commission netting: {error}")))?;
-        let shard: i16 = row
-            .try_get("shard_id")
-            .map_err(|error| WorkerError::Failed(format!("commission netting: {error}")))?;
-        let seq: i64 = row
-            .try_get("line_seq")
-            .map_err(|error| WorkerError::Failed(format!("commission netting: {error}")))?;
-        high_water.insert((account, i32::from(shard)), seq);
-    }
-    let mut ordinal_by_key: BTreeMap<(Uuid, i32), usize> = BTreeMap::new();
-    let mut line_ids: Vec<Uuid> = Vec::with_capacity(lines.len());
-    let mut line_accounts: Vec<Uuid> = Vec::with_capacity(lines.len());
-    let mut line_directions: Vec<String> = Vec::with_capacity(lines.len());
-    let mut line_amounts: Vec<Decimal> = Vec::with_capacity(lines.len());
-    let mut line_shards: Vec<i16> = Vec::with_capacity(lines.len());
-    let mut line_sequences: Vec<i64> = Vec::with_capacity(lines.len());
-    let count_by_key: BTreeMap<(Uuid, i32), i64> = folds
-        .iter()
-        .map(|fold| ((fold.gl_account_id, fold.shard_id as i32), fold.line_count))
-        .collect();
-    for line in &lines {
-        let key = (line.gl_account_id, line.shard_id as i32);
-        let Some(top) = high_water.get(&key).copied() else {
-            return Err(WorkerError::Failed(
-                "commission netting sequence was not reserved".to_owned(),
-            ));
-        };
-        let Some(count) = count_by_key.get(&key).copied() else {
-            return Err(WorkerError::Failed(
-                "commission netting sequence count is missing".to_owned(),
-            ));
-        };
-        let ordinal = {
-            let next = ordinal_by_key.entry(key).or_insert(0);
-            *next += 1;
-            *next
-        };
-        line_ids.push(Uuid::now_v7());
-        line_accounts.push(line.gl_account_id);
-        line_directions.push(line.direction.as_str().to_owned());
-        line_amounts.push(round_money4(line.amount));
-        line_shards.push(i16::try_from(line.shard_id).unwrap_or(i16::MAX));
-        line_sequences.push(assign_sequences(top, count, ordinal));
-    }
-    sqlx::query(
-        "INSERT INTO journal_lines \
-            (id, updated_at, entry_id, gl_account_id, direction, amount, shard_id, shard_seq) \
-         SELECT t.id, now(), $1::uuid, t.account_id, t.direction::\"JournalDirection\", \
-                t.amount, t.shard_id, t.shard_seq \
-           FROM unnest($2::uuid[], $3::uuid[], $4::text[], $5::numeric[], $6::smallint[], $7::bigint[]) \
-                AS t(id, account_id, direction, amount, shard_id, shard_seq)",
-    )
-    .bind(entry_id)
-    .bind(&line_ids)
-    .bind(&line_accounts)
-    .bind(&line_directions)
-    .bind(&line_amounts)
-    .bind(&line_shards)
-    .bind(&line_sequences)
-    .execute(&mut *conn)
-    .await
-    .map_err(|error| WorkerError::Failed(format!("commission netting: {error}")))?;
-    // Same-transaction read-model projection (`E-DB-13`), exactly as the poster does.
-    pg_ledger::apply_entry_to_daily_balances(conn, entry_id)
-        .await
-        .map_err(|error| WorkerError::Failed(format!("commission netting projection: {error}")))?;
     Ok(PostOutcome {
-        created: true,
-        entry_id: Some(entry_id),
+        created: result.created,
+        entry_id: Some(result.entry.id),
     })
 }
 

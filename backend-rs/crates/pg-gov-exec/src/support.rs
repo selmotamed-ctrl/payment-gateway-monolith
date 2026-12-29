@@ -430,10 +430,12 @@ pub async fn resolve_merchant_wallet_gl_account(
             "SELECT COALESCE(a.wallet_gl_account_id, w.gl_account_id)
                FROM payment_attempts a
                LEFT JOIN payment_links l ON l.id = a.link_id
-               LEFT JOIN wallets w ON w.id = l.wallet_id
-              WHERE a.id = $1::uuid AND ($2::text IS NULL OR a.currency::text = $2)",
+               LEFT JOIN wallets w ON w.id = l.wallet_id AND w.merchant_id = $2::uuid
+              WHERE a.id = $1::uuid AND a.merchant_id = $2::uuid
+                AND ($3::text IS NULL OR a.currency::text = $3)",
         )
         .bind(attempt_id)
+        .bind(merchant_id)
         .bind(currency)
         .fetch_optional(&mut *connection)
         .await?
@@ -441,38 +443,93 @@ pub async fn resolve_merchant_wallet_gl_account(
         if let Some(account) = linked {
             return Ok(account);
         }
+        return Err(GovExecError::conflict(
+            "MERCHANT_WALLET_NOT_FOUND",
+            "The payment attempt has no bound merchant wallet GL account",
+        ));
     }
-    let by_wallet: Option<Uuid> = sqlx::query_scalar(
-        "SELECT gl_account_id FROM wallets
-          WHERE merchant_id = $1::uuid AND ($2::text IS NULL OR currency::text = $2)
-          ORDER BY created_at, id
-          LIMIT 1",
+    // Without an attempt pin, resolve ONLY when the merchant has a single unambiguous active
+    // wallet in the requested currency — never pick an oldest wallet or an orphan GL account.
+    let active_wallets: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT w.gl_account_id FROM wallets w
+           JOIN gl_accounts g ON g.id = w.gl_account_id
+          WHERE w.merchant_id = $1::uuid
+            AND w.status <> 'CLOSED'
+            AND g.lifecycle_status = 'ACTIVE'
+            AND ($2::text IS NULL OR w.currency::text = $2)
+          ORDER BY w.gl_account_id
+          LIMIT 2",
     )
     .bind(merchant_id)
     .bind(currency)
-    .fetch_optional(&mut *connection)
+    .fetch_all(&mut *connection)
     .await?;
-    if let Some(account) = by_wallet {
-        return Ok(account);
+    match active_wallets.as_slice() {
+        [only] => Ok(*only),
+        [] => Err(GovExecError::conflict(
+            "MERCHANT_WALLET_NOT_FOUND",
+            "The merchant has no active wallet to post against",
+        )),
+        _ => Err(GovExecError::conflict(
+            "GL_ACCOUNT_AMBIGUOUS",
+            "The merchant has multiple active wallets in this currency; an explicit wallet GL account is required",
+        )),
     }
-    let by_account: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM gl_accounts
-          WHERE account_type = 'MERCHANT_WALLET' AND owner_id = $1::text
-            AND ($2::text IS NULL OR currency::text = $2)
-          ORDER BY created_at, id
-          LIMIT 1",
+}
+
+/// One posted line read back from an immutable original journal entry.
+#[derive(Debug, Clone)]
+pub struct OriginalJournalLine {
+    pub gl_account_id: Uuid,
+    pub account_type: String,
+    pub direction: String,
+    pub amount: Decimal,
+    pub currency: String,
+    pub owner_id: Option<String>,
+}
+
+/// Reads the posted lines of an original journal entry within its `created_at ± 5m` partition
+/// window so reversals, refunds, AML releases, and corrections reference the exact original
+/// accounts rather than recomputing from mutable configuration.
+pub async fn resolve_original_entry_lines(
+    connection: &mut PgConnection,
+    entry_id: Uuid,
+) -> Result<Vec<OriginalJournalLine>, GovExecError> {
+    let created_at: Option<chrono::NaiveDateTime> =
+        sqlx::query_scalar("SELECT created_at FROM journal_entries WHERE id = $1::uuid")
+            .bind(entry_id)
+            .fetch_optional(&mut *connection)
+            .await?;
+    let Some(created_at) = created_at else {
+        return Ok(Vec::new());
+    };
+    let margin = chrono::Duration::minutes(pg_ledger::ENTRY_LINE_MARGIN_MINUTES);
+    let rows = sqlx::query(
+        "SELECT jl.gl_account_id, g.account_type::text AS account_type,
+                jl.direction::text AS direction, jl.amount,
+                trim(g.currency::text) AS currency, g.owner_id
+           FROM journal_lines jl
+           JOIN gl_accounts g ON g.id = jl.gl_account_id
+          WHERE jl.entry_id = $1::uuid
+            AND jl.created_at >= $2 AND jl.created_at <= $3
+          ORDER BY jl.id",
     )
-    .bind(merchant_id.to_string())
-    .bind(currency)
-    .fetch_optional(&mut *connection)
+    .bind(entry_id)
+    .bind(created_at - margin)
+    .bind(created_at + margin)
+    .fetch_all(&mut *connection)
     .await?;
-    if let Some(account) = by_account {
-        return Ok(account);
-    }
-    Err(GovExecError::conflict(
-        "MERCHANT_WALLET_NOT_FOUND",
-        "The merchant has no wallet to post against",
-    ))
+    Ok(rows
+        .into_iter()
+        .map(|row| OriginalJournalLine {
+            gl_account_id: row.get("gl_account_id"),
+            account_type: row.get("account_type"),
+            direction: row.get("direction"),
+            amount: row.get("amount"),
+            currency: row.get("currency"),
+            owner_id: row.get("owner_id"),
+        })
+        .collect())
 }
 
 /// `resolveNegativeBalanceCeiling`.
@@ -488,19 +545,24 @@ pub async fn negative_balance_ceiling(
     Ok(ceiling.unwrap_or_default())
 }
 
-/// `resolveMerchantWalletBalance`: the shard sum of every wallet, each read under its debit lock.
+/// `resolveMerchantWalletBalance`: the shard sum of every **active bound wallet** of the merchant
+/// (excluding archived pre-reset orphan GL accounts), each read under its debit lock in sorted
+/// order.
 pub async fn merchant_wallet_balance(
     connection: &mut PgConnection,
     merchant_id: Uuid,
     currency: Option<&str>,
 ) -> Result<Decimal, GovExecError> {
     let accounts: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM gl_accounts
-          WHERE account_type = 'MERCHANT_WALLET' AND owner_id = $1::text
-            AND ($2::text IS NULL OR currency::text = $2)
-          ORDER BY id",
+        "SELECT w.gl_account_id FROM wallets w
+           JOIN gl_accounts g ON g.id = w.gl_account_id
+          WHERE w.merchant_id = $1::uuid
+            AND g.account_type = 'MERCHANT_WALLET'
+            AND g.lifecycle_status = 'ACTIVE'
+            AND ($2::text IS NULL OR w.currency::text = $2)
+          ORDER BY w.gl_account_id",
     )
-    .bind(merchant_id.to_string())
+    .bind(merchant_id)
     .bind(currency)
     .fetch_all(&mut *connection)
     .await?;
@@ -559,6 +621,7 @@ pub struct AttemptSnapshot {
     pub rail_id: Uuid,
     pub route_id: Uuid,
     pub wallet_gl_account_id: Option<Uuid>,
+    pub ledger_entry_id: Option<Uuid>,
     pub gateway_id: Option<Uuid>,
     pub gateway_kind: Option<String>,
     pub route_cost_model: Option<Value>,
@@ -614,6 +677,7 @@ pub async fn load_attempt(
                 a.gateway_fee_amount, a.settled_amount, a.fee_bearer::text AS fee_bearer,
                 a.settlement_target::text AS settlement_target, a.credential_set_id,
                 a.env::text AS env, a.rail_id, a.route_id, a.wallet_gl_account_id,
+                a.ledger_entry_id,
                 gv.gateway_id, g.kind::text AS gateway_kind,
                 r.cost_model AS route_cost_model, a.terminal_at
            FROM payment_attempts a
@@ -975,6 +1039,7 @@ mod tests {
             rail_id: Uuid::nil(),
             route_id: Uuid::nil(),
             wallet_gl_account_id: None,
+            ledger_entry_id: None,
             gateway_id: None,
             gateway_kind: None,
             route_cost_model: None,

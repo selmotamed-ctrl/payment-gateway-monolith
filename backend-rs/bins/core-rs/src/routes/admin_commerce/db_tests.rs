@@ -418,7 +418,7 @@ async fn wallets_list_and_detail() {
 
         let detail = ok(
             "wallet detail",
-            wallets::detail(&pool, Some(&full), &fixture.wallet.to_string()).await,
+            wallets::detail(&pool, "LIVE", Some(&full), &fixture.wallet.to_string()).await,
         )?;
         let wallet = detail.get("wallet").ok_or("wallet key")?;
         let account = wallet.get("glAccount").ok_or("glAccount")?;
@@ -439,7 +439,7 @@ async fn wallets_list_and_detail() {
             "PENDING_REVIEW"
         );
 
-        let missing = wallets::detail(&pool, Some(&full), &Uuid::new_v4().to_string())
+        let missing = wallets::detail(&pool, "LIVE", Some(&full), &Uuid::new_v4().to_string())
             .await
             .expect_err("missing wallet");
         check_eq!(missing.status, 404);

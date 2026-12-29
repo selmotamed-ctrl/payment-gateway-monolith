@@ -158,7 +158,7 @@ pub fn clamp_shard_width(width: u32) -> u32 {
 #[must_use]
 pub fn initial_shard_width(account_type: AccountType) -> u32 {
     if account_type.is_balance_guarded() {
-        return 1;
+        return 64;
     }
     if matches!(
         account_type,
@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn widths_and_wallet_rule() {
-        assert_eq!(initial_shard_width(AccountType::MerchantWallet), 1);
+        assert_eq!(initial_shard_width(AccountType::MerchantWallet), 64);
         assert_eq!(initial_shard_width(AccountType::Treasury), 128);
         assert_eq!(initial_shard_width(AccountType::AmlHold), 16);
         for width in [1_u32, 16, 128, 256] {

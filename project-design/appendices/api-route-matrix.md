@@ -210,6 +210,10 @@
 | `core-rs` | `admin` | `GET` | `/internal/admin/audit-logs/summary` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/audit-logs/summary/export` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/audit-logs/:id` |
+| `core-rs` | `admin` | `GET` | `/internal/admin/finance/integrity/summary` |
+| `core-rs` | `admin` | `GET` | `/internal/admin/finance/integrity/findings` |
+| `core-rs` | `admin` | `POST` | `/internal/admin/finance/integrity/audit` |
+| `core-rs` | `admin` | `POST` | `/internal/admin/finance/integrity/findings/:id/propose-correction` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/finance/gl-accounts/:id/checkpoint` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/finance/gl-accounts/:id/shards/scale` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/finance/gl-accounts/:id/shards/:shardId/repair` |

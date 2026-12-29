@@ -29,6 +29,7 @@
 
 pub mod accounts;
 pub mod error;
+pub mod integrity;
 pub mod poster;
 pub mod projection;
 pub mod reads;
@@ -38,9 +39,9 @@ pub mod template;
 pub use accounts::{AccountCache, ACCOUNT_CACHE_MAX_ENTRIES, ACCOUNT_CACHE_TTL};
 pub use error::LedgerError;
 pub use poster::{
-    acquire_wallet_advisory_lock, entry_created_at, lock_shards_for, lock_shards_for_many,
-    lock_wallet_ledger_balance, post_entry, wallet_ledger_balance, JournalEntry, JournalLine,
-    PostResult,
+    acquire_wallet_advisory_lock, canonical_resolved_hash, canonical_template_hash,
+    entry_created_at, lock_shards_for, lock_shards_for_many, lock_wallet_ledger_balance,
+    post_entry, wallet_ledger_balance, JournalEntry, JournalLine, PostResult,
 };
 pub use projection::{apply_entry_to_daily_balances, rebuild_daily_balances, DailyBalanceRebuild};
 pub use reads::{
@@ -55,7 +56,7 @@ pub use repair::{
 };
 pub use template::{
     check_ledger_raw_sql, AccountSelector, JournalTemplate, LedgerLineTemplate, PostContext,
-    PostOptions,
+    PostOptions, PostingPurpose,
 };
 
 /// The oldest schema generation these statements work against: sequenced per-shard checkpoints and

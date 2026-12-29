@@ -2657,7 +2657,7 @@ Verified 2026-12-02: 653 routes, 59 migrations, 5,301 tests passed / 3 skipped /
 
 <a id="coreapi"></a>
 
-> **Part ID:** `core.api` · **Status:** `implemented` · **Last verified:** 2026-12-29 · **Verified against:** `admin-platform-earnings-2026-12-29`
+> **Part ID:** `core.api` · **Status:** `implemented` · **Last verified:** 2026-12-29 · **Verified against:** `financial-integrity-remediation-2026-12-29`
 
 # Core API Surface
 
@@ -2677,7 +2677,7 @@ The link-scoped cancel endpoint accepts an optional `windowEvent` of `OPEN` or `
 
 This part maps the Rust core's internal HTTP surface: the channel namespaces, the route families, authentication and authority behaviour, the shared list/export/summary contract, the maker-checker subjects and execution, and the checkout/inbound paths. The generated `appendices/api-route-matrix.md` is the authoritative one-row-per-route inventory.
 
-At verification time `core-rs routes check` reports **675 mounted routes** (schema 54). The registry is declared once in `routes::mounted_routes()` (modules under `bins/core-rs/src/routes/**`) and exported to `bins/core-rs/routes-policy.json`; a route cannot exist without a policy, and a policy cannot name a route the binary does not mount. The 2026-12-17 audit campaign added `GET /internal/admin/provider-policy` and `POST /internal/auth/introspect` (plus per-plane/object-storage route scoping and route-policy entries for the new provider-identity enumeration), taking the inventory from 653 to 672; the 2026-12-28 admin detail remediation added `GET /internal/admin/applications/:id/summary` and `GET /internal/admin/payment-links/:id` (672 → 675).
+At verification time `core-rs routes check` reports **679 mounted routes** (schema 55). The registry is declared once in `routes::mounted_routes()` (modules under `bins/core-rs/src/routes/**`) and exported to `bins/core-rs/routes-policy.json`; a route cannot exist without a policy, and a policy cannot name a route the binary does not mount. The 2026-12-17 audit campaign added `GET /internal/admin/provider-policy` and `POST /internal/auth/introspect` (plus per-plane/object-storage route scoping and route-policy entries for the new provider-identity enumeration), taking the inventory from 653 to 672; the 2026-12-28 admin detail remediation added `GET /internal/admin/applications/:id/summary` and `GET /internal/admin/payment-links/:id` (672 → 675); the 2026-12-29 financial integrity remediation added four `/internal/admin/finance/integrity/*` routes (675 → 679).
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
@@ -2697,7 +2697,7 @@ The design expects a stable error envelope, validation at the edge and in core, 
 
 | Channel | Prefix | Edge identity | Route count | Bearer behaviour |
 | :--- | :--- | :--- | ---: | :--- |
-| Admin | `/internal/admin` | `admin-back` | 458 | session after the auth routes; 349 routes declare explicit authorities |
+| Admin | `/internal/admin` | `admin-back` | 462 | session after the auth routes; 353 routes declare explicit authorities |
 | Merchant | `/internal/merchant` | `merchant-back` | 127 | session, except the public auth routes and the 14 `session_or_api_token` external routes |
 | Sandbox | `/internal/sandbox` | `merchant-back` or `admin-back` | 67 | session; the handler scopes the merchant from the principal |
 | Checkout | `/internal/checkout` | `checkout-back` | 20 | no bearer; link key/attempt token capability |
@@ -3034,6 +3034,17 @@ The merchant-read payment link list accepts an exact UUID `linkId`. Without that
 - `GET /internal/admin/finance/journal-entries/:id` line `glAccount` objects include `walletId` for wallet drill-through.
 - `GET /internal/admin/adjustments` accepts the UUID filter `walletId` (invalid UUIDs return `400 INVALID_FILTER`); cash-out and dispute lists already accept server filters used by the detail related tables.
 - All amounts remain decimal strings (`NUMERIC(18,4)`); no migration was required by this remediation.
+
+## 2026-12-29 — Financial integrity routes (schema 55, 679 core routes)
+
+- Added four admin routes under `/internal/admin/finance/integrity/*` (`admin_ledger/integrity.rs`):
+  - `GET /internal/admin/finance/integrity/summary` (`finance:read`) — persisted audit run summary, currency-separated exposure counts/totals, cutoff, freshness and completeness.
+  - `GET /internal/admin/finance/integrity/findings` (`finance:read`) — paginated/filterable findings list (`status`, `severity`, `code`, `currency`, `merchantId`, `walletId`, `executionPlane`).
+  - `POST /internal/admin/finance/integrity/audit` (`finance:write`) — triggers a read-only audit run (optionally persisted) and never modifies posted journals or balances.
+  - `POST /internal/admin/finance/integrity/findings/:id/propose-correction` (`finance:write`) — creates a maker-checker `WALLET_RECLASSIFICATION` adjustment proposal (`source_gl_account_id != target_gl_account_id`, linked `finding_id`, `original_journal_entry_id`) without executing or auto-approving.
+- `GET /internal/admin/finance/profitability` now reports audit coverage/freshness metadata (`auditRunId`, `auditCutoffAt`, `auditComplete`, `auditFresh`, `openEarningsFindings`) from persisted integrity audits rather than relying on request-time full-history scans.
+- `GET /internal/admin/wallets/:id`, `GET /internal/admin/transactions/:id` (attempt Financials) and `GET /internal/admin/finance/journal-entries/:id` expose wallet posting verification and integrity payloads; `GET /internal/merchant/payments/:id` exposes merchant-safe `postingStatus` (`RECONCILIATION_PENDING` when a mismatch exists).
+- Sandbox refund reserve/finalize SQL fixed in `routes/sandbox/writes.rs` (`JOIN rail_routes rr ON rr.id = pa.route_id JOIN gateways g ON g.id = rr.gateway_id`, fixing the non-existent `pa.gateway_id` column reference) and wallet top-up uses `post_wallet_adjustment_mode(..., WalletMode::Credit, ...)`.
 
 ---
 
@@ -3472,7 +3483,7 @@ Verified 2026-12-17 campaign closure: `pg-flow-engine` lib/tests and `pg-guard` 
 
 <a id="coreledger"></a>
 
-> **Part ID:** `core.ledger` · **Status:** `implemented` · **Last verified:** 2026-12-29 · **Verified against:** `admin-platform-earnings-2026-12-29`
+> **Part ID:** `core.ledger` · **Status:** `implemented` · **Last verified:** 2026-12-29 · **Verified against:** `financial-integrity-remediation-2026-12-29`
 
 # Double-Entry Ledger
 
@@ -3838,6 +3849,15 @@ Verified 2026-12-17 campaign closure: `pg-ledger` lib + live DB tests and `worke
 
 - 2026-12-19 (round-4 remediation): `post_entry` shard updates now acquire explicit `SELECT ... FOR UPDATE` locks per shard in one defensively sorted `(gl_account_id, shard_id)` order before batching the `UPDATE gl_account_shards ... FROM unnest(...)`; the unordered join plan had produced 48 deadlocks at 32 posters in W4. Post-fix W4 (`--posters 1,8,16,32,64 --duration 15s`) has 0 failures at every stage, 11,060.7 postings/s at 16 posters (10,708.1 at 32), 0.15–0.29 application CPU ms/posting and D1–D5 invariants true at every stage.
 
+## 2026-12-29 — Financial integrity remediation (strict account resolution & read-only audit)
+
+- **Root cause fixed (P0):** `pg-flow-engine/src/adapters/ledger.rs` (`post_confirmation_on`) previously dropped `posting.wallet_gl_account_id`, causing `pg-ledger/src/accounts.rs` to fall back to `ORDER BY id ASC` on `(MERCHANT_WALLET, owner_id, currency)` and silently credit the oldest orphan merchant-owned GL account (reproduced on baseline `7c2476f4` with `wallet_pin_pg.rs` crediting orphan GL A `24.2500 LYD` instead of intended wallet C). Confirmation now pins `posting.wallet_gl_account_id` directly on `AccountType::MerchantWallet` lines, `adapters/slots.rs` reads the actual credited `SUSPENSE` line, and `adapters/store.rs` joins `wallets` to validate binding/owner/currency alongside `pg-guard/src/pipeline.rs`.
+- **Strict centralized resolution (`pg-ledger/src/{accounts,error,template,poster,projection}.rs`):** Distinguishes explicitly pinned, uniquely scoped, legitimate global singleton (`gl_accounts_global_singleton_key`), historical reversal/correction (`WALLET_RECLASSIFICATION`) and unresolvable/ambiguous accounts. Eliminates silent `ORDER BY id ASC`, cross-merchant/global fallbacks and `DuplicateContextOverride` line collapse; rejects invalid pins, archived/closed `lifecycle_status`, mismatched owner/currency/plane and tampered idempotency replays (`LEDGER_IDEMPOTENCY_PAYLOAD_MISMATCH`).
+- **Hot-path round-trip reduction (`pg-ledger/src/poster.rs`):** Folds `gl_accounts` currency, account type, owner, gateway, credential set, env, `lifecycle_status` and `shard_count` checks into a single set-based query and removes the redundant `SELECT id, shard_count` and `SELECT to_regclass` probes — cutting **2 client SQL round trips per posting** (9 → 7 incl. `BEGIN`/`COMMIT`) and cutting `gl_accounts` buffer reads from `4.0` to `1.0 blks/call`. Paired Round-4-style benchmarks (`pg-bench ledger`, 10 pairs, `p=16`) show **+4.00% throughput**, **-3.45% p95**, **-2.59% p99**, **-9.92% CPU/posting** (`PASS`).
+- **Read-only reconciliation & verifier (`pg-ledger/src/integrity.rs`):** Classifies `PAYMENT_WALLET_ACCOUNT_MISMATCH`, `WALLET_ORPHAN_GL_ACCOUNT`, `HISTORICAL_ACCOUNT_IDENTITY_UNRESOLVED` (restricted to `AuditMode::Full` so `SCOPED` runs preserve unrelated `OPEN` findings), shard parity/gap defects and exposure per currency (`Money4` `{:.4}`). Exposed via `core-rs ledger audit` and `FinancialIntegrityWorker`.
+- **Governance & reversals (`pg-gov-exec/src/finance.rs`):** Adds maker-checker `WALLET_RECLASSIFICATION` (`source_gl_account_id != target_gl_account_id`, linked `finding_id`, `original_journal_entry_id`, `reverses_adjustment_id`), advisory-lock balance ceiling on `MANUAL_DEBIT`/`CASHOUT_SUBTRACTION`, original-line pinning on refunds/`CHARGEBACK_WON`/AML release, and `SHARD_WIDTH_CANNOT_SHRINK` guard in `apply_shard_width`.
+- **Regression tests:** `pg-flow-engine/tests/wallet_pin_pg.rs` (fails on baseline `7c2476f4`, passes on candidate), `pg-ledger/tests/financial_integrity_pg.rs` (5/5 pass), and updated `pg-ledger/tests/live_pg.rs` (17/17 pass, asserting fail-closed `AccountNotFound` instead of global fallback).
+
 ---
 
 <a id="coregovernance"></a>
@@ -4189,7 +4209,7 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 
 <a id="coreworkers"></a>
 
-> **Part ID:** `core.workers` · **Status:** `implemented` · **Last verified:** 2026-12-28 · **Verified against:** `checkout-otp-lifecycle-2026-12-28`
+> **Part ID:** `core.workers` · **Status:** `implemented` · **Last verified:** 2026-12-29 · **Verified against:** `financial-integrity-remediation-2026-12-29`
 
 # Background Workers and Outboxes
 
@@ -4503,6 +4523,12 @@ Use `worker_controls` for a temporary cadence/batch/pause; use env for the durab
 - 2026-12-18 (round-3 remediation): terminal lifecycle outbox events (`payment.authorized`/`captured`/`cancelled`/`voided`/`reversed` and per-adjustment refund dedupe keys), webhook fan-out dedupeKey event IDs, fail-closed shared login/MFA throttles, monitor adapter startup failure instead of silent skip, durable Sandbox refund operations (migration 83 / schema 54); XLSX statement parsing remains unavailable and UI/API now reject it.
 - 2026-12-17 (audit remediation): real transactional settlement/fee-variance `LedgerScenarioPoster`; inbound v2 durable dedupe leases/dynamic flag drain/evidence updates; background-job lease fencing/attempt increment; lifecycle/compliance family env gates + drain guard + audit-shipper registration; `PARTIALLY_REFUNDED` webhook mapping; scoped statement matching/ambiguous cases/chargeback lock; atomic expiry/poll terminal transitions; effective-dated settings reads; strict statement/MT940/CAMT.053 parsing. Residuals: sandbox clearing import follow-up, authorized/captured producers, XLSX parsing unavailable.
 
+## 2026-12-29 — FinancialIntegrityWorker, checkpoint guards & commission netting
+
+- Registered `FinancialIntegrityWorker` (`pg-workers/src/platform_workers/financial_integrity.rs` wired in `core-rs/src/worker_runtime.rs`) to execute bounded read-only financial integrity sweeps and persist `financial_integrity_audit_runs`/`financial_integrity_findings` without altering posted journals or balances.
+- Hardened `pg-workers/src/checkpoint.rs` with distinct-sequence, gap and monotonic checkpoint guards.
+- Routed `pg-workers/src/compliance_workers/commission_netting.rs` through `pg_ledger::post_entry` instead of direct SQL ledger writes.
+
 ---
 
 <a id="corestorage"></a>
@@ -4801,7 +4827,7 @@ PostgreSQL 18 primary + optional replicas, PgBouncer (session alias for leader e
 
 <a id="coredata"></a>
 
-> **Part ID:** `core.data` · **Status:** `implemented` · **Last verified:** 2026-12-29 · **Verified against:** `fake-rails-sandbox-audit-closure-2026-12-17`
+> **Part ID:** `core.data` · **Status:** `implemented` · **Last verified:** 2026-12-29 · **Verified against:** `financial-integrity-remediation-2026-12-29`
 
 # Data Schema and Migrations
 
@@ -4815,9 +4841,9 @@ This part owns the PostgreSQL 18 relational model, the committed migration histo
 
 As-built:
 
-- **schema version 54** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
-- **83 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
-- **158 tables/metadata entries** and **133 enums** (generated metadata and catalog agree);
+- **schema version 55** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
+- **91 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
+- **160 modeled tables / 164 live tables** and **133 enums** (generated metadata and catalog agree);
 - **544 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express; current count is regenerated in `sql-only-objects.allowlist.json`).
 
 The generated `appendices/schema-catalog.md` and `migration-catalog.md` are authoritative for the per-table and per-migration lists. The canonical DDL snapshot is `backend-rs/db/schema-snapshot.sql`.
@@ -5103,6 +5129,12 @@ Fresh install: `migrate deploy` runs the 83 migrations in order, then `seed base
 - 2026-12-09 — migrations 75–76 and schema 49: migration 75 (`20261210000000_access_roles_and_direct_authorities`) added `access_roles`, `access_role_authorities`, `user_access_roles`, and `users.{direct,denied}_authorities` with lossless backfill while `meta.rs` bumped `REQUIRED_SCHEMA_VERSION = 49`; migration 76 (`20261210010000_schema_version_49`) advances `schema_versions.version` to `49` without modifying the immutable migration 75 script.
 - 2026-12-06 — schema 48, 60th migration: sharded daily-balance projection (base table + summary view), `merchant_events` default-partition dedupe index, and AML covering indexes. Migration is `-- pgw:no-transaction` because the two `payment_attempts` indexes use `CONCURRENTLY`; the codegen/snapshot/SQL-only allowlist were regenerated and verified against the live catalog (157 tables, 131 enums, 2,060 columns, 526 SQL-only objects).
 - 2026-12-23 (UAT redesign): no schema migration was needed for the product fixes (AML detail/search, checkout return/OTP, poll-race UNKNOWN, attempt projection/group success/link filter were query/handler changes); schema 54 / 83 migrations and the Fake Rails PostgreSQL schema v5 remain current.
+
+## 2026-12-29 — Schema 55 financial integrity guards and indexes (91 migrations)
+
+- `20261229120000_financial_integrity_guards/migration.sql` adds `WALLET_RECLASSIFICATION` adjustment type, `gl_accounts.lifecycle_status` (archiving orphan merchant-owned `MERCHANT_WALLET` GL accounts), `wallets_id_gl_account_id_key`, `NOT VALID` `payment_attempts_wallet_pair_check` & `payment_attempts_wallet_binding_fkey`, durable `financial_integrity_audit_runs` & `financial_integrity_findings` tables (with `financial_integrity_findings_status_sev_idx`), `adjustments.{source_gl_account_id,original_journal_entry_id,reverses_adjustment_id,finding_id}` linkage columns, and bumps `schema_versions.version` to **55**.
+- `20261229121000_financial_integrity_indexes/migration.sql` (`-- pgw:no-transaction`) builds concurrent indexes including `gl_accounts_global_singleton_key` preventing duplicate global singleton GL accounts per `(account_type, currency)`.
+- Regenerated `migrations.sha256` (91 entries OK), `crates/pg-types/src/generated/{enums,models,meta}.rs` (`REQUIRED_SCHEMA_VERSION = 55`, `160` modeled tables, `133` enums), `db/report-schema-catalog.json` (`schemaVersion: 55`, `160` models), `db/schema/introspected.rs` (`164` live tables, `133` enums, `2,211` columns) and `db/schema-snapshot.sql`. `core-rs migrate lint` reports 91 checked, 157 allowed, 0 failing; `schema check-sql-objects --strict` reports 544 checked, 0 missing, 0 drifted, 0 unfingerprinted.
 
 ---
 
@@ -5880,7 +5912,7 @@ The scratch clusters use `--auth=trust` and listen only on loopback; the forced 
 
 <a id="coreseeder"></a>
 
-> **Part ID:** `core.seeder` · **Status:** `implemented` · **Last verified:** 2026-12-20 · **Verified against:** `testing-live-emulator-synthetic-seed-2026-12-20`
+> **Part ID:** `core.seeder` · **Status:** `implemented` · **Last verified:** 2026-12-29 · **Verified against:** `financial-integrity-remediation-2026-12-29`
 
 # Synthetic Seeder
 
@@ -6270,6 +6302,10 @@ cd backend-rs && cargo run -p core-rs -- seed synthetic --dry-run
 - 2026-12-03 — Plane-aware credentials (`credential_sets.env` filtered by `system_execution_plane`) and a single transaction for the `journal_lines` step so the deferred balanced-entry trigger accepts chunk boundaries. Verified a COMPACT run through the real object vault: 14,831 attempts, 62,047 journal lines, 0 drift, 0 unbalanced entries, 616 ACTIVE blobs, Fake Rails sync 14,197 transactions / 37,296 events.
 
 - 2026-12-20 (testing-live emulator & synthetic seed) — `seed testing-live-providers` (alias `testing-live-emulators`) provisions the 20 emulated provider families into an attested non-production testing-server Live database with DB plane/`allow_fake_rails` and runtime attestation guards; `SEED_TESTING_LIVE_EMULATORS`/`--with-testing-live-emulator` validation and deploy Stage 13b/13c ordering; synthetic seeder uses verified `CoreConfig` policy context, DB plane check, strict emulated baseline filtering/pre-flight, plane-scoped generator output, and HTTP/internal-CA HTTPS Fake Rails sync with `x-pg-plane`; Fake Rails handshake counts per plane and returns `executionPlane`. Verified: `pg-deploy-config` 123; `pgctl` 553; `core-rs synthetic_seed` 116 + DB COMPACT fixture; `seed_sandbox_providers_db` 2 (Live testing-server + Sandbox); `fake-rails-rs` handshake/bulk-seed plane tests; `pg-egress` extra-header token/gateway propagation and `pg-flow-engine` emulated-plane selection tests. Local single-host update deployment evidence recorded in `project-design/TRACKER.md`; destructive fresh/`--force-fresh` verification remains pending explicit approval.
+
+## 2026-12-29 — Financial integrity hardening
+
+- `synthetic_seed/{writer,ledger,runner,audit}.rs` now defaults seeded GL accounts to `shard_count = 64`, uses `ON CONFLICT DO NOTHING` (never overwriting live wallet/shard state), refuses non-empty databases and verifies ledger parity in the post-seed audit.
 
 ---
 
@@ -7602,7 +7638,7 @@ Coverage:
 
 <a id="edgeadmin"></a>
 
-> **Part ID:** `edge.admin` · **Status:** `partial` · **Last verified:** 2026-12-19 · **Verified against:** `round4-remediation-2026-12-19`
+> **Part ID:** `edge.admin` · **Status:** `partial` · **Last verified:** 2026-12-29 · **Verified against:** `financial-integrity-remediation-2026-12-29`
 
 # Admin Edge BFF
 
@@ -7610,7 +7646,7 @@ Coverage:
 
 `admin-edge` is the Rust/ntex private-LAN API edge for the back office. It terminates browser requests from `admin-front`, enforces the LAN boundary and coarse-grained authority hints, validates and translates the public admin vocabulary into the canonical `core-rs` contract, and forwards every operation over mTLS to `/internal/admin/*`.
 
-The JSON forwarding table has **452 rows** (10 auth + 442 protected JSON/raw/local routes), asserted by `routes.rs`; five additional multipart routes and `GET /health` are registered separately. Together they serve every route of the generated TypeScript inventory (420 rows) plus the post-retirement additions (auth refresh/change-password, approvals withdraw, adjustment reverse, wire logs, client export, roles/authorities, Track-E Evolution routes, provider-policy, sandbox mirror support, notification retry and the staff settlement-fetch route). There are **no `501 NOT_IMPLEMENTED_ROUTE` answers**; the Sandbox Studio is a catch-all `/api/v1/admin/sandbox/*` prefix.
+The JSON forwarding table has **456 rows** (10 auth + 446 protected JSON/raw/local routes), asserted by `routes.rs`; five additional multipart routes and `GET /health` are registered separately. Together they serve every route of the generated TypeScript inventory (420 rows) plus the post-retirement additions (auth refresh/change-password, approvals withdraw, adjustment reverse, wire logs, client export, roles/authorities, Track-E Evolution routes, provider-policy, sandbox mirror support, notification retry, staff settlement-fetch, and the four `/finance/integrity/*` routes). There are **no `501 NOT_IMPLEMENTED_ROUTE` answers**; the Sandbox Studio is a catch-all `/api/v1/admin/sandbox/*` prefix.
 
 It owns no database connection, no `DATABASE_URL`, no `KMS_MASTER_KEY` and no business authority.
 
@@ -7885,6 +7921,10 @@ There is no live PostgreSQL/Redis requirement; a live mTLS check is part of the 
 ## 2026-12-28 — Admin detail-page forwards
 
 - Added forwarding rows for `GET /applications/:id/summary` and `GET /payment-links/:id`; updated `applications` prefix count 5 → 6 and `payment-links` 2 → 3. The JSON forwarding table is now **452 rows**. GL account detail query schema accepts `page`/`pageSize` and forwards them to core.
+
+## 2026-12-29 — Financial integrity routes
+
+- Added four forwarding rows under `/finance/integrity/*` (`POST_INVENTORY_ADDITIONS`), growing `/finance` from 18 to **22** and total JSON forwarding rows from 452 to **456** (`admin-edge` tests 159/159 pass).
 
 ---
 
@@ -8689,7 +8729,7 @@ Checkout-only tokens include the branded summary gradient, text colors, soft can
 
 <a id="admin-uiroutes"></a>
 
-> **Part ID:** `admin-ui.routes` · **Status:** `implemented` · **Last verified:** 2026-12-29 · **Verified against:** `admin-platform-earnings-2026-12-29`
+> **Part ID:** `admin-ui.routes` · **Status:** `implemented` · **Last verified:** 2026-12-29 · **Verified against:** `financial-integrity-remediation-2026-12-29`
 
 # Admin Route and Page Catalog
 
@@ -8922,6 +8962,15 @@ Playwright needs a running preview stack with mocked APIs; the unit checks are p
 - Rebuilt `ApplicationDetail`, `PaymentLinkDetail`, `PaymentAttemptDetail`, `InboundWebhookDetail`, `WalletDetail` and finance journal-entry detail as mirror-aware investigation pages with URL-persisted tabs and server-backed `PgApiTable` collections; added `GlAccountPanel` and migrated `AccountLinesTable` to the modern URL-synced table contract.
 - Added mirror route aliases for the new detail pages, route authorities, `goBack`/`relatedRouteName` navigation helpers, 246 detail-page Arabic catalogue entries (`constants/i18n/details.ts`) and Guide context-map routes for the eight new Live/mirror detail routes.
 - Cash-outs, adjustments and disputes lists now use URL-synced modern tables; Applications, Payment Links, Transactions/Inbound Webhooks, Wallets and Journal Entries lists keep their server-backed tables and row actions open the new detail pages.
+
+## 2026-12-29 — Financial integrity UI surfaces (111 admin route records)
+
+- Added `FinancialIntegrity` (`/finance/integrity`) and `SandboxMirrorFinancialIntegrity` (`/sandbox/mirror/finance/integrity`) built strictly with `@pg/ui` primitives: persisted audit summary, currency-separated exposure table, filters, pagination, XLSX export via `xlsxUIPipeline`, read-only audit trigger, and maker-checker **Propose correction** dialog (no direct "Fix balance" button).
+- Attempt Detail (`pages/transactions/AttemptDetail.tsx`, Financials tab) displays **Wallet posting verification** (mismatch alert, intended vs actual wallet/GL, amounts, journal/correction links, `RESTRICTED`).
+- Wallet Detail (`pages/wallets/[id].tsx`, Overview tab) displays the **Financial integrity** card.
+- Journal Entry Detail (`pages/finance/journal-entries/detail.tsx`) separates mathematical balance from semantic integrity and shows per-line `verificationStatus`, wallet name/env/lifecycle, findings and corrections.
+- Profitability (`pages/finance/profitability/index.tsx`) displays `auditRunId`, `auditCutoffAt`, `auditComplete`, `auditFresh` and `openEarningsFindings`, keeping warnings visible when audits are missing, incomplete or stale.
+- Synced EN/AR catalogues (`constants/i18n/ledgerOps.ts`) and Guide context-map source (`FinancialIntegrity`, `SandboxMirrorFinancialIntegrity`).
 
 ---
 
@@ -9917,7 +9966,7 @@ Actions: Catalog Refresh/Open Studio/Headers & Footers, row copy/download/open, 
 
 <a id="merchant-uiportal"></a>
 
-> **Part ID:** `merchant-ui.portal` · **Status:** `partial` · **Last verified:** 2026-12-28 · **Verified against:** `admin-detail-pages-remediation-2026-12-28`
+> **Part ID:** `merchant-ui.portal` · **Status:** `partial` · **Last verified:** 2026-12-29 · **Verified against:** `financial-integrity-remediation-2026-12-29`
 
 # Merchant Portal
 
@@ -10165,6 +10214,10 @@ The Playwright suites run against `bun run preview` with mocked APIs; the conten
 ## 2026-12-28 — Sandbox mirror table registry fallback
 
 `merchant-front/src/tables/DataTable.tsx` resolves `SandboxMirror*` route names to the underlying Live `tableRegistry` entry (stripping the `SandboxMirror` prefix) when no explicit `server` config is passed. Without it the Sandbox mirror Cash-Outs page rendered an empty client table and never called the Sandbox API path. The shell regression now polls for the sandbox API request instead of racing the first paint.
+
+## 2026-12-29 — Merchant payment posting-status indicator
+
+- `merchant-front/src/pages/payments/[id].tsx` renders a merchant-safe `postingStatus` warning when a payment is flagged `RECONCILIATION_PENDING` (no internal GL IDs or orphan account details exposed; EN/AR synced in `constants/i18nCatalogue.ts`).
 
 ---
 
@@ -15323,7 +15376,7 @@ No test in this part verifies the fixture itself; the fixture is exercised indir
 
 <a id="testingbenchmarks"></a>
 
-> **Part ID:** `testing.benchmarks` · **Status:** `partial` · **Last verified:** 2026-12-29 · **Verified against:** `financial-integrity-benchmark-plan-2026-12-29`
+> **Part ID:** `testing.benchmarks` · **Status:** `partial` · **Last verified:** 2026-12-29 · **Verified against:** `financial-integrity-remediation-2026-12-29`
 
 # Benchmarks and Performance Gates
 
@@ -15729,6 +15782,23 @@ The 2026-12-02 release-mode suite and the allocator project were not re-run by t
 - 2026-12-17 — Added Fake Rails PostgreSQL load/soak harness and reference-host measurements (709 req/s / p99 85 ms at C=32; 60 s soak 563 req/s / p99 109 ms; 0 errors/invariant failures; 13 flat DB connections).
 
 - 2026-12-19 (round-4 remediation): added Round 4 Fake Rails paired/sustained/mixed benchmark evidence, W4 direct ledger results (S1/S2/D1–D5), harness corrections and the remaining W1–W3/W5–W7/multi-host gaps; live `pg-bench` W1–W3 remained unrun.
+
+## 2026-12-29 — Financial integrity paired baseline-vs-candidate benchmarks (§22.5 decision)
+
+Baseline commit `7c2476f442ecb5f4363bb6647ddd533f1e8bb9cd` (schema 54, `pg_fi_bench_b0`) vs candidate working tree (schema 55, `pg_fi_bench_c0`), both release-built `pg-bench ledger --shards 16`, identical base seed (`33` GL accounts, `2,688` shards, `0` initial journal entries), balanced B-first/C-first ordering, `fsync=on`, `synchronous_commit=on`, `jit=off`, `shared_buffers=512MB`, `max_wal_size=4GB`, `checkpoint_timeout=15min`, PostgreSQL 18.7 on Intel Core i5-14400F (16 logical CPUs, 31 GiB RAM). Comparator self-test (`compare_paired.py --self-test`): 6/6 injected-fault scenarios passed (slowdown, missing stage, dropped work, corrupt wallet, genuine improvement, noisy/inconclusive).
+
+- **SQL round-trip reduction (`pg_stat_statements`, single poster):** Baseline `9` client round trips incl. `BEGIN`/`COMMIT` (`4.0 blks/post` across separate `SELECT id, currency` + `SELECT id, shard_count`, plus `SELECT to_regclass`) → Candidate `7` client round trips (**-2 RT / -22.2%**, unified `gl_accounts` lookup at `1.0 blk/call`). `scripts/perf/check-query-buffers.sh` passes (`<= 100 buffers/call`; highest `journal_lines` insert `37` vs `42`).
+- **Round-4-equivalent `tmpfs` cluster (`pg18-fi-fast`, port `55443`, `paired-p16-10pairs`, 3 s warmup + 8 s measure, Bonferroni `m=4`, `alpha_adj=0.0125`, `df=9`, `t=3.1109`) — Decision: `PASS`:**
+  - `postings_per_sec`: `12,887.25 → 13,402.83 post/s` (**+515.59, +4.00%**, 95% CI `[+3.23%, +4.77%]`) — **`IMPROVED`** (**2.98×** S1 `4,500/s`)
+  - `p95_ms`: `1.679 → 1.621 ms` (**-0.058 ms, -3.45%**, CI `[+2.43%, +4.48%]` saved) — **`IMPROVED`**
+  - `p99_ms`: `2.016 → 1.963 ms` (**-0.052 ms, -2.59%**, CI `[+0.80%, +4.39%]` saved) — **`NON_INFERIOR`** (wholly positive)
+  - `cpu_ms_per_posting`: `0.1438 → 0.1295 ms/post` (**-0.0143 ms, -9.92%**, CI `[+9.62%, +10.23%]` saved) — **`IMPROVED`** (**7.7×** better than S2 `1.0 ms`)
+  - 2-pair full curve (`1,8,16,32,64`, 6 s/stage): candidate beat baseline on every stage — peak **`14,360.3 / 14,337.1 post/s`** at `p=16` vs `13,296.8 / 13,468.1 post/s` (**+7.3%** avg), `p=64` `12,391.3 / 12,058.8` vs `11,967.3 / 11,577.8`. Zero failures, zero deadlocks, all D1–D5 pass.
+- **Durable SATA/Btrfs cluster (`/dev/sda1`, port `55442`, `task-975`, 96%-allocated Btrfs data chunks causing ~4–23 ms `fsync` jitter):**
+  - `paired-p16-10pairs` (5 s + 15 s): `cpu_ms_per_posting` **`IMPROVED`** `0.1429 → 0.1274 ms/post` (**-10.8%**, CI `[+10.4%, +11.3%]`); `postings_per_sec` (`1,309.0 → 1,290.7`), `p95_ms` (`23.38 → 23.22 ms`), `p99_ms` (`30.23 → 29.89 ms`) cross zero → strict decision **`INCONCLUSIVE`** under Btrfs `fsync` noise.
+  - `paired-p1-10pairs` (2 s + 8 s): `cpu_ms_per_posting` **`IMPROVED`** `0.0863 → 0.0786 ms/post` (**-8.9%**, CI `[+5.5%, +12.3%]`); wall-clock CIs cross zero → **`INCONCLUSIVE`**.
+  - 2-pair curve: `p=64` candidate `1,650.7 / 1,652.3` vs baseline `1,517.6 / 1,535.1` (**+8.2%**), CPU `-11.2%`.
+- **Unmeasured / scope caveat:** `pg-bench ledger` exercises 2-line `ADJUSTMENT` with explicit account IDs; full 5-line confirmation throughput, 10×-history read API latency, mixed foreground + active audit load and 30-min sustained soak remain unmeasured. Raw JSONs stored under conversation scratch `bench/{paired,paired-tmpfs}/`.
 
 ---
 

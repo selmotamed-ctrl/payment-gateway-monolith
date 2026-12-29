@@ -3,8 +3,8 @@ id: core.seeder
 title: Synthetic Seeder
 status: implemented
 confidence: high
-last_verified: 2026-12-20
-verified_against: testing-live-emulator-synthetic-seed-2026-12-20
+last_verified: 2026-12-29
+verified_against: financial-integrity-remediation-2026-12-29
 code:
   - backend-rs/bins/core-rs/src/synthetic_seed/**
   - backend-rs/bins/core-rs/src/seed/sandbox_providers.rs
@@ -427,3 +427,7 @@ cd backend-rs && cargo run -p core-rs -- seed synthetic --dry-run
 - 2026-12-03 — Plane-aware credentials (`credential_sets.env` filtered by `system_execution_plane`) and a single transaction for the `journal_lines` step so the deferred balanced-entry trigger accepts chunk boundaries. Verified a COMPACT run through the real object vault: 14,831 attempts, 62,047 journal lines, 0 drift, 0 unbalanced entries, 616 ACTIVE blobs, Fake Rails sync 14,197 transactions / 37,296 events.
 
 - 2026-12-20 (testing-live emulator & synthetic seed) — `seed testing-live-providers` (alias `testing-live-emulators`) provisions the 20 emulated provider families into an attested non-production testing-server Live database with DB plane/`allow_fake_rails` and runtime attestation guards; `SEED_TESTING_LIVE_EMULATORS`/`--with-testing-live-emulator` validation and deploy Stage 13b/13c ordering; synthetic seeder uses verified `CoreConfig` policy context, DB plane check, strict emulated baseline filtering/pre-flight, plane-scoped generator output, and HTTP/internal-CA HTTPS Fake Rails sync with `x-pg-plane`; Fake Rails handshake counts per plane and returns `executionPlane`. Verified: `pg-deploy-config` 123; `pgctl` 553; `core-rs synthetic_seed` 116 + DB COMPACT fixture; `seed_sandbox_providers_db` 2 (Live testing-server + Sandbox); `fake-rails-rs` handshake/bulk-seed plane tests; `pg-egress` extra-header token/gateway propagation and `pg-flow-engine` emulated-plane selection tests. Local single-host update deployment evidence recorded in `project-design/TRACKER.md`; destructive fresh/`--force-fresh` verification remains pending explicit approval.
+
+## 2026-12-29 — Financial integrity hardening
+
+- `synthetic_seed/{writer,ledger,runner,audit}.rs` now defaults seeded GL accounts to `shard_count = 64`, uses `ON CONFLICT DO NOTHING` (never overwriting live wallet/shard state), refuses non-empty databases and verifies ledger parity in the post-seed audit.

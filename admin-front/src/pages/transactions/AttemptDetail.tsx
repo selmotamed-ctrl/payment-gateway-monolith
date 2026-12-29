@@ -906,6 +906,155 @@ export default defineComponent({
                             />
                         </SurfaceCard>
                     </div>
+
+                    {(() => {
+                        const wpv = data.walletPostingVerification;
+                        if (!wpv) return null;
+                        if (wpv.status === "RESTRICTED") {
+                            return (
+                                <SurfaceCard title={t("Wallet posting verification")}>
+                                    {restricted()}
+                                </SurfaceCard>
+                            );
+                        }
+                        const badStatuses = ["ACCOUNT_MISMATCH", "MISSING_POSTING", "AMOUNT_MISMATCH", "MULTIPLE_POSTINGS"];
+                        const isMismatch = badStatuses.includes(wpv.status);
+                        const wpvTone = isMismatch
+                            ? "danger"
+                            : wpv.status === "VERIFIED"
+                                ? "success"
+                                : wpv.status === "PENDING"
+                                    ? "neutral"
+                                    : "warning";
+                        const wpvCurrency = wpv.currency || currency;
+                        return (
+                            <SurfaceCard
+                                title={t("Wallet posting verification")}
+                                subtitle={t("Compares the payment's intended settlement wallet against the actual posted journal credit.")}
+                            >
+                                <PgStack gap="md">
+                                    <span style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                        <StatusBadge
+                                            status={wpv.status}
+                                            label={formatHumanStatus(wpv.status)}
+                                            toneOverride={wpvTone}
+                                        />
+                                        {wpv.findingId && (
+                                            <PgButton
+                                                size="small"
+                                                variant="tonal"
+                                                prependIcon="mdi-shield-alert-outline"
+                                                onClick={() => go("FinancialIntegrity")}
+                                            >
+                                                {t("Open Financial Integrity")}
+                                            </PgButton>
+                                        )}
+                                    </span>
+                                    {isMismatch && (
+                                        <PgAlert tone="danger">
+                                            {t("This payment's confirmation journal does not match its intended wallet posting. Do not rely on the wallet balance until reviewed and reclassified through maker-checker.")}
+                                        </PgAlert>
+                                    )}
+                                    <DescriptionList
+                                        columns={2}
+                                        items={[
+                                            {
+                                                label: t("Intended wallet"),
+                                                value: wpv.intendedWalletId ? (
+                                                    <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                                        <PgButton size="small" variant="text" onClick={() => go("WalletDetail", { id: wpv.intendedWalletId! })}>
+                                                            {wpv.intendedWalletName || t("Open wallet")}
+                                                        </PgButton>
+                                                        <MonoRef value={wpv.intendedWalletId} truncate={14} />
+                                                    </span>
+                                                ) : "—",
+                                            },
+                                            {
+                                                label: t("Intended wallet GL"),
+                                                value: wpv.intendedWalletGlAccountId ? (
+                                                    <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                                        <PgButton size="small" variant="text" onClick={() => go("GlAccountDetail", { id: wpv.intendedWalletGlAccountId! })}>
+                                                            {t("Open GL account")}
+                                                        </PgButton>
+                                                        <MonoRef value={wpv.intendedWalletGlAccountId} truncate={14} />
+                                                    </span>
+                                                ) : "—",
+                                            },
+                                            {
+                                                label: t("Actual credited wallet"),
+                                                value: wpv.actualCreditedWalletId ? (
+                                                    <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                                        <PgButton size="small" variant="text" onClick={() => go("WalletDetail", { id: wpv.actualCreditedWalletId! })}>
+                                                            {wpv.actualCreditedWalletName || t("Open wallet")}
+                                                        </PgButton>
+                                                        <MonoRef value={wpv.actualCreditedWalletId} truncate={14} />
+                                                    </span>
+                                                ) : t("No active wallet bound"),
+                                            },
+                                            {
+                                                label: t("Actual credited GL"),
+                                                value: wpv.actualCreditedGlAccountId ? (
+                                                    <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                                        <PgButton size="small" variant="text" onClick={() => go("GlAccountDetail", { id: wpv.actualCreditedGlAccountId! })}>
+                                                            {t("Open GL account")}
+                                                        </PgButton>
+                                                        <MonoRef value={wpv.actualCreditedGlAccountId} truncate={14} />
+                                                    </span>
+                                                ) : "—",
+                                            },
+                                            {
+                                                label: t("Expected merchant credit"),
+                                                value: <MoneyDisplay amount={wpv.expectedMerchantCredit ?? "0.0000"} currency={wpvCurrency} decimals={4} size="sm" />,
+                                            },
+                                            {
+                                                label: t("Posted credit to intended wallet"),
+                                                value: <MoneyDisplay amount={wpv.postedCreditToIntendedWallet ?? "0.0000"} currency={wpvCurrency} decimals={4} size="sm" />,
+                                            },
+                                            {
+                                                label: t("Credit to other GL account"),
+                                                value: <MoneyDisplay amount={wpv.creditToOtherGlAccount ?? "0.0000"} currency={wpvCurrency} decimals={4} size="sm" />,
+                                            },
+                                            {
+                                                label: t("Difference"),
+                                                value: <MoneyDisplay amount={wpv.difference ?? "0.0000"} currency={wpvCurrency} decimals={4} size="sm" colorSign />,
+                                            },
+                                            {
+                                                label: t("Confirmation journal"),
+                                                value: wpv.confirmationJournalEntryId ? (
+                                                    <LedgerRefLink
+                                                        value={wpv.confirmationJournalEntryId}
+                                                        truncate={16}
+                                                        label={t("Open journal entry")}
+                                                        onOpen={(id: string) => go("JournalEntryDetail", { id })}
+                                                    />
+                                                ) : "—",
+                                            },
+                                            {
+                                                label: t("Correction journals"),
+                                                value: (wpv.correctionJournalEntryIds?.length ?? 0) > 0 ? (
+                                                    <span style={{ display: "inline-flex", flexWrap: "wrap", gap: "6px" }}>
+                                                        {wpv.correctionJournalEntryIds!.map((cid) => (
+                                                            <LedgerRefLink
+                                                                key={cid}
+                                                                value={cid}
+                                                                truncate={12}
+                                                                label={t("Open journal entry")}
+                                                                onOpen={(id: string) => go("JournalEntryDetail", { id })}
+                                                            />
+                                                        ))}
+                                                    </span>
+                                                ) : wpv.pendingCorrectionAdjustmentId ? (
+                                                    <PgButton size="small" variant="text" onClick={() => go("AdjustmentDetail", { id: wpv.pendingCorrectionAdjustmentId! })}>
+                                                        {t("Pending correction")}
+                                                    </PgButton>
+                                                ) : "—",
+                                            },
+                                        ]}
+                                    />
+                                </PgStack>
+                            </SurfaceCard>
+                        );
+                    })()}
                 </PgStack>
             );
         };

@@ -168,10 +168,11 @@ async fn insert_link(state: &AppState, sandbox: bool) -> LinkFixture {
     .await
     .expect("insert merchant");
     sqlx::query(
-        "INSERT INTO gl_accounts (id, updated_at, account_type, currency, shard_count)
-         VALUES ($1, now(), 'MERCHANT_WALLET'::\"GlAccountType\", 'LYD', 1)",
+        "INSERT INTO gl_accounts (id, updated_at, account_type, owner_id, currency, shard_count)
+         VALUES ($1, now(), 'MERCHANT_WALLET'::\"GlAccountType\", $2, 'LYD', 1)",
     )
     .bind(gl_account)
+    .bind(merchant.to_string())
     .execute(&mut *tx)
     .await
     .expect("insert gl account");
@@ -680,10 +681,11 @@ async fn a_sandbox_link_cannot_be_written_into_the_live_plane() {
     .await
     .expect("insert merchant");
     sqlx::query(
-        "INSERT INTO gl_accounts (id, updated_at, account_type, currency, shard_count)
-         VALUES ($1, now(), 'MERCHANT_WALLET'::\"GlAccountType\", 'LYD', 1)",
+        "INSERT INTO gl_accounts (id, updated_at, account_type, owner_id, currency, shard_count)
+         VALUES ($1, now(), 'MERCHANT_WALLET'::\"GlAccountType\", $2, 'LYD', 1)",
     )
     .bind(gl_account)
+    .bind(merchant.to_string())
     .execute(&mut *tx)
     .await
     .expect("insert gl account");

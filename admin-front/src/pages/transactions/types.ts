@@ -146,5 +146,26 @@ export interface AttemptDetail {
     operatorCases: { id: string; kind: string; state: string; priority: string; slaDueAt: string | null }[];
     disputes: { id: string; status: string; disputedAmount: string | null; reasonCode: string | null; createdAt: string }[];
     adjustments: { id: string; type: string; state: string; amount: string | null; createdAt: string; journalEntryId: string | null }[];
+    walletPostingVerification?: WalletPostingVerification | null;
     redactedFields: string[];
+}
+
+export interface WalletPostingVerification {
+    status: string;
+    intendedMerchantId?: string;
+    intendedWalletId?: string | null;
+    intendedWalletName?: string | null;
+    intendedWalletGlAccountId?: string | null;
+    actualCreditedWalletId?: string | null;
+    actualCreditedWalletName?: string | null;
+    actualCreditedGlAccountId?: string | null;
+    expectedMerchantCredit?: string;
+    postedCreditToIntendedWallet?: string;
+    creditToOtherGlAccount?: string;
+    difference?: string;
+    currency?: string;
+    confirmationJournalEntryId?: string | null;
+    correctionJournalEntryIds?: string[];
+    pendingCorrectionAdjustmentId?: string | null;
+    findingId?: string | null;
 }

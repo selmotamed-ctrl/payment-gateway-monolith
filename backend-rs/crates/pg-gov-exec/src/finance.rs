@@ -47,7 +47,8 @@ use crate::common::{
 use crate::support::{
     append_case_event, enqueue_attempt_terminal_outbox, enqueue_outbox, load_attempt,
     merchant_wallet_balance, negative_balance_ceiling, open_keyed_case, open_operator_case,
-    resolve_merchant_wallet_gl_account, write_audit, write_audit_outbox, AttemptSnapshot,
+    resolve_merchant_wallet_gl_account, resolve_original_entry_lines, write_audit,
+    write_audit_outbox, AttemptSnapshot,
 };
 use crate::templates::{
     build_ledger_template, build_payment_confirmation_template, correction_wallet_template,
@@ -87,6 +88,10 @@ struct AdjustmentRow {
     type_name: String,
     state: String,
     target_gl_account_id: Uuid,
+    source_gl_account_id: Option<Uuid>,
+    original_journal_entry_id: Option<Uuid>,
+    reverses_adjustment_id: Option<Uuid>,
+    finding_id: Option<Uuid>,
     source_attempt_id: Option<Uuid>,
     dispute_id: Option<Uuid>,
     amount: Decimal,
@@ -100,7 +105,9 @@ async fn load_adjustment(
 ) -> Result<Option<AdjustmentRow>, GovExecError> {
     let row = sqlx::query(
         "SELECT id, type::text AS type_name, state::text AS state, target_gl_account_id,
-                source_attempt_id, dispute_id, amount, reverse_commission, journal_entry_id
+                source_gl_account_id, original_journal_entry_id, reverses_adjustment_id,
+                finding_id, source_attempt_id, dispute_id, amount, reverse_commission,
+                journal_entry_id
            FROM adjustments WHERE id = $1::uuid",
     )
     .bind(adjustment_id)
@@ -111,6 +118,10 @@ async fn load_adjustment(
         type_name: row.get("type_name"),
         state: row.get("state"),
         target_gl_account_id: row.get("target_gl_account_id"),
+        source_gl_account_id: row.get("source_gl_account_id"),
+        original_journal_entry_id: row.get("original_journal_entry_id"),
+        reverses_adjustment_id: row.get("reverses_adjustment_id"),
+        finding_id: row.get("finding_id"),
         source_attempt_id: row.get("source_attempt_id"),
         dispute_id: row.get("dispute_id"),
         amount: row.get("amount"),
@@ -369,12 +380,59 @@ fn attempt_post_context(attempt: &AttemptSnapshot) -> PostContext {
     context
 }
 
+fn pin_line_account(template: &mut JournalTemplate, account_type: AccountType, account_id: Uuid) {
+    for line in &mut template.lines {
+        if line.account.account_type == account_type && line.account.account_id.is_none() {
+            line.account.account_id = Some(account_id);
+        }
+    }
+}
+
+fn pin_attempt_wallet(
+    template: &mut JournalTemplate,
+    attempt: &AttemptSnapshot,
+) -> Result<(), GovExecError> {
+    let has_wallet_line = template
+        .lines
+        .iter()
+        .any(|line| line.account.account_type == AccountType::MerchantWallet);
+    if !has_wallet_line {
+        return Ok(());
+    }
+    let Some(wallet_gl) = attempt.wallet_gl_account_id else {
+        return Err(GovExecError::conflict(
+            "MISSING_WALLET_GL_ACCOUNT",
+            "The payment attempt has no pinned merchant wallet GL account",
+        ));
+    };
+    pin_line_account(template, AccountType::MerchantWallet, wallet_gl);
+    Ok(())
+}
+
 async fn post_template(
     connection: &mut PgConnection,
     template: &JournalTemplate,
     context: PostContext,
 ) -> Result<pg_ledger::PostResult, GovExecError> {
-    let options = PostOptions::new(context);
+    let options = PostOptions::new(context).with_required_currency();
+    pg_ledger::post_entry(connection, template, &options)
+        .await
+        .map_err(Into::into)
+}
+
+async fn post_template_with_options(
+    connection: &mut PgConnection,
+    template: &JournalTemplate,
+    context: PostContext,
+    purpose: pg_ledger::PostingPurpose,
+    require_wallet_binding: bool,
+) -> Result<pg_ledger::PostResult, GovExecError> {
+    let mut options = PostOptions::new(context)
+        .with_required_currency()
+        .with_purpose(purpose);
+    if require_wallet_binding {
+        options = options.with_required_wallet_binding();
+    }
     pg_ledger::post_entry(connection, template, &options)
         .await
         .map_err(Into::into)
@@ -589,8 +647,175 @@ async fn execute_adjustment(
     let mut template: JournalTemplate;
     let template_name: String;
     let mut dispute_outcome: Option<&'static str> = None;
+    let mut purpose = pg_ledger::PostingPurpose::Normal;
+    let mut require_wallet_binding = true;
+    let mut wallet_override: Option<Uuid> = None;
 
-    if adjustment.type_name == "CHARGEBACK" {
+    if adjustment.type_name == "WALLET_RECLASSIFICATION" {
+        assert_finance_checker(connection, input.checker_user_id).await?;
+        let source_gl_account_id = adjustment.source_gl_account_id.ok_or_else(|| {
+            GovExecError::conflict(
+                "RECLASSIFICATION_SOURCE_MISSING",
+                "A wallet reclassification requires a source GL account",
+            )
+        })?;
+        let original_entry_id = adjustment.original_journal_entry_id.ok_or_else(|| {
+            GovExecError::conflict(
+                "RECLASSIFICATION_ORIGINAL_ENTRY_MISSING",
+                "A wallet reclassification requires the original journal entry id",
+            )
+        })?;
+        if source_gl_account_id == adjustment.target_gl_account_id {
+            return Err(GovExecError::conflict(
+                "RECLASSIFICATION_SAME_ACCOUNT",
+                "Source and target GL accounts must differ",
+            ));
+        }
+        let source_row = sqlx::query(
+            "SELECT account_type::text AS account_type, owner_id, trim(currency::text) AS currency
+               FROM gl_accounts WHERE id = $1::uuid",
+        )
+        .bind(source_gl_account_id)
+        .fetch_optional(&mut *connection)
+        .await?
+        .ok_or_else(|| {
+            GovExecError::conflict(
+                "GL_ACCOUNT_NOT_FOUND",
+                "The source GL account does not exist",
+            )
+        })?;
+        let target_row = sqlx::query(
+            "SELECT g.account_type::text AS account_type, g.owner_id,
+                    trim(g.currency::text) AS currency, g.lifecycle_status,
+                    w.id AS wallet_id, w.merchant_id::text AS wallet_merchant_id,
+                    trim(w.currency::text) AS wallet_currency, w.status::text AS wallet_status
+               FROM gl_accounts g
+               LEFT JOIN wallets w ON w.gl_account_id = g.id
+              WHERE g.id = $1::uuid",
+        )
+        .bind(adjustment.target_gl_account_id)
+        .fetch_optional(&mut *connection)
+        .await?
+        .ok_or_else(|| {
+            GovExecError::conflict(
+                "GL_ACCOUNT_NOT_FOUND",
+                "The target GL account does not exist",
+            )
+        })?;
+        let src_type: String = source_row.get("account_type");
+        let tgt_type: String = target_row.get("account_type");
+        let src_owner: Option<String> = source_row.get("owner_id");
+        let tgt_owner: Option<String> = target_row.get("owner_id");
+        let src_cur: String = source_row.get("currency");
+        let tgt_cur: String = target_row.get("currency");
+        let tgt_lifecycle: String = target_row.get("lifecycle_status");
+        let tgt_wallet_id: Option<Uuid> = target_row.get("wallet_id");
+        let tgt_wallet_status: Option<String> = target_row.get("wallet_status");
+        if src_type != "MERCHANT_WALLET" || tgt_type != "MERCHANT_WALLET" {
+            return Err(GovExecError::conflict(
+                "GL_ACCOUNT_TYPE_MISMATCH",
+                "Both source and target accounts of a wallet reclassification must be MERCHANT_WALLET",
+            ));
+        }
+        if src_owner.is_none() || src_owner != tgt_owner {
+            return Err(GovExecError::conflict(
+                "GL_ACCOUNT_OWNER_MISMATCH",
+                "Wallet reclassification must stay within the same merchant",
+            ));
+        }
+        if src_cur != tgt_cur || tgt_cur != currency {
+            return Err(GovExecError::conflict(
+                "LEDGER_CURRENCY_MISMATCH",
+                "Source account, target account, and transaction currencies must match",
+            ));
+        }
+        if tgt_lifecycle != "ACTIVE"
+            || tgt_wallet_id.is_none()
+            || tgt_wallet_status.as_deref() == Some("CLOSED")
+        {
+            return Err(GovExecError::conflict(
+                "RECLASSIFICATION_TARGET_INACTIVE",
+                "Target wallet must be an active bound wallet",
+            ));
+        }
+        // Revalidate immutable original evidence at execution time.
+        let orig_lines = resolve_original_entry_lines(connection, original_entry_id).await?;
+        let orig_credit: Decimal = orig_lines
+            .iter()
+            .filter(|line| {
+                line.account_type == "MERCHANT_WALLET"
+                    && line.direction == "CREDIT"
+                    && line.gl_account_id == source_gl_account_id
+            })
+            .map(|line| line.amount)
+            .sum();
+        if orig_credit < amount {
+            return Err(GovExecError::conflict(
+                "RECLASSIFICATION_EVIDENCE_MISMATCH",
+                "Original journal entry does not contain the requested credit on the source GL account",
+            ));
+        }
+        let prior_reclass: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM adjustments
+              WHERE id <> $1::uuid
+                AND type = 'WALLET_RECLASSIFICATION'
+                AND original_journal_entry_id = $2::uuid
+                AND source_gl_account_id = $3::uuid
+                AND state IN ('APPROVED', 'EXECUTING', 'EXECUTED')",
+        )
+        .bind(adjustment.id)
+        .bind(original_entry_id)
+        .bind(source_gl_account_id)
+        .fetch_one(&mut *connection)
+        .await?;
+        if prior_reclass > 0 {
+            return Err(GovExecError::conflict(
+                "RECLASSIFICATION_ALREADY_EXISTS",
+                "A reclassification already exists for this journal entry and source account",
+            ));
+        }
+        if let Some(attempt_id) = adjustment.source_attempt_id {
+            let intervening: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*)::bigint FROM adjustments
+                  WHERE id <> $1::uuid
+                    AND source_attempt_id = $2::uuid
+                    AND type IN ('REFUND', 'CHARGEBACK')
+                    AND state IN ('EXECUTING', 'EXECUTED')",
+            )
+            .bind(adjustment.id)
+            .bind(attempt_id)
+            .fetch_one(&mut *connection)
+            .await?;
+            if intervening > 0 {
+                return Err(GovExecError::conflict(
+                    "RECLASSIFICATION_EXPOSURE_CHANGED",
+                    "An intervening refund or chargeback changed the payment exposure; re-evaluate before correcting",
+                ));
+            }
+        }
+        template = JournalTemplate::new(
+            "ADJUSTMENT",
+            adjustment.id.to_string(),
+            format!(
+                "Wallet reclassification from {} to {} (orig entry {})",
+                source_gl_account_id, adjustment.target_gl_account_id, original_entry_id
+            ),
+            &currency,
+        )
+        .with_line(pg_ledger::LedgerLineTemplate::debit(
+            amount,
+            pg_ledger::AccountSelector::new(AccountType::MerchantWallet)
+                .with_account_id(source_gl_account_id),
+        ))
+        .with_line(pg_ledger::LedgerLineTemplate::credit(
+            amount,
+            pg_ledger::AccountSelector::new(AccountType::MerchantWallet)
+                .with_account_id(adjustment.target_gl_account_id),
+        ));
+        template_name = "WALLET_RECLASSIFICATION".to_owned();
+        purpose = pg_ledger::PostingPurpose::HistoricalCorrection;
+        require_wallet_binding = false;
+    } else if adjustment.type_name == "CHARGEBACK" {
         // Only a human finance operator may authorise the money movement of a chargeback.
         assert_finance_checker(connection, input.checker_user_id).await?;
         let dispute = match adjustment.dispute_id {
@@ -808,9 +1033,15 @@ async fn execute_adjustment(
                 },
                 &currency,
             )?;
+            pin_line_account(
+                &mut template,
+                AccountType::GatewayFeeAccrual,
+                adjustment.target_gl_account_id,
+            );
             template_name = "FEE_VARIANCE_TRUE_UP".to_owned();
         } else if target_type.as_deref() == Some("MERCHANT_WALLET") {
             template = correction_wallet_template(amount, &currency)?;
+            wallet_override = Some(adjustment.target_gl_account_id);
             template_name = "CORRECTION".to_owned();
         } else {
             return Err(GovExecError::conflict(
@@ -825,13 +1056,44 @@ async fn execute_adjustment(
     } else if adjustment.type_name == "MANUAL_DEBIT"
         || adjustment.type_name == "CASHOUT_SUBTRACTION"
     {
+        if target_type.as_deref() != Some("MERCHANT_WALLET") {
+            return Err(GovExecError::conflict(
+                "ADJUSTMENT_TARGET_INVALID",
+                "MANUAL_DEBIT and CASHOUT_SUBTRACTION must target a MERCHANT_WALLET account",
+            ));
+        }
+        let merchant_uuid = merchant_id.ok_or_else(|| {
+            GovExecError::conflict(
+                "MERCHANT_WALLET_NOT_FOUND",
+                "The target wallet has no merchant owner",
+            )
+        })?;
+        // Serialize against concurrent cash-outs/debits and enforce negative-balance ceiling.
+        pg_ledger::acquire_wallet_advisory_lock(connection, adjustment.target_gl_account_id)
+            .await?;
+        let ceiling = negative_balance_ceiling(connection, merchant_uuid).await?;
+        let current_bal =
+            pg_ledger::wallet_ledger_balance(connection, adjustment.target_gl_account_id).await?;
+        if current_bal - amount < negative(ceiling) {
+            return Err(GovExecError::conflict(
+                "NEGATIVE_BALANCE_CEILING_EXCEEDED",
+                "The debit would exceed the merchant's negative balance ceiling",
+            ));
+        }
         template = build_ledger_template(
             LedgerScenario::Cashout,
             &TemplateInput::amount(amount),
             &currency,
         )?;
+        wallet_override = Some(adjustment.target_gl_account_id);
         template_name = "CASHOUT".to_owned();
     } else if adjustment.type_name == "MANUAL_CREDIT" {
+        if target_type.as_deref() != Some("MERCHANT_WALLET") {
+            return Err(GovExecError::conflict(
+                "ADJUSTMENT_TARGET_INVALID",
+                "MANUAL_CREDIT must target a MERCHANT_WALLET account",
+            ));
+        }
         template = build_ledger_template(
             LedgerScenario::InternalConfirmation,
             &TemplateInput {
@@ -842,6 +1104,7 @@ async fn execute_adjustment(
             },
             &currency,
         )?;
+        wallet_override = Some(adjustment.target_gl_account_id);
         template_name = "INTERNAL_CONFIRMATION".to_owned();
     } else {
         return Err(GovExecError::conflict(
@@ -858,13 +1121,49 @@ async fn execute_adjustment(
     if template.ref_type == "PAYMENT_ATTEMPT" {
         template.ref_type = "ADJUSTMENT".to_owned();
     }
-    let wallet_override = if target_type.as_deref() == Some("MERCHANT_WALLET") {
-        Some(adjustment.target_gl_account_id)
-    } else {
-        effective_attempt.and_then(|attempt| attempt.wallet_gl_account_id)
-    };
-    let context = post_context(merchant_id, &currency, wallet_override);
-    let posted = post_template(connection, &template, context).await?;
+    if adjustment.type_name != "WALLET_RECLASSIFICATION" {
+        if wallet_override.is_none() {
+            if adjustment.type_name == "CHARGEBACK"
+                && target_type.as_deref() == Some("MERCHANT_WALLET")
+            {
+                wallet_override = Some(adjustment.target_gl_account_id);
+            } else {
+                wallet_override =
+                    effective_attempt.and_then(|attempt| attempt.wallet_gl_account_id);
+            }
+        }
+        if let Some(wallet_id) = wallet_override {
+            // Verify original payment journal agreement before debiting a wallet on chargeback.
+            if adjustment.type_name == "CHARGEBACK" {
+                if let Some(entry_id) = effective_attempt.and_then(|a| a.ledger_entry_id) {
+                    let orig_lines = resolve_original_entry_lines(connection, entry_id).await?;
+                    let orig_wallet_ids: Vec<Uuid> = orig_lines
+                        .iter()
+                        .filter(|l| l.account_type == "MERCHANT_WALLET" && l.direction == "CREDIT")
+                        .map(|l| l.gl_account_id)
+                        .collect();
+                    if orig_wallet_ids.len() == 1 && orig_wallet_ids[0] != wallet_id {
+                        return Err(GovExecError::conflict(
+                            "ORIGINAL_WALLET_MISMATCH_CORRECTION_REQUIRED",
+                            "The original payment credited a different wallet GL account than the chargeback target; reclassify the payment before charging back",
+                        ));
+                    }
+                }
+                purpose = pg_ledger::PostingPurpose::Reversal;
+                require_wallet_binding = false;
+            }
+            pin_line_account(&mut template, AccountType::MerchantWallet, wallet_id);
+        }
+    }
+    let context = post_context(merchant_id, &currency, None);
+    let posted = post_template_with_options(
+        connection,
+        &template,
+        context,
+        purpose,
+        require_wallet_binding,
+    )
+    .await?;
 
     let transitioned = sqlx::query(
         "UPDATE adjustments SET state = 'EXECUTED', journal_entry_id = $2::uuid, updated_at = $3
@@ -882,6 +1181,24 @@ async fn execute_adjustment(
             "The adjustment changed state concurrently",
         ));
     }
+
+    if adjustment.type_name == "WALLET_RECLASSIFICATION" {
+        if let Some(finding_id) = adjustment.finding_id {
+            sqlx::query(
+                "UPDATE financial_integrity_findings
+                    SET status = 'CORRECTED',
+                        correction_journal_entry_id = $2::uuid,
+                        resolved_at = now(),
+                        updated_at = now()
+                  WHERE id = $1::uuid",
+            )
+            .bind(finding_id)
+            .bind(posted.entry.id)
+            .execute(&mut *connection)
+            .await?;
+        }
+    }
+    let _ = adjustment.reverses_adjustment_id;
 
     // A lost chargeback approved through the governance path must advance the attempt out of
     // DISPUTED and emit the same lifecycle/reversal events as the Sandbox chargeback path.
@@ -1551,9 +1868,14 @@ pub(crate) async fn finalize_refund_adjustment_with_approval(
             template.ref_type = "ADJUSTMENT".to_owned();
         }
     }
-    let posted = match template.as_ref() {
+    let posted = match template.as_mut() {
         None => None,
         Some(template) => {
+            let original_lines = if let Some(entry_id) = attempt.ledger_entry_id {
+                resolve_original_entry_lines(connection, entry_id).await?
+            } else {
+                Vec::new()
+            };
             let wallet = match wallet_override {
                 Some(wallet) => Some(wallet),
                 None if from_suspense => None,
@@ -1567,10 +1889,50 @@ pub(crate) async fn finalize_refund_adjustment_with_approval(
                     .await?,
                 ),
             };
-            // A SUSPENSE refund targets the settlement's own suspense account (`accounts.SUSPENSE`).
-            let suspense_target = from_suspense.then_some(adjustment.target_gl_account_id);
-            let context = refund_post_context(merchant_id, &currency, wallet, suspense_target);
-            Some(post_template(connection, template, context).await?)
+            // Verify refund target matches the exact account originally credited (preventing a
+            // refund from debiting the innocent wallet after a misdirected payment posting).
+            if from_suspense {
+                let orig_suspense: Vec<Uuid> = original_lines
+                    .iter()
+                    .filter(|l| l.account_type == "SUSPENSE" && l.direction == "CREDIT")
+                    .map(|l| l.gl_account_id)
+                    .collect();
+                if orig_suspense.len() == 1 && orig_suspense[0] != adjustment.target_gl_account_id {
+                    return Err(GovExecError::conflict(
+                        "ORIGINAL_WALLET_MISMATCH_CORRECTION_REQUIRED",
+                        "The refund target SUSPENSE account does not match the original suspense credit",
+                    ));
+                }
+                pin_line_account(
+                    template,
+                    AccountType::Suspense,
+                    adjustment.target_gl_account_id,
+                );
+            } else if let Some(wallet_id) = wallet {
+                let orig_wallets: Vec<Uuid> = original_lines
+                    .iter()
+                    .filter(|l| l.account_type == "MERCHANT_WALLET" && l.direction == "CREDIT")
+                    .map(|l| l.gl_account_id)
+                    .collect();
+                if orig_wallets.len() == 1 && orig_wallets[0] != wallet_id {
+                    return Err(GovExecError::conflict(
+                        "ORIGINAL_WALLET_MISMATCH_CORRECTION_REQUIRED",
+                        "The original payment credited a different wallet GL account than the refund target; reclassify the payment before refunding",
+                    ));
+                }
+                pin_line_account(template, AccountType::MerchantWallet, wallet_id);
+            }
+            let context = refund_post_context(merchant_id, &currency, None, None);
+            Some(
+                post_template_with_options(
+                    connection,
+                    template,
+                    context,
+                    pg_ledger::PostingPurpose::Reversal,
+                    false,
+                )
+                .await?,
+            )
         }
     };
     let journal_entry_id = posted.as_ref().map(|posted| posted.entry.id);
@@ -1702,8 +2064,10 @@ pub async fn reject_adjustment_on(
             .fetch_optional(&mut *connection)
             .await?;
             let attempt = load_attempt(connection, attempt_id).await?;
-            if let (Some(_reserve), Some(attempt)) = (reserve, attempt) {
+            if let (Some(reserve_entry_id), Some(attempt)) = (reserve, attempt) {
                 if attempt.settlement_target != "MERCHANT_DIRECT" {
+                    let reserve_lines =
+                        resolve_original_entry_lines(connection, reserve_entry_id).await?;
                     let gateway_id: Option<Uuid> = sqlx::query_scalar(
                         "SELECT gateway_id FROM rail_routes WHERE id = $1::uuid",
                     )
@@ -1748,6 +2112,28 @@ pub async fn reject_adjustment_on(
                         &currency,
                     )?;
                     template.ref_id = adjustment.id.to_string();
+                    // Pin exact accounts from the original reserve entry (falling back to the
+                    // attempt's pinned wallet only if the reserve entry lacked a wallet line).
+                    let reserve_account = reserve_lines
+                        .iter()
+                        .find(|l| l.account_type == "CHARGEBACK_RESERVE" && l.direction == "CREDIT")
+                        .map(|l| l.gl_account_id);
+                    if let Some(id) = reserve_account {
+                        pin_line_account(&mut template, AccountType::ChargebackReserve, id);
+                    }
+                    let wallet_account = reserve_lines
+                        .iter()
+                        .find(|l| l.account_type == "MERCHANT_WALLET" && l.direction == "DEBIT")
+                        .map(|l| l.gl_account_id)
+                        .or(attempt.wallet_gl_account_id);
+                    if let Some(id) = wallet_account {
+                        pin_line_account(&mut template, AccountType::MerchantWallet, id);
+                    } else {
+                        return Err(GovExecError::conflict(
+                            "MISSING_WALLET_GL_ACCOUNT",
+                            "Cannot release chargeback reserve without the original merchant wallet GL account",
+                        ));
+                    }
                     let mut context = PostContext::new()
                         .with_currency(&currency)
                         .with_merchant(attempt.merchant_id.to_string())
@@ -1756,7 +2142,14 @@ pub async fn reject_adjustment_on(
                     if let Some(gateway_id) = gateway_id.or(attempt.gateway_id) {
                         context = context.with_gateway(gateway_id);
                     }
-                    let posted = post_template(connection, &template, context).await?;
+                    let posted = post_template_with_options(
+                        connection,
+                        &template,
+                        context,
+                        pg_ledger::PostingPurpose::Reversal,
+                        false,
+                    )
+                    .await?;
                     reversal_journal_entry_id = Some(posted.entry.id);
                     sqlx::query(
                         "UPDATE adjustments SET journal_entry_id = $2::uuid, updated_at = $3
@@ -2415,6 +2808,7 @@ struct AmlHoldAmounts {
     commission: Decimal,
     merchant_amount: Decimal,
     escrowed: bool,
+    hold_account_id: Option<Uuid>,
 }
 
 /// Parse an AML case action strictly; missing, non-string, empty, or unknown values fail closed
@@ -2473,11 +2867,12 @@ async fn resolve_aml_hold_amounts(
         hold_entry_id = Some(entry_id);
     }
     let mut held = Decimal::ZERO;
+    let mut hold_account_id: Option<Uuid> = None;
     if let (Some(entry_id), Some((_, created_at))) = (hold_entry_id, hold_entry) {
         let from = created_at - chrono::Duration::minutes(5);
         let to = created_at + chrono::Duration::minutes(5);
         let rows = sqlx::query(
-            "SELECT jl.amount FROM journal_lines jl
+            "SELECT jl.gl_account_id, jl.amount FROM journal_lines jl
                JOIN gl_accounts ga ON ga.id = jl.gl_account_id
               WHERE jl.entry_id = $1::uuid AND ga.account_type = 'AML_HOLD'
                 AND jl.direction = 'CREDIT' AND jl.created_at BETWEEN $2 AND $3",
@@ -2488,6 +2883,9 @@ async fn resolve_aml_hold_amounts(
         .fetch_all(&mut *connection)
         .await?;
         for row in rows {
+            if hold_account_id.is_none() {
+                hold_account_id = Some(row.get("gl_account_id"));
+            }
             held += row.get::<Decimal, _>("amount");
         }
     }
@@ -2525,6 +2923,7 @@ async fn resolve_aml_hold_amounts(
         commission,
         merchant_amount,
         escrowed: held > Decimal::ZERO,
+        hold_account_id,
     })
 }
 
@@ -2738,15 +3137,28 @@ async fn execute_aml_case(
                         )?,
                     };
                     journal.ref_id = attempt.id.to_string();
-                    template = Some(if action == pg_domain_gov::AmlCaseAction::Release {
+                    if let Some(hold_gl) = amounts.hold_account_id {
+                        pin_line_account(&mut journal, AccountType::AmlHold, hold_gl);
+                    }
+                    let is_void = action != pg_domain_gov::AmlCaseAction::Release;
+                    if !is_void {
+                        pin_line_account(&mut journal, AccountType::MerchantWallet, wallet);
+                    }
+                    template = Some(if !is_void {
                         "AML_HOLD_AND_RELEASE"
                     } else {
                         "AML_VOID"
                     });
-                    let posted = post_template(
+                    let posted = post_template_with_options(
                         connection,
                         &journal,
-                        post_context(Some(attempt.merchant_id), &currency, Some(wallet)),
+                        attempt_post_context(attempt),
+                        if is_void {
+                            pg_ledger::PostingPurpose::Reversal
+                        } else {
+                            pg_ledger::PostingPurpose::Normal
+                        },
+                        !is_void,
                     )
                     .await?;
                     journal_entry_id = Some(posted.entry.id);
@@ -3037,22 +3449,18 @@ async fn route_to_suspense(
     )?;
     template.ref_id = attempt.id.to_string();
     let posted = post_template(connection, &template, attempt_post_context(attempt)).await?;
-    let suspense_account = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM gl_accounts WHERE account_type = 'SUSPENSE'
-            AND ($1::text IS NULL OR currency::text = $1)
-          ORDER BY (currency::text = $1) DESC, created_at, id
-          LIMIT 1",
-    )
-    .bind(attempt.currency())
-    .fetch_optional(&mut *connection)
-    .await?
-    .ok_or_else(|| {
-        GovExecError::new(
-            400,
-            "GL_ACCOUNT_NOT_FOUND",
-            "No SUSPENSE account matched the posting context",
-        )
-    })?;
+    let posted_lines = resolve_original_entry_lines(connection, posted.entry.id).await?;
+    let suspense_account = posted_lines
+        .iter()
+        .find(|line| line.account_type == "SUSPENSE" && line.direction == "CREDIT")
+        .map(|line| line.gl_account_id)
+        .ok_or_else(|| {
+            GovExecError::new(
+                400,
+                "GL_ACCOUNT_NOT_FOUND",
+                "The posted SUSPENSE settlement entry has no SUSPENSE credit line",
+            )
+        })?;
 
     let existing_adjustment: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM adjustments WHERE source_attempt_id = $1::uuid AND type = 'REFUND'
@@ -3442,9 +3850,15 @@ async fn execute_operator_case(
                     build_payment_confirmation_template(&confirmation, attempt.currency())?
                 {
                     template.ref_id = attempt.id.to_string();
-                    let posted =
-                        post_template(connection, &template, attempt_post_context(&attempt))
-                            .await?;
+                    pin_attempt_wallet(&mut template, &attempt)?;
+                    let posted = post_template_with_options(
+                        connection,
+                        &template,
+                        attempt_post_context(&attempt),
+                        pg_ledger::PostingPurpose::Normal,
+                        true,
+                    )
+                    .await?;
                     ledger_entry_id = Some(posted.entry.id);
                 }
             }
@@ -4070,6 +4484,7 @@ async fn lock_attempt(
                 a.gateway_fee_amount, a.settled_amount, a.fee_bearer::text AS fee_bearer,
                 a.settlement_target::text AS settlement_target, a.credential_set_id,
                 a.env::text AS env, a.rail_id, a.route_id, a.wallet_gl_account_id,
+                a.ledger_entry_id,
                 gv.gateway_id, g.kind::text AS gateway_kind,
                 r.cost_model AS route_cost_model, a.terminal_at
            FROM payment_attempts a
@@ -4106,6 +4521,7 @@ async fn lock_attempt(
         rail_id: row.get("rail_id"),
         route_id: row.get("route_id"),
         wallet_gl_account_id: row.get("wallet_gl_account_id"),
+        ledger_entry_id: row.get("ledger_entry_id"),
         gateway_id: row.get("gateway_id"),
         gateway_kind: row.get("gateway_kind"),
         route_cost_model: row.get("route_cost_model"),

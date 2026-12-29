@@ -1603,6 +1603,17 @@ async fn start_inner(
             settings.ledger_invariant.clone(),
         )));
     }
+    // Automated incremental financial integrity monitor (read/detect/alert only; never mutates
+    // balances or posts corrections).
+    workers.push(Arc::new(
+        pg_workers::platform_workers::FinancialIntegrityWorker::new(
+            pool.clone(),
+            pg_workers::platform_workers::FinancialIntegrityConfig {
+                execution_plane: state.config.execution_plane.as_str().to_owned(),
+                ..pg_workers::platform_workers::FinancialIntegrityConfig::default()
+            },
+        ),
+    ));
     // Durable Sandbox refund recovery: finalizes provider-confirmed local failures, safely
     // replays ambiguous operations only when the provider contract declares idempotency support,
     // and parks non-idempotent unknowns for operator reconciliation.

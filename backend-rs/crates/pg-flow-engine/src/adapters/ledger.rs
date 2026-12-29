@@ -89,7 +89,12 @@ impl PgLedgerAdapter {
         posting: &ConfirmationPosting,
     ) -> Result<PostedEntry, EngineError> {
         match confirmation_template(posting)? {
-            ScenarioTemplate::Post(template) => {
+            ScenarioTemplate::Post(mut template) => {
+                pin_wallet_account_on_lines(
+                    &mut template,
+                    posting.wallet_gl_account_id.as_deref(),
+                    true,
+                )?;
                 let context = context_of(
                     posting.merchant_id.as_deref(),
                     posting.gateway_id.as_deref(),
@@ -97,7 +102,15 @@ impl PgLedgerAdapter {
                     posting.env,
                     &posting.currency,
                 )?;
-                post_template(conn, &template, context, self.cache.as_deref()).await
+                post_template(
+                    conn,
+                    &template,
+                    context,
+                    pg_ledger::PostingPurpose::Normal,
+                    true,
+                    self.cache.as_deref(),
+                )
+                .await
             }
             ScenarioTemplate::NoPosting => Err(EngineError::new(
                 409,
@@ -475,12 +488,12 @@ pub fn scenario_template(posting: &ScenarioPosting) -> Result<ScenarioTemplate, 
                 ("AML_RELEASE", "AML hold checker release")
             }
             _ => {
-                push(
-                    &mut lines,
-                    Direction::Debit,
-                    amount,
-                    AccountType::GatewayClearing,
-                );
+                let debit = if posting.ownership_mode == Some(OwnershipMode::Internal) {
+                    AccountType::Treasury
+                } else {
+                    AccountType::GatewayClearing
+                };
+                push(&mut lines, Direction::Debit, amount, debit);
                 push(&mut lines, Direction::Credit, amount, AccountType::AmlHold);
                 ("PAYMENT_ATTEMPT", "AML threshold hold")
             }
@@ -666,7 +679,7 @@ pub(crate) async fn post_scenario_in_tx(
     posting: &ScenarioPosting,
     cache: Option<&AccountCache>,
 ) -> Result<PostedEntry, EngineError> {
-    let template = scenario_template(posting)?.into_posting().ok_or_else(|| {
+    let mut template = scenario_template(posting)?.into_posting().ok_or_else(|| {
         EngineError::new(
             409,
             codes::MERCHANT_DIRECT_ZERO_COMMISSION,
@@ -674,6 +687,29 @@ pub(crate) async fn post_scenario_in_tx(
              confirmation); the caller must skip the ledger step",
         )
     })?;
+    let is_reversal = matches!(
+        posting.scenario,
+        LedgerScenario::FullRefund
+            | LedgerScenario::InternalRefund
+            | LedgerScenario::SuspenseRefund
+            | LedgerScenario::AmlVoid
+            | LedgerScenario::ChargebackWon
+            | LedgerScenario::ChargebackReserveAndLost
+            | LedgerScenario::ChargebackInsufficient
+    ) || matches!(
+        (posting.scenario, posting.stage),
+        (
+            LedgerScenario::MerchantDirectConfirmation,
+            Some(LedgerScenarioStage::Refund)
+        )
+    );
+    let purpose = if is_reversal {
+        pg_ledger::PostingPurpose::Reversal
+    } else {
+        pg_ledger::PostingPurpose::Normal
+    };
+    let require_wallet_binding = !is_reversal;
+    pin_wallet_account_on_lines(&mut template, posting.wallet_gl_account_id.as_deref(), true)?;
     let context = context_of(
         posting.merchant_id.as_deref(),
         posting.gateway_id.as_deref(),
@@ -681,16 +717,76 @@ pub(crate) async fn post_scenario_in_tx(
         posting.env,
         &posting.currency,
     )?;
-    post_template(conn, &template, context, cache).await
+    post_template(
+        conn,
+        &template,
+        context,
+        purpose,
+        require_wallet_binding,
+        cache,
+    )
+    .await
+}
+
+/// Pins the explicit wallet GL account id directly onto every `MERCHANT_WALLET` line selector
+/// (never via `PostContext.accounts`, so multi-wallet lines retain distinct identities). Fails
+/// closed when a `MERCHANT_WALLET` line is present and the authoritative id is missing or invalid.
+fn pin_wallet_account_on_lines(
+    template: &mut JournalTemplate,
+    wallet_gl_account_id: Option<&str>,
+    require_when_wallet_line: bool,
+) -> Result<(), EngineError> {
+    let has_wallet_line = template
+        .lines
+        .iter()
+        .any(|line| line.account.account_type == AccountType::MerchantWallet);
+    if !has_wallet_line {
+        return Ok(());
+    }
+    let Some(raw) = wallet_gl_account_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        if require_when_wallet_line {
+            return Err(EngineError::new(
+                400,
+                "MISSING_WALLET_GL_ACCOUNT",
+                "A merchant wallet GL account id is required for this posting",
+            ));
+        }
+        return Ok(());
+    };
+    let wallet_gl_id = Uuid::parse_str(raw).map_err(|error| {
+        EngineError::with_code(
+            400,
+            "INVALID_WALLET_GL_ACCOUNT",
+            format!("The merchant wallet GL account id is invalid: {error}"),
+        )
+    })?;
+    for line in &mut template.lines {
+        if line.account.account_type == AccountType::MerchantWallet
+            && line.account.account_id.is_none()
+        {
+            line.account.account_id = Some(wallet_gl_id);
+        }
+    }
+    Ok(())
 }
 
 async fn post_template(
     conn: &mut PgConnection,
     template: &JournalTemplate,
     context: PostContext,
+    purpose: pg_ledger::PostingPurpose,
+    require_wallet_binding: bool,
     cache: Option<&AccountCache>,
 ) -> Result<PostedEntry, EngineError> {
-    let mut options = PostOptions::new(context);
+    let mut options = PostOptions::new(context)
+        .with_required_currency()
+        .with_purpose(purpose);
+    if require_wallet_binding {
+        options = options.with_required_wallet_binding();
+    }
     if let Some(cache) = cache {
         options = options.with_cache(cache);
     }
@@ -802,10 +898,20 @@ fn untraducible(message: &str) -> EngineError {
 
 fn ledger_error(error: LedgerError) -> EngineError {
     let status = match &error {
+        LedgerError::IdempotencyPayloadMismatch
+        | LedgerError::AmbiguousAccount { .. }
+        | LedgerError::AccountInactive { .. }
+        | LedgerError::DuplicateContextOverride { .. }
+        | LedgerError::WalletBindingInvalid { .. } => 409,
         LedgerError::Template(_)
         | LedgerError::AccountNotFound { .. }
         | LedgerError::EntryConflict
         | LedgerError::MissingCurrency
+        | LedgerError::CurrencyMismatch { .. }
+        | LedgerError::AccountTypeMismatch { .. }
+        | LedgerError::AccountOwnerMismatch { .. }
+        | LedgerError::AccountScopeMismatch { .. }
+        | LedgerError::MissingScopeDimension { .. }
         | LedgerError::TemplateLineMismatch
         | LedgerError::ShardRouting(_)
         | LedgerError::UnknownAccountType(_)

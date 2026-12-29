@@ -3885,6 +3885,80 @@
     "tsOrigin": "core-back/api/internal/admin.ts:20184"
   },
   {
+    "method": "GET",
+    "path": "/internal/admin/finance/integrity/summary",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "finance:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "financial-integrity-remediation-plan §19.4"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/finance/integrity/findings",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "finance:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "financial-integrity-remediation-plan §19.4"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/finance/integrity/audit",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "finance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "financial-integrity-remediation-plan §19.4"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/finance/integrity/findings/:id/propose-correction",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "finance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "financial-integrity-remediation-plan §19.4"
+  },
+  {
     "method": "POST",
     "path": "/internal/admin/finance/gl-accounts/:id/checkpoint",
     "channel": "admin",

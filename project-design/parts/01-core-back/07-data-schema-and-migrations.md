@@ -4,7 +4,7 @@ title: Data Schema and Migrations
 status: implemented
 confidence: high
 last_verified: 2026-12-29
-verified_against: fake-rails-sandbox-audit-closure-2026-12-17
+verified_against: financial-integrity-remediation-2026-12-29
 code:
   - backend-rs/db/migrations/**
   - backend-rs/db/migrations.sha256
@@ -62,9 +62,9 @@ This part owns the PostgreSQL 18 relational model, the committed migration histo
 
 As-built:
 
-- **schema version 54** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
-- **83 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
-- **158 tables/metadata entries** and **133 enums** (generated metadata and catalog agree);
+- **schema version 55** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
+- **91 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
+- **160 modeled tables / 164 live tables** and **133 enums** (generated metadata and catalog agree);
 - **544 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express; current count is regenerated in `sql-only-objects.allowlist.json`).
 
 The generated `appendices/schema-catalog.md` and `migration-catalog.md` are authoritative for the per-table and per-migration lists. The canonical DDL snapshot is `backend-rs/db/schema-snapshot.sql`.
@@ -350,3 +350,9 @@ Fresh install: `migrate deploy` runs the 83 migrations in order, then `seed base
 - 2026-12-09 — migrations 75–76 and schema 49: migration 75 (`20261210000000_access_roles_and_direct_authorities`) added `access_roles`, `access_role_authorities`, `user_access_roles`, and `users.{direct,denied}_authorities` with lossless backfill while `meta.rs` bumped `REQUIRED_SCHEMA_VERSION = 49`; migration 76 (`20261210010000_schema_version_49`) advances `schema_versions.version` to `49` without modifying the immutable migration 75 script.
 - 2026-12-06 — schema 48, 60th migration: sharded daily-balance projection (base table + summary view), `merchant_events` default-partition dedupe index, and AML covering indexes. Migration is `-- pgw:no-transaction` because the two `payment_attempts` indexes use `CONCURRENTLY`; the codegen/snapshot/SQL-only allowlist were regenerated and verified against the live catalog (157 tables, 131 enums, 2,060 columns, 526 SQL-only objects).
 - 2026-12-23 (UAT redesign): no schema migration was needed for the product fixes (AML detail/search, checkout return/OTP, poll-race UNKNOWN, attempt projection/group success/link filter were query/handler changes); schema 54 / 83 migrations and the Fake Rails PostgreSQL schema v5 remain current.
+
+## 2026-12-29 — Schema 55 financial integrity guards and indexes (91 migrations)
+
+- `20261229120000_financial_integrity_guards/migration.sql` adds `WALLET_RECLASSIFICATION` adjustment type, `gl_accounts.lifecycle_status` (archiving orphan merchant-owned `MERCHANT_WALLET` GL accounts), `wallets_id_gl_account_id_key`, `NOT VALID` `payment_attempts_wallet_pair_check` & `payment_attempts_wallet_binding_fkey`, durable `financial_integrity_audit_runs` & `financial_integrity_findings` tables (with `financial_integrity_findings_status_sev_idx`), `adjustments.{source_gl_account_id,original_journal_entry_id,reverses_adjustment_id,finding_id}` linkage columns, and bumps `schema_versions.version` to **55**.
+- `20261229121000_financial_integrity_indexes/migration.sql` (`-- pgw:no-transaction`) builds concurrent indexes including `gl_accounts_global_singleton_key` preventing duplicate global singleton GL accounts per `(account_type, currency)`.
+- Regenerated `migrations.sha256` (91 entries OK), `crates/pg-types/src/generated/{enums,models,meta}.rs` (`REQUIRED_SCHEMA_VERSION = 55`, `160` modeled tables, `133` enums), `db/report-schema-catalog.json` (`schemaVersion: 55`, `160` models), `db/schema/introspected.rs` (`164` live tables, `133` enums, `2,211` columns) and `db/schema-snapshot.sql`. `core-rs migrate lint` reports 91 checked, 157 allowed, 0 failing; `schema check-sql-objects --strict` reports 544 checked, 0 missing, 0 drifted, 0 unfingerprinted.

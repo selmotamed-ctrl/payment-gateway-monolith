@@ -275,6 +275,33 @@ impl PostContext {
     }
 }
 
+/// Why a journal entry is being posted, controlling whether archived historical GL accounts or
+/// closed wallets may participate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PostingPurpose {
+    /// Normal forward financial movement: GL accounts must be `ACTIVE` and bound wallets must not
+    /// be closed/archived.
+    #[default]
+    Normal,
+    /// Reversal of an earlier posted entry (refund, chargeback, void): may reference the original
+    /// account even if it was later archived or closed, provided ownership and type still agree.
+    Reversal,
+    /// Maker-checker-authorized historical correction (e.g., wallet reclassification): may debit
+    /// an archived/orphan historical account belonging to the same merchant and currency.
+    HistoricalCorrection,
+    /// Opening balance or initial migration seed.
+    OpeningBalance,
+}
+
+impl PostingPurpose {
+    /// Whether this posting purpose may touch an `ARCHIVED` GL account or an unattached historical
+    /// merchant-wallet GL account.
+    #[must_use]
+    pub fn allows_historical_accounts(self) -> bool {
+        matches!(self, Self::Reversal | Self::HistoricalCorrection)
+    }
+}
+
 /// Port of `LedgerPosterOptions` (`LedgerPoster.ts:180-193`) adapted to the Rust surface.
 ///
 /// `raw_sql` is not a toggle: the Rust port implements the raw path only and refuses
@@ -291,6 +318,12 @@ pub struct PostOptions<'a> {
     /// Refuse an account lookup that has no currency (`LedgerPoster.ts:189-191`). The Rust template
     /// always carries a currency, so this only rejects an empty one.
     pub require_currency: bool,
+    /// Require every `MERCHANT_WALLET` line to be bound to a current row in `wallets` matching
+    /// owner and currency (bypassed only by [`PostingPurpose::HistoricalCorrection`] /
+    /// [`PostingPurpose::Reversal`]).
+    pub require_wallet_binding: bool,
+    /// Controls account-lifecycle eligibility (default [`PostingPurpose::Normal`]).
+    pub purpose: PostingPurpose,
     /// The shared, bounded, 60-second scoped-account cache. `None` disables caching.
     pub cache: Option<&'a AccountCache>,
 }
@@ -303,6 +336,8 @@ impl<'a> PostOptions<'a> {
             context,
             emit_outbox: false,
             require_currency: false,
+            require_wallet_binding: false,
+            purpose: PostingPurpose::Normal,
             cache: None,
         }
     }
@@ -328,6 +363,22 @@ impl<'a> PostOptions<'a> {
         self
     }
 
+    /// Require every `MERCHANT_WALLET` line to resolve to a row in `wallets` matching the owner
+    /// and currency.
+    #[must_use]
+    pub fn with_required_wallet_binding(mut self) -> Self {
+        self.require_wallet_binding = true;
+        self
+    }
+
+    /// Sets the [`PostingPurpose`] (e.g., [`PostingPurpose::Reversal`] or
+    /// [`PostingPurpose::HistoricalCorrection`]).
+    #[must_use]
+    pub fn with_purpose(mut self, purpose: PostingPurpose) -> Self {
+        self.purpose = purpose;
+        self
+    }
+
     /// Production constructor: refuses `LEDGER_RAW_SQL=false` and reads `LEDGER_STRICT_CONTEXT`,
     /// like `createLedgerPoster` (`ledgerPosterFactory.ts:51-52`).
     pub fn from_env(context: PostContext) -> Result<Self, LedgerError> {
@@ -340,6 +391,8 @@ impl<'a> PostOptions<'a> {
             context,
             emit_outbox: false,
             require_currency,
+            require_wallet_binding: false,
+            purpose: PostingPurpose::Normal,
             cache: None,
         })
     }

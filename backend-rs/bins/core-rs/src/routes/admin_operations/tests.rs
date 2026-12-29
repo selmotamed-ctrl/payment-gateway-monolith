@@ -199,10 +199,11 @@ async fn insert_attempt_fixture(
     .await
     .expect("insert fixture merchant");
     sqlx::query(
-        "INSERT INTO gl_accounts (id, updated_at, account_type, currency, shard_count)
-         VALUES ($1, now(), 'MERCHANT_WALLET'::\"GlAccountType\", 'LYD', 1)",
+        "INSERT INTO gl_accounts (id, updated_at, account_type, owner_id, currency, shard_count)
+         VALUES ($1, now(), 'MERCHANT_WALLET'::\"GlAccountType\", $2, 'LYD', 1)",
     )
     .bind(gl)
+    .bind(merchant.to_string())
     .execute(pool)
     .await
     .expect("insert fixture gl account");

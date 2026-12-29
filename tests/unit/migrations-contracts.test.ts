@@ -21,7 +21,7 @@ describe("Schema v54 migration contracts", () => {
         // migration fail CI even though every manifest entry was correct.
         expect(MIGRATION_NAMES.length).toBeGreaterThan(0);
         expect(MIGRATION_NAMES[0]).toBe("20261103000000_postgres18_init");
-        expect(LAST_MIGRATION).toBe("20261228110000_checkout_window_abandonment");
+        expect(LAST_MIGRATION).toBe("20261229121000_financial_integrity_indexes");
         expect(MIGRATION_NAMES).toContain("20261203090000_system_finalization_runtime");
 
         const manifest = read("backend-rs/db/migrations.sha256").trim().split("\n");
@@ -84,14 +84,14 @@ describe("Schema v54 migration contracts", () => {
         expect(sql).toContain('WHERE "revoked" = false');
     });
 
-    test("the generated schema catalog and snapshot agree on version 54 and 158 models", () => {
+    test("the generated schema catalog and snapshot agree on version 55 and 160 models", () => {
         const catalog = readJson<{
             schemaVersion: number;
             models: Array<{ name: string; table: string }>;
             enums: Array<{ name: string }>;
         }>("backend-rs/db/report-schema-catalog.json");
-        expect(catalog.schemaVersion).toBe(54);
-        expect(catalog.models).toHaveLength(158);
+        expect(catalog.schemaVersion).toBe(55);
+        expect(catalog.models).toHaveLength(160);
         expect(catalog.enums.length).toBe(133);
 
         const snapshot = read("backend-rs/db/schema-snapshot.sql");
@@ -111,18 +111,18 @@ describe("Schema v54 migration contracts", () => {
         }
     });
 
-    test("the boot schema gate, migration history test and generated metadata all pin schema 54", () => {
+    test("the boot schema gate, migration history test and generated metadata all pin schema 55", () => {
         const meta = read("backend-rs/crates/pg-types/src/generated/meta.rs");
-        expect(meta).toContain("pub const REQUIRED_SCHEMA_VERSION: u32 = 54;");
-        expect(meta).toContain("pub const GENERATED_SCHEMA_VERSION: u32 = 54;");
-        expect(meta).toContain("assert_eq!(TABLES.len(), 158);");
+        expect(meta).toContain("pub const REQUIRED_SCHEMA_VERSION: u32 = 55;");
+        expect(meta).toContain("pub const GENERATED_SCHEMA_VERSION: u32 = 55;");
+        expect(meta).toContain("assert_eq!(TABLES.len(), 160);");
 
         const history = read("backend-rs/bins/core-rs/src/migrate/history.rs");
         expect(history).toContain(`${MIGRATION_NAMES.length},`);
         expect(history).toContain(`"${LAST_MIGRATION}"`);
 
         const schemaCheck = read("backend-rs/bins/core-rs/src/migrate/schema_check.rs");
-        expect(schemaCheck).toContain("assert_eq!(expected.tables.len(), 158);");
+        expect(schemaCheck).toContain("assert_eq!(expected.tables.len(), 160);");
     });
 
     test("sandbox refund operations migration is concurrent-safe and adds durable intent columns", () => {

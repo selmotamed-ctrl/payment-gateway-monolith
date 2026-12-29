@@ -536,8 +536,8 @@ async fn checkpoint_capture_advances_and_records_parity() {
     let gl_account_id = uuid::Uuid::now_v7();
     let seed_key = format!("test-checkpoint-{}", uuid::Uuid::now_v7());
     sqlx::query(
-        "INSERT INTO gl_accounts (id, created_at, updated_at, account_type, currency, shard_count, seed_key)
-         VALUES ($1, now(), now(), 'TREASURY', 'LYD', 1, $2)",
+        "INSERT INTO gl_accounts (id, created_at, updated_at, account_type, owner_id, currency, shard_count, seed_key)
+         VALUES ($1, now(), now(), 'TREASURY', $2, 'LYD', 1, $2)",
     )
     .bind(gl_account_id)
     .bind(&seed_key)

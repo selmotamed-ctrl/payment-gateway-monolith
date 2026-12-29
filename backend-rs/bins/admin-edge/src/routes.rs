@@ -2385,6 +2385,17 @@ fn finance(routes: &mut Vec<Route>) {
             .body(schemas::gl_checkpoint())
             .relay(),
     );
+    routes.push(get("/finance/integrity/summary", G_FINANCE_READ).relay());
+    routes.push(get("/finance/integrity/findings", G_FINANCE_READ).relay());
+    routes.push(post("/finance/integrity/audit", G_FINANCE).relay());
+    routes.push(
+        post(
+            "/finance/integrity/findings/:id/propose-correction",
+            G_FINANCE,
+        )
+        .params(schemas::uuid_params())
+        .relay(),
+    );
 }
 
 /// Multipart routes, matched before the JSON table because their bodies are not JSON.
@@ -2499,7 +2510,7 @@ mod tests {
         // (`uploads()`), so the JSON table is the auth routes + forwarding/raw/local routes + the
         // Evolution routes. `POST /auth/refresh` and the staff settlement-fetch route are
         // post-inventory additions.
-        assert_eq!(routes.len(), 452, "route count");
+        assert_eq!(routes.len(), 456, "route count");
         assert_eq!(
             routes
                 .iter()
@@ -2535,7 +2546,7 @@ mod tests {
             ("/cashouts", 6),
             ("/commission-profiles", 5),
             ("/velocity-rules", 5),
-            ("/finance", 18),
+            ("/finance", 22),
             ("/gateways", 20),
             ("/gateway-versions", 13),
             ("/join-requests", 18), // 19 inventory, the KYB upload is separate
@@ -2664,6 +2675,11 @@ mod tests {
             ("POST", "/roles/:id/archive"),
             ("DELETE", "/roles/:id"),
             ("GET", "/authorities/:key/holders"),
+            // Financial integrity remediation (2026-12-29).
+            ("GET", "/finance/integrity/summary"),
+            ("GET", "/finance/integrity/findings"),
+            ("POST", "/finance/integrity/audit"),
+            ("POST", "/finance/integrity/findings/:id/propose-correction"),
         ];
         let raw = include_str!("../../../tests/golden-vectors/route-inventory/edge-routes.json");
         let inventory: Vec<serde_json::Value> =

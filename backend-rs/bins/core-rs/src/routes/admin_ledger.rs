@@ -42,6 +42,7 @@
 
 mod audit;
 mod finance;
+mod integrity;
 mod journal;
 mod support;
 mod writes;
@@ -187,6 +188,48 @@ pub fn routes() -> Vec<MountedRoute> {
             audit::audit_log_detail,
         ),
     ];
+    routes.push(admin_get(
+        "/internal/admin/finance/integrity/summary",
+        "financial-integrity-remediation-plan §19.4",
+        FINANCE_READ,
+        integrity::summary,
+    ));
+    routes.push(admin_get(
+        "/internal/admin/finance/integrity/findings",
+        "financial-integrity-remediation-plan §19.4",
+        FINANCE_READ,
+        integrity::findings,
+    ));
+    routes.push(MountedRoute {
+        policy: Policy::new(
+            "POST",
+            "/internal/admin/finance/integrity/audit",
+            Channel::Admin,
+            Authn::Session,
+            "financial-integrity-remediation-plan §19.4",
+        )
+        .authorities(&["finance:write"])
+        .body(BodyRule::Json {
+            limit: pg_http::limits::MAX_JSON_BODY_BYTES_DEFAULT,
+        }),
+        handler: Handler::Custom(integrity::trigger_audit),
+        guard: PrincipalGuard::Staff,
+    });
+    routes.push(MountedRoute {
+        policy: Policy::new(
+            "POST",
+            "/internal/admin/finance/integrity/findings/:id/propose-correction",
+            Channel::Admin,
+            Authn::Session,
+            "financial-integrity-remediation-plan §19.4",
+        )
+        .authorities(&["finance:write"])
+        .body(BodyRule::Json {
+            limit: pg_http::limits::MAX_JSON_BODY_BYTES_DEFAULT,
+        }),
+        handler: Handler::Custom(integrity::propose_correction),
+        guard: PrincipalGuard::Staff,
+    });
     routes.extend(writes::routes());
     routes
 }
@@ -198,7 +241,7 @@ mod tests {
     #[test]
     fn every_route_is_an_admin_session_get_with_its_ts_authority() {
         let routes = routes();
-        assert_eq!(routes.len(), 23);
+        assert_eq!(routes.len(), 27);
         for route in routes.iter().filter(|route| route.policy.method == "GET") {
             assert_eq!(route.policy.channel, Channel::Admin);
             assert_eq!(route.policy.authn, Authn::Session);

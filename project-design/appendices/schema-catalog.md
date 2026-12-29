@@ -2,10 +2,10 @@
 
 <!-- GENERATED FILE. Edit backend-rs/db/report-schema-catalog.json, backend-rs/db/schema-snapshot.sql instead. Do not hand-edit this file. -->
 
-- Models: **158**
+- Models: **160**
 - Enums: **133**
-- Schema version: **54**
-- Migrations: **89**
+- Schema version: **55**
+- Migrations: **91**
 
 ## Models
 
@@ -167,6 +167,8 @@
 - `UserAccessRole` (`user_access_roles`)
 - `GatewayHealthEvent` (`gateway_health_events`)
 - `GatewayStatusEvent` (`gateway_status_events`)
+- `FinancialIntegrityAuditRun` (`financial_integrity_audit_runs`)
+- `FinancialIntegrityFinding` (`financial_integrity_findings`)
 
 ## Enums
 
@@ -395,3 +397,5 @@
 - `20261226091000_drop_unused_attempt_indexes`
 - `20261226092000_plane_fence_update_fast_path`
 - `20261228110000_checkout_window_abandonment`
+- `20261229120000_financial_integrity_guards`
+- `20261229121000_financial_integrity_indexes`

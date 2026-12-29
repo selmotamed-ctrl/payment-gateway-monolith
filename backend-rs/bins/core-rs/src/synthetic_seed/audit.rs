@@ -521,10 +521,44 @@ pub async fn post_seed_audit(
     report
         .counts
         .insert("dbUnbalancedEntries".to_string(), unbalanced.max(0) as u64);
-    if drift != Decimal::ZERO || unbalanced != 0 {
+    let shard_mismatches: i64 = sqlx::query_scalar(
+        "WITH jl AS (
+            SELECT gl_account_id, shard_id,
+                   COALESCE(SUM(CASE WHEN direction = 'DEBIT' THEN amount ELSE -amount END), 0) AS bal,
+                   COALESCE(MAX(shard_seq), 0) AS max_seq,
+                   COUNT(*)::bigint AS cnt
+              FROM journal_lines
+             GROUP BY gl_account_id, shard_id
+         )
+         SELECT COUNT(*)::bigint
+           FROM gl_account_shards s
+           LEFT JOIN jl ON jl.gl_account_id = s.gl_account_id AND jl.shard_id = s.shard_id
+          WHERE s.current_balance <> COALESCE(jl.bal, 0)
+             OR s.line_seq <> COALESCE(jl.max_seq, 0)
+             OR s.line_seq <> COALESCE(jl.cnt, 0)",
+    )
+    .fetch_one(pool)
+    .await?;
+    let dup_seqs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM (
+            SELECT 1 FROM journal_lines
+             GROUP BY gl_account_id, shard_id, shard_seq
+            HAVING COUNT(*) > 1
+         ) d",
+    )
+    .fetch_one(pool)
+    .await?;
+    report.counts.insert(
+        "dbShardMismatches".to_string(),
+        shard_mismatches.max(0) as u64,
+    );
+    report
+        .counts
+        .insert("dbDuplicateShardSeqs".to_string(), dup_seqs.max(0) as u64);
+    if drift != Decimal::ZERO || unbalanced != 0 || shard_mismatches != 0 || dup_seqs != 0 {
         report.database_violations += 1;
         report.invariants.samples.push(format!(
-            "database.ledger drift={drift} unbalanced={unbalanced}"
+            "database.ledger drift={drift} unbalanced={unbalanced} shardMismatches={shard_mismatches} dupSeqs={dup_seqs}"
         ));
     }
     report.ok = report.ok && report.database_violations == 0;

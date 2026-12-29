@@ -466,6 +466,88 @@ const WalletDetailPage = defineComponent({
                             ]}
                         />
                     </SurfaceCard>
+
+                    {entry.integrity && (
+                        <SurfaceCard title={t("Financial integrity")}>
+                            {entry.integrity.status === "RESTRICTED" ? (
+                                <RestrictedValue />
+                            ) : (
+                                <PgStack gap="sm">
+                                    <DescriptionList
+                                        items={[
+                                            {
+                                                label: t("Integrity status"),
+                                                value: (
+                                                    <StatusBadge
+                                                        status={entry.integrity.status}
+                                                        label={formatHumanStatus(entry.integrity.status)}
+                                                        toneOverride={
+                                                            entry.integrity.status === "VERIFIED"
+                                                                ? "success"
+                                                                : entry.integrity.status === "NEEDS_REVIEW"
+                                                                    ? "danger"
+                                                                    : "warning"
+                                                        }
+                                                    />
+                                                ),
+                                            },
+                                            {
+                                                label: t("GL lifecycle"),
+                                                value: (
+                                                    <StatusBadge
+                                                        status={entry.integrity.lifecycleStatus ?? "ACTIVE"}
+                                                        label={formatHumanStatus(entry.integrity.lifecycleStatus ?? "ACTIVE")}
+                                                        toneOverride={entry.integrity.lifecycleStatus === "ARCHIVED" ? "warning" : "neutral"}
+                                                        showDot={false}
+                                                    />
+                                                ),
+                                            },
+                                            {
+                                                label: t("Open exceptions"),
+                                                value: String(entry.integrity.openExceptions ?? 0),
+                                            },
+                                            {
+                                                label: t("Last reconciled"),
+                                                value: entry.integrity.lastReconciledAt
+                                                    ? formatDateTime(entry.integrity.lastReconciledAt)
+                                                    : t("Not yet audited"),
+                                            },
+                                        ]}
+                                    />
+                                    {(entry.integrity.openExceptions ?? 0) > 0 && (
+                                        <PgAlert tone="warning" density="compact">
+                                            {t("Open financial integrity findings reference this wallet or its GL account. Review them before relying on the balance.")}
+                                        </PgAlert>
+                                    )}
+                                    {(entry.integrity.relatedCorrections?.length ?? 0) > 0 && (
+                                        <DescriptionList
+                                            items={entry.integrity.relatedCorrections!.map((c) => ({
+                                                label: `${formatHumanStatus(c.type)} · ${formatHumanStatus(c.state)}`,
+                                                value: (
+                                                    <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                                        <MoneyDisplay amount={c.amount} currency={entry.currency} decimals={4} size="sm" />
+                                                        <PgButton size="x-small" variant="text" onClick={() => go("AdjustmentDetail", { id: c.id })}>
+                                                            {t("Open")}
+                                                        </PgButton>
+                                                    </span>
+                                                ),
+                                            }))}
+                                        />
+                                    )}
+                                    <div>
+                                        <PgButton
+                                            size="small"
+                                            variant="tonal"
+                                            prependIcon="mdi-shield-check-outline"
+                                            onClick={() => go("FinancialIntegrity")}
+                                        >
+                                            {t("Open Financial Integrity")}
+                                        </PgButton>
+                                    </div>
+                                </PgStack>
+                            )}
+                        </SurfaceCard>
+                    )}
                 </div>
                 {entry.pendingApprovals.length > 0 && (
                     <PgSection title={t("Pending approvals")}>

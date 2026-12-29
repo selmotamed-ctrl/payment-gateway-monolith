@@ -1452,8 +1452,8 @@ async fn upsert_shards(pool: &PgPool, rows: &[Row]) -> Result<u64, SyntheticSeed
             r#"INSERT INTO "gl_account_shards" ("gl_account_id", "shard_id", "current_balance", "line_seq", "updated_at")
                SELECT t.gl_account_id, t.shard_id, t.current_balance, t.line_seq, t.updated_at
                FROM unnest($1::uuid[], $2::smallint[], $3::numeric(18,4)[], $4::bigint[], $5::timestamptz[]) AS t(gl_account_id, shard_id, current_balance, line_seq, updated_at)
-               ON CONFLICT ("gl_account_id", "shard_id") DO UPDATE
-                 SET "current_balance" = EXCLUDED."current_balance", "line_seq" = EXCLUDED."line_seq", "updated_at" = EXCLUDED."updated_at""#,
+               ORDER BY t.gl_account_id, t.shard_id
+               ON CONFLICT ("gl_account_id", "shard_id") DO NOTHING"#,
         )
         .bind(&account_ids)
         .bind(&shard_ids)
@@ -1489,10 +1489,8 @@ async fn upsert_checkpoints(pool: &PgPool, ctx: &SeederContext) -> Result<u64, S
             r#"INSERT INTO "gl_shard_checkpoints" ("gl_account_id", "shard_id", "checkpoint_balance", "checkpoint_seq", "checkpoint_at", "verified_at", "status")
                SELECT t.gl_account_id, t.shard_id, t.balance, t.seq, t.at, t.at, 'OK'
                FROM unnest($1::uuid[], $2::smallint[], $3::numeric(18,4)[], $4::bigint[], $5::timestamptz[]) AS t(gl_account_id, shard_id, balance, seq, at)
-               ON CONFLICT ("gl_account_id", "shard_id") DO UPDATE
-                 SET "checkpoint_balance" = EXCLUDED."checkpoint_balance", "checkpoint_seq" = EXCLUDED."checkpoint_seq",
-                     "checkpoint_at" = EXCLUDED."checkpoint_at", "verified_at" = EXCLUDED."verified_at", "status" = 'OK',
-                     "failure_kind" = NULL, "consecutive_failures" = 0, "last_failure_at" = NULL"#,
+               ORDER BY t.gl_account_id, t.shard_id
+               ON CONFLICT ("gl_account_id", "shard_id") DO NOTHING"#,
         )
         .bind(&account_ids)
         .bind(&shard_ids)

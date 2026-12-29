@@ -4,7 +4,7 @@ title: Benchmarks and Performance Gates
 status: partial
 confidence: high
 last_verified: 2026-12-29
-verified_against: financial-integrity-benchmark-plan-2026-12-29
+verified_against: financial-integrity-remediation-2026-12-29
 code:
   - scripts/run-benchmarks.sh
   - backend-rs/BENCHMARKS.md
@@ -448,3 +448,20 @@ The 2026-12-02 release-mode suite and the allocator project were not re-run by t
 - 2026-12-17 — Added Fake Rails PostgreSQL load/soak harness and reference-host measurements (709 req/s / p99 85 ms at C=32; 60 s soak 563 req/s / p99 109 ms; 0 errors/invariant failures; 13 flat DB connections).
 
 - 2026-12-19 (round-4 remediation): added Round 4 Fake Rails paired/sustained/mixed benchmark evidence, W4 direct ledger results (S1/S2/D1–D5), harness corrections and the remaining W1–W3/W5–W7/multi-host gaps; live `pg-bench` W1–W3 remained unrun.
+
+## 2026-12-29 — Financial integrity paired baseline-vs-candidate benchmarks (§22.5 decision)
+
+Baseline commit `7c2476f442ecb5f4363bb6647ddd533f1e8bb9cd` (schema 54, `pg_fi_bench_b0`) vs candidate working tree (schema 55, `pg_fi_bench_c0`), both release-built `pg-bench ledger --shards 16`, identical base seed (`33` GL accounts, `2,688` shards, `0` initial journal entries), balanced B-first/C-first ordering, `fsync=on`, `synchronous_commit=on`, `jit=off`, `shared_buffers=512MB`, `max_wal_size=4GB`, `checkpoint_timeout=15min`, PostgreSQL 18.7 on Intel Core i5-14400F (16 logical CPUs, 31 GiB RAM). Comparator self-test (`compare_paired.py --self-test`): 6/6 injected-fault scenarios passed (slowdown, missing stage, dropped work, corrupt wallet, genuine improvement, noisy/inconclusive).
+
+- **SQL round-trip reduction (`pg_stat_statements`, single poster):** Baseline `9` client round trips incl. `BEGIN`/`COMMIT` (`4.0 blks/post` across separate `SELECT id, currency` + `SELECT id, shard_count`, plus `SELECT to_regclass`) → Candidate `7` client round trips (**-2 RT / -22.2%**, unified `gl_accounts` lookup at `1.0 blk/call`). `scripts/perf/check-query-buffers.sh` passes (`<= 100 buffers/call`; highest `journal_lines` insert `37` vs `42`).
+- **Round-4-equivalent `tmpfs` cluster (`pg18-fi-fast`, port `55443`, `paired-p16-10pairs`, 3 s warmup + 8 s measure, Bonferroni `m=4`, `alpha_adj=0.0125`, `df=9`, `t=3.1109`) — Decision: `PASS`:**
+  - `postings_per_sec`: `12,887.25 → 13,402.83 post/s` (**+515.59, +4.00%**, 95% CI `[+3.23%, +4.77%]`) — **`IMPROVED`** (**2.98×** S1 `4,500/s`)
+  - `p95_ms`: `1.679 → 1.621 ms` (**-0.058 ms, -3.45%**, CI `[+2.43%, +4.48%]` saved) — **`IMPROVED`**
+  - `p99_ms`: `2.016 → 1.963 ms` (**-0.052 ms, -2.59%**, CI `[+0.80%, +4.39%]` saved) — **`NON_INFERIOR`** (wholly positive)
+  - `cpu_ms_per_posting`: `0.1438 → 0.1295 ms/post` (**-0.0143 ms, -9.92%**, CI `[+9.62%, +10.23%]` saved) — **`IMPROVED`** (**7.7×** better than S2 `1.0 ms`)
+  - 2-pair full curve (`1,8,16,32,64`, 6 s/stage): candidate beat baseline on every stage — peak **`14,360.3 / 14,337.1 post/s`** at `p=16` vs `13,296.8 / 13,468.1 post/s` (**+7.3%** avg), `p=64` `12,391.3 / 12,058.8` vs `11,967.3 / 11,577.8`. Zero failures, zero deadlocks, all D1–D5 pass.
+- **Durable SATA/Btrfs cluster (`/dev/sda1`, port `55442`, `task-975`, 96%-allocated Btrfs data chunks causing ~4–23 ms `fsync` jitter):**
+  - `paired-p16-10pairs` (5 s + 15 s): `cpu_ms_per_posting` **`IMPROVED`** `0.1429 → 0.1274 ms/post` (**-10.8%**, CI `[+10.4%, +11.3%]`); `postings_per_sec` (`1,309.0 → 1,290.7`), `p95_ms` (`23.38 → 23.22 ms`), `p99_ms` (`30.23 → 29.89 ms`) cross zero → strict decision **`INCONCLUSIVE`** under Btrfs `fsync` noise.
+  - `paired-p1-10pairs` (2 s + 8 s): `cpu_ms_per_posting` **`IMPROVED`** `0.0863 → 0.0786 ms/post` (**-8.9%**, CI `[+5.5%, +12.3%]`); wall-clock CIs cross zero → **`INCONCLUSIVE`**.
+  - 2-pair curve: `p=64` candidate `1,650.7 / 1,652.3` vs baseline `1,517.6 / 1,535.1` (**+8.2%**), CPU `-11.2%`.
+- **Unmeasured / scope caveat:** `pg-bench ledger` exercises 2-line `ADJUSTMENT` with explicit account IDs; full 5-line confirmation throughput, 10×-history read API latency, mixed foreground + active audit load and 30-min sustained soak remain unmeasured. Raw JSONs stored under conversation scratch `bench/{paired,paired-tmpfs}/`.

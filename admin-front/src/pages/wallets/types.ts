@@ -23,6 +23,19 @@ export type WalletDetail = {
     applications: Array<{ id: string; name: string; status: string }>;
     cashouts: Array<{ id: string; state: string; amount: string; currency: string; createdAt: string }>;
     pendingApprovals: PendingApprovalRow[];
+    integrity?: {
+        status: string;
+        lifecycleStatus?: string;
+        openExceptions?: number;
+        lastReconciledAt?: string | null;
+        relatedCorrections?: Array<{
+            id: string;
+            type: string;
+            state: string;
+            journalEntryId: string | null;
+            amount: string;
+        }>;
+    };
 };
 
 export type WalletAuditEvent = {

@@ -2385,6 +2385,98 @@ async fn create_adjustment(
     let actor = AuditActor::from_request(principal, request)?;
     let input = parse_adjustment_body(read_body_or_empty(request, payload).await?)?;
     let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+    // Validate target GL account type, existence, owner, and currency against adjustment type
+    // and source attempt before drafting the approval.
+    let target_meta = sqlx::query(
+        "SELECT account_type::text AS account_type, owner_id, trim(currency::text) AS currency, lifecycle_status
+           FROM gl_accounts WHERE id = $1::uuid",
+    )
+    .bind(input.target_gl_account_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(database_error)?
+    .ok_or_else(|| {
+        ApiError::new(
+            400,
+            "GL_ACCOUNT_NOT_FOUND",
+            "The target GL account does not exist",
+        )
+    })?;
+    let target_type: String = target_meta
+        .try_get("account_type")
+        .map_err(database_error)?;
+    let target_owner: Option<String> = target_meta.try_get("owner_id").map_err(database_error)?;
+    let target_currency: String = target_meta.try_get("currency").map_err(database_error)?;
+    let target_lifecycle: String = target_meta
+        .try_get("lifecycle_status")
+        .map_err(database_error)?;
+    match input.adjustment_type.as_str() {
+        "MANUAL_CREDIT" | "MANUAL_DEBIT" | "CASHOUT_SUBTRACTION" => {
+            if target_type != "MERCHANT_WALLET" {
+                return Err(ApiError::new(
+                    400,
+                    "ADJUSTMENT_TARGET_INVALID",
+                    "This adjustment type must target a MERCHANT_WALLET GL account",
+                ));
+            }
+            if target_lifecycle != "ACTIVE" {
+                return Err(ApiError::new(
+                    409,
+                    "GL_ACCOUNT_INACTIVE",
+                    "The target GL account is archived and cannot receive this adjustment",
+                ));
+            }
+        }
+        "CORRECTION" => {
+            if target_type != "MERCHANT_WALLET" && target_type != "GATEWAY_FEE_ACCRUAL" {
+                return Err(ApiError::new(
+                    400,
+                    "CORRECTION_TARGET_UNSUPPORTED",
+                    "A correction must target a MERCHANT_WALLET or GATEWAY_FEE_ACCRUAL account",
+                ));
+            }
+        }
+        "REFUND" if target_type != "MERCHANT_WALLET" && target_type != "SUSPENSE" => {
+            return Err(ApiError::new(
+                400,
+                "ADJUSTMENT_TARGET_INVALID",
+                "A refund must target a MERCHANT_WALLET or SUSPENSE account",
+            ));
+        }
+        _ => {}
+    }
+    if let Some(attempt_id) = input.source_attempt_id {
+        if let Some(attempt_row) = sqlx::query(
+            "SELECT merchant_id::text AS merchant_id, trim(currency::text) AS currency
+               FROM payment_attempts WHERE id = $1::uuid",
+        )
+        .bind(attempt_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(database_error)?
+        {
+            let attempt_merchant: String =
+                attempt_row.try_get("merchant_id").map_err(database_error)?;
+            let attempt_currency: String =
+                attempt_row.try_get("currency").map_err(database_error)?;
+            if !target_currency.eq_ignore_ascii_case(&attempt_currency) {
+                return Err(ApiError::new(
+                    400,
+                    "LEDGER_CURRENCY_MISMATCH",
+                    "The target GL account currency does not match the payment attempt currency",
+                ));
+            }
+            if target_type == "MERCHANT_WALLET"
+                && target_owner.as_deref() != Some(attempt_merchant.as_str())
+            {
+                return Err(ApiError::new(
+                    400,
+                    "GL_ACCOUNT_OWNER_MISMATCH",
+                    "The target wallet GL account does not belong to the payment attempt's merchant",
+                ));
+            }
+        }
+    }
     let adjustment_id = insert_adjustment(
         &mut tx,
         &input.adjustment_type,
@@ -2501,10 +2593,30 @@ async fn reverse_adjustment(
     }
     let orig_type: String = original.try_get("type_name").map_err(database_error)?;
     let account_type: String = original.try_get("account_type").map_err(database_error)?;
+    if account_type != "MERCHANT_WALLET" {
+        return Err(ApiError::new(
+            409,
+            "ADJUSTMENT_REVERSAL_UNSUPPORTED",
+            "Only adjustments targeting a MERCHANT_WALLET account can be reversed via MANUAL_CREDIT/MANUAL_DEBIT; use an explicit journal correction for SUSPENSE or accrual accounts",
+        ));
+    }
     let reversal_type = match orig_type.as_str() {
         "MANUAL_CREDIT" => "MANUAL_DEBIT",
-        "MANUAL_DEBIT" | "CASHOUT_SUBTRACTION" | "CHARGEBACK" | "REFUND" => "MANUAL_CREDIT",
-        "CORRECTION" if account_type == "MERCHANT_WALLET" => "MANUAL_DEBIT",
+        "MANUAL_DEBIT" | "CASHOUT_SUBTRACTION" => "MANUAL_CREDIT",
+        "CHARGEBACK" | "REFUND" => {
+            let orig_rev_comm: bool = original
+                .try_get("reverse_commission")
+                .map_err(database_error)?;
+            if orig_rev_comm {
+                return Err(ApiError::new(
+                    409,
+                    "ADJUSTMENT_REVERSAL_COMMISSION_UNSUPPORTED",
+                    "Reversing a refund or chargeback that reversed platform commission cannot use MANUAL_CREDIT (which would credit gross including commission); submit an explicit compensating entry",
+                ));
+            }
+            "MANUAL_CREDIT"
+        }
+        "CORRECTION" => "MANUAL_DEBIT",
         _ => {
             return Err(ApiError::new(
                 409,
@@ -2514,11 +2626,14 @@ async fn reverse_adjustment(
         }
     };
 
-    let marker_prefix = format!("Reversal of adjustment {adjustment_id}:%");
     let already_pending: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM adjustments WHERE reason LIKE $1 AND state::text IN ('DRAFT', 'PENDING_REVIEW', 'APPROVED', 'EXECUTING', 'EXECUTED') LIMIT 1",
+        "SELECT id FROM adjustments
+          WHERE (reverses_adjustment_id = $1::uuid OR reason LIKE $2)
+            AND state::text IN ('DRAFT', 'PENDING_REVIEW', 'APPROVED', 'EXECUTING', 'EXECUTED')
+          LIMIT 1",
     )
-    .bind(&marker_prefix)
+    .bind(adjustment_id)
+    .bind(format!("Reversal of adjustment {adjustment_id}:%"))
     .fetch_optional(&mut *tx)
     .await
     .map_err(database_error)?;
@@ -2537,9 +2652,6 @@ async fn reverse_adjustment(
         .try_get("source_attempt_id")
         .map_err(database_error)?;
     let amount: Decimal = original.try_get("amount").map_err(database_error)?;
-    let reverse_commission: bool = original
-        .try_get("reverse_commission")
-        .map_err(database_error)?;
     let external_dispute_ref: Option<String> = original
         .try_get("external_dispute_ref")
         .map_err(database_error)?;
@@ -2551,13 +2663,19 @@ async fn reverse_adjustment(
         source_attempt_id,
         None,
         amount,
-        reverse_commission,
+        false,
         &full_reason,
         external_dispute_ref.as_deref(),
         false,
         "PENDING_REVIEW",
     )
     .await?;
+    sqlx::query("UPDATE adjustments SET reverses_adjustment_id = $2::uuid WHERE id = $1::uuid")
+        .bind(reversal_id)
+        .bind(adjustment_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
     let amount_text = money4(amount);
     let approval_id = create_approval_on(
         &mut tx,

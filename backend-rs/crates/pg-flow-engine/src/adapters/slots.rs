@@ -267,7 +267,10 @@ UPDATE payment_links
             .await
             .map_err(|error| StoreError::Backend(error.message))?;
 
-        let suspense = suspense_account_id(&mut *conn, &attempt.currency).await?;
+        let entry_uuid =
+            parse_uuid(&posted.entry_id, "journal entry id").map_err(StoreError::Backend)?;
+        let suspense =
+            posted_suspense_account_id(&mut *conn, entry_uuid, &attempt.currency).await?;
         let adjustment = ensure_refund_adjustment(
             &mut *conn,
             attempt,
@@ -308,29 +311,44 @@ async fn link_id_of(
     Ok(row.map(|(link_id,)| link_id))
 }
 
-async fn suspense_account_id(conn: &mut PgConnection, currency: &str) -> Result<Uuid, StoreError> {
-    let scoped: Option<(Uuid,)> = sqlx::query_as(
-        "SELECT id FROM gl_accounts WHERE account_type = 'SUSPENSE' AND currency = $1 \
-         ORDER BY created_at ASC LIMIT 1",
+/// Reads the exact `SUSPENSE` GL account credited by `entry_id` (bounded by the entry's
+/// partition timestamp). Fails closed if missing or if multiple currencies exist — never falls back
+/// to an unrelated currency's `SUSPENSE` account.
+async fn posted_suspense_account_id(
+    conn: &mut PgConnection,
+    entry_id: Uuid,
+    currency: &str,
+) -> Result<Uuid, StoreError> {
+    let created_at = pg_ledger::entry_created_at(&mut *conn, entry_id)
+        .await
+        .map_err(|error| StoreError::Backend(error.to_string()))?
+        .ok_or_else(|| StoreError::Backend(format!("Journal entry {entry_id} not found")))?;
+    let margin = chrono::Duration::minutes(pg_ledger::ENTRY_LINE_MARGIN_MINUTES);
+    let rows: Vec<(Uuid,)> = sqlx::query_as(
+        "SELECT jl.gl_account_id FROM journal_lines jl \
+           JOIN gl_accounts ga ON ga.id = jl.gl_account_id \
+          WHERE jl.entry_id = $1::uuid \
+            AND jl.created_at >= $2 AND jl.created_at <= $3 \
+            AND ga.account_type = 'SUSPENSE' \
+            AND jl.direction = 'CREDIT' \
+            AND ga.currency = $4::char(3)",
     )
-    .bind(currency)
-    .fetch_optional(&mut *conn)
+    .bind(entry_id)
+    .bind(created_at - margin)
+    .bind(created_at + margin)
+    .bind(currency.trim().to_ascii_uppercase())
+    .fetch_all(&mut *conn)
     .await
     .map_err(backend)?;
-    if let Some((id,)) = scoped {
-        return Ok(id);
+    match rows.as_slice() {
+        [(id,)] => Ok(*id),
+        [] => Err(StoreError::Backend(format!(
+            "GL_ACCOUNT_NOT_FOUND: Journal entry {entry_id} has no {currency} SUSPENSE credit line"
+        ))),
+        _ => Err(StoreError::Backend(format!(
+            "GL_ACCOUNT_AMBIGUOUS: Journal entry {entry_id} credited multiple SUSPENSE accounts"
+        ))),
     }
-    let fallback: Option<(Uuid,)> = sqlx::query_as(
-        "SELECT id FROM gl_accounts WHERE account_type = 'SUSPENSE' ORDER BY created_at ASC LIMIT 1",
-    )
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(backend)?;
-    fallback.map(|(id,)| id).ok_or_else(|| {
-        StoreError::Backend(
-            "GL_ACCOUNT_NOT_FOUND: No SUSPENSE account matched the posting context".to_owned(),
-        )
-    })
 }
 
 async fn ensure_refund_adjustment(

@@ -252,6 +252,12 @@ const router = createRouter({
                     meta: { sandboxMirror: true},
                 },
                 {
+                    path: "sandbox/mirror/finance/integrity",
+                    name: "SandboxMirrorFinancialIntegrity",
+                    component: () => import("@/pages/finance/integrity/index"),
+                    meta: { sandboxMirror: true},
+                },
+                {
                     path: "sandbox/mirror/finance/journal-entries",
                     name: "SandboxMirrorJournalEntries",
                     component: () => import("@/pages/finance/journal-entries/index"),
@@ -573,6 +579,11 @@ const router = createRouter({
                     path: "finance/invariant",
                     name: "Invariant",
                     component: () => import("@/pages/finance/invariant/index"),
+                },
+                {
+                    path: "finance/integrity",
+                    name: "FinancialIntegrity",
+                    component: () => import("@/pages/finance/integrity/index"),
                 },
                 {
                     path: "credential-sets",

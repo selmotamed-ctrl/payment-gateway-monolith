@@ -154,8 +154,8 @@ async fn fresh_database_migrates_records_prisma_rows_and_is_idempotent() {
     assert_eq!(report.pending_before, expected_migrations());
     assert_eq!(report.already_applied, 0);
     assert!(!report.no_op);
-    assert_eq!(report.schema_version, Some(54));
-    assert_eq!(report.required_schema_version, 54);
+    assert_eq!(report.schema_version, Some(55));
+    assert_eq!(report.required_schema_version, 55);
     assert!(report.schema_compatible);
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 
@@ -226,7 +226,7 @@ async fn fresh_database_migrates_records_prisma_rows_and_is_idempotent() {
     assert!(after.pending.is_empty());
     assert!(after.failed.is_empty());
     assert!(after.modified.is_empty());
-    assert_eq!(after.schema_version, Some(54));
+    assert_eq!(after.schema_version, Some(55));
     assert!(after.schema_compatible);
 
     if let Some(admin) = connect_or_skip(&database_url()).await {
@@ -401,7 +401,7 @@ async fn rehearse_keeps_and_drops_a_scratch_database() {
             assert_eq!(report.target, "database");
             assert_eq!(report.scratch, name);
             assert_eq!(report.deploy.applied.len(), expected_migrations());
-            assert_eq!(report.deploy.schema_version, Some(54));
+            assert_eq!(report.deploy.schema_version, Some(55));
             let scratch_url = with_database(&base, &report.scratch);
             let pool = connect_or_skip(&scratch_url).await.expect("scratch pool");
             let count: i64 = sqlx::query_scalar("SELECT count(*) FROM _prisma_migrations")

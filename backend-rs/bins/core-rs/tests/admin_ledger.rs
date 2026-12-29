@@ -204,22 +204,24 @@ async fn insert_fixture(state: &AppState) -> Fixture {
     let income = Uuid::new_v4();
     let now = Utc::now().naive_utc();
     sqlx::query(
-        "INSERT INTO gl_accounts (id, created_at, updated_at, account_type, currency, shard_count)
-         VALUES ($1, $2, $3, 'TREASURY'::\"GlAccountType\", 'LYD', 2)",
+        "INSERT INTO gl_accounts (id, created_at, updated_at, account_type, owner_id, currency, shard_count)
+         VALUES ($1, $2, $3, 'TREASURY'::\"GlAccountType\", $4, 'LYD', 2)",
     )
     .bind(treasury)
     .bind(now)
     .bind(now)
+    .bind(&marker)
     .execute(&state.pools.main)
     .await
     .expect("insert treasury");
     sqlx::query(
-        "INSERT INTO gl_accounts (id, created_at, updated_at, account_type, currency, shard_count)
-         VALUES ($1, $2, $3, 'PLATFORM_INCOME'::\"GlAccountType\", 'LYD', 1)",
+        "INSERT INTO gl_accounts (id, created_at, updated_at, account_type, owner_id, currency, shard_count)
+         VALUES ($1, $2, $3, 'PLATFORM_INCOME'::\"GlAccountType\", $4, 'LYD', 1)",
     )
     .bind(income)
     .bind(now)
     .bind(now)
+    .bind(&marker)
     .execute(&state.pools.main)
     .await
     .expect("insert income");

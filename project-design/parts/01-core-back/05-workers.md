@@ -3,8 +3,8 @@ id: core.workers
 title: Background Workers and Outboxes
 status: implemented
 confidence: high
-last_verified: 2026-12-28
-verified_against: checkout-otp-lifecycle-2026-12-28
+last_verified: 2026-12-29
+verified_against: financial-integrity-remediation-2026-12-29
 code:
   - backend-rs/crates/pg-workers/src/**
   - backend-rs/bins/core-rs/src/worker_runtime.rs
@@ -355,3 +355,9 @@ Use `worker_controls` for a temporary cadence/batch/pause; use env for the durab
 - 2026-12-02: Rewritten for the Rust runtime: 29 workers, `worker_controls` hot reload, policy registry, v2 inbox, outbox park/fan-out/attempts, daily AML monitoring, inline daily balances, platform monitor and the Evolution ops summary. Retired PM2/TS worker paths and stale "idle inbox/outbox" claims.
 - 2026-12-18 (round-3 remediation): terminal lifecycle outbox events (`payment.authorized`/`captured`/`cancelled`/`voided`/`reversed` and per-adjustment refund dedupe keys), webhook fan-out dedupeKey event IDs, fail-closed shared login/MFA throttles, monitor adapter startup failure instead of silent skip, durable Sandbox refund operations (migration 83 / schema 54); XLSX statement parsing remains unavailable and UI/API now reject it.
 - 2026-12-17 (audit remediation): real transactional settlement/fee-variance `LedgerScenarioPoster`; inbound v2 durable dedupe leases/dynamic flag drain/evidence updates; background-job lease fencing/attempt increment; lifecycle/compliance family env gates + drain guard + audit-shipper registration; `PARTIALLY_REFUNDED` webhook mapping; scoped statement matching/ambiguous cases/chargeback lock; atomic expiry/poll terminal transitions; effective-dated settings reads; strict statement/MT940/CAMT.053 parsing. Residuals: sandbox clearing import follow-up, authorized/captured producers, XLSX parsing unavailable.
+
+## 2026-12-29 — FinancialIntegrityWorker, checkpoint guards & commission netting
+
+- Registered `FinancialIntegrityWorker` (`pg-workers/src/platform_workers/financial_integrity.rs` wired in `core-rs/src/worker_runtime.rs`) to execute bounded read-only financial integrity sweeps and persist `financial_integrity_audit_runs`/`financial_integrity_findings` without altering posted journals or balances.
+- Hardened `pg-workers/src/checkpoint.rs` with distinct-sequence, gap and monotonic checkpoint guards.
+- Routed `pg-workers/src/compliance_workers/commission_netting.rs` through `pg_ledger::post_entry` instead of direct SQL ledger writes.

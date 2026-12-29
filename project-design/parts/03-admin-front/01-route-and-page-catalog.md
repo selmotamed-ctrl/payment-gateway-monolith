@@ -4,7 +4,7 @@ title: Admin Route and Page Catalog
 status: implemented
 confidence: high
 last_verified: 2026-12-29
-verified_against: admin-platform-earnings-2026-12-29
+verified_against: financial-integrity-remediation-2026-12-29
 code:
   - admin-front/src/router/index.ts
   - admin-front/src/layouts/sections.tsx
@@ -298,3 +298,12 @@ Playwright needs a running preview stack with mocked APIs; the unit checks are p
 - Rebuilt `ApplicationDetail`, `PaymentLinkDetail`, `PaymentAttemptDetail`, `InboundWebhookDetail`, `WalletDetail` and finance journal-entry detail as mirror-aware investigation pages with URL-persisted tabs and server-backed `PgApiTable` collections; added `GlAccountPanel` and migrated `AccountLinesTable` to the modern URL-synced table contract.
 - Added mirror route aliases for the new detail pages, route authorities, `goBack`/`relatedRouteName` navigation helpers, 246 detail-page Arabic catalogue entries (`constants/i18n/details.ts`) and Guide context-map routes for the eight new Live/mirror detail routes.
 - Cash-outs, adjustments and disputes lists now use URL-synced modern tables; Applications, Payment Links, Transactions/Inbound Webhooks, Wallets and Journal Entries lists keep their server-backed tables and row actions open the new detail pages.
+
+## 2026-12-29 — Financial integrity UI surfaces (111 admin route records)
+
+- Added `FinancialIntegrity` (`/finance/integrity`) and `SandboxMirrorFinancialIntegrity` (`/sandbox/mirror/finance/integrity`) built strictly with `@pg/ui` primitives: persisted audit summary, currency-separated exposure table, filters, pagination, XLSX export via `xlsxUIPipeline`, read-only audit trigger, and maker-checker **Propose correction** dialog (no direct "Fix balance" button).
+- Attempt Detail (`pages/transactions/AttemptDetail.tsx`, Financials tab) displays **Wallet posting verification** (mismatch alert, intended vs actual wallet/GL, amounts, journal/correction links, `RESTRICTED`).
+- Wallet Detail (`pages/wallets/[id].tsx`, Overview tab) displays the **Financial integrity** card.
+- Journal Entry Detail (`pages/finance/journal-entries/detail.tsx`) separates mathematical balance from semantic integrity and shows per-line `verificationStatus`, wallet name/env/lifecycle, findings and corrections.
+- Profitability (`pages/finance/profitability/index.tsx`) displays `auditRunId`, `auditCutoffAt`, `auditComplete`, `auditFresh` and `openEarningsFindings`, keeping warnings visible when audits are missing, incomplete or stale.
+- Synced EN/AR catalogues (`constants/i18n/ledgerOps.ts`) and Guide context-map source (`FinancialIntegrity`, `SandboxMirrorFinancialIntegrity`).

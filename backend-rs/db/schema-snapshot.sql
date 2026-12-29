@@ -59,7 +59,8 @@ CREATE TYPE public."AdjustmentType" AS ENUM (
     'MANUAL_CREDIT',
     'MANUAL_DEBIT',
     'CORRECTION',
-    'CASHOUT_SUBTRACTION'
+    'CASHOUT_SUBTRACTION',
+    'WALLET_RECLASSIFICATION'
 );
 
 --
@@ -2823,6 +2824,10 @@ CREATE TABLE public.adjustments (
     operation_attempts integer DEFAULT 0 NOT NULL,
     next_reconcile_at timestamp with time zone,
     operation_source text,
+    source_gl_account_id uuid,
+    original_journal_entry_id uuid,
+    reverses_adjustment_id uuid,
+    finding_id uuid,
     CONSTRAINT adjustments_operation_attempts_check CHECK ((operation_attempts >= 0)),
     CONSTRAINT adjustments_provider_operation_state_check CHECK (((provider_operation_state IS NULL) OR (provider_operation_state = ANY (ARRAY['RESERVED'::text, 'DISPATCHING'::text, 'PROVIDER_CONFIRMED'::text, 'PROVIDER_REJECTED'::text, 'AMBIGUOUS'::text, 'RECONCILIATION_REQUIRED'::text, 'FINALIZED'::text, 'FAILED'::text]))))
 );
@@ -3651,6 +3656,81 @@ CREATE TABLE public.feature_flags (
 );
 
 --
+-- Name: financial_integrity_audit_runs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.financial_integrity_audit_runs (
+    id uuid NOT NULL,
+    execution_plane text NOT NULL,
+    mode text NOT NULL,
+    scope_json jsonb DEFAULT '{}'::jsonb NOT NULL,
+    cutoff_at timestamp with time zone NOT NULL,
+    started_at timestamp with time zone DEFAULT now() NOT NULL,
+    completed_at timestamp with time zone,
+    status text NOT NULL,
+    complete boolean DEFAULT false NOT NULL,
+    cursor_state_json jsonb,
+    payments_checked bigint DEFAULT 0 NOT NULL,
+    journals_checked bigint DEFAULT 0 NOT NULL,
+    shards_checked bigint DEFAULT 0 NOT NULL,
+    findings_count bigint DEFAULT 0 NOT NULL,
+    critical_count bigint DEFAULT 0 NOT NULL,
+    summary_json jsonb DEFAULT '{}'::jsonb NOT NULL,
+    error_message text,
+    triggered_by_user_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT financial_integrity_audit_runs_mode_check CHECK ((mode = ANY (ARRAY['INCREMENTAL'::text, 'FULL'::text, 'SCOPED'::text]))),
+    CONSTRAINT financial_integrity_audit_runs_plane_check CHECK ((execution_plane = ANY (ARRAY['LIVE'::text, 'SANDBOX'::text]))),
+    CONSTRAINT financial_integrity_audit_runs_status_check CHECK ((status = ANY (ARRAY['RUNNING'::text, 'COMPLETED'::text, 'FAILED'::text, 'PARTIAL'::text])))
+);
+
+--
+-- Name: financial_integrity_findings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.financial_integrity_findings (
+    id uuid NOT NULL,
+    finding_key text NOT NULL,
+    audit_run_id uuid,
+    code text NOT NULL,
+    severity text NOT NULL,
+    status text DEFAULT 'OPEN'::text NOT NULL,
+    execution_plane text NOT NULL,
+    currency character(3),
+    merchant_id uuid,
+    application_id uuid,
+    wallet_id uuid,
+    source_entity_type text NOT NULL,
+    source_entity_id text,
+    source_reference text,
+    journal_entry_id uuid,
+    expected_account_id uuid,
+    actual_account_id uuid,
+    expected_amount numeric(18,4),
+    actual_amount numeric(18,4),
+    difference_amount numeric(18,4),
+    confidence text DEFAULT 'HIGH'::text NOT NULL,
+    remediation_category text NOT NULL,
+    requires_maker_checker boolean DEFAULT true NOT NULL,
+    auto_repair_safe boolean DEFAULT false NOT NULL,
+    economic_correction_required boolean DEFAULT false NOT NULL,
+    evidence_blocked boolean DEFAULT false NOT NULL,
+    evidence_json jsonb DEFAULT '{}'::jsonb NOT NULL,
+    approval_request_id uuid,
+    correction_journal_entry_id uuid,
+    first_detected_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_detected_at timestamp with time zone DEFAULT now() NOT NULL,
+    resolved_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT financial_integrity_findings_confidence_check CHECK ((confidence = ANY (ARRAY['HIGH'::text, 'MEDIUM'::text, 'LOW'::text]))),
+    CONSTRAINT financial_integrity_findings_plane_check CHECK ((execution_plane = ANY (ARRAY['LIVE'::text, 'SANDBOX'::text]))),
+    CONSTRAINT financial_integrity_findings_severity_check CHECK ((severity = ANY (ARRAY['P0'::text, 'P1'::text, 'P2'::text, 'INFO'::text]))),
+    CONSTRAINT financial_integrity_findings_status_check CHECK ((status = ANY (ARRAY['OPEN'::text, 'CORRECTION_PENDING'::text, 'CORRECTED'::text, 'UNRESOLVED'::text, 'RESOLVED'::text, 'DISMISSED'::text])))
+);
+
+--
 -- Name: flow_steps; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3963,6 +4043,8 @@ CREATE TABLE public.gl_accounts (
     seed_key text,
     shard_count smallint DEFAULT 1 NOT NULL,
     shard_scaled_at timestamp(3) with time zone,
+    lifecycle_status text DEFAULT 'ACTIVE'::text NOT NULL,
+    CONSTRAINT gl_accounts_lifecycle_status_check CHECK ((lifecycle_status = ANY (ARRAY['ACTIVE'::text, 'ARCHIVED'::text]))),
     CONSTRAINT gl_accounts_shard_count_range CHECK (((shard_count >= 1) AND (shard_count <= 256)))
 );
 
@@ -6595,7 +6677,10 @@ CREATE TABLE public.payment_attempts (
     terminal_at_tz timestamp(3) with time zone,
     otp_resend_attempts integer DEFAULT 0 NOT NULL,
     provider_source public."ProviderSource" NOT NULL,
-    provider_environment public."ProviderEnvironment" NOT NULL
+    provider_environment public."ProviderEnvironment" NOT NULL,
+    checkout_open_views text[] DEFAULT '{}'::text[] NOT NULL,
+    checkout_closed_views text[] DEFAULT '{}'::text[] NOT NULL,
+    checkout_abandon_at timestamp(3) without time zone
 )
 WITH (fillfactor='80', autovacuum_vacuum_scale_factor='0.01');
 
@@ -8648,6 +8733,27 @@ ALTER TABLE ONLY public.feature_flags
     ADD CONSTRAINT feature_flags_pkey PRIMARY KEY (key);
 
 --
+-- Name: financial_integrity_audit_runs financial_integrity_audit_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.financial_integrity_audit_runs
+    ADD CONSTRAINT financial_integrity_audit_runs_pkey PRIMARY KEY (id);
+
+--
+-- Name: financial_integrity_findings financial_integrity_findings_finding_key_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.financial_integrity_findings
+    ADD CONSTRAINT financial_integrity_findings_finding_key_key UNIQUE (finding_key);
+
+--
+-- Name: financial_integrity_findings financial_integrity_findings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.financial_integrity_findings
+    ADD CONSTRAINT financial_integrity_findings_pkey PRIMARY KEY (id);
+
+--
 -- Name: flow_steps flow_steps_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9684,6 +9790,13 @@ ALTER TABLE ONLY public.payment_attempts
     ADD CONSTRAINT payment_attempts_pkey PRIMARY KEY (id);
 
 --
+-- Name: payment_attempts payment_attempts_wallet_pair_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.payment_attempts
+    ADD CONSTRAINT payment_attempts_wallet_pair_check CHECK (((wallet_id IS NULL) = (wallet_gl_account_id IS NULL))) NOT VALID;
+
+--
 -- Name: payment_links payment_links_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10055,6 +10168,13 @@ ALTER TABLE ONLY public.velocity_rules
     ADD CONSTRAINT velocity_rules_pkey PRIMARY KEY (id);
 
 --
+-- Name: wallets wallets_id_gl_account_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.wallets
+    ADD CONSTRAINT wallets_id_gl_account_id_key UNIQUE (id, gl_account_id);
+
+--
 -- Name: wallets wallets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10174,16 +10294,40 @@ CREATE INDEX adjustments_created_id_idx ON public.adjustments USING btree (creat
 CREATE UNIQUE INDEX adjustments_dispute_id_key ON public.adjustments USING btree (dispute_id);
 
 --
+-- Name: adjustments_finding_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX adjustments_finding_id_idx ON public.adjustments USING btree (finding_id) WHERE (finding_id IS NOT NULL);
+
+--
 -- Name: adjustments_journal_entry_id_key; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE UNIQUE INDEX adjustments_journal_entry_id_key ON public.adjustments USING btree (journal_entry_id);
 
 --
+-- Name: adjustments_original_journal_entry_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX adjustments_original_journal_entry_id_idx ON public.adjustments USING btree (original_journal_entry_id) WHERE (original_journal_entry_id IS NOT NULL);
+
+--
 -- Name: adjustments_provider_idempotency_key; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE UNIQUE INDEX adjustments_provider_idempotency_key ON public.adjustments USING btree (provider_idempotency_key) WHERE (provider_idempotency_key IS NOT NULL);
+
+--
+-- Name: adjustments_reclass_unique_open_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX adjustments_reclass_unique_open_idx ON public.adjustments USING btree (original_journal_entry_id, source_gl_account_id, target_gl_account_id) WHERE ((type = 'WALLET_RECLASSIFICATION'::public."AdjustmentType") AND (state = ANY (ARRAY['PENDING_REVIEW'::public."AdjustmentState", 'APPROVED'::public."AdjustmentState", 'EXECUTING'::public."AdjustmentState", 'EXECUTED'::public."AdjustmentState"])));
+
+--
+-- Name: adjustments_reverses_adjustment_id_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX adjustments_reverses_adjustment_id_key ON public.adjustments USING btree (reverses_adjustment_id) WHERE (reverses_adjustment_id IS NOT NULL);
 
 --
 -- Name: adjustments_sandbox_client_idempotency_key; Type: INDEX; Schema: public; Owner: -
@@ -10732,6 +10876,48 @@ CREATE UNIQUE INDEX external_submissions_open_report_adapter_key ON public.exter
 CREATE INDEX external_submissions_report_id_created_at_idx ON public.external_submissions USING btree (report_id, created_at);
 
 --
+-- Name: financial_integrity_audit_runs_plane_completed_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX financial_integrity_audit_runs_plane_completed_idx ON public.financial_integrity_audit_runs USING btree (execution_plane, completed_at DESC NULLS LAST, id DESC);
+
+--
+-- Name: financial_integrity_findings_code_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX financial_integrity_findings_code_idx ON public.financial_integrity_findings USING btree (execution_plane, code, status);
+
+--
+-- Name: financial_integrity_findings_journal_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX financial_integrity_findings_journal_idx ON public.financial_integrity_findings USING btree (journal_entry_id) WHERE (journal_entry_id IS NOT NULL);
+
+--
+-- Name: financial_integrity_findings_merchant_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX financial_integrity_findings_merchant_idx ON public.financial_integrity_findings USING btree (merchant_id, status) WHERE (merchant_id IS NOT NULL);
+
+--
+-- Name: financial_integrity_findings_source_ref_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX financial_integrity_findings_source_ref_idx ON public.financial_integrity_findings USING btree (source_entity_type, source_reference) WHERE (source_reference IS NOT NULL);
+
+--
+-- Name: financial_integrity_findings_status_sev_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX financial_integrity_findings_status_sev_idx ON public.financial_integrity_findings USING btree (execution_plane, status, severity, last_detected_at DESC, id DESC);
+
+--
+-- Name: financial_integrity_findings_wallet_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX financial_integrity_findings_wallet_idx ON public.financial_integrity_findings USING btree (wallet_id, status) WHERE (wallet_id IS NOT NULL);
+
+--
 -- Name: flow_steps_flow_id_order_index_key; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -10912,6 +11098,12 @@ CREATE INDEX gateways_verification_state_idx ON public.gateways USING btree (ver
 CREATE INDEX gl_accounts_account_type_idx ON public.gl_accounts USING btree (account_type);
 
 --
+-- Name: gl_accounts_active_merchant_currency_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX gl_accounts_active_merchant_currency_idx ON public.gl_accounts USING btree (account_type, owner_id, currency) WHERE ((owner_id IS NOT NULL) AND (lifecycle_status = 'ACTIVE'::text));
+
+--
 -- Name: gl_accounts_gateway_id_env_credential_set_id_key; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -10922,6 +11114,12 @@ CREATE UNIQUE INDEX gl_accounts_gateway_id_env_credential_set_id_key ON public.g
 --
 
 CREATE INDEX gl_accounts_gateway_id_idx ON public.gl_accounts USING btree (gateway_id);
+
+--
+-- Name: gl_accounts_global_singleton_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX gl_accounts_global_singleton_key ON public.gl_accounts USING btree (account_type, currency) WHERE ((owner_id IS NULL) AND (gateway_id IS NULL) AND (credential_set_id IS NULL) AND (env IS NULL));
 
 --
 -- Name: gl_accounts_owner_id_idx; Type: INDEX; Schema: public; Owner: -
@@ -13832,6 +14030,12 @@ CREATE INDEX payment_attempts_succeeded_settled_at_idx ON public.payment_attempt
 --
 
 CREATE INDEX payment_attempts_trgm_search_idx ON public.payment_attempts USING gin (reference public.gin_trgm_ops, provider_reference public.gin_trgm_ops, gateway_reference public.gin_trgm_ops, network_reference public.gin_trgm_ops) WITH (fastupdate='on', gin_pending_list_limit='16384');
+
+--
+-- Name: payment_attempts_wallet_gl_account_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX payment_attempts_wallet_gl_account_id_idx ON public.payment_attempts USING btree (wallet_gl_account_id) WHERE (wallet_gl_account_id IS NOT NULL);
 
 --
 -- Name: payment_attempts_wallet_id_idx; Type: INDEX; Schema: public; Owner: -
@@ -18059,6 +18263,13 @@ ALTER TABLE ONLY public.adjustments
     ADD CONSTRAINT adjustments_dispute_id_fkey FOREIGN KEY (dispute_id) REFERENCES public.disputes(id) ON UPDATE CASCADE ON DELETE SET NULL;
 
 --
+-- Name: adjustments adjustments_finding_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.adjustments
+    ADD CONSTRAINT adjustments_finding_id_fkey FOREIGN KEY (finding_id) REFERENCES public.financial_integrity_findings(id) ON UPDATE CASCADE ON DELETE SET NULL NOT VALID;
+
+--
 -- Name: adjustments adjustments_journal_entry_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -18066,11 +18277,32 @@ ALTER TABLE ONLY public.adjustments
     ADD CONSTRAINT adjustments_journal_entry_id_fkey FOREIGN KEY (journal_entry_id) REFERENCES public.journal_entries(id) ON UPDATE CASCADE ON DELETE SET NULL;
 
 --
+-- Name: adjustments adjustments_original_journal_entry_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.adjustments
+    ADD CONSTRAINT adjustments_original_journal_entry_id_fkey FOREIGN KEY (original_journal_entry_id) REFERENCES public.journal_entries(id) ON UPDATE CASCADE ON DELETE RESTRICT NOT VALID;
+
+--
+-- Name: adjustments adjustments_reverses_adjustment_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.adjustments
+    ADD CONSTRAINT adjustments_reverses_adjustment_id_fkey FOREIGN KEY (reverses_adjustment_id) REFERENCES public.adjustments(id) ON UPDATE CASCADE ON DELETE RESTRICT NOT VALID;
+
+--
 -- Name: adjustments adjustments_source_attempt_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.adjustments
     ADD CONSTRAINT adjustments_source_attempt_id_fkey FOREIGN KEY (source_attempt_id) REFERENCES public.payment_attempts(id) ON UPDATE CASCADE ON DELETE SET NULL;
+
+--
+-- Name: adjustments adjustments_source_gl_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.adjustments
+    ADD CONSTRAINT adjustments_source_gl_account_id_fkey FOREIGN KEY (source_gl_account_id) REFERENCES public.gl_accounts(id) ON UPDATE CASCADE ON DELETE RESTRICT NOT VALID;
 
 --
 -- Name: adjustments adjustments_target_gl_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -18400,6 +18632,55 @@ ALTER TABLE ONLY public.external_submissions
 
 ALTER TABLE ONLY public.external_submissions
     ADD CONSTRAINT external_submissions_report_id_fkey FOREIGN KEY (report_id) REFERENCES public.regulatory_reports(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+--
+-- Name: financial_integrity_audit_runs financial_integrity_audit_runs_triggered_by_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.financial_integrity_audit_runs
+    ADD CONSTRAINT financial_integrity_audit_runs_triggered_by_user_id_fkey FOREIGN KEY (triggered_by_user_id) REFERENCES public.users(id) ON UPDATE CASCADE ON DELETE SET NULL;
+
+--
+-- Name: financial_integrity_findings financial_integrity_findings_actual_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.financial_integrity_findings
+    ADD CONSTRAINT financial_integrity_findings_actual_account_id_fkey FOREIGN KEY (actual_account_id) REFERENCES public.gl_accounts(id) ON UPDATE CASCADE ON DELETE RESTRICT;
+
+--
+-- Name: financial_integrity_findings financial_integrity_findings_approval_request_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.financial_integrity_findings
+    ADD CONSTRAINT financial_integrity_findings_approval_request_id_fkey FOREIGN KEY (approval_request_id) REFERENCES public.approval_requests(id) ON UPDATE CASCADE ON DELETE SET NULL;
+
+--
+-- Name: financial_integrity_findings financial_integrity_findings_audit_run_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.financial_integrity_findings
+    ADD CONSTRAINT financial_integrity_findings_audit_run_id_fkey FOREIGN KEY (audit_run_id) REFERENCES public.financial_integrity_audit_runs(id) ON UPDATE CASCADE ON DELETE SET NULL;
+
+--
+-- Name: financial_integrity_findings financial_integrity_findings_correction_journal_entry_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.financial_integrity_findings
+    ADD CONSTRAINT financial_integrity_findings_correction_journal_entry_id_fkey FOREIGN KEY (correction_journal_entry_id) REFERENCES public.journal_entries(id) ON UPDATE CASCADE ON DELETE RESTRICT;
+
+--
+-- Name: financial_integrity_findings financial_integrity_findings_expected_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.financial_integrity_findings
+    ADD CONSTRAINT financial_integrity_findings_expected_account_id_fkey FOREIGN KEY (expected_account_id) REFERENCES public.gl_accounts(id) ON UPDATE CASCADE ON DELETE RESTRICT;
+
+--
+-- Name: financial_integrity_findings financial_integrity_findings_journal_entry_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.financial_integrity_findings
+    ADD CONSTRAINT financial_integrity_findings_journal_entry_id_fkey FOREIGN KEY (journal_entry_id) REFERENCES public.journal_entries(id) ON UPDATE CASCADE ON DELETE RESTRICT;
 
 --
 -- Name: flow_steps flow_steps_flow_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -19107,6 +19388,13 @@ ALTER TABLE ONLY public.payment_attempts
 
 ALTER TABLE ONLY public.payment_attempts
     ADD CONSTRAINT payment_attempts_route_id_fkey FOREIGN KEY (route_id) REFERENCES public.rail_routes(id) ON UPDATE CASCADE ON DELETE RESTRICT;
+
+--
+-- Name: payment_attempts payment_attempts_wallet_binding_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.payment_attempts
+    ADD CONSTRAINT payment_attempts_wallet_binding_fkey FOREIGN KEY (wallet_id, wallet_gl_account_id) REFERENCES public.wallets(id, gl_account_id) ON UPDATE CASCADE ON DELETE RESTRICT NOT VALID;
 
 --
 -- Name: payment_links payment_links_application_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

@@ -896,49 +896,36 @@ pub async fn run_dev_users(
         }
     };
 
-    let gl_account_id: Uuid = match sqlx::query_scalar(
-        "SELECT id FROM gl_accounts WHERE account_type = 'MERCHANT_WALLET'::\"GlAccountType\"
-           AND owner_id = $1 AND currency = 'LYD' ORDER BY created_at ASC LIMIT 1",
-    )
-    .bind(merchant_id.to_string())
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?
-    {
-        Some(id) => id,
-        None => {
-            let id = pg_types::new_v7();
-            sqlx::query(
-                "INSERT INTO gl_accounts (id, created_at, updated_at, account_type, owner_id, currency, shard_count)
-                 VALUES ($1, now(), now(), 'MERCHANT_WALLET'::\"GlAccountType\", $2, 'LYD', 64)",
-            )
-            .bind(id)
-            .bind(merchant_id.to_string())
-            .execute(&mut *tx)
-            .await
-            .map_err(|error| error.to_string())?;
-            id
-        }
-    };
-
-    let wallet_id: Uuid = match sqlx::query_scalar(
-        "SELECT id FROM wallets WHERE merchant_id = $1 AND currency = 'LYD' ORDER BY created_at ASC LIMIT 1",
+    let existing_wallet: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT id, gl_account_id FROM wallets WHERE merchant_id = $1 AND currency = 'LYD' ORDER BY created_at ASC LIMIT 1",
     )
     .bind(merchant_id)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| error.to_string())?
-    {
-        Some(id) => {
-            sqlx::query("UPDATE wallets SET gl_account_id = $2, status = 'ACTIVE'::\"WalletStatus\", updated_at = now() WHERE id = $1")
-                .bind(id)
-                .bind(gl_account_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|error| error.to_string())?;
-            id
+    .map_err(|error| error.to_string())?;
+
+    let (wallet_id, gl_account_id) = match existing_wallet {
+        Some((id, existing_gl)) => {
+            sqlx::query(
+                "UPDATE wallets SET status = 'ACTIVE'::\"WalletStatus\", updated_at = now() WHERE id = $1",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+            (id, existing_gl)
         }
         None => {
+            let gl_id = pg_types::new_v7();
+            sqlx::query(
+                "INSERT INTO gl_accounts (id, created_at, updated_at, account_type, owner_id, currency, shard_count, lifecycle_status)
+                 VALUES ($1, now(), now(), 'MERCHANT_WALLET'::\"GlAccountType\", $2, 'LYD', 64, 'ACTIVE')",
+            )
+            .bind(gl_id)
+            .bind(merchant_id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
             let id = pg_types::new_v7();
             sqlx::query(
                 "INSERT INTO wallets (id, created_at, updated_at, merchant_id, gl_account_id, currency, status)
@@ -946,13 +933,14 @@ pub async fn run_dev_users(
             )
             .bind(id)
             .bind(merchant_id)
-            .bind(gl_account_id)
+            .bind(gl_id)
             .execute(&mut *tx)
             .await
             .map_err(|error| error.to_string())?;
-            id
+            (id, gl_id)
         }
     };
+    let _ = gl_account_id;
 
     let application_id: Uuid = match sqlx::query_scalar(
         "SELECT id FROM applications WHERE merchant_id = $1 AND name = 'Development Store'

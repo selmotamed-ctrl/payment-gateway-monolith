@@ -1008,6 +1008,6 @@ mod tests {
             .expect("account");
         assert_eq!(account.account_type, "MERCHANT_WALLET");
         assert_eq!(account.owner_id.as_deref(), Some("merchant-1"));
-        assert_eq!(account.shard_count, 1);
+        assert_eq!(account.shard_count, 64);
     }
 }

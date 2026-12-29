@@ -324,6 +324,12 @@ export const useSections = () => {
                     icon: "mdi-scale-balance",
                     if: () => hasOneOfAuthorities(["profit.read", "liquidity.read"]),
                 },
+                {
+                    label: t("Financial Integrity"),
+                    name: "FinancialIntegrity",
+                    icon: "mdi-shield-check-outline",
+                    if: () => hasOneOfAuthorities(["profit.read", "liquidity.read"]),
+                },
             ],
         },
         {
@@ -404,6 +410,7 @@ export const useSections = () => {
                 { label: t("Sandbox Liquidity"), name: "SandboxMirrorLiquidity", icon: "mdi-water", if: () => canOpenRoute("SandboxMirrorLiquidity") },
                 { label: t("Sandbox Journal Entries"), name: "SandboxMirrorJournalEntries", icon: "mdi-book-open-variant", if: () => canOpenRoute("SandboxMirrorJournalEntries") },
                 { label: t("Sandbox Invariant"), name: "SandboxMirrorInvariant", icon: "mdi-scale-balance", if: () => canOpenRoute("SandboxMirrorInvariant") },
+                { label: t("Sandbox Financial Integrity"), name: "SandboxMirrorFinancialIntegrity", icon: "mdi-shield-check-outline", if: () => canOpenRoute("SandboxMirrorFinancialIntegrity") },
                 { label: t("Sandbox Credential Sets"), name: "SandboxMirrorCredentialSets", icon: "mdi-key-chain-variant", if: () => canOpenRoute("SandboxMirrorCredentialSets") },
                 { label: t("Sandbox Gateways & Routes"), name: "SandboxMirrorGateways", icon: "mdi-connection", if: () => canOpenRoute("SandboxMirrorGateways") },
                 { label: t("Sandbox Rails"), name: "SandboxMirrorRails", icon: "mdi-transit-connection-variant", if: () => canOpenRoute("SandboxMirrorRails") },

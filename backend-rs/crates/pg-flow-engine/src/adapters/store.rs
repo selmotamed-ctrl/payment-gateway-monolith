@@ -168,7 +168,7 @@ LEFT JOIN rail_routes r ON r.id = pa.route_id
 JOIN payment_links pl ON pl.id = pa.link_id
 JOIN applications a ON a.id = pl.application_id
 JOIN merchants m ON m.id = a.merchant_id
-LEFT JOIN wallets w ON w.id = pl.wallet_id
+LEFT JOIN wallets w ON w.id = COALESCE(pa.wallet_id, pl.wallet_id)
 WHERE pa.id = $1::uuid AND pl.key = $2
 "#;
 

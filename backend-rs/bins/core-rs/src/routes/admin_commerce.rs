@@ -287,7 +287,13 @@ async fn wallet_detail(
     request: &HttpRequest,
     principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
-    wallets::detail(&state.pools.main, principal, path_id(request)).await
+    wallets::detail(
+        &state.pools.main,
+        state.config.execution_plane.as_str(),
+        principal,
+        path_id(request),
+    )
+    .await
 }
 
 async fn payment_links(

@@ -4198,10 +4198,11 @@ mod tests {
         .await
         .expect("merchant");
         sqlx::query(
-            "INSERT INTO gl_accounts (id, account_type, currency, shard_count)
-             VALUES ($1, 'MERCHANT_WALLET'::\"GlAccountType\", 'LYD', 1)",
+            "INSERT INTO gl_accounts (id, account_type, owner_id, currency, shard_count)
+             VALUES ($1, 'MERCHANT_WALLET'::\"GlAccountType\", $2, 'LYD', 1)",
         )
         .bind(gl_account)
+        .bind(merchant_id.to_string())
         .execute(&pool)
         .await
         .expect("gl account");

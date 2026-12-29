@@ -93,3 +93,5 @@
 | `20261226091000_drop_unused_attempt_indexes` | 20 | pgw:no-transaction |
 | `20261226092000_plane_fence_update_fast_path` | 25 | Add an UPDATE fast path to enforce_execution_plane_env_fence() when env is unchanged. |
 | `20261228110000_checkout_window_abandonment` | 7 | Per-document identifiers are random, contain no payer data, and live only with the attempt. |
+| `20261229120000_financial_integrity_guards` | 197 | Financial integrity hardening: GL account lifecycle, wallet binding, reclassification |
+| `20261229121000_financial_integrity_indexes` | 63 | pgw:no-transaction |

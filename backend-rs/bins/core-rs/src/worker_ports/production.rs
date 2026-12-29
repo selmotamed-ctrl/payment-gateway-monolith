@@ -551,11 +551,17 @@ impl GovernanceAdjustmentExecutor {
         let attempt_amount: Decimal = attempt
             .try_get("total_charged_amount")
             .map_err(|error| WorkerError::Failed(format!("dispute intake amount: {error}")))?;
-        let rail_id: Uuid = intake.rail_id.unwrap_or(
-            attempt
-                .try_get("rail_id")
-                .map_err(|error| WorkerError::Failed(format!("dispute intake rail: {error}")))?,
-        );
+        let attempt_rail_id: Uuid = attempt
+            .try_get("rail_id")
+            .map_err(|error| WorkerError::Failed(format!("dispute intake rail: {error}")))?;
+        if let Some(supplied_rail) = intake.rail_id {
+            if supplied_rail != attempt_rail_id {
+                return Err(WorkerError::Failed(format!(
+                    "DISPUTE_INTAKE_RAIL_MISMATCH: the dispute rail {supplied_rail} does not match the payment rail {attempt_rail_id}"
+                )));
+            }
+        }
+        let rail_id: Uuid = attempt_rail_id;
         // A refunded/partially refunded attempt can still be charged back for what was captured.
         let amount = intake.amount.min(attempt_amount);
         if amount <= Decimal::ZERO {

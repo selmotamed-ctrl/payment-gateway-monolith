@@ -496,10 +496,11 @@ impl Fixture {
 
         let gl = Uuid::now_v7();
         sqlx::query(
-            "INSERT INTO gl_accounts (id, account_type, currency, shard_count, updated_at)
-             VALUES ($1, 'MERCHANT_WALLET', 'LYD', 1, now())",
+            "INSERT INTO gl_accounts (id, account_type, owner_id, currency, shard_count, updated_at)
+             VALUES ($1, 'MERCHANT_WALLET', $2, 'LYD', 1, now())",
         )
         .bind(gl)
+        .bind(merchant.to_string())
         .execute(&self.pool)
         .await
         .expect("insert gl account");

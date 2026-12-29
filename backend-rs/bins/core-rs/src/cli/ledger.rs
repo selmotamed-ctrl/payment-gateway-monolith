@@ -51,6 +51,44 @@ pub enum LedgerCommand {
     /// Recompute the `rm_ledger_daily_balances` read model from `journal_lines`.
     #[command(name = "rebuild-daily-balances")]
     RebuildDailyBalances(RebuildDailyBalancesArgs),
+    /// Run a consistent, read-only financial integrity audit (dry-run by default).
+    #[command(name = "audit")]
+    Audit(LedgerAuditArgs),
+}
+
+/// `ledger audit`.
+#[derive(Debug, Args)]
+pub struct LedgerAuditArgs {
+    /// Audit mode: `full`, `incremental`, or `scoped`.
+    #[arg(long, default_value = "full")]
+    pub mode: String,
+    /// Optional ISO-4217 currency filter.
+    #[arg(long)]
+    pub currency: Option<String>,
+    /// Optional merchant UUID filter.
+    #[arg(long = "merchant-id")]
+    pub merchant_id: Option<uuid::Uuid>,
+    /// Optional wallet UUID filter.
+    #[arg(long = "wallet-id")]
+    pub wallet_id: Option<uuid::Uuid>,
+    /// Optional GL account UUID filter.
+    #[arg(long = "gl-account-id")]
+    pub gl_account_id: Option<uuid::Uuid>,
+    /// Optional payment attempt UUID filter.
+    #[arg(long = "attempt-id")]
+    pub attempt_id: Option<uuid::Uuid>,
+    /// Optional payment reference filter.
+    #[arg(long)]
+    pub reference: Option<String>,
+    /// Maximum attempts/orphans inspected per check.
+    #[arg(long)]
+    pub limit: Option<i64>,
+    /// Persist the audit run and findings to `financial_integrity_audit_runs` / `_findings`.
+    #[arg(long)]
+    pub persist: bool,
+    /// Print the report as JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// `ledger rebuild-daily-balances`.
@@ -183,6 +221,75 @@ pub async fn run(pool: &PgPool, command: LedgerCommand) -> Result<bool, String> 
                 }
                 true
             })
+        }
+        LedgerCommand::Audit(args) => {
+            let mode = match args.mode.trim().to_ascii_lowercase().as_str() {
+                "incremental" => pg_ledger::integrity::AuditMode::Incremental,
+                "scoped" => pg_ledger::integrity::AuditMode::Scoped,
+                "full" => pg_ledger::integrity::AuditMode::Full,
+                other => return Err(format!("invalid audit mode '{other}' (expected full|incremental|scoped)")),
+            };
+            let filter = pg_ledger::integrity::AuditFilter {
+                execution_plane: "LIVE".to_owned(),
+                mode: Some(mode),
+                currency: args.currency.clone(),
+                merchant_id: args.merchant_id,
+                wallet_id: args.wallet_id,
+                gl_account_id: args.gl_account_id,
+                attempt_id: args.attempt_id,
+                reference: args.reference.clone(),
+                limit: args.limit,
+                ..pg_ledger::integrity::AuditFilter::default()
+            };
+            let report = pg_ledger::integrity::run_read_only_audit(pool, &filter)
+                .await
+                .map_err(|e| format!("financial integrity audit: {e}"))?;
+            if args.persist {
+                pg_ledger::integrity::persist_audit_run(pool, &report, None)
+                    .await
+                    .map_err(|e| format!("persist audit run: {e}"))?;
+            }
+            if args.json {
+                match serde_json::to_string_pretty(&report) {
+                    Ok(text) => println!("{text}"),
+                    Err(e) => {
+                        eprintln!("serialise report: {e}");
+                        return Ok(false);
+                    }
+                }
+            } else {
+                println!(
+                    "Financial Integrity Audit [{}] mode={} complete={} cutoff={}",
+                    report.execution_plane,
+                    report.mode.as_str(),
+                    report.complete,
+                    report.cutoff_at.to_rfc3339()
+                );
+                println!(
+                    "  payments_checked={} journals_checked={} shards_checked={} findings={} earnings_projection_consistent={}",
+                    report.payments_checked,
+                    report.journals_checked,
+                    report.shards_checked,
+                    report.findings.len(),
+                    report.earnings_projection_consistent
+                );
+                for (code, count) in &report.counts_by_code {
+                    println!("  code {code}: {count}");
+                }
+                for (cur, s) in &report.by_currency {
+                    println!(
+                        "  currency {cur}: findings={} wrong_wallet={} missing_credit={} dup_credit={} shard_mismatch={} economic_exposure={} projection_drift_abs={}",
+                        s.findings,
+                        s.wrong_wallet_count,
+                        s.missing_credit_count,
+                        s.duplicate_credit_count,
+                        s.shard_mismatch_count,
+                        s.unresolved_exposure,
+                        s.projection_drift_abs
+                    );
+                }
+            }
+            Ok(true)
         }
     }
 }

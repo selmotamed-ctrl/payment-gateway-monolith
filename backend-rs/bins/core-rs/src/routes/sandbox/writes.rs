@@ -1288,16 +1288,34 @@ fn wallet_balance_allows(current: i128, delta: i128) -> bool {
 ///
 /// DEV-SANDBOX-12 posts the absolute amount; the negative-balance guard above has already refused
 /// a result below zero, and the ledger's `requirePositive` cannot carry a signed line.
-async fn post_wallet_adjustment(
+async fn post_wallet_adjustment_mode(
     state: &AppState,
     wallet: &SandboxWallet,
-    delta_micros: i128,
+    mode: WalletMode,
+    requested_micros: i128,
     reason: &str,
     actor_id: Uuid,
     role: &str,
 ) -> Result<String, ApiError> {
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    acquire_wallet_advisory_lock(&mut tx, wallet.gl_account_id)
+        .await
+        .map_err(ledger_error)?;
+    let current_dec = wallet_ledger_balance(&mut tx, wallet.gl_account_id)
+        .await
+        .map_err(ledger_error)?;
+    let current = micros_from_decimal(current_dec)?;
+    let delta_micros = wallet_delta_micros(mode, requested_micros, current);
+    if !wallet_balance_allows(current, delta_micros) {
+        return Err(ApiError::new(
+            409,
+            "NEGATIVE_SANDBOX_WALLET_BALANCE",
+            "The resulting sandbox wallet balance cannot be negative",
+        ));
+    }
     if delta_micros == 0 {
-        return wallet_available(&state.pools.main, wallet).await;
+        tx.commit().await.map_err(database)?;
+        return Ok(money_text(current_dec));
     }
     let signed = decimal_from_micros(delta_micros);
     let amount = signed.abs();
@@ -1330,7 +1348,6 @@ async fn post_wallet_adjustment(
         template
     };
     let context = wallet_context(wallet.merchant_id, wallet.gl_account_id, &wallet.currency);
-    let mut tx = state.pools.main.begin().await.map_err(database)?;
     post_journal(&mut tx, &template, context).await?;
     sync_audit(
         &mut tx,
@@ -1346,8 +1363,11 @@ async fn post_wallet_adjustment(
         }),
     )
     .await?;
+    let updated = wallet_ledger_balance(&mut tx, wallet.gl_account_id)
+        .await
+        .map_err(ledger_error)?;
     tx.commit().await.map_err(database)?;
-    wallet_available(&state.pools.main, wallet).await
+    Ok(money_text(updated))
 }
 
 /// `POST /internal/sandbox/merchant/wallets/:walletId/balance`.
@@ -1396,25 +1416,17 @@ async fn wallet_balance_inner(
 
     let wallet_id = Uuid::parse_str(&path_segment(request, 5)).map_err(|_| wallet_not_found())?;
     let wallet = load_wallet(&state.pools.main, wallet_id, merchant_id).await?;
-    let current = micros_from_text(&wallet_available(&state.pools.main, &wallet).await?)?;
     let requested = match amount_lyd {
         Some(value) => micros_from_decimal(value)?,
         None => i128::from(amount_minor).saturating_mul(10),
     };
-    let delta = wallet_delta_micros(mode, requested, current);
-    if !wallet_balance_allows(current, delta) {
-        return Err(ApiError::new(
-            409,
-            "NEGATIVE_SANDBOX_WALLET_BALANCE",
-            "The resulting sandbox wallet balance cannot be negative",
-        ));
-    }
     let actor = actor_uuid(&principal, merchant_id);
     let reason = reason.unwrap_or_else(|| format!("Sandbox wallet {}", mode.as_str()));
-    let balance = post_wallet_adjustment(
+    let balance = post_wallet_adjustment_mode(
         state,
         &wallet,
-        delta,
+        mode,
+        requested,
         &reason,
         actor,
         actor_role(&principal),
@@ -2021,9 +2033,10 @@ async fn seed_demo_inner(
     if parse_decimal(&current) < Decimal::from(5_000_i64) {
         let current_micros = micros_from_text(&current)?;
         let delta = 5_000_000_i128.saturating_sub(current_micros);
-        post_wallet_adjustment(
+        post_wallet_adjustment_mode(
             state,
             &wallet,
+            WalletMode::Credit,
             delta,
             "Sandbox demo workspace starting balance",
             actor,
@@ -2528,6 +2541,9 @@ const RESET_MERCHANT_STATEMENTS: &[&str] = &[
     "DELETE FROM payment_links WHERE application_id IN (SELECT id FROM applications WHERE merchant_id = $1)",
     "DELETE FROM access_tokens WHERE merchant_id = $1",
     "DELETE FROM applications WHERE merchant_id = $1",
+    "UPDATE gl_accounts SET lifecycle_status = 'ARCHIVED', updated_at = now()
+      WHERE id IN (SELECT gl_account_id FROM wallets WHERE merchant_id = $1)
+        AND account_type = 'MERCHANT_WALLET'",
     "DELETE FROM wallets WHERE merchant_id = $1",
 ];
 
@@ -3156,11 +3172,15 @@ async fn merchant_wallet_balance(
     currency: &str,
 ) -> Result<Decimal, ApiError> {
     let accounts: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM gl_accounts
-          WHERE account_type = 'MERCHANT_WALLET' AND owner_id = $1 AND currency = $2
-          ORDER BY id ASC",
+        "SELECT w.gl_account_id FROM wallets w
+           JOIN gl_accounts g ON g.id = w.gl_account_id
+          WHERE w.merchant_id = $1
+            AND g.account_type = 'MERCHANT_WALLET'
+            AND g.lifecycle_status = 'ACTIVE'
+            AND w.currency = $2
+          ORDER BY w.gl_account_id ASC",
     )
-    .bind(merchant_id.to_string())
+    .bind(merchant_id)
     .bind(currency)
     .fetch_all(&mut *connection)
     .await
@@ -3540,8 +3560,11 @@ async fn reserve_sandbox_refund_in_conn(
                 pa.settled_amount, pa.total_charged_amount,
                 pa.platform_commission_amount, pa.currency, pa.merchant_id, pa.route_id,
                 pa.rail_id, pa.terminal_at, pa.settlement_target::text AS settlement_target,
+                g.kind::text AS gateway_kind,
                 COALESCE(pa.wallet_gl_account_id, w.gl_account_id) AS wallet_gl_account_id
            FROM payment_attempts pa
+           JOIN rail_routes rr ON rr.id = pa.route_id
+           JOIN gateways g ON g.id = rr.gateway_id
            JOIN payment_links l ON l.id = pa.link_id
            JOIN wallets w ON w.id = l.wallet_id
           WHERE pa.id = $1 AND pa.merchant_id = $2
@@ -3727,6 +3750,7 @@ async fn reserve_sandbox_refund_in_conn(
         .try_get("platform_commission_amount")
         .map_err(database)?;
     let settlement_target: String = attempt.try_get("settlement_target").map_err(database)?;
+    let gateway_kind: String = attempt.try_get("gateway_kind").map_err(database)?;
     let target_type: Option<String> =
         sqlx::query_scalar("SELECT account_type::text FROM gl_accounts WHERE id = $1")
             .bind(wallet_gl_account_id)
@@ -3735,13 +3759,13 @@ async fn reserve_sandbox_refund_in_conn(
             .map_err(database)?;
     let merchant_direct =
         target_type.as_deref() != Some("SUSPENSE") && settlement_target == "MERCHANT_DIRECT";
-    let commission = if merchant_direct || settlement_target == "INTERNAL" {
+    let commission = if merchant_direct || gateway_kind == "INTERNAL" {
         proportional_refund_commission(platform_commission, amount, refundable_base)
     } else {
         Decimal::ZERO
     };
     let merchant_amount = amount - commission;
-    if merchant_direct && target_type.as_deref() == Some("MERCHANT_WALLET") {
+    if target_type.as_deref() == Some("MERCHANT_WALLET") {
         let ceiling: Decimal =
             sqlx::query_scalar("SELECT negative_balance_ceiling FROM merchants WHERE id = $1")
                 .bind(merchant_id)
@@ -4309,8 +4333,11 @@ async fn finalize_sandbox_refund_in_conn(
                 pa.settled_amount, pa.total_charged_amount,
                 pa.platform_commission_amount, pa.currency, pa.merchant_id, pa.route_id,
                 pa.rail_id, pa.terminal_at, pa.settlement_target::text AS settlement_target,
+                g.kind::text AS gateway_kind,
                 COALESCE(pa.wallet_gl_account_id, w.gl_account_id) AS wallet_gl_account_id
            FROM payment_attempts pa
+           JOIN rail_routes rr ON rr.id = pa.route_id
+           JOIN gateways g ON g.id = rr.gateway_id
            JOIN payment_links l ON l.id = pa.link_id
            JOIN wallets w ON w.id = l.wallet_id
           WHERE pa.id = $1 AND pa.merchant_id = $2
@@ -4416,6 +4443,7 @@ async fn finalize_sandbox_refund_in_conn(
         .try_get("platform_commission_amount")
         .map_err(database)?;
     let settlement_target: String = attempt.try_get("settlement_target").map_err(database)?;
+    let gateway_kind: String = attempt.try_get("gateway_kind").map_err(database)?;
     let wallet_gl_account_id: Uuid = attempt.try_get("wallet_gl_account_id").map_err(database)?;
     let refundable_base = settled_amount.unwrap_or(total_charged);
 
@@ -4511,7 +4539,7 @@ async fn finalize_sandbox_refund_in_conn(
     .await?;
     let ownership_mode = if merchant_direct {
         Some("MERCHANT_DIRECT")
-    } else if settlement_target == "INTERNAL" {
+    } else if gateway_kind == "INTERNAL" {
         Some("INTERNAL")
     } else {
         None
@@ -4559,7 +4587,7 @@ async fn finalize_sandbox_refund_in_conn(
             .with_merchant(merchant_id.to_string())
             .with_env("SANDBOX")
             .with_currency(currency.clone())
-            .with_account(AccountType::Suspense, wallet_gl_account_id)
+            .with_account(AccountType::Suspense, target_gl_account_id)
     } else {
         wallet_context(merchant_id, wallet_gl_account_id, &currency)
     };
@@ -5981,7 +6009,7 @@ async fn resolve_dispute_inner(
     let dispute = sqlx::query(
         "SELECT d.id, d.status::text AS status, d.amount, d.currency, d.attempt_id,
                 d.evidence_json, pa.merchant_id,
-                w.gl_account_id AS wallet_gl_account_id
+                COALESCE(pa.wallet_gl_account_id, w.gl_account_id) AS wallet_gl_account_id
            FROM disputes d
            JOIN payment_attempts pa ON pa.id = d.attempt_id
            JOIN payment_links l ON l.id = pa.link_id

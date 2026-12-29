@@ -22,6 +22,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod financial_integrity;
 pub mod gateway_health;
 pub mod ledger;
 pub mod object_storage;
@@ -32,6 +33,9 @@ use sqlx::PgPool;
 
 use crate::runtime::Worker;
 
+pub use financial_integrity::{
+    FinancialIntegrityConfig, FinancialIntegrityWorker, FINANCIAL_INTEGRITY_CURSOR,
+};
 pub use gateway_health::{
     bucket_start_ms, canary_selected, classify_attempt_outcome, decide_route_health,
     parse_route_health_policy, percentile, AttemptOutcomeClass, CredentialCheckPort,

@@ -651,6 +651,18 @@ async fn apply_shard_width(
     if old_width == new_width {
         return Ok((old_width, old_width));
     }
+    if new_width < old_width {
+        return Err(ApiError::new(
+            409,
+            "SHARD_WIDTH_CANNOT_SHRINK",
+            "Shard width is monotonically non-decreasing; narrowing an account would strand existing shard history",
+        )
+        .with_details(json!({
+            "glAccountId": id,
+            "oldWidth": old_width,
+            "requestedWidth": new_width,
+        })));
+    }
     let now = Utc::now();
     sqlx::query(
         "UPDATE gl_accounts SET shard_count = $2::smallint, shard_scaled_at = $3, updated_at = $3
@@ -834,6 +846,14 @@ async fn repair(
     let result = pg_ledger::apply_shard_repair(&mut tx, &input)
         .await
         .map_err(ledger_error)?;
+    if result.stale {
+        return Err(ApiError::new(
+            409,
+            "SHARD_REPAIR_PLAN_CHANGED",
+            "The shard changed while the repair was being applied; preview it again",
+        )
+        .with_details(json!({ "planHash": result.plan.plan_hash })));
+    }
     if !result.repaired {
         return Err(ApiError::new(
             409,

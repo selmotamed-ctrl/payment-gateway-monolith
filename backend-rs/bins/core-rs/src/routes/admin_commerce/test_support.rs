@@ -243,10 +243,11 @@ impl Fixture {
         .map_err(|error| format!("commission profile: {error}"))?;
 
         exec(
-            "INSERT INTO gl_accounts (id, updated_at, account_type, currency, shard_count) \
-             VALUES ($1, now(), 'MERCHANT_WALLET', 'LYD', 1)",
+            "INSERT INTO gl_accounts (id, updated_at, account_type, owner_id, currency, shard_count) \
+             VALUES ($1, now(), 'MERCHANT_WALLET', $2, 'LYD', 1)",
         )
         .bind(self.gl_account)
+        .bind(self.merchant.to_string())
         .execute(pool)
         .await
         .map_err(|error| format!("gl account: {error}"))?;

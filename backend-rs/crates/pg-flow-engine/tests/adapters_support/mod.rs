@@ -230,21 +230,40 @@ pub async fn seed(conn: &mut PgConnection) -> Fixture {
             Some("LIVE"),
         ),
     ] {
-        sqlx::query(
-            "INSERT INTO gl_accounts \
-             (id, updated_at, account_type, owner_id, gateway_id, credential_set_id, env, currency, shard_count) \
-             VALUES ($1, now(), $2::text::\"GlAccountType\", $3, $4, $5, $6, $7, 4)",
-        )
-        .bind(id)
-        .bind(account_type)
-        .bind(owner.map(|value| value.to_string()))
-        .bind(gateway)
-        .bind(credential)
-        .bind(env)
-        .bind(CURRENCY)
-        .execute(&mut *conn)
-        .await
-        .expect("insert GL account");
+        let is_global =
+            owner.is_none() && gateway.is_none() && credential.is_none() && env.is_none();
+        if is_global {
+            sqlx::query(
+                "INSERT INTO gl_accounts \
+                 (id, updated_at, account_type, owner_id, gateway_id, credential_set_id, env, currency, shard_count) \
+                 VALUES ($1, now(), $2::text::\"GlAccountType\", NULL, NULL, NULL, NULL, $3, 4) \
+                 ON CONFLICT (account_type, currency) \
+                 WHERE owner_id IS NULL AND gateway_id IS NULL AND credential_set_id IS NULL AND env IS NULL \
+                 DO NOTHING",
+            )
+            .bind(id)
+            .bind(account_type)
+            .bind(CURRENCY)
+            .execute(&mut *conn)
+            .await
+            .expect("insert global GL account");
+        } else {
+            sqlx::query(
+                "INSERT INTO gl_accounts \
+                 (id, updated_at, account_type, owner_id, gateway_id, credential_set_id, env, currency, shard_count) \
+                 VALUES ($1, now(), $2::text::\"GlAccountType\", $3, $4, $5, $6, $7, 4)",
+            )
+            .bind(id)
+            .bind(account_type)
+            .bind(owner.map(|value| value.to_string()))
+            .bind(gateway)
+            .bind(credential)
+            .bind(env)
+            .bind(CURRENCY)
+            .execute(&mut *conn)
+            .await
+            .expect("insert GL account");
+        }
     }
 
     sqlx::query(
