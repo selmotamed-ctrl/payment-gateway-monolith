@@ -3,7 +3,7 @@ id: core.data
 title: Data Schema and Migrations
 status: implemented
 confidence: high
-last_verified: 2026-12-28
+last_verified: 2026-12-29
 verified_against: fake-rails-sandbox-audit-closure-2026-12-17
 code:
   - backend-rs/db/migrations/**
@@ -306,7 +306,7 @@ Fresh install: `migrate deploy` runs the 83 migrations in order, then `seed base
 
 ## 8. Verification and tests
 
-- `bins/core-rs/tests/migrate_pg.rs` — deploy/status/checksum/rehearse/reset against PostgreSQL.
+- `bins/core-rs/tests/migrate_pg.rs` — deploy/status/checksum/rehearse/reset against PostgreSQL. The expected migration count comes from the migration.sql entries in the checksum manifest, excluding migration_lock.toml.
 - `bins/core-rs/tests/seed_base_db.rs` / `seed_sandbox_providers_db.rs` — idempotent base seed, Sandbox-only 20-family provider seed, credential issue/verify/seal, operator preservation and collision reporting.
 - `crates/pg-db/tests/live_pg.rs` — schema gate and catalog checks.
 - `crates/pg-ledger/tests/live_pg.rs` — balanced-trigger/payload-hash/shard constraints.

@@ -62,6 +62,7 @@ Every historical design file must map to a canonical part or be explicitly marke
 | `design/00-process/blueprint-management.md` | Active process doc for the generated `project-design/` system | `project-design/README.md`, `scripts/project-design/**` |
 | `design/06-ui/merchant_landing_page_redesign.md` | Active design for the merchant public landing page | `parts/04-merchant-front/00-portal.md` |
 | `design/90-archive/legacy-deploy-configs/**` | SUPERSEDED hand-written nginx/systemd files; replaced by `deploy/templates/*.tpl` + PM2 | `parts/07-deploy/04-pipeline.md` |
+| `design/10-fixes/financial-integrity-remediation-plan.md` | FUTURE — proposed wallet remediation, audit and performance release criteria | `parts/01-core-back/03-ledger.md`, `parts/08-testing/03-benchmarks.md` |
 | `design/10-fixes/_0001_operator_cases.md` | Implemented operator-case feature spec | `parts/01-core-back/01-api-surface.md`, `04-governance-compliance.md`, `parts/03-admin-front/01-route-and-page-catalog.md` |
 | `design/11-automation/background_automation_and_workers_plan.md` | FUTURE: background automation plan (not implemented); verified against master 2026-11-09 | `parts/01-core-back/05-workers.md`, `TRACKER.md` GAP-066 |
 | `design/11-automation/declarative_goaml_xsd_reporting_engine_plan.md` | ACTIVE: XSD/goAML compiler, AST, mapping and studio design; retained by the final format-aware design | `parts/01-core-back/04-governance-compliance.md`, `design/11-automation/declarative_regulatory_reporting_engine_final_design.md` |

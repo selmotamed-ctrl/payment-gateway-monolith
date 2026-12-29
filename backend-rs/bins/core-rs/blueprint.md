@@ -345,7 +345,15 @@ Verified 2026-12-02: 653 routes, 59 migrations, 5,301 tests passed / 3 skipped /
 
 ## Core API Surface
 
-> Status: `implemented` · Last verified: 2026-12-28
+> Status: `implemented` · Last verified: 2026-12-29
+
+## Route and summary regression coverage
+
+The merchant route test checks the 49 frozen GETs plus the Rust payment detail GET at `/internal/merchant/payments/:id`. The application summary fixture counts its single UNKNOWN attempt, yielding a success rate of 0.00%.
+
+## Admin earnings fields
+
+The attempt detail exposes four-place strings `confirmationIncome`, `confirmationCost` and `currentNetRevenue` from the linked confirmation journal. The current figure includes posted income and expense changes from executed adjustments and fee variances. Missing confirmation and support redaction yield null. Profitability adds `allTimePlatformIncome`, `earningsMismatch` and a Sandbox-only `journalNetRevenue` comparison (null on Live). The export uses the same snapshot.
 
 ## Checkout window lifecycle
 
@@ -1144,7 +1152,7 @@ Verified 2026-12-17 campaign closure: `pg-flow-engine` lib/tests and `pg-guard` 
 
 ## Double-Entry Ledger
 
-> Status: `implemented` · Last verified: 2026-12-19
+> Status: `implemented` · Last verified: 2026-12-29
 
 ## 1. Purpose and scope
 
@@ -1195,6 +1203,12 @@ SUM(MERCHANT_WALLET) + PLATFORM_INCOME
 ```
 
 The verifier applies the equation to natural balances (debit-positive as-is, credit-positive negated). The database now also enforces a balanced entry through a deferred constraint trigger (`journal_entry_balanced`), so drift must come from a projection or data fault, not an unbalanced application insert.
+
+### Earnings and liquidity dashboards
+
+All-time platform income uses the natural credit balance of PLATFORM_INCOME for the selected currency. Deduct the debit balances of GATEWAY_FEE_EXPENSE and PROVIDER_FEE_EXPENSE once. The accrual is a liability. Contribution additionally deducts the chargeback reserve. Liquidity uses the natural wallet and reserve balances directly. Sandbox compares income and both expenses with posted lines in one snapshot and flags differences without rewriting projections.
+
+Period revenue uses successful attempts in the selected window, including the currency breakdown. Today begins at midnight UTC. Period contribution deducts executed chargebacks and the commission actually debited to income on linked refund journals. Refund principal is excluded.
 
 ## 3. As-built architecture
 
@@ -2451,7 +2465,7 @@ PostgreSQL 18 primary + optional replicas, PgBouncer (session alias for leader e
 
 ## Data Schema and Migrations
 
-> Status: `implemented` · Last verified: 2026-12-28
+> Status: `implemented` · Last verified: 2026-12-29
 
 ## Checkout window lifecycle
 
@@ -2707,7 +2721,7 @@ Fresh install: `migrate deploy` runs the 83 migrations in order, then `seed base
 
 ## 8. Verification and tests
 
-- `bins/core-rs/tests/migrate_pg.rs` — deploy/status/checksum/rehearse/reset against PostgreSQL.
+- `bins/core-rs/tests/migrate_pg.rs` — deploy/status/checksum/rehearse/reset against PostgreSQL. The expected migration count comes from the migration.sql entries in the checksum manifest, excluding migration_lock.toml.
 - `bins/core-rs/tests/seed_base_db.rs` / `seed_sandbox_providers_db.rs` — idempotent base seed, Sandbox-only 20-family provider seed, credential issue/verify/seal, operator preservation and collision reporting.
 - `crates/pg-db/tests/live_pg.rs` — schema gate and catalog checks.
 - `crates/pg-ledger/tests/live_pg.rs` — balanced-trigger/payload-hash/shard constraints.

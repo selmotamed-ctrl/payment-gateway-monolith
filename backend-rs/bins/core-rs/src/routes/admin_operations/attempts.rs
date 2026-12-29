@@ -490,6 +490,7 @@ pub(super) async fn detail(
     let row = sqlx::query(
         sqlx::AssertSqlSafe(format!(
             "SELECT a.*,
+                    earnings.confirmation_income, earnings.confirmation_cost, earnings.current_net,
                     a.status::text AS status_text,
                     a.env::text AS env_text,
                     a.fee_bearer::text AS fee_bearer_text,
@@ -510,6 +511,30 @@ pub(super) async fn detail(
              JOIN gateways g ON g.id = rr.gateway_id
              JOIN payment_links pl ON pl.id = a.link_id
              LEFT JOIN gateway_settings gs ON gs.gateway_version_id = a.gateway_version_id
+             LEFT JOIN LATERAL (
+                WITH entries AS (
+                    SELECT j.id FROM journal_entries j
+                     WHERE j.id = a.ledger_entry_id AND j.ref_type = 'PAYMENT_ATTEMPT'
+                       AND j.ref_id = a.id::text
+                    UNION
+                    SELECT adj.journal_entry_id FROM adjustments adj
+                     WHERE adj.source_attempt_id = a.id AND adj.state = 'EXECUTED'
+                    UNION
+                    SELECT j.id FROM journal_entries j
+                     WHERE j.ref_type = 'FEE_VARIANCE'
+                       AND (j.ref_id = 'fee-variance:' || a.id::text
+                            OR j.ref_id LIKE 'fee-variance:' || a.id::text || ':%')
+                ), movements AS (
+                    SELECT e.id = a.ledger_entry_id AS original, ga.account_type AS kind,
+                           CASE WHEN l.direction = 'CREDIT' THEN l.amount ELSE -l.amount END AS delta
+                      FROM entries e JOIN journal_lines l ON l.entry_id = e.id
+                      JOIN gl_accounts ga ON ga.id = l.gl_account_id AND ga.currency = a.currency
+                )
+                SELECT COALESCE(SUM(delta) FILTER (WHERE original AND kind = 'PLATFORM_INCOME'), 0) AS confirmation_income,
+                       COALESCE(-SUM(delta) FILTER (WHERE original AND kind IN ('GATEWAY_FEE_EXPENSE','PROVIDER_FEE_EXPENSE')), 0) AS confirmation_cost,
+                       COALESCE(SUM(delta) FILTER (WHERE kind IN ('PLATFORM_INCOME','GATEWAY_FEE_EXPENSE','PROVIDER_FEE_EXPENSE')), 0) AS current_net
+                  FROM movements HAVING bool_or(original)
+             ) earnings ON true
              WHERE a.id = $1"
         )),
     )
@@ -731,6 +756,21 @@ pub(super) async fn detail(
         "publicOutputs".to_owned(),
         super::support::jsonb(&row, "public_outputs"),
     );
+    // Keep posted earnings under the same server-side redaction as all other amounts.
+    for (key, column) in [
+        ("confirmationIncome", "confirmation_income"),
+        ("confirmationCost", "confirmation_cost"),
+        ("currentNetRevenue", "current_net"),
+    ] {
+        attempt.insert(
+            key.to_owned(),
+            if support {
+                Value::Null
+            } else {
+                money_opt(&row, column)
+            },
+        );
+    }
     attempt.insert("link".to_owned(), super::support::jsonb(&row, "link_json"));
 
     let status = text(&row, "status_text");

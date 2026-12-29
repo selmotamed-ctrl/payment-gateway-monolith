@@ -190,3 +190,31 @@ test("an unknown payment link never displays the first unrelated row", async ({ 
     await expect(page.getByText("Payment link not found")).toBeVisible();
     await expect(page.getByText("pl_inspect")).toHaveCount(0);
 });
+
+test("financials show four-place net revenue and separate confirmation rates", async ({ page }) => {
+    await page.route("**/api/v1/admin/attempts/*", route => route.fulfill(json(200, {
+        ...detail,
+        attempt: {
+            ...detail.attempt, gatewayFeeAmount: "0.3000", platformCommissionAmount: "0.7500",
+            confirmationIncome: "0.7500", confirmationCost: "0.3000", currentNetRevenue: "0.4500",
+        },
+    })));
+    await page.goto(`/transactions/${ATTEMPT_ID}?tab=financials`);
+    await expect(page.getByText("Platform earnings", { exact: true })).toBeVisible();
+    await expect(page.getByText("60.00%", { exact: true })).toBeVisible();
+    await expect(page.getByText("1.80%", { exact: true })).toBeVisible();
+    await expect(page.locator(".pg-money").filter({ hasText: "0.4500" }).first()).toBeVisible();
+});
+
+test("profitability separates period revenue from all-time income and flags journal drift", async ({ page }) => {
+    await page.route("**/api/v1/admin/finance/profitability**", route => route.fulfill(json(200, {
+        currency: "LYD", periodNetRevenue: "0.4500", allTimePlatformIncome: "123.4123",
+        netRevenue: "100.1234", journalNetRevenue: "101.2345", earningsMismatch: true,
+    })));
+    await page.goto("/finance/profitability");
+    await expect(page.getByText("All-time platform income", { exact: true })).toBeVisible();
+    await expect(page.getByText(/Sandbox balances differ/)).toBeVisible();
+    for (const amount of ["0.4500", "123.4123", "100.1234", "101.2345"]) {
+        await expect(page.locator(".pg-money").filter({ hasText: amount }).first()).toBeVisible();
+    }
+});

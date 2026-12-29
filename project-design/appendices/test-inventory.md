@@ -524,7 +524,7 @@
 | `backend-rs/bins/core-rs/src/routes/admin_commerce/applications.rs` | 748 | 2 |
 | `backend-rs/bins/core-rs/src/routes/admin_commerce/catalog.rs` | 512 | 2 |
 | `backend-rs/bins/core-rs/src/routes/admin_commerce/common.rs` | 623 | 6 |
-| `backend-rs/bins/core-rs/src/routes/admin_commerce/db_tests.rs` | 897 | 9 |
+| `backend-rs/bins/core-rs/src/routes/admin_commerce/db_tests.rs` | 898 | 9 |
 | `backend-rs/bins/core-rs/src/routes/admin_commerce/merchants.rs` | 1339 | 2 |
 | `backend-rs/bins/core-rs/src/routes/admin_commerce/summaries.rs` | 900 | 7 |
 | `backend-rs/bins/core-rs/src/routes/admin_commerce/transactions.rs` | 1095 | 5 |
@@ -548,7 +548,7 @@
 | `backend-rs/bins/core-rs/src/routes/admin_operations/approvals.rs` | 1384 | 2 |
 | `backend-rs/bins/core-rs/src/routes/admin_operations/onboarding.rs` | 1771 | 1 |
 | `backend-rs/bins/core-rs/src/routes/admin_operations/support.rs` | 729 | 3 |
-| `backend-rs/bins/core-rs/src/routes/admin_operations/tests.rs` | 1977 | 19 |
+| `backend-rs/bins/core-rs/src/routes/admin_operations/tests.rs` | 1984 | 19 |
 | `backend-rs/bins/core-rs/src/routes/admin_report_engine/audit.rs` | 261 | 3 |
 | `backend-rs/bins/core-rs/src/routes/admin_report_engine/autocomplete.rs` | 595 | 5 |
 | `backend-rs/bins/core-rs/src/routes/admin_report_engine/model.rs` | 1036 | 6 |
@@ -601,7 +601,7 @@
 | `backend-rs/bins/core-rs/src/routes/merchant/report_writes.rs` | 6388 | 25 |
 | `backend-rs/bins/core-rs/src/routes/merchant/scope_guard.rs` | 53 | 1 |
 | `backend-rs/bins/core-rs/src/routes/merchant/wallets.rs` | 1153 | 5 |
-| `backend-rs/bins/core-rs/src/routes/merchant.rs` | 3063 | 24 |
+| `backend-rs/bins/core-rs/src/routes/merchant.rs` | 3066 | 24 |
 | `backend-rs/bins/core-rs/src/routes/merchant_evolution.rs` | 1755 | 6 |
 | `backend-rs/bins/core-rs/src/routes/mod.rs` | 700 | 9 |
 | `backend-rs/bins/core-rs/src/routes/object_store.rs` | 637 | 10 |
@@ -679,9 +679,9 @@
 | `backend-rs/bins/core-rs/src/worker_runtime.rs` | 2689 | 19 |
 | `backend-rs/bins/core-rs/src/worker_transports.rs` | 305 | 1 |
 | `backend-rs/bins/core-rs/src/workers.rs` | 192 | 2 |
-| `backend-rs/bins/core-rs/tests/admin_ledger.rs` | 1294 | 11 |
+| `backend-rs/bins/core-rs/tests/admin_ledger.rs` | 1366 | 12 |
 | `backend-rs/bins/core-rs/tests/evolution_e2e.rs` | 922 | 5 |
-| `backend-rs/bins/core-rs/tests/migrate_pg.rs` | 556 | 7 |
+| `backend-rs/bins/core-rs/tests/migrate_pg.rs` | 568 | 7 |
 | `backend-rs/bins/core-rs/tests/report_transcripts.rs` | 286 | 7 |
 | `backend-rs/bins/core-rs/tests/route_contract.rs` | 98 | 2 |
 | `backend-rs/bins/core-rs/tests/seed_base_db.rs` | 410 | 2 |
@@ -876,6 +876,7 @@
 | `admin-front/src/pages/settings/platform/components/evolutionDateTime.ts` | 110 | 5 |
 | `admin-front/src/pages/system/jobs-outbox/components/__tests__/MonitorTable.test.ts` | 31 | 2 |
 | `admin-front/src/pages/transactions/__tests__/executionPlane.test.ts` | 14 | 2 |
+| `admin-front/src/pages/transactions/earnings.ts` | 34 | 1 |
 | `admin-front/src/pages/transactions/payloadRows.ts` | 189 | 2 |
 | `admin-front/src/pages/users/__tests__/metrics.test.ts` | 67 | 3 |
 | `admin-front/src/pages/users/__tests__/userAccess.test.ts` | 132 | 5 |
@@ -982,7 +983,7 @@
 | `tests/e2e/admin/shell.spec.ts` | 272 | 18 |
 | `tests/e2e/admin/table-and-padding-geometry.spec.ts` | 236 | 3 |
 | `tests/e2e/admin/table-row-context-menu.spec.ts` | 217 | 8 |
-| `tests/e2e/admin/transactions-inspect.spec.ts` | 193 | 5 |
+| `tests/e2e/admin/transactions-inspect.spec.ts` | 221 | 7 |
 | `tests/e2e/admin/ui-polish.spec.ts` | 621 | 16 |
 | `tests/e2e/admin/users.spec.ts` | 148 | 2 |
 | `tests/e2e/admin/wallet-details.spec.ts` | 376 | 13 |
@@ -1064,6 +1065,7 @@
 | `tests/unit/merchant-contracts.test.ts` | 175 | 8 |
 | `tests/unit/merchant-dashboard-scope.test.ts` | 18 | 2 |
 | `tests/unit/migrations-contracts.test.ts` | 179 | 7 |
+| `tests/unit/platform-earnings.test.ts` | 34 | 4 |
 | `tests/unit/platform-settings.test.ts` | 174 | 11 |
 | `tests/unit/provider-contracts.test.ts` | 521 | 5 |
 | `tests/unit/report-engine-sdk-mirror.test.ts` | 32 | 1 |
@@ -1079,5 +1081,5 @@
 | `tests/unit/ui-locale-default.test.ts` | 25 | 2 |
 | `tests/unit/wallet-details.test.ts` | 100 | 13 |
 
-- Total files: **1074**
-- Total literal test declarations: **7314**
+- Total files: **1076**
+- Total literal test declarations: **7322**

@@ -3,9 +3,10 @@ id: core.ledger
 title: Double-Entry Ledger
 status: implemented
 confidence: high
-last_verified: 2026-12-19
-verified_against: round4-remediation-2026-12-19
+last_verified: 2026-12-29
+verified_against: admin-platform-earnings-2026-12-29
 code:
+  - backend-rs/bins/core-rs/src/routes/admin_operations/attempts.rs
   - backend-rs/crates/pg-domain-ledger/src/**
   - backend-rs/crates/pg-ledger/src/**
   - backend-rs/crates/pg-db/src/uow.rs
@@ -23,6 +24,7 @@ code:
   - backend-rs/db/migrations/20261124120000_append_only_case_and_storage_guards/migration.sql
   - backend-rs/db/migrations/20261201090000_evolution_database_v2/migration.sql
 design_sources:
+  - design/10-fixes/financial-integrity-remediation-plan.md
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#11
   - design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md#9
   - design/90-archive/superseded-architecture/Dynamic-Payment-Gateway-Management-Design-v2.md#10
@@ -94,6 +96,12 @@ SUM(MERCHANT_WALLET) + PLATFORM_INCOME
 ```
 
 The verifier applies the equation to natural balances (debit-positive as-is, credit-positive negated). The database now also enforces a balanced entry through a deferred constraint trigger (`journal_entry_balanced`), so drift must come from a projection or data fault, not an unbalanced application insert.
+
+### Earnings and liquidity dashboards
+
+All-time platform income uses the natural credit balance of PLATFORM_INCOME for the selected currency. Deduct the debit balances of GATEWAY_FEE_EXPENSE and PROVIDER_FEE_EXPENSE once. The accrual is a liability. Contribution additionally deducts the chargeback reserve. Liquidity uses the natural wallet and reserve balances directly. Sandbox compares income and both expenses with posted lines in one snapshot and flags differences without rewriting projections.
+
+Period revenue uses successful attempts in the selected window, including the currency breakdown. Today begins at midnight UTC. Period contribution deducts executed chargebacks and the commission actually debited to income on linked refund journals. Refund principal is excluded.
 
 ## 3. As-built architecture
 

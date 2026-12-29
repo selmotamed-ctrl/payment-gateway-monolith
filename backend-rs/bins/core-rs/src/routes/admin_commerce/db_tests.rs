@@ -348,7 +348,8 @@ async fn applications_list_pagination_and_detail() {
         check_eq!(number(&summary, "successfulPayments"), 0);
         check_eq!(number(&summary, "countedPayments"), 1);
         check_eq!(number(&summary, "totalPayments"), 1);
-        check!(summary.get("successRate").is_some_and(Value::is_null));
+        // The fixture has one counted UNKNOWN attempt and zero successes.
+        check_eq!(test_support::text(&summary, "successRate"), "0.00");
         check_eq!(number(&summary, "activePaymentLinks"), 1);
         check_eq!(number(&summary, "totalPaymentLinks"), 1);
         check_eq!(number(&summary, "activeApiTokens"), 1);

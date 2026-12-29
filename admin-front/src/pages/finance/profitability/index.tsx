@@ -45,6 +45,9 @@ type Profitability = {
     gatewayCostRealized?: string;
     gatewayCostAccrued?: string;
     gatewayCostPeriod?: string;
+    allTimePlatformIncome?: string;
+    journalNetRevenue?: string | null;
+    earningsMismatch?: boolean;
     netRevenue?: string;
     periodNetRevenue?: string;
     chargebackLosses?: string;
@@ -75,16 +78,20 @@ const ProfitabilityPage = dc(() => {
     const exportChecklist = ref<Record<string, boolean>>({});
     const exportChecklistComplete = computed(() => !showChecklists || EXPORT_CHECKS.every((check) => exportChecklist.value[check.key] === true));
 
+    let requestId = 0;
     const load = async () => {
+        const id = ++requestId;
         loading.value = true;
         error.value = null;
         try {
             const response = await api.get(urlsMap.financeProfitability, { params: { period: period.value } });
+            if (id !== requestId) return;
             data.value = (response.data?.data ?? response.data ?? {}) as Profitability;
         } catch (e) {
+            if (id !== requestId) return;
             error.value = extractApiErrorMessage(e);
         } finally {
-            loading.value = false;
+            if (id === requestId) loading.value = false;
         }
     };
 
@@ -98,6 +105,11 @@ const ProfitabilityPage = dc(() => {
             currency: snapshot.currency ?? "LYD",
             window: { start: snapshot.windowStart ?? null, end: snapshot.windowEnd ?? null, days: snapshot.windowDays ?? null },
             grossCommissionRevenue: snapshot.grossCommissionRevenue ?? null,
+            periodNetRevenue: snapshot.periodNetRevenue ?? null,
+            allTimePlatformIncome: snapshot.allTimePlatformIncome ?? null,
+            allTimeNetRevenue: snapshot.netRevenue ?? null,
+            journalNetRevenue: snapshot.journalNetRevenue ?? null,
+            earningsMismatch: snapshot.earningsMismatch ?? null,
             gatewayCostPeriod: snapshot.gatewayCostPeriod ?? null,
             periodNetContribution: snapshot.periodNetContribution ?? null,
             netMargin: snapshot.netMargin ?? null,
@@ -141,6 +153,11 @@ const ProfitabilityPage = dc(() => {
                 ["gross_commission_revenue", snapshot.grossCommissionRevenue ?? "0"],
                 ["net_merchant_amount", snapshot.netMerchantAmount ?? "0"],
                 ["gateway_cost_period", snapshot.gatewayCostPeriod ?? "0"],
+                ["all_time_platform_income", snapshot.allTimePlatformIncome ?? ""],
+                ["all_time_net_revenue", snapshot.netRevenue ?? ""],
+                ["all_time_net_contribution", snapshot.netContribution ?? ""],
+                ["journal_net_revenue", snapshot.journalNetRevenue ?? ""],
+                ["earnings_mismatch", snapshot.earningsMismatch ?? ""],
                 ["gateway_cost_realized", snapshot.gatewayCostRealized ?? "0"],
                 ["gateway_cost_accrued", snapshot.gatewayCostAccrued ?? "0"],
                 ["period_net_revenue", snapshot.periodNetRevenue ?? "0"],
@@ -296,7 +313,7 @@ const ProfitabilityPage = dc(() => {
                                 ]}
                             />
                             <PgButton variant="tonal" prependIcon="mdi-refresh" loading={loading.value} onClick={() => void load()}>{t("Refresh")}</PgButton>
-                            <PgButton variant="tonal" prependIcon="mdi-content-copy" disabled={!data.value} onClick={() => void copyProfitabilitySummary()}>{t("Copy summary")}</PgButton>
+                            <PgButton variant="tonal" prependIcon="mdi-content-copy" disabled={!data.value || loading.value || !!error.value} onClick={() => void copyProfitabilitySummary()}>{t("Copy summary")}</PgButton>
                             <PgButton variant="tonal" prependIcon="mdi-download" loading={exportLoading.value} onClick={() => { exportChecklist.value = {}; exportOpen.value = true; }}>{t("Export snapshot")}</PgButton>
                         </ThemedView>
                 </PageHeader>
@@ -308,15 +325,16 @@ const ProfitabilityPage = dc(() => {
                 ) : (
                     <>
                         <PgAlert tone="info">
-                            {t("Period P&L uses succeeded attempts and executed chargeback/refund adjustments. Ledger positions are current balances, not period movements.")}
+                            {t("Period revenue uses successful payments. Contribution also deducts chargebacks and reversed commissions. Ledger balances cover all dates.")}
                         </PgAlert>
 
                         <MetricStrip items={[
                             { key: "volume", label: t("Gross volume"), moneyAmount: data.value?.grossVolume ?? "0", currency: currency(), subLabel: `${t("Net to merchants")}: ${formatMoney(data.value?.netMerchantAmount, { currency: currency() })}` },
                             { key: "commission", label: t("Gross commission"), moneyAmount: data.value?.grossCommissionRevenue ?? "0", currency: currency() },
                             { key: "gatewayCost", label: t("Gateway cost"), moneyAmount: data.value?.gatewayCostPeriod ?? "0", currency: currency() },
+                            { key: "revenue", label: t("Period net revenue"), moneyAmount: data.value?.periodNetRevenue ?? "0", currency: currency(), subLabel: `${formatPlainNumber(data.value?.commissionMargin, 2)}% ${t("Commission margin")}` },
                             { key: "chargeback", label: t("Chargeback losses"), moneyAmount: data.value?.chargebackLossesPeriod ?? "0", currency: currency() },
-                            { key: "netContribution", label: t("Net Contribution"), moneyAmount: data.value?.periodNetContribution ?? "0", currency: currency(), subLabel: `${formatPlainNumber(data.value?.commissionMargin, 2)}% ${t("Commission margin")}` },
+                            { key: "netContribution", label: t("Net Contribution"), moneyAmount: data.value?.periodNetContribution ?? "0", currency: currency(), subLabel: `${formatPlainNumber(data.value?.netMargin, 2)}% ${t("Net margin")}` },
                         ]} />
 
                         <ThemedView style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(340px, 100%), 1fr))", gap: "18px" }}>
@@ -327,17 +345,20 @@ const ProfitabilityPage = dc(() => {
                                     </ThemedView>
                                     <DescriptionList
                                         items={[
-                                            { label: t("Gross commission"), value: data.value?.grossCommissionRevenue ?? "0", money: true, currency: currency() },
-                                            { label: t("Gateway cost (period)"), value: data.value?.gatewayCostPeriod ?? "0", money: true, currency: currency() },
-                                            { label: t("Period net revenue"), value: data.value?.periodNetRevenue ?? "0", money: true, currency: currency() },
-                                            { label: t("Chargeback losses (period)"), value: data.value?.chargebackLossesPeriod ?? "0", money: true, currency: currency() },
-                                            { label: t("Commission reversed (refunds)"), value: data.value?.refundCommissionReversed ?? "0", money: true, currency: currency() },
+                                            { label: t("Gross commission"), value: <MoneyDisplay amount={data.value?.grossCommissionRevenue} currency={currency()} decimals={4} /> },
+                                            { label: t("Gateway cost (period)"), value: <MoneyDisplay amount={data.value?.gatewayCostPeriod} currency={currency()} decimals={4} /> },
+                                            { label: t("Period net revenue"), value: <MoneyDisplay amount={data.value?.periodNetRevenue} currency={currency()} decimals={4} /> },
+                                            { label: t("Chargeback losses (period)"), value: <MoneyDisplay amount={data.value?.chargebackLossesPeriod} currency={currency()} decimals={4} /> },
+                                            { label: t("Commission reversed (refunds)"), value: <MoneyDisplay amount={data.value?.refundCommissionReversed} currency={currency()} decimals={4} /> },
                                             {
                                                 label: t("Period net contribution"),
-                                                value: <MoneyDisplay amount={data.value?.periodNetContribution ?? "0"} currency={currency()} size="md" colorSign />,
+                                                value: <MoneyDisplay amount={data.value?.periodNetContribution ?? "0"} currency={currency()} decimals={4} size="md" colorSign />,
                                             },
                                         ]}
                                     />
+                                    <ThemedText style={{ fontSize: "10px", color: "var(--pg-ink-muted)" }}>
+                                        {t("Gateway cost ratio")} {formatPlainNumber(data.value?.gatewayCostRatio, 2)}% · {t("Net margin")} {formatPlainNumber(data.value?.netMargin, 2)}%
+                                    </ThemedText>
                                     <ThemedText style={{ fontSize: "10px", color: "var(--pg-ink-muted)" }}>
                                         {data.value?.succeededAttempts ?? 0} {t("succeeded attempts")} · {t("Average commission")} {formatMoney(data.value?.averageCommission, { currency: currency() })} · {t("Average ticket")} {formatMoney(data.value?.averageTicket, { currency: currency() })}
                                     </ThemedText>
@@ -348,20 +369,24 @@ const ProfitabilityPage = dc(() => {
                                 <ThemedView style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                                     <DescriptionList
                                         items={[
-                                            { label: t("Gateway cost realized"), value: data.value?.gatewayCostRealized ?? "0", money: true, currency: currency() },
-                                            { label: t("Gateway cost accrued"), value: data.value?.gatewayCostAccrued ?? "0", money: true, currency: currency() },
-                                            { label: t("Chargeback reserve movement"), value: data.value?.chargebackLosses ?? "0", money: true, currency: currency() },
-                                            { label: t("All-time net revenue"), value: data.value?.netRevenue ?? "0", money: true, currency: currency() },
+                                            { label: t("All-time platform income"), value: <MoneyDisplay amount={data.value?.allTimePlatformIncome} currency={currency()} decimals={4} /> },
+                                            { label: t("Gateway cost realized"), value: <MoneyDisplay amount={data.value?.gatewayCostRealized} currency={currency()} decimals={4} /> },
+                                            { label: t("Gateway cost accrued"), value: <MoneyDisplay amount={data.value?.gatewayCostAccrued} currency={currency()} decimals={4} /> },
+                                            { label: t("Chargeback reserve"), value: <MoneyDisplay amount={data.value?.chargebackLosses} currency={currency()} decimals={4} /> },
+                                            { label: t("All-time net revenue"), value: <MoneyDisplay amount={data.value?.netRevenue} currency={currency()} decimals={4} /> },
                                             {
                                                 label: t("All-time net contribution"),
-                                                value: <MoneyDisplay amount={data.value?.netContribution ?? "0"} currency={currency()} size="md" colorSign />,
+                                                value: <MoneyDisplay amount={data.value?.netContribution ?? "0"} currency={currency()} decimals={4} size="md" colorSign />,
                                             },
-                                            { label: t("Commission receivable"), value: data.value?.commissionReceivable ?? "0", money: true, currency: currency() },
+                                            { label: t("Commission receivable"), value: <MoneyDisplay amount={data.value?.commissionReceivable} currency={currency()} decimals={4} /> },
                                         ]}
                                     />
-                                    <ThemedText style={{ fontSize: "10px", color: "var(--pg-ink-muted)" }}>
-                                        {t("Gateway cost ratio")} {formatPlainNumber(data.value?.gatewayCostRatio, 2)}% · {t("Net margin")} {formatPlainNumber(data.value?.netMargin, 2)}%
-                                    </ThemedText>
+                                    {data.value?.earningsMismatch && (
+                                        <PgAlert tone="warning">
+                                            {t("Sandbox balances differ from posted journals. Check the ledger before relying on all-time totals.")}
+                                            {" "}{t("Journal net revenue")} <MoneyDisplay amount={data.value.journalNetRevenue} currency={currency()} decimals={4} />
+                                        </PgAlert>
+                                    )}
                                 </ThemedView>
                             </SurfaceCard>
                         </ThemedView>

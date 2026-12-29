@@ -460,6 +460,13 @@ async fn attempt_detail_projects_enum_columns_as_text() {
     let attempt = response.body["attempt"]
         .as_object()
         .expect("attempt object");
+    for key in [
+        "confirmationIncome",
+        "confirmationCost",
+        "currentNetRevenue",
+    ] {
+        assert_eq!(attempt.get(key), Some(&Value::Null), "{key} before posting");
+    }
     let expect_field = |field: &str, inserted: &str, selected_value: &str, expected: &str| {
         let value = attempt
             .get(field)

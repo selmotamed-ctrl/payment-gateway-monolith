@@ -3,8 +3,8 @@ id: core.api
 title: Core API Surface
 status: implemented
 confidence: high
-last_verified: 2026-12-28
-verified_against: admin-detail-pages-remediation-2026-12-28
+last_verified: 2026-12-29
+verified_against: admin-platform-earnings-2026-12-29
 code:
   - backend-rs/bins/core-rs/src/routes/**
   - backend-rs/bins/core-rs/routes-policy.json
@@ -36,6 +36,7 @@ design_sources:
   - design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md#154-the-four-eyes-action-matrix
   - design/10-fixes/_0001_operator_cases.md
 tests:
+  - backend-rs/bins/core-rs/src/routes/admin_operations/tests.rs
   - backend-rs/bins/core-rs/tests/shell.rs
   - backend-rs/bins/core-rs/tests/route_contract.rs
   - backend-rs/bins/core-rs/tests/evolution_e2e.rs
@@ -56,6 +57,14 @@ gaps:
 ---
 
 # Core API Surface
+
+## Route and summary regression coverage
+
+The merchant route test checks the 49 frozen GETs plus the Rust payment detail GET at `/internal/merchant/payments/:id`. The application summary fixture counts its single UNKNOWN attempt, yielding a success rate of 0.00%.
+
+## Admin earnings fields
+
+The attempt detail exposes four-place strings `confirmationIncome`, `confirmationCost` and `currentNetRevenue` from the linked confirmation journal. The current figure includes posted income and expense changes from executed adjustments and fee variances. Missing confirmation and support redaction yield null. Profitability adds `allTimePlatformIncome`, `earningsMismatch` and a Sandbox-only `journalNetRevenue` comparison (null on Live). The export uses the same snapshot.
 
 ## Checkout window lifecycle
 

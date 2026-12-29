@@ -252,7 +252,11 @@ Checkout-only tokens include the branded summary gradient, text colors, soft can
 
 ## Admin Route and Page Catalog
 
-> Status: `implemented` · Last verified: 2026-12-28
+> Status: `implemented` · Last verified: 2026-12-29
+
+## Payment earnings
+
+The Financials tab on Live and Sandbox payment details shows gross commission, processing cost, original and current net revenue, and posted adjustments at four decimal places. Confirmation rates use the charged amount and commission margin uses gross commission. Undefined ratios show a dash. Restricted and unposted payments expose no derived revenue. Profitability separates period revenue and contribution from all-time balances, shows a Sandbox warning for journal discrepancies, and carries earnings through copy and XLSX export.
 
 ## 1. Purpose and scope
 

@@ -2657,9 +2657,17 @@ Verified 2026-12-02: 653 routes, 59 migrations, 5,301 tests passed / 3 skipped /
 
 <a id="coreapi"></a>
 
-> **Part ID:** `core.api` · **Status:** `implemented` · **Last verified:** 2026-12-28 · **Verified against:** `admin-detail-pages-remediation-2026-12-28`
+> **Part ID:** `core.api` · **Status:** `implemented` · **Last verified:** 2026-12-29 · **Verified against:** `admin-platform-earnings-2026-12-29`
 
 # Core API Surface
+
+## Route and summary regression coverage
+
+The merchant route test checks the 49 frozen GETs plus the Rust payment detail GET at `/internal/merchant/payments/:id`. The application summary fixture counts its single UNKNOWN attempt, yielding a success rate of 0.00%.
+
+## Admin earnings fields
+
+The attempt detail exposes four-place strings `confirmationIncome`, `confirmationCost` and `currentNetRevenue` from the linked confirmation journal. The current figure includes posted income and expense changes from executed adjustments and fee variances. Missing confirmation and support redaction yield null. Profitability adds `allTimePlatformIncome`, `earningsMismatch` and a Sandbox-only `journalNetRevenue` comparison (null on Live). The export uses the same snapshot.
 
 ## Checkout window lifecycle
 
@@ -3464,7 +3472,7 @@ Verified 2026-12-17 campaign closure: `pg-flow-engine` lib/tests and `pg-guard` 
 
 <a id="coreledger"></a>
 
-> **Part ID:** `core.ledger` · **Status:** `implemented` · **Last verified:** 2026-12-19 · **Verified against:** `round4-remediation-2026-12-19`
+> **Part ID:** `core.ledger` · **Status:** `implemented` · **Last verified:** 2026-12-29 · **Verified against:** `admin-platform-earnings-2026-12-29`
 
 # Double-Entry Ledger
 
@@ -3517,6 +3525,12 @@ SUM(MERCHANT_WALLET) + PLATFORM_INCOME
 ```
 
 The verifier applies the equation to natural balances (debit-positive as-is, credit-positive negated). The database now also enforces a balanced entry through a deferred constraint trigger (`journal_entry_balanced`), so drift must come from a projection or data fault, not an unbalanced application insert.
+
+### Earnings and liquidity dashboards
+
+All-time platform income uses the natural credit balance of PLATFORM_INCOME for the selected currency. Deduct the debit balances of GATEWAY_FEE_EXPENSE and PROVIDER_FEE_EXPENSE once. The accrual is a liability. Contribution additionally deducts the chargeback reserve. Liquidity uses the natural wallet and reserve balances directly. Sandbox compares income and both expenses with posted lines in one snapshot and flags differences without rewriting projections.
+
+Period revenue uses successful attempts in the selected window, including the currency breakdown. Today begins at midnight UTC. Period contribution deducts executed chargebacks and the commission actually debited to income on linked refund journals. Refund principal is excluded.
 
 ## 3. As-built architecture
 
@@ -4787,7 +4801,7 @@ PostgreSQL 18 primary + optional replicas, PgBouncer (session alias for leader e
 
 <a id="coredata"></a>
 
-> **Part ID:** `core.data` · **Status:** `implemented` · **Last verified:** 2026-12-28 · **Verified against:** `fake-rails-sandbox-audit-closure-2026-12-17`
+> **Part ID:** `core.data` · **Status:** `implemented` · **Last verified:** 2026-12-29 · **Verified against:** `fake-rails-sandbox-audit-closure-2026-12-17`
 
 # Data Schema and Migrations
 
@@ -5045,7 +5059,7 @@ Fresh install: `migrate deploy` runs the 83 migrations in order, then `seed base
 
 ## 8. Verification and tests
 
-- `bins/core-rs/tests/migrate_pg.rs` — deploy/status/checksum/rehearse/reset against PostgreSQL.
+- `bins/core-rs/tests/migrate_pg.rs` — deploy/status/checksum/rehearse/reset against PostgreSQL. The expected migration count comes from the migration.sql entries in the checksum manifest, excluding migration_lock.toml.
 - `bins/core-rs/tests/seed_base_db.rs` / `seed_sandbox_providers_db.rs` — idempotent base seed, Sandbox-only 20-family provider seed, credential issue/verify/seal, operator preservation and collision reporting.
 - `crates/pg-db/tests/live_pg.rs` — schema gate and catalog checks.
 - `crates/pg-ledger/tests/live_pg.rs` — balanced-trigger/payload-hash/shard constraints.
@@ -8675,9 +8689,13 @@ Checkout-only tokens include the branded summary gradient, text colors, soft can
 
 <a id="admin-uiroutes"></a>
 
-> **Part ID:** `admin-ui.routes` · **Status:** `implemented` · **Last verified:** 2026-12-28 · **Verified against:** `admin-detail-pages-remediation-2026-12-28`
+> **Part ID:** `admin-ui.routes` · **Status:** `implemented` · **Last verified:** 2026-12-29 · **Verified against:** `admin-platform-earnings-2026-12-29`
 
 # Admin Route and Page Catalog
+
+## Payment earnings
+
+The Financials tab on Live and Sandbox payment details shows gross commission, processing cost, original and current net revenue, and posted adjustments at four decimal places. Confirmation rates use the charged amount and commission margin uses gross commission. Undefined ratios show a dash. Restricted and unposted payments expose no derived revenue. Profitability separates period revenue and contribution from all-time balances, shows a Sandbox warning for journal discrepancies, and carries earnings through copy and XLSX export.
 
 ## 1. Purpose and scope
 
@@ -15305,7 +15323,7 @@ No test in this part verifies the fixture itself; the fixture is exercised indir
 
 <a id="testingbenchmarks"></a>
 
-> **Part ID:** `testing.benchmarks` · **Status:** `partial` · **Last verified:** 2026-12-19 · **Verified against:** `round4-remediation-2026-12-19`
+> **Part ID:** `testing.benchmarks` · **Status:** `partial` · **Last verified:** 2026-12-29 · **Verified against:** `financial-integrity-benchmark-plan-2026-12-29`
 
 # Benchmarks and Performance Gates
 
@@ -15377,7 +15395,7 @@ They do not measure latency or throughput. The 2026-12-02 full run (5,301 Rust t
 | 64 | 745 | 34.3 ms | 326.6 ms | 608.5 ms | 0 | D1-D5 PASS |
 | 128 | 581 | 83.2 ms | 796.7 ms | 1,524.8 ms | 1 per run | D1-D5 PASS |
 
-The measured CPU cost was about 4.0 ms per posting across the process tree. These numbers are a reference point only; no Rust equivalent (`pgctl bench ledger` was planned in the Rust design) exists, so S1/S2 remain unclaimed.
+The TypeScript CPU cost was about 4.0 ms per posting across the process tree. See §3.7 for the separate Rust W4 measurements.
 
 ### 3.4 Allocator micro-benchmark
 
@@ -15627,6 +15645,8 @@ cargo run --release -p pg-bench -- --env ../deploy/pg-dev/deploy.env \
 
 ### Implemented
 
+- `pg-bench --json ledger` measures direct posting throughput, latency, process CPU cost and ledger invariants (§3.7).
+
 - Release-mode storage/ledger/seed/admin integration suites with `REQUIRE_DB_TESTS=1`.
 - `pg-bench`: env-driven checkout journey generator with preflight, reversible fixtures (token/links, route override, velocity rules, Fake Rails scenario, edge limits), open-loop rate stages and closed-loop concurrency stages, 1 Hz host/DB/cgroup sampling, resource-saturation analysis (CPU, iowait, memory, DB connections, waiting locks, throughput plateau), per-tier CPU shares, network-adjusted latency and scale projections. Measured 2026-12-06 on the live single-host test deployment: 6.40/6.87/7.07 journeys/s at concurrency 16/32/48 (7.07 with 11 failures at 48); clean peak 6.87/s, up from 4.80/s before the optimized run. CPU is the hard limit; PostgreSQL is the hottest tier.
 - Fresh 2026-12-08 test-server smoke (single host, 2 vCPU/4 GiB, schema 48, 73 migrations, direct PostgreSQL, 1 GiB/3 GiB/8 MB/150): preflight ready; clean closed-loop concurrency 8 gave **8.73 journeys/s, 131/131 successes**, p50/p99 886/1,274 ms, CPU 74–81%, PostgreSQL the hottest tier at 66%. With only six links, concurrency 16 produced 78 failures (50 `ATTEMPT_NOT_CONFIRMABLE` slot collisions and 28 `PAYMENT_UNKNOWN` egress timeouts) and concurrency 32 hit nginx's 50 r/s per-IP limit (2,477 `429`s). This is a **smoke**, not a capacity claim; the clean point is above the previous 6.87/s live peak. Cleanup restored 7/7 velocity rules, `PAY_RATE_LIMIT_MAX=120`, revoked the run token, cancelled all six links and cleared the route override.
@@ -15639,11 +15659,11 @@ cargo run --release -p pg-bench -- --env ../deploy/pg-dev/deploy.env \
 - The "benchmark" runner is a correctness suite.
 - `pg-bench` covers one source IP against one co-located host; distributed agents, a sustained soak and multi-host topologies are not built.
 - Lab intensity exists but the TPS gates are not implemented.
-- The historical TypeScript baseline is the only ledger throughput evidence.
+- The TypeScript baseline and Rust W4 measurements use different workloads. Compare matching builds and fixtures for a regression decision.
 
 ### Missing / deferred
 
-- Rust ledger throughput/CPU harness (S1/S2).
+- Paired financial regression gate for payment confirmation, reporting and audit load. The remediation plan §22 defines the proposed comparison and evidence requirements.
 - Distributed checkout/edge capacity, memory/RSS, SSE and webhook throughput.
 - Replica, deep-search, restore-duration, seeder-volume and frontend budgets.
 

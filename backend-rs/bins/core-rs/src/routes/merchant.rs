@@ -24,6 +24,7 @@
 //! | `/internal/merchant/links/:id` | `merchant.ts:2579` |
 //! | `/internal/merchant/links/:id/attempts` | `merchant.ts:2607` |
 //! | `/internal/merchant/payments` | `merchant.ts:2627` |
+//! | `/internal/merchant/payments/:id` | Rust payment detail |
 //! | `/internal/merchant/disputes` | `merchant.ts:2667` |
 //! | `/internal/merchant/disputes/:id` | `merchant.ts:2693` |
 //! | `/internal/merchant/disputes/:id/attachments` | `merchant.ts:2771` |
@@ -2198,7 +2199,7 @@ mod db_tests {
             "../../../../tests/golden-vectors/route-inventory/routes.json"
         ))
         .expect("route inventory json");
-        let inventory_paths: BTreeSet<String> = inventory
+        let mut inventory_paths: BTreeSet<String> = inventory
             .as_array()
             .expect("inventory array")
             .iter()
@@ -2208,6 +2209,8 @@ mod db_tests {
             .map(str::to_owned)
             .collect();
         assert_eq!(inventory_paths.len(), 49, "the P4-T02 inventory");
+        // Payment detail was added after the frozen TypeScript inventory.
+        assert!(inventory_paths.insert("/internal/merchant/payments/:id".to_owned()));
 
         let mut mounted: BTreeSet<String> = routes()
             .into_iter()
@@ -2240,7 +2243,7 @@ mod db_tests {
             inventory_paths.len(),
             "mounted and deferred must cover the inventory exactly"
         );
-        assert_eq!(mounted.len(), 49, "all merchant GETs plus /health");
+        assert_eq!(mounted.len(), 50, "all merchant GETs plus /health");
         assert!(deferred.is_empty(), "no merchant GET is deferred");
     }
 

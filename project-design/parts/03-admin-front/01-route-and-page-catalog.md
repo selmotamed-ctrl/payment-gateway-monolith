@@ -3,8 +3,8 @@ id: admin-ui.routes
 title: Admin Route and Page Catalog
 status: implemented
 confidence: high
-last_verified: 2026-12-28
-verified_against: admin-detail-pages-remediation-2026-12-28
+last_verified: 2026-12-29
+verified_against: admin-platform-earnings-2026-12-29
 code:
   - admin-front/src/router/index.ts
   - admin-front/src/layouts/sections.tsx
@@ -39,6 +39,7 @@ design_sources:
   - design/15-system-finalization/00_full_system_finalization_plan.md
   - design/06-ui/role_and_authority_management_redesign_plan.md
 tests:
+  - tests/unit/platform-earnings.test.ts
   - tests/e2e/admin/transactions-inspect.spec.ts
   - tests/unit/wallet-details.test.ts
   - tests/e2e/admin/sandbox-merchants.spec.ts
@@ -67,6 +68,10 @@ gaps:
 ---
 
 # Admin Route and Page Catalog
+
+## Payment earnings
+
+The Financials tab on Live and Sandbox payment details shows gross commission, processing cost, original and current net revenue, and posted adjustments at four decimal places. Confirmation rates use the charged amount and commission margin uses gross commission. Undefined ratios show a dash. Restricted and unposted payments expose no derived revenue. Profitability separates period revenue and contribution from all-time balances, shows a Sandbox warning for journal discrepancies, and carries earnings through copy and XLSX export.
 
 ## 1. Purpose and scope
 

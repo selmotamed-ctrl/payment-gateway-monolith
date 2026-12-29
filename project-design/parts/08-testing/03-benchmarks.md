@@ -3,8 +3,8 @@ id: testing.benchmarks
 title: Benchmarks and Performance Gates
 status: partial
 confidence: high
-last_verified: 2026-12-19
-verified_against: round4-remediation-2026-12-19
+last_verified: 2026-12-29
+verified_against: financial-integrity-benchmark-plan-2026-12-29
 code:
   - scripts/run-benchmarks.sh
   - backend-rs/BENCHMARKS.md
@@ -16,6 +16,7 @@ code:
   - backend-rs/bins/pgctl/src/stress
   - backend-rs/bins/fake-rails-rs/src/bin/fake-rails-load.rs
 design_sources:
+  - design/10-fixes/financial-integrity-remediation-plan.md
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#7-testing-and-benchmarks
   - design/02-storage-and-performance/database_and_rust_hotpath_performance_audit_v2.md
   - design/02-storage-and-performance/extreme_5x_10x_breakthrough_architecture_v3.md
@@ -34,8 +35,7 @@ tests:
 gaps:
   - Round 4 (2026-12-19) benchmarks: Fake Rails paired trials (6 runs at C=64 with local webhook sink; Edfali min/median/max 666.24/672.34/674.92 journeys/s, Sadad 668.37/677.34/2,551.25 journeys/s; all 0 errors/invariants, 13 flat DB connections); sustained 31-min Edfali C=64 soak 2,452.94 journeys/s, p99 31.50 ms, 0 errors, 4,451,316 exact captures, 0 deadlocks/mismatches; mixed 61-min Edfali C=16 + Sadad C=16 soak 2,173.80 journeys/s aggregate, combined p99 34.16 ms, 0 errors/deadlocks, 7,861,707 exact captures, peak RSS 261.3 MiB/threads 78–91; W4 direct ledger (`pg-bench ledger`) 11,060.7 postings/s @16 posters, 0.150–0.289 CPU ms/posting, 0 failures/deadlocks, D1–D5 pass. Valid soaks used a local 204 webhook-inbound sink and tuned benchmark PostgreSQL (`max_wal_size=8GB`, `checkpoint_timeout=15min`) so Fake Rails' per-transition webhook deliveries did not retry-storm; pre-sink attempts are preserved separately. Residual: single-host benchmark cluster; W1–W3 checkout/edge benchmarks, W5 SQL profile, W6 500k-row scale, W7 core soak/chaos/SIGKILL, full W8 SIGKILL drill, saturated co-located Sandbox/Live interference thresholds and policy p99 <1 ms remain unmeasured.
   - W4/Fake Rails benchmarks are single-host reference-host measurements (dedicated tmpfs-WAL PostgreSQL 18.7 cluster plus disk tablespace, loopback load generators), not a distributed fleet certification; a live two-host vault/backup drill and replica failover benchmark are unrecorded.
-  - No throughput benchmark for the Rust ledger; the only ledger numbers in `BENCHMARKS.md` are the TypeScript baseline (about 1,030 postings/s at 8 posters on the reference host).
-  - The Rust targets S1 (>= 4,500 postings/s on one core node) and S2 (<= 1.0 ms application CPU per posting) are not measured.
+  - The direct Rust W4 results in §3.7 cover two-line adjustments. Paired measurements of wallet-bound confirmation and concurrent financial audits remain outstanding.
   - `scripts/run-benchmarks.sh` runs correctness integration suites, not timed benchmarks; it has no stored baseline and no regression comparison.
   - `pg-bench` measures closed-loop stages from one source IP against one co-located host; a distributed agent fleet, a sustained (30-60 min) soak and a multi-host topology are not measured.
   - The `stress`/`capacity` profiles require explicit, reversible fixture overrides (velocity rules disabled, edge limiter raised); the measured saturation point therefore describes server capacity, not the shipped per-IP rate policy.
@@ -114,7 +114,7 @@ They do not measure latency or throughput. The 2026-12-02 full run (5,301 Rust t
 | 64 | 745 | 34.3 ms | 326.6 ms | 608.5 ms | 0 | D1-D5 PASS |
 | 128 | 581 | 83.2 ms | 796.7 ms | 1,524.8 ms | 1 per run | D1-D5 PASS |
 
-The measured CPU cost was about 4.0 ms per posting across the process tree. These numbers are a reference point only; no Rust equivalent (`pgctl bench ledger` was planned in the Rust design) exists, so S1/S2 remain unclaimed.
+The TypeScript CPU cost was about 4.0 ms per posting across the process tree. See §3.7 for the separate Rust W4 measurements.
 
 ### 3.4 Allocator micro-benchmark
 
@@ -364,6 +364,8 @@ cargo run --release -p pg-bench -- --env ../deploy/pg-dev/deploy.env \
 
 ### Implemented
 
+- `pg-bench --json ledger` measures direct posting throughput, latency, process CPU cost and ledger invariants (§3.7).
+
 - Release-mode storage/ledger/seed/admin integration suites with `REQUIRE_DB_TESTS=1`.
 - `pg-bench`: env-driven checkout journey generator with preflight, reversible fixtures (token/links, route override, velocity rules, Fake Rails scenario, edge limits), open-loop rate stages and closed-loop concurrency stages, 1 Hz host/DB/cgroup sampling, resource-saturation analysis (CPU, iowait, memory, DB connections, waiting locks, throughput plateau), per-tier CPU shares, network-adjusted latency and scale projections. Measured 2026-12-06 on the live single-host test deployment: 6.40/6.87/7.07 journeys/s at concurrency 16/32/48 (7.07 with 11 failures at 48); clean peak 6.87/s, up from 4.80/s before the optimized run. CPU is the hard limit; PostgreSQL is the hottest tier.
 - Fresh 2026-12-08 test-server smoke (single host, 2 vCPU/4 GiB, schema 48, 73 migrations, direct PostgreSQL, 1 GiB/3 GiB/8 MB/150): preflight ready; clean closed-loop concurrency 8 gave **8.73 journeys/s, 131/131 successes**, p50/p99 886/1,274 ms, CPU 74–81%, PostgreSQL the hottest tier at 66%. With only six links, concurrency 16 produced 78 failures (50 `ATTEMPT_NOT_CONFIRMABLE` slot collisions and 28 `PAYMENT_UNKNOWN` egress timeouts) and concurrency 32 hit nginx's 50 r/s per-IP limit (2,477 `429`s). This is a **smoke**, not a capacity claim; the clean point is above the previous 6.87/s live peak. Cleanup restored 7/7 velocity rules, `PAY_RATE_LIMIT_MAX=120`, revoked the run token, cancelled all six links and cleared the route override.
@@ -376,11 +378,11 @@ cargo run --release -p pg-bench -- --env ../deploy/pg-dev/deploy.env \
 - The "benchmark" runner is a correctness suite.
 - `pg-bench` covers one source IP against one co-located host; distributed agents, a sustained soak and multi-host topologies are not built.
 - Lab intensity exists but the TPS gates are not implemented.
-- The historical TypeScript baseline is the only ledger throughput evidence.
+- The TypeScript baseline and Rust W4 measurements use different workloads. Compare matching builds and fixtures for a regression decision.
 
 ### Missing / deferred
 
-- Rust ledger throughput/CPU harness (S1/S2).
+- Paired financial regression gate for payment confirmation, reporting and audit load. The remediation plan §22 defines the proposed comparison and evidence requirements.
 - Distributed checkout/edge capacity, memory/RSS, SSE and webhook throughput.
 - Replica, deep-search, restore-duration, seeder-volume and frontend budgets.
 

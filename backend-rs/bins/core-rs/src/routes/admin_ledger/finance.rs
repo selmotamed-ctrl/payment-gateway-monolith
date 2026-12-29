@@ -6,8 +6,7 @@
 //! exactly like the decimal.js expressions they replace.
 //!
 //! The ledger is only read: balances come from the shard projection via
-//! `loadLiveAccountBalances` (sum of `gl_account_shards.current_balance`), never from a hand-written
-//! journal sum.
+//! `gl_account_shards.current_balance`. Sandbox also checks earnings against posted lines.
 
 #![forbid(unsafe_code)]
 
@@ -147,7 +146,11 @@ async fn profitability_snapshot(
         _ => 30,
     };
     let now = Utc::now();
-    let mut since = now - chrono::Duration::days(days);
+    let mut since = if parsed.period == "today" {
+        now.date_naive().and_time(chrono::NaiveTime::MIN).and_utc()
+    } else {
+        now - chrono::Duration::days(days)
+    };
     let mut until: Option<DateTime<Utc>> = None;
     if let Some(value) = parsed.from.as_deref().and_then(parse_js_date) {
         since = value;
@@ -173,7 +176,7 @@ async fn profitability_snapshot(
                    SUM(net_merchant_amount) AS net_merchant
               FROM payment_attempts
              WHERE currency = $1::char(3) AND status = 'SUCCEEDED' AND created_at >= $2
-               AND ($3::timestamp IS NULL OR created_at <= $3)
+               AND created_at <= $3
              GROUP BY created_at::date, rail_id, route_id
          )
          SELECT daily.*, COALESCE(r.code, 'unknown') AS rail_code,
@@ -185,7 +188,7 @@ async fn profitability_snapshot(
     )
     .bind(&currency)
     .bind(since.naive_utc())
-    .bind(until.map(|value| value.naive_utc()))
+    .bind(window_end.naive_utc())
     .fetch_all(pool)
     .await
     .map_err(sqlx_error)?;
@@ -225,61 +228,83 @@ async fn profitability_snapshot(
         }
     }
 
-    // The cross-currency projection intentionally includes all statuses.
-    let currency_rows = if let Some(until) = until {
-        sqlx::query(
-            "SELECT currency::text AS currency,
-                    SUM(total_charged_amount)::text AS volume,
-                    SUM(platform_commission_amount)::text AS commission,
-                    SUM(gateway_fee_amount)::text AS gateway_fee
-             FROM payment_attempts WHERE created_at >= $1 AND created_at <= $2
-             GROUP BY currency ORDER BY currency",
-        )
-        .bind(since.naive_utc())
-        .bind(until.naive_utc())
-        .fetch_all(pool)
-        .await
-        .map_err(sqlx_error)?
-    } else {
-        sqlx::query(
-            "SELECT currency::text AS currency,
-                    SUM(total_charged_amount)::text AS volume,
-                    SUM(platform_commission_amount)::text AS commission,
-                    SUM(gateway_fee_amount)::text AS gateway_fee
-             FROM payment_attempts WHERE created_at >= $1
-             GROUP BY currency ORDER BY currency",
-        )
-        .bind(since.naive_utc())
-        .fetch_all(pool)
-        .await
-        .map_err(sqlx_error)?
-    };
+    let currency_rows = sqlx::query(
+        "SELECT currency::text AS currency,
+                SUM(total_charged_amount)::text AS volume,
+                SUM(platform_commission_amount)::text AS commission,
+                SUM(gateway_fee_amount)::text AS gateway_fee
+           FROM payment_attempts
+          WHERE status = 'SUCCEEDED' AND created_at BETWEEN $1 AND $2
+          GROUP BY currency ORDER BY currency",
+    )
+    .bind(since.naive_utc())
+    .bind(window_end.naive_utc())
+    .fetch_all(pool)
+    .await
+    .map_err(sqlx_error)?;
 
-    // `loadLedgerBalances(currency)` followed by `naturalBalance` on the grouped value.
-    let live = load_live_balances(pool, None).await?;
-    let mut balances: HashMap<String, Decimal> = HashMap::new();
-    for account in &live {
-        if account.currency != currency {
-            continue;
+    // Compare historical Sandbox fixtures to the projection in the same snapshot.
+    // The Live plane only reads shard balances, without scanning journal history.
+    let sandbox = state.config.execution_plane.as_str() == "SANDBOX";
+    let rows = sqlx::query(
+        "WITH accounts AS (
+            SELECT id, account_type FROM gl_accounts WHERE currency = $1::char(3)
+              AND account_type IN ('PLATFORM_INCOME','GATEWAY_FEE_EXPENSE','PROVIDER_FEE_EXPENSE',
+                                   'GATEWAY_FEE_ACCRUAL','CHARGEBACK_RESERVE','COMMISSION_RECEIVABLE')
+         ), projected AS (
+            SELECT g.account_type, SUM(s.current_balance) AS total
+              FROM accounts g LEFT JOIN gl_account_shards s ON s.gl_account_id = g.id
+             GROUP BY g.account_type
+         ), posted AS (
+            SELECT g.account_type, SUM(CASE WHEN l.direction = 'DEBIT' THEN l.amount ELSE -l.amount END) AS total
+              FROM accounts g JOIN journal_lines l ON l.gl_account_id = g.id
+             WHERE $2::boolean AND g.account_type IN ('PLATFORM_INCOME','GATEWAY_FEE_EXPENSE','PROVIDER_FEE_EXPENSE')
+             GROUP BY g.account_type
+         )
+         SELECT p.account_type::text AS kind, COALESCE(p.total,0) AS projected,
+                COALESCE(j.total,0) AS posted
+           FROM projected p LEFT JOIN posted j USING (account_type)",
+    )
+    .bind(&currency)
+    .bind(sandbox)
+    .fetch_all(pool)
+    .await
+    .map_err(sqlx_error)?;
+    let mut balances = HashMap::new();
+    let mut journal_net = Decimal::ZERO;
+    let mut mismatch = false;
+    for row in rows {
+        let kind: String = row.try_get("kind").map_err(sqlx_error)?;
+        let raw: Decimal = row.try_get("projected").map_err(sqlx_error)?;
+        if sandbox
+            && matches!(
+                kind.as_str(),
+                "PLATFORM_INCOME" | "GATEWAY_FEE_EXPENSE" | "PROVIDER_FEE_EXPENSE"
+            )
+        {
+            let posted: Decimal = row.try_get("posted").map_err(sqlx_error)?;
+            journal_net -= posted;
+            mismatch |= posted != raw;
         }
-        *balances.entry(account.account_type.clone()).or_default() += account.balance;
+        balances.insert(kind.clone(), natural_balance(&kind, raw));
     }
-    let natural = |account_type: &str| {
-        natural_balance(
-            account_type,
-            balances.get(account_type).copied().unwrap_or_default(),
-        )
-    };
-    let gateway_cost_realized = natural("GATEWAY_FEE_EXPENSE") + natural("PROVIDER_FEE_EXPENSE");
-    let gateway_cost_accrued = natural("GATEWAY_FEE_ACCRUAL");
-    let chargeback_losses = natural("CHARGEBACK_RESERVE");
-    let commission_receivable = natural("COMMISSION_RECEIVABLE");
-    let net_revenue = gross_commission - gateway_cost_realized;
+    let balance = |kind: &str| balances.get(kind).copied().unwrap_or_default();
+    let gateway_cost_realized = balance("GATEWAY_FEE_EXPENSE") + balance("PROVIDER_FEE_EXPENSE");
+    let gateway_cost_accrued = balance("GATEWAY_FEE_ACCRUAL");
+    let chargeback_losses = balance("CHARGEBACK_RESERVE");
+    let commission_receivable = balance("COMMISSION_RECEIVABLE");
+    let all_time_income = balance("PLATFORM_INCOME");
+    let net_revenue = all_time_income - gateway_cost_realized;
     let net_contribution = net_revenue - chargeback_losses;
 
     let adjustment_row = sqlx::query(
         "SELECT COALESCE(SUM(a.amount) FILTER (WHERE a.type = 'CHARGEBACK'), 0)::text AS chargeback,
-                COALESCE(SUM(a.amount) FILTER (WHERE a.type = 'REFUND' AND a.reverse_commission), 0)::text AS refund
+                COALESCE(SUM((
+                    SELECT SUM(CASE WHEN l.direction = 'DEBIT' THEN l.amount ELSE -l.amount END)
+                      FROM journal_lines l JOIN gl_accounts income ON income.id = l.gl_account_id
+                     WHERE l.entry_id = a.journal_entry_id AND income.account_type = 'PLATFORM_INCOME'
+                       AND income.currency = g.currency
+                )) FILTER (WHERE a.type = 'REFUND' AND a.reverse_commission), 0)::text AS refund
          FROM adjustments a
          INNER JOIN gl_accounts g ON g.id = a.target_gl_account_id
          WHERE a.state = 'EXECUTED' AND g.currency = $1::char(3)
@@ -302,7 +327,8 @@ async fn profitability_snapshot(
             .map_err(sqlx_error)?,
     );
     let period_net_revenue = gross_commission - gateway_cost_period;
-    let period_net_contribution = period_net_revenue - chargeback_losses_period;
+    let period_net_contribution =
+        period_net_revenue - chargeback_losses_period - refund_commission_reversed;
 
     let mut by_currency = Vec::with_capacity(currency_rows.len());
     for row in &currency_rows {
@@ -343,6 +369,9 @@ async fn profitability_snapshot(
         "netMerchantAmount": money4(net_merchant),
         "gatewayCostRealized": money4(gateway_cost_realized),
         "gatewayCostAccrued": money4(gateway_cost_accrued),
+        "allTimePlatformIncome": money4(all_time_income),
+        "journalNetRevenue": sandbox.then(|| money4(journal_net)),
+        "earningsMismatch": mismatch,
         "netRevenue": money4(net_revenue),
         "chargebackLosses": money4(chargeback_losses),
         "netContribution": money4(net_contribution),
@@ -454,17 +483,11 @@ async fn liquidity_snapshot(state: &AppState, currency: &str) -> Result<Value, A
             _ => {}
         }
     }
-    let debit_positive =
-        |account_type: &str| balances.get(account_type).copied().unwrap_or_default();
-    let credit_positive = |account_type: &str| {
-        natural_balance(
-            account_type,
-            balances.get(account_type).copied().unwrap_or_default(),
-        )
-    };
-    let treasury = debit_positive("TREASURY");
-    let clearing = debit_positive("GATEWAY_CLEARING");
-    let wallet_obligations = credit_positive("MERCHANT_WALLET");
+    // load_live_balances already returns credit and debit accounts in natural signs.
+    let balance = |kind: &str| balances.get(kind).copied().unwrap_or_default();
+    let treasury = balance("TREASURY");
+    let clearing = balance("GATEWAY_CLEARING");
+    let wallet_obligations = balance("MERCHANT_WALLET");
     let cover_ratio = if clearing.is_zero() {
         Decimal::ONE
     } else {
@@ -755,13 +778,13 @@ async fn liquidity_snapshot(state: &AppState, currency: &str) -> Result<Value, A
             "nextDayDemand": money4(next_day_demand),
         },
         "holdsAndReserves": {
-            "amlHold": money4(credit_positive("AML_HOLD")),
-            "chargebackReserve": money4(credit_positive("CHARGEBACK_RESERVE")),
-            "suspense": money4(credit_positive("SUSPENSE")),
+            "amlHold": money4(balance("AML_HOLD")),
+            "chargebackReserve": money4(balance("CHARGEBACK_RESERVE")),
+            "suspense": money4(balance("SUSPENSE")),
             "oldestItemAgeDays": oldest_item_age_days,
         },
         "receivables": {
-            "commissionReceivable": money4(debit_positive("COMMISSION_RECEIVABLE")),
+            "commissionReceivable": money4(balance("COMMISSION_RECEIVABLE")),
         },
         "clearingAgeing": [
             ageing_bucket("0-7 days"),

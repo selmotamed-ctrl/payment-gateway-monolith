@@ -45,6 +45,7 @@ import { RestrictedValue } from "@/pages/merchants/components/commerceBits";
 import { PayloadRows, payloadPropsOfText, sectionTitleKey } from "@/pages/transactions/components/PayloadRows";
 import { flattenPayload, formatDuration, httpStatusTone, sectionsOfRequest } from "@/pages/transactions/payloadRows";
 import { buildRetryGroupView, footerActionsFor, outcomeGroupOf } from "@/pages/transactions/lifecycle";
+import { platformEarnings } from "./earnings";
 import type { AttemptDetail, InboundEventRow, StepLogRow } from "@/pages/transactions/types";
 import { tableRegistry } from "@/tables/tableRegistry";
 import { inboundEventFilters } from "@/tables/registry/ledgerOps";
@@ -273,7 +274,8 @@ export default defineComponent({
                 m("charged", t("Total charged"), attempt.totalChargedAmount, `${t("Requested")}: ${attempt.requestedAmount ?? "—"}`),
                 m("settled", t("Settled"), attempt.settledAmount, t("Amount settled by the provider")),
                 m("gatewayFee", t("Gateway fee"), attempt.gatewayFeeAmount, t("Charged by the gateway")),
-                m("commission", t("Platform commission"), attempt.platformCommissionAmount, t("Retained by the platform")),
+                m("commission", t("Platform commission"), attempt.platformCommissionAmount, t("Before processing costs")),
+                m("earnings", t("Platform net revenue"), attempt.currentNetRevenue, t("After posted adjustments")),
                 m("net", t("Net to merchant"), attempt.netMerchantAmount, t("After fees and commission")),
             ];
         });
@@ -782,6 +784,10 @@ export default defineComponent({
             const attempt = data.attempt;
             const currency = attempt.currency;
             const restrictedAmounts = redacted("amounts");
+            const earnings = platformEarnings(attempt, restrictedAmounts);
+            const exact = (value: string, highlight = false) => (
+                <MoneyDisplay amount={value} currency={currency} decimals={4} size={highlight ? "lg" : "md"} colorSign={highlight} />
+            );
             return (
                 <PgStack gap="lg">
                     <div
@@ -805,6 +811,29 @@ export default defineComponent({
                                     { label: t("Currency"), value: currency },
                                 ]}
                             />
+                        </SurfaceCard>
+
+                        <SurfaceCard title={t("Platform earnings")}>
+                            {restrictedAmounts ? restricted() : !earnings ? (
+                                <PgAlert tone="neutral" density="compact">{t("No confirmation journal is available for this payment.")}</PgAlert>
+                            ) : (
+                                <PgStack gap="sm">
+                                    <DescriptionList items={[
+                                        { label: t("Platform net revenue"), value: exact(earnings.current, true) },
+                                        { label: t("Gross commission"), value: exact(earnings.income) },
+                                        { label: t("Processing cost"), value: exact(earnings.cost) },
+                                        { label: t("Net revenue at confirmation"), value: exact(earnings.net) },
+                                        { label: t("Posted revenue adjustments"), value: exact(earnings.adjustment) },
+                                        { label: t("Commission rate"), value: <bdi dir="ltr">{earnings.commissionRate}</bdi> },
+                                        { label: t("Gateway cost rate"), value: <bdi dir="ltr">{earnings.costRate}</bdi> },
+                                        { label: t("Effective earning rate"), value: <bdi dir="ltr">{earnings.effectiveRate}</bdi> },
+                                        { label: t("Commission margin"), value: <bdi dir="ltr">{earnings.margin}</bdi> },
+                                    ]} />
+                                    <PgAlert tone="info" density="compact">
+                                        {t("Rates use the amount charged at confirmation. Margin uses gross commission. Net revenue includes posted commission and fee adjustments.")}
+                                    </PgAlert>
+                                </PgStack>
+                            )}
                         </SurfaceCard>
 
                         <SurfaceCard title={t("Settlement and ledger")}>

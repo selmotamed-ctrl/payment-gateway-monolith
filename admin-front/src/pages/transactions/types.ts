@@ -123,6 +123,9 @@ export interface AttemptDetail {
         settledAmount: string | null;
         gatewayFeeAmount: string | null;
         platformCommissionAmount: string | null;
+        confirmationIncome: string | null;
+        confirmationCost: string | null;
+        currentNetRevenue: string | null;
         netMerchantAmount: string | null;
         otpAttempts: number | null;
         pointOfNoReturn: boolean | null;

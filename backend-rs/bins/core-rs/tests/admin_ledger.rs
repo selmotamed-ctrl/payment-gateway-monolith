@@ -1048,6 +1048,78 @@ async fn export_handlers_append_their_audit_rows() {
 }
 
 #[tokio::test]
+async fn earnings_use_natural_ledger_balances_even_for_an_empty_period() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let (user, _) = insert_user(&state, json!({"finance:read": true})).await;
+    let headers = auth(&session(user));
+    let pool = &state.pools.main;
+    let mut ids = Vec::new();
+    for (kind, raw) in [
+        ("PLATFORM_INCOME", "-0.7500"),
+        ("GATEWAY_FEE_EXPENSE", "0.2000"),
+        ("PROVIDER_FEE_EXPENSE", "0.1000"),
+        ("GATEWAY_FEE_ACCRUAL", "-0.2000"),
+        ("CHARGEBACK_RESERVE", "-0.0500"),
+        ("MERCHANT_WALLET", "-24.2500"),
+        ("TREASURY", "24.9500"),
+    ] {
+        let id = Uuid::new_v4();
+        ids.push(id);
+        sqlx::query(
+            r#"INSERT INTO gl_accounts (id, updated_at, account_type, currency, shard_count)
+            VALUES ($1, now(), $2::text::"GlAccountType", 'XTS', 1)"#,
+        )
+        .bind(id)
+        .bind(kind)
+        .execute(pool)
+        .await
+        .expect("account");
+        sqlx::query("UPDATE gl_account_shards SET current_balance = $2::text::numeric WHERE gl_account_id = $1")
+            .bind(id).bind(raw).execute(pool).await.expect("balance");
+    }
+    let profit = call(
+        &state,
+        "GET",
+        "/internal/admin/finance/profitability?currency=XTS&period=today",
+        &headers,
+    )
+    .await;
+    let liquidity = call(
+        &state,
+        "GET",
+        "/internal/admin/finance/liquidity?currency=XTS",
+        &headers,
+    )
+    .await;
+    for table in ["gl_account_shards", "gl_accounts"] {
+        let column = if table == "gl_accounts" {
+            "id"
+        } else {
+            "gl_account_id"
+        };
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {table} WHERE {column} = ANY($1)"
+        )))
+        .bind(&ids)
+        .execute(pool)
+        .await
+        .expect("cleanup");
+    }
+    cleanup(&state, &[user], None).await;
+    assert_eq!(profit.status, 200, "{}", profit.body);
+    let body = profit.json();
+    assert_eq!(body["periodNetRevenue"], "0.0000");
+    assert_eq!(body["allTimePlatformIncome"], "0.7500");
+    assert_eq!(body["gatewayCostRealized"], "0.3000");
+    assert_eq!(body["gatewayCostAccrued"], "0.2000");
+    assert_eq!(body["netRevenue"], "0.4500");
+    assert_eq!(body["netContribution"], "0.4000");
+    assert_eq!(liquidity.json()["obligations"], "24.2500");
+}
+
+#[tokio::test]
 async fn finance_dashboards_return_the_expected_shapes() {
     let Some(state) = state_or_skip().await else {
         return;
