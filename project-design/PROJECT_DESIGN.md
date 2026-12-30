@@ -3050,9 +3050,11 @@ The merchant-read payment link list accepts an exact UUID `linkId`. Without that
 
 <a id="coreengine"></a>
 
-> **Part ID:** `core.engine` · **Status:** `implemented` · **Last verified:** 2026-12-28 · **Verified against:** `checkout-otp-lifecycle-2026-12-28`
+> **Part ID:** `core.engine` · **Status:** `implemented` · **Last verified:** 2026-12-30 · **Verified against:** `inbound-credential-binding-2026-12-30`
 
 # Core Engine
+
+Core sends the attempt’s pinned gateway fee as four-decimal `x-pg-gateway-fee` metadata on emulated Fake Rails API calls only. The transport reserves the header against flow overrides and excludes it from token requests and official providers.
 
 ## 1. Purpose and scope
 
@@ -3207,7 +3209,7 @@ The production compute registry has three operations: `MOAMALAT_LIGHTBOX_PAYLOAD
 ### 3.6a Audit remediation: egress policy, status contracts, inbound binding (2026-12-17)
 
 - **Egress policy.** `pg-flow-engine/src/policy.rs` resolves every outbound step's destination through `pg_provider_policy::evaluate_outbound_target` using the attempt's pinned provider snapshot and execution plane. The previous Fake Rails URL-substring/host heuristics and injected `x-pg-environment`/credential headers were removed. A missing/unknown attempt provider identity (`None`) fails closed on the Sandbox/Live policy path rather than falling back to legacy behavior; emulated providers are pinned to the scoped Fake Rails allowlist, official sandbox providers to normal HTTPS/public egress, and every outbound credential/path is host-pinned.
-- **Inbound correlation.** `checkout/inbound_writes.rs` resolves callbacks only inside the channel's gateway/pinned version/route/provider-classification binding, verifies the attempt's provider snapshot matches the gateway (when both exist), checks the attempt's pinned credential set belongs to the channel gateway/environment, resolves references against `reference`/`provider_reference`/`network_reference`/`gateway_reference` newest-first, and rejects unknown or ambiguous correlation. Channel allowlists evaluate both IPv4 and IPv6 client addresses.
+- **Inbound correlation.** `checkout/inbound_writes.rs` resolves callbacks only inside the channel's gateway/pinned version/route/provider-classification binding, verifies the attempt's provider snapshot matches the gateway (when both exist), checks the attempt's pinned credential set belongs to the channel gateway/environment, resolves references against `reference`/`provider_reference`/`network_reference`/`gateway_reference` newest-first, and rejects unknown or ambiguous correlation. Routes carry a credential policy. Only the credential set pinned on the matched attempt supplies verification keys. After channel and attempt lookup, verification issues one credential query. Inquiry-only methods read gateway and environment only, while signed methods validate both in the same read that loads keys. Unsigned inquiry-only callbacks cannot establish success from the payload. A callback arriving after OTP success returns the persisted success without another posting. Channel allowlists evaluate both IPv4 and IPv6 client addresses.
 - **Gateway response contracts.** Canonical provider status mapping now reads provider-specific fields (Moamalat `ActionCode 09` is `VERIFYING`, not terminal failure); an unmatched 2xx on a `MOVES_MONEY` step with no mapping becomes `UNKNOWN`; a required output/path whose resolved value is null is rejected (not treated as present); refund requests include the pinned amount, adjustment/state-derived idempotency key and `adjustmentId`; `pg-guard` resolver contract tests pin the visible-route/provider policy decisions.
 - **Spec importer and simulator.** The admin AI importer and `pg-spec-importer` require explicit provider source/environment classification (or apply the legal plane context before materialisation), enforce plane filtering and classification immutability, map policy rejections to stable 400 error envelopes, and update golden fixture transcripts/vectors. The offline flow simulator reports `AWAITING_CUSTOMER` for INITIATE and uses the mock gateway (documented as offline).
 
@@ -10964,9 +10966,11 @@ The backend test needs PostgreSQL only when run with the DB suites; the Playwrig
 
 <a id="fake-railsbackend"></a>
 
-> **Part ID:** `fake-rails.backend` · **Status:** `partial` · **Last verified:** 2026-12-19 · **Verified against:** `round4-remediation-2026-12-19`
+> **Part ID:** `fake-rails.backend` · **Status:** `partial` · **Last verified:** 2026-12-30 · **Verified against:** `fake-rails-gateway-fee-2026-12-30`
 
 # Fake Rails Backend Architecture
+
+When creating a payment, Fake Rails records the nonnegative four-decimal `x-pg-gateway-fee` in transaction currency. Missing metadata defaults to zero for standalone callers. Malformed fees fail creation. Confirmation retains the original value for transaction detail, clearing and statements. Existing transactions are unchanged.
 
 ## 1. Purpose and scope
 

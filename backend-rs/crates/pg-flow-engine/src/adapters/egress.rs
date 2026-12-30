@@ -332,6 +332,10 @@ impl PgEgressAdapter {
             attempt_id: attempt.id.clone(),
             policy: loaded.policy,
             policy_context_provider: self.config.policy_context_provider.clone(),
+            emulated_fee: emulated_fee(
+                loaded.emulated_plane.as_deref(),
+                attempt.gateway_fee_amount,
+            ),
             emulated_plane: loaded.emulated_plane,
         })
     }
@@ -795,6 +799,7 @@ pub struct BoundEgress {
     policy_context_provider:
         Option<Arc<dyn Fn() -> pg_provider_policy::PolicyContext + Send + Sync>>,
     emulated_plane: Option<String>,
+    emulated_fee: Option<String>,
 }
 
 impl BoundEgress {
@@ -821,6 +826,7 @@ impl BoundEgress {
             policy: None,
             policy_context_provider: None,
             emulated_plane: None,
+            emulated_fee: None,
         }
     }
 }
@@ -870,11 +876,19 @@ impl EgressPort for BoundEgress {
             }));
         let multipart = matches!(&request.body, Some(EgressBody::Multipart(_)));
         for (name, value) in &request.headers {
+            if name.eq_ignore_ascii_case(FEE_HEADER) {
+                // Flow templates cannot override or forward this internal metadata.
+                continue;
+            }
             if multipart && name.eq_ignore_ascii_case("content-type") {
                 // The adapter owns the multipart boundary (`EgressBody::Multipart` contract).
                 continue;
             }
             gateway = gateway.with_header(name.clone(), value.clone());
+        }
+        if let Some(fee) = &self.emulated_fee {
+            // Only the provider request carries pricing, never the token exchange.
+            gateway = gateway.with_header(FEE_HEADER, fee.clone());
         }
         if let Some(body) = request.body {
             gateway = gateway.with_body(map_body(body, &request.headers)?);
@@ -1057,6 +1071,13 @@ struct VersionRow {
     timeout_ms: Option<i32>,
 }
 
+const FEE_HEADER: &str = "x-pg-gateway-fee";
+
+fn emulated_fee(plane: Option<&str>, fee: Option<rust_decimal::Decimal>) -> Option<String> {
+    plane?;
+    fee.map(|amount| format!("{amount:.4}"))
+}
+
 /// `true` when a request to an emulated Fake Rails provider must carry the target plane header.
 ///
 /// Fake Rails serves both execution-plane namespaces from one process; official providers never
@@ -1130,6 +1151,17 @@ mod tests {
         assert!(
             emulated_provider_plane(Some("EMULATED_FAKE_RAILS"), Some("SANDBOX"), "LIVE").is_none()
         );
+    }
+
+    #[test]
+    fn only_emulated_attempts_send_the_pinned_fee() {
+        let fee = Some(rust_decimal::Decimal::new(3, 1));
+        assert_eq!(
+            emulated_fee(Some("SANDBOX"), fee).as_deref(),
+            Some("0.3000")
+        );
+        assert_eq!(emulated_fee(None, fee), None);
+        assert_eq!(emulated_fee(Some("LIVE"), None), None);
     }
 
     #[test]

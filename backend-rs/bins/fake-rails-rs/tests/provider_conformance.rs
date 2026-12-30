@@ -1645,7 +1645,7 @@ async fn lifecycle_confirm_refund_reversal_decline_and_otp_caps() {
         "POST",
         "/providers/edfali/v1/verify",
         Some(&json!({"reference": "CONF-REFUND-1", "amount": "10.00", "phone": "0910000001", "currency": "LYD"})),
-        &[],
+        &[("x-pg-gateway-fee", "0.3000")],
     )
     .await;
     let otp = verify.json()["otp"].as_str().unwrap().to_owned();
@@ -1660,6 +1660,14 @@ async fn lifecycle_confirm_refund_reversal_decline_and_otp_caps() {
     assert_eq!(confirm.status, 200, "{}", confirm.text());
     assert_eq!(confirm.json()["status"], "PAID");
     assert!(confirm.json()["settled_amount"].is_string());
+    let tx = fake_rails_rs::db::find_transaction_any(&app_state.db, "CONF-REFUND-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(tx.gateway_fee_lyd, "0.3000");
+    assert_eq!(app_state.db.count(
+        "SELECT COUNT(*) FROM fake_clearing_entries WHERE transaction_id = ? AND entry_type = 'CAPTURE' AND gateway_fee_lyd = ?",
+        vec![fake_rails_rs::db::text(&tx.id), fake_rails_rs::db::text("0.3000")],
+    ).unwrap(), 1);
     let partial = send_with_headers(
         &app,
         "POST",

@@ -6,7 +6,9 @@ Generated from: `fake-rails.backend`, `fake-rails.protocol`, `fake-rails.chaos`,
 
 ## Fake Rails Backend Architecture
 
-> Status: `partial` · Last verified: 2026-12-19
+> Status: `partial` · Last verified: 2026-12-30
+
+When creating a payment, Fake Rails records the nonnegative four-decimal `x-pg-gateway-fee` in transaction currency. Missing metadata defaults to zero for standalone callers. Malformed fees fail creation. Confirmation retains the original value for transaction detail, clearing and statements. Existing transactions are unchanged.
 
 ## 1. Purpose and scope
 

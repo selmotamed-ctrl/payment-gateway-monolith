@@ -1539,6 +1539,39 @@ async fn advance_step_exposes_the_step_machine_one_step_at_a_time() {
 }
 
 #[tokio::test]
+async fn inquiry_only_callback_after_otp_success_preserves_the_single_posting() {
+    let mut verification = CallbackVerification::verified("attempt-1");
+    verification.must_inquire = true;
+    let harness = HarnessBuilder::default_attempt()
+        .static_flow(otp_flow())
+        .callback_verifier(std::sync::Arc::new(ScriptedCallbackVerifier::new(
+            verification,
+        )))
+        .build();
+    script_otp_success(&harness.egress);
+    harness
+        .engine
+        .initiate("attempt-1", &customer_form(), InitiateOptions::default())
+        .await
+        .expect("initiate");
+    harness
+        .engine
+        .confirm("attempt-1", &otp("123456"), ConfirmOptions::default())
+        .await
+        .expect("confirm");
+    assert_eq!(harness.ledger.confirmations().len(), 1);
+    let calls = harness.egress.requests().len();
+    let result = harness
+        .engine
+        .verify_callback("webhook", &json!({}))
+        .await
+        .expect("callback");
+    assert_eq!(result.status, PaymentStatus::Succeeded);
+    assert_eq!(harness.ledger.confirmations().len(), 1);
+    assert_eq!(harness.egress.requests().len(), calls);
+}
+
+#[tokio::test]
 async fn a_duplicate_verified_callback_settles_once() {
     let mut verification = CallbackVerification::verified("attempt-1");
     verification.evidence = form(&[

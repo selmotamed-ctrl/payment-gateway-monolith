@@ -181,7 +181,7 @@
 | `backend-rs/crates/pg-egress/src/webhook.rs` | 426 | 7 |
 | `backend-rs/crates/pg-egress/tests/executor.rs` | 1217 | 25 |
 | `backend-rs/crates/pg-egress/tests/support/mod.rs` | 488 | 0 |
-| `backend-rs/crates/pg-flow-engine/src/adapters/egress.rs` | 1394 | 10 |
+| `backend-rs/crates/pg-flow-engine/src/adapters/egress.rs` | 1426 | 11 |
 | `backend-rs/crates/pg-flow-engine/src/adapters/ledger.rs` | 1201 | 8 |
 | `backend-rs/crates/pg-flow-engine/src/adapters/provider.rs` | 549 | 2 |
 | `backend-rs/crates/pg-flow-engine/src/adapters/sinks.rs` | 242 | 2 |
@@ -208,7 +208,7 @@
 | `backend-rs/crates/pg-flow-engine/tests/egress_policy.rs` | 676 | 11 |
 | `backend-rs/crates/pg-flow-engine/tests/gateway_contract.rs` | 619 | 12 |
 | `backend-rs/crates/pg-flow-engine/tests/golden_transforms.rs` | 118 | 1 |
-| `backend-rs/crates/pg-flow-engine/tests/rails.rs` | 1757 | 34 |
+| `backend-rs/crates/pg-flow-engine/tests/rails.rs` | 1790 | 35 |
 | `backend-rs/crates/pg-flow-engine/tests/spec_materialize.rs` | 264 | 6 |
 | `backend-rs/crates/pg-flow-engine/tests/step_executor.rs` | 769 | 19 |
 | `backend-rs/crates/pg-flow-engine/tests/support/mod.rs` | 1394 | 0 |
@@ -585,7 +585,7 @@
 | `backend-rs/bins/core-rs/src/routes/checkout/academy.rs` | 323 | 4 |
 | `backend-rs/bins/core-rs/src/routes/checkout/confirm_writes.rs` | 2812 | 20 |
 | `backend-rs/bins/core-rs/src/routes/checkout/fake_rails.rs` | 189 | 3 |
-| `backend-rs/bins/core-rs/src/routes/checkout/inbound_writes.rs` | 3570 | 22 |
+| `backend-rs/bins/core-rs/src/routes/checkout/inbound_writes.rs` | 3569 | 22 |
 | `backend-rs/bins/core-rs/src/routes/checkout/initiate_writes.rs` | 2808 | 29 |
 | `backend-rs/bins/core-rs/src/routes/checkout/pay.rs` | 1212 | 8 |
 | `backend-rs/bins/core-rs/src/routes/checkout/return_cooldown.rs` | 313 | 7 |
@@ -715,7 +715,7 @@
 | `backend-rs/bins/fake-rails-rs/src/plane.rs` | 248 | 2 |
 | `backend-rs/bins/fake-rails-rs/src/portal.rs` | 7420 | 22 |
 | `backend-rs/bins/fake-rails-rs/src/provider_auth.rs` | 2824 | 8 |
-| `backend-rs/bins/fake-rails-rs/src/rails.rs` | 5342 | 6 |
+| `backend-rs/bins/fake-rails-rs/src/rails.rs` | 5372 | 7 |
 | `backend-rs/bins/fake-rails-rs/src/redact.rs` | 514 | 5 |
 | `backend-rs/bins/fake-rails-rs/src/refunds.rs` | 292 | 1 |
 | `backend-rs/bins/fake-rails-rs/src/sdk.rs` | 189 | 3 |
@@ -729,7 +729,7 @@
 | `backend-rs/bins/fake-rails-rs/tests/http.rs` | 3997 | 0 |
 | `backend-rs/bins/fake-rails-rs/tests/portal_postgres.rs` | 393 | 0 |
 | `backend-rs/bins/fake-rails-rs/tests/postgres.rs` | 2066 | 0 |
-| `backend-rs/bins/fake-rails-rs/tests/provider_conformance.rs` | 2429 | 3 |
+| `backend-rs/bins/fake-rails-rs/tests/provider_conformance.rs` | 2437 | 3 |
 | `backend-rs/bins/merchant-edge/src/access_log.rs` | 614 | 10 |
 | `backend-rs/bins/merchant-edge/src/app.rs` | 1582 | 26 |
 | `backend-rs/bins/merchant-edge/src/config.rs` | 684 | 6 |
@@ -1089,4 +1089,4 @@
 | `tests/unit/wallet-details.test.ts` | 100 | 13 |
 
 - Total files: **1083**
-- Total literal test declarations: **7343**
+- Total literal test declarations: **7346**

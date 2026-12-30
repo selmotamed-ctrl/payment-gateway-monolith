@@ -2393,6 +2393,28 @@ async fn commit_rail_outcome(
     Ok(response)
 }
 
+// Core sends the pinned route cost in transaction currency. Standalone simulator
+// clients have no route model and retain the zero-fee default.
+fn gateway_fee(header: Option<&str>) -> ApiResult<String> {
+    let value = header.unwrap_or("0.0000");
+    if let Some((whole, fraction)) = value.split_once('.') {
+        if (1..=14).contains(&whole.len())
+            && fraction.len() == 4
+            && whole
+                .bytes()
+                .chain(fraction.bytes())
+                .all(|b| b.is_ascii_digit())
+        {
+            return Ok(value.to_owned());
+        }
+    }
+    Err(ApiError::new(
+        400,
+        "INVALID_GATEWAY_FEE",
+        "Expected a non-negative four-decimal gateway fee",
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_new_transaction(
     config: &crate::config::Config,
@@ -2517,7 +2539,7 @@ fn build_new_transaction(
         requested_amount_wire: requested_wire,
         normalized_amount_lyd: normalized_lyd,
         settled_amount_lyd: None,
-        gateway_fee_lyd: "0.0000".to_owned(),
+        gateway_fee_lyd: gateway_fee(request.header("x-pg-gateway-fee"))?,
         currency,
         collection_mode,
         customer_identifier_masked: mask_customer(descriptor.gateway_code, customer.as_deref()),
@@ -5265,6 +5287,14 @@ pub async fn handle_rails(state: &AppState, request: &RailRequest) -> ApiResult<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gateway_fee_defaults_only_when_absent() {
+        assert_eq!(gateway_fee(None).unwrap(), "0.0000");
+        for invalid in ["", "-0.3000", "1.23456", "1e2.0000", "100000000000000.0000"] {
+            assert!(gateway_fee(Some(invalid)).is_err());
+        }
+    }
 
     #[test]
     fn route_table_covers_every_rail_and_the_otp_families() {

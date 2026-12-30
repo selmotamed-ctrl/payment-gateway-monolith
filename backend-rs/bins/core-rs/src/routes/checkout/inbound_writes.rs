@@ -1162,28 +1162,27 @@ impl InboundCallbackVerifier {
                 "INBOUND_ENVIRONMENT_MISMATCH",
             ));
         }
-        // The attempt's pinned credential set must belong to the channel's gateway and plane
-        // before any IP-only / inquiry-only path can finalize it.
-        if let Some(reason) = self
-            .validate_attempt_credential_binding(&channel, &attempt)
-            .await?
-        {
-            return Ok(CallbackVerification::rejected(reason));
-        }
-
-        if channel.verify_method == "IP_ONLY" {
-            // An IP-only channel with no allowlist would accept every source: fail closed.
-            if allowlist_entries(channel.ip_allowlist.as_ref()).is_empty() {
-                return Ok(CallbackVerification::rejected(
-                    "INBOUND_IP_ALLOWLIST_MISSING",
+        // Each path checks the pinned set's gateway and plane exactly once.
+        // Inquiry-only methods never need encrypted entries. Signed methods
+        // validate the binding in the same read that loads the verification keys.
+        if !keyed_method {
+            if let Some(reason) = self
+                .validate_attempt_credential_binding(&channel, &attempt)
+                .await?
+            {
+                return Ok(CallbackVerification::rejected(reason));
+            }
+            if channel.verify_method == "IP_ONLY" {
+                if allowlist_entries(channel.ip_allowlist.as_ref()).is_empty() {
+                    return Ok(CallbackVerification::rejected(
+                        "INBOUND_IP_ALLOWLIST_MISSING",
+                    ));
+                }
+                return Ok(verified_inquiry_only(
+                    attempt.id,
+                    "IP_ONLY_REQUIRES_INQUIRY",
                 ));
             }
-            return Ok(verified_inquiry_only(
-                attempt.id,
-                "IP_ONLY_REQUIRES_INQUIRY",
-            ));
-        }
-        if channel.verify_method == "NONE_PLUS_INQUIRY" {
             return Ok(verified_inquiry_only(
                 attempt.id,
                 "UNSIGNED_REQUIRES_INQUIRY",
@@ -1284,27 +1283,11 @@ impl InboundCallbackVerifier {
         {
             return Ok(Some("INBOUND_CREDENTIAL_BINDING_MISMATCH"));
         }
-        if let Some(route_id) = channel.route_id {
-            let route: Option<(Uuid, Uuid)> = sqlx::query_as(
-                "SELECT gateway_id, credential_set_id FROM rail_routes WHERE id = $1",
-            )
-            .bind(route_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|error| verifier_db_error(&error))?;
-            let Some((route_gateway_id, _)) = route else {
-                return Ok(Some("INBOUND_ROUTE_MISSING"));
-            };
-            if route_gateway_id != channel.gateway_id {
-                return Ok(Some("INBOUND_ROUTE_GATEWAY_MISMATCH"));
-            }
-        }
         Ok(None)
     }
 
-    /// Resolves verification secrets from the channel-bound credential sets: the channel route's
-    /// credential set (when the channel names a route) and the attempt's pinned set. Every set
-    /// must belong to the channel's gateway and plane; a cross-gateway credential set is rejected.
+    /// `find_attempt` already binds the route to the channel and gateway. Routes
+    /// select a credential policy, while the attempt pins the actual credential set.
     async fn resolve_bound_secrets(
         &self,
         channel: &InboundChannel,
@@ -1314,82 +1297,61 @@ impl InboundCallbackVerifier {
         let Some(attempt_credential_set_id) = attempt.credential_set_id else {
             return Ok(Err("INBOUND_CREDENTIAL_MISSING"));
         };
-        let mut candidate_ids = vec![attempt_credential_set_id];
-        if let Some(route_id) = channel.route_id {
-            let route: Option<(Uuid, Uuid)> = sqlx::query_as(
-                "SELECT gateway_id, credential_set_id FROM rail_routes WHERE id = $1",
-            )
-            .bind(route_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|error| verifier_db_error(&error))?;
-            let Some((route_gateway_id, route_credential_set_id)) = route else {
-                return Ok(Err("INBOUND_ROUTE_MISSING"));
-            };
-            if route_gateway_id != channel.gateway_id {
-                return Ok(Err("INBOUND_ROUTE_GATEWAY_MISMATCH"));
-            }
-            if route_credential_set_id != attempt_credential_set_id {
-                candidate_ids.push(route_credential_set_id);
-            }
-        }
         let mut resolved = ResolvedSecrets::default();
-        for credential_set_id in candidate_ids {
-            let row = sqlx::query_as::<_, CredentialSetRow>(
-                "SELECT gateway_id, env::text AS env, entries_ciphertext,
-                        owner_type::text AS owner_type
-                   FROM credential_sets
-                  WHERE id = $1",
-            )
-            .bind(credential_set_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|error| verifier_db_error(&error))?;
-            let Some(row) = row else {
-                return Ok(Err("INBOUND_CREDENTIAL_MISSING"));
+        let row = sqlx::query_as::<_, CredentialSetRow>(
+            "SELECT gateway_id, env::text AS env, entries_ciphertext,
+                    owner_type::text AS owner_type
+               FROM credential_sets
+              WHERE id = $1",
+        )
+        .bind(attempt_credential_set_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| verifier_db_error(&error))?;
+        let Some(row) = row else {
+            return Ok(Err("INBOUND_CREDENTIAL_MISSING"));
+        };
+        if row.gateway_id != channel.gateway_id
+            || !row.env.eq_ignore_ascii_case(&channel.execution_plane)
+        {
+            return Ok(Err("INBOUND_CREDENTIAL_BINDING_MISMATCH"));
+        }
+        let entries = match row.entries_ciphertext {
+            Value::Array(entries) => entries,
+            _ => Vec::new(),
+        };
+        if row.owner_type == "MERCHANT" {
+            resolved.merchant_owned = true;
+        }
+        for entry in entries {
+            let Value::Object(entry) = entry else {
+                continue;
             };
-            if row.gateway_id != channel.gateway_id
-                || !row.env.eq_ignore_ascii_case(&channel.execution_plane)
-            {
-                return Ok(Err("INBOUND_CREDENTIAL_BINDING_MISMATCH"));
-            }
-            let entries = match row.entries_ciphertext {
-                Value::Array(entries) => entries,
-                _ => Vec::new(),
+            let Some(key) = entry.get("key").and_then(Value::as_str) else {
+                continue;
             };
-            if row.owner_type == "MERCHANT" {
-                resolved.merchant_owned = true;
+            if secret_key_ref.is_some_and(|wanted| !secret_key_matches(key, wanted)) {
+                continue;
             }
-            for entry in entries {
-                let Value::Object(entry) = entry else {
-                    continue;
-                };
-                let Some(key) = entry.get("key").and_then(Value::as_str) else {
-                    continue;
-                };
-                if secret_key_ref.is_some_and(|wanted| !secret_key_matches(key, wanted)) {
-                    continue;
+            let Some(value) = entry.get("value").and_then(Value::as_str) else {
+                continue;
+            };
+            let is_secret = entry
+                .get("isSecret")
+                .or_else(|| entry.get("is_secret"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let plaintext = if is_secret {
+                match self.vault.open_with(value, CREDENTIAL_SET_KEY) {
+                    Ok(plaintext) => plaintext,
+                    // A credential the vault cannot open never verifies a callback.
+                    Err(_) => continue,
                 }
-                let Some(value) = entry.get("value").and_then(Value::as_str) else {
-                    continue;
-                };
-                let is_secret = entry
-                    .get("isSecret")
-                    .or_else(|| entry.get("is_secret"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let plaintext = if is_secret {
-                    match self.vault.open_with(value, CREDENTIAL_SET_KEY) {
-                        Ok(plaintext) => plaintext,
-                        // A credential the vault cannot open never verifies a callback.
-                        Err(_) => continue,
-                    }
-                } else {
-                    value.to_owned()
-                };
-                if !resolved.entries.contains(&plaintext) {
-                    resolved.entries.push(plaintext);
-                }
+            } else {
+                value.to_owned()
+            };
+            if !resolved.entries.contains(&plaintext) {
+                resolved.entries.push(plaintext);
             }
         }
         Ok(Ok(resolved))
@@ -3392,7 +3354,7 @@ mod tests {
         {
             Ok(pool) => pool,
             Err(error) => {
-                eprintln!("SKIP: PostgreSQL is unreachable at {base}: {error}");
+                eprintln!("SKIP: PostgreSQL is unreachable: {error}");
                 return;
             }
         };
@@ -3418,7 +3380,7 @@ mod tests {
             "CREATE TABLE gateway_versions (id uuid PRIMARY KEY, gateway_id uuid NOT NULL)",
             "CREATE TABLE crypto_profiles (id uuid PRIMARY KEY, algorithm text, secret_key_ref text, secret_key_encoding text, canonicalization_mode text, template_string text, included_fields jsonb, excluded_fields jsonb, output_encoding text)",
             "CREATE TABLE credential_sets (id uuid PRIMARY KEY, gateway_id uuid NOT NULL, env text NOT NULL, owner_type text NOT NULL, owner_merchant_id uuid, settlement_target text, entries_ciphertext jsonb NOT NULL, status text NOT NULL, created_at timestamptz DEFAULT now())",
-            "CREATE TABLE rail_routes (id uuid PRIMARY KEY, gateway_id uuid NOT NULL, credential_set_id uuid NOT NULL, provider_source text NOT NULL, provider_environment text NOT NULL)",
+            "CREATE TABLE rail_routes (id uuid PRIMARY KEY, gateway_id uuid NOT NULL, credential_policy text NOT NULL, provider_source text NOT NULL, provider_environment text NOT NULL)",
             "CREATE TABLE payment_attempts (id uuid PRIMARY KEY, reference text, provider_reference text, network_reference text, gateway_reference text, env text NOT NULL, credential_set_id uuid, gateway_version_id uuid NOT NULL, route_id uuid NOT NULL, provider_source text NOT NULL, provider_environment text NOT NULL, created_at timestamptz DEFAULT now())",
             "CREATE TABLE confirmation_channels (id uuid PRIMARY KEY, gateway_version_id uuid NOT NULL, route_id uuid, path_token text NOT NULL, crypto_profile_id uuid, verify_method text NOT NULL, signature_header text, timestamp_selector text, timestamp_tolerance_sec integer NOT NULL, ip_allowlist jsonb, body_format text NOT NULL, correlation_selector text, event_map jsonb NOT NULL, must_inquire boolean NOT NULL, ack_status integer NOT NULL, ack_body_template text, execution_plane text NOT NULL)",
         ];
@@ -3445,10 +3407,10 @@ mod tests {
             "INSERT INTO gateway_versions VALUES ('00000000-0000-4000-8000-000000000012','00000000-0000-4000-8000-000000000002')",
             "INSERT INTO credential_sets (id,gateway_id,env,owner_type,settlement_target,entries_ciphertext,status) VALUES ('00000000-0000-4000-8000-000000000021','00000000-0000-4000-8000-000000000001','LIVE','PLATFORM','PLATFORM_CLEARING','[{\"key\":\"secret\",\"value\":\"shared-secret\",\"isSecret\":false}]'::jsonb,'VERIFIED')",
             "INSERT INTO credential_sets (id,gateway_id,env,owner_type,settlement_target,entries_ciphertext,status) VALUES ('00000000-0000-4000-8000-000000000022','00000000-0000-4000-8000-000000000002','LIVE','PLATFORM','PLATFORM_CLEARING','[{\"key\":\"secret\",\"value\":\"shared-secret\",\"isSecret\":false}]'::jsonb,'VERIFIED')",
-            "INSERT INTO rail_routes VALUES ('00000000-0000-4000-8000-000000000031','00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000021','EMULATED_FAKE_RAILS','EMULATOR')",
-            "INSERT INTO rail_routes VALUES ('00000000-0000-4000-8000-000000000032','00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000022','EMULATED_FAKE_RAILS','EMULATOR')",
+            "INSERT INTO rail_routes VALUES ('00000000-0000-4000-8000-000000000031','00000000-0000-4000-8000-000000000001','PLATFORM','EMULATED_FAKE_RAILS','EMULATOR')",
+            "INSERT INTO rail_routes VALUES ('00000000-0000-4000-8000-000000000032','00000000-0000-4000-8000-000000000002','PLATFORM','EMULATED_FAKE_RAILS','EMULATOR')",
             // Second route on gateway 1 (different route from the channel's bound route).
-            "INSERT INTO rail_routes VALUES ('00000000-0000-4000-8000-000000000033','00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000021','EMULATED_FAKE_RAILS','EMULATOR')",
+            "INSERT INTO rail_routes VALUES ('00000000-0000-4000-8000-000000000033','00000000-0000-4000-8000-000000000001','PLATFORM','EMULATED_FAKE_RAILS','EMULATOR')",
             "INSERT INTO payment_attempts (id,reference,provider_reference,env,credential_set_id,gateway_version_id,route_id,provider_source,provider_environment) VALUES ('00000000-0000-4000-8000-000000000041','REF-ONE','PROV-1','LIVE','00000000-0000-4000-8000-000000000021','00000000-0000-4000-8000-000000000011','00000000-0000-4000-8000-000000000031','EMULATED_FAKE_RAILS','EMULATOR')",
             // Attempt on gateway 1 pinned to route 033, not the channel route 031.
             "INSERT INTO payment_attempts (id,reference,provider_reference,env,credential_set_id,gateway_version_id,route_id,provider_source,provider_environment) VALUES ('00000000-0000-4000-8000-000000000048','REF-ROUTE','PROV-ROUTE','LIVE','00000000-0000-4000-8000-000000000021','00000000-0000-4000-8000-000000000011','00000000-0000-4000-8000-000000000033','EMULATED_FAKE_RAILS','EMULATOR')",
@@ -3477,12 +3439,23 @@ mod tests {
         let verify = |token: &'static str, body: Value, source_ip: &'static str| {
             let pool = pool.clone();
             async move {
+                let raw_body = body.to_string().into_bytes();
+                let mut headers = BTreeMap::new();
+                if token == "tok-signed" {
+                    headers.insert(
+                        "x-signature".to_owned(),
+                        encode_output(
+                            &hmac_sha256(b"shared-secret", &raw_body),
+                            OutputEncoding::HexLower,
+                        ),
+                    );
+                }
                 let verifier = InboundCallbackVerifier {
                     pool: pool.clone(),
                     vault: Arc::new(PgVaultAdapter::from_process_env()),
                     request: Arc::new(InboundRequest {
-                        raw_body: body.to_string().into_bytes(),
-                        headers: BTreeMap::new(),
+                        raw_body,
+                        headers,
                         source_ip: source_ip.to_owned(),
                         environment: "LIVE".to_owned(),
                     }),
@@ -3557,6 +3530,32 @@ mod tests {
         assert_eq!(
             own2.attempt_id.as_deref(),
             Some("00000000-0000-4000-8000-000000000042")
+        );
+
+        // Route-bound Edfali-style callbacks require inquiry even after correlation.
+        sqlx::query("UPDATE confirmation_channels SET verify_method = 'NONE_PLUS_INQUIRY' WHERE path_token = 'tok-gw1'")
+            .execute(&pool).await.unwrap();
+        let unsigned = verify("tok-gw1", json!({"reference": "PROV-1"}), "10.1.2.3").await;
+        assert!(unsigned.verified && unsigned.must_inquire);
+        assert_eq!(
+            unsigned.reason.as_deref(),
+            Some("UNSIGNED_REQUIRES_INQUIRY")
+        );
+
+        // Keyed callbacks also resolve only the attempt's pinned set.
+        sqlx::query("UPDATE confirmation_channels SET verify_method = 'HMAC_BODY', path_token = 'tok-signed' WHERE path_token = 'tok-gw1'")
+            .execute(&pool).await.unwrap();
+        let signed = verify("tok-signed", json!({"reference": "PROV-1"}), "10.1.2.3").await;
+        assert!(signed.verified);
+        let mismatch = verify(
+            "tok-signed",
+            json!({"reference": "PROV-MISMATCH"}),
+            "10.1.2.3",
+        )
+        .await;
+        assert_eq!(
+            mismatch.reason.as_deref(),
+            Some("INBOUND_CREDENTIAL_BINDING_MISMATCH")
         );
 
         pool.close().await;
