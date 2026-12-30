@@ -126,6 +126,7 @@ anyhow = "1.0.105"
 parking_lot = "0.13"
 dashmap = "6.2.1"
 moka = { version = "0.12.16", features = ["sync"] }
+smallvec = { version = "1.16.6", default-features = false }
 tempfile = "3.27"
 mimalloc = "0.1.52"
 brotli = "9.1.3"

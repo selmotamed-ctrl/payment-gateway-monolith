@@ -23,8 +23,8 @@
 | `backend-rs/crates/pg-config/src/workers.rs` | 169 | 3 |
 | `backend-rs/crates/pg-crypto/src/audit_anchor.rs` | 134 | 1 |
 | `backend-rs/crates/pg-crypto/src/canonical.rs` | 498 | 6 |
-| `backend-rs/crates/pg-crypto/src/digest.rs` | 173 | 3 |
-| `backend-rs/crates/pg-crypto/src/fnv.rs` | 55 | 3 |
+| `backend-rs/crates/pg-crypto/src/digest.rs` | 174 | 3 |
+| `backend-rs/crates/pg-crypto/src/fnv.rs` | 89 | 4 |
 | `backend-rs/crates/pg-crypto/src/inbound_auth.rs` | 267 | 2 |
 | `backend-rs/crates/pg-crypto/src/key_provider.rs` | 275 | 1 |
 | `backend-rs/crates/pg-crypto/src/pii.rs` | 150 | 2 |
@@ -33,6 +33,7 @@
 | `backend-rs/crates/pg-crypto/src/vault.rs` | 910 | 9 |
 | `backend-rs/crates/pg-crypto/src/vault_v2.rs` | 556 | 2 |
 | `backend-rs/crates/pg-crypto/src/webhooks.rs` | 210 | 2 |
+| `backend-rs/crates/pg-crypto/tests/alloc_budget.rs` | 112 | 1 |
 | `backend-rs/crates/pg-crypto/tests/golden_canonical.rs` | 70 | 2 |
 | `backend-rs/crates/pg-crypto/tests/golden_fnv.rs` | 65 | 2 |
 | `backend-rs/crates/pg-crypto/tests/golden_pgbkv2.rs` | 115 | 2 |
@@ -142,11 +143,13 @@
 | `backend-rs/crates/pg-domain-gov/src/states.rs` | 508 | 5 |
 | `backend-rs/crates/pg-domain-gov/src/subject.rs` | 639 | 6 |
 | `backend-rs/crates/pg-domain-gov/src/subject_v2.rs` | 308 | 2 |
-| `backend-rs/crates/pg-domain-ledger/src/fold.rs` | 175 | 5 |
+| `backend-rs/crates/pg-domain-ledger/src/fold.rs` | 297 | 6 |
+| `backend-rs/crates/pg-domain-ledger/src/minor_units.rs` | 276 | 3 |
 | `backend-rs/crates/pg-domain-ledger/src/repair.rs` | 378 | 11 |
 | `backend-rs/crates/pg-domain-ledger/src/rounding.rs` | 577 | 14 |
-| `backend-rs/crates/pg-domain-ledger/src/shard.rs` | 425 | 13 |
-| `backend-rs/crates/pg-domain-ledger/src/template.rs` | 772 | 17 |
+| `backend-rs/crates/pg-domain-ledger/src/shard.rs` | 461 | 14 |
+| `backend-rs/crates/pg-domain-ledger/src/template.rs` | 998 | 18 |
+| `backend-rs/crates/pg-domain-ledger/tests/alloc_budget.rs` | 205 | 1 |
 | `backend-rs/crates/pg-domain-recon/src/amount.rs` | 201 | 4 |
 | `backend-rs/crates/pg-domain-recon/src/camt053.rs` | 287 | 2 |
 | `backend-rs/crates/pg-domain-recon/src/context.rs` | 256 | 4 |
@@ -241,7 +244,7 @@
 | `backend-rs/crates/pg-http/src/metrics.rs` | 1031 | 10 |
 | `backend-rs/crates/pg-http/src/net.rs` | 483 | 8 |
 | `backend-rs/crates/pg-http/src/policy.rs` | 302 | 3 |
-| `backend-rs/crates/pg-http/src/rate_limit.rs` | 197 | 3 |
+| `backend-rs/crates/pg-http/src/rate_limit.rs` | 227 | 4 |
 | `backend-rs/crates/pg-http/src/rate_policy.rs` | 126 | 1 |
 | `backend-rs/crates/pg-http/src/redact.rs` | 243 | 3 |
 | `backend-rs/crates/pg-http/src/request_id.rs` | 90 | 4 |
@@ -249,13 +252,15 @@
 | `backend-rs/crates/pg-http/src/security.rs` | 173 | 4 |
 | `backend-rs/crates/pg-http/src/trace.rs` | 193 | 3 |
 | `backend-rs/crates/pg-http/src/validation.rs` | 146 | 2 |
-| `backend-rs/crates/pg-ledger/src/accounts.rs` | 1576 | 9 |
+| `backend-rs/crates/pg-http/tests/alloc_budget.rs` | 105 | 1 |
+| `backend-rs/crates/pg-ledger/src/accounts.rs` | 1582 | 9 |
 | `backend-rs/crates/pg-ledger/src/error.rs` | 305 | 2 |
-| `backend-rs/crates/pg-ledger/src/poster.rs` | 882 | 5 |
-| `backend-rs/crates/pg-ledger/src/projection.rs` | 315 | 2 |
+| `backend-rs/crates/pg-ledger/src/poster.rs` | 1307 | 7 |
+| `backend-rs/crates/pg-ledger/src/projection.rs` | 318 | 2 |
 | `backend-rs/crates/pg-ledger/src/reads.rs` | 744 | 9 |
 | `backend-rs/crates/pg-ledger/src/repair.rs` | 652 | 15 |
 | `backend-rs/crates/pg-ledger/src/template.rs` | 497 | 4 |
+| `backend-rs/crates/pg-ledger/tests/alloc_budget.rs` | 139 | 1 |
 | `backend-rs/crates/pg-ledger/tests/financial_integrity_pg.rs` | 999 | 5 |
 | `backend-rs/crates/pg-ledger/tests/live_pg.rs` | 1449 | 17 |
 | `backend-rs/crates/pg-mtls/src/crl.rs` | 416 | 5 |
@@ -1083,5 +1088,5 @@
 | `tests/unit/ui-locale-default.test.ts` | 25 | 2 |
 | `tests/unit/wallet-details.test.ts` | 100 | 13 |
 
-- Total files: **1078**
-- Total literal test declarations: **7329**
+- Total files: **1083**
+- Total literal test declarations: **7343**

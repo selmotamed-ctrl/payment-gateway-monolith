@@ -37,6 +37,7 @@
 #![forbid(unsafe_code)]
 
 pub mod fold;
+pub mod minor_units;
 pub mod repair;
 pub mod rounding;
 pub mod shard;
@@ -44,7 +45,11 @@ pub mod template;
 
 pub use fold::assign_sequences;
 pub use fold::fold_lines;
+pub use fold::fold_lines_into;
 pub use fold::ShardFold;
+pub use minor_units::{
+    MinorUnits4, MAX_MINOR_UNITS_4, MIN_MINOR_UNITS_4, MONEY_SCALE_4, SCALE_FACTOR_4,
+};
 pub use repair::plan_shard_repair;
 pub use repair::ShardRepairKind;
 pub use repair::ShardRepairPlan;

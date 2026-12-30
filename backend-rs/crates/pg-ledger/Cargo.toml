@@ -17,6 +17,7 @@ sqlx.workspace = true
 tokio.workspace = true
 async-trait.workspace = true
 parking_lot.workspace = true
+smallvec.workspace = true
 sha2.workspace = true
 hex.workspace = true
 pg-db.workspace = true

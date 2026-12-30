@@ -38,13 +38,23 @@ pub const HOT_SYSTEM_SHARD_WIDTH: u32 = 128;
 /// Re-implemented locally (there is no `pg-crypto` dependency in this crate); the constants and the
 /// algorithm are the reference ones: offset basis `0x811c9dc5`, prime `0x01000193`.
 #[must_use]
+#[inline]
 pub fn fnv1a32_utf16(value: &str) -> u32 {
     const OFFSET_BASIS: u32 = 0x811c_9dc5;
     const PRIME: u32 = 0x0100_0193;
     let mut hash = OFFSET_BASIS;
-    for unit in value.encode_utf16() {
-        hash ^= u32::from(unit);
-        hash = hash.wrapping_mul(PRIME);
+    if value.is_ascii() {
+        // Every ASCII byte equals its single UTF-16 code unit; skipping UTF-8 decoding
+        // preserves bit-for-bit parity with JavaScript's `charCodeAt` loop.
+        for &byte in value.as_bytes() {
+            hash ^= u32::from(byte);
+            hash = hash.wrapping_mul(PRIME);
+        }
+    } else {
+        for unit in value.encode_utf16() {
+            hash ^= u32::from(unit);
+            hash = hash.wrapping_mul(PRIME);
+        }
     }
     hash
 }
@@ -420,5 +430,31 @@ mod tests {
         );
         // The failed call leaves the lines untouched.
         assert!(template.lines.iter().all(|line| line.shard_id == 0));
+    }
+
+    #[test]
+    fn fnv1a32_ascii_fast_path_matches_utf16_oracle() {
+        fn oracle(value: &str) -> u32 {
+            let mut hash: u32 = 0x811c_9dc5;
+            for unit in value.encode_utf16() {
+                hash ^= u32::from(unit);
+                hash = hash.wrapping_mul(0x0100_0193);
+            }
+            hash
+        }
+        for sample in [
+            "",
+            "a",
+            "foobar",
+            "pay-attempt-01945a2b-7c3d-7000-8000-0123456789ab",
+            "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_",
+            "café",
+            "مرجع-دفع-123",
+            "日本語テスト",
+            "mix-ascii-😀-end",
+            "\0\n\t\x7f",
+        ] {
+            assert_eq!(fnv1a32_utf16(sample), oracle(sample), "sample={sample:?}");
+        }
     }
 }

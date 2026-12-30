@@ -465,3 +465,20 @@ Baseline commit `7c2476f442ecb5f4363bb6647ddd533f1e8bb9cd` (schema 54, `pg_fi_be
   - `paired-p1-10pairs` (2 s + 8 s): `cpu_ms_per_posting` **`IMPROVED`** `0.0863 → 0.0786 ms/post` (**-8.9%**, CI `[+5.5%, +12.3%]`); wall-clock CIs cross zero → **`INCONCLUSIVE`**.
   - 2-pair curve: `p=64` candidate `1,650.7 / 1,652.3` vs baseline `1,517.6 / 1,535.1` (**+8.2%**), CPU `-11.2%`.
 - **Unmeasured / scope caveat:** `pg-bench ledger` exercises 2-line `ADJUSTMENT` with explicit account IDs; full 5-line confirmation throughput, 10×-history read API latency, mixed foreground + active audit load and 30-min sustained soak remain unmeasured. Raw JSONs stored under conversation scratch `bench/{paired,paired-tmpfs}/`.
+
+## 2026-12-30 — Blood optimizations micro-benchmarks, allocation budgets & PG18 smoke
+
+Test-only deterministic `tests/alloc_budget.rs` gates (`--release`, `--test-threads=1`, Rust `1.100.1`, Intel Core i5-12450H, fat LTO, `codegen-units = 1`, `panic = "unwind"`):
+
+| Operation | Baseline allocs (bytes) | After allocs (bytes) | Baseline ns/op | After ns/op | Change |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `pg-http::FixedWindowLimiter::check` (hit) | 1 (24 B) | **0 (0 B)** | 641.50 | **56.05** | **11.45× faster** |
+| `pg-domain-ledger::fold_lines` (4 lines) | 2 (688 B) | **1 (192 B)** | 102.44 | **29.11–31.09** | **3.3–3.5× faster** |
+| `pg-domain-ledger::fold_lines_into` (4 lines, warm) | — | **0 (0 B)** | — | **24.05–24.95** | **4.1–4.3× faster** |
+| `pg-ledger::canonical_resolved_hash` (4 lines) | 15 (2,419 B) | **1 (64 B)** | 1,101.41 | **527.63–545.71** | **~2.0× faster, 15× fewer allocs** |
+| `pg-domain-ledger::shard_for_reference` (ASCII) | 0 (0 B) | **0 (0 B)** | 31.94 | **24.77–25.36** | **1.26–1.29× faster** |
+| `pg-crypto::fnv1a32_utf16` (ASCII) | 0 (0 B) | **0 (0 B)** | 31.27 | **25.10** | **1.25× faster** |
+| `pg-crypto::timing_safe_string_equal` | 2 (64 B) | **0 (0 B)** | 131.06 | **130.68** | **0 allocs + `Zeroizing<[u8; 32]>`** |
+| `pg-domain-ledger::validate_template` (4 lines) | 5 (247 B) | 5 (247 B) | 79.72 | **76.68–77.36** | **1.03–1.04× faster** (initial `i128` try regressed to 91.56 ns and was replaced with `i64` checked math) |
+
+Isolated disposable PostgreSQL 18.7 verification (`fsync=on`, `synchronous_commit=on`, `jit=off`, disk `/tmp`, port `55449`, schema 55; not directly comparable with historical `tmpfs` Round-4/Dec-29 throughput): `financial_integrity_pg` 5/5 (seeded), `live_pg` 17/17 (clean migrated), and `pg-bench --json ledger --posters 1,8,16,32 --duration 6s --shards 16` completed 25,493 postings (`1`: 181.9/s, 0.258 CPU ms/post; `8`: 892.5/s, 0.351; `16`: 1,389.8/s, 0.417; `32`: 1,774.8/s, 0.456) with 0 failures, 0 deadlocks, `equation_drift="0.0000"`, `shards_ok=true`, and `gapless_seq_ok=true` at every stage. Paired `tmpfs` baseline-vs-candidate `pg-bench ledger` and uninstalled external tools (`gungraun`, `kani`, `cargo-pgo`/`llvm-bolt`, `cargo-mutants`, `stateright`) remain unrun.

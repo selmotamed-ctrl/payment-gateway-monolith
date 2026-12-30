@@ -25,17 +25,23 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
-use std::sync::OnceLock;
-
 use chrono::NaiveDateTime;
 use pg_domain_ledger::{
     assign_sequences, fold_lines, route_validated_lines, validate_template, Direction, LineRoute,
-    ShardFold, ValidatedLine,
+    MinorUnits4, ShardFold, ValidatedLine,
 };
 use rust_decimal::Decimal;
+use smallvec::SmallVec;
 use sqlx::{FromRow, PgConnection, Row};
 use uuid::Uuid;
+
+/// Stack capacity for typical double-entry postings (2..=8 lines) before spilling to the heap.
+const INLINE_LINES: usize = 8;
+/// Upper line count for the contiguous sorted-insert daily-balance fold before falling back to
+/// `BTreeMap` to preserve `O(n log n)` scaling on large batch postings.
+const SMALL_DAILY_FOLD_THRESHOLD: usize = 32;
+/// Linear-scan cutoff over sorted `folds` before switching to `binary_search_by_key`.
+const LINEAR_FOLD_LOOKUP_THRESHOLD: usize = 16;
 
 use crate::accounts::{resolve_and_validate_accounts, AccountCache};
 use crate::error::LedgerError;
@@ -139,8 +145,14 @@ pub fn canonical_template_hash(template: &JournalTemplate) -> String {
     canonical_template_hash_with_currency(template, &normalized_currency)
 }
 
+use std::sync::OnceLock;
+
 /// Deterministic, order-independent SHA-256 hex digest over the economically relevant fields and
 /// **exact resolved `gl_account_id`s** of every line.
+///
+/// Streams the canonical JSON encoding directly into `Sha256` with stack-formatted UUIDs and
+/// fixed-4 amounts, producing byte-for-byte identical output to the `serde_json::to_vec` schema
+/// without per-line temporary heap allocations.
 #[must_use]
 pub fn canonical_resolved_hash(
     template: &JournalTemplate,
@@ -148,44 +160,173 @@ pub fn canonical_resolved_hash(
 ) -> String {
     use sha2::{Digest, Sha256};
 
-    #[derive(serde::Serialize, PartialEq, Eq, PartialOrd, Ord)]
-    struct CanonicalResolvedLine {
-        gl_account_id: String,
+    struct Sha256Writer<'a>(&'a mut Sha256);
+
+    impl std::io::Write for Sha256Writer<'_> {
+        #[inline]
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.update(buf);
+            Ok(buf.len())
+        }
+
+        #[inline]
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[inline]
+    fn write_json_str(hasher: &mut Sha256, value: &str) {
+        let bytes = value.as_bytes();
+        // Fast path: JSON needs no escaping when there are no quotes, backslashes, or control bytes.
+        if bytes.iter().all(|&b| b >= 0x20 && b != b'"' && b != b'\\') {
+            hasher.update(*b"\"");
+            hasher.update(bytes);
+            hasher.update(*b"\"");
+        } else {
+            let _ = serde_json::to_writer(Sha256Writer(hasher), value);
+        }
+    }
+
+    #[derive(Eq)]
+    enum AmountText {
+        Stack { buf: [u8; 24], start: u8 },
+        Heap(String),
+    }
+
+    impl AmountText {
+        #[inline]
+        fn as_bytes(&self) -> &[u8] {
+            match self {
+                Self::Stack { buf, start } => &buf[usize::from(*start)..],
+                Self::Heap(text) => text.as_bytes(),
+            }
+        }
+    }
+
+    impl PartialEq for AmountText {
+        fn eq(&self, other: &Self) -> bool {
+            self.as_bytes() == other.as_bytes()
+        }
+    }
+
+    impl PartialOrd for AmountText {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    impl Ord for AmountText {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            // Matches historical `String` ordering (lexicographical ASCII, e.g. "10.0000" < "2.0000").
+            self.as_bytes().cmp(other.as_bytes())
+        }
+    }
+
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    struct ResolvedHashLine {
+        // Lowercase hyphenated UUID strings sort identically to raw 16-byte UUID order because
+        // hex digits preserve order and hyphens occupy fixed indices.
+        gl_account_id: [u8; 16],
         direction: &'static str,
-        amount: String,
+        amount: AmountText,
     }
 
-    #[derive(serde::Serialize)]
-    struct CanonicalResolvedPayload<'a> {
-        version: u8,
-        ref_type: &'a str,
-        ref_id: &'a str,
-        currency: &'a str,
-        lines: Vec<CanonicalResolvedLine>,
-    }
-
-    let normalized_currency = template.currency.trim().to_ascii_uppercase();
-    let mut lines: Vec<CanonicalResolvedLine> = template
-        .lines
-        .iter()
-        .zip(resolved_account_ids)
-        .map(|(line, account_id)| CanonicalResolvedLine {
-            gl_account_id: account_id.to_string(),
+    let mut lines: SmallVec<[ResolvedHashLine; INLINE_LINES]> =
+        SmallVec::with_capacity(template.lines.len().min(resolved_account_ids.len()));
+    for (line, account_id) in template.lines.iter().zip(resolved_account_ids) {
+        let amount = if let Some(minor) = MinorUnits4::try_from_decimal_round_half_up(line.amount) {
+            let mut buf = [0u8; 24];
+            let start = minor.write_fixed_4_ascii(&mut buf);
+            AmountText::Stack {
+                buf,
+                start: start as u8,
+            }
+        } else {
+            AmountText::Heap(pg_types::Money4::new(money4(line.amount)).to_fixed_4())
+        };
+        lines.push(ResolvedHashLine {
+            gl_account_id: *account_id.as_bytes(),
             direction: line.direction.as_str(),
-            amount: pg_types::Money4::new(money4(line.amount)).to_fixed_4(),
-        })
-        .collect();
+            amount,
+        });
+    }
     lines.sort();
 
-    let payload = CanonicalResolvedPayload {
-        version: 2,
-        ref_type: template.ref_type.trim(),
-        ref_id: template.ref_id.trim(),
-        currency: &normalized_currency,
-        lines,
-    };
-    let encoded = serde_json::to_vec(&payload).unwrap_or_default();
-    hex::encode(Sha256::digest(encoded.as_slice()))
+    let mut hasher = Sha256::new();
+    hasher.update(br#"{"version":2,"ref_type":"#);
+    write_json_str(&mut hasher, template.ref_type.trim());
+    hasher.update(br#","ref_id":"#);
+    write_json_str(&mut hasher, template.ref_id.trim());
+    hasher.update(br#","currency":"#);
+    let trimmed_currency = template.currency.trim();
+    if trimmed_currency.is_ascii() && trimmed_currency.len() <= 64 {
+        let mut upper_buf = [0u8; 64];
+        for (dst, &src) in upper_buf.iter_mut().zip(trimmed_currency.as_bytes()) {
+            *dst = src.to_ascii_uppercase();
+        }
+        let upper = std::str::from_utf8(&upper_buf[..trimmed_currency.len()])
+            .expect("ASCII uppercase bytes remain valid UTF-8");
+        write_json_str(&mut hasher, upper);
+    } else {
+        let upper = trimmed_currency.to_ascii_uppercase();
+        write_json_str(&mut hasher, &upper);
+    }
+    hasher.update(br#","lines":["#);
+    let mut uuid_buf = [0u8; 36];
+    let mut line_buf = [0u8; 160];
+    for (idx, line) in lines.iter().enumerate() {
+        let uuid_str = Uuid::from_bytes(line.gl_account_id)
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
+        let dir_bytes = line.direction.as_bytes();
+        let amt_bytes = line.amount.as_bytes();
+        let prefix = if idx > 0 {
+            br#",{"gl_account_id":""#.as_slice()
+        } else {
+            br#"{"gl_account_id":""#.as_slice()
+        };
+        let mid1 = br#"","direction":""#;
+        let mid2 = br#"","amount":""#;
+        let suffix = br#""}"#;
+        let total = prefix.len()
+            + uuid_str.len()
+            + mid1.len()
+            + dir_bytes.len()
+            + mid2.len()
+            + amt_bytes.len()
+            + suffix.len();
+        if total <= line_buf.len() {
+            let mut pos = 0;
+            for part in [
+                prefix,
+                uuid_str.as_bytes(),
+                mid1,
+                dir_bytes,
+                mid2,
+                amt_bytes,
+                suffix,
+            ] {
+                line_buf[pos..pos + part.len()].copy_from_slice(part);
+                pos += part.len();
+            }
+            hasher.update(&line_buf[..pos]);
+        } else {
+            for part in [
+                prefix,
+                uuid_str.as_bytes(),
+                mid1,
+                dir_bytes,
+                mid2,
+                amt_bytes,
+                suffix,
+            ] {
+                hasher.update(part);
+            }
+        }
+    }
+    hasher.update(b"]}");
+    hex::encode(hasher.finalize())
 }
 
 fn canonical_template_hash_with_currency(
@@ -272,7 +413,8 @@ pub async fn post_entry(
 
     // Steps 1 & 2: validate template once, then resolve and semantically validate every GL account.
     let (lines, normalized_currency) = routed_lines(conn, template, options).await?;
-    let resolved_ids: Vec<Uuid> = lines.iter().map(|line| line.gl_account_id).collect();
+    let resolved_ids: SmallVec<[Uuid; INLINE_LINES]> =
+        lines.iter().map(|line| line.gl_account_id).collect();
     let resolved_hash = canonical_resolved_hash(template, &resolved_ids);
 
     // Step 3: insert the entry with the exact resolved payload hash, or inspect the existing row.
@@ -326,34 +468,25 @@ pub async fn post_entry(
 
     // Step 4: fold per (account, shard), sorted, and reserve gapless shard sequences in one query.
     let folds = fold_lines(&lines);
-    let high_water = bump_shards(conn, &folds).await?;
-    let count_by_key: HashMap<(Uuid, i32), i64> = folds
-        .iter()
-        .map(|fold| ((fold.gl_account_id, fold.shard_id as i32), fold.line_count))
-        .collect();
+    let high_waters = bump_shards(conn, &folds).await?;
 
-    // Step 5: assign shard_seq = high_water - n + j and bulk-insert lines.
-    let mut ordinal_by_key: HashMap<(Uuid, i32), usize> = HashMap::new();
+    // Step 5: assign shard_seq = high_water - n + j and bulk-insert lines without heap HashMaps.
+    let mut ordinals: SmallVec<[usize; INLINE_LINES]> = SmallVec::from_elem(0, folds.len());
     let mut rows: Vec<PendingLine> = Vec::with_capacity(lines.len());
     for line in &lines {
-        let key = (line.gl_account_id, line.shard_id as i32);
-        let top = *high_water
-            .get(&key)
-            .ok_or(LedgerError::SequenceNotReserved {
-                gl_account_id: key.0,
-                shard_id: key.1,
-            })?;
-        let count = *count_by_key
-            .get(&key)
-            .ok_or(LedgerError::SequenceNotReserved {
-                gl_account_id: key.0,
-                shard_id: key.1,
-            })?;
-        let ordinal = {
-            let next = ordinal_by_key.entry(key).or_insert(0);
-            *next += 1;
-            *next
-        };
+        let fold_idx = find_fold_index(&folds, line.gl_account_id, line.shard_id).ok_or(
+            LedgerError::SequenceNotReserved {
+                gl_account_id: line.gl_account_id,
+                shard_id: line.shard_id as i32,
+            },
+        )?;
+        let top = high_waters[fold_idx].ok_or(LedgerError::SequenceNotReserved {
+            gl_account_id: line.gl_account_id,
+            shard_id: line.shard_id as i32,
+        })?;
+        let count = folds[fold_idx].line_count;
+        ordinals[fold_idx] += 1;
+        let ordinal = ordinals[fold_idx];
         rows.push(PendingLine {
             id: Uuid::now_v7(),
             gl_account_id: line.gl_account_id,
@@ -520,7 +653,78 @@ async fn routed_lines(
     Ok((validated.lines, normalized_currency))
 }
 
-fn fold_daily_balance_deltas(rows: &[PendingLine]) -> Vec<crate::projection::DailyBalanceDelta> {
+#[inline]
+fn find_fold_index(folds: &[ShardFold], gl_account_id: Uuid, shard_id: u32) -> Option<usize> {
+    if folds.len() <= LINEAR_FOLD_LOOKUP_THRESHOLD {
+        folds
+            .iter()
+            .position(|fold| fold.gl_account_id == gl_account_id && fold.shard_id == shard_id)
+    } else {
+        folds
+            .binary_search_by_key(&(gl_account_id, shard_id), |fold| {
+                (fold.gl_account_id, fold.shard_id)
+            })
+            .ok()
+    }
+}
+
+fn fold_daily_balance_deltas(
+    rows: &[PendingLine],
+) -> SmallVec<[crate::projection::DailyBalanceDelta; INLINE_LINES]> {
+    let mut out: SmallVec<[crate::projection::DailyBalanceDelta; INLINE_LINES]> = SmallVec::new();
+    if rows.is_empty() {
+        return out;
+    }
+    if rows.len() <= SMALL_DAILY_FOLD_THRESHOLD {
+        for row in rows {
+            let shard_id = row.shard_id as i16;
+            let key = (row.gl_account_id, shard_id);
+            let mut idx = 0;
+            let mut found = false;
+            while idx < out.len() {
+                let entry = &mut out[idx];
+                let entry_key = (entry.gl_account_id, entry.shard_id);
+                if entry_key == key {
+                    match row.direction {
+                        Direction::Debit => {
+                            entry.debit_total += row.amount;
+                            entry.net_balance += row.amount;
+                        }
+                        Direction::Credit => {
+                            entry.credit_total += row.amount;
+                            entry.net_balance -= row.amount;
+                        }
+                    }
+                    entry.line_count += 1;
+                    found = true;
+                    break;
+                }
+                if entry_key > key {
+                    break;
+                }
+                idx += 1;
+            }
+            if !found {
+                let (debit_total, credit_total, net_balance) = match row.direction {
+                    Direction::Debit => (row.amount, Decimal::ZERO, row.amount),
+                    Direction::Credit => (Decimal::ZERO, row.amount, -row.amount),
+                };
+                out.insert(
+                    idx,
+                    crate::projection::DailyBalanceDelta {
+                        gl_account_id: row.gl_account_id,
+                        shard_id,
+                        debit_total,
+                        credit_total,
+                        net_balance,
+                        line_count: 1,
+                    },
+                );
+            }
+        }
+        return out;
+    }
+
     let mut map: std::collections::BTreeMap<(Uuid, i16), crate::projection::DailyBalanceDelta> =
         std::collections::BTreeMap::new();
     for row in rows {
@@ -547,20 +751,21 @@ fn fold_daily_balance_deltas(rows: &[PendingLine]) -> Vec<crate::projection::Dai
         }
         entry.line_count += 1;
     }
-    map.into_values().collect()
+    out.extend(map.into_values());
+    out
 }
 
 async fn bump_shards(
     conn: &mut PgConnection,
     folds: &[ShardFold],
-) -> Result<HashMap<(Uuid, i32), i64>, LedgerError> {
+) -> Result<SmallVec<[Option<i64>; INLINE_LINES]>, LedgerError> {
     if folds.is_empty() {
-        return Ok(HashMap::new());
+        return Ok(SmallVec::new());
     }
-    let mut account_ids = Vec::with_capacity(folds.len());
-    let mut shard_ids = Vec::with_capacity(folds.len());
-    let mut deltas = Vec::with_capacity(folds.len());
-    let mut counts = Vec::with_capacity(folds.len());
+    let mut account_ids: SmallVec<[Uuid; INLINE_LINES]> = SmallVec::with_capacity(folds.len());
+    let mut shard_ids: SmallVec<[i16; INLINE_LINES]> = SmallVec::with_capacity(folds.len());
+    let mut deltas: SmallVec<[Decimal; INLINE_LINES]> = SmallVec::with_capacity(folds.len());
+    let mut counts: SmallVec<[i64; INLINE_LINES]> = SmallVec::with_capacity(folds.len());
     for fold in folds {
         account_ids.push(fold.gl_account_id);
         shard_ids.push(fold.shard_id as i16);
@@ -574,10 +779,17 @@ async fn bump_shards(
         .bind(counts.as_slice())
         .fetch_all(&mut *conn)
         .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| ((row.gl_account_id, i32::from(row.shard_id)), row.line_seq))
-        .collect())
+    // Match RETURNING rows back by `(gl_account_id, shard_id)` rather than assuming positional order.
+    let mut high_waters: SmallVec<[Option<i64>; INLINE_LINES]> =
+        SmallVec::from_elem(None, folds.len());
+    for row in rows {
+        if let Ok(shard_id) = u32::try_from(row.shard_id) {
+            if let Some(idx) = find_fold_index(folds, row.gl_account_id, shard_id) {
+                high_waters[idx] = Some(row.line_seq);
+            }
+        }
+    }
+    Ok(high_waters)
 }
 
 async fn insert_lines(
@@ -588,15 +800,21 @@ async fn insert_lines(
     if rows.is_empty() {
         return Ok(());
     }
-    let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
-    let accounts: Vec<Uuid> = rows.iter().map(|row| row.gl_account_id).collect();
-    let directions: Vec<String> = rows
-        .iter()
-        .map(|row| row.direction.as_str().to_owned())
-        .collect();
-    let amounts: Vec<Decimal> = rows.iter().map(|row| row.amount).collect();
-    let shard_ids: Vec<i16> = rows.iter().map(|row| row.shard_id as i16).collect();
-    let shard_seqs: Vec<i64> = rows.iter().map(|row| row.shard_seq).collect();
+    let n = rows.len();
+    let mut ids: SmallVec<[Uuid; INLINE_LINES]> = SmallVec::with_capacity(n);
+    let mut accounts: SmallVec<[Uuid; INLINE_LINES]> = SmallVec::with_capacity(n);
+    let mut directions: SmallVec<[&'static str; INLINE_LINES]> = SmallVec::with_capacity(n);
+    let mut amounts: SmallVec<[Decimal; INLINE_LINES]> = SmallVec::with_capacity(n);
+    let mut shard_ids: SmallVec<[i16; INLINE_LINES]> = SmallVec::with_capacity(n);
+    let mut shard_seqs: SmallVec<[i64; INLINE_LINES]> = SmallVec::with_capacity(n);
+    for row in rows {
+        ids.push(row.id);
+        accounts.push(row.gl_account_id);
+        directions.push(row.direction.as_str());
+        amounts.push(row.amount);
+        shard_ids.push(row.shard_id as i16);
+        shard_seqs.push(row.shard_seq);
+    }
     sqlx::query(LINE_INSERT)
         .bind(entry_id)
         .bind(ids.as_slice())
@@ -614,16 +832,29 @@ async fn enqueue_entry_posted(
     conn: &mut PgConnection,
     entry: &JournalEntry,
 ) -> Result<(), LedgerError> {
-    let payload = serde_json::json!({
-        "entryId": entry.id.to_string(),
-        "refType": entry.ref_type,
-        "refId": entry.ref_id,
-    });
+    #[derive(serde::Serialize)]
+    struct EntryPostedPayload<'a> {
+        #[serde(rename = "entryId")]
+        entry_id: &'a str,
+        #[serde(rename = "refType")]
+        ref_type: &'a str,
+        #[serde(rename = "refId")]
+        ref_id: &'a str,
+    }
+
+    let mut id_buf = [0u8; 36];
+    let entry_id: &str = entry.id.hyphenated().encode_lower(&mut id_buf);
+    let payload = EntryPostedPayload {
+        entry_id,
+        ref_type: &entry.ref_type,
+        ref_id: &entry.ref_id,
+    };
+    let payload_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned());
     sqlx::query(OUTBOX_INSERT)
         .bind("ledger.entry_posted")
         .bind("JOURNAL_ENTRY")
-        .bind(entry.id.to_string())
-        .bind(payload)
+        .bind(entry_id)
+        .bind(payload_json)
         .execute(&mut *conn)
         .await?;
     Ok(())
@@ -877,5 +1108,199 @@ mod tests {
             canonical_template_hash(&first),
             canonical_template_hash(&second)
         );
+    }
+
+    #[test]
+    fn streaming_canonical_resolved_hash_matches_serde_json_oracle() {
+        use sha2::{Digest, Sha256};
+
+        fn oracle(template: &JournalTemplate, resolved_account_ids: &[Uuid]) -> String {
+            #[derive(serde::Serialize, PartialEq, Eq, PartialOrd, Ord)]
+            struct CanonicalResolvedLine {
+                gl_account_id: String,
+                direction: &'static str,
+                amount: String,
+            }
+
+            #[derive(serde::Serialize)]
+            struct CanonicalResolvedPayload<'a> {
+                version: u8,
+                ref_type: &'a str,
+                ref_id: &'a str,
+                currency: &'a str,
+                lines: Vec<CanonicalResolvedLine>,
+            }
+
+            let normalized_currency = template.currency.trim().to_ascii_uppercase();
+            let mut lines: Vec<CanonicalResolvedLine> = template
+                .lines
+                .iter()
+                .zip(resolved_account_ids)
+                .map(|(line, account_id)| CanonicalResolvedLine {
+                    gl_account_id: account_id.to_string(),
+                    direction: line.direction.as_str(),
+                    amount: pg_types::Money4::new(money4(line.amount)).to_fixed_4(),
+                })
+                .collect();
+            lines.sort();
+
+            let payload = CanonicalResolvedPayload {
+                version: 2,
+                ref_type: template.ref_type.trim(),
+                ref_id: template.ref_id.trim(),
+                currency: &normalized_currency,
+                lines,
+            };
+            let encoded = serde_json::to_vec(&payload).expect("serialize oracle");
+            hex::encode(Sha256::digest(encoded.as_slice()))
+        }
+
+        // Special escaping, Unicode, control chars, long currency, rounding midpoints, -0,
+        // lexicographic amount ordering ("10.0000" < "2.0000"), and out-of-NUMERIC(18,4) fallback.
+        let tricky_cases = [
+            ("PAYMENT_ATTEMPT", "ref-\"quoted\"\\slash\n\t\x00", " lyd "),
+            ("ADJUSTMENT", "مرجع-دفع-😀", "USD"),
+            (
+                "  CASH_OUT  ",
+                "  spaced-ref  ",
+                &format!(" {}", "a".repeat(80)),
+            ),
+        ];
+        let same_acct = Uuid::from_u128(0x0194_5a2b_7c3d_7000_8000_0000_0000_00aa);
+        for (ref_type, ref_id, currency) in tricky_cases {
+            let tpl = JournalTemplate::new(ref_type, ref_id, "desc", currency)
+                .with_line(crate::template::LedgerLineTemplate::debit(
+                    dec("2.0000"),
+                    AccountSelector::new(AccountType::Treasury),
+                ))
+                .with_line(crate::template::LedgerLineTemplate::debit(
+                    dec("10.0000"),
+                    AccountSelector::new(AccountType::Treasury),
+                ))
+                .with_line(crate::template::LedgerLineTemplate::credit(
+                    dec("1.00005"),
+                    AccountSelector::new(AccountType::MerchantWallet),
+                ))
+                .with_line(crate::template::LedgerLineTemplate::credit(
+                    dec("-0.0000"),
+                    AccountSelector::new(AccountType::PlatformIncome),
+                ))
+                .with_line(crate::template::LedgerLineTemplate::credit(
+                    dec("99999999999999.9999"),
+                    AccountSelector::new(AccountType::GatewayClearing),
+                ))
+                .with_line(crate::template::LedgerLineTemplate::credit(
+                    dec("100000000000000.0001"),
+                    AccountSelector::new(AccountType::Suspense),
+                ));
+            let ids = [
+                same_acct,
+                same_acct,
+                Uuid::from_u128(0x0000_0000_0000_0000_0000_0000_0000_00ff),
+                Uuid::from_u128(0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff),
+                Uuid::from_u128(0x0194_5a2b_7c3d_7000_8000_0000_0000_0001),
+                Uuid::from_u128(0x0194_5a2b_7c3d_7000_8000_0000_0000_0002),
+            ];
+            assert_eq!(
+                canonical_resolved_hash(&tpl, &ids),
+                oracle(&tpl, &ids),
+                "mismatch for ref_type={ref_type:?} ref_id={ref_id:?} currency={currency:?}"
+            );
+        }
+
+        // Verify spill path (> INLINE_LINES = 8) and 0-line edge case.
+        let empty = JournalTemplate::new("ADJ", "empty", "desc", "LYD");
+        assert_eq!(canonical_resolved_hash(&empty, &[]), oracle(&empty, &[]));
+
+        let mut big = JournalTemplate::new("SETTLEMENT", "batch-200", "desc", "LYD");
+        let mut big_ids = Vec::with_capacity(200);
+        for i in 0..200u128 {
+            let dir = if i % 2 == 0 {
+                Direction::Debit
+            } else {
+                Direction::Credit
+            };
+            let amt = Decimal::new((i as i64 + 1) * 123, 2);
+            let line = match dir {
+                Direction::Debit => crate::template::LedgerLineTemplate::debit(
+                    amt,
+                    AccountSelector::new(AccountType::Treasury),
+                ),
+                Direction::Credit => crate::template::LedgerLineTemplate::credit(
+                    amt,
+                    AccountSelector::new(AccountType::MerchantWallet),
+                ),
+            };
+            big = big.with_line(line);
+            big_ids.push(Uuid::from_u128(200 - i));
+        }
+        assert_eq!(
+            canonical_resolved_hash(&big, &big_ids),
+            oracle(&big, &big_ids)
+        );
+    }
+
+    #[test]
+    fn fold_daily_balance_deltas_matches_btreemap_oracle_across_sizes() {
+        fn oracle(rows: &[PendingLine]) -> Vec<crate::projection::DailyBalanceDelta> {
+            let mut map: std::collections::BTreeMap<
+                (Uuid, i16),
+                crate::projection::DailyBalanceDelta,
+            > = std::collections::BTreeMap::new();
+            for row in rows {
+                let shard_id = row.shard_id as i16;
+                let entry = map.entry((row.gl_account_id, shard_id)).or_insert(
+                    crate::projection::DailyBalanceDelta {
+                        gl_account_id: row.gl_account_id,
+                        shard_id,
+                        debit_total: Decimal::ZERO,
+                        credit_total: Decimal::ZERO,
+                        net_balance: Decimal::ZERO,
+                        line_count: 0,
+                    },
+                );
+                match row.direction {
+                    Direction::Debit => {
+                        entry.debit_total += row.amount;
+                        entry.net_balance += row.amount;
+                    }
+                    Direction::Credit => {
+                        entry.credit_total += row.amount;
+                        entry.net_balance -= row.amount;
+                    }
+                }
+                entry.line_count += 1;
+            }
+            map.into_values().collect()
+        }
+
+        let mut seed: u64 = 0xd1b5_4a32_d192_ed03;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for n in [0, 1, 2, 8, 16, 32, 33, 64] {
+            let rows: Vec<PendingLine> = (0..n)
+                .map(|i| PendingLine {
+                    id: Uuid::from_u128(i as u128),
+                    gl_account_id: Uuid::from_u128(u128::from(next() % 5)),
+                    direction: if next() & 1 == 0 {
+                        Direction::Debit
+                    } else {
+                        Direction::Credit
+                    },
+                    amount: Decimal::new((next() % 100_000) as i64 + 1, 4),
+                    shard_id: (next() % 4) as i32,
+                    shard_seq: i as i64 + 1,
+                })
+                .collect();
+            assert_eq!(
+                fold_daily_balance_deltas(&rows).as_slice(),
+                oracle(&rows).as_slice(),
+                "n={n}"
+            );
+        }
     }
 }

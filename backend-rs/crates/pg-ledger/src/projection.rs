@@ -23,8 +23,11 @@
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::Serialize;
+use smallvec::SmallVec;
 use sqlx::PgConnection;
 use uuid::Uuid;
+
+const INLINE_DELTAS: usize = 8;
 
 use crate::LedgerError;
 
@@ -188,12 +191,12 @@ async fn apply_entry_deltas_unchecked(
             std::borrow::Cow::Owned(currency.trim().to_ascii_uppercase())
         };
     let n = deltas.len();
-    let mut account_ids = Vec::with_capacity(n);
-    let mut shard_ids = Vec::with_capacity(n);
-    let mut debit_totals = Vec::with_capacity(n);
-    let mut credit_totals = Vec::with_capacity(n);
-    let mut net_balances = Vec::with_capacity(n);
-    let mut line_counts = Vec::with_capacity(n);
+    let mut account_ids: SmallVec<[Uuid; INLINE_DELTAS]> = SmallVec::with_capacity(n);
+    let mut shard_ids: SmallVec<[i16; INLINE_DELTAS]> = SmallVec::with_capacity(n);
+    let mut debit_totals: SmallVec<[Decimal; INLINE_DELTAS]> = SmallVec::with_capacity(n);
+    let mut credit_totals: SmallVec<[Decimal; INLINE_DELTAS]> = SmallVec::with_capacity(n);
+    let mut net_balances: SmallVec<[Decimal; INLINE_DELTAS]> = SmallVec::with_capacity(n);
+    let mut line_counts: SmallVec<[i64; INLINE_DELTAS]> = SmallVec::with_capacity(n);
     for d in deltas {
         account_ids.push(d.gl_account_id);
         shard_ids.push(d.shard_id);

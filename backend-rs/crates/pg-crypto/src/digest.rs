@@ -130,12 +130,13 @@ pub fn hkdf_sha256(
     Ok(output)
 }
 
-/// `timingSafeStringEqual`: compare SHA-256 digests in constant time.
+/// `timingSafeStringEqual`: compare SHA-256 digests in constant time on the stack, zeroizing
+/// both digest buffers on drop (zero heap allocations).
 #[must_use]
 pub fn timing_safe_string_equal(left: &[u8], right: &[u8]) -> bool {
-    let left = sha256(left);
-    let right = sha256(right);
-    left.ct_eq(&right).into()
+    let left: zeroize::Zeroizing<[u8; 32]> = zeroize::Zeroizing::new(Sha256::digest(left).into());
+    let right: zeroize::Zeroizing<[u8; 32]> = zeroize::Zeroizing::new(Sha256::digest(right).into());
+    left.as_slice().ct_eq(right.as_slice()).into()
 }
 
 #[cfg(test)]

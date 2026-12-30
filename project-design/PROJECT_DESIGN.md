@@ -3858,6 +3858,19 @@ Verified 2026-12-17 campaign closure: `pg-ledger` lib + live DB tests and `worke
 - **Governance & reversals (`pg-gov-exec/src/finance.rs`):** Adds maker-checker `WALLET_RECLASSIFICATION` (`source_gl_account_id != target_gl_account_id`, linked `finding_id`, `original_journal_entry_id`, `reverses_adjustment_id`), advisory-lock balance ceiling on `MANUAL_DEBIT`/`CASHOUT_SUBTRACTION`, original-line pinning on refunds/`CHARGEBACK_WON`/AML release, and `SHARD_WIDTH_CANNOT_SHRINK` guard in `apply_shard_width`.
 - **Regression tests:** `pg-flow-engine/tests/wallet_pin_pg.rs` (fails on baseline `7c2476f4`, passes on candidate), `pg-ledger/tests/financial_integrity_pg.rs` (5/5 pass), and updated `pg-ledger/tests/live_pg.rs` (17/17 pass, asserting fail-closed `AccountNotFound` instead of global fallback).
 
+## 2026-12-30 — Blood optimizations audit and zero-regression hot-path hardening
+
+- **Audit findings vs `design/02-storage-and-performance/blood/`:** Already present in `backend-rs/` — `mimalloc` global allocator across all 9 binaries, `lto = "fat"`, `codegen-units = 1`, `panic = "unwind"` (AD-10), `debug = "line-tables-only"`, single-RTT PostgreSQL `UNNEST` with sorted `(gl_account_id, shard_id)` locking, `cargo-nextest`, `zeroize`/`subtle`/`secrecy`, `DashMap`/`moka`/`parking_lot`, and `#![forbid(unsafe_code)]`. Deliberately skipped or deferred: `aws-lc-rs` (RustCrypto retained; no cmake/NASM in build image), `panic = "abort"` (violates AD-10 and `Drop` zeroization), unconditional `-C target-cpu=x86-64-v3` (breaks heterogeneous/ARM64 deployments), unseeded hashing on untrusted keys (HashDoS), Rust `1.101.0` `#[optimize]`/`trim-paths` (workspace pinned to `1.100.1`), and uninstalled external tools (`mold`/`wild`, `gungraun`, `kani`, `cargo-pgo`/`llvm-bolt`, `cargo-mutants`, `stateright`, `dhat`).
+- **Implemented (`#![forbid(unsafe_code)]` preserved across all production crates):**
+  - `pg-domain-ledger/src/minor_units.rs`: `#[repr(transparent)]` `MinorUnits4(i64)` covering exact `NUMERIC(18,4)` (`±99_999_999_999_999.9999`) with checked arithmetic, non-truncating `try_from_decimal`, `try_from_decimal_round_half_up`, and stack `write_fixed_4_ascii` (differential oracle vs `rust_decimal` over 10,000 samples).
+  - `pg-domain-ledger/src/template.rs`: `validate_template` skips rounding when `scale <= 4` and accumulates exact `NUMERIC(18,4)` totals in `i64` checked arithmetic with seamless `Decimal` fallback on out-of-range lines or sum overflow.
+  - `pg-domain-ledger/src/fold.rs`: added `fold_lines_into` (0 allocs when caller buffer is warm) and single-allocation sorted-insert `fold_lines` for `<= 32` lines with `BTreeMap` fallback for `> 32` lines to preserve `O(n log n)` scaling.
+  - `pg-domain-ledger/src/shard.rs` & `pg-crypto/src/fnv.rs`: ASCII byte fast path for `fnv1a32_utf16` with differential oracle against `encode_utf16`.
+  - `pg-ledger/src/{poster,projection,accounts}.rs`: streaming `canonical_resolved_hash` into `Sha256` using `SmallVec<[_; 8]>` and exact `serde_json` string-escaping/lexicographic-amount parity (15 allocs / 2,419 B → 1 alloc / 64 B); zero-`HashMap` shard-sequence lookup aligned to sorted `folds` (binary search above 16 folds, matching `RETURNING` rows by key); `SmallVec` unnest arrays with `&'static str` directions in `bump_shards`, `insert_lines`, and `projection::apply_entry_deltas_unchecked`; `SmallVec` daily balance fold with `BTreeMap` fallback above 32 rows; typed `EntryPostedPayload` outbox serialization with stack-encoded UUID; lazy `seen_keys` and `SmallVec` in `accounts::resolve_and_validate_accounts`.
+  - `pg-crypto/src/digest.rs`: `timing_safe_string_equal` compares stack `Zeroizing<[u8; 32]>` SHA-256 digests (2 heap allocs → 0, wiped on drop).
+  - `pg-http/src/rate_limit.rs`: `FixedWindowLimiter::check` hits existing entries via `get_mut` without cloning `key` or reading `SystemTime` until window rollover while retaining `DashMap` SipHash-1-3 HashDoS safety (1 alloc → 0, 641.50 ns → 56.05 ns).
+- **Deterministic allocation-budget CI gates:** Test-only `tests/alloc_budget.rs` binaries in `pg-domain-ledger`, `pg-ledger`, `pg-crypto`, and `pg-http` (delegating `CountingAlloc` to `std::alloc::System`). Live PostgreSQL 18.7 verification: `financial_integrity_pg` 5/5 (seeded), `live_pg` 17/17 (clean), `pg-bench ledger` 25,493 postings across 1/8/16/32 posters with 0 failures and D1–D5 passing (see `testing.benchmarks`).
+
 ---
 
 <a id="coregovernance"></a>
@@ -15799,6 +15812,23 @@ Baseline commit `7c2476f442ecb5f4363bb6647ddd533f1e8bb9cd` (schema 54, `pg_fi_be
   - `paired-p1-10pairs` (2 s + 8 s): `cpu_ms_per_posting` **`IMPROVED`** `0.0863 → 0.0786 ms/post` (**-8.9%**, CI `[+5.5%, +12.3%]`); wall-clock CIs cross zero → **`INCONCLUSIVE`**.
   - 2-pair curve: `p=64` candidate `1,650.7 / 1,652.3` vs baseline `1,517.6 / 1,535.1` (**+8.2%**), CPU `-11.2%`.
 - **Unmeasured / scope caveat:** `pg-bench ledger` exercises 2-line `ADJUSTMENT` with explicit account IDs; full 5-line confirmation throughput, 10×-history read API latency, mixed foreground + active audit load and 30-min sustained soak remain unmeasured. Raw JSONs stored under conversation scratch `bench/{paired,paired-tmpfs}/`.
+
+## 2026-12-30 — Blood optimizations micro-benchmarks, allocation budgets & PG18 smoke
+
+Test-only deterministic `tests/alloc_budget.rs` gates (`--release`, `--test-threads=1`, Rust `1.100.1`, Intel Core i5-12450H, fat LTO, `codegen-units = 1`, `panic = "unwind"`):
+
+| Operation | Baseline allocs (bytes) | After allocs (bytes) | Baseline ns/op | After ns/op | Change |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `pg-http::FixedWindowLimiter::check` (hit) | 1 (24 B) | **0 (0 B)** | 641.50 | **56.05** | **11.45× faster** |
+| `pg-domain-ledger::fold_lines` (4 lines) | 2 (688 B) | **1 (192 B)** | 102.44 | **29.11–31.09** | **3.3–3.5× faster** |
+| `pg-domain-ledger::fold_lines_into` (4 lines, warm) | — | **0 (0 B)** | — | **24.05–24.95** | **4.1–4.3× faster** |
+| `pg-ledger::canonical_resolved_hash` (4 lines) | 15 (2,419 B) | **1 (64 B)** | 1,101.41 | **527.63–545.71** | **~2.0× faster, 15× fewer allocs** |
+| `pg-domain-ledger::shard_for_reference` (ASCII) | 0 (0 B) | **0 (0 B)** | 31.94 | **24.77–25.36** | **1.26–1.29× faster** |
+| `pg-crypto::fnv1a32_utf16` (ASCII) | 0 (0 B) | **0 (0 B)** | 31.27 | **25.10** | **1.25× faster** |
+| `pg-crypto::timing_safe_string_equal` | 2 (64 B) | **0 (0 B)** | 131.06 | **130.68** | **0 allocs + `Zeroizing<[u8; 32]>`** |
+| `pg-domain-ledger::validate_template` (4 lines) | 5 (247 B) | 5 (247 B) | 79.72 | **76.68–77.36** | **1.03–1.04× faster** (initial `i128` try regressed to 91.56 ns and was replaced with `i64` checked math) |
+
+Isolated disposable PostgreSQL 18.7 verification (`fsync=on`, `synchronous_commit=on`, `jit=off`, disk `/tmp`, port `55449`, schema 55; not directly comparable with historical `tmpfs` Round-4/Dec-29 throughput): `financial_integrity_pg` 5/5 (seeded), `live_pg` 17/17 (clean migrated), and `pg-bench --json ledger --posters 1,8,16,32 --duration 6s --shards 16` completed 25,493 postings (`1`: 181.9/s, 0.258 CPU ms/post; `8`: 892.5/s, 0.351; `16`: 1,389.8/s, 0.417; `32`: 1,774.8/s, 0.456) with 0 failures, 0 deadlocks, `equation_drift="0.0000"`, `shards_ok=true`, and `gapless_seq_ok=true` at every stage. Paired `tmpfs` baseline-vs-candidate `pg-bench ledger` and uninstalled external tools (`gungraun`, `kani`, `cargo-pgo`/`llvm-bolt`, `cargo-mutants`, `stateright`) remain unrun.
 
 ---
 

@@ -259,35 +259,84 @@ pub fn validate_template(template: &JournalTemplate) -> Result<ValidatedTemplate
     }
 
     let mut lines = Vec::with_capacity(template.lines.len());
-    let mut debits = Decimal::ZERO;
-    let mut credits = Decimal::ZERO;
+    let mut debits_minor: Option<i64> = Some(0);
+    let mut credits_minor: Option<i64> = Some(0);
+    let mut debits_dec = Decimal::ZERO;
+    let mut credits_dec = Decimal::ZERO;
     let mut has_debit = false;
     let mut has_credit = false;
 
     for (index, line) in template.lines.iter().enumerate() {
-        if line.amount < Decimal::ZERO {
+        if line.amount.is_sign_negative() && !line.amount.is_zero() {
             return Err(TemplateError::NegativeAmount { index });
         }
         // Validate the amount exactly as it will be stored (`numeric(18,4)`, half-up as the
         // poster's `money4`): raw amounts that balance can stop balancing once each line is
         // rounded (1.00005 vs 0.500025 + 0.500025), and a sub-0.00005 line would be stored as 0.
-        let amount = line
-            .amount
-            .round_dp_with_strategy(4, rust_decimal::RoundingStrategy::MidpointAwayFromZero);
+        // Skip rounding when scale <= 4 so already-scaled amounts incur zero division work.
+        let amount = if line.amount.scale() > 4 {
+            line.amount
+                .round_dp_with_strategy(4, rust_decimal::RoundingStrategy::MidpointAwayFromZero)
+        } else {
+            line.amount
+        };
         if amount.is_zero() {
             if line.optional {
                 continue;
             }
             return Err(TemplateError::ZeroAmount { index });
         }
-        match line.direction {
-            Direction::Debit => {
-                debits += amount;
-                has_debit = true;
+        // Hot path: accumulate exact `NUMERIC(18,4)` totals in `i64` scaled integer units
+        // (single-instruction checked add; every `i64` fits unconditionally in `Decimal::new`).
+        // If any line exceeds `NUMERIC(18,4)` or the sum overflows `i64`, switch seamlessly to
+        // full `Decimal` math so semantics remain identical for every possible `Decimal` input.
+        if let (Some(dm), Some(cm), Some(minor)) = (
+            debits_minor,
+            credits_minor,
+            crate::minor_units::MinorUnits4::try_from_decimal(amount),
+        ) {
+            let delta = minor.get();
+            let updated = match line.direction {
+                Direction::Debit => dm.checked_add(delta).map(|next| (next, cm)),
+                Direction::Credit => cm.checked_add(delta).map(|next| (dm, next)),
+            };
+            if let Some((next_d, next_c)) = updated {
+                debits_minor = Some(next_d);
+                credits_minor = Some(next_c);
+                match line.direction {
+                    Direction::Debit => has_debit = true,
+                    Direction::Credit => has_credit = true,
+                }
+            } else {
+                debits_minor = None;
+                credits_minor = None;
+                debits_dec = Decimal::new(dm, 4);
+                credits_dec = Decimal::new(cm, 4);
+                match line.direction {
+                    Direction::Debit => {
+                        debits_dec += amount;
+                        has_debit = true;
+                    }
+                    Direction::Credit => {
+                        credits_dec += amount;
+                        has_credit = true;
+                    }
+                }
             }
-            Direction::Credit => {
-                credits += amount;
-                has_credit = true;
+        } else {
+            if let (Some(dm), Some(cm)) = (debits_minor.take(), credits_minor.take()) {
+                debits_dec = Decimal::new(dm, 4);
+                credits_dec = Decimal::new(cm, 4);
+            }
+            match line.direction {
+                Direction::Debit => {
+                    debits_dec += amount;
+                    has_debit = true;
+                }
+                Direction::Credit => {
+                    credits_dec += amount;
+                    has_credit = true;
+                }
             }
         }
         lines.push(ValidatedLine {
@@ -307,9 +356,28 @@ pub fn validate_template(template: &JournalTemplate) -> Result<ValidatedTemplate
     if !has_credit {
         return Err(TemplateError::NoCreditLine);
     }
-    if debits != credits || debits <= Decimal::ZERO {
-        return Err(TemplateError::Unbalanced { debits, credits });
-    }
+    let (debits, credits) = match (debits_minor, credits_minor) {
+        (Some(dm), Some(cm)) => {
+            let d = Decimal::new(dm, 4);
+            let c = Decimal::new(cm, 4);
+            if dm != cm || dm <= 0 {
+                return Err(TemplateError::Unbalanced {
+                    debits: d,
+                    credits: c,
+                });
+            }
+            (d, c)
+        }
+        _ => {
+            if debits_dec != credits_dec || debits_dec <= Decimal::ZERO {
+                return Err(TemplateError::Unbalanced {
+                    debits: debits_dec,
+                    credits: credits_dec,
+                });
+            }
+            (debits_dec, credits_dec)
+        }
+    };
 
     Ok(ValidatedTemplate {
         ref_type: template.ref_type.clone(),
@@ -767,5 +835,163 @@ mod tests {
         }
         assert_eq!(all.len(), 7);
         assert_eq!(LedgerScenarioStage::parse("SETTLE"), None);
+    }
+
+    #[test]
+    fn validate_template_minor_units_fast_path_matches_decimal_oracle() {
+        use std::str::FromStr;
+
+        fn oracle(template: &JournalTemplate) -> Result<ValidatedTemplate, TemplateError> {
+            if template.ref_type.trim().is_empty() || template.ref_id.trim().is_empty() {
+                return Err(TemplateError::MissingReference);
+            }
+            if template.currency.trim().is_empty() {
+                return Err(TemplateError::MissingCurrency);
+            }
+            if template.lines.is_empty() {
+                return Err(TemplateError::EmptyLines);
+            }
+            let mut lines = Vec::with_capacity(template.lines.len());
+            let mut debits = Decimal::ZERO;
+            let mut credits = Decimal::ZERO;
+            let mut has_debit = false;
+            let mut has_credit = false;
+            for (index, line) in template.lines.iter().enumerate() {
+                if line.amount < Decimal::ZERO {
+                    return Err(TemplateError::NegativeAmount { index });
+                }
+                let amount = line.amount.round_dp_with_strategy(
+                    4,
+                    rust_decimal::RoundingStrategy::MidpointAwayFromZero,
+                );
+                if amount.is_zero() {
+                    if line.optional {
+                        continue;
+                    }
+                    return Err(TemplateError::ZeroAmount { index });
+                }
+                match line.direction {
+                    Direction::Debit => {
+                        debits += amount;
+                        has_debit = true;
+                    }
+                    Direction::Credit => {
+                        credits += amount;
+                        has_credit = true;
+                    }
+                }
+                lines.push(ValidatedLine {
+                    gl_account_id: line.gl_account_id,
+                    direction: line.direction,
+                    amount,
+                    shard_id: 0,
+                });
+            }
+            if lines.is_empty() {
+                return Err(TemplateError::EmptyLines);
+            }
+            if !has_debit {
+                return Err(TemplateError::NoDebitLine);
+            }
+            if !has_credit {
+                return Err(TemplateError::NoCreditLine);
+            }
+            if debits != credits || debits <= Decimal::ZERO {
+                return Err(TemplateError::Unbalanced { debits, credits });
+            }
+            Ok(ValidatedTemplate {
+                ref_type: template.ref_type.clone(),
+                ref_id: template.ref_id.clone(),
+                currency: template.currency.clone(),
+                description: template.description.clone(),
+                lines,
+                debits,
+                credits,
+            })
+        }
+
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        let cases = [
+            // Exact balanced across mixed scales
+            vec![
+                (Direction::Debit, "10.00", false),
+                (Direction::Credit, "9.75", false),
+                (Direction::Credit, "0.2500", false),
+            ],
+            // Rounding breaks balance (1.00005 -> 1.0001 vs 0.500025 * 2 -> 1.0000)
+            vec![
+                (Direction::Debit, "1.00005", false),
+                (Direction::Credit, "0.500025", false),
+                (Direction::Credit, "0.500025", false),
+            ],
+            // Optional sub-half-unit rounds to zero and drops cleanly
+            vec![
+                (Direction::Debit, "10.0000", false),
+                (Direction::Credit, "10.0000", false),
+                (Direction::Credit, "0.00004", true),
+            ],
+            // Required negative zero
+            vec![
+                (Direction::Debit, "-0.0000", false),
+                (Direction::Credit, "1.0000", false),
+            ],
+            // Negative amount
+            vec![
+                (Direction::Debit, "-1.0000", false),
+                (Direction::Credit, "1.0000", false),
+            ],
+            // Out-of-NUMERIC(18,4) fallback (15 integer digits)
+            vec![
+                (Direction::Debit, "100000000000000.0001", false),
+                (Direction::Credit, "99999999999999.9999", false),
+                (Direction::Credit, "0.0002", false),
+            ],
+            // Sum overflows i64 (10 lines * 999_999_999_999_999_999 > i64::MAX)
+            vec![
+                (Direction::Debit, "99999999999999.0000", false),
+                (Direction::Debit, "99999999999999.0000", false),
+                (Direction::Debit, "99999999999999.0000", false),
+                (Direction::Debit, "99999999999999.0000", false),
+                (Direction::Debit, "99999999999999.0000", false),
+                (Direction::Debit, "99999999999999.0000", false),
+                (Direction::Debit, "99999999999999.0000", false),
+                (Direction::Debit, "99999999999999.0000", false),
+                (Direction::Debit, "99999999999999.0000", false),
+                (Direction::Debit, "99999999999999.0000", false),
+                (Direction::Credit, "99999999999999.0000", false),
+                (Direction::Credit, "99999999999999.0000", false),
+                (Direction::Credit, "99999999999999.0000", false),
+                (Direction::Credit, "99999999999999.0000", false),
+                (Direction::Credit, "99999999999999.0000", false),
+                (Direction::Credit, "99999999999999.0000", false),
+                (Direction::Credit, "99999999999999.0000", false),
+                (Direction::Credit, "99999999999999.0000", false),
+                (Direction::Credit, "99999999999999.0000", false),
+                (Direction::Credit, "99999999999999.0000", false),
+            ],
+        ];
+        for (idx, spec) in cases.iter().enumerate() {
+            let tpl = JournalTemplate {
+                ref_type: "PAYMENT_ATTEMPT".to_owned(),
+                ref_id: format!("oracle-{idx}"),
+                currency: "LYD".to_owned(),
+                description: None,
+                lines: spec
+                    .iter()
+                    .map(|(direction, raw, optional)| LedgerLineInput {
+                        gl_account_id: if matches!(direction, Direction::Debit) {
+                            a
+                        } else {
+                            b
+                        },
+                        direction: *direction,
+                        amount: Decimal::from_str(raw).expect("decimal"),
+                        optional: *optional,
+                    })
+                    .collect(),
+            };
+            assert_eq!(validate_template(&tpl), oracle(&tpl), "case {idx}");
+        }
     }
 }

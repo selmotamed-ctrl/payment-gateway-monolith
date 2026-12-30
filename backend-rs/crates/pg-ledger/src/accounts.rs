@@ -493,14 +493,17 @@ pub(crate) async fn resolve_and_validate_accounts(
 
     let allow_historical = options.purpose.allows_historical_accounts();
 
-    let mut chosen_ids: Vec<Option<Uuid>> = vec![None; plans.len()];
-    let mut needs_meta_ids: Vec<Uuid> = Vec::new();
-    let mut pending_predicates: Vec<(
-        &AccountPredicate,
-        Option<&AccountPredicate>,
-        Option<&AccountPredicate>,
-    )> = Vec::new();
-    let mut seen_keys = BTreeSet::new();
+    type PendingPredicate<'a> = (
+        &'a AccountPredicate,
+        Option<&'a AccountPredicate>,
+        Option<&'a AccountPredicate>,
+    );
+    let mut chosen_ids: smallvec::SmallVec<[Option<Uuid>; 8]> =
+        smallvec::SmallVec::from_elem(None, plans.len());
+    let mut needs_meta_ids: smallvec::SmallVec<[Uuid; 8]> = smallvec::SmallVec::new();
+    let mut pending_predicates: smallvec::SmallVec<[PendingPredicate<'_>; 4]> =
+        smallvec::SmallVec::new();
+    let mut seen_keys: Option<BTreeSet<String>> = None;
 
     for (index, plan) in plans.iter().enumerate() {
         match plan {
@@ -529,7 +532,10 @@ pub(crate) async fn resolve_and_validate_accounts(
                     if !needs_meta_ids.contains(&id) {
                         needs_meta_ids.push(id);
                     }
-                } else if seen_keys.insert(key.clone()) {
+                } else if seen_keys
+                    .get_or_insert_with(BTreeSet::new)
+                    .insert(key.clone())
+                {
                     pending_predicates.push((scoped, gateway_fallback.as_ref(), fallback.as_ref()));
                 }
             }

@@ -36,8 +36,59 @@ pub struct ShardFold {
 ///
 /// The order is the lock order: `Uuid` compares byte-wise exactly like PostgreSQL's `uuid` type,
 /// so both agree on `(gl_account_id, shard_id)`.
-#[must_use]
-pub fn fold_lines(lines: &[ValidatedLine]) -> Vec<ShardFold> {
+/// Upper line count for the contiguous sorted-insert fast path before falling back to `BTreeMap`
+/// to preserve `O(n log n)` scaling on large batch postings.
+const SMALL_FOLD_THRESHOLD: usize = 32;
+
+/// Folds the routed lines of one posting into `out`, sorted by `(gl_account_id, shard_id)`.
+///
+/// Reusing `out` across calls avoids all heap allocations once its capacity covers the posting
+/// width. For small postings (`<= 32` lines) this avoids `BTreeMap` node allocations; larger
+/// postings fall back to `BTreeMap` to guarantee `O(n log n)` worst-case scaling.
+pub fn fold_lines_into(lines: &[ValidatedLine], out: &mut Vec<ShardFold>) {
+    out.clear();
+    if lines.is_empty() {
+        return;
+    }
+    if lines.len() <= SMALL_FOLD_THRESHOLD {
+        out.reserve(lines.len().saturating_sub(out.capacity()));
+        for line in lines {
+            let signed = match line.direction {
+                Direction::Debit => line.amount,
+                Direction::Credit => -line.amount,
+            };
+            let key = (line.gl_account_id, line.shard_id);
+            let mut idx = 0;
+            let mut matched = false;
+            while idx < out.len() {
+                let existing = &mut out[idx];
+                let existing_key = (existing.gl_account_id, existing.shard_id);
+                if existing_key == key {
+                    existing.delta += signed;
+                    existing.line_count += 1;
+                    matched = true;
+                    break;
+                }
+                if existing_key > key {
+                    break;
+                }
+                idx += 1;
+            }
+            if !matched {
+                out.insert(
+                    idx,
+                    ShardFold {
+                        gl_account_id: line.gl_account_id,
+                        shard_id: line.shard_id,
+                        delta: signed,
+                        line_count: 1,
+                    },
+                );
+            }
+        }
+        return;
+    }
+
     let mut by_key: BTreeMap<(Uuid, u32), (Decimal, i64)> = BTreeMap::new();
     for line in lines {
         let signed = match line.direction {
@@ -50,17 +101,27 @@ pub fn fold_lines(lines: &[ValidatedLine]) -> Vec<ShardFold> {
         entry.0 += signed;
         entry.1 += 1;
     }
-    by_key
-        .into_iter()
-        .map(
+    out.reserve(by_key.len().saturating_sub(out.capacity()));
+    out.extend(
+        by_key.into_iter().map(
             |((gl_account_id, shard_id), (delta, line_count))| ShardFold {
                 gl_account_id,
                 shard_id,
                 delta,
                 line_count,
             },
-        )
-        .collect()
+        ),
+    );
+}
+
+#[must_use]
+pub fn fold_lines(lines: &[ValidatedLine]) -> Vec<ShardFold> {
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(lines.len());
+    fold_lines_into(lines, &mut out);
+    out
 }
 
 /// Port of `assignShardSeqs` (`shardRouting.ts:130-153`): the sequence number of the j-th line
@@ -170,5 +231,66 @@ mod tests {
         // A fresh shard starts its gapless sequence at 1.
         assert_eq!(assign_sequences(1, 1, 1), 1);
         assert_eq!(assign_sequences(3, 3, 1), 1);
+    }
+
+    #[test]
+    fn fold_lines_and_reused_buffer_match_btreemap_oracle_across_sizes() {
+        fn oracle(lines: &[ValidatedLine]) -> Vec<ShardFold> {
+            let mut by_key: BTreeMap<(Uuid, u32), (Decimal, i64)> = BTreeMap::new();
+            for line in lines {
+                let signed = match line.direction {
+                    Direction::Debit => line.amount,
+                    Direction::Credit => -line.amount,
+                };
+                let entry = by_key
+                    .entry((line.gl_account_id, line.shard_id))
+                    .or_insert((Decimal::ZERO, 0));
+                entry.0 += signed;
+                entry.1 += 1;
+            }
+            by_key
+                .into_iter()
+                .map(
+                    |((gl_account_id, shard_id), (delta, line_count))| ShardFold {
+                        gl_account_id,
+                        shard_id,
+                        delta,
+                        line_count,
+                    },
+                )
+                .collect()
+        }
+
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut reused = Vec::new();
+        for n in [0, 1, 2, 4, 8, 16, 31, 32, 33, 64] {
+            let mut lines = Vec::with_capacity(n);
+            for _ in 0..n {
+                let account = Uuid::from_u128(u128::from(next() % 6));
+                let shard = (next() % 4) as u32;
+                let direction = if next() & 1 == 0 {
+                    Direction::Debit
+                } else {
+                    Direction::Credit
+                };
+                let amount = Decimal::new((next() % 500_000) as i64 + 1, 4);
+                lines.push(ValidatedLine {
+                    gl_account_id: account,
+                    direction,
+                    amount,
+                    shard_id: shard,
+                });
+            }
+            let expected = oracle(&lines);
+            assert_eq!(fold_lines(&lines), expected, "n={n}");
+            fold_lines_into(&lines, &mut reused);
+            assert_eq!(reused, expected, "reused n={n}");
+        }
     }
 }

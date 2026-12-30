@@ -60,10 +60,13 @@ impl FixedWindowLimiter {
     pub fn check(&self, key: &str, limit: u64) -> RateDecision {
         let now = Instant::now();
         self.sweep(now);
-        let epoch = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_secs())
-            .unwrap_or(0);
+        // Zero-allocation hot path: hit existing key without cloning `key` or reading SystemTime
+        // unless the window has actually rolled over. `DashMap` keeps SipHash-1-3 by default so
+        // untrusted client keys remain HashDoS-resistant.
+        if let Some(mut window) = self.entries.get_mut(key) {
+            return record_hit(&mut window, now, self.window, limit);
+        }
+        let epoch = current_epoch_seconds();
         if self.entries.len() >= self.max_keys && !self.entries.contains_key(key) {
             // Bounded memory: purge expired windows immediately when at least one may have
             // expired; skip rescanning if the last sweep proved all entries are still live.
@@ -83,30 +86,7 @@ impl FixedWindowLimiter {
             reset_at: now + self.window,
             reset_epoch_seconds: epoch + self.window.as_secs(),
         });
-        if now >= window.reset_at {
-            window.count = 0;
-            window.reset_at = now + self.window;
-            window.reset_epoch_seconds = epoch + self.window.as_secs();
-        }
-        window.count = window.count.saturating_add(1);
-        let allowed = window.count <= limit;
-        let remaining = limit.saturating_sub(window.count);
-        let retry_after_seconds = if allowed {
-            0
-        } else {
-            window
-                .reset_at
-                .saturating_duration_since(now)
-                .as_secs()
-                .max(1)
-        };
-        RateDecision {
-            allowed,
-            limit,
-            remaining,
-            retry_after_seconds,
-            reset_epoch_seconds: window.reset_epoch_seconds,
-        }
+        record_hit(&mut window, now, self.window, limit)
     }
 
     fn sweep(&self, now: Instant) {
@@ -153,6 +133,43 @@ impl FixedWindowLimiter {
     }
 }
 
+#[inline]
+fn current_epoch_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+#[inline]
+fn record_hit(window: &mut Window, now: Instant, duration: Duration, limit: u64) -> RateDecision {
+    if now >= window.reset_at {
+        let epoch = current_epoch_seconds();
+        window.count = 0;
+        window.reset_at = now + duration;
+        window.reset_epoch_seconds = epoch + duration.as_secs();
+    }
+    window.count = window.count.saturating_add(1);
+    let allowed = window.count <= limit;
+    let remaining = limit.saturating_sub(window.count);
+    let retry_after_seconds = if allowed {
+        0
+    } else {
+        window
+            .reset_at
+            .saturating_duration_since(now)
+            .as_secs()
+            .max(1)
+    };
+    RateDecision {
+        allowed,
+        limit,
+        remaining,
+        retry_after_seconds,
+        reset_epoch_seconds: window.reset_epoch_seconds,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,5 +209,18 @@ mod tests {
         // When the map is full of live entries, a new key is rejected without evicting "new".
         assert!(!limiter.check("other", 1).allowed);
         assert!(limiter.entries.contains_key("new"));
+    }
+
+    #[test]
+    fn rolls_over_expired_existing_window_without_recreating_entry() {
+        let limiter = FixedWindowLimiter::new(Duration::from_secs(60), 10);
+        assert!(limiter.check("client-1", 1).allowed);
+        assert!(!limiter.check("client-1", 1).allowed);
+        limiter.entries.get_mut("client-1").expect("entry").reset_at =
+            Instant::now() - Duration::from_secs(1);
+        let refreshed = limiter.check("client-1", 1);
+        assert!(refreshed.allowed);
+        assert_eq!(refreshed.remaining, 0);
+        assert!(refreshed.reset_epoch_seconds > 0);
     }
 }
