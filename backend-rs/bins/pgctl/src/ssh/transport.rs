@@ -131,11 +131,12 @@ impl fmt::Display for TransportError {
             Self::Timeout(duration) => write!(f, "command timed out after {}s", duration.as_secs()),
             Self::HostKeyUnknown { fingerprint } => write!(
                 f,
-                "host key {fingerprint} is not pinned; run `pgctl hosts enrol` and confirm the fingerprint out of band"
+                "host key {fingerprint} is not pinned; confirm the fingerprint out of band and run `pgctl hosts enrol --host <HOST> --fingerprint {fingerprint}` (or `pgctl hosts reset --host <HOST> --fingerprint {fingerprint}`)"
             ),
-            Self::HostKeyMismatch { expected, actual } => {
-                write!(f, "host key mismatch: pinned {expected}, server presented {actual}")
-            }
+            Self::HostKeyMismatch { expected, actual } => write!(
+                f,
+                "host key mismatch: pinned {expected}, server presented {actual}; if the host was reinstalled, confirm {actual} out of band and run `pgctl hosts reset --host <HOST> --fingerprint {actual}`"
+            ),
             Self::Authentication(message) => write!(f, "SSH authentication failed: {message}"),
             Self::NotConnected => write!(f, "SSH transport is not connected"),
             Self::Command { status, stderr } => write!(f, "remote command failed (status {status}): {stderr}"),

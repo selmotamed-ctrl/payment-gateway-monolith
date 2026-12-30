@@ -1568,6 +1568,19 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         args.stop_unmanaged
     );
     let preflight = if args.fast && !args.offline && !args.dry_run {
+        let default_kh = default_known_hosts();
+        let hint_program = crate::ssh::host_key_cli_program();
+        let hint_ctx = crate::ssh::HostKeyHintContext {
+            program: &hint_program,
+            source_flag: if loaded.is_env_source {
+                "--env"
+            } else {
+                "--file"
+            },
+            source_path: &loaded.source_path,
+            known_hosts_path: (known_hosts_path != default_kh)
+                .then_some(known_hosts_path.as_path()),
+        };
         let outcome = fast_deploy::fast_preflight(
             &loaded.config,
             &plan_data,
@@ -1577,6 +1590,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             sudo_env_ref,
             effective_policy,
             &host_pool,
+            &hint_ctx,
         );
         fast_host_probes = outcome.probes;
         outcome.report
@@ -1613,12 +1627,20 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         report
     };
     if preflight.error_count() > 0 {
-        let mut stderr: Vec<String> = preflight
+        let mut stderr = Vec::new();
+        for f in preflight
             .findings
             .iter()
             .filter(|f| f.severity == PreflightSeverity::Error)
-            .map(|f| format!("[{}] {}@{}: {}", f.phase, f.code, f.host, f.message))
-            .collect();
+        {
+            stderr.push(format!(
+                "[{}] {}@{}: {}",
+                f.phase, f.code, f.host, f.message
+            ));
+            if let Some(hint) = &f.remediation {
+                stderr.push(format!("  hint: {hint}"));
+            }
+        }
         if stderr.is_empty() {
             stderr.push("preflight check failed".to_owned());
         }

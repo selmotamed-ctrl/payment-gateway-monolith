@@ -138,6 +138,18 @@ pub fn evaluate_preflight(
         let kh_path = loaded
             .resolve_known_hosts(known_hosts_path)
             .unwrap_or_else(crate::commands_ops::default_known_hosts);
+        let default_kh = crate::commands_ops::default_known_hosts();
+        let hint_program = crate::ssh::host_key_cli_program();
+        let hint_ctx = crate::ssh::HostKeyHintContext {
+            program: &hint_program,
+            source_flag: if loaded.is_env_source {
+                "--env"
+            } else {
+                "--file"
+            },
+            source_path: &loaded.source_path,
+            known_hosts_path: (kh_path != default_kh).then_some(kh_path.as_path()),
+        };
         let mut known_hosts = KnownHosts::load(&kh_path).unwrap_or_else(|_| {
             // Load empty store anchored at kh_path when missing/unreadable
             KnownHosts::load(&loaded.state_root.join("known_hosts"))
@@ -180,15 +192,19 @@ pub fn evaluate_preflight(
             ) {
                 Ok(r) => r,
                 Err(e) => {
+                    let remediation = crate::ssh::format_host_key_remediation(
+                        &e, &hint_ctx, &host.name,
+                    )
+                    .or_else(|| {
+                        Some("Verify SSH address, key, or run `pgctl hosts enrol`".to_owned())
+                    });
                     findings.push(PreflightFinding {
                         phase: "P0",
                         severity: PreflightSeverity::Error,
                         code: "SSH_UNREACHABLE",
                         host: host.name.clone(),
                         message: redact::redact_line(&format!("cannot connect to {endpoint}: {e}")),
-                        remediation: Some(
-                            "Verify SSH address, key, or run `pgctl hosts enrol`".to_owned(),
-                        ),
+                        remediation,
                     });
                     continue;
                 }
@@ -829,6 +845,9 @@ fn render_report(cli: &Cli, loaded: &LoadedDeployment, report: &PreflightReport)
         );
         if f.severity == PreflightSeverity::Error {
             stderr.push(line);
+            if let Some(hint) = &f.remediation {
+                stderr.push(format!("  hint: {hint}"));
+            }
         } else {
             stdout.push(line);
         }
@@ -964,5 +983,45 @@ mod tests {
                 "{distro} should be accepted"
             );
         }
+    }
+
+    #[test]
+    fn render_report_prints_error_remediation_hint() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let env_path = dir.path().join("deploy.env");
+        std::fs::write(
+            &env_path,
+            "DEPLOY_NAME=hint-test\nDEPLOY_ENV=staging\nDEPLOY_TARGET_HOST=10.0.0.2\nDEPLOY_SSH_USER=root\nAUTO_GENERATE_MISSING_SECRETS=true\n",
+        )
+        .expect("write env");
+        let cli = Cli {
+            json: false,
+            verbose: false,
+            config: None,
+            env: Some(env_path),
+            command: crate::cli::Command::Version,
+        };
+        let loaded = load_deployment_source(&cli, None, None).expect("load");
+        let report = PreflightReport {
+            telemetry: BTreeMap::new(),
+            findings: vec![PreflightFinding {
+                phase: "P0",
+                severity: PreflightSeverity::Error,
+                code: "SSH_UNREACHABLE",
+                host: "node-1".to_owned(),
+                message: "host key mismatch".to_owned(),
+                remediation: Some(
+                    "run: pgctl hosts reset --host node-1 --fingerprint SHA256:new".to_owned(),
+                ),
+            }],
+            passed: false,
+        };
+        let rendered = render_report(&cli, &loaded, &report);
+        assert_eq!(rendered.exit, EXIT_FAILURE);
+        assert_eq!(rendered.stderr.len(), 2);
+        assert_eq!(
+            rendered.stderr[1],
+            "  hint: run: pgctl hosts reset --host node-1 --fingerprint SHA256:new"
+        );
     }
 }

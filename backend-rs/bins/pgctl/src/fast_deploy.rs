@@ -248,6 +248,7 @@ pub fn fast_preflight(
     sudo_password_env: &str,
     policy: KnownHostsPolicy,
     pool: &HostSessionPool,
+    hint_ctx: &crate::ssh::HostKeyHintContext<'_>,
 ) -> FastPreflightOutcome {
     let mut findings = Vec::new();
     let mut telemetry = BTreeMap::new();
@@ -288,14 +289,28 @@ pub fn fast_preflight(
             .map(|service| service.name.clone());
 
         let mut local_kh = known_hosts.clone();
-        let mut runner = match pool.take(&host.name).or_else(|| {
-            connect_fast_host(host, &mut local_kh, secrets, sudo_password_env, policy).ok()
-        }) {
+        let mut runner = match pool.take(&host.name) {
             Some(runner) => runner,
             None => {
-                let error = format!("cannot connect to {}", host.name);
-                findings.push(finding("P0", "SSH_UNREACHABLE", &host.name, error));
-                continue;
+                match connect_fast_host(host, &mut local_kh, secrets, sudo_password_env, policy) {
+                    Ok(runner) => runner,
+                    Err(error) => {
+                        let endpoint = format!("{}:{}", host.address, host.ssh_port);
+                        let remediation =
+                            crate::ssh::format_host_key_remediation(&error, hint_ctx, &host.name);
+                        findings.push(PreflightFinding {
+                            phase: "P0",
+                            severity: PreflightSeverity::Error,
+                            code: "SSH_UNREACHABLE",
+                            host: host.name.clone(),
+                            message: crate::redact::redact_line(&format!(
+                                "cannot connect to {endpoint}: {error}"
+                            )),
+                            remediation,
+                        });
+                        continue;
+                    }
+                }
             }
         };
         let script = probe_script(&services, ca_service.as_deref());
@@ -398,7 +413,7 @@ fn connect_fast_host(
     secrets: Option<&crate::secrets::SecretMap>,
     sudo_password_env: &str,
     policy: KnownHostsPolicy,
-) -> Result<RemoteRunner, String> {
+) -> Result<RemoteRunner, crate::ssh::TransportError> {
     let mut target = SshTarget::from_host(host);
     if is_local_host(&target.address) && target.key_path.is_none() {
         target.address = format!("local://{}", target.address);
@@ -407,7 +422,6 @@ fn connect_fast_host(
     RemoteRunner::connect_with_policy(&target, known_hosts, policy, sudo_password, |_, _| {
         policy == KnownHostsPolicy::Tofu
     })
-    .map_err(|error| format!("connect {}: {error}", host.name))
 }
 
 /// Telemetry cache path for one host.

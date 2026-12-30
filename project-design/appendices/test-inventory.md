@@ -765,12 +765,12 @@
 | `backend-rs/bins/pgctl/src/agent_guard.rs` | 145 | 2 |
 | `backend-rs/bins/pgctl/src/attestation.rs` | 739 | 9 |
 | `backend-rs/bins/pgctl/src/build.rs` | 931 | 9 |
-| `backend-rs/bins/pgctl/src/cli.rs` | 1735 | 3 |
+| `backend-rs/bins/pgctl/src/cli.rs` | 1760 | 3 |
 | `backend-rs/bins/pgctl/src/commands.rs` | 1030 | 16 |
-| `backend-rs/bins/pgctl/src/commands_firewall.rs` | 660 | 5 |
+| `backend-rs/bins/pgctl/src/commands_firewall.rs` | 1078 | 10 |
 | `backend-rs/bins/pgctl/src/commands_lab.rs` | 885 | 4 |
 | `backend-rs/bins/pgctl/src/commands_local.rs` | 5308 | 23 |
-| `backend-rs/bins/pgctl/src/commands_ops.rs` | 1906 | 16 |
+| `backend-rs/bins/pgctl/src/commands_ops.rs` | 2305 | 17 |
 | `backend-rs/bins/pgctl/src/commands_provision.rs` | 1746 | 13 |
 | `backend-rs/bins/pgctl/src/commands_release.rs` | 1469 | 8 |
 | `backend-rs/bins/pgctl/src/commands_secrets.rs` | 750 | 5 |
@@ -780,7 +780,7 @@
 | `backend-rs/bins/pgctl/src/config_load.rs` | 587 | 3 |
 | `backend-rs/bins/pgctl/src/credential_upload.rs` | 1153 | 12 |
 | `backend-rs/bins/pgctl/src/db_urls.rs` | 784 | 5 |
-| `backend-rs/bins/pgctl/src/fast_deploy.rs` | 902 | 13 |
+| `backend-rs/bins/pgctl/src/fast_deploy.rs` | 916 | 13 |
 | `backend-rs/bins/pgctl/src/fast_scope.rs` | 809 | 14 |
 | `backend-rs/bins/pgctl/src/lab/bootstrap.rs` | 1281 | 8 |
 | `backend-rs/bins/pgctl/src/lab/gates.rs` | 1688 | 9 |
@@ -790,7 +790,7 @@
 | `backend-rs/bins/pgctl/src/lab/report.rs` | 625 | 4 |
 | `backend-rs/bins/pgctl/src/lab/run.rs` | 948 | 4 |
 | `backend-rs/bins/pgctl/src/lab/secrets.rs` | 450 | 5 |
-| `backend-rs/bins/pgctl/src/orchestrate.rs` | 6780 | 16 |
+| `backend-rs/bins/pgctl/src/orchestrate.rs` | 6802 | 16 |
 | `backend-rs/bins/pgctl/src/pki/catalog.rs` | 1122 | 10 |
 | `backend-rs/bins/pgctl/src/pki/commands.rs` | 1822 | 13 |
 | `backend-rs/bins/pgctl/src/pki/inventory.rs` | 676 | 4 |
@@ -799,7 +799,7 @@
 | `backend-rs/bins/pgctl/src/pki/storage.rs` | 995 | 8 |
 | `backend-rs/bins/pgctl/src/pki/timeutil.rs` | 101 | 3 |
 | `backend-rs/bins/pgctl/src/pki/verify.rs` | 1158 | 14 |
-| `backend-rs/bins/pgctl/src/preflight.rs` | 969 | 3 |
+| `backend-rs/bins/pgctl/src/preflight.rs` | 1028 | 4 |
 | `backend-rs/bins/pgctl/src/provision_exec.rs` | 1362 | 14 |
 | `backend-rs/bins/pgctl/src/redact.rs` | 176 | 5 |
 | `backend-rs/bins/pgctl/src/release/build.rs` | 684 | 4 |
@@ -816,9 +816,10 @@
 | `backend-rs/bins/pgctl/src/service_observability.rs` | 1506 | 6 |
 | `backend-rs/bins/pgctl/src/service_uat.rs` | 1121 | 11 |
 | `backend-rs/bins/pgctl/src/ssh/local.rs` | 181 | 4 |
-| `backend-rs/bins/pgctl/src/ssh/mod.rs` | 1112 | 9 |
+| `backend-rs/bins/pgctl/src/ssh/mod.rs` | 1350 | 11 |
 | `backend-rs/bins/pgctl/src/ssh/pool.rs` | 166 | 3 |
-| `backend-rs/bins/pgctl/src/ssh/transport.rs` | 227 | 1 |
+| `backend-rs/bins/pgctl/src/ssh/russh_client.rs` | 432 | 2 |
+| `backend-rs/bins/pgctl/src/ssh/transport.rs` | 228 | 1 |
 | `backend-rs/bins/pgctl/src/state.rs` | 234 | 3 |
 | `backend-rs/bins/pgctl/src/state_backup/bundle.rs` | 986 | 2 |
 | `backend-rs/bins/pgctl/src/state_backup/drill.rs` | 478 | 1 |
@@ -1088,5 +1089,5 @@
 | `tests/unit/ui-locale-default.test.ts` | 25 | 2 |
 | `tests/unit/wallet-details.test.ts` | 100 | 13 |
 
-- Total files: **1083**
-- Total literal test declarations: **7346**
+- Total files: **1084**
+- Total literal test declarations: **7357**

@@ -518,6 +518,8 @@ pub struct ReleaseVerifyArgs {
 pub enum HostsCommand {
     /// Connect, show the server key fingerprint and pin it after confirmation.
     Enrol(EnrolArgs),
+    /// Replace or remove a pinned SSH host key (for reinstalled hosts).
+    Reset(ResetHostKeyArgs),
 }
 
 /// `pgctl hosts enrol`.
@@ -535,6 +537,29 @@ pub struct EnrolArgs {
     /// Pin without a fingerprint after the operator compared it out of band.
     #[arg(long)]
     pub yes: bool,
+    /// Known-hosts file (default: `~/.config/pgctl/known_hosts`).
+    #[arg(long, value_name = "PATH")]
+    pub known_hosts: Option<PathBuf>,
+}
+
+/// `pgctl hosts reset`.
+#[derive(Debug, Args)]
+pub struct ResetHostKeyArgs {
+    /// Configuration (`pgctl.toml` or `.env`); defaults to global `--env`/`--config`.
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+    /// Host name from `hosts[]`.
+    #[arg(long)]
+    pub host: String,
+    /// Confirmed SHA-256 fingerprint (must match the server key, or the pinned key with `--remove-only`).
+    #[arg(long)]
+    pub fingerprint: Option<String>,
+    /// Confirm replacing or removing the pinned key after verifying out of band.
+    #[arg(long)]
+    pub yes: bool,
+    /// Remove the pinned entry without contacting the host or pinning a new key.
+    #[arg(long)]
+    pub remove_only: bool,
     /// Known-hosts file (default: `~/.config/pgctl/known_hosts`).
     #[arg(long, value_name = "PATH")]
     pub known_hosts: Option<PathBuf>,

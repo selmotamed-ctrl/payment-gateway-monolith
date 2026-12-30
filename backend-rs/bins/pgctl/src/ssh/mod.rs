@@ -175,6 +175,11 @@ impl KnownHosts {
         self.entries.insert(endpoint.into(), fingerprint.into());
     }
 
+    /// Remove a pinned fingerprint, returning the removed value if present.
+    pub fn remove(&mut self, endpoint: &str) -> Option<String> {
+        self.entries.remove(endpoint)
+    }
+
     /// Save (0600, atomic). The header lists the format.
     pub fn save(&self) -> Result<(), TransportError> {
         let mut text = String::from("# pgctl known hosts: <host>:<port> <SHA256 fingerprint>\n");
@@ -266,6 +271,34 @@ impl RemoteRunner {
                 .fingerprint(&target.endpoint())
                 .map(str::to_owned);
             Box::new(RusshTransport::connect(target, expected, allow_unpinned)?)
+        };
+        let redactor = Redactor::new(sudo_password.clone());
+        Ok(Self {
+            transport,
+            redactor,
+            sudo_password,
+            default_timeout: Duration::from_secs(15 * 60),
+        })
+    }
+
+    /// Connect using a single bounded handshake attempt with strict host-key pinning and no retry
+    /// backoff sleeps. Used to verify a new SSH session succeeds after a firewall change before
+    /// cancelling the auto-revert timer.
+    pub fn connect_once(
+        target: &SshTarget,
+        known_hosts: &KnownHosts,
+        sudo_password: Option<String>,
+        timeout: Duration,
+    ) -> Result<Self, TransportError> {
+        let transport: Box<dyn Transport> = if target.is_local() {
+            Box::new(LocalTransport::new())
+        } else {
+            let expected = known_hosts
+                .fingerprint(&target.endpoint())
+                .map(str::to_owned);
+            Box::new(RusshTransport::connect_once(
+                target, expected, false, timeout,
+            )?)
         };
         let redactor = Redactor::new(sudo_password.clone());
         Ok(Self {
@@ -679,21 +712,130 @@ pub fn enrol_with(
     yes: bool,
 ) -> Result<HostKey, TransportError> {
     let key = transport.server_key()?;
+    let (_, pinned) = reset_host_key_with(&key, known_hosts, endpoint, expected, yes)?;
+    Ok(pinned)
+}
+
+/// Replace or pin an endpoint's host key after out-of-band confirmation (`--fingerprint` or `--yes`).
+///
+/// Returns `(previous_fingerprint, pinned_key)`.
+pub fn reset_host_key_with(
+    server_key: &HostKey,
+    known_hosts: &mut KnownHosts,
+    endpoint: &str,
+    expected: Option<&str>,
+    yes: bool,
+) -> Result<(Option<String>, HostKey), TransportError> {
+    let previous = known_hosts.fingerprint(endpoint).map(str::to_owned);
     if let Some(expected) = expected {
-        if expected != key.fingerprint {
+        if expected != server_key.fingerprint {
             return Err(TransportError::HostKeyMismatch {
                 expected: expected.to_owned(),
-                actual: key.fingerprint,
+                actual: server_key.fingerprint.clone(),
             });
         }
     } else if !yes {
         return Err(TransportError::HostKeyUnknown {
-            fingerprint: key.fingerprint,
+            fingerprint: server_key.fingerprint.clone(),
         });
     }
-    known_hosts.insert(endpoint.to_owned(), key.fingerprint.clone());
+    known_hosts.insert(endpoint.to_owned(), server_key.fingerprint.clone());
     known_hosts.save()?;
-    Ok(key)
+    Ok((previous, server_key.clone()))
+}
+
+/// Context used to render copy-pasteable `pgctl hosts enrol|reset` remediation commands.
+#[derive(Debug, Clone, Copy)]
+pub struct HostKeyHintContext<'a> {
+    /// Executable invocation string (e.g. `pgctl` or the invoked binary path).
+    pub program: &'a str,
+    /// `--env` or `--file`.
+    pub source_flag: &'a str,
+    /// Deployment `.env` or `pgctl.toml` path.
+    pub source_path: &'a Path,
+    /// Explicit/non-default `--known-hosts` path to include in the hint, when needed.
+    pub known_hosts_path: Option<&'a Path>,
+}
+
+/// Return a copy-pasteable CLI program string matching the current `pgctl` invocation.
+#[must_use]
+pub fn host_key_cli_program() -> String {
+    if let Some(arg0) = std::env::args().next() {
+        let name = Path::new(&arg0)
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default();
+        if name == "pgctl" {
+            return arg0;
+        }
+    }
+    "pgctl".to_owned()
+}
+
+/// Quote a CLI token only when it contains characters outside safe shell literals.
+#[must_use]
+pub fn format_cli_arg(value: &str) -> String {
+    if !value.is_empty()
+        && value.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/' | b':' | b'@' | b'=')
+        })
+    {
+        value.to_owned()
+    } else {
+        shell_quote(value)
+    }
+}
+
+/// Build the exact `pgctl hosts enrol|reset` command for a host-key error.
+#[must_use]
+pub fn format_host_key_command(
+    subcommand: &str,
+    ctx: &HostKeyHintContext<'_>,
+    host_name: &str,
+    extra_args: &[&str],
+) -> String {
+    let mut parts = vec![
+        format_cli_arg(ctx.program),
+        "hosts".to_owned(),
+        subcommand.to_owned(),
+        ctx.source_flag.to_owned(),
+        format_cli_arg(&ctx.source_path.display().to_string()),
+        "--host".to_owned(),
+        format_cli_arg(host_name),
+    ];
+    if let Some(kh) = ctx.known_hosts_path {
+        parts.push("--known-hosts".to_owned());
+        parts.push(format_cli_arg(&kh.display().to_string()));
+    }
+    for arg in extra_args {
+        parts.push(format_cli_arg(arg));
+    }
+    parts.join(" ")
+}
+
+/// Format an actionable out-of-band verification + exact command hint for host-key errors.
+#[must_use]
+pub fn format_host_key_remediation(
+    error: &TransportError,
+    ctx: &HostKeyHintContext<'_>,
+    host_name: &str,
+) -> Option<String> {
+    match error {
+        TransportError::HostKeyUnknown { fingerprint } => {
+            let cmd =
+                format_host_key_command("enrol", ctx, host_name, &["--fingerprint", fingerprint]);
+            Some(format!(
+                "confirm {fingerprint} on the host console (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub), then run: {cmd}"
+            ))
+        }
+        TransportError::HostKeyMismatch { actual, .. } => {
+            let cmd = format_host_key_command("reset", ctx, host_name, &["--fingerprint", actual]);
+            Some(format!(
+                "if this host was reinstalled, confirm {actual} on the host console (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub), then run: {cmd}"
+            ))
+        }
+        _ => None,
+    }
 }
 
 fn read_full_chunk(file: &mut std::fs::File, buf: &mut [u8]) -> Result<usize, std::io::Error> {
@@ -918,6 +1060,102 @@ mod tests {
         assert_eq!(key.fingerprint, "SHA256:test");
         assert_eq!(hosts.fingerprint("h:22"), Some("SHA256:test"));
         assert!(path.is_file());
+    }
+
+    #[test]
+    fn known_hosts_remove_and_reset_require_confirmation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("known_hosts");
+        let mut hosts = KnownHosts::load(&path).expect("load");
+        hosts.insert("10.0.0.5:22", "SHA256:old");
+        hosts.save().expect("save");
+
+        let new_key = HostKey {
+            algorithm: "ssh-ed25519".to_owned(),
+            fingerprint: "SHA256:new".to_owned(),
+        };
+        let err = reset_host_key_with(&new_key, &mut hosts, "10.0.0.5:22", None, false)
+            .expect_err("must require confirmation");
+        assert!(matches!(err, TransportError::HostKeyUnknown { .. }));
+        assert_eq!(hosts.fingerprint("10.0.0.5:22"), Some("SHA256:old"));
+
+        let err = reset_host_key_with(
+            &new_key,
+            &mut hosts,
+            "10.0.0.5:22",
+            Some("SHA256:wrong"),
+            true,
+        )
+        .expect_err("wrong fingerprint must fail");
+        assert!(matches!(err, TransportError::HostKeyMismatch { .. }));
+        assert_eq!(hosts.fingerprint("10.0.0.5:22"), Some("SHA256:old"));
+
+        let (prev, pinned) = reset_host_key_with(
+            &new_key,
+            &mut hosts,
+            "10.0.0.5:22",
+            Some("SHA256:new"),
+            false,
+        )
+        .expect("matching fingerprint replaces pin");
+        assert_eq!(prev.as_deref(), Some("SHA256:old"));
+        assert_eq!(pinned.fingerprint, "SHA256:new");
+        assert_eq!(
+            KnownHosts::load(&path)
+                .expect("reload")
+                .fingerprint("10.0.0.5:22"),
+            Some("SHA256:new")
+        );
+
+        assert_eq!(hosts.remove("10.0.0.5:22").as_deref(), Some("SHA256:new"));
+        assert!(hosts.remove("10.0.0.5:22").is_none());
+        hosts.save().expect("save after remove");
+        assert!(KnownHosts::load(&path)
+            .expect("reload")
+            .fingerprint("10.0.0.5:22")
+            .is_none());
+    }
+
+    #[test]
+    fn host_key_remediation_formats_full_enrol_and_reset_commands() {
+        let env_path = Path::new("./deploy/deploy.102-203-203-96.env");
+        let custom_kh = Path::new("/tmp/my state/known_hosts");
+        let ctx = HostKeyHintContext {
+            program: "/opt/bin/pgctl",
+            source_flag: "--env",
+            source_path: env_path,
+            known_hosts_path: Some(custom_kh),
+        };
+        let unknown = TransportError::HostKeyUnknown {
+            fingerprint: "SHA256:abc".to_owned(),
+        };
+        let unknown_hint = format_host_key_remediation(&unknown, &ctx, "node-1").expect("hint");
+        assert!(unknown_hint.contains(
+            "/opt/bin/pgctl hosts enrol --env ./deploy/deploy.102-203-203-96.env --host node-1 --known-hosts '/tmp/my state/known_hosts' --fingerprint SHA256:abc"
+        ));
+
+        let mismatch = TransportError::HostKeyMismatch {
+            expected: "SHA256:old".to_owned(),
+            actual: "SHA256:new".to_owned(),
+        };
+        let default_ctx = HostKeyHintContext {
+            program: "pgctl",
+            source_flag: "--file",
+            source_path: Path::new("pgctl.toml"),
+            known_hosts_path: None,
+        };
+        let mismatch_hint =
+            format_host_key_remediation(&mismatch, &default_ctx, "node-1").expect("hint");
+        assert!(mismatch_hint.contains(
+            "pgctl hosts reset --file pgctl.toml --host node-1 --fingerprint SHA256:new"
+        ));
+
+        assert!(format_host_key_remediation(
+            &TransportError::Authentication("rejected".to_owned()),
+            &default_ctx,
+            "node-1"
+        )
+        .is_none());
     }
 
     #[test]

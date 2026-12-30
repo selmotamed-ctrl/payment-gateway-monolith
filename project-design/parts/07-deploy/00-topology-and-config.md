@@ -3,8 +3,8 @@ id: deploy.topology
 title: Deploy Topology and Configuration
 status: implemented
 confidence: high
-last_verified: 2026-12-20
-verified_against: testing-live-emulator-synthetic-seed-2026-12-20
+last_verified: 2026-12-30
+verified_against: pgctl-hosts-reset-and-hints-2026-12-30
 code:
   - backend-rs/crates/pg-deploy-config/src/model.rs
   - backend-rs/crates/pg-deploy-config/src/storage_model.rs
@@ -270,7 +270,7 @@ PGCTL_SECRETS_FILE=secrets.env pgctl provision apply --file pgctl.toml --target 
 pgctl secrets status --store secrets.env
 ```
 
-Start with `pgctl plan` and `pgctl provision plan`; `pgctl provision apply --execute` prints every step, uploads credentials with mode 0400 and fails closed on the first error. `pgctl hosts enrol` must pin every host key before an execute run.
+Start with `pgctl plan` and `pgctl provision plan`; `pgctl provision apply --execute` prints every step, uploads credentials with mode 0400 and fails closed on the first error. `pgctl hosts enrol` must pin every host key before an execute run, and `pgctl hosts reset` replaces (or with `--remove-only`, removes) a pinned host key after out-of-band fingerprint confirmation (`--fingerprint <SHA256:...>` or `--yes`). Both `enrol` and `reset` inspect the server key during the SSH handshake without requiring SSH public-key auth (`RusshTransport::probe_server_key`), so freshly reinstalled hosts can be re-pinned before re-authorizing the deploy key. When `--known-hosts` is omitted, `hosts reset` also updates or removes any matching stale entry in `.pgctl-state/<name>/known_hosts`. Preflight (regular and `--fast`) and `pgctl up` emit the full copy-pasteable `hosts enrol` / `hosts reset` command as a `  hint: ...` line on `HostKeyUnknown` and `HostKeyMismatch`.
 
 ## 7. Status and deviations
 

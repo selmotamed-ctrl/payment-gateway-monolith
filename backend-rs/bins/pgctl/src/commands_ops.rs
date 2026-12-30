@@ -20,12 +20,13 @@ use pg_deploy_plan::{
 };
 
 use crate::cli::{
-    Cli, DbActionArgs, DbCommand, EnrolArgs, HostsCommand, PushArgs, RouteTableArgs,
-    ServiceCommand, ServiceInstallArgs, WorkersCommand, WorkersHandoverArgs,
+    Cli, DbActionArgs, DbCommand, EnrolArgs, HostsCommand, PushArgs, ResetHostKeyArgs,
+    RouteTableArgs, ServiceCommand, ServiceInstallArgs, WorkersCommand, WorkersHandoverArgs,
 };
 use crate::commands::{Report, EXIT_FAILURE, EXIT_OK, EXIT_PRECONDITION};
 use crate::ssh::{
-    enrol_with, CommandOutput, HostLock, KnownHosts, RemoteRunner, SshTarget, Transport,
+    format_host_key_command, host_key_cli_program, reset_host_key_with, CommandOutput, HostKey,
+    HostKeyHintContext, HostLock, KnownHosts, RemoteRunner, SshTarget, TransportError,
 };
 use crate::util;
 
@@ -596,41 +597,98 @@ fn apply(runner: &mut RemoteRunner, steps: &[Step]) -> Result<Vec<CommandOutput>
 pub fn run_hosts(cli: &Cli, command: &HostsCommand) -> Report {
     match command {
         HostsCommand::Enrol(args) => run_enrol(cli, args),
+        HostsCommand::Reset(args) => run_reset_host_key(cli, args),
     }
 }
 
+fn probe_target_key(target: &SshTarget) -> Result<HostKey, TransportError> {
+    if target.is_local() {
+        Ok(HostKey::local())
+    } else {
+        crate::ssh::RusshTransport::probe_server_key(target)
+    }
+}
+
+fn host_key_hint_source<'a>(
+    loaded: &'a crate::config_load::LoadedDeployment,
+    known_path: &'a Path,
+    default_known: &Path,
+    program: &'a str,
+) -> HostKeyHintContext<'a> {
+    HostKeyHintContext {
+        program,
+        source_flag: if loaded.is_env_source {
+            "--env"
+        } else {
+            "--file"
+        },
+        source_path: &loaded.source_path,
+        known_hosts_path: (known_path != default_known).then_some(known_path),
+    }
+}
+
+fn load_state_known_hosts(
+    loaded: &crate::config_load::LoadedDeployment,
+    explicit_known_hosts: Option<&Path>,
+    primary_known_path: &Path,
+) -> Result<Option<(PathBuf, KnownHosts)>, Report> {
+    if explicit_known_hosts.is_some() {
+        return Ok(None);
+    }
+    let state_path = loaded.state_root.join("known_hosts");
+    if state_path == primary_known_path || !state_path.is_file() {
+        return Ok(None);
+    }
+    let store =
+        KnownHosts::load(&state_path).map_err(|error| Report::failure(error.to_string()))?;
+    Ok(Some((state_path, store)))
+}
+
 fn run_enrol(cli: &Cli, args: &EnrolArgs) -> Report {
-    let config = match load_config(cli, &args.file) {
-        Ok(config) => config,
+    let loaded = match load_deployment(cli, &args.file) {
+        Ok(loaded) => loaded,
         Err(report) => return report,
     };
-    let host = match find_host(&config, &args.host) {
+    let host = match find_host(&loaded.config, &args.host) {
         Ok(host) => host,
         Err(report) => return report,
     };
-    let known_path = args.known_hosts.clone().unwrap_or_else(default_known_hosts);
+    let default_known = default_known_hosts();
+    let known_path = args
+        .known_hosts
+        .clone()
+        .unwrap_or_else(|| default_known.clone());
     let mut known = match KnownHosts::load(&known_path) {
         Ok(known) => known,
         Err(error) => return Report::failure(error.to_string()),
     };
     let target = SshTarget::from_host(host);
-    let mut transport: Box<dyn Transport> = if target.is_local() {
-        Box::new(crate::ssh::LocalTransport::new())
-    } else {
-        match crate::ssh::RusshTransport::connect(&target, None, true) {
-            Ok(transport) => Box::new(transport),
-            Err(error) => return Report::failure(error.to_string()),
-        }
+    let server_key = match probe_target_key(&target) {
+        Ok(key) => key,
+        Err(error) => return Report::failure(error.to_string()),
     };
-    match enrol_with(
-        transport.as_mut(),
+    let program = host_key_cli_program();
+    let ctx = host_key_hint_source(&loaded, &known_path, &default_known, &program);
+    match reset_host_key_with(
+        &server_key,
         &mut known,
         &target.endpoint(),
         args.fingerprint.as_deref(),
         args.yes,
     ) {
-        Ok(key) => {
-            let _ = transport.close();
+        Ok((previous, key)) => {
+            if cli.json {
+                return Report::ok(vec![serde_json::json!({
+                    "host": target.name,
+                    "endpoint": target.endpoint(),
+                    "algorithm": key.algorithm,
+                    "previous_fingerprint": previous,
+                    "fingerprint": key.fingerprint,
+                    "known_hosts": [known_path.display().to_string()],
+                    "confirmed": true,
+                })
+                .to_string()]);
+            }
             Report::ok(vec![
                 format!("{} ({})", target.name, target.endpoint()),
                 format!("algorithm   {}", key.algorithm),
@@ -638,14 +696,15 @@ fn run_enrol(cli: &Cli, args: &EnrolArgs) -> Report {
                 format!("pinned in   {}", known_path.display()),
             ])
         }
-        Err(crate::ssh::TransportError::HostKeyUnknown { fingerprint }) => {
-            let _ = transport.close();
+        Err(TransportError::HostKeyUnknown { fingerprint }) => {
+            let cmd =
+                format_host_key_command("enrol", &ctx, &target.name, &["--fingerprint", &fingerprint]);
             let mut report = Report {
                 exit: EXIT_PRECONDITION,
                 stdout: vec![format!("fingerprint {fingerprint}")],
-                stderr: vec![
-                    "compare this fingerprint with the host console, then re-run with --fingerprint <SHA256:...> or --yes".to_owned(),
-                ],
+                stderr: vec![format!(
+                    "compare this fingerprint with the host console (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub), then run: {cmd}"
+                )],
             };
             if cli.json {
                 report.stdout = vec![serde_json::json!({
@@ -653,16 +712,265 @@ fn run_enrol(cli: &Cli, args: &EnrolArgs) -> Report {
                     "endpoint": target.endpoint(),
                     "fingerprint": fingerprint,
                     "confirmed": false,
+                    "command": cmd,
                 })
                 .to_string()];
             }
             report
         }
-        Err(error) => {
-            let _ = transport.close();
-            Report::failure(error.to_string())
+        Err(TransportError::HostKeyMismatch { expected, actual }) => Report::failure(format!(
+            "expected fingerprint {expected}, but server presented {actual}; known_hosts was not modified. Verify the host fingerprint out of band before pinning."
+        )),
+        Err(error) => Report::failure(error.to_string()),
+    }
+}
+
+fn run_reset_host_key(cli: &Cli, args: &ResetHostKeyArgs) -> Report {
+    let loaded = match load_deployment(cli, &args.file) {
+        Ok(loaded) => loaded,
+        Err(report) => return report,
+    };
+    let host = match find_host(&loaded.config, &args.host) {
+        Ok(host) => host,
+        Err(report) => return report,
+    };
+    let default_known = default_known_hosts();
+    let known_path = args
+        .known_hosts
+        .clone()
+        .unwrap_or_else(|| default_known.clone());
+    let mut known = match KnownHosts::load(&known_path) {
+        Ok(known) => known,
+        Err(error) => return Report::failure(error.to_string()),
+    };
+    let mut state_known =
+        match load_state_known_hosts(&loaded, args.known_hosts.as_deref(), &known_path) {
+            Ok(store) => store,
+            Err(report) => return report,
+        };
+    let target = SshTarget::from_host(host);
+    let endpoint = target.endpoint();
+    let program = host_key_cli_program();
+    let ctx = host_key_hint_source(&loaded, &known_path, &default_known, &program);
+
+    if args.remove_only {
+        return run_reset_remove_only(
+            cli,
+            args,
+            &target,
+            &endpoint,
+            &known_path,
+            &mut known,
+            state_known.as_mut(),
+            &ctx,
+        );
+    }
+
+    let server_key = match probe_target_key(&target) {
+        Ok(key) => key,
+        Err(error) => return Report::failure(error.to_string()),
+    };
+    let previous_state = state_known
+        .as_ref()
+        .and_then(|(_, store)| store.fingerprint(&endpoint).map(str::to_owned));
+    let previous = known
+        .fingerprint(&endpoint)
+        .map(str::to_owned)
+        .or(previous_state);
+
+    match reset_host_key_with(
+        &server_key,
+        &mut known,
+        &endpoint,
+        args.fingerprint.as_deref(),
+        args.yes,
+    ) {
+        Ok((primary_previous, key)) => {
+            let mut updated = vec![known_path.display().to_string()];
+            if let Some((state_path, state_store)) = state_known.as_mut() {
+                if state_store.fingerprint(&endpoint).is_some() {
+                    state_store.insert(endpoint.clone(), key.fingerprint.clone());
+                    if let Err(error) = state_store.save() {
+                        return Report::failure(format!(
+                            "updated {} but failed to sync {}: {error}",
+                            known_path.display(),
+                            state_path.display()
+                        ));
+                    }
+                    updated.push(state_path.display().to_string());
+                }
+            }
+            let effective_previous = primary_previous.or(previous);
+            if cli.json {
+                return Report::ok(vec![serde_json::json!({
+                    "host": target.name,
+                    "endpoint": endpoint,
+                    "algorithm": key.algorithm,
+                    "previous_fingerprint": effective_previous,
+                    "fingerprint": key.fingerprint,
+                    "known_hosts": updated,
+                    "confirmed": true,
+                })
+                .to_string()]);
+            }
+            let mut lines = vec![format!("{} ({endpoint})", target.name)];
+            if let Some(old) = effective_previous {
+                lines.push(format!("previous    {old}"));
+            }
+            lines.push(format!("algorithm   {}", key.algorithm));
+            lines.push(format!("fingerprint {}", key.fingerprint));
+            for path in updated {
+                lines.push(format!("pinned in   {path}"));
+            }
+            Report::ok(lines)
+        }
+        Err(TransportError::HostKeyUnknown { fingerprint }) => {
+            let cmd =
+                format_host_key_command("reset", &ctx, &target.name, &["--fingerprint", &fingerprint]);
+            let mut stdout = Vec::new();
+            if let Some(old) = &previous {
+                stdout.push(format!("previous    {old}"));
+            }
+            stdout.push(format!("algorithm   {}", server_key.algorithm));
+            stdout.push(format!("fingerprint {fingerprint}"));
+            let mut report = Report {
+                exit: EXIT_PRECONDITION,
+                stdout,
+                stderr: vec![format!(
+                    "compare {fingerprint} with the host console (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub), then run: {cmd}"
+                )],
+            };
+            if cli.json {
+                report.stdout = vec![serde_json::json!({
+                    "host": target.name,
+                    "endpoint": endpoint,
+                    "algorithm": server_key.algorithm,
+                    "previous_fingerprint": previous,
+                    "fingerprint": fingerprint,
+                    "confirmed": false,
+                    "command": cmd,
+                })
+                .to_string()];
+            }
+            report
+        }
+        Err(TransportError::HostKeyMismatch { expected, actual }) => Report::failure(format!(
+            "expected fingerprint {expected}, but server presented {actual}; known_hosts was not modified. Verify the host fingerprint out of band before re-running."
+        )),
+        Err(error) => Report::failure(error.to_string()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_reset_remove_only(
+    cli: &Cli,
+    args: &ResetHostKeyArgs,
+    target: &SshTarget,
+    endpoint: &str,
+    known_path: &Path,
+    known: &mut KnownHosts,
+    state_known: Option<&mut (PathBuf, KnownHosts)>,
+    ctx: &HostKeyHintContext<'_>,
+) -> Report {
+    let mut present: Vec<(String, String)> = Vec::new();
+    if let Some(fp) = known.fingerprint(endpoint) {
+        present.push((known_path.display().to_string(), fp.to_owned()));
+    }
+    if let Some((state_path, state_store)) = state_known.as_ref() {
+        if let Some(fp) = state_store.fingerprint(endpoint) {
+            present.push((state_path.display().to_string(), fp.to_owned()));
         }
     }
+    if present.is_empty() {
+        if cli.json {
+            return Report::ok(vec![serde_json::json!({
+                "host": target.name,
+                "endpoint": endpoint,
+                "removed": false,
+                "known_hosts": [],
+            })
+            .to_string()]);
+        }
+        return Report::ok(vec![format!(
+            "no pinned host key for {} ({endpoint})",
+            target.name
+        )]);
+    }
+    if let Some(expected) = args.fingerprint.as_deref() {
+        if let Some((path, actual)) = present.iter().find(|(_, fp)| fp != expected) {
+            return Report::failure(format!(
+                "expected pinned fingerprint {expected} in {path}, found {actual}; nothing was removed"
+            ));
+        }
+    } else if !args.yes {
+        let cmd = format_host_key_command("reset", ctx, &target.name, &["--remove-only", "--yes"]);
+        let mut stdout: Vec<String> = present
+            .iter()
+            .map(|(path, fp)| format!("pinned      {fp} ({path})"))
+            .collect();
+        if cli.json {
+            stdout = vec![serde_json::json!({
+                "host": target.name,
+                "endpoint": endpoint,
+                "pinned": present.iter().map(|(path, fp)| serde_json::json!({
+                    "path": path,
+                    "fingerprint": fp,
+                })).collect::<Vec<_>>(),
+                "removed": false,
+                "command": cmd,
+            })
+            .to_string()];
+        }
+        return Report {
+            exit: EXIT_PRECONDITION,
+            stdout,
+            stderr: vec![format!(
+                "pass --remove-only --fingerprint <OLD> or confirm removal by running: {cmd}"
+            )],
+        };
+    }
+
+    let mut updated = Vec::new();
+    let mut removed_fps = Vec::new();
+    if let Some(old) = known.remove(endpoint) {
+        if let Err(error) = known.save() {
+            return Report::failure(error.to_string());
+        }
+        updated.push(known_path.display().to_string());
+        removed_fps.push(old);
+    }
+    if let Some((state_path, state_store)) = state_known {
+        if let Some(old) = state_store.remove(endpoint) {
+            if let Err(error) = state_store.save() {
+                return Report::failure(format!(
+                    "failed to update {}: {error}",
+                    state_path.display()
+                ));
+            }
+            updated.push(state_path.display().to_string());
+            if !removed_fps.contains(&old) {
+                removed_fps.push(old);
+            }
+        }
+    }
+    if cli.json {
+        return Report::ok(vec![serde_json::json!({
+            "host": target.name,
+            "endpoint": endpoint,
+            "removed": true,
+            "removed_fingerprints": removed_fps,
+            "known_hosts": updated,
+        })
+        .to_string()]);
+    }
+    let mut lines = vec![format!("{} ({endpoint})", target.name)];
+    for fp in removed_fps {
+        lines.push(format!("removed     {fp}"));
+    }
+    for path in updated {
+        lines.push(format!("updated     {path}"));
+    }
+    Report::ok(lines)
 }
 
 /// `pgctl service …`.
@@ -1901,5 +2209,96 @@ listen_addr = "10.0.0.21"
             "{report:?}"
         );
         assert!(report.stderr.join("\n").contains("patroni"));
+    }
+
+    #[test]
+    fn hosts_reset_remove_only_requires_confirmation_and_removes_pin() {
+        let dir = patroni_file("none");
+        let config_path = dir.path().join("pgctl.toml");
+        let known_path = dir.path().join("known_hosts");
+        let mut known = KnownHosts::load(&known_path).expect("load");
+        known.insert("10.0.0.21:22", "SHA256:oldpin");
+        known.save().expect("save");
+
+        let unconfirmed = crate::commands::execute(&cli(&[
+            "pgctl",
+            "hosts",
+            "reset",
+            "--file",
+            config_path.to_str().unwrap_or_default(),
+            "--host",
+            "db-1",
+            "--known-hosts",
+            known_path.to_str().unwrap_or_default(),
+            "--remove-only",
+        ]));
+        assert_eq!(unconfirmed.exit, EXIT_PRECONDITION, "{unconfirmed:?}");
+        let hint = unconfirmed.stderr.join("\n");
+        assert!(hint.contains("hosts reset --file"), "{hint}");
+        assert!(hint.contains("--host db-1"), "{hint}");
+        assert!(hint.contains("--known-hosts"), "{hint}");
+        assert!(hint.contains("--remove-only --yes"), "{hint}");
+        assert_eq!(
+            KnownHosts::load(&known_path)
+                .expect("reload")
+                .fingerprint("10.0.0.21:22"),
+            Some("SHA256:oldpin")
+        );
+
+        let wrong_fp = crate::commands::execute(&cli(&[
+            "pgctl",
+            "hosts",
+            "reset",
+            "--file",
+            config_path.to_str().unwrap_or_default(),
+            "--host",
+            "db-1",
+            "--known-hosts",
+            known_path.to_str().unwrap_or_default(),
+            "--remove-only",
+            "--fingerprint",
+            "SHA256:other",
+        ]));
+        assert_eq!(wrong_fp.exit, EXIT_FAILURE, "{wrong_fp:?}");
+        assert_eq!(
+            KnownHosts::load(&known_path)
+                .expect("reload")
+                .fingerprint("10.0.0.21:22"),
+            Some("SHA256:oldpin")
+        );
+
+        let removed = crate::commands::execute(&cli(&[
+            "pgctl",
+            "hosts",
+            "reset",
+            "--file",
+            config_path.to_str().unwrap_or_default(),
+            "--host",
+            "db-1",
+            "--known-hosts",
+            known_path.to_str().unwrap_or_default(),
+            "--remove-only",
+            "--fingerprint",
+            "SHA256:oldpin",
+        ]));
+        assert_eq!(removed.exit, EXIT_OK, "{removed:?}");
+        assert!(KnownHosts::load(&known_path)
+            .expect("reload")
+            .fingerprint("10.0.0.21:22")
+            .is_none());
+
+        let already_absent = crate::commands::execute(&cli(&[
+            "pgctl",
+            "hosts",
+            "reset",
+            "--file",
+            config_path.to_str().unwrap_or_default(),
+            "--host",
+            "db-1",
+            "--known-hosts",
+            known_path.to_str().unwrap_or_default(),
+            "--remove-only",
+        ]));
+        assert_eq!(already_absent.exit, EXIT_OK, "{already_absent:?}");
     }
 }

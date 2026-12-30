@@ -11685,7 +11685,7 @@ official-provider sandbox journey is recorded (`BLOCKED_EXTERNAL`).
 
 <a id="deploytopology"></a>
 
-> **Part ID:** `deploy.topology` · **Status:** `implemented` · **Last verified:** 2026-12-20 · **Verified against:** `testing-live-emulator-synthetic-seed-2026-12-20`
+> **Part ID:** `deploy.topology` · **Status:** `implemented` · **Last verified:** 2026-12-30 · **Verified against:** `pgctl-hosts-reset-and-hints-2026-12-30`
 
 # Deploy Topology and Configuration
 
@@ -11901,7 +11901,7 @@ PGCTL_SECRETS_FILE=secrets.env pgctl provision apply --file pgctl.toml --target 
 pgctl secrets status --store secrets.env
 ```
 
-Start with `pgctl plan` and `pgctl provision plan`; `pgctl provision apply --execute` prints every step, uploads credentials with mode 0400 and fails closed on the first error. `pgctl hosts enrol` must pin every host key before an execute run.
+Start with `pgctl plan` and `pgctl provision plan`; `pgctl provision apply --execute` prints every step, uploads credentials with mode 0400 and fails closed on the first error. `pgctl hosts enrol` must pin every host key before an execute run, and `pgctl hosts reset` replaces (or with `--remove-only`, removes) a pinned host key after out-of-band fingerprint confirmation (`--fingerprint <SHA256:...>` or `--yes`). Both `enrol` and `reset` inspect the server key during the SSH handshake without requiring SSH public-key auth (`RusshTransport::probe_server_key`), so freshly reinstalled hosts can be re-pinned before re-authorizing the deploy key. When `--known-hosts` is omitted, `hosts reset` also updates or removes any matching stale entry in `.pgctl-state/<name>/known_hosts`. Preflight (regular and `--fast`) and `pgctl up` emit the full copy-pasteable `hosts enrol` / `hosts reset` command as a `  hint: ...` line on `HostKeyUnknown` and `HostKeyMismatch`.
 
 ## 7. Status and deviations
 
@@ -12477,7 +12477,7 @@ Covered: CA/leaf shape, SAN sets per topology, idempotent issue, renewal window,
 
 <a id="deployfirewall"></a>
 
-> **Part ID:** `deploy.firewall` · **Status:** `implemented` · **Last verified:** 2026-12-19 · **Verified against:** `round4-remediation-2026-12-19`
+> **Part ID:** `deploy.firewall` · **Status:** `implemented` · **Last verified:** 2026-12-30 · **Verified against:** `firewall-lockout-guard-2026-12-30`
 
 # Firewall Policy and Application
 
@@ -12569,8 +12569,10 @@ Hosts with no role still get the base ruleset and the SSH rule; `plan_firewall` 
 1. Renders every host's complete ruleset (pure). Without `--execute` it prints the per-host rule counts and warnings and makes no connection.
 2. Resolves the host keys from `--known-hosts` (default `~/.config/pgctl/known_hosts`) and the sudo password from the `--sudo-password-env` variable (default `PGCTL_SUDO_PASSWORD`; never argv).
 3. Requires `nft` on the host; a missing binary fails closed before anything is changed.
-4. Writes the ruleset under `/etc/pgctl`, schedules the transient `pgctl-firewall-revert` unit (60 s) that restores the previous table or deletes `table inet pgctl`, then loads the new table with `nft -f`.
-5. Cancels the revert only after the new ruleset is verified, so a lost connection or a syntax error restores the previous state.
+4. On remote SSH connections, reads OpenSSH's unprivileged `$SSH_CONNECTION` and refuses before modifying `/etc/pgctl` or `nftables` if the detected client IP and destination port are not admitted by the rendered ruleset (catching stale `SSH_ALLOWED_CIDRS` / `network.ssh_allowlist` or a wrong `hosts[].ssh_port`).
+5. Writes the ruleset under `/etc/pgctl`, stops/resets any stale `pgctl-firewall-revert` unit, schedules the transient `pgctl-firewall-revert` unit (60 s) that restores the previous table or deletes `table inet pgctl`, then loads the new table with `nft -f`.
+6. On remote hosts, opens a **brand-new**, strictly pinned SSH connection (`RemoteRunner::connect_once`, 10 s connect timeout, no transient retry backoff sleeps) instead of reusing the established session (`ct state established,related accept` previously allowed a lock-out ruleset to pass verification). That fresh session verifies the live table, cancels `pgctl-firewall-revert`, and re-verifies the live table in case the timer raced with cancellation.
+7. If loading or fresh verification fails, `pgctl` attempts an immediate revert over the original session; it cancels the revert timer only if that revert succeeds, leaving the 60 s timer armed otherwise.
 
 `--execute` is refused when a host has no pinned key, and every host is processed under a per-host lock so two operators cannot apply at once. `pgctl firewall verify` re-reads `nft list table inet pgctl` and fails (exit 1) when a planned port is missing, an extra managed port is present or the marker is absent.
 
@@ -12707,14 +12709,17 @@ Covered: base ruleset on every host, SSH allowlist restriction and the empty-all
 
 - 2026-12-17 — Firewall planner handles mandatory Sandbox core (including a separate host without the core role), scopes the Fake Rails tester portal to configured Fake Rails CIDRs and `/control` to remote core-plane hosts.
 - 2026-12-19 (round-4 remediation): a loopback SSH target with a non-22 forwarded management port (QEMU socket lab) also allows guest port 22 from the configured SSH management allowlist, so the in-guest sshd remains reachable after the firewall stage.
+- 2026-12-30: Fixed the firewall lock-out guard (`commands_firewall.rs`, `ssh/mod.rs`, `ssh/russh_client.rs`): remote applies now pre-check `$SSH_CONNECTION` (client IP + destination port) before changing the host, reset any failed `pgctl-firewall-revert` unit before arming the 60 s timer, verify and cancel the timer only over a brand-new single-attempt strictly pinned SSH connection (`connect_once`, 10 s timeout, no retry sleeps) with a post-cancel re-check, and keep the 60 s timer armed if immediate rollback fails.
 
 ---
 
 <a id="deploypipeline"></a>
 
-> **Part ID:** `deploy.pipeline` · **Status:** `implemented` · **Last verified:** 2026-12-27 · **Verified against:** `merchant-checkout-runtime-2026-12-27`
+> **Part ID:** `deploy.pipeline` · **Status:** `implemented` · **Last verified:** 2026-12-30 · **Verified against:** `ssh-handshake-timeout-2026-12-30`
 
 # Deployment Pipeline
+
+The SSH transport bounds each connection handshake to 30 seconds. Before receiving a host key it retries only timeouts and connection resets, waiting 30, 90 and 180 seconds. Once a key is seen the connection must pass normal pin verification. These retries never repeat authentication or remote commands.
 
 ## 1. Purpose and scope
 

@@ -3,8 +3,8 @@ id: deploy.pipeline
 title: Deployment Pipeline
 status: implemented
 confidence: high
-last_verified: 2026-12-27
-verified_against: merchant-checkout-runtime-2026-12-27
+last_verified: 2026-12-30
+verified_against: ssh-handshake-timeout-2026-12-30
 code:
   - backend-rs/Cargo.toml
   - backend-rs/bins/pgctl/src/service_uat.rs
@@ -18,6 +18,7 @@ code:
   - backend-rs/bins/pgctl/src/build.rs
   - backend-rs/bins/pgctl/src/fast_deploy.rs
   - backend-rs/bins/pgctl/src/fast_scope.rs
+  - backend-rs/bins/pgctl/src/ssh/russh_client.rs
   - backend-rs/bins/pgctl/src/ssh/pool.rs
   - backend-rs/bins/pgctl/src/config_load.rs
   - backend-rs/bins/pgctl/src/commands_release.rs
@@ -82,6 +83,7 @@ tests:
   - backend-rs/bins/pgctl/src/commands_ops.rs
   - backend-rs/bins/pgctl/src/fast_deploy.rs
   - backend-rs/bins/pgctl/src/fast_scope.rs
+  - backend-rs/bins/pgctl/src/ssh/russh_client.rs
   - backend-rs/bins/pgctl/src/ssh/pool.rs
   - backend-rs/bins/pgctl/src/build.rs
   - backend-rs/bins/pgctl/src/lab/**
@@ -102,6 +104,8 @@ gaps:
 ---
 
 # Deployment Pipeline
+
+The SSH transport bounds each connection handshake to 30 seconds. Before receiving a host key it retries only timeouts and connection resets, waiting 30, 90 and 180 seconds. Once a key is seen the connection must pass normal pin verification. These retries never repeat authentication or remote commands.
 
 ## 1. Purpose and scope
 
